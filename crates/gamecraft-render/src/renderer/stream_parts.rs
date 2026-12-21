@@ -75,7 +75,7 @@ impl StreamParts {
 /// What names a chunk of the roads: the kind of surface, its look, and the terrain chunk it
 /// lies in.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum RoadKey {
+pub(super) enum RoadKey {
     Road {
         look: RoadLook,
         ruts: Option<RutLook>,
@@ -108,10 +108,12 @@ enum RoadLookKey {
 
 /// A chunk of the roads as it is drawn: its item, its mesh and the mesh as it was built, to
 /// know whether the plan changed it.
-struct RoadDrawn {
-    mesh: vc::MeshId,
+pub(super) struct RoadDrawn {
+    /// The mesh, replaced where it stands when the ground under it moved.
+    pub(super) mesh: vc::MeshId,
     item: vc::ItemId,
-    data: MeshData,
+    /// The mesh as it was built, to know whether a plan changed it.
+    pub(super) data: MeshData,
 }
 
 /// The roads of the streamed view: planned over the whole view at each change
@@ -120,7 +122,8 @@ struct RoadDrawn {
 /// shows them. The items, meshes and materials are a build's ([`Built`]), freed with the parts.
 #[derive(Default)]
 pub(super) struct RoadScene {
-    drawn: BTreeMap<RoadKey, RoadDrawn>,
+    /// The chunks drawn, by key ([`RoadKey::chunk`]).
+    pub(super) drawn: BTreeMap<RoadKey, RoadDrawn>,
     materials: BTreeMap<RoadLookKey, vc::MaterialId>,
     /// What the roads hold on the GPU: freed with the parts.
     pub(super) built: Built,
@@ -412,7 +415,7 @@ fn entity_cost(
         return EntityCost::Unknown;
     }
     let mut bytes = 0_u64;
-    if let Some(plant) = e.plant() {
+    if let Some(plant) = e.standing_plant() {
         match plant_meshes.staged_bytes(&PlantRecipe::of(plant)) {
             Some(part) => bytes = bytes.saturating_add(part),
             None => return EntityCost::Bytes(0),
@@ -436,7 +439,7 @@ fn entity_cost(
     // its plant, a decal's quad, a glow's quad.
     let instances = usize::from(e.visible_shape().is_some())
         + usize::from(e.visible_model().is_some())
-        + usize::from(e.plant().is_some())
+        + usize::from(e.standing_plant().is_some())
         + usize::from(e.decal().is_some())
         + usize::from(e.visible_glow().is_some());
     bytes = bytes.saturating_add(instances as u64 * INSTANCE_BYTES);
@@ -705,7 +708,7 @@ impl WorldRenderer {
                     units,
                     pond_material,
                     room_atlases,
-                    chunk_uploads,
+                    uploads,
                     ..
                 } = self;
                 let mut scene = Scene {
@@ -721,7 +724,7 @@ impl WorldRenderer {
                     cascades: *cascades,
                     cache: far_cache,
                     plant_meshes,
-                    chunk_uploads,
+                    uploads,
                 };
                 cell_items(
                     &mut scene,
@@ -998,7 +1001,7 @@ impl WorldRenderer {
                 cascades: self.cascades,
                 cache: &mut self.far_cache,
                 plant_meshes: &mut self.plant_meshes,
-                chunk_uploads: &mut self.chunk_uploads,
+                uploads: &mut self.uploads,
             };
             for key in wanted {
                 if let Some(chunk) = mesh::terrain_chunk_at(field, key[0], key[1])
@@ -1062,7 +1065,7 @@ impl WorldRenderer {
                 cascades: self.cascades,
                 cache: &mut self.far_cache,
                 plant_meshes: &mut self.plant_meshes,
-                chunk_uploads: &mut self.chunk_uploads,
+                uploads: &mut self.uploads,
             };
             // A cable hangs between the entities its ends belong to, which stand in cells:
             // it is planned over the view, with them.
@@ -1125,7 +1128,7 @@ impl WorldRenderer {
     /// colour, a glowing variant or a species nothing shows goes, the plant meshes nothing
     /// shows are removed, the ruts are laid on the ground of this change, and the problems of
     /// every part are the scene's.
-    fn end_of_change(
+    pub(super) fn end_of_change(
         &mut self,
         heights: Option<&HeightField>,
         build: u64,

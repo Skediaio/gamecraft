@@ -1,0 +1,1590 @@
+//! Water on the ground (`design/run-water.md`), handed to [`crate::WorldRenderer::set_runoff`]
+//! and drawn over the height field as two things: the water, a sheet over every cell that holds
+//! 5 mm deep or more which ends where its surface crosses the ground, so a pond's shoreline
+//! follows the ground and not the layer's squares; and the soaked ground, darkened in bands
+//! whose edges follow the soak the same way. A film too thin to draw is only the damp it
+//! leaves. The terrain itself is not moved: the layer is the running world's, and the document
+//! keeps it only when a session keeps the result.
+//!
+//! Where the water meets the ground, a cell is cut into sub-cells ([`shore_divisions`]) and
+//! the sheet is the part of them under the surface, found by marching squares on the samples:
+//! the crossing on an edge depends on that edge's two samples alone, so neighbouring sub-cells
+//! and cells meet without a gap. A cell wholly under the surface is one quad. A dry cell next
+//! to a wet one gets the part of the sheet that crosses it and joins its wet neighbour's: a
+//! pond's waterline runs through those cells. A dry cell whose centre lies under the surface
+//! is where the water has not arrived, and is left alone. A cell that holds only a film is the
+//! edge of the open water beside it, and no water on its own.
+
+use crate::mesh::MeshData;
+use gamecraft_sim::RunoffView;
+use gamecraft_world::{Entity, HeightField, Road, World};
+use std::sync::Arc;
+use visioncraft_render as vc;
+
+/// How far the water lies above the ground (or the road it is on) a cell's depth gives,
+/// metres: clear of the height field's triangles between two of its points.
+pub const LIFT_M: f64 = 0.004;
+
+/// How far above the ground a road's surface may lie for the layer to be laid on it, metres:
+/// a road is lifted up to a metre (`road.lift_m`'s range), and water under one lifted to the
+/// metre, a bridge, stays on the ground.
+pub const ROAD_MAX_LIFT_M: f64 = 0.95;
+
+/// From what depth a cell is drawn as water, metres: a thinner film shows only as the damp
+/// ground under it.
+pub const DRAW_AT_M: f64 = 0.005;
+
+/// The lower bound of each band of soaked ground, metres of wetness (0 to 1). The bands lie
+/// one over the other: the ground is in every band whose bound its soak is over.
+pub const DAMP_BANDS: [f64; 2] = [0.1, 0.5];
+
+/// How dark the soaked ground is where all the bands up to and including band `i` lie over
+/// it, 0 to 1: a darkening of whatever is drawn under it. The bands stack, and each is drawn
+/// with the share that brings the stack to this ([`damp_material`]).
+pub const DAMP_ALPHAS: [f32; 2] = [0.22, 0.4];
+
+/// The colour of damp ground, linear: the ground's own, darkened, a little towards brown.
+pub const DAMP_COLOUR: [f32; 3] = [0.012, 0.009, 0.006];
+
+/// The colour of the water of a puddle, linear: the ponds' own, and how much of the ground
+/// shows through it: a puddle is centimetres deep, the ground is seen through it.
+pub const WATER_COLOUR: [f32; 3] = [0.004, 0.026, 0.075];
+pub const WATER_ALPHA: f32 = 0.5;
+
+/// How finely a cell is cut where its water meets the ground: a sample every
+/// [`SHORE_SAMPLE_M`] along the cell's side ([`shore_divisions`]). Inside a sub-cell the
+/// waterline is a straight crossing, so a shore is read to about that distance.
+pub const SHORE_SAMPLE_M: f64 = 1.0;
+/// At most this many samples to a side of a cell, however wide the cell.
+pub const SHORE_MAX_DIVISIONS: usize = 8;
+
+/// The sub-cells to a side of a cell of `cell_m` metres: one sample every [`SHORE_SAMPLE_M`],
+/// at least one and at most [`SHORE_MAX_DIVISIONS`]; one for a size that is not a number.
+pub fn shore_divisions(cell_m: f64) -> usize {
+    let wanted = (cell_m / SHORE_SAMPLE_M).ceil();
+    if !(cell_m.is_finite() && wanted.is_finite() && wanted >= 1.0) {
+        return 1;
+    }
+    (wanted as usize).clamp(1, SHORE_MAX_DIVISIONS)
+}
+
+/// The meshes of the water layer: the water, and one mesh per band of damp ground.
+pub struct RunoffMeshes {
+    /// The sheet of the water, empty where no cell holds enough.
+    pub water: MeshData,
+    /// Each band of damp ground, empty where no cell falls in it.
+    pub damp: Vec<MeshData>,
+    /// How many cells are drawn as water, and how many as damp ground.
+    pub water_cells: usize,
+    pub damp_cells: usize,
+    /// How many dry cells carry a piece of the shore: the part of a wet neighbour's sheet
+    /// that crosses them.
+    pub shore_cells: usize,
+}
+
+impl RunoffMeshes {
+    /// How many triangles the layer is.
+    pub fn triangles(&self) -> usize {
+        let water = self.water.indices.len() / 3;
+        water + self.damp.iter().map(|m| m.indices.len() / 3).sum::<usize>()
+    }
+}
+
+/// The band a cell `wetness` soaked is drawn in: the highest whose bound it is over.
+pub fn damp_band_of(wetness: f64) -> usize {
+    let mut band = 0;
+    for (i, edge) in DAMP_BANDS.iter().enumerate().skip(1) {
+        if wetness >= *edge {
+            band = i;
+        }
+    }
+    band
+}
+
+fn empty_mesh() -> MeshData {
+    MeshData {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uvs: None,
+        indices: Vec::new(),
+    }
+}
+
+/// The ground the layer is laid on: the height field, and the roads over it, whose surface
+/// stands where a road is ([`raycast_roads`]: the ground under it lifted by the road's offset,
+/// sunk in its ruts).
+pub struct Ground<'a> {
+    /// The height field of the terrain as the host has it.
+    pub field: &'a HeightField,
+    /// Every road of the world, each with the entity it is on.
+    pub roads: &'a [(&'a Entity, &'a Road)],
+}
+
+impl Ground<'_> {
+    /// The height of the ground at `x`, `z`: a road's surface where one lies there (lifted at
+    /// most [`ROAD_MAX_LIFT_M`]), else the height field's; `None` off the terrain.
+    pub fn height_at(&self, x: f64, z: f64) -> Option<f64> {
+        let ground = self.field.height_at(x, z).filter(|h| h.is_finite())?;
+        if self.roads.is_empty() {
+            return Some(ground);
+        }
+        let top = ground + ROAD_MAX_LIFT_M;
+        let hit = gamecraft_world::raycast_roads(
+            self.field,
+            self.roads,
+            [x, top, z],
+            [0.0, -1.0, 0.0],
+            2.0 * ROAD_MAX_LIFT_M,
+        );
+        Some(match hit {
+            Some((along, _)) => (top - along).max(ground),
+            None => ground,
+        })
+    }
+}
+
+/// A cell of the layer as [`meshes_over`] lays it: where it is, the ground under its centre,
+/// its level (that ground plus its depth), its depth and its soak.
+#[derive(Clone, Copy)]
+struct Held {
+    cell: [i64; 2],
+    centre: f64,
+    level: f64,
+    depth_m: f64,
+    wetness: f64,
+}
+
+/// The cells of `view` over `ground` that have a finite depth and soak and whose centre lies
+/// on the terrain, in the order of their index (the order [`surface_level`] looks cells up
+/// in). A cell's level is the ground under its centre as the host has it, plus its depth.
+fn held<'a>(view: &'a RunoffView, ground: &'a Ground<'_>) -> impl Iterator<Item = Held> + 'a {
+    let half = 0.5 * view.cell_m;
+    view.cells.iter().filter_map(move |cell| {
+        if !(cell.depth_m.is_finite() && cell.wetness.is_finite() && cell.depth_m >= 0.0) {
+            return None;
+        }
+        let x = cell.cell[0] as f64 * view.cell_m + half;
+        let z = cell.cell[1] as f64 * view.cell_m + half;
+        let centre = ground.height_at(x, z).filter(|h| h.is_finite())?;
+        let depth = cell.depth_m;
+        Some(Held {
+            cell: cell.cell,
+            centre,
+            level: centre + depth,
+            depth_m: depth,
+            wetness: cell.wetness,
+        })
+    })
+}
+
+/// The grid nodes at the corners of a cell, in the order its quad's corners are drawn: (x0,
+/// z0), (x0, z1), (x1, z1), (x1, z0).
+fn nodes(cell: [i64; 2]) -> [[i64; 2]; 4] {
+    let [x, z] = cell;
+    [
+        [x, z],
+        [x, z.saturating_add(1)],
+        [x.saturating_add(1), z.saturating_add(1)],
+        [x.saturating_add(1), z],
+    ]
+}
+
+/// The cells of `held` around the grid node `node`, which is a corner of each.
+fn around<'a>(held: &'a [Held], node: [i64; 2]) -> impl Iterator<Item = Held> + 'a {
+    [-1, 0].into_iter().flat_map(move |dz| {
+        [-1, 0].into_iter().filter_map(move |dx| {
+            let cell = [node[0] + dx, node[1] + dz];
+            held.binary_search_by(|h| h.cell.cmp(&cell))
+                .ok()
+                .and_then(|at| held.get(at).copied())
+        })
+    })
+}
+
+/// The water's surface at the grid node `node` of the layer's grid: the mean of the levels of
+/// the cells that hold water around it (the node is a corner of each), and of `own` where it
+/// is a corner of no other. Water stands at one level over a pond, so the cells of a pond
+/// give every shared corner the same height and the pond is one surface without a seam.
+fn surface_level(held: &[Held], node: [i64; 2], own: f64) -> f64 {
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for h in around(held, node) {
+        if h.depth_m > 0.0 {
+            sum += h.level;
+            count += 1;
+        }
+    }
+    if count > 0 { sum / count as f64 } else { own }
+}
+
+/// The soak at the grid node `node`: the mean of the soak of the cells the layer holds around
+/// it, and of `own` where it holds none.
+fn wetness_at(held: &[Held], node: [i64; 2], own: f64) -> f64 {
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for h in around(held, node) {
+        sum += h.wetness;
+        count += 1;
+    }
+    if count > 0 { sum / count as f64 } else { own }
+}
+
+/// The height of a corner of a cell's quad from the ground under the corner, the ground under
+/// the cell's centre and the corner's node on the layer's grid, metres.
+type Corner<'a> = dyn Fn(f64, [i64; 2]) -> f64 + 'a;
+
+/// Adds one quad to `mesh`: the cell's square, each corner where `corner` says of the ground
+/// under it and its node (a corner off the terrain takes the height of the cell's centre, so a
+/// cell at the edge is drawn whole).
+fn quad(
+    mesh: &mut MeshData,
+    cell: Held,
+    cell_m: f64,
+    corner: &Corner<'_>,
+    ground: &Ground<'_>,
+) -> bool {
+    let x0 = cell.cell[0] as f64 * cell_m;
+    let z0 = cell.cell[1] as f64 * cell_m;
+    let (x1, z1) = (x0 + cell_m, z0 + cell_m);
+    let corners = [(x0, z0), (x0, z1), (x1, z1), (x1, z0)];
+    let nodes = nodes(cell.cell);
+    let mut positions = Vec::with_capacity(4);
+    for ((x, z), node) in corners.into_iter().zip(nodes) {
+        let under = ground
+            .height_at(x, z)
+            .filter(|h| h.is_finite())
+            .unwrap_or(cell.centre);
+        let y = corner(under, node);
+        if !y.is_finite() {
+            return false;
+        }
+        positions.push([x, y, z]);
+    }
+    let Ok(base) = u32::try_from(mesh.positions.len()) else {
+        return false;
+    };
+    let Some(top) = base.checked_add(3) else {
+        return false;
+    };
+    for p in positions {
+        mesh.positions.push([p[0] as f32, p[1] as f32, p[2] as f32]);
+    }
+    mesh.normals.extend([[0.0, 1.0, 0.0]; 4]);
+    mesh.indices
+        .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, top]);
+    true
+}
+
+/// A cell's square cut into `n` by `n` sub-cells, with the ground at every sample.
+struct Field {
+    n: usize,
+    /// The cell's corner of the smallest coordinates.
+    x0: f64,
+    z0: f64,
+    side: f64,
+    /// The ground at each sample, row by row (z), then along x; a sample off the terrain
+    /// takes the ground under the cell's centre, as the cell's quad would.
+    ground: Vec<f64>,
+}
+
+impl Field {
+    /// The field of the cell of `cell`, cut `n` to a side, with the ground at every sample
+    /// from `ground_at` of the sample's place in the cell (`u`, `v`, 0 to 1) and in the
+    /// world (`x`, `z`).
+    fn over(
+        cell: Held,
+        cell_m: f64,
+        n: usize,
+        ground_at: impl Fn(f64, f64, f64, f64) -> f64,
+    ) -> Field {
+        let x0 = cell.cell[0] as f64 * cell_m;
+        let z0 = cell.cell[1] as f64 * cell_m;
+        let count = (n + 1) * (n + 1);
+        let mut values = Vec::with_capacity(count);
+        for j in 0..=n {
+            for i in 0..=n {
+                let [x, z] = place(x0, z0, cell_m, n, i, j);
+                values.push(ground_at(
+                    i as f64 / n.max(1) as f64,
+                    j as f64 / n.max(1) as f64,
+                    x,
+                    z,
+                ));
+            }
+        }
+        Field {
+            n,
+            x0,
+            z0,
+            side: cell_m,
+            ground: values,
+        }
+    }
+
+    /// The field read from the ground at every sample; a sample off the terrain takes the
+    /// ground under the cell's centre, as the cell's quad would.
+    fn sampled(cell: Held, cell_m: f64, n: usize, ground: &Ground<'_>) -> Field {
+        Field::over(cell, cell_m, n, |_, _, x, z| {
+            ground
+                .height_at(x, z)
+                .filter(|h| h.is_finite())
+                .unwrap_or(cell.centre)
+        })
+    }
+
+    /// The field read at the cell's corners only, as its quad is: every sample lies on the
+    /// bilinear surface through the four corners' heights.
+    fn corners(cell: Held, cell_m: f64, n: usize, ground: &Ground<'_>) -> Field {
+        let x0 = cell.cell[0] as f64 * cell_m;
+        let z0 = cell.cell[1] as f64 * cell_m;
+        let (x1, z1) = (x0 + cell_m, z0 + cell_m);
+        let corners: [f64; 4] = [(x0, z0), (x0, z1), (x1, z1), (x1, z0)].map(|(x, z)| {
+            ground
+                .height_at(x, z)
+                .filter(|h| h.is_finite())
+                .unwrap_or(cell.centre)
+        });
+        Field::over(cell, cell_m, n, |u, v, _, _| bilinear(corners, u, v))
+    }
+
+    /// The ground at the sample `i` along x, `j` along z.
+    fn at(&self, i: usize, j: usize) -> Option<f64> {
+        self.ground.get(j * (self.n + 1) + i).copied()
+    }
+
+    /// Where the sample `i`, `j` lies.
+    fn place(&self, i: usize, j: usize) -> [f64; 2] {
+        place(self.x0, self.z0, self.side, self.n, i, j)
+    }
+}
+
+/// Where the sample `i` along x, `j` along z lies in a cell of side `side` whose corner of the
+/// smallest coordinates is (`x0`, `z0`), cut `n` to a side.
+fn place(x0: f64, z0: f64, side: f64, n: usize, i: usize, j: usize) -> [f64; 2] {
+    let step = side / n.max(1) as f64;
+    [x0 + i as f64 * step, z0 + j as f64 * step]
+}
+
+/// What is drawn over a cell's [`Field`]: a value at every sample, drawn where it is above
+/// zero, and the height of what is drawn there.
+struct Samples<'a> {
+    field: &'a Field,
+    value: Vec<f64>,
+    height: Vec<f64>,
+    /// The surface read over the cell at every sample: the water's level, or the ground
+    /// itself for the soak. Where the sheet crosses the ground, the two meet.
+    level: Vec<f64>,
+}
+
+/// The corners' value at the share `u` along x and `v` along z of a cell.
+fn bilinear(corners: [f64; 4], u: f64, v: f64) -> f64 {
+    let [[c00, c01], [c10, c11]] = [[corners[0], corners[1]], [corners[3], corners[2]]];
+    c00 * (1.0 - u) * (1.0 - v) + c10 * u * (1.0 - v) + c01 * (1.0 - u) * v + c11 * u * v
+}
+
+/// The share of a cell's own datum in the surface read over it, at the share `t` along a
+/// side: all of it at the centre, none along the sides.
+fn tent(t: f64) -> f64 {
+    (1.0 - (2.0 * t - 1.0).abs()).max(0.0)
+}
+
+/// Whether the whole of a cell lies under the water's surface, which is `surface` at its
+/// corners and `own` under its centre ([`read`]): read at those, and at the terrain's samples
+/// inside the cell (at most [`SHORE_MAX_DIVISIONS`] to a side of them, spread over the cell
+/// where there are more). A cell wholly under is one quad: where the ground pokes through the
+/// sheet between those points, the terrain hides it. A sample off the terrain is under it.
+fn wholly_under(ground: &Ground<'_>, cell: Held, cell_m: f64, surface: [f64; 4]) -> bool {
+    let x0 = cell.cell[0] as f64 * cell_m;
+    let z0 = cell.cell[1] as f64 * cell_m;
+    let (x1, z1) = (x0 + cell_m, z0 + cell_m);
+    if !(x0.is_finite() && cell_m.is_finite() && cell_m > 0.0) {
+        return false;
+    }
+    let bump = cell.level - bilinear(surface, 0.5, 0.5);
+    let under = |x: f64, z: f64| {
+        let (u, v) = ((x - x0) / cell_m, (z - z0) / cell_m);
+        let level = bilinear(surface, u, v) + bump * tent(u) * tent(v);
+        ground.height_at(x, z).is_none_or(|g| g < level)
+    };
+    let corners = [(x0, z0), (x0, z1), (x1, z1), (x1, z0)];
+    if !corners.into_iter().all(|(x, z)| under(x, z)) {
+        return false;
+    }
+    // The terrain's samples inside the cell, where the ground is highest between the corners.
+    let spacing = ground.field.cell_m();
+    let min = ground.field.min();
+    if !(spacing.is_finite() && spacing > 0.0) {
+        return true;
+    }
+    let (cols, rows) = (ground.field.cols(), ground.field.rows());
+    let first = |from: f64, origin: f64| ((from - origin) / spacing).ceil();
+    let last = |to: f64, origin: f64, count: usize| {
+        (((to - origin) / spacing).floor()).clamp(0.0, count.saturating_sub(1) as f64)
+    };
+    let span = |first: f64, last: f64| -> Option<(usize, usize)> {
+        let first = first.clamp(0.0, f64::MAX);
+        if !(first.is_finite() && last.is_finite() && first <= last) {
+            return None;
+        }
+        Some((first as usize, last as usize))
+    };
+    let Some((col0, col1)) = span(first(x0, min[0]), last(x1, min[0], cols)) else {
+        return true;
+    };
+    let Some((row0, row1)) = span(first(z0, min[1]), last(z1, min[1], rows)) else {
+        return true;
+    };
+    let stride = |count: usize| count.div_ceil(SHORE_MAX_DIVISIONS).max(1);
+    let (step_col, step_row) = (stride(col1 - col0 + 1), stride(row1 - row0 + 1));
+    for row in (row0..=row1).step_by(step_row) {
+        for col in (col0..=col1).step_by(step_col) {
+            let (x, z) = (min[0] + col as f64 * spacing, min[1] + row as f64 * spacing);
+            if !under(x, z) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Reads a surface over a cell's [`Field`], sample by sample: the surface is the bilinear one
+/// through the cell's `corners` (in the order of [`nodes`]), met in the middle by the cell's
+/// own datum `own`. So it is continuous over the cell's sides with its neighbours', and reads
+/// each cell's own datum at its centre. Each sample yields its place `i` along x and `j` along
+/// z, the surface there and the ground under it (not a number where there is none).
+fn read(
+    field: &Field,
+    corners: [f64; 4],
+    own: f64,
+) -> impl Iterator<Item = (usize, usize, f64, f64)> + '_ {
+    let n = field.n;
+    let bump = own - bilinear(corners, 0.5, 0.5);
+    (0..=n).flat_map(move |j| {
+        (0..=n).map(move |i| {
+            let (u, v) = (i as f64 / n.max(1) as f64, j as f64 / n.max(1) as f64);
+            (
+                i,
+                j,
+                bilinear(corners, u, v) + bump * tent(u) * tent(v),
+                field.at(i, j).unwrap_or(f64::NAN),
+            )
+        })
+    })
+}
+
+impl<'a> Samples<'a> {
+    /// The water over a cell: its surface is `surface` at the corners (the water's level
+    /// there) and `own` under the centre. The value is the surface over the ground, and the
+    /// height is the sheet's: the lift over whichever is higher.
+    fn water(field: &'a Field, surface: [f64; 4], own: f64) -> Samples<'a> {
+        let mut samples = Samples {
+            field,
+            value: Vec::new(),
+            height: Vec::new(),
+            level: Vec::new(),
+        };
+        for (_, _, level, ground) in read(field, surface, own) {
+            samples.value.push(level - ground);
+            samples.height.push(level.max(ground) + LIFT_M);
+            samples.level.push(level);
+        }
+        samples
+    }
+
+    /// The soak over a cell from the band whose bound is `from`: the corners hold the soak
+    /// `corners`, the centre `own`. The value is the soak over the bound, and the height the
+    /// ground's, with the lift.
+    fn soak(field: &'a Field, corners: [f64; 4], own: f64, from: f64) -> Samples<'a> {
+        let mut samples = Samples {
+            field,
+            value: Vec::new(),
+            height: Vec::new(),
+            level: Vec::new(),
+        };
+        for (_, _, soak, ground) in read(field, corners, own) {
+            samples.value.push(soak - from);
+            samples.height.push(ground + LIFT_M);
+            samples.level.push(ground);
+        }
+        samples
+    }
+
+    /// Which samples are under what is drawn.
+    fn mask(&self) -> Vec<bool> {
+        self.value.iter().map(|v| *v > 0.0).collect()
+    }
+}
+
+/// A sub-cell of a [`Field`]: where its four corners' samples are.
+#[derive(Clone, Copy)]
+struct SubCell {
+    i: usize,
+    j: usize,
+    /// The samples in a row of the field.
+    line: usize,
+}
+
+impl SubCell {
+    /// The sample at corner `k` of the sub-cell (0: (i, j), 1: (i, j+1), 2: (i+1, j+1),
+    /// 3: (i+1, j)); `k` counts round.
+    fn sample(self, k: usize) -> Option<usize> {
+        let (ci, cj) = match k % 4 {
+            0 => (self.i, self.j),
+            1 => (self.i, self.j + 1),
+            2 => (self.i + 1, self.j + 1),
+            _ => (self.i + 1, self.j),
+        };
+        cj.checked_mul(self.line).and_then(|at| at.checked_add(ci))
+    }
+}
+
+fn is_wet(mask: &[bool], at: usize) -> bool {
+    mask.get(at).copied().unwrap_or(false)
+}
+
+/// Where what is drawn crosses the edge between the samples `a` and `b` of `samples`, one of
+/// them wet and the other dry: the straight crossing between their values, in the same place
+/// from whichever side the edge is met. `None` where their values give no crossing, or where
+/// it falls on the wet sample, which then stands for it.
+fn crossing(samples: &Samples<'_>, mask: &[bool], a: usize, b: usize) -> Option<[f64; 3]> {
+    let (wa, wb) = (is_wet(mask, a), is_wet(mask, b));
+    let (from, to) = if wa && !wb {
+        (a, b)
+    } else if wb && !wa {
+        (b, a)
+    } else {
+        return None;
+    };
+    let v_from = samples.value.get(from).copied()?;
+    let v_to = samples.value.get(to).copied()?;
+    let t = v_from / (v_from - v_to);
+    if !(t.is_finite() && t > 0.0 && t <= 1.0) {
+        return None;
+    }
+    let line = samples.field.n + 1;
+    let [xa, za] = samples.field.place(from % line, from / line);
+    let [xb, zb] = samples.field.place(to % line, to / line);
+    // Where the sheet meets the ground, the surface and the ground are one height there:
+    // each read along the edge, not the corners' (the higher of the two at a dry one).
+    let (l_from, l_to) = (
+        samples.level.get(from).copied()?,
+        samples.level.get(to).copied()?,
+    );
+    let (g_from, g_to) = (
+        samples.field.ground.get(from).copied()?,
+        samples.field.ground.get(to).copied()?,
+    );
+    let level = l_from + t * (l_to - l_from);
+    let ground = g_from + t * (g_to - g_from);
+    Some([
+        xa + t * (xb - xa),
+        level.max(ground) + LIFT_M,
+        za + t * (zb - za),
+    ])
+}
+
+/// Draws over `mesh` the part of the cell of `samples` whose samples are in `mask`, by
+/// marching squares on its sub-cells: around every wet corner, the polygon of its corners and
+/// the crossings on the edges out of it, as a fan. A sub-cell with wet corners across each
+/// other is two parts when its middle is dry, and one when it is not.
+fn contour(mesh: &mut MeshData, samples: &Samples<'_>, mask: &[bool]) {
+    let n = samples.field.n;
+    let line = n + 1;
+    let point = |at: usize| -> Option<[f64; 3]> {
+        let [x, z] = samples.field.place(at % line, at / line);
+        Some([x, samples.height.get(at).copied()?, z])
+    };
+    for j in 0..n {
+        for i in 0..n {
+            let sub = SubCell { i, j, line };
+            let sample = |k: usize| sub.sample(k);
+            let wet = |k: usize| sample(k).is_some_and(|at| is_wet(mask, at));
+            let point = |k: usize| sample(k).and_then(point);
+            let crossing = |k: usize| {
+                sample(k).and_then(|a| sample(k + 1).and_then(|b| crossing(samples, mask, a, b)))
+            };
+            let corners = (0..4).filter(|k| wet(*k)).collect::<Vec<usize>>();
+            let Some(first) = corners.first().copied() else {
+                continue;
+            };
+            let across =
+                corners.len() == 2 && (first + 2) % 4 == corners.get(1).copied().unwrap_or(first);
+            if across {
+                // Across: one part when the middle is wet, two when it is dry.
+                let middle = (0..4)
+                    .filter_map(|k| sample(k).and_then(|at| samples.value.get(at).copied()))
+                    .sum::<f64>()
+                    / 4.0;
+                if middle <= 0.0 {
+                    for k in corners {
+                        let part: Vec<[f64; 3]> = [point(k), crossing(k), crossing(k + 3)]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                        fan(mesh, &part);
+                    }
+                    continue;
+                }
+            }
+            let mut poly = Vec::with_capacity(6);
+            for step in 0..4 {
+                let k = (first + step) % 4;
+                if wet(k) {
+                    poly.push(point(k));
+                    if !wet(k + 1) {
+                        poly.push(crossing(k));
+                    }
+                } else if wet(k + 1) {
+                    poly.push(crossing(k));
+                }
+            }
+            fan(mesh, &poly.iter().flatten().copied().collect::<Vec<_>>());
+        }
+    }
+}
+
+/// Adds triangles over the polygon `poly` to `mesh`, as a fan from its first corner, wound as
+/// [`quad`] winds its corners; fewer than three points, or one that is not a number, draws
+/// nothing.
+fn fan(mesh: &mut MeshData, poly: &[[f64; 3]]) {
+    if poly.len() < 3 || poly.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
+        return;
+    }
+    let Ok(base) = u32::try_from(mesh.positions.len()) else {
+        return;
+    };
+    for p in poly {
+        mesh.positions.push([p[0] as f32, p[1] as f32, p[2] as f32]);
+        mesh.normals.push([0.0, 1.0, 0.0]);
+    }
+    // A triangle from the first corner to every pair of neighbours after it.
+    for k in 2..poly.len() {
+        let (Ok(k), Ok(before)) = (u32::try_from(k), u32::try_from(k - 1)) else {
+            return;
+        };
+        let (Some(here), Some(previous)) = (base.checked_add(k), base.checked_add(before)) else {
+            return;
+        };
+        mesh.indices.extend_from_slice(&[base, previous, here]);
+    }
+}
+
+/// The samples of a dry cell whose value is above zero (where the sheet could lie) and that
+/// join the sheet of the wet cells beside it: a flood over the samples above zero, from those
+/// on the sides in `sides` (west, north, east, south), through the edges of the sub-cells and
+/// through their middles where they are wet. The result is which samples lie under the piece
+/// of sheet.
+fn joined(field: &Field, value: &[f64], sides: &[bool; 4]) -> Vec<bool> {
+    let n = field.n;
+    let line = n + 1;
+    let above = |at: usize| value.get(at).copied().unwrap_or(0.0) > 0.0;
+    let mut reached = vec![false; line * line];
+    let mut queue: Vec<usize> = Vec::new();
+    let reach = |at: usize, reached: &mut Vec<bool>, queue: &mut Vec<usize>| {
+        if let Some(r) = reached.get_mut(at)
+            && !*r
+            && above(at)
+        {
+            *r = true;
+            queue.push(at);
+        }
+    };
+    for (k, side) in sides.iter().enumerate() {
+        if !*side {
+            continue;
+        }
+        for s in 0..=n {
+            // West: i = 0; north: j = n; east: i = n; south: j = 0.
+            let (i, j) = match k {
+                0 => (0, s),
+                1 => (s, n),
+                2 => (n, s),
+                _ => (s, 0),
+            };
+            reach(j * line + i, &mut reached, &mut queue);
+        }
+    }
+    while let Some(at) = queue.pop() {
+        let (i, j) = (at % line, at / line);
+        for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let (Some(ni), Some(nj)) = (i.checked_add_signed(di), j.checked_add_signed(dj)) else {
+                continue;
+            };
+            if ni <= n && nj <= n {
+                reach(nj * line + ni, &mut reached, &mut queue);
+            }
+        }
+        // Through the middle of each sub-cell the sample is a corner of, where the middle is
+        // not dry between the two.
+        for (si, sj) in [
+            (i.checked_sub(1), Some(j)),
+            (Some(i), j.checked_sub(1)),
+            (i.checked_sub(1), j.checked_sub(1)),
+            (Some(i), Some(j)),
+        ] {
+            let (Some(si), Some(sj)) = (si, sj) else {
+                continue;
+            };
+            if si >= n || sj >= n {
+                continue;
+            }
+            let sub = SubCell { i: si, j: sj, line };
+            let here = match (i - si, j - sj) {
+                (0, 0) => 0,
+                (0, 1) => 1,
+                (1, 1) => 2,
+                _ => 3,
+            };
+            let corner = |k: usize| sub.sample(k);
+            let Some(over) = corner(here + 2) else {
+                continue;
+            };
+            let middle = (0..4)
+                .filter_map(|k| corner(k).and_then(|at| value.get(at).copied()))
+                .sum::<f64>()
+                / 4.0;
+            let open = middle > 0.0
+                || [here + 1, here + 3]
+                    .iter()
+                    .any(|k| corner(*k).is_some_and(above));
+            if open {
+                reach(over, &mut reached, &mut queue);
+            }
+        }
+    }
+    reached
+}
+
+/// The neighbours of a cell on its four sides: west, north, east, south.
+const SIDES: [[i64; 2]; 4] = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+
+/// The mean of the values, where there are any.
+fn mean(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    Some(values.iter().sum::<f64>() / values.len() as f64)
+}
+
+/// The meshes of the layer as `view` holds it over `field`, its roads under it: the water from
+/// [`DRAW_AT_M`] deep, a sheet that ends where its surface crosses the ground; and the damp
+/// ground where the soak is at least the first band's (a cell with water included), in bands
+/// that end where the soak crosses their bounds. A cell that holds too little water and is not
+/// soaked is not drawn.
+pub fn meshes_over(
+    view: &RunoffView,
+    field: &HeightField,
+    roads: &[(&Entity, &Road)],
+) -> RunoffMeshes {
+    let ground = Ground { field, roads };
+    let mut cells: Vec<Held> = held(view, &ground).collect();
+    cells.sort_by_key(|h| h.cell);
+    let cells = cells.as_slice();
+    let n = shore_divisions(view.cell_m);
+    let damp_from = DAMP_BANDS.first().copied().unwrap_or(1.0);
+    let held_at = |cell: [i64; 2]| {
+        cells
+            .binary_search_by(|h| h.cell.cmp(&cell))
+            .ok()
+            .and_then(|at| cells.get(at).copied())
+    };
+    let drawn = |cell: [i64; 2]| held_at(cell).is_some_and(|h| h.depth_m >= DRAW_AT_M);
+    let mut water = empty_mesh();
+    let mut damp: Vec<MeshData> = DAMP_ALPHAS.iter().map(|_| empty_mesh()).collect();
+    // The dry cells next to a drawn one, with their own sides they touch it on.
+    let mut ring: Vec<([i64; 2], u8)> = Vec::new();
+    let (mut water_cells, mut damp_cells) = (0, 0);
+    for cell in cells {
+        let wants_water = cell.depth_m >= DRAW_AT_M;
+        let grid_nodes = nodes(cell.cell);
+        if wants_water {
+            water_cells += 1;
+            let surface: [f64; 4] = grid_nodes.map(|node| surface_level(cells, node, cell.level));
+            if wholly_under(&ground, *cell, view.cell_m, surface) {
+                quad(
+                    &mut water,
+                    *cell,
+                    view.cell_m,
+                    &|under, node| surface_level(cells, node, cell.level).max(under) + LIFT_M,
+                    &ground,
+                );
+            } else {
+                // The shore runs through this cell: its ground is read at every sample.
+                let grid = Field::sampled(*cell, view.cell_m, n, &ground);
+                let samples = Samples::water(&grid, surface, cell.level);
+                let mask = samples.mask();
+                if mask.iter().any(|&m| m) {
+                    contour(&mut water, &samples, &mask);
+                }
+            }
+            for (k, step) in SIDES.iter().enumerate() {
+                let next = [
+                    cell.cell[0].saturating_add(step[0]),
+                    cell.cell[1].saturating_add(step[1]),
+                ];
+                if !drawn(next) {
+                    // Joined through the side the two share, which is the neighbour's
+                    // opposite: its east, when this cell's west looks at it.
+                    ring.push((next, 1u8 << ((k + 2) % 4)));
+                }
+            }
+        }
+        if cell.wetness >= damp_from {
+            damp_cells += 1;
+        }
+        // The bands are read over every held cell, not the soaked ones only: the soak at a
+        // cell's corners is the mean with the cells around it, so a band runs into the cells
+        // beside the soaked ones. The surface read over a cell lies between its lowest and
+        // its highest of corners and centre, so a band under all of them has nothing here and
+        // one under none of them covers the cell.
+        let soak: [f64; 4] = grid_nodes.map(|node| wetness_at(cells, node, cell.wetness));
+        let lowest = soak
+            .iter()
+            .copied()
+            .chain([cell.wetness])
+            .fold(f64::INFINITY, f64::min);
+        let highest = soak
+            .iter()
+            .copied()
+            .chain([cell.wetness])
+            .fold(f64::NEG_INFINITY, f64::max);
+        if highest >= damp_from {
+            let grid = Field::corners(*cell, view.cell_m, n, &ground);
+            for (band, mesh) in damp.iter_mut().enumerate() {
+                let Some(from) = DAMP_BANDS.get(band).copied() else {
+                    continue;
+                };
+                if highest < from {
+                    continue;
+                }
+                if lowest > from {
+                    quad(
+                        mesh,
+                        *cell,
+                        view.cell_m,
+                        &|under, _| under + LIFT_M,
+                        &ground,
+                    );
+                    continue;
+                }
+                let samples = Samples::soak(&grid, soak, cell.wetness, from);
+                let mask = samples.mask();
+                if mask.iter().any(|&m| m) {
+                    contour(mesh, &samples, &mask);
+                }
+            }
+        }
+    }
+    // The shore: the piece of a wet neighbour's sheet that crosses each dry cell of the ring
+    // and joins it. The cells are visited in order, a cell's sides joined.
+    ring.sort_by_key(|(cell, _)| *cell);
+    let mut shore_cells = 0;
+    let mut at = 0;
+    while let Some((cell, mut sides)) = ring.get(at).copied() {
+        let mut next = at + 1;
+        while ring.get(next).is_some_and(|(c, _)| *c == cell) {
+            sides |= ring.get(next).map_or(0, |(_, s)| *s);
+            next += 1;
+        }
+        at = next;
+        // The ground under its centre, as a held cell would have it.
+        let half = 0.5 * view.cell_m;
+        let x = cell[0] as f64 * view.cell_m + half;
+        let z = cell[1] as f64 * view.cell_m + half;
+        let Some(centre) = ground.height_at(x, z).filter(|h| h.is_finite()) else {
+            continue;
+        };
+        // The levels of the drawn cells it touches: the surface beside a bank.
+        let levels: Vec<f64> = SIDES
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| sides & (1 << *k) != 0)
+            .filter_map(|(_, step)| {
+                held_at([
+                    cell[0].saturating_add(step[0]),
+                    cell[1].saturating_add(step[1]),
+                ])
+            })
+            .filter(|h| h.depth_m >= DRAW_AT_M)
+            .map(|h| h.level)
+            .collect();
+        // A cell that holds a film too thin to draw by itself is the edge of the open water
+        // beside it: its water is read like any cell's. A cell that holds nothing is a bank
+        // the water laps only where its centre is over the surface beside it; one whose centre
+        // is under that surface has not received the water that would stand there (a pond
+        // still filling, a film kept to its course), and gets none.
+        let (held, own) = match held_at(cell).filter(|h| h.depth_m > 0.0) {
+            Some(film) => (film, film.level),
+            None => {
+                let Some(own) = mean(&levels).filter(|own| *own <= centre) else {
+                    continue;
+                };
+                (
+                    Held {
+                        cell,
+                        centre,
+                        level: own,
+                        depth_m: 0.0,
+                        wetness: 0.0,
+                    },
+                    own,
+                )
+            }
+        };
+        let grid = Field::sampled(held, view.cell_m, n, &ground);
+        let surface: [f64; 4] = nodes(cell).map(|node| surface_level(cells, node, own));
+        let samples = Samples::water(&grid, surface, own);
+        let open: [bool; 4] = std::array::from_fn(|k| (sides >> k) & 1 == 1);
+        let mask = joined(&grid, &samples.value, &open);
+        if mask.iter().any(|&m| m) {
+            contour(&mut water, &samples, &mask);
+            shore_cells += 1;
+        }
+    }
+    RunoffMeshes {
+        water,
+        damp,
+        water_cells,
+        damp_cells,
+        shore_cells,
+    }
+}
+
+/// [`meshes_over`] over a ground without roads.
+pub fn meshes(view: &RunoffView, field: &HeightField) -> RunoffMeshes {
+    meshes_over(view, field, &[])
+}
+
+/// The water the document keeps (`runoff.cells`), as [`meshes`] reads it: `None` where the
+/// document keeps none. The view's `level_m` is the depth (the renderer lays the water on the
+/// height field itself) and its `revision` is a fingerprint of the cells, so a renderer makes
+/// its picture again when they change.
+pub fn document_view(world: &World) -> Option<Arc<gamecraft_sim::RunoffView>> {
+    let kept = world.runoff.as_ref().filter(|k| !k.cells.is_empty())?;
+    let cells: Box<[gamecraft_sim::RunoffViewCell]> = kept
+        .cells
+        .iter()
+        .map(|cell| gamecraft_sim::RunoffViewCell {
+            cell: cell.cell,
+            level_m: cell.depth_m,
+            depth_m: cell.depth_m,
+            wetness: cell.wetness,
+        })
+        .collect();
+    let mut revision = 0xcbf2_9ce4_8422_2325_u64;
+    for cell in cells.iter() {
+        for bits in [
+            cell.cell[0] as u64,
+            cell.cell[1] as u64,
+            cell.depth_m.to_bits(),
+            cell.wetness.to_bits(),
+        ] {
+            revision = (revision ^ bits).wrapping_mul(0x1000_0000_01b3);
+        }
+    }
+    Some(Arc::new(RunoffView {
+        cell_m: kept.cell_size(),
+        revision,
+        cells,
+    }))
+}
+
+/// The material of the water: VisionCraft's water, translucent, so the ground shows through a
+/// puddle.
+pub fn water_material() -> vc::Material {
+    vc::Material {
+        base_color: [
+            WATER_COLOUR[0],
+            WATER_COLOUR[1],
+            WATER_COLOUR[2],
+            WATER_ALPHA,
+        ],
+        roughness: 0.05,
+        surface: vc::Surface::Water,
+        ..vc::Material::default()
+    }
+}
+
+/// The material of band `band` of damp ground: its darkening, as opaque as the band's share
+/// of the stack of bands over the same ground makes it ([`DAMP_ALPHAS`]), blended, smoother
+/// than dry ground.
+pub fn damp_material(band: usize) -> vc::Material {
+    let dark = DAMP_ALPHAS.get(band).copied().unwrap_or(1.0);
+    let under = band
+        .checked_sub(1)
+        .and_then(|b| DAMP_ALPHAS.get(b).copied())
+        .unwrap_or(0.0);
+    let alpha = if under < 1.0 {
+        ((dark - under) / (1.0 - under)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    vc::Material {
+        base_color: [DAMP_COLOUR[0], DAMP_COLOUR[1], DAMP_COLOUR[2], alpha],
+        metallic: 0.0,
+        roughness: 0.45,
+        alpha_mode: vc::AlphaMode::Blend,
+        double_sided: false,
+        puddles: false,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_sim::RunoffViewCell;
+
+    /// A flat height field, 64 m square at y = 0, sampled every 2 m.
+    fn flat() -> HeightField {
+        gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .unwrap()
+    }
+
+    fn view(cells: Vec<RunoffViewCell>) -> RunoffView {
+        RunoffView {
+            cell_m: 4.0,
+            revision: 0,
+            cells: cells.into_boxed_slice(),
+        }
+    }
+
+    fn cell(ix: i64, iz: i64, depth_m: f64, wetness: f64) -> RunoffViewCell {
+        RunoffViewCell {
+            cell: [ix, iz],
+            level_m: depth_m,
+            depth_m,
+            wetness,
+        }
+    }
+
+    #[test]
+    fn water_is_drawn_from_five_millimetres_and_damp_ground_from_a_tenth() {
+        let field = flat();
+        let meshes = meshes(
+            &view(vec![
+                cell(0, 0, 0.05, 0.0),
+                cell(1, 0, 0.004, 0.3),
+                cell(2, 0, 0.0, 0.6),
+                cell(3, 0, 0.0, 0.05),
+                cell(0, 1, 0.2, 0.7),
+            ]),
+            &field,
+        );
+        assert_eq!(meshes.water_cells, 2);
+        assert_eq!(meshes.damp_cells, 3);
+        // The bands lie one over the other and end where the soak, read at each cell's centre
+        // and at the mean of the cells around each corner, crosses their bounds: a cell soaked
+        // to 0.6 next to drier ones is dark at its centre and light at its dry corner, and a
+        // cell soaked to 0.3 is light only.
+        let (light, dark) = (meshes.damp.first().unwrap(), meshes.damp.get(1).unwrap());
+        for at in [[6.0, 2.0], [10.0, 2.0], [2.0, 6.0], [11.9, 3.9], [3.5, 3.5]] {
+            assert!(covers(light, at[0], at[1]), "the light band misses {at:?}");
+        }
+        for at in [[14.0, 2.0], [0.5, 0.5]] {
+            assert!(!covers(light, at[0], at[1]), "the light band covers {at:?}");
+        }
+        // Dark around the centres of the cells soaked over half, not towards their drier
+        // corners.
+        for at in [[9.0, 2.0], [10.0, 2.0], [2.0, 6.0], [3.9, 6.0]] {
+            assert!(covers(dark, at[0], at[1]), "the dark band misses {at:?}");
+        }
+        for at in [
+            [6.0, 2.0],
+            [0.5, 4.5],
+            [3.5, 3.5],
+            [8.5, 2.0],
+            [11.9, 0.1],
+            [11.9, 3.9],
+        ] {
+            assert!(!covers(dark, at[0], at[1]), "the dark band covers {at:?}");
+        }
+        // The water of the first cell lies 5 cm and the lift above the ground at its corners.
+        let y = meshes
+            .water
+            .positions
+            .first()
+            .map(|p| p[1])
+            .unwrap_or(f32::NAN);
+        assert!((f64::from(y) - 0.05 - LIFT_M).abs() < 1e-6, "{y}");
+        let first = meshes.water.positions.first().map(|p| [p[0], p[2]]);
+        assert_eq!(first, Some([0.0, 0.0]));
+        // The cell with 4 mm beside the puddle draws no film of its own, but it holds water
+        // under the puddle's surface: it is the puddle's edge, covered by the surface read
+        // over it (the mean with the puddle at the shared corners, its own level between).
+        assert_eq!(meshes.shore_cells, 1);
+        assert!(
+            covers(&meshes.water, 6.0, 2.0),
+            "the puddle's edge is not drawn"
+        );
+        assert!(
+            !covers(&meshes.water, 10.0, 2.0),
+            "water in the dry cell beyond"
+        );
+    }
+
+    #[test]
+    fn a_cell_at_the_edge_is_drawn_whole_and_one_off_the_terrain_not_at_all() {
+        let field = flat();
+        // The field spans x and z from -32 to 32: cell [7, 7] runs to the edge, [8, 8] lies
+        // off it, [7, 8] has its centre off it.
+        let meshes = meshes(
+            &view(vec![
+                cell(7, 7, 0.1, 0.0),
+                cell(8, 8, 0.1, 0.0),
+                cell(7, 8, 0.1, 0.0),
+                cell(-9, 0, 0.1, 0.0),
+            ]),
+            &field,
+        );
+        assert_eq!(meshes.water_cells, 1);
+        assert_eq!(meshes.water.indices.len(), 6);
+        let ys: Vec<f32> = meshes.water.positions.iter().map(|p| p[1]).collect();
+        assert!(
+            ys.iter()
+                .all(|y| (f64::from(*y) - 0.1 - LIFT_M).abs() < 1e-6),
+            "{ys:?}"
+        );
+    }
+
+    /// A field sloping 5 % down towards +x: 64 m square, 2 m cells, `0.05 * x` high.
+    fn slope() -> HeightField {
+        let nodes = 33;
+        let heights: Vec<f64> = (0..nodes)
+            .flat_map(|_| (0..nodes).map(|col| 0.05 * (col as f64 * 2.0 - 32.0)))
+            .collect();
+        gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: gamecraft_world::TerrainSource::Grid {
+                cols: nodes as u32,
+                rows: nodes as u32,
+                heights: heights.into(),
+            },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pond_is_one_flat_surface_and_a_film_follows_the_slope() {
+        let field = slope();
+        let mut view = view(vec![
+            // A pond: three cells along the slope (their centres 0.1 m apart on the 5 % slope,
+            // at -0.05, 0.05 and 0.15) filled to the one level of 1.45.
+            cell(-1, 0, 1.5, 1.0),
+            cell(0, 0, 1.4, 1.0),
+            cell(1, 0, 1.3, 1.0),
+            // A film running down the slope, a row away: the same depth in each, as a uniform
+            // sheet.
+            cell(-1, 3, 0.01, 0.5),
+            cell(0, 3, 0.01, 0.5),
+            cell(1, 3, 0.01, 0.5),
+        ]);
+        view.cell_m = 2.0;
+        let meshes = meshes(&view, &field);
+        assert_eq!(meshes.water_cells, 6);
+        // The height of corner `k` (0: x0 z0, 1: x0 z1, 2: x1 z1, 3: x1 z0) of the quad whose
+        // first corner is `at`.
+        let y = |at: [f64; 2], k: usize| {
+            meshes
+                .water
+                .positions
+                .chunks(4)
+                .find(|q| [f64::from(q[0][0]), f64::from(q[0][2])] == at)
+                .and_then(|q| q.get(k))
+                .map(|p| f64::from(p[1]))
+                .unwrap_or(f64::NAN)
+        };
+        // The pond: every corner of the three cells (x from -2, 0 and 2) at the one level, the
+        // lift over it.
+        let level = -0.05 + 1.5 + LIFT_M;
+        for x0 in [-2.0, 0.0, 2.0] {
+            for k in 0..4 {
+                let got = y([x0, 0.0], k);
+                assert!((got - level).abs() < 1e-5, "cell at {x0} corner {k}: {got}");
+            }
+        }
+        // The film (z from 6): each interior corner is the mean of the grounds of the cells
+        // around it, so the quad follows the ground, the depth and the lift over it: the first
+        // cell's corners at x = -2 (0.1 below its centre, with no cell to the left: its own
+        // level) and x = 0 (the grounds of the two cells around it: 0).
+        assert!((y([-2.0, 6.0], 0) - (-0.05 + 0.01 + LIFT_M)).abs() < 1e-5);
+        assert!((y([-2.0, 6.0], 2) - (0.0 + 0.01 + LIFT_M)).abs() < 1e-5);
+        assert!((y([0.0, 6.0], 0) - (0.0 + 0.01 + LIFT_M)).abs() < 1e-5);
+        assert!((y([0.0, 6.0], 2) - (0.1 + 0.01 + LIFT_M)).abs() < 1e-5);
+        // The third cell of the film ends inside it, where the ground rises over the level
+        // (at x = 3.2 along the middle): the sheet does not lie on the bank up to the cell's
+        // corner, and the cells beside it, whose centres are under its level, get no water.
+        let most = meshes
+            .water
+            .positions
+            .iter()
+            .filter(|p| f64::from(p[2]) >= 6.0)
+            .map(|p| f64::from(p[0]))
+            .fold(0.0, f64::max);
+        assert!((most - 3.2).abs() < 1e-6, "the film reaches x = {most}");
+        assert!(
+            !covers(&meshes.water, 3.8, 5.0),
+            "water in the dry cell beside the film"
+        );
+        assert_eq!(meshes.shore_cells, 0);
+    }
+
+    #[test]
+    fn water_on_a_road_lies_on_the_road_and_under_a_bridge_on_the_ground() {
+        let field = flat();
+        let mut world = World::new("lane", 1);
+        let mut road = gamecraft_world::Road::new(vec![[-32.0, 0.0], [32.0, 0.0]]);
+        road.width_m = 4.0;
+        road.lift_m = 0.1;
+        let mut bridge = gamecraft_world::Road::new(vec![[-32.0, 20.0], [32.0, 20.0]]);
+        bridge.width_m = 4.0;
+        bridge.lift_m = 1.0;
+        for road in [road, bridge] {
+            world
+                .add_entity(gamecraft_world::EntityDraft {
+                    components: vec![gamecraft_world::Component::Road(road)],
+                    ..gamecraft_world::EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let roads: Vec<(&Entity, &Road)> = world
+            .entities()
+            .filter_map(|e| Some((e, e.road()?)))
+            .collect();
+        assert_eq!(roads.len(), 2);
+        // Cells of 2 m: two with their centres on the lane (x = -1 and 1, z = 1), two with
+        // theirs on the bridge's course (z = 21), and one on the grass between.
+        let cells: Vec<RunoffViewCell> = [(-1i64, 0i64), (0, 0), (-1, 10), (0, 10), (5, 5)]
+            .into_iter()
+            .map(|(ix, iz)| cell(ix, iz, 0.06, 0.0))
+            .collect();
+        let mut view = view(cells);
+        view.cell_m = 2.0;
+        let meshes = meshes_over(&view, &field, &roads);
+        assert_eq!(meshes.water_cells, 5);
+        // The first corner's height of the quad whose first corner is `at`.
+        let y = |at: [f64; 2]| {
+            meshes
+                .water
+                .positions
+                .chunks(4)
+                .find(|q| [f64::from(q[0][0]), f64::from(q[0][2])] == at)
+                .map(|q| f64::from(q[0][1]))
+                .unwrap_or(f64::NAN)
+        };
+        // On the road: its surface (0.1) plus the depth and the lift.
+        assert!((y([-2.0, 0.0]) - 0.1 - 0.06 - LIFT_M).abs() < 1e-5);
+        assert!((y([0.0, 0.0]) - 0.1 - 0.06 - LIFT_M).abs() < 1e-5);
+        // Under the bridge (lifted to the metre): the ground.
+        assert!((y([-2.0, 20.0]) - 0.06 - LIFT_M).abs() < 1e-5);
+        assert!((y([0.0, 20.0]) - 0.06 - LIFT_M).abs() < 1e-5);
+        // On the grass.
+        assert!((y([10.0, 10.0]) - 0.06 - LIFT_M).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_document_view_follows_the_document() {
+        let mut world = World::new("field", 1);
+        assert!(document_view(&world).is_none());
+        world.runoff = Some(gamecraft_world::Runoff {
+            cell_m: Some(8.0),
+            cells: vec![gamecraft_world::RunoffCell {
+                cell: [1, 2],
+                depth_m: 0.1,
+                wetness: 0.5,
+            }],
+            ..gamecraft_world::Runoff::default()
+        });
+        let view = document_view(&world).unwrap();
+        assert_eq!(view.cell_m, 8.0);
+        assert_eq!(view.len(), 1);
+        assert_eq!(view.cells.first().map(|c| c.cell), Some([1, 2]));
+        assert_eq!(view.cells.first().map(|c| c.depth_m), Some(0.1));
+        assert_eq!(view.cells.first().map(|c| c.wetness), Some(0.5));
+        world.runoff.as_mut().unwrap().cells[0].depth_m = 0.2;
+        let moved = document_view(&world).unwrap();
+        assert_ne!(view.revision, moved.revision);
+        world.runoff.as_mut().unwrap().cells.clear();
+        assert!(document_view(&world).is_none());
+    }
+
+    #[test]
+    fn nothing_held_draws_nothing() {
+        let field = flat();
+        let meshes = meshes(&view(vec![]), &field);
+        assert_eq!(meshes.triangles(), 0);
+        assert!(meshes.water.positions.is_empty());
+        assert!(meshes.damp.iter().all(|m| m.positions.is_empty()));
+        assert_eq!(damp_band_of(0.1), 0);
+        assert_eq!(damp_band_of(0.49), 0);
+        assert_eq!(damp_band_of(0.5), 1);
+    }
+
+    #[test]
+    fn the_shore_is_read_every_metre_and_at_most_eight_to_a_side() {
+        assert_eq!(shore_divisions(4.0), 4);
+        assert_eq!(shore_divisions(2.5), 3);
+        assert_eq!(shore_divisions(0.5), 1);
+        assert_eq!(shore_divisions(100.0), SHORE_MAX_DIVISIONS);
+        assert_eq!(shore_divisions(f64::NAN), 1);
+        assert_eq!(shore_divisions(0.0), 1);
+        assert_eq!(shore_divisions(f64::INFINITY), 1);
+    }
+
+    #[test]
+    fn the_bands_of_damp_ground_stack_to_their_darkness() {
+        // One over the other: the first band is as dark as it says, the second adds what the
+        // stack lacks, so the ground under both is as dark as DAMP_ALPHAS says of it.
+        let first = f64::from(damp_material(0).base_color[3]);
+        let second = f64::from(damp_material(1).base_color[3]);
+        assert!((first - f64::from(DAMP_ALPHAS[0])).abs() < 1e-6, "{first}");
+        let stacked = first + (1.0 - first) * second;
+        assert!(
+            (stacked - f64::from(DAMP_ALPHAS[1])).abs() < 1e-5,
+            "the stack is {stacked}"
+        );
+    }
+
+    /// A meadow of 64 m sampled every metre, its ground `height` (a control grid as fine as
+    /// the samples, so the field is `height` at every sample).
+    fn meadow(height: impl Fn(f64, f64) -> f64) -> HeightField {
+        let height = &height;
+        let heights: Vec<f64> = (-32..=32)
+            .flat_map(|row| (-32..=32).map(move |col| height(f64::from(col), f64::from(row))))
+            .collect();
+        gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 1.0,
+            source: gamecraft_world::TerrainSource::Grid {
+                cols: 65,
+                rows: 65,
+                heights: heights.into(),
+            },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .unwrap()
+    }
+
+    /// A bowl 2 m deep over 24 m in a meadow at the rim's height, filled to the waterline 20 m
+    /// from its centre: the level is the ground there.
+    const BOWL_RIM_M: f64 = 2.0;
+    const BOWL_R_M: f64 = 24.0;
+    const WATERLINE_M: f64 = 20.0;
+    const LEVEL_M: f64 = BOWL_RIM_M * (WATERLINE_M / BOWL_R_M) * (WATERLINE_M / BOWL_R_M);
+
+    fn bowl(x: f64, z: f64) -> f64 {
+        let r = (x * x + z * z).sqrt();
+        let share = (r / BOWL_R_M).min(1.0);
+        BOWL_RIM_M * share * share
+    }
+
+    /// The bowl's layer at rest: every cell of 4 m whose centre is under the level holds water
+    /// up to it.
+    fn bowl_view() -> RunoffView {
+        let mut cells = Vec::new();
+        for ix in -8i32..8 {
+            for iz in -8i32..8 {
+                let under = bowl(4.0 * f64::from(ix) + 2.0, 4.0 * f64::from(iz) + 2.0);
+                if under < LEVEL_M {
+                    cells.push(cell(i64::from(ix), i64::from(iz), LEVEL_M - under, 0.0));
+                }
+            }
+        }
+        cells.sort_by_key(|c| c.cell);
+        RunoffView {
+            cell_m: 4.0,
+            revision: 0,
+            cells: cells.into_boxed_slice(),
+        }
+    }
+
+    /// Whether the point `x`, `z` lies in a triangle of `mesh`, seen from above.
+    fn covers(mesh: &MeshData, x: f64, z: f64) -> bool {
+        let at = |i: u32| {
+            mesh.positions
+                .get(i as usize)
+                .map(|v| [f64::from(v[0]), f64::from(v[2])])
+        };
+        let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
+        mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+            let (Some(a), Some(b), Some(c)) = (
+                tri.first().copied().and_then(at),
+                tri.get(1).copied().and_then(at),
+                tri.get(2).copied().and_then(at),
+            ) else {
+                return false;
+            };
+            let sides = [
+                cross([b[0] - a[0], b[1] - a[1]], [x - a[0], z - a[1]]),
+                cross([c[0] - b[0], c[1] - b[1]], [x - b[0], z - b[1]]),
+                cross([a[0] - c[0], a[1] - c[1]], [x - c[0], z - c[1]]),
+            ];
+            sides.iter().all(|s| *s >= -1e-9) || sides.iter().all(|s| *s <= 1e-9)
+        })
+    }
+
+    #[test]
+    fn a_pond_in_a_bowl_ends_where_its_water_meets_the_ground() {
+        let field = meadow(bowl);
+        let view = bowl_view();
+        let meshes = meshes(&view, &field);
+        assert_eq!(meshes.water_cells, view.len());
+        assert!(meshes.water_cells > 60, "{}", meshes.water_cells);
+        // Every vertex of the water stands where the ground is not above the level.
+        for v in &meshes.water.positions {
+            let (x, z) = (f64::from(v[0]), f64::from(v[2]));
+            assert!(
+                bowl(x, z) <= LEVEL_M + 1e-6,
+                "vertex at ({x}, {z}) is on the bank"
+            );
+        }
+        // The water is the disc of the waterline: covered a metre inside it, point by point,
+        // and nothing beyond it, and no vertex over the lift above the level.
+        let (mut covered, mut inside) = (0, 0);
+        let mut holes: Vec<(i64, i64, usize)> = Vec::new();
+        for ix in -80..80 {
+            for iz in -80..80 {
+                let (x, z) = (ix as f64 * 0.25 + 0.125, iz as f64 * 0.25 + 0.125);
+                let r = (x * x + z * z).sqrt();
+                let wet = covers(&meshes.water, x, z);
+                if r < WATERLINE_M - 1.0 {
+                    inside += 1;
+                    covered += usize::from(wet);
+                    if !wet {
+                        // For the report: the cell the dry point lies in and how many lie in it.
+                        let cell = ((x / 4.0).floor() as i64, (z / 4.0).floor() as i64);
+                        match holes.iter_mut().find(|h| (h.0, h.1) == cell) {
+                            Some(h) => h.2 += 1,
+                            None => holes.push((cell.0, cell.1, 1)),
+                        }
+                    }
+                } else if r > WATERLINE_M + 0.05 {
+                    assert!(!wet, "water at ({x}, {z}), {r:.2} m from the centre");
+                }
+            }
+        }
+        assert_eq!(
+            covered, inside,
+            "holes inside the waterline, in cells (ix, iz, points): {holes:?}"
+        );
+        for v in &meshes.water.positions {
+            let y = f64::from(v[1]);
+            assert!((y - LEVEL_M - LIFT_M).abs() < 1e-6, "vertex at {y}");
+        }
+    }
+
+    #[test]
+    fn a_cell_half_on_a_bank_draws_its_wet_half() {
+        // Level ground at 0 up to x = 2, a bank rising a metre a metre from there.
+        let field = meadow(|x, _| (x - 2.0).clamp(0.0, 3.0));
+        let mut view = view(vec![cell(0, 0, 0.5, 0.0), cell(-5, 0, 0.004, 0.0)]);
+        view.cell_m = 4.0;
+        let meshes = meshes(&view, &field);
+        assert_eq!(meshes.water_cells, 1);
+        // A film of 4 mm on its own, beside no open water, draws no water.
+        assert!(!covers(&meshes.water, -18.0, 2.0), "a film drew water");
+        // The water's level is 0.5: the ground rises over it at x = 2.5, and the sheet ends
+        // there. It does not lie on the bank up to the cell's corner at x = 4.
+        let most = meshes
+            .water
+            .positions
+            .iter()
+            .map(|v| f64::from(v[0]))
+            .fold(0.0, f64::max);
+        assert!((most - 2.5).abs() < 1e-9, "the water reaches x = {most}");
+        for (x, wet) in [(0.5, true), (2.4, true), (3.0, false), (3.9, false)] {
+            assert_eq!(covers(&meshes.water, x, 2.0), wet, "water at ({x}, 2)");
+        }
+        // The cells beside it hold no water and their centres are under its level: the water
+        // has not arrived there, and none is drawn.
+        assert!(!covers(&meshes.water, 1.0, -2.0) && !covers(&meshes.water, 1.0, 6.0));
+        assert_eq!(meshes.shore_cells, 0);
+    }
+
+    #[test]
+    fn the_soaked_rim_s_bands_nest_and_their_edges_are_contours() {
+        let field = flat();
+        // Three cells soaked to 0.9 under water, two soaked to 0.3, one held and dry (0).
+        let mut cells = Vec::new();
+        for ix in -3..2 {
+            cells.push(cell(
+                ix,
+                0,
+                if ix < 0 { 0.1 } else { 0.0 },
+                if ix < 0 { 0.9 } else { 0.3 },
+            ));
+        }
+        cells.push(cell(2, 0, 0.0, 0.0));
+        let meshes = meshes(&view(cells), &field);
+        assert_eq!(meshes.damp_cells, 5);
+        let (light, dark) = (meshes.damp.first().unwrap(), meshes.damp.get(1).unwrap());
+        // The dark band is where the soak is at least half: the three cells, and a sixth of
+        // the way into the first cell soaked to 0.3 (its corners are the mean with its
+        // neighbours, 0.6 and 0.3, and its centre its own 0.3), not its whole square.
+        assert!(covers(dark, -2.0, 2.0));
+        assert!(covers(dark, 0.5, 2.0));
+        assert!(
+            !covers(dark, 1.0, 2.0),
+            "the dark band covers a cell soaked to 0.3"
+        );
+        assert!(
+            dark.positions
+                .iter()
+                .any(|v| (f64::from(v[0]) - 2.0 / 3.0).abs() < 1e-6),
+            "the dark band has no vertex where the soak crosses half"
+        );
+        // The light band lies under the dark one (the bands stack to their darkness) and ends
+        // where the soak crosses a tenth: a sixth of the way into the dry cell, whose corners
+        // are the mean with its neighbours.
+        assert!(covers(light, -2.0, 2.0));
+        assert!(covers(light, 2.0, 2.0));
+        assert!(covers(light, 8.5, 2.0));
+        assert!(
+            !covers(light, 9.0, 2.0),
+            "the light band runs to the dry cell's corner"
+        );
+        assert!(
+            light
+                .positions
+                .iter()
+                .any(|v| (f64::from(v[0]) - 26.0 / 3.0).abs() < 1e-6),
+            "the light band has no vertex where the soak crosses a tenth"
+        );
+    }
+
+    #[test]
+    fn the_shore_is_bounded_work() {
+        let field = meadow(bowl);
+        let view = bowl_view();
+        let meshes = meshes(&view, &field);
+        let n = 8;
+        // A cell is at most 8 x 8 sub-cells of at most four triangles, and a dry cell next to
+        // a wet one the same; there are at most four of those per wet cell.
+        assert!(
+            meshes.triangles() <= view.len() * 5 * 4 * n * n,
+            "{} triangles for {} cells",
+            meshes.triangles(),
+            view.len()
+        );
+        println!(
+            "the bowl: {} cells, {} water triangles, {} damp triangles",
+            view.len(),
+            meshes.water.indices.len() / 3,
+            meshes
+                .damp
+                .iter()
+                .map(|m| m.indices.len() / 3)
+                .sum::<usize>()
+        );
+    }
+}

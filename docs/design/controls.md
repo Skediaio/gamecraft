@@ -312,8 +312,10 @@ For each action, the top layer that has it gives its **whole list** of bindings:
 2. **A pack's `controls.json`**: a game sets its own (R reloads, Ctrl and the wheel
    adjust the stance, Q and E lean; a pack that wants the plain wheel unbinds `pace_adjust`
    from it). When a project is opened (`project.open`) or a world file
-   with a pack (`file.open`), the `controls.json` of every pack in load order is read; a later
-   pack's list of an action replaces an earlier one's. A file with an error adds nothing and is
+   with a pack (`file.open`: the pack the open names, the one above the file, or the host's
+   own, a command line's `--pack DIR`), the `controls.json` of every pack in load order is
+   read; a later pack's list of an action replaces an earlier one's. A world file without a
+   pack has none of them. A file with an error adds nothing and is
    a warning in the answer that names the pack and the entry.
 3. **The user's own overrides**: what `input.bind`, `input.unbind` and `input.reset` change.
    The first time an action is touched, its list starts as a copy of the one below, so binding

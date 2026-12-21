@@ -1,0 +1,1656 @@
+//! Water that runs over the terrain (`docs/design/run-water.md`): the layer of the running
+//! world.
+//!
+//! The ground is a raster of square cells, `cell_m` to a side, over the terrain's square. A
+//! cell holds a **volume** of water standing on the ground at its centre and a **wetness**:
+//! how full the store of the soil under it is. Water moves between neighbours because the
+//! water surface of one cell (ground plus water) is higher than its neighbour's: the
+//! storage-cell model of Bates and De Roo (2000), with Manning's uniform-flow law. Every
+//! transfer is computed once and taken from one cell and given to the other, so water is
+//! conserved by construction, and no cell gives more than half of what would level it with its
+//! neighbour, so the scheme is stable at any step. The design says the rest: the step, the
+//! rain's sweep, the caps, how a cell's wetness picks a surface.
+//!
+//! The layer is state of the running world (AGENTS.md rule 6): it is hashed with it under
+//! [`HASH_MARK_RUNOFF`], and the document holds its cells only where a session keeps the
+//! result. Its cells are visited in the order of their index, never that of a hash table, and
+//! all of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`, and nothing else.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use gamecraft_math::StateHasher;
+use gamecraft_world::limits::RUNOFF_CELLS_MAX;
+use gamecraft_world::{
+    CHEZY_PER_MANNING, EntityId, HeightField, Runoff as Kept, RunoffCell, WaterArea, World,
+    surface_at,
+};
+
+use crate::DT;
+use crate::wetness::towards;
+
+/// The stride of the rain's sweep over `cells` cells: every cell is visited once per sweep,
+/// as `(n * stride) mod cells`, and the stride lies near 0.618 of the count (a leap of the
+/// golden ratio's share, so consecutive visits scatter over the terrain) and shares no factor
+/// with it. Integers only. `cells` above 0.
+fn sweep_stride(cells: u64) -> u64 {
+    if cells <= 1 {
+        return 1;
+    }
+    let target = ((cells as f64 * 0.618) as u64).max(1) | 1;
+    let mut stride = target;
+    for _ in 0..cells {
+        if gcd(stride, cells) == 1 {
+            return stride;
+        }
+        stride = stride.saturating_add(2);
+    }
+    1
+}
+
+/// The greatest common divisor of two positive numbers.
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let rest = a % b;
+        a = b;
+        b = rest;
+    }
+    a
+}
+
+/// Every this many ticks the layer steps: 20 times a second. Water that runs over a quarry
+/// floor is thin and slow; a third of the tick rate leaves the step its work and the other
+/// ticks none.
+pub const RUNOFF_STEP_TICKS: u64 = 3;
+/// The step's time, seconds.
+pub const RUNOFF_STEP_DT: f64 = DT * RUNOFF_STEP_TICKS as f64;
+/// How many cells the rain visits a step (*The rain*): the bound on its work, whatever the
+/// size of the terrain.
+pub const RAIN_VISITS_PER_STEP: usize = 256;
+/// A cell less deep than this, metres, does not flow: a film is held by the ground, and only
+/// soaks or dries ([`gamecraft_world::limits::RUNOFF_FILM_M`], the depth from which water
+/// costs a tyre grip).
+pub const FILM_M: f64 = gamecraft_world::limits::RUNOFF_FILM_M;
+/// How much faster a dry soil takes water than a soaked one: the rate is
+/// `soak_mps * (1 + SUCTION_GAIN * (1 - wetness))`.
+pub const SUCTION_GAIN: f64 = 1.0;
+/// The mark of the layer in the state hash.
+pub const HASH_MARK_RUNOFF: u64 = 0x_5275_6E6F_4DE4_0002;
+/// How far the ground drops at the terrain's edge and under a water, metres: what a cell
+/// sees of the neighbour it spills into, so water runs off an edge as down a steep bank and
+/// not as over a level lip.
+pub const LIP_DROP_M: f64 = 1.0;
+
+/// Why a pour was not taken.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunoffError {
+    /// The world has no terrain.
+    NoTerrain,
+    /// The point is not on the terrain.
+    OffTerrain([f64; 2]),
+    /// The point lies under the water of an entity: the water component is the truth there.
+    UnderWater(EntityId),
+    /// The layer holds its cap of cells.
+    Full(usize),
+    /// The volume is not a positive finite number of cubic metres.
+    Volume(f64),
+}
+
+impl fmt::Display for RunoffError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RunoffError::NoTerrain => write!(f, "the world has no terrain"),
+            RunoffError::OffTerrain(at) => {
+                write!(f, "the point {}, {} is not on the terrain", at[0], at[1])
+            }
+            RunoffError::UnderWater(entity) => {
+                write!(f, "the point lies under the water of entity {}", entity.0)
+            }
+            RunoffError::Full(cap) => {
+                write!(f, "the layer is full: it keeps at most {cap} cells")
+            }
+            RunoffError::Volume(v) => write!(f, "the volume {v} is not above 0"),
+        }
+    }
+}
+
+/// What became of water offered to a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Given {
+    /// Standing on the cell.
+    Cell,
+    /// Gone: off the terrain, under a water, or into the empty space of a world without
+    /// ground.
+    Spilled,
+    /// Not taken: the layer is at its cap.
+    Refused,
+}
+
+/// How far the ground lies under a cell, and what its material does to water, read when the
+/// cell entered the layer and again when a take-over changes the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Live {
+    /// The water standing on the cell, cubic metres.
+    volume_m3: f64,
+    /// How full the store of the soil under the cell is, 0 to 1.
+    wetness: f64,
+    /// The ground at the cell's centre, metres.
+    ground_m: f64,
+    /// The ground's `soak_mps` once soaked.
+    soak_mps: f64,
+    /// The ground's Manning's `n`.
+    manning_n: f64,
+}
+
+/// The water the layer was given and where it went, cubic metres: at any tick
+/// `given = on_grid + in_soil + percolated + evaporated + spilled`, to within the rounding of
+/// the sums. Not hashed: it is the past.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ledger {
+    /// All it was given: sources, pours, the rain, the document's cells.
+    pub given_m3: f64,
+    /// What went into the ground under the cells.
+    pub soaked_m3: f64,
+    /// What the ground passed on, soaked as it was.
+    pub percolated_m3: f64,
+    /// What dried into the air, from the cells and from the ground under them.
+    pub evaporated_m3: f64,
+    /// What left the terrain's edge or ran into a `water` component.
+    pub spilled_m3: f64,
+    /// What a source or the rain offered past the cap, and the layer did not take.
+    pub refused_m3: f64,
+}
+
+/// The work of the last step, counted: what a test bounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// The cells the layer held.
+    pub cells: usize,
+    /// The edges looked at: at most two per cell.
+    pub edges: usize,
+    /// The edges that carried water.
+    pub fluxes: usize,
+    /// The cells the rain's sweep visited.
+    pub visits: usize,
+}
+
+/// A cell of the layer as it stands, for a reader.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunoffRead {
+    /// The cell, as `[ix, iz]`.
+    pub cell: [i64; 2],
+    /// How deep the water stands on the ground, metres.
+    pub depth_m: f64,
+    /// The water surface, metres: the ground at the cell's centre plus the depth.
+    pub level_m: f64,
+    /// How soaked the ground under it is, 0 to 1.
+    pub wetness: f64,
+}
+
+/// A cell of the layer as a host reads it ([`RunoffView`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunoffViewCell {
+    /// The cell, as `[ix, iz]`.
+    pub cell: [i64; 2],
+    /// The water surface, metres: the ground at the cell's centre plus the depth.
+    pub level_m: f64,
+    /// How deep the water stands, metres.
+    pub depth_m: f64,
+    /// How soaked the ground under it is, 0 to 1.
+    pub wetness: f64,
+}
+
+/// The layer as a host reads it: every cell with its water surface, its depth and its soak,
+/// shared, as it stood when it last changed ([`Runoff::view`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunoffView {
+    /// The side of a cell, metres.
+    pub cell_m: f64,
+    /// How many times the layer changed since it was made ([`Runoff::revision`]): two views
+    /// with one revision hold the same water.
+    pub revision: u64,
+    /// The cells in the order of their index.
+    pub cells: Box<[RunoffViewCell]>,
+}
+
+impl RunoffView {
+    /// How many cells it holds.
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// Whether it holds none.
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// The water standing at the point `x`, `z`: its surface and its depth, metres; `None`
+    /// where the layer holds no cell there.
+    pub fn at(&self, x: f64, z: f64) -> Option<(f64, f64)> {
+        Kept::cell_of(self.cell_m, x, z).and_then(|cell| self.in_cell(cell))
+    }
+
+    /// The water standing in `cell`: its surface and its depth, metres.
+    pub fn in_cell(&self, cell: [i64; 2]) -> Option<(f64, f64)> {
+        let at = self.cells.binary_search_by(|c| c.cell.cmp(&cell)).ok()?;
+        self.cells.get(at).map(|c| (c.level_m, c.depth_m))
+    }
+}
+
+/// The water that runs over the terrain, as the running world holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Runoff {
+    /// The layer's numbers as the document gives them.
+    settings: Kept,
+    /// The side of a cell, metres.
+    cell_m: f64,
+    /// A cell's area, square metres.
+    area: f64,
+    /// Half the terrain's side, metres: the cells run from `-half_m` to `half_m`.
+    half_m: f64,
+    /// How many cells the terrain's square holds at the layer's size, for the rain's sweep.
+    terrain_cells: f64,
+    /// How fast standing water dries, metres a second.
+    evaporation_mps: f64,
+    /// How much water soaks the ground under a cell, metres of depth.
+    store_m: f64,
+    /// The cells, by their index: visited in that order.
+    cells: BTreeMap<[i64; 2], Live>,
+    /// The sources of the running world, in id order: the entity and its rate.
+    sources: Vec<(EntityId, f64)>,
+    /// The cells of the step, in the order of their index: reused from step to step so the
+    /// step allocates nothing.
+    order: Vec<[i64; 2]>,
+    /// The water the layer was given and where it went.
+    ledger: Ledger,
+    /// How many steps it stepped.
+    steps: u64,
+    /// How many times it changed: what a host compares to know whether to draw again.
+    revision: u64,
+    /// The work of the last step.
+    work: Work,
+}
+
+impl Runoff {
+    /// An empty layer over no terrain, at the engine's numbers.
+    pub fn empty() -> Runoff {
+        Runoff::with(Kept::default(), 0.0)
+    }
+
+    /// The layer of a world that starts to play: the document's numbers and its cells, which
+    /// the document then keeps no more (the running world's layer is the truth). `heights` is
+    /// the ground; without one every cell is spilled.
+    pub fn of(world: &mut World, heights: Option<&HeightField>) -> Runoff {
+        let settings = world.runoff.clone().unwrap_or_default();
+        let half = terrain_half(world);
+        let mut layer = Runoff::with(settings.clone(), half);
+        layer.settings = settings;
+        // With the ground known the document's cells are the layer's at once; without it
+        // they wait for the take-over that knows it (the simulation's first).
+        if heights.is_some() {
+            layer.take_the_document(world, heights, &[]);
+        }
+        layer.sources_of(world);
+        layer
+    }
+
+    fn with(settings: Kept, half_m: f64) -> Runoff {
+        let cell_m = settings.cell_size();
+        let mut layer = Runoff {
+            settings: settings.clone(),
+            cell_m,
+            area: cell_m * cell_m,
+            half_m,
+            terrain_cells: 0.0,
+            evaporation_mps: settings.evaporation(),
+            store_m: settings.store_m(),
+            cells: BTreeMap::new(),
+            sources: Vec::new(),
+            order: Vec::new(),
+            ledger: Ledger::default(),
+            steps: 0,
+            revision: 0,
+            work: Work::default(),
+        };
+        layer.terrain_cells = layer.cells_of_the_terrain();
+        layer
+    }
+
+    /// How many cells of the layer's size cover the terrain's square, rounded up.
+    fn cells_of_the_terrain(&self) -> f64 {
+        if self.cell_m > 0.0 && self.half_m > 0.0 {
+            let per_side = (2.0 * self.half_m / self.cell_m).ceil();
+            per_side * per_side
+        } else {
+            0.0
+        }
+    }
+
+    /// The entities with a `runoff_source`, in id order, with their rates.
+    fn sources_of(&mut self, world: &World) {
+        self.sources.clear();
+        self.sources.extend(world.entities().filter_map(|entity| {
+            entity
+                .runoff_source()
+                .map(|source| (entity.id, source.rate_m3_per_s))
+        }));
+    }
+
+    /// A take-over ([`gamecraft_sim::Sim::replace_world`]): the numbers of the layer as the
+    /// world now gives them, its cells re-gridded where the size changed; the water the
+    /// change puts on the ground (`runoff.cells` of the incoming world: what a `water.pour`
+    /// wrote) given to the layer, after which the running world's document keeps no cell
+    /// again; the sources; and, when `refresh`, the ground under every cell read again (the
+    /// terrain, the painted layers, the surfaces or the waters changed).
+    pub fn take_over(
+        &mut self,
+        world: &mut World,
+        heights: Option<&HeightField>,
+        areas: &[WaterArea],
+        refresh: bool,
+    ) {
+        let settings = world.runoff.clone().unwrap_or_default();
+        if settings.cell_size() != self.cell_m {
+            self.regrid(settings.cell_size(), heights);
+        }
+        self.settings = settings;
+        self.half_m = terrain_half(world);
+        self.terrain_cells = self.cells_of_the_terrain();
+        self.evaporation_mps = self.settings.evaporation();
+        self.store_m = self.settings.store_m();
+        self.take_the_document(world, heights, areas);
+        if refresh {
+            self.refresh(world, heights, areas);
+        }
+        self.sources_of(world);
+    }
+
+    /// The water the document puts on the ground (`runoff.cells` of `world`) is given to the
+    /// layer, and the document keeps no cell after: while the world plays the layer is the
+    /// truth.
+    fn take_the_document(
+        &mut self,
+        world: &mut World,
+        heights: Option<&HeightField>,
+        areas: &[WaterArea],
+    ) {
+        let Some(runoff) = world.runoff.as_mut() else {
+            return;
+        };
+        if runoff.cells.is_empty() {
+            return;
+        }
+        let kept = std::mem::take(&mut runoff.cells);
+        for cell in kept {
+            let [x, z] = Kept::centre_of(cell.cell, self.cell_m);
+            let volume = cell.depth_m * self.area;
+            match self.give(world, heights, areas, [x, z], volume, cell.wetness) {
+                Given::Cell | Given::Spilled => self.ledger.given_m3 += volume,
+                Given::Refused => self.ledger.refused_m3 += volume,
+            }
+        }
+    }
+
+    /// The same water on cells `to_m` to a side: every cell's water and soak given to the cell
+    /// that holds its centre, the ground under each read again where there is a ground.
+    pub fn regrid(&mut self, to_m: f64, heights: Option<&HeightField>) {
+        if !to_m.is_finite() || to_m <= 0.0 || to_m == self.cell_m {
+            return;
+        }
+        let from_m = self.cell_m;
+        let cells = std::mem::take(&mut self.cells);
+        self.settings.cell_m = Some(to_m);
+        self.cell_m = to_m;
+        self.area = to_m * to_m;
+        self.terrain_cells = self.cells_of_the_terrain();
+        // What lands in each new cell: the first old cell's ground, the water of all as a
+        // volume, the wetnesses to average and how many there are.
+        let mut landed: BTreeMap<[i64; 2], (Live, f64, u32)> = BTreeMap::new();
+        for (cell, live) in cells {
+            let [x, z] = Kept::centre_of(cell, from_m);
+            let Some(to) = Kept::cell_of(to_m, x, z) else {
+                self.ledger.spilled_m3 += live.volume_m3;
+                continue;
+            };
+            let ground_m = heights
+                .and_then(|h| {
+                    let [cx, cz] = Kept::centre_of(to, to_m);
+                    h.height_at(cx, cz)
+                })
+                .unwrap_or(live.ground_m);
+            match landed.get_mut(&to) {
+                Some((first, wetnesses, count)) => {
+                    first.volume_m3 += live.volume_m3;
+                    *wetnesses += live.wetness;
+                    *count = count.saturating_add(1);
+                }
+                None => {
+                    landed.insert(to, (Live { ground_m, ..live }, live.wetness, 1));
+                }
+            }
+        }
+        self.cells = landed
+            .into_iter()
+            .map(|(cell, (mut live, wetnesses, count))| {
+                live.wetness = wetnesses / f64::from(count.max(1));
+                (cell, live)
+            })
+            .collect();
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Reads the ground under every cell again, and what its material does to water; a cell
+    /// that left the terrain, or now lies under a water, spills what it holds.
+    fn refresh(&mut self, world: &World, heights: Option<&HeightField>, areas: &[WaterArea]) {
+        let mut spilled = 0.0;
+        let (cell_m, half_m) = (self.cell_m, self.half_m);
+        let on_square = |x: f64, z: f64| x >= -half_m && x < half_m && z >= -half_m && z < half_m;
+        self.cells.retain(|cell, live| {
+            let [x, z] = Kept::centre_of(*cell, cell_m);
+            let Some(ground) = heights
+                .and_then(|h| h.height_at(x, z))
+                .filter(|_| on_square(x, z))
+            else {
+                spilled += live.volume_m3;
+                return false;
+            };
+            if under_water(areas, x, z, ground) {
+                spilled += live.volume_m3;
+                return false;
+            }
+            let (soak_mps, manning_n) = ground_of(world, heights, x, z);
+            live.ground_m = ground;
+            live.soak_mps = soak_mps;
+            live.manning_n = manning_n;
+            true
+        });
+        self.ledger.spilled_m3 += spilled;
+    }
+
+    /// Whether the point lies on the terrain's square.
+    fn on_square(&self, x: f64, z: f64) -> bool {
+        x >= -self.half_m && x < self.half_m && z >= -self.half_m && z < self.half_m
+    }
+
+    /// Gives `volume` of water, with the ground under it `wetness` soaked, to the cell at the
+    /// point `at`: to the cell the layer holds there, else to a new one where the ground is
+    /// and no water stands; off the terrain, under a water or without ground it is spilled;
+    /// at the cap it is refused.
+    fn give(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        areas: &[WaterArea],
+        at: [f64; 2],
+        volume: f64,
+        wetness: f64,
+    ) -> Given {
+        let [x, z] = at;
+        if let Some(cell) = Kept::cell_of(self.cell_m, x, z)
+            && let Some(live) = self.cells.get_mut(&cell)
+        {
+            live.volume_m3 += volume;
+            live.wetness = live.wetness.max(wetness.clamp(0.0, 1.0));
+            return Given::Cell;
+        }
+        // A new cell: the ground must be there, above no water, and there must be room.
+        let Some(cell) = Kept::cell_of(self.cell_m, x, z) else {
+            self.ledger.spilled_m3 += volume;
+            return Given::Spilled;
+        };
+        let [cx, cz] = Kept::centre_of(cell, self.cell_m);
+        let Some(ground) = heights
+            .and_then(|h| h.height_at(cx, cz))
+            .filter(|_| self.on_square(cx, cz))
+        else {
+            self.ledger.spilled_m3 += volume;
+            return Given::Spilled;
+        };
+        if under_water(areas, cx, cz, ground) {
+            self.ledger.spilled_m3 += volume;
+            return Given::Spilled;
+        }
+        if self.cells.len() >= RUNOFF_CELLS_MAX {
+            return Given::Refused;
+        }
+        let (soak_mps, manning_n) = ground_of(world, heights, cx, cz);
+        self.cells.insert(
+            cell,
+            Live {
+                volume_m3: volume,
+                wetness: if wetness.is_finite() {
+                    wetness.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                ground_m: ground,
+                soak_mps,
+                manning_n,
+            },
+        );
+        self.revision = self.revision.wrapping_add(1);
+        Given::Cell
+    }
+
+    /// Puts `volume_m3` of water on the ground at the point `at` at once ([`water.pour`]).
+    /// With no terrain, off the terrain, under a water or at the cap it is an error and
+    /// nothing is given.
+    pub fn pour(
+        &mut self,
+        at: [f64; 2],
+        volume_m3: f64,
+        world: &World,
+        heights: Option<&HeightField>,
+        areas: &[WaterArea],
+    ) -> Result<(), RunoffError> {
+        if !volume_m3.is_finite() || volume_m3 <= 0.0 {
+            return Err(RunoffError::Volume(volume_m3));
+        }
+        let Some(heights) = heights else {
+            return Err(RunoffError::NoTerrain);
+        };
+        let [x, z] = at;
+        let Some(cell) = Kept::cell_of(self.cell_m, x, z).filter(|_| self.on_square(x, z)) else {
+            return Err(RunoffError::OffTerrain(at));
+        };
+        let [cx, cz] = Kept::centre_of(cell, self.cell_m);
+        let ground = match self.cells.get(&cell) {
+            Some(live) => Some(live.ground_m),
+            None => heights.height_at(cx, cz),
+        };
+        let Some(ground) = ground else {
+            return Err(RunoffError::OffTerrain(at));
+        };
+        if let Some(surface) = surface_at(areas, cx, cz)
+            && surface.level > ground
+        {
+            return Err(RunoffError::UnderWater(surface.area.entity));
+        }
+        if !self.cells.contains_key(&cell) && self.cells.len() >= RUNOFF_CELLS_MAX {
+            return Err(RunoffError::Full(RUNOFF_CELLS_MAX));
+        }
+        self.offer(world, Some(heights), areas, at, volume_m3);
+        Ok(())
+    }
+
+    /// One step of the layer ([`RUNOFF_STEP_DT`] seconds), in this order: the sources, the
+    /// rain, the flow, the soak and the dry, and the cells left with nothing leave.
+    pub fn step(&mut self, world: &World, heights: Option<&HeightField>, areas: &[WaterArea]) {
+        self.steps = self.steps.saturating_add(1);
+        self.work = Work::default();
+        let dt = RUNOFF_STEP_DT;
+        let (area, cell_m, half_m) = (self.area, self.cell_m, self.half_m);
+        let env = &world.environment;
+        let rain = if env.rain.is_finite() {
+            env.rain.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut changed = false;
+
+        // 1. The sources, in id order: what each gives to the cell it stands on.
+        let gives: Vec<([f64; 2], f64)> = self
+            .sources
+            .iter()
+            .filter_map(|(id, rate)| {
+                let entity = world.entity(*id)?;
+                Some(([entity.position[0], entity.position[2]], rate * dt))
+            })
+            .collect();
+        for ([x, z], volume) in gives {
+            changed |= self.offer(world, heights, areas, [x, z], volume);
+        }
+
+        // 2. The rain: on at most `RAIN_VISITS_PER_STEP` cells a step, in the order of the
+        //    sweep, a visit giving the rain of one whole sweep: on a cell the layer holds it
+        //    falls as on a pond, on dry ground only where the ground cannot take it.
+        if rain > 0.0 && heights.is_some() {
+            let depth = rain * self.settings.rain_rate() * dt;
+            let ground_wetness = env.ground_wetness();
+            let visits = RAIN_VISITS_PER_STEP;
+            let cells = (self.terrain_cells as u64).max(1);
+            let per_visit = depth * area * (cells as f64 / visits as f64);
+            let per_side = (2.0 * half_m / cell_m).ceil().max(1.0) as i64;
+            let first_ix = -((per_side + 1) / 2);
+            let first_iz = -((per_side + 1) / 2);
+            let stride = sweep_stride(cells);
+            let first = self.steps.wrapping_sub(1) * visits as u64;
+            for j in 0..visits {
+                let n = (first + j as u64 + 1) % cells;
+                let i = (n * stride) % cells;
+                let x = (first_ix + (i % per_side as u64) as i64) as f64 * cell_m + 0.5 * cell_m;
+                let z = (first_iz + (i / per_side as u64) as i64) as f64 * cell_m + 0.5 * cell_m;
+                self.work.visits += 1;
+                let Some(cell) = Kept::cell_of(cell_m, x, z) else {
+                    continue;
+                };
+                let [cx, cz] = Kept::centre_of(cell, cell_m);
+                if let Some(live) = self.cells.get_mut(&cell) {
+                    live.volume_m3 += per_visit;
+                    self.ledger.given_m3 += per_visit;
+                    changed = true;
+                    continue;
+                }
+                let Some(ground) = heights
+                    .and_then(|h| h.height_at(cx, cz))
+                    .filter(|_| self.on_square(cx, cz))
+                else {
+                    continue;
+                };
+                if under_water(areas, cx, cz, ground) {
+                    continue;
+                }
+                let (soak_mps, _) = ground_of(world, heights, cx, cz);
+                let falls = rain * self.settings.rain_rate();
+                let takes = soak_mps * (1.0 + SUCTION_GAIN * (1.0 - ground_wetness));
+                if falls <= takes {
+                    continue;
+                }
+                changed |= self.offer(world, heights, areas, [cx, cz], per_visit);
+            }
+        }
+
+        // 3. The flow: every cell in the order of its index gives to the cell east of it and
+        //    to the cell south of it, in place.
+        self.order.clear();
+        self.order.extend(self.cells.keys().copied());
+        self.work.cells = self.order.len();
+        let mut i = 0;
+        while let Some(cell) = self.order.get(i).copied() {
+            i += 1;
+            let Some(a) = self.cells.get(&cell) else {
+                continue;
+            };
+            let (ground_a, manning_n) = (a.ground_m, a.manning_n);
+            let mut left = a.volume_m3;
+            if left / area < FILM_M || !manning_n.is_finite() || manning_n <= 0.0 {
+                continue;
+            }
+            for (dx, dz) in [(1_i64, 0_i64), (0, 1)] {
+                let other = [cell[0].saturating_add(dx), cell[1].saturating_add(dz)];
+                self.work.edges += 1;
+                let depth_a = left / area;
+                if depth_a < FILM_M {
+                    break;
+                }
+                // The neighbour: held, dry ground on the terrain, or a drop (off the terrain
+                // or under a water: the water runs over it and is gone).
+                let mut lip = false;
+                let (head_b, depth_b) = match self.cells.get(&other) {
+                    Some(b) => (b.ground_m + b.volume_m3 / area, b.volume_m3 / area),
+                    None => {
+                        let [cx, cz] = Kept::centre_of(other, cell_m);
+                        match heights
+                            .and_then(|h| h.height_at(cx, cz))
+                            .filter(|_| self.on_square(cx, cz))
+                        {
+                            Some(ground_b) if !under_water(areas, cx, cz, ground_b) => {
+                                if self.cells.len() >= RUNOFF_CELLS_MAX {
+                                    continue;
+                                }
+                                (ground_b, 0.0)
+                            }
+                            _ => {
+                                lip = true;
+                                (ground_a - LIP_DROP_M, 0.0)
+                            }
+                        }
+                    }
+                };
+                let dh = ground_a + depth_a - head_b;
+                if !dh.is_finite() || dh <= 0.0 {
+                    continue;
+                }
+                let h = 0.5 * (depth_a + depth_b);
+                let q = cell_m * (CHEZY_PER_MANNING / manning_n) * h * (h * dh / cell_m).sqrt();
+                let volume = (q * dt).min(0.5 * dh * area).min(left);
+                if !volume.is_finite() || volume <= 0.0 {
+                    continue;
+                }
+                left -= volume;
+                self.work.fluxes += 1;
+                changed = true;
+                if lip {
+                    self.ledger.spilled_m3 += volume;
+                } else if let Some(b) = self.cells.get_mut(&other) {
+                    b.volume_m3 += volume;
+                } else {
+                    // A new cell, with the ground the neighbour was found on.
+                    let [cx, cz] = Kept::centre_of(other, cell_m);
+                    let (soak_mps, manning_n) = ground_of(world, heights, cx, cz);
+                    self.cells.insert(
+                        other,
+                        Live {
+                            volume_m3: volume,
+                            wetness: 0.0,
+                            ground_m: head_b,
+                            soak_mps,
+                            manning_n,
+                        },
+                    );
+                    self.revision = self.revision.wrapping_add(1);
+                }
+            }
+            if let Some(a) = self.cells.get_mut(&cell) {
+                a.volume_m3 = left;
+            }
+        }
+
+        // 4. Soak and dry, in the same order.
+        let drying = env.drying_rate() * dt;
+        let store = self.store_m * area;
+        for live in self.cells.values_mut() {
+            let wetness = live.wetness;
+            if live.volume_m3 > 0.0 && live.soak_mps > 0.0 {
+                let rate = live.soak_mps * (1.0 + SUCTION_GAIN * (1.0 - wetness));
+                let taken = (rate * dt * area).min(live.volume_m3);
+                let stored = taken.min((store * (1.0 - wetness)).max(0.0));
+                live.volume_m3 -= taken;
+                live.wetness = (wetness + stored / store).min(1.0);
+                self.ledger.soaked_m3 += taken;
+                self.ledger.percolated_m3 += taken - stored;
+                changed = true;
+            }
+            if rain == 0.0 && self.evaporation_mps > 0.0 {
+                let dried = (self.evaporation_mps * area * dt).min(live.volume_m3);
+                if dried > 0.0 {
+                    live.volume_m3 -= dried;
+                    self.ledger.evaporated_m3 += dried;
+                    changed = true;
+                }
+            }
+            // The ground dries towards the rain's own wetness, as the whole ground does; it
+            // never wets from the rain here (the rain's own wetting is the environment's).
+            let next = towards(live.wetness, rain, 0.0, drying);
+            if next < live.wetness {
+                self.ledger.evaporated_m3 += (live.wetness - next) * store;
+                live.wetness = next;
+                changed = true;
+            }
+        }
+
+        // 5. Cells left with neither water nor soak leave the layer.
+        let before = self.cells.len();
+        self.cells
+            .retain(|_, live| live.volume_m3 > 0.0 || live.wetness > 0.0);
+        if self.cells.len() != before {
+            changed = true;
+        }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Offers `volume` of water to the cell at the point: given, it counts as given; refused
+    /// at the cap, as refused (what is spilled was given, and is counted so). Whether
+    /// anything was given or refused.
+    fn offer(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        areas: &[WaterArea],
+        at: [f64; 2],
+        volume: f64,
+    ) -> bool {
+        match self.give(world, heights, areas, at, volume, 0.0) {
+            Given::Cell | Given::Spilled => {
+                self.ledger.given_m3 += volume;
+                true
+            }
+            Given::Refused => {
+                self.ledger.refused_m3 += volume;
+                true
+            }
+        }
+    }
+
+    /// The cells as they stand, in the order of their index.
+    pub fn read(&self) -> impl Iterator<Item = RunoffRead> + '_ {
+        self.cells.iter().map(|(cell, live)| RunoffRead {
+            cell: *cell,
+            depth_m: live.volume_m3 / self.area,
+            level_m: live.ground_m + live.volume_m3 / self.area,
+            wetness: live.wetness,
+        })
+    }
+
+    /// The cell that holds the point `x`, `z`, as it stands; `None` where the layer holds
+    /// none.
+    pub fn read_at(&self, x: f64, z: f64) -> Option<RunoffRead> {
+        let live = self.cell_at(x, z)?;
+        Some(RunoffRead {
+            cell: Kept::cell_of(self.cell_m, x, z)?,
+            depth_m: live.volume_m3 / self.area,
+            level_m: live.ground_m + live.volume_m3 / self.area,
+            wetness: live.wetness,
+        })
+    }
+
+    /// How deep the water stands at the point `x`, `z`, metres: 0 where the layer holds no
+    /// cell there.
+    pub fn depth_at(&self, x: f64, z: f64) -> f64 {
+        self.cell_at(x, z)
+            .map_or(0.0, |live| live.volume_m3 / self.area)
+    }
+
+    /// How soaked the ground is at the point `x`, `z`, 0 to 1: 0 where the layer holds no
+    /// cell there.
+    pub fn wetness_at(&self, x: f64, z: f64) -> f64 {
+        self.cell_at(x, z).map_or(0.0, |live| live.wetness)
+    }
+
+    fn cell_at(&self, x: f64, z: f64) -> Option<&Live> {
+        Kept::cell_of(self.cell_m, x, z).and_then(|cell| self.cells.get(&cell))
+    }
+
+    /// Whether no cell is held.
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// How many cells are held, of the cap ([`Runoff::cap`]).
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// The most cells the layer keeps.
+    pub const fn cap() -> usize {
+        RUNOFF_CELLS_MAX
+    }
+
+    /// The side of a cell, metres.
+    pub fn cell_m(&self) -> f64 {
+        self.cell_m
+    }
+
+    /// The water the layer was given and where it went.
+    pub fn ledger(&self) -> Ledger {
+        self.ledger
+    }
+
+    /// The water standing on the cells, cubic metres.
+    pub fn on_grid_m3(&self) -> f64 {
+        self.cells.values().map(|live| live.volume_m3).sum()
+    }
+
+    /// The water in the soil under the cells, cubic metres.
+    pub fn in_soil_m3(&self) -> f64 {
+        self.cells
+            .values()
+            .map(|live| live.wetness * self.store_m * self.area)
+            .sum()
+    }
+
+    /// How many steps it stepped.
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// How many times it changed since it was made.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The work of the last step.
+    pub fn work(&self) -> Work {
+        self.work
+    }
+
+    /// The state of the cell at the point `x`, `z` ([`gamecraft_world::cell_state`]): the
+    /// wetter of its wetness and the rain's, its water, and the ground's being soft or firm.
+    /// How deep water stands over the point `x`, `z` of the ground plane above `feet`,
+    /// metres: the cell's water surface less `feet`, and 0 where none stands or `feet` is
+    /// above the water.
+    pub fn depth_above(&self, x: f64, z: f64, feet: f64) -> f64 {
+        let Some(cell) = Kept::cell_of(self.cell_m, x, z) else {
+            return 0.0;
+        };
+        self.cells.get(&cell).map_or(0.0, |live| {
+            (live.ground_m + live.volume_m3 / self.area - feet).max(0.0)
+        })
+    }
+
+    pub fn state_at(
+        &self,
+        x: f64,
+        z: f64,
+        soft: bool,
+        ground_wetness: f64,
+    ) -> gamecraft_world::CellState {
+        gamecraft_world::cell_state(
+            self.wetness_at(x, z),
+            self.depth_at(x, z),
+            soft,
+            ground_wetness,
+        )
+    }
+
+    /// The layer as a host reads it, shared: every cell with its water surface and its depth.
+    /// `None` while no cell is held.
+    pub fn view(&self) -> Option<Arc<RunoffView>> {
+        if self.cells.is_empty() {
+            return None;
+        }
+        Some(Arc::new(RunoffView {
+            cell_m: self.cell_m,
+            revision: self.revision,
+            cells: self
+                .read()
+                .map(|read| RunoffViewCell {
+                    cell: read.cell,
+                    level_m: read.level_m,
+                    depth_m: read.depth_m,
+                    wetness: read.wetness,
+                })
+                .collect(),
+        }))
+    }
+
+    /// The layer as the document keeps it when a session keeps the result: its cells as they
+    /// stand, `None` where none is held and nothing is said.
+    pub fn document(&self) -> Option<Kept> {
+        let kept = Kept {
+            cells: self
+                .read()
+                .map(|read| RunoffCell {
+                    cell: read.cell,
+                    depth_m: read.depth_m,
+                    wetness: read.wetness,
+                })
+                .collect(),
+            ..self.settings.clone()
+        };
+        (!kept.is_default()).then_some(kept)
+    }
+
+    /// Feeds the layer to `hasher`: every cell in the order of its index with its two indices,
+    /// the bits of its volume and the bits of its wetness.
+    pub fn write_hash(&self, hasher: &mut StateHasher) {
+        hasher.write_u64(self.cells.len() as u64);
+        for (cell, live) in &self.cells {
+            hasher.write_i64(cell[0]);
+            hasher.write_i64(cell[1]);
+            hasher.write_f64(live.volume_m3);
+            hasher.write_f64(live.wetness);
+        }
+    }
+}
+
+/// Half the side of the world's terrain, metres: 0 without one.
+fn terrain_half(world: &World) -> f64 {
+    world
+        .terrain
+        .as_ref()
+        .map_or(0.0, |terrain| terrain.size_m * 0.5)
+}
+
+/// Whether a `water` component stands over the point, its surface above `ground`.
+fn under_water(areas: &[WaterArea], x: f64, z: f64, ground: f64) -> bool {
+    surface_at(areas, x, z).is_some_and(|surface| surface.level > ground)
+}
+
+/// What the ground at the point is made of, as the layer needs it: its `soak_mps` and its
+/// Manning's `n`.
+fn ground_of(world: &World, heights: Option<&HeightField>, x: f64, z: f64) -> (f64, f64) {
+    let surface = world.surface(heights.and_then(|h| world.ground_material_at(h, x, z)));
+    (surface.soak_mps(), surface.manning_n())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_math::StateHasher;
+    use gamecraft_world::limits::RUNOFF_CELL_INDEX_MAX;
+    use gamecraft_world::{Component, EntityDraft, GridHeights, Terrain, TerrainSource, Water};
+
+    /// A world whose terrain is a control grid of `sample_m` metres over a square of `size`
+    /// metres, with the ground `height` gives, made of `material`.
+    fn site(
+        size: f64,
+        sample_m: f64,
+        material: Option<&str>,
+        height: impl Fn(f64, f64) -> f64,
+    ) -> (World, HeightField) {
+        let mut world = World::new("site", 7);
+        let n = (size / sample_m) as usize + 1;
+        let mut heights = Vec::with_capacity(n * n);
+        for row in 0..n {
+            for col in 0..n {
+                let x = -0.5 * size + col as f64 * sample_m;
+                let z = -0.5 * size + row as f64 * sample_m;
+                heights.push(height(x, z));
+            }
+        }
+        let mut terrain = Terrain::new(
+            size,
+            sample_m,
+            TerrainSource::Grid {
+                cols: n as u32,
+                rows: n as u32,
+                heights: GridHeights::from(heights),
+            },
+        );
+        terrain.material = material.map(str::to_owned);
+        world.terrain = Some(terrain);
+        let field = world.terrain.as_ref().unwrap().build().unwrap();
+        (world, field)
+    }
+
+    /// A flat square of 64 m of asphalt: nothing soaks, so only the flow is seen.
+    fn flat(material: Option<&str>) -> (World, HeightField) {
+        site(64.0, 2.0, material, |_, _| 0.0)
+    }
+
+    /// A square pit: the floor 0.5 m down inside `rim` metres of the origin, the ground level
+    /// outside it. With `dam_at`, a dam of ground `dam_m` high one sample wide at that x,
+    /// across the pit.
+    fn pit(material: Option<&str>, rim: f64, dam_at: Option<(f64, f64)>) -> (World, HeightField) {
+        site(64.0, 2.0, material, |x, z| {
+            if x.abs() <= rim && z.abs() <= rim {
+                if dam_at.is_some_and(|(at, _)| x == at) {
+                    dam_at.map_or(0.0, |(_, dam)| dam)
+                } else {
+                    -0.5
+                }
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// A 5 % slope, downhill towards +x, of asphalt.
+    fn slope() -> (World, HeightField) {
+        site(64.0, 2.0, Some("asphalt"), |x, _| 0.05 * (32.0 - x))
+    }
+
+    /// `world` whose standing water never dries: only the flow and the soak are seen.
+    fn never_drying(world: &mut World) {
+        world.runoff = Some(Kept {
+            evaporation_mps: Some(f64::MIN_POSITIVE),
+            ..world.runoff.clone().unwrap_or_default()
+        });
+    }
+
+    /// Pours `volume` a cubic metre at a time over the cells of the column `x` holds, down
+    /// the rows `z` names, ten steps between pours, so that no cell is ever deep.
+    fn pour_gently(
+        layer: &mut Runoff,
+        world: &World,
+        heights: &HeightField,
+        x: f64,
+        rows: &[f64],
+        volume: f64,
+    ) {
+        for i in 0..(volume as usize) {
+            let z = rows.get(i % rows.len()).copied().unwrap_or(0.0);
+            pour(layer, world, heights, [x, z], 1.0);
+            run(layer, world, heights, 10);
+        }
+    }
+
+    /// A pond in the world: an entity with a `water` component, `side` metres square, its
+    /// surface `level_m` over the ground, centred at `at`.
+    fn pond(world: &mut World, at: [f64; 2], side: f64, level_m: f64) -> EntityId {
+        world
+            .add_entity(EntityDraft {
+                name: "Pond".into(),
+                position: [at[0], 0.0, at[1]],
+                components: vec![Component::Water(Water {
+                    level_m,
+                    outline: vec![
+                        [-0.5 * side, -0.5 * side],
+                        [0.5 * side, -0.5 * side],
+                        [0.5 * side, 0.5 * side],
+                        [-0.5 * side, 0.5 * side],
+                    ],
+                    ..Water::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap()
+    }
+
+    /// A source of `rate` cubic metres a second standing at `at`.
+    fn source(world: &mut World, at: [f64; 2], rate: f64) -> EntityId {
+        world
+            .add_entity(EntityDraft {
+                name: "Spring".into(),
+                position: [at[0], 0.0, at[1]],
+                components: vec![Component::RunoffSource(gamecraft_world::RunoffSource {
+                    rate_m3_per_s: rate,
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap()
+    }
+
+    /// The layer of `world`, with its ground and its waters, and the areas of those.
+    fn layer_of(world: &mut World) -> (Runoff, HeightField) {
+        let field = world.terrain.as_ref().unwrap().build().unwrap();
+        (Runoff::of(world, Some(&field)), field)
+    }
+
+    fn areas(world: &World) -> Vec<WaterArea> {
+        gamecraft_world::water_areas(world)
+    }
+
+    fn run(layer: &mut Runoff, world: &World, heights: &HeightField, steps: u64) {
+        let areas = areas(world);
+        for _ in 0..steps {
+            layer.step(world, Some(heights), &areas);
+        }
+    }
+
+    fn pour(layer: &mut Runoff, world: &World, heights: &HeightField, at: [f64; 2], v: f64) {
+        layer
+            .pour(at, v, world, Some(heights), &areas(world))
+            .unwrap();
+    }
+
+    /// The identity of the ledger, as a relative error: `given - (on grid + in soil +
+    /// percolated + evaporated + spilled)`, over the larger of 1 m3 and what was given.
+    fn leak(layer: &Runoff) -> f64 {
+        let l = layer.ledger();
+        let stored = layer.on_grid_m3() + layer.in_soil_m3();
+        let gone = l.percolated_m3 + l.evaporated_m3 + l.spilled_m3;
+        (l.given_m3 - stored - gone).abs() / l.given_m3.max(1.0)
+    }
+
+    fn hash_of(layer: &Runoff) -> u64 {
+        let mut hasher = StateHasher::new();
+        layer.write_hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn a_bowl_fills_to_a_flat_level() {
+        let (mut world, _heights) = pit(Some("asphalt"), 8.0, None);
+        // No drying, so that only the flow is seen.
+        world.runoff = Some(Kept {
+            evaporation_mps: Some(f64::MIN_POSITIVE),
+            ..Kept::default()
+        });
+        let (mut layer, heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [-6.0, -6.0], 16.0);
+        assert_eq!(layer.len(), 1, "the pour made one cell");
+        // The floor of the pit: the 4 x 4 cells whose centres lie at -6, -2, 2 and 6.
+        let floor = |layer: &Runoff| -> Vec<f64> {
+            [-6.0, -2.0, 2.0, 6.0]
+                .iter()
+                .flat_map(|x| [-6.0, -2.0, 2.0, 6.0].map(|z| (*x, z)))
+                .map(|(x, z)| layer.read_at(x, z).map_or(f64::NAN, |r| r.level_m))
+                .collect()
+        };
+        run(&mut layer, &world, &heights, 600);
+        let levels = floor(&layer);
+        let (low, high) = levels
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), l| (a.min(*l), b.max(*l)));
+        assert!(
+            levels.iter().all(|l| l.is_finite()),
+            "the floor is wet everywhere: {levels:?}"
+        );
+        assert!(high - low < 1e-3, "flat within a millimetre: {low} {high}");
+        // Nothing came over the rim.
+        for (x, z) in [(10.0, 0.0), (-10.0, 0.0), (0.0, 10.0), (0.0, -10.0)] {
+            assert_eq!(layer.depth_at(x, z), 0.0, "dry at {x:?}");
+        }
+        assert_eq!(layer.len(), 16);
+        assert!(leak(&layer) < 1e-9);
+    }
+
+    #[test]
+    fn the_level_of_a_bowl_is_the_closed_form() {
+        let (mut world, _heights) = pit(Some("asphalt"), 8.0, None);
+        world.runoff = Some(Kept {
+            evaporation_mps: Some(f64::MIN_POSITIVE),
+            ..Kept::default()
+        });
+        let (mut layer, heights) = layer_of(&mut world);
+        // 16 m3 over 16 cells of 16 m2: 6.25 cm deep, a level of -0.4375.
+        pour(&mut layer, &world, &heights, [-6.0, -6.0], 16.0);
+        run(&mut layer, &world, &heights, 1200);
+        let closed_form = -0.5 + 16.0 / (16.0 * 16.0);
+        for read in layer.read() {
+            assert!(
+                (read.level_m - closed_form).abs() < 2e-3,
+                "{:?}: {} against {closed_form}",
+                read.cell,
+                read.level_m
+            );
+        }
+        assert_eq!(layer.len(), 16);
+        assert!((layer.on_grid_m3() - 16.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_slope_drains_off_the_edge() {
+        let (mut world, _heights) = slope();
+        never_drying(&mut world);
+        let (mut layer, heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [-22.0, -2.0], 32.0);
+        run(&mut layer, &world, &heights, 1200);
+        // The upper half of the slope holds less than a film in every cell, and what was
+        // poured mostly ran off the edge.
+        for read in layer.read() {
+            let x = (read.cell[0] as f64 + 0.5) * 4.0;
+            if x < 0.0 {
+                assert!(read.depth_m < FILM_M, "{:?}: {}", read.cell, read.depth_m);
+            }
+        }
+        let ledger = layer.ledger();
+        // What did not run off is the film the ground holds, over the cells it spread to.
+        assert!(ledger.spilled_m3 > 0.8 * 32.0, "{ledger:?}");
+        assert!(
+            (ledger.spilled_m3 + layer.on_grid_m3() - 32.0).abs() < 1e-9,
+            "{ledger:?}"
+        );
+        let deep: Vec<RunoffRead> = layer.read().filter(|r| r.depth_m > FILM_M).collect();
+        assert!(deep.is_empty(), "{deep:?}");
+        assert!(leak(&layer) < 1e-9, "{ledger:?}");
+    }
+
+    #[test]
+    fn a_dam_holds_until_the_water_is_over_its_top() {
+        // A pit of 16 m of rim with a dam 0.4 m above its floor at x = 6.
+        let (mut world, _heights) = pit(Some("asphalt"), 14.0, Some((6.0, -0.1)));
+        never_drying(&mut world);
+        let (mut layer, heights) = layer_of(&mut world);
+        // 100 m3 over the 40 cells west of the dam: 15.6 cm deep, a level of -0.34, under the
+        // dam's top. Poured a cubic metre at a time, so no cell is ever deep enough to cross.
+        let rows = [-14.0, -10.0, -6.0, -2.0, 2.0, 6.0, 10.0, 14.0];
+        pour_gently(&mut layer, &world, &heights, -10.0, &rows, 100.0);
+        run(&mut layer, &world, &heights, 1200);
+        for z in [-14.0, -2.0, 14.0] {
+            assert_eq!(layer.depth_at(10.0, z), 0.0, "dry east of the dam");
+            assert_eq!(layer.depth_at(6.0, z), 0.0, "dry on the dam");
+        }
+        assert!((layer.on_grid_m3() - 100.0).abs() < 1e-9);
+        // 200 m3 more: the level west would be -0.03, over the dam's top.
+        pour_gently(&mut layer, &world, &heights, -10.0, &rows, 200.0);
+        run(&mut layer, &world, &heights, 200);
+        assert!(
+            layer.depth_at(10.0, 0.0) > 0.01,
+            "water east of the dam: {}",
+            layer.depth_at(10.0, 0.0)
+        );
+        assert!(leak(&layer) < 1e-9);
+    }
+
+    #[test]
+    fn rain_ponds_only_where_the_ground_cannot_take_it() {
+        // Sand takes any shower: no cell, and no flow work.
+        let (mut world, _heights) = flat(Some("sand"));
+        world.environment.rain = 1.0;
+        world.environment.wetness = Some(1.0);
+        let (mut layer, heights) = layer_of(&mut world);
+        run(&mut layer, &world, &heights, 100);
+        assert!(layer.is_empty());
+        assert_eq!(
+            layer.work(),
+            Work {
+                cells: 0,
+                edges: 0,
+                fluxes: 0,
+                visits: 256
+            }
+        );
+        assert_eq!(
+            layer.ledger(),
+            Ledger {
+                given_m3: 0.0,
+                ..Ledger::default()
+            }
+        );
+        // Asphalt takes none: every cell of the 64 m square (16 x 16 of 4 m) ponds in one
+        // sweep, and each got the rain of a whole step over the terrain.
+        let (mut world, _heights) = flat(Some("asphalt"));
+        world.environment.rain = 0.5;
+        world.environment.wetness = Some(0.0);
+        let (mut layer, heights) = layer_of(&mut world);
+        run(&mut layer, &world, &heights, 1);
+        assert_eq!(layer.len(), 256);
+        assert_eq!(layer.work().visits, 256);
+        let over_terrain = 0.5 * 2.0e-5 * RUNOFF_STEP_DT * 64.0 * 64.0;
+        assert!(
+            (layer.on_grid_m3() - over_terrain).abs() < 1e-12,
+            "{}",
+            layer.on_grid_m3()
+        );
+        // The next sweep rains on cells the layer holds: once, as much again, and no more.
+        run(&mut layer, &world, &heights, 1);
+        assert!(
+            (layer.on_grid_m3() - 2.0 * over_terrain).abs() < 1e-12,
+            "{}",
+            layer.on_grid_m3()
+        );
+        // The engine's default ground takes a shower once it is soaked: a drizzle on dry
+        // ground ponds nothing, and a heavy rain on soaked ground ponds.
+        let (mut world, _heights) = flat(None);
+        let (mut layer, heights) = layer_of(&mut world);
+        world.environment.rain = 0.4;
+        world.environment.wetness = Some(0.0);
+        run(&mut layer, &world, &heights, 10);
+        assert!(layer.is_empty(), "a drizzle soaks in");
+        world.environment.rain = 1.0;
+        world.environment.wetness = Some(1.0);
+        run(&mut layer, &world, &heights, 1);
+        assert_eq!(layer.len(), 256, "a heavy rain on soaked ground ponds");
+        // No rain, no visits.
+        let (mut world, _heights) = flat(Some("asphalt"));
+        let (mut layer, heights) = layer_of(&mut world);
+        run(&mut layer, &world, &heights, 1);
+        assert_eq!(layer.work().visits, 0);
+    }
+
+    #[test]
+    fn water_is_conserved_through_sources_rain_pours_soak_and_spills() {
+        // The default ground, which soaks; rain; a spring; a pond at the foot of the slope
+        // the water runs into; and the edge of the terrain.
+        let (mut world, _heights) = site(64.0, 2.0, None, |x, _| 0.05 * (32.0 - x));
+        world.environment.rain = 0.6;
+        world.environment.wetness = Some(0.6);
+        // A thin store, so that the ground under a puddle is soon soaked and what it takes
+        // percolates.
+        world.runoff = Some(Kept {
+            soil_store_m: Some(0.002),
+            ..Kept::default()
+        });
+        pond(&mut world, [24.0, 0.0], 12.0, 0.05);
+        source(&mut world, [-24.0, 10.0], 2.0);
+        let (mut layer, heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [-20.0, -10.0], 8.0);
+        for i in 0..6000 {
+            layer.step(&world, Some(&heights), &areas(&world));
+            if i % 100 == 0 {
+                assert!(leak(&layer) < 1e-9, "step {i}: {:?}", layer.ledger());
+            }
+        }
+        let ledger = layer.ledger();
+        assert!(
+            ledger.given_m3 > 8.0 + 2.0 * RUNOFF_STEP_DT * 6000.0 - 1.0,
+            "{ledger:?}"
+        );
+        assert!(ledger.spilled_m3 > 0.0, "{ledger:?}");
+        assert!(ledger.soaked_m3 > 0.0, "{ledger:?}");
+        assert!(ledger.percolated_m3 > 0.0, "{ledger:?}");
+        assert!(leak(&layer) < 1e-9, "{ledger:?}");
+        // No cell is held under the pond.
+        for read in layer.read() {
+            let [x, z] = Kept::centre_of(read.cell, layer.cell_m());
+            assert!(
+                surface_at(&areas(&world), x, z)
+                    .is_none_or(|s| s.level <= read.level_m - read.depth_m),
+                "a cell under the pond: {:?}",
+                read.cell
+            );
+        }
+        // The work of a step is the cells and their two edges, never more.
+        assert!(layer.work().edges <= 2 * layer.work().cells + 2 * layer.len());
+        assert!(layer.work().visits <= RAIN_VISITS_PER_STEP);
+    }
+
+    #[test]
+    fn a_source_feeds_the_cell_under_it_wherever_it_stands() {
+        let (mut world, _heights) = flat(Some("asphalt"));
+        world.runoff = Some(Kept {
+            evaporation_mps: Some(f64::MIN_POSITIVE),
+            ..Kept::default()
+        });
+        let spring = source(&mut world, [-6.0, 0.0], 20.0);
+        let (mut layer, heights) = layer_of(&mut world);
+        run(&mut layer, &world, &heights, 10);
+        assert!(
+            (layer.on_grid_m3() - 10.0).abs() < 1e-9,
+            "{}",
+            layer.on_grid_m3()
+        );
+        assert!(layer.depth_at(-6.0, 0.0) > 0.0);
+        // The spring moves: the take-over finds it, and it feeds the cell it stands on now.
+        let field = heights;
+        world
+            .entity_mut(spring)
+            .unwrap()
+            .position
+            .copy_from_slice(&[14.0, 0.0, 14.0]);
+        let waters = areas(&world);
+        layer.take_over(&mut world, Some(&field), &waters, false);
+        run(&mut layer, &world, &field, 10);
+        assert!(layer.depth_at(14.0, 14.0) > 0.0);
+        assert!(
+            (layer.on_grid_m3() - 20.0).abs() < 1e-9,
+            "{}",
+            layer.on_grid_m3()
+        );
+        // A source over a pond feeds the pond: the water is spilled into it.
+        pond(&mut world, [26.0, -26.0], 8.0, 0.1);
+        world
+            .entity_mut(spring)
+            .unwrap()
+            .position
+            .copy_from_slice(&[26.0, 0.0, -26.0]);
+        let waters = areas(&world);
+        layer.take_over(&mut world, Some(&field), &waters, true);
+        run(&mut layer, &world, &field, 10);
+        let ledger = layer.ledger();
+        assert!((ledger.spilled_m3 - 10.0).abs() < 1e-9, "{ledger:?}");
+        assert!(
+            (layer.on_grid_m3() - 20.0).abs() < 1e-9,
+            "{}",
+            layer.on_grid_m3()
+        );
+    }
+
+    #[test]
+    fn a_pour_names_what_is_wrong_and_gives_nothing() {
+        let (mut world, heights) = flat(Some("asphalt"));
+        pond(&mut world, [20.0, 0.0], 8.0, 0.1);
+        let pond_id = world.entities().next().map(|e| e.id).unwrap();
+        let mut layer = Runoff::of(&mut world, Some(&heights));
+        let areas = areas(&world);
+        let e = layer
+            .pour([0.0, 0.0], 1.0, &world, None, &areas)
+            .unwrap_err();
+        assert_eq!(e, RunoffError::NoTerrain);
+        let e = layer
+            .pour([100.0, 0.0], 1.0, &world, Some(&heights), &areas)
+            .unwrap_err();
+        assert_eq!(e, RunoffError::OffTerrain([100.0, 0.0]));
+        let e = layer
+            .pour([20.0, 0.0], 1.0, &world, Some(&heights), &areas)
+            .unwrap_err();
+        assert_eq!(e, RunoffError::UnderWater(pond_id));
+        let e = layer
+            .pour([0.0, 0.0], 0.0, &world, Some(&heights), &areas)
+            .unwrap_err();
+        assert_eq!(e, RunoffError::Volume(0.0));
+        let e = layer
+            .pour([0.0, 0.0], f64::NAN, &world, Some(&heights), &areas)
+            .unwrap_err();
+        assert!(matches!(e, RunoffError::Volume(v) if v.is_nan()));
+        assert!(layer.is_empty());
+        assert_eq!(layer.ledger(), Ledger::default());
+        assert!(
+            layer
+                .pour([0.0, 0.0], 1.0, &world, Some(&heights), &areas)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_hash_writes_the_cells_and_nothing_else() {
+        let (mut world, _heights) = flat(Some("asphalt"));
+        let (mut layer, heights) = layer_of(&mut world);
+        let mut bare = StateHasher::new();
+        bare.write_u64(0);
+        let mut hasher = StateHasher::new();
+        layer.write_hash(&mut hasher);
+        assert_eq!(
+            hasher.finish(),
+            bare.finish(),
+            "nothing held: only the count"
+        );
+        pour(&mut layer, &world, &heights, [2.0, 2.0], 1.0);
+        let first = hash_of(&layer);
+        let (mut bare_world, _heights) = flat(Some("asphalt"));
+        let (mut other, heights2) = layer_of(&mut bare_world);
+        assert_ne!(first, hash_of(&other));
+        pour(&mut other, &world, &heights2, [2.0, 2.0], 1.0);
+        assert_eq!(first, hash_of(&other), "the same water: the same hash");
+        run(&mut layer, &world, &heights, 1);
+        assert_ne!(first, hash_of(&layer), "a step moved it");
+        assert_ne!(hash_of(&layer), hash_of(&other));
+    }
+
+    #[test]
+    fn the_cells_regrid_and_keep_their_water() {
+        let (mut world, heights) = flat(Some("asphalt"));
+        let (mut layer, _heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [2.0, 2.0], 4.0);
+        pour(&mut layer, &world, &heights, [6.0, 2.0], 4.0);
+        assert_eq!(layer.len(), 2);
+        layer.regrid(8.0, Some(&heights));
+        assert_eq!(layer.cell_m(), 8.0);
+        assert_eq!(layer.len(), 1);
+        assert!((layer.on_grid_m3() - 8.0).abs() < 1e-12);
+        assert_eq!(layer.depth_at(4.0, 4.0), 8.0 / 64.0);
+        // The same size changes nothing, and no number changes nothing.
+        let before = layer.clone();
+        layer.regrid(8.0, Some(&heights));
+        layer.regrid(0.0, Some(&heights));
+        assert_eq!(layer, before);
+        assert_eq!(RUNOFF_CELL_INDEX_MAX, 1 << 24);
+    }
+
+    #[test]
+    fn a_cell_soaks_the_ground_under_it_and_dries() {
+        // The default ground, which soaks: a puddle sinks into the soil, which is soaked
+        // after it, and dries on the ground's own clock.
+        let (mut world, _heights) = flat(None);
+        world.runoff = Some(Kept {
+            evaporation_mps: Some(f64::MIN_POSITIVE),
+            ..Kept::default()
+        });
+        let (mut layer, heights) = layer_of(&mut world);
+        // 1 mm over the cell: 0.016 m3, as much as the store takes (2 mm) halves it. It
+        // sinks at 0.000015 to 0.00003 m/s: within 70 s, 1400 steps.
+        pour(&mut layer, &world, &heights, [2.0, 2.0], 0.016);
+        assert_eq!(layer.wetness_at(2.0, 2.0), 0.0);
+        run(&mut layer, &world, &heights, 4000);
+        assert_eq!(layer.depth_at(2.0, 2.0), 0.0, "the puddle sank whole");
+        // Half of the store, less what dried while it sank.
+        let wet = layer.wetness_at(2.0, 2.0);
+        assert!(wet > 0.1 && wet <= 0.5, "{wet}");
+        assert!((layer.ledger().soaked_m3 - 0.016).abs() < 1e-12);
+        assert_eq!(layer.ledger().percolated_m3, 0.0);
+        // The ground dries at the engine's rate, a 600th a second, and the cell leaves.
+        run(&mut layer, &world, &heights, 600 * 60 / 3 * 10);
+        assert!(
+            layer.is_empty(),
+            "dry: {:?}",
+            layer.read().collect::<Vec<_>>()
+        );
+        assert!(
+            (layer.ledger().evaporated_m3 - 0.016).abs() < 1e-9,
+            "{:?}",
+            layer.ledger()
+        );
+        assert!(leak(&layer) < 1e-9);
+    }
+
+    #[test]
+    fn standing_water_dries_into_the_air_while_it_does_not_rain() {
+        let (mut world, _heights) = flat(Some("asphalt"));
+        let (mut layer, heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [2.0, 2.0], 0.16);
+        // 1 cm of water over the cell dries at 5e-5 m/s: 200 s, 4000 steps.
+        run(&mut layer, &world, &heights, 4000);
+        assert!(
+            layer.depth_at(2.0, 2.0) < 1e-3,
+            "{}",
+            layer.depth_at(2.0, 2.0)
+        );
+        assert!(layer.is_empty(), "and the cell leaves");
+        assert!((layer.ledger().evaporated_m3 - 0.16).abs() < 1e-9);
+        // While it rains nothing dries: the rain adds to the standing water instead.
+        let (mut world, _heights) = flat(Some("asphalt"));
+        let (mut layer, heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [2.0, 2.0], 0.16);
+        world.environment.rain = 0.1;
+        world.environment.wetness = Some(0.0);
+        let before = layer.on_grid_m3();
+        run(&mut layer, &world, &heights, 20);
+        assert!(layer.on_grid_m3() > before, "the rain adds, nothing dries");
+        assert_eq!(layer.ledger().evaporated_m3, 0.0);
+    }
+
+    #[test]
+    fn the_view_and_the_document_say_what_stands() {
+        let (mut world, heights) = flat(Some("asphalt"));
+        let (mut layer, _h) = layer_of(&mut world);
+        assert!(layer.view().is_none());
+        pour(&mut layer, &world, &heights, [2.0, 2.0], 0.8);
+        let view = layer.view().unwrap();
+        assert_eq!(view.at(2.0, 2.0), Some((0.05, 0.05)));
+        assert_eq!(view.at(3.9, 2.2), Some((0.05, 0.05)));
+        assert_eq!(view.at(4.0, 2.0), None);
+        let kept = layer.document().unwrap();
+        assert_eq!(
+            kept.cells,
+            vec![RunoffCell {
+                cell: [0, 0],
+                depth_m: 0.05,
+                wetness: 0.0
+            }]
+        );
+        // The document's cells are a run's from its first step, and the document keeps none
+        // after.
+        world.runoff = Some(kept);
+        let mut again = Runoff::of(&mut world, Some(&heights));
+        assert!(world.runoff.as_ref().unwrap().cells.is_empty());
+        assert_eq!(again.depth_at(2.0, 2.0), 0.05);
+        assert_eq!(again.len(), 1);
+        assert_eq!(
+            again.state_at(2.0, 2.0, false, 0.0),
+            gamecraft_world::CellState::Wet
+        );
+        assert_eq!(
+            again.state_at(50.0, 50.0, false, 0.0),
+            gamecraft_world::CellState::Dry
+        );
+        again.cells.clear();
+        assert!(again.document().is_none());
+    }
+
+    #[test]
+    fn a_take_over_reads_the_ground_again_and_spills_what_left_it() {
+        let (mut world, _heights) = flat(Some("asphalt"));
+        let (mut layer, heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [20.0, 0.0], 0.16);
+        pour(&mut layer, &world, &heights, [2.0, 0.0], 0.16);
+        // A pond appears over the first cell.
+        pond(&mut world, [20.0, 0.0], 8.0, 0.1);
+        let field = world.terrain.as_ref().unwrap().build().unwrap();
+        let waters = areas(&world);
+        layer.take_over(&mut world, Some(&field), &waters, true);
+        assert_eq!(layer.depth_at(20.0, 0.0), 0.0, "under the pond: spilled");
+        assert!((layer.ledger().spilled_m3 - 0.16).abs() < 1e-12);
+        assert_eq!(layer.len(), 1);
+        // A pour written on the incoming document is given to the layer and forgotten.
+        world.runoff = Some(Kept {
+            cells: vec![RunoffCell {
+                cell: [1, 0],
+                depth_m: 0.1,
+                wetness: 0.2,
+            }],
+            ..Kept::default()
+        });
+        let waters = areas(&world);
+        layer.take_over(&mut world, Some(&field), &waters, false);
+        assert!(world.runoff.as_ref().unwrap().cells.is_empty());
+        assert!((layer.depth_at(6.0, 0.0) - 0.1).abs() < 1e-12);
+        assert_eq!(layer.wetness_at(6.0, 0.0), 0.2);
+        assert!((layer.ledger().given_m3 - 0.32 - 0.1 * 16.0).abs() < 1e-9);
+    }
+}

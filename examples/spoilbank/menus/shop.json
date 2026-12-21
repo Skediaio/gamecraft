@@ -1,0 +1,167 @@
+{
+  "gamecraft_menu": 1,
+  "id": "shop",
+  "pause": true,
+  "screens": [
+    {
+      "id": "shop",
+      "title": {
+        "key": "sb.shop_title"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "cash",
+              "text": {
+                "key": "sb.cash",
+                "args": {
+                  "cash": {
+                    "bind": "var.cash"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "hd",
+              "text": {
+                "key": "sb.hd_name"
+              },
+              "space": 1
+            },
+            {
+              "kind": "text",
+              "id": "price",
+              "text": {
+                "key": "sb.hd_price",
+                "args": {
+                  "price": 2000
+                }
+              }
+            },
+            {
+              "kind": "button",
+              "id": "buy",
+              "text": {
+                "key": "sb.buy"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "buy",
+                  "value": 1
+                }
+              },
+              "when": {
+                "var": "owned_hd",
+                "op": "==",
+                "value": 0
+              }
+            },
+            {
+              "kind": "text",
+              "id": "owned",
+              "text": {
+                "key": "sb.owned"
+              },
+              "when": {
+                "var": "owned_hd",
+                "op": "==",
+                "value": 1
+              }
+            },
+            {
+              "kind": "text",
+              "id": "refused",
+              "text": {
+                "key": "sb.shop_refused"
+              },
+              "when": {
+                "var": "shop_refused",
+                "op": "==",
+                "value": 1
+              }
+            },
+            {
+              "kind": "button",
+              "id": "jobs",
+              "text": {
+                "key": "sb.to_jobs"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "open_jobs",
+                  "value": 1
+                }
+              },
+              "space": 1
+            },
+            {
+              "kind": "button",
+              "id": "back",
+              "text": {
+                "key": "sb.back"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "screen",
+                  "value": 0
+                }
+              },
+              "when": {
+                "var": "phase",
+                "op": "==",
+                "value": 1
+              }
+            },
+            {
+              "kind": "button",
+              "id": "back-paid",
+              "text": {
+                "key": "sb.back"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "phase",
+                  "value": 1
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "phase",
+                    "op": "==",
+                    "value": 2
+                  },
+                  {
+                    "var": "screen",
+                    "op": "==",
+                    "value": 0
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": []
+      }
+    }
+  ],
+  "opens": {
+    "var": "screen",
+    "op": "==",
+    "value": 2
+  }
+}

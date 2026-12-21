@@ -700,6 +700,7 @@ mod tests {
                 seed: 1,
                 growth: 0.5,
                 leaf_density_per_m: None,
+                felled: None,
             })],
         );
         let v = volume(&world, world.entity(oak).unwrap(), &mut plants).unwrap();
@@ -721,6 +722,7 @@ mod tests {
                 seed: 1,
                 growth: 1.0,
                 leaf_density_per_m: None,
+                felled: None,
             })],
         );
         assert!(volume(&world, world.entity(unknown).unwrap(), &mut plants).is_some());

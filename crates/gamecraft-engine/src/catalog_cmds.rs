@@ -247,6 +247,17 @@ const PLANT_FIELDS: &[Field] = &[
          bush): the visibility left after d metres in its crown is exp(-leaf_density_per_m * \
          d); 0 hides nothing. Default null (written only when set): the species' own.",
     ),
+    field(
+        "felled",
+        "{direction_deg, trunk, hinged?}|null",
+        None,
+        "The felling of the plant, once its trunk was cut (design/physics.md, Felling and \
+         breaking): `direction_deg`, the way the trunk was felled to fall (its top's); `trunk`, \
+         the id of the entity the trunk became, or null once the trunk is gone; `hinged`, \
+         whether the trunk still hangs on the stump (the simulation sets it false once the \
+         trunk lies; written only when false). plant.fell writes it. Default null (written only \
+         when set): the plant stands whole.",
+    ),
 ];
 
 const CHARACTER_FIELDS: &[Field] = &[
@@ -2242,6 +2253,40 @@ const WORKER_FIELDS: &[Field] = &[
     ),
 ];
 
+const RUNOFF_SOURCE_FIELDS: &[Field] = &[field(
+    "rate_m3_per_s",
+    "number",
+    Some("m3/s"),
+    "Required. How much water comes out onto the ground under the entity, above 0 and at \
+         most 100: a fire hose gives 0.05, a tank truck emptying 1, a burst main 5. While the \
+         world plays the water runs downhill over the terrain, gathers in puddles, soaks in \
+         and dries (design/run-water.md).",
+)];
+
+const BREAKABLE_FIELDS: &[Field] = &[
+    field(
+        "count",
+        "integer",
+        None,
+        "How many pieces it breaks into, 1 to 64. Default 8.",
+    ),
+    field(
+        "seed",
+        "integer",
+        None,
+        "The seed the pieces are laid out and their volumes shared out from: the same seed \
+         gives the same pieces, to the bit. Default 0.",
+    ),
+    field(
+        "material",
+        "text",
+        None,
+        "The name of a material of the world's `materials` the pieces are made of: each \
+         piece gets it as its `material` and weighs its density. Left out, or a material the \
+         world does not have: the pieces weigh 500 kg/m3 and name none. Written only when set.",
+    ),
+];
+
 const KINDS: &[Kind] = &[
     Kind {
         kind: "shape",
@@ -2257,7 +2302,7 @@ const KINDS: &[Kind] = &[
                   seed.",
         fields: PLANT_FIELDS,
         minimal: || json!({"type": "plant", "species": EXAMPLE_SPECIES}),
-        example: || json!({"type": "plant", "species": EXAMPLE_SPECIES, "seed": 3, "growth": 0.8, "leaf_density_per_m": 2.0}),
+        example: || json!({"type": "plant", "species": EXAMPLE_SPECIES, "seed": 3, "growth": 0.8, "leaf_density_per_m": 2.0, "felled": {"direction_deg": 90, "trunk": null, "hinged": false}}),
     },
     Kind {
         kind: "character",
@@ -2754,6 +2799,41 @@ const KINDS: &[Kind] = &[
         fields: TILEMAP_FIELDS,
         minimal: || json!({"type": "tilemap", "sheet": "town", "cells": [2, 1], "cell_m": [1, 1], "tiles": [-1, -1]}),
         example: || json!({"type": "tilemap", "sheet": "town", "plane": "wall", "cells": [4, 2], "cell_m": [1.0, 0.5], "tiles": [0, 1, 2, 3, 4, 5, 6, 7], "tint": [0.75, 0.75, 1.0], "opacity": 0.95, "alpha": "cutout", "filter": "nearest", "visible": false}),
+    },
+    Kind {
+        kind: "load",
+        summary: "A load of soil the entity carries (`design/soil.md`): how much, of which soil, \
+                  and what it weighs. soil.take with `into` fills it and soil.put with `from` \
+                  empties it; a load that holds nothing is removed. A rigid body weighs its load, \
+                  and what a character carries counts it. On any entity.",
+        fields: LOAD_FIELDS,
+        minimal: || json!({"type": "load", "volume_m3": 1, "soil": "earth"}),
+        example: || json!({"type": "load", "volume_m3": 2.5, "soil": "sand", "mass_kg": 4000.0}),
+    },
+    Kind {
+        kind: "runoff_source",
+        summary: "A source of water that runs over the terrain (design/run-water.md): while \
+                  the world plays, water comes out of the entity onto the ground under it, \
+                  wherever it stands, and runs downhill, gathers in puddles, soaks in and dries. \
+                  water.source places one; water.pour puts a volume on the ground at once; \
+                  query.water_depth says what stands there.",
+        fields: RUNOFF_SOURCE_FIELDS,
+        minimal: || json!({"type": "runoff_source", "rate_m3_per_s": 20.0}),
+        example: || json!({"type": "runoff_source", "rate_m3_per_s": 0.05}),
+    },
+    Kind {
+        kind: "breakable",
+        summary: "What the entity breaks into (design/physics.md, Felling and breaking): when \
+                  `entity.break` breaks it, or a hit takes its `health` to 0, the simulation \
+                  takes it out of the world and puts `count` cubes in its place as rigid \
+                  bodies, laid out and their volumes shared out from `seed` (the same seed gives \
+                  the same pieces, to the bit, on every platform), whose volumes add up to the \
+                  entity's. The pieces take its colour, and `material` when it is given (each \
+                  piece is made of it and weighs its density). The entity needs a `shape` that is \
+                  a box, a sphere or a cylinder; not on a character.",
+        fields: BREAKABLE_FIELDS,
+        minimal: || json!({"type": "breakable"}),
+        example: || json!({"type": "breakable", "count": 12, "seed": 4, "material": "granite"}),
     },
 ];
 
@@ -3270,6 +3350,30 @@ const SPRITE_FIELDS: &[Field] = &[
         None,
         "Whether the sprite is drawn. Default true; false draws nothing (what entity.set with \
          `visible` changes). Written only when it is false.",
+    ),
+];
+
+const LOAD_FIELDS: &[Field] = &[
+    field(
+        "volume_m3",
+        "number",
+        Some("m3"),
+        "Required. How much loose soil the entity holds, above 0 and at most 1e6. A load that \
+         holds nothing has no component.",
+    ),
+    field(
+        "soil",
+        "string",
+        None,
+        "Required. The soil, by name: one of earth, topsoil, sand, gravel, clay, snow, or a name \
+         the world's `soils` table adds (soil.define).",
+    ),
+    field(
+        "mass_kg",
+        "number",
+        Some("kg"),
+        "What it weighs, above 0. Left out: the soil's density_kg_m3 times volume_m3. A load \
+         soil.take filled keeps the mass of what it took, a mix.",
     ),
 ];
 

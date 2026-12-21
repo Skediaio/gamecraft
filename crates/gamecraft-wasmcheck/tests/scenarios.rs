@@ -82,11 +82,13 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "lamplighter-crash",
             "ridgeback-run-playthrough",
             "ridgeback-run-roofed",
+            "spoilbank-haul",
             "query-aim",
             "terrain-4km",
             "scatter",
             "road-flatten",
             "road-junctions",
+            "soil-dig-dump",
             "navigation",
             "walk-the-mesh",
             "held-back",
@@ -158,11 +160,13 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "plate-width",
             "centre-of-mass",
             "surface-dries",
+            "run-water",
             "ai-low-wall",
             "ai-relief-bound",
             "ai-report",
             "limb-ischaemia",
             "limb-reperfusion",
+            "felling-and-breaking",
         ]
     );
 }
@@ -2060,6 +2064,22 @@ fn the_ridgeback_run_roofed_script_loses() {
     let (label, lost) = o.hashes.last().unwrap();
     assert_eq!(label, "objective course");
     assert_eq!(lost, "failed");
+}
+
+/// The state hash after Spoilbank's first job is hauled and paid (two loads of 3 m³ up the
+/// ring road) and 253 s in all, as the CLI test of the example pins the playthrough's end
+/// (`apps/gamecraft-cli/tests/spoilbank.rs`); its `haul.json` steps go on to tick 15170.
+const SPOILBANK_HAUL_HASH: &str = "3cc85d818be40263";
+
+#[test]
+fn the_spoilbank_haul_is_paid() {
+    let o = outcome("spoilbank-haul");
+    assert_eq!(o.hashes.len(), 253 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[253].0, "tick 15180");
+    assert_eq!(o.hashes[253].1, SPOILBANK_HAUL_HASH, "golden hash changed");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective haul");
+    assert_eq!(won, "done");
 }
 
 #[test]
@@ -4014,27 +4034,31 @@ const SURFACE_DRIES_HASHES: usize = 32;
 /// roll or to pitch where it did not, and the two struts of an axle shared their load
 /// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
 /// before.
+/// Re-pinned 2026-12-20 with the water layer (`design/run-water.md`): the shower's water
+/// stands in the layer's cells from the tick the rain comes on and is in the hash while it
+/// does, so the pins move from the fourth on; the tyre's grip is the wetness's alone within
+/// the film a cell holds, so the stops are as before.
 const SURFACE_DRIES_PINS: [&str; SURFACE_DRIES_HASHES] = [
     "a0d23bc2e3d98126",
     "a142627327c0acb8",
     "08abaff13ed73563",
-    "cf332bf4adb28112",
-    "c6fea48406ff6981",
-    "d5e280deabdf1fe7",
-    "42302070d049c44c",
-    "2e0e12edb6cb5706",
-    "70b8be1f1abeee3c",
-    "7b4537237f58ed19",
-    "95634cb2d8aaf7f4",
-    "befb6ca3cd9598cc",
-    "50029edf40bf6337",
-    "e7e43909bbdd9a2a",
-    "e72bc92253534506",
-    "5f382078d2e5d266",
-    "e0c92415d2670272",
-    "182b3420cb480625",
-    "e89b77bc9a8f6efb",
-    "c65c37172882ec10",
+    "00cce3d3ec9c5429",
+    "5b2976efa8f2759a",
+    "69a138f6776123a4",
+    "0f958bc7f473d417",
+    "5388beb63fcd3571",
+    "d5e38d3708706db7",
+    "3a1ea2a598136356",
+    "a0f2f640cae1c343",
+    "0aeef225d06dde97",
+    "eb5ef102005de24c",
+    "f6ca7c23fbc663cd",
+    "7a2a4d4591dfbd41",
+    "370973fb87d112a1",
+    "93388f98161249b5",
+    "d1f5a65899309fda",
+    "5b0eede239ccbcf8",
+    "622eedadf838e8e3",
     "d33c9e3488f66d76",
     "704e881446775396",
     "8d0b9907381a7964",
@@ -4123,6 +4147,10 @@ fn the_surface_dries_scene_hashes_are_pinned_and_a_tyre_reads_the_wetness() {
     // Re-pinned 2026-12-10 with the hashes, the struts now stepped after the grip: 1.639 m,
     // 1.932 m, 1.529 m and 1.387 m, each three or four millimetres shorter; the soaked stop
     // is 1.393 times the dry one (1.391 before), still furthest, the dry one still least.
+    // Re-pinned 2026-12-20 with the water layer (design/run-water.md): its hashes, the
+    // shower's water standing in the layer's cells and in the hash from the tick the rain
+    // comes on; the readings are those of 2026-12-10 again, to the digit: within the film a
+    // cell holds the tyre's grip is the wetness's alone, so the car stops as it did.
     assert_eq!(
         &got[SURFACE_DRIES_HASHES..],
         [
@@ -4185,4 +4213,307 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
     assert!(b >= 10, "{b}");
     assert!(again > 200, "{again}");
     assert_eq!(got[10], "", "{got:?}");
+}
+
+/// The native checkpoints of `soil-dig-dump`, pinned on 2026-12-20: three bites out of flat
+/// ground (a trench, two cuts a wagon carries), the dump over a disc, a heap of clay beside
+/// the trench, the answers of the soil queries, the document and the document read back, the
+/// ground built in one go, and two crates that come to rest on the heap and in the trench in
+/// two sessions. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm. (A
+/// test that finds other values prints the pins to paste here.) The eighth, `query.ground_height`'s
+/// answer, was re-pinned on 2026-12-21 (batch25): run-water's `runoff_depth_m` and
+/// `runoff_wetness` joined every point of that answer; the other 22 are the branch's own.
+const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
+    "b0a232df6e302635",
+    "ca6a8b16c4f699df",
+    "0c858222f49a9799",
+    "44796d40c1b58d2d",
+    "3bf3f5960be9e1aa",
+    "6b95625919199562",
+    "737a2d3d3dab0ea7",
+    "3902dcc78b220656",
+    "5e2e543bab30907a",
+    "f885dc6454841b94",
+    "4781d95430bf5e65",
+    "4781d95430bf5e65",
+    "b0a232df6e302635",
+    "565190421f4f8591",
+    "5bf14e1c728f06f3",
+    "b22fb5a7a760ef31",
+    "3948abc5bf050d2b",
+    "78354673939a59f3",
+    "565190421f4f8591",
+    "5bf14e1c728f06f3",
+    "b22fb5a7a760ef31",
+    "3948abc5bf050d2b",
+    "78354673939a59f3",
+];
+
+/// The soil scenario (`soil-dig-dump`) hashes the ground after the edits, `height_at` round
+/// what moved, eight answers, the document, the document read back and the whole build; then
+/// every second of two sessions for three seconds and where their crates lie.
+#[test]
+fn the_soil_scenario_hashes_the_moved_ground_the_answers_the_document_and_the_crates() {
+    let o = outcome("soil-dig-dump");
+    let mut all = labels(&o);
+    assert_eq!(
+        all.split_off(13),
+        [
+            "tick 0",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "crates on the heap and in the trench, tick 180",
+            "tick 0",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "crates from the saved document, tick 180",
+        ],
+        "{all:?}"
+    );
+    assert_eq!(
+        all,
+        [
+            "ground after the edits",
+            "height_at round the trench and the heaps",
+            "query.soil {\"x\":8,\"z\":-10}",
+            "query.soil {\"x\":4,\"z\":-10}",
+            "query.soil {\"x\":-30,\"z\":20}",
+            "query.soil {\"x\":40,\"z\":40}",
+            "query.soil {\"x\":60,\"z\":60}",
+            "query.ground_height {\"x\":-30,\"z\":20}",
+            "soil.inspect {}",
+            "soil.settle {\"at\":[40,40],\"radius_m\":12}",
+            "document",
+            "document read back",
+            "ground built in one go",
+        ],
+        "{all:?}"
+    );
+    // Ground rebuilt edit by edit, and built in one go from the saved document: the same
+    // bits; a document read from its text is written the same; the two sessions play the
+    // same and their crates lie alike (the scenario says so, or it would have been an
+    // error, as it says that they rest on the moved ground).
+    assert_eq!(
+        o.hashes[0].1, o.hashes[12].1,
+        "a rebuild in place is not the whole build"
+    );
+    assert_eq!(
+        o.hashes[10].1, o.hashes[11].1,
+        "the document read back differs"
+    );
+    for tick in 0..4 {
+        assert_eq!(
+            o.hashes[13 + tick].1,
+            o.hashes[18 + tick].1,
+            "the two sessions part at tick {}",
+            60 * tick
+        );
+    }
+    assert_eq!(o.hashes[17].1, o.hashes[22].1, "the crates stand apart");
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    if got != SOIL_DIG_DUMP_HASHES || SOIL_DIG_DUMP_HASHES[0] == "0000000000000000" {
+        let mut pins = String::new();
+        for h in &got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+}
+
+/// The run-water scene's hashes (`scenarios::run_water`): tick 0, the spring placed, every
+/// second to tick 600, the pour, every second to tick 1200, the re-grid, tick 1260, the rain
+/// on and every second to tick 1560.
+const RUN_WATER_HASHES: usize = 32;
+const RUN_WATER_PINS: [&str; RUN_WATER_HASHES] = [
+    "fc6935767842792c",
+    "934ed2ace336a875",
+    "d91b5ef169fc2008",
+    "12db4818da1ad706",
+    "fc64c8dc0f3931bf",
+    "414798799e842d12",
+    "7762f6d47c0dd57b",
+    "0527020514f35ea5",
+    "7d4b5c2b8271e88e",
+    "607c84fd33e1f114",
+    "ca675e966bdda0a9",
+    "e94d7142cc1949a0",
+    "89f4dd17424fda9d",
+    "0005a7f3b9fd4ac9",
+    "9f080363989aa261",
+    "27900c9108bac2b0",
+    "c5d718fc31c916fc",
+    "e4b952b4412db0ed",
+    "0143af7e97772bc0",
+    "a73b7c812c4c9ef5",
+    "6daa875bfee66c11",
+    "f44711ea2e44d9e6",
+    "53b302ed0194d876",
+    "08df6c3fe15c5068",
+    "75b9b1d7c1eb82ff",
+    "b0cc844443a03fb3",
+    "4cdf2843dd13b8a6",
+    "542d7985aaf665e9",
+    "8eabeafaedc7df40",
+    "88d1be9e6b20293a",
+    "e3c90df8b16c1c22",
+    "e04ae74cf269f7fe",
+];
+
+#[test]
+fn the_run_water_scene_hashes_are_pinned_and_the_ledger_balances() {
+    let o = outcome("run-water");
+    let labels = labels(&o);
+    let mut expected: Vec<String> = Vec::new();
+    expected.push("tick 0".to_owned());
+    expected.push("spring placed".to_owned());
+    for tick in (60..=600).step_by(60) {
+        expected.push(format!("tick {tick}"));
+    }
+    expected.push("spring removed".to_owned());
+    expected.push("poured".to_owned());
+    for tick in (660..=1200).step_by(60) {
+        expected.push(format!("tick {tick}"));
+    }
+    expected.push("re-gridded".to_owned());
+    expected.push("tick 1260".to_owned());
+    expected.push("rain on".to_owned());
+    for tick in (1320..=1560).step_by(60) {
+        expected.push(format!("tick {tick}"));
+    }
+    let readings: Vec<String> = labels[RUN_WATER_HASHES..]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(&labels[..RUN_WATER_HASHES], &expected[..], "{labels:?}");
+    assert_eq!(
+        readings,
+        [
+            "cells with water on the ground at tick 1560, under the rain",
+            "cubic metres given after the spring's ten seconds and at tick 1560, thousandths",
+            "cubic metres on the ground at tick 1560, thousandths",
+            "the ledger's remainder at tick 1560 (given less all it became), thousandths of a \
+             cubic metre",
+            "cells the kept document hands on, and the cubic metres the next run takes over at \
+             tick 0, thousandths",
+        ],
+        "{readings:?}"
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(&got[..RUN_WATER_HASHES], &RUN_WATER_PINS, "{got:?}");
+    // What the scene read, pinned natively on 2026-12-20: 256 cells under the rain (16 by 16
+    // of 8 m), 10.000 m³ from the spring in its ten seconds and 15.638 m³ given by tick 1560
+    // (the spring's ten, the pour's four and 1.638 m³ of five seconds of rain over 128 m
+    // square), 15.151 m³ on the ground (half a cubic metre dried in the twenty-one seconds
+    // without rain), the ledger's remainder 0, and the kept document handing its 256 cells
+    // and the next run taking over the same 15.151 m³. `cargo xtask wasm-hash` compares
+    // the hashes with wasm's.
+    assert_eq!(
+        &got[RUN_WATER_HASHES..],
+        ["256", "10000 | 15638", "15151", "0", "256 | 15151"],
+        "{got:?}"
+    );
+}
+
+/// The felling and breaking scene's events, each `tick event`, in order (since 2026-12-20):
+/// the cut on the tick of `plant.fell`, the trunk at rest on the tick the physics puts it to
+/// sleep, the breaking on the tick of `entity.break`. The landing moves only when the Rapier
+/// version moves (the root `Cargo.toml`) or when the trunk's fall or settling changes on
+/// purpose: re-pin it then, natively and in CI's `wasm-hash` job, with its reason.
+const FELLING_EVENTS: &str = "0 plant_felled | 185 trunk_landed | 720 entity_broken";
+
+/// The felling and breaking scene's checkpoints: tick 0, every 60 ticks to the break at tick
+/// 720, the tick after `entity.break`, then every 60 ticks to tick 1500. They move only when
+/// the Rapier version moves (the root `Cargo.toml`) or when felling, breaking, the tick or the
+/// commands change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+const FELLING_HASHES: [&str; 28] = [
+    "393c69d9c09d1de9",
+    "c07ecefc91be7de1",
+    "0be34400f6312c85",
+    "7167c2765dff9d3c",
+    "e110e94dff09c93d",
+    "d739a7f48b978bcc",
+    "0a85115a106bd8c0",
+    "171b92e0a7dfd8c4",
+    "e392d1d1979180f8",
+    "c08672a3ed3e9dc3",
+    "c81b5dfcad301cc7",
+    "7df65058562ef7bb",
+    "3abc6b477ece49ff",
+    "ab2e8569a077ebeb",
+    "900e3924e17fac6e",
+    "227ca3c02e839b42",
+    "e2a44fdb9aef0d8c",
+    "8a6c4d3632a3bf17",
+    "2fb47d0ad9f27b8b",
+    "9a61f3bfcb697f7f",
+    "e7d13e3f140124ec",
+    "4feaa71fa78c2c68",
+    "e7dd9dfec57d8ff4",
+    "5023ef5c4717ee10",
+    "014836a0d975c2b5",
+    "a97b8d72436af611",
+    "3858eb76f6f8639d",
+    "17e8ca7f2f9ddb59",
+];
+
+#[test]
+fn the_felling_scene_hashes_are_pinned_the_trunk_fell_and_the_boulder_broke() {
+    let o = outcome("felling-and-breaking");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(28),
+        [
+            "ticks the trunk hung on its stump",
+            "widest lean while it hung, thousandths of a degree",
+            "its top from its stump at the end, thousandths of a metre",
+            "its top above the ground at the end, thousandths of a metre",
+            "pieces",
+            "their volume added up, thousandths of a cubic metre",
+            "pieces lying still at the end",
+            "problems",
+            "the felling events, each `tick event`, in order"
+        ],
+        "{labels:?}"
+    );
+    let mut expected: Vec<String> = vec!["tick 0".to_owned()];
+    expected.extend((1..=12).map(|i| format!("tick {}", i * 60)));
+    expected.push("after entity.break".to_owned());
+    expected.push(
+        "the pieces entity.break made, with the velocity and the spin each was given".to_owned(),
+    );
+    expected.extend((13..=25).map(|i| format!("tick {}", i * 60)));
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..28].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, FELLING_HASHES, "golden hash changed");
+    // The trunk hung a while and went past horizontal; it lies a trunk length and its radius
+    // from its stump, its top a radius above the ground; the boulder is eight pieces of its
+    // 1.2 m3, all lying still; nothing went wrong.
+    let hung: i64 = o.hashes[28].1.parse().unwrap();
+    assert!((30..=600).contains(&hung), "{hung}");
+    let widest: i64 = o.hashes[29].1.parse().unwrap();
+    assert!((80_000..=100_000).contains(&widest), "{widest}");
+    let from_stump: i64 = o.hashes[30].1.parse().unwrap();
+    assert!((2_900..=4_700).contains(&from_stump), "{from_stump}");
+    let top: i64 = o.hashes[31].1.parse().unwrap();
+    assert!((350..=1_060).contains(&top), "{top}");
+    assert_eq!(o.hashes[32].1, "8", "{:?}", o.hashes[32]);
+    assert_eq!(o.hashes[33].1, "1200", "{:?}", o.hashes[33]);
+    assert_eq!(o.hashes[34].1, "8", "{:?}", o.hashes[34]);
+    assert_eq!(o.hashes[35].1, "", "{:?}", o.hashes[35]);
+    // The cut, the landing and the breaking, each once, in order; the trunk at rest after the
+    // ticks it hung and before the break at tick 720.
+    assert_eq!(o.hashes[36].1, FELLING_EVENTS, "the felling events moved");
+    let landed: i64 = o.hashes[36]
+        .1
+        .split(" | ")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .and_then(|t| t.parse().ok())
+        .unwrap();
+    assert!(
+        landed > hung && landed < 720,
+        "landed at {landed}, hung {hung}"
+    );
 }

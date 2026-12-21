@@ -98,6 +98,13 @@
 //! takes it off a tick too late; the hash after each, the checkpoints every second, every
 //! event and the `sim.state` of the limb's count.
 //!
+//! Felling and breaking (`felling-and-breaking`, 2026-12-20): an oak cut with `plant.fell`
+//! falls about its stump's edge, is released and lies still, read tick by tick while it
+//! hangs; a boulder with a `breakable` component is broken with `entity.break` and its pieces
+//! fly and lie; the hash every second and after the break, then where the trunk lies and the
+//! pieces. So a fall about a hinge, its release, the settling of a cylinder and a breaking's
+//! layout from its seed are the same bits on every target.
+//!
 //! Reperfusion (`limb-reperfusion`, 2026-12-11): the same thigh says a release costs the body
 //! nothing for 30 s and half its health from 60 s on; the medic takes the tourniquet off at
 //! 45 s (a quarter of the health), off again after ten seconds (nothing: the load started
@@ -295,6 +302,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::ridgeback_roofed,
     },
     Scenario {
+        name: "spoilbank-haul",
+        run: scenarios::spoilbank_haul,
+    },
+    Scenario {
         name: "query-aim",
         run: scenarios::aim,
     },
@@ -313,6 +324,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "road-junctions",
         run: scenarios::road_junctions,
+    },
+    Scenario {
+        name: "soil-dig-dump",
+        run: scenarios::soil_dig_dump,
     },
     Scenario {
         name: "navigation",
@@ -599,6 +614,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::surface_dries,
     },
     Scenario {
+        name: "run-water",
+        run: scenarios::run_water,
+    },
+    Scenario {
         name: "ai-low-wall",
         run: scenarios::ai_low_wall,
     },
@@ -617,6 +636,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "limb-reperfusion",
         run: scenarios::limb_reperfusion,
+    },
+    Scenario {
+        name: "felling-and-breaking",
+        run: scenarios::felling_and_breaking,
     },
 ];
 

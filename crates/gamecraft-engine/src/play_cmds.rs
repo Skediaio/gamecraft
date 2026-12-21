@@ -2526,7 +2526,10 @@ fn state_spec() -> CommandSpec {
          treatment being applied to it; a launcher's `magazine` names the round it fires next), \
          the vehicles (speed, yaw rate, input and each wheel's contact and suspension; \
          vehicle.inspect reads one), the doors (how far the panel has turned, whether it is \
-         on its way, who asked and who holds it; door.inspect reads one), the rigid bodies \
+         on its way, who asked and who holds it; door.inspect reads one), the trunks felled and \
+         still hanging on their stumps (`fellings`, written only while there is one: the stump, \
+         the trunk, the way it fell and how far it leans; plant.fell; one released is a body \
+         like any other), the rigid bodies \
          (pose, velocity, sleeping), the items a character dropped or threw and that are still \
          moving (`loose_items`: who let go, how long ago, how fast now and at its fastest; the \
          same items as `bodies`), what could \
@@ -2556,7 +2559,8 @@ fn state_spec() -> CommandSpec {
         ],
         &format!(
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
-             {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], doors: [{DOOR_DOC}], bodies: [{BODY_DOC}], problems: \
+             {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], doors: [{DOOR_DOC}], fellings?: \
+             [{{plant, trunk, direction_deg, lean_deg, hinged}}], bodies: [{BODY_DOC}], problems: \
              [sentences], problems_omitted?, \
              projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], loose_items: [{{item, who, \
              ticks, speed_mps, fastest_mps}}], inputs: [{INPUT_DOC}], \
@@ -2627,6 +2631,27 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         if let Some(wetness) = sim.wetness_apart_from_rain() {
             map.insert("wetness".into(), json!(wetness));
         }
+        // Only while water stands on the ground or the ground under it is soaked: a world
+        // without keeps the answer, and so the hash of its text, that it always had.
+        if !sim.runoff().is_empty() {
+            map.insert(
+                "runoff".into(),
+                json!({
+                    "cells": sim.runoff().len(),
+                    "on_grid_m3": sim.runoff().on_grid_m3(),
+                    "cap": gamecraft_world::limits::RUNOFF_CELLS_MAX,
+                }),
+            );
+        }
+        // Only while a trunk hangs on its stump: a world without a felling keeps the answer,
+        // and so the hash of its text, that it always had.
+        let fellings = sim.fellings();
+        if !fellings.is_empty() {
+            map.insert(
+                "fellings".into(),
+                serde_json::to_value(fellings).map_err(failed)?,
+            );
+        }
         put_hash(map, sim, &p)?;
         put_problems(map, sim);
         // Only where a world asks for it: a world that steps by the clock keeps the answer it
@@ -2658,7 +2683,8 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
 /// clock.
 pub(crate) fn work_json(sim: &Sim) -> Value {
     let work = sim.tick_work();
-    json!({
+    let (work_runoff_cells, work_runoff_visits) = (work.runoff_cells, work.runoff_visits);
+    let mut work = json!({
         "solid_tests": work.solid_tests,
         "character_tests": work.character_tests,
         "task_looks": work.task_looks,
@@ -2672,5 +2698,16 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
             "joints": work.physics.joints,
             "wheel_casts": work.physics.wheel_casts,
         },
-    })
+    });
+    // The water layer's work only in a tick that stepped it: a world without water on the
+    // ground keeps the answer it always had.
+    if let Some(map) = work.as_object_mut() {
+        if work_runoff_cells > 0 {
+            map.insert("runoff_cells".into(), json!(work_runoff_cells));
+        }
+        if work_runoff_visits > 0 {
+            map.insert("runoff_visits".into(), json!(work_runoff_visits));
+        }
+    }
+    work
 }

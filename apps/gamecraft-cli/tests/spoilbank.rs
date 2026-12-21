@@ -1,0 +1,773 @@
+//! Spoilbank, the quarry and building site of `examples/spoilbank`, through the built binary:
+//! the world is what its `build.json` builds, its `playthrough.json` (the start menu's Play
+//! seats the player in the loader, job 1 is taken, two buckets of gravel are scooped at the
+//! stockpile and dumped at the crusher, the shop refuses the better dumper for a lack of
+//! money, job 3 is taken) ends on a pinned state hash that a second run repeats, the project
+//! folder plays to the same hash, the HUD shows the money, the job, the load and what the
+//! bucket key does here, the paid card opens by itself and the job board says the first job
+//! is done, the better dumper stays locked until it is bought, a job put back on the board
+//! keeps what was hauled for it, and a save by slot loads back to its tick and hash.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// The example's directory, which is its project.
+fn game() -> PathBuf {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().and_then(|p| p.parent()).unwrap();
+    root.join("examples").join("spoilbank")
+}
+
+fn text(path: &Path) -> String {
+    path.display().to_string()
+}
+
+/// Runs the binary and parses its one JSON answer; it must exit with code 0.
+fn json_of(args: &[&str]) -> Value {
+    let ran = run(args);
+    assert_eq!(ran.code, 0, "{args:?}: {}{}", ran.out, ran.err);
+    serde_json::from_str(&ran.out).unwrap_or_else(|e| panic!("{args:?}: not JSON: {e}"))
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn steps() -> Vec<(String, Value)> {
+    serde_json::from_str(&std::fs::read_to_string(game().join("playthrough.json")).unwrap())
+        .unwrap()
+}
+
+/// The ticks the playthrough steps in all: what `play --ticks` is given, so the state is the
+/// script's end and nothing is played past it.
+fn end_ticks() -> u64 {
+    steps()
+        .iter()
+        .filter(|(command, _)| command == "sim.step")
+        .map(|(_, params)| params["ticks"].as_u64().unwrap())
+        .sum()
+}
+
+fn status(state: &Value, id: &str) -> String {
+    state["objectives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == id)
+        .unwrap_or_else(|| panic!("no objective {id}: {state}"))["status"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The state hash at the end of the playthrough: the first job paid (1200), the third taken,
+/// the shop's refusal standing, the loader back near the crusher pad. A change means the
+/// simulation, the rules' scripts or the world of the example changed.
+const SPOILBANK_HASH: &str = "78b207c70b4e1e82";
+
+fn played(world: &str) -> Value {
+    json_of(&[
+        "play",
+        world,
+        "--script",
+        &text(&game().join("playthrough.json")),
+        "--ticks",
+        &end_ticks().to_string(),
+    ])
+}
+
+fn assert_first_job_done(state: &Value) {
+    assert_eq!(state["tick"], end_ticks(), "{state}");
+    assert_eq!(status(state, "haul"), "done", "{state}");
+    assert_eq!(status(state, "level"), "open", "{state}");
+    assert_eq!(status(state, "fill"), "open", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(state["problems"], json!([]), "{state}");
+    assert_eq!(state["hash"], SPOILBANK_HASH, "golden hash changed");
+}
+
+#[test]
+fn spoilbank_world_is_what_its_build_script_builds() {
+    let dir = game();
+    let temp = Temp::new("spoilbank-build");
+    let built = temp.path("world.gamecraft");
+    let ran = run(&[
+        "run",
+        "--new",
+        r#"{"name": "Spoilbank", "seed": 21}"#,
+        "--script",
+        &text(&dir.join("build.json")),
+        "--out",
+        &text(&built),
+    ]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let fresh = run(&["info", &text(&built)]);
+    let committed = run(&["info", &text(&dir.join("world.gamecraft"))]);
+    assert_eq!(fresh.code, 0, "{}", fresh.err);
+    assert_eq!(committed.code, 0, "{}", committed.err);
+    assert!(
+        fresh.out == committed.out,
+        "spoilbank: world.gamecraft is not what build.json builds; rebuild it with \
+         tools/make_project.sh (the README says how)"
+    );
+}
+
+#[test]
+fn spoilbank_first_job_is_hauled_and_paid_by_the_playthrough_and_replays_to_the_same_hash() {
+    let first = played(&text(&game().join("world.gamecraft")));
+    assert_first_job_done(&first);
+    let second = played(&text(&game().join("world.gamecraft")));
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+/// The project folder is the same world as the file: it plays to the same hash.
+#[test]
+fn spoilbank_as_a_project_plays_to_the_same_hash() {
+    let state = played(&text(&game()));
+    assert_first_job_done(&state);
+}
+
+/// The playthrough over the control channel, from a server with the project open, from the
+/// first step on, played a stretch at a time: `presses(n)` plays up to and including the
+/// n-th press of the bucket key from 1 (the tick its rules ran in included), and a later
+/// call goes on from there; `all` plays what is left.
+struct Play {
+    steps: Vec<(String, Value)>,
+    at: usize,
+    presses: usize,
+}
+
+impl Play {
+    fn new() -> Self {
+        Play {
+            steps: steps(),
+            at: 0,
+            presses: 0,
+        }
+    }
+
+    fn presses(&mut self, s: &mut Server, up_to: usize) {
+        while self.at < self.steps.len() {
+            let (command, params) = (&self.steps[self.at].0, self.steps[self.at].1.clone());
+            if command == "sim.input" && params["actions"]["bucket"] == json!(true) {
+                // The next press would be one more than asked for.
+                if self.presses >= up_to {
+                    return;
+                }
+                self.presses += 1;
+            }
+            s.ok(command, params);
+            self.at += 1;
+        }
+    }
+
+    /// As `presses`, but stops after the tap of the `up_to`-th press (its two one-tick
+    /// steps and the key's release), before anything else the script does.
+    fn tap(&mut self, s: &mut Server, up_to: usize) {
+        let mut tap: Option<u8> = None;
+        while self.at < self.steps.len() {
+            let (command, params) = (&self.steps[self.at].0, self.steps[self.at].1.clone());
+            if command == "sim.input" && params["actions"]["bucket"] == json!(true) {
+                if self.presses >= up_to {
+                    return;
+                }
+                self.presses += 1;
+                if self.presses == up_to {
+                    tap = Some(3);
+                }
+            } else if let Some(left) = tap {
+                let is_tap = command == "sim.input"
+                    || (command == "sim.step" && params["ticks"] == json!(1));
+                if !is_tap || left == 0 {
+                    return;
+                }
+                tap = Some(left - 1);
+            }
+            s.ok(command, params);
+            self.at += 1;
+        }
+    }
+
+    fn all(&mut self, s: &mut Server) {
+        while self.at < self.steps.len() {
+            let (command, params) = (&self.steps[self.at].0, self.steps[self.at].1.clone());
+            s.ok(command, params);
+            self.at += 1;
+        }
+    }
+}
+
+/// The variables of the world after the whole playthrough.
+fn vars_after_playthrough(s: &mut Server) -> Value {
+    s.ok("sim.start", json!({}));
+    for (command, params) in steps() {
+        s.ok(&command, params);
+    }
+    let state = s.ok("sim.state", json!({}));
+    assert_eq!(state["hash"], SPOILBANK_HASH, "{state}");
+    s.ok("world.inspect", json!({"entities": false}))["vars"].clone()
+}
+
+/// A server with the project copied into a folder it may write into (pictures, saves).
+fn open_project(tag: &str) -> (Temp, Server) {
+    let dir = Temp::new(tag);
+    let root = dir.0.display().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    copy_tree(&game(), &dir.path("spoilbank"));
+    let opened = s.ok("project.open", json!({"path": "spoilbank"}));
+    assert_ne!(opened["ok"], json!(false), "{opened}");
+    (dir, s)
+}
+
+#[test]
+fn spoilbank_playthrough_pays_the_first_job_refuses_the_shop_and_takes_the_third() {
+    let (_dir, mut s) = open_project("spoilbank-vars");
+    let vars = vars_after_playthrough(&mut s);
+    for (name, value) in [
+        ("phase", json!(1.0)),
+        ("job", json!(3.0)),
+        ("cash", json!(1200.0)),
+        ("hauled_m3", json!(6.0)),
+        ("job1_done", json!(1.0)),
+        ("jobs_done", json!(1.0)),
+        ("last_pay", json!(1200.0)),
+        ("shop_refused", json!(1.0)),
+        ("owned_hd", json!(0.0)),
+        ("filled_m3", json!(0.0)),
+        ("machine", json!("Loader")),
+        ("load_m3", json!(0.0)),
+        ("paid_job", json!("haul")),
+    ] {
+        assert_eq!(vars[name], value, "{name}: {vars}");
+    }
+    // The stakes level are counted while the levelling job is on hand only.
+    assert_eq!(vars["level_ok"], json!(0.0), "{vars}");
+    assert!(s.finish(), "serve did not end well");
+}
+
+/// The value a profile's widget reads for a binding, and its text: a widget bound straight
+/// to it (`vehicle.gear`), or a text whose format reads it (`sb.hud_prog1`, whose `n` is
+/// `var.hauled_m3`): a formatted text has no binding of its own, only its key.
+fn widget(state: &Value, bind: &str) -> (Value, String) {
+    let widgets = state["widgets"].as_array().unwrap();
+    let found = widgets
+        .iter()
+        .find(|w| w["bind"] == bind)
+        .or_else(|| widgets.iter().find(|w| w["text_key"] == bind));
+    let widget = found.unwrap_or_else(|| panic!("no widget bound to {bind}: {state}"));
+    (
+        widget["value"].clone(),
+        widget["text"].as_str().unwrap_or("").to_owned(),
+    )
+}
+
+fn drawn(state: &Value, bind: &str) -> bool {
+    state["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == bind || w["text_key"] == bind)
+        .map(|w| w["drawn"].as_bool().unwrap())
+        .unwrap_or_else(|| panic!("no widget bound to {bind}: {state}"))
+}
+
+fn drawn_count(state: &Value) -> usize {
+    state["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["drawn"] == true)
+        .count()
+}
+
+/// What pressing the item `id` of a menu's view does, as `ui.act` takes it.
+fn act_of(ui: &Value, id: &str) -> Value {
+    for column in ui["columns"].as_array().unwrap() {
+        for item in column.as_array().unwrap() {
+            if item["id"] == id {
+                return item["act"].clone();
+            }
+        }
+    }
+    for item in ui["foot"].as_array().unwrap() {
+        if item["id"] == id {
+            return item["act"].clone();
+        }
+    }
+    panic!("no item {id} in the menu: {ui}");
+}
+
+fn ids_of(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn spoilbank_hud_shows_the_money_the_job_the_load_and_the_paid_card() {
+    let (_dir, mut s) = open_project("spoilbank-hud");
+    // The start menu is open (`phase` is 0): nothing of the game is drawn over it.
+    let before = s.ok("hud.state", json!({"profile": "spoilbank"}));
+    assert_eq!(drawn_count(&before), 0, "{before}");
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["open"], json!(true), "{ui}");
+    assert_eq!(ui["menu"], "start");
+    assert_eq!(ui["title"], "Spoilbank");
+    assert!(ids_of(&ui["columns"][0]).contains(&"play"), "{ui}");
+
+    // The start and the first job on hand: the money, the job and how far it is, and the
+    // machine's readings, in English.
+    s.ok("sim.start", json!({}));
+    let mut play = Play::new();
+    s.ok("var.set", json!({"name": "phase", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 60}));
+    s.ok("var.set", json!({"name": "pick", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 6}));
+    let playing = s.ok("hud.state", json!({"profile": "spoilbank"}));
+    assert_eq!(
+        widget(&playing, "sb.hud_cash"),
+        (Value::Null, "€0".to_owned()),
+        "{playing}"
+    );
+    assert_eq!(
+        widget(&playing, "sb.hud_job1"),
+        (Value::Null, "Job: haul gravel to the crusher".to_owned()),
+        "{playing}"
+    );
+    assert_eq!(
+        widget(&playing, "sb.hud_prog1").1,
+        "0 of 6 m³ at the crusher",
+        "{playing}"
+    );
+    // Parked, the loader's speed is a rounding of zero: the HUD says so without a sign
+    // (it read "-0 km/h" before the HUD dropped the sign of a zero).
+    let (speed, speed_text) = widget(&playing, "vehicle.speed_kmh");
+    assert!(speed.as_f64().unwrap().abs() < 0.5, "{playing}");
+    assert_eq!(speed_text, "0 km/h", "{playing}");
+    assert_eq!(
+        widget(&playing, "sb.hud_load").1,
+        "On board: 0 m³",
+        "{playing}"
+    );
+    assert!(
+        drawn(&playing, "vehicle.gear") && drawn(&playing, "vehicle.engine_rpm"),
+        "{playing}"
+    );
+
+    // In Flemish Dutch the same readings.
+    s.ok("ui.setting", json!({"lang": "nl-BE"}));
+    let dutch = s.ok("hud.state", json!({"profile": "spoilbank"}));
+    assert_eq!(
+        widget(&dutch, "sb.hud_job1").1,
+        "Klus: grind naar de breker rijden",
+        "{dutch}"
+    );
+    assert_eq!(
+        widget(&dutch, "sb.hud_prog1").1,
+        "0 van 6 m³ bij de breker",
+        "{dutch}"
+    );
+    assert_eq!(
+        widget(&dutch, "sb.hud_load").1,
+        "Aan boord: 0 m³",
+        "{dutch}"
+    );
+    s.ok("ui.setting", json!({"lang": "en"}));
+
+    // The first scoop: a bucket on board, and the hint to dump it.
+    play.presses(&mut s, 1);
+    let loaded = s.ok("hud.state", json!({"profile": "spoilbank"}));
+    assert_eq!(
+        widget(&loaded, "sb.hud_load").1,
+        "On board: 3 m³",
+        "{loaded}"
+    );
+    assert_eq!(
+        widget(&loaded, "sb.hint2").1,
+        "F: dump the load here",
+        "{loaded}"
+    );
+    // The first dump at the crusher: half the job hauled.
+    play.presses(&mut s, 2);
+    let hauled = s.ok("hud.state", json!({"profile": "spoilbank"}));
+    assert_eq!(
+        widget(&hauled, "sb.hud_prog1").1,
+        "3 of 6 m³ at the crusher",
+        "{hauled}"
+    );
+    assert_eq!(
+        widget(&hauled, "sb.hud_load").1,
+        "On board: 0 m³",
+        "{hauled}"
+    );
+    // The whole playthrough: the paid card stood after the second dump, the shop refused, and
+    // the third job is on hand with its progress.
+    play.all(&mut s);
+    let end = s.ok("hud.state", json!({"profile": "spoilbank"}));
+    assert_eq!(
+        widget(&end, "sb.hud_cash"),
+        (Value::Null, "€1200".to_owned()),
+        "{end}"
+    );
+    assert_eq!(
+        widget(&end, "sb.hud_job3").1,
+        "Job: fill the hollow",
+        "{end}"
+    );
+    assert_eq!(
+        widget(&end, "sb.hud_prog3").1,
+        "0 of 20 m³ in the hollow",
+        "{end}"
+    );
+    assert!(s.finish(), "serve did not end well");
+}
+
+#[test]
+fn spoilbank_paid_card_opens_by_itself_and_the_board_says_what_is_done() {
+    let (_dir, mut s) = open_project("spoilbank-menus");
+    s.ok("sim.start", json!({}));
+    let mut play = Play::new();
+    // Up to the second dump at the crusher (the fourth press of the bucket key), and the six
+    // ticks the judge needs.
+    play.tap(&mut s, 4);
+    let paid = s.ok("scenario.inspect", json!({}));
+    assert_eq!(
+        paid["vars"]["hauled_m3"],
+        json!(6.0),
+        "two loads dumped after the fourth press: {paid}"
+    );
+    s.ok("sim.step", json!({"ticks": 6}));
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["open"], json!(true), "{ui}");
+    assert_eq!(ui["menu"], "paid");
+    assert_eq!(ui["card"], json!(true), "{ui}");
+    assert_eq!(ui["tint"], json!([0.95, 0.75, 0.25, 1.0]), "{ui}");
+    assert_eq!(ui["title"], "Job done");
+    assert_eq!(ids_of(&ui["columns"][0]), ["line", "cash", "left"], "{ui}");
+    let column = ui["columns"][0].as_array().unwrap();
+    assert_eq!(column[0]["text"], "Paid: €1200", "{ui}");
+    assert_eq!(column[1]["text"], "Cash: €1200", "{ui}");
+    assert_eq!(column[2]["text"], "Jobs done on this site: 1 of 3.", "{ui}");
+    assert_eq!(ids_of(&ui["foot"]), ["jobs", "work"], "{ui}");
+    // Back to work with the card's own button: the machines, no menu.
+    s.ok("ui.act", act_of(&ui, "work"));
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["open"], json!(false), "{ui}");
+    // The job board by its key's variable: the first job done, the second and the third to
+    // take, and the way to the shop.
+    s.ok("var.set", json!({"name": "open_jobs", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 6}));
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["menu"], "jobs");
+    assert_eq!(ui["title"], "Job board");
+    assert_eq!(
+        ids_of(&ui["columns"][0]),
+        [
+            "intro", "job1", "done1", "job2", "take2", "job3", "take3", "shop", "back"
+        ],
+        "{ui}"
+    );
+    let column = ui["columns"][0].as_array().unwrap();
+    assert_eq!(column[2]["text"], "Done.", "{ui}");
+    assert_eq!(
+        column[3]["text"],
+        "2. Level the building pad round the nine stakes, within 12 cm of its height. Pays €900.",
+        "{ui}"
+    );
+    // In Flemish Dutch too.
+    s.ok("ui.setting", json!({"lang": "nl-BE"}));
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["title"], "Klussenbord");
+    assert_eq!(
+        ui["columns"][0].as_array().unwrap()[2]["text"],
+        "Klaar.",
+        "{ui}"
+    );
+    s.ok("ui.setting", json!({"lang": "en"}));
+    // The levelling job on hand: its line of progress on the board, and no button to take it
+    // again but one to put it back.
+    s.ok("var.set", json!({"name": "pick", "value": 2}));
+    s.ok("var.set", json!({"name": "open_jobs", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 6}));
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(
+        ids_of(&ui["columns"][0]),
+        [
+            "intro", "job1", "done1", "job2", "state2", "quit2", "job3", "take3", "shop", "back"
+        ],
+        "{ui}"
+    );
+    let column = ui["columns"][0].as_array().unwrap();
+    // The pad's middle stake stands on level ground from the start; the eight around it on
+    // the mounds and in the hollows the site began with.
+    assert_eq!(column[4]["text"], "On hand: 1 of 9 stakes level.", "{ui}");
+    // The shop from the board by its own button, and the better dumper asked for by the
+    // shop's: for its price, and with 1200 in hand not enough.
+    s.ok("ui.act", act_of(&ui, "shop"));
+    s.ok("sim.step", json!({"ticks": 6}));
+    let shop = s.ok("ui.state", json!({}));
+    assert_eq!(shop["menu"], "shop", "{shop}");
+    s.ok("ui.act", act_of(&shop, "buy"));
+    s.ok("sim.step", json!({"ticks": 6}));
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["menu"], "shop");
+    assert_eq!(
+        ids_of(&ui["columns"][0]),
+        ["cash", "hd", "price", "buy", "refused", "jobs", "back"],
+        "{ui}"
+    );
+    let column = ui["columns"][0].as_array().unwrap();
+    assert_eq!(column[0]["text"], "Cash: €1200", "{ui}");
+    assert_eq!(column[2]["text"], "Price: €2000", "{ui}");
+    assert_eq!(
+        column[4]["text"], "Not enough money yet: finish a job first.",
+        "{ui}"
+    );
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    assert_eq!(vars["owned_hd"], json!(0.0), "{vars}");
+    assert_eq!(vars["cash"], json!(1200.0), "{vars}");
+    assert!(s.finish(), "serve did not end well");
+}
+
+/// The name of the vehicle the player sits in, `null` on foot.
+fn seated_in(s: &mut Server) -> Value {
+    let seated = s.ok("entity.get", json!({"id": "Player"}))["seated"].clone();
+    if seated.is_null() {
+        return Value::Null;
+    }
+    let id = seated["vehicle"].clone();
+    for name in ["Loader", "Dumper", "Dumper HD", "Excavator", "Dozer"] {
+        if s.ok("entity.get", json!({"id": name}))["id"] == id {
+            return json!(name);
+        }
+    }
+    panic!("the player sits in {seated}");
+}
+
+/// Puts the player on foot at a vehicle's middle, within its seats' reach, getting out of
+/// the one it sits in first.
+fn stand_beside(s: &mut Server, vehicle: &str) {
+    if !s.ok("entity.get", json!({"id": "Player"}))["seated"].is_null() {
+        s.ok("vehicle.exit", json!({"entity": "Player"}));
+    }
+    let at = s.ok("entity.get", json!({"id": vehicle}))["position"].clone();
+    let beside = json!([
+        at[0].as_f64().unwrap() + 0.3,
+        at[1].as_f64().unwrap(),
+        at[2].as_f64().unwrap() + 0.3
+    ]);
+    s.ok("entity.set", json!({"id": "Player", "position": beside}));
+    s.ok("sim.step", json!({"ticks": 2}));
+}
+
+#[test]
+fn spoilbank_the_better_dumper_stays_locked_until_it_is_bought() {
+    let (_dir, mut s) = open_project("spoilbank-locked");
+    s.ok("sim.start", json!({}));
+    s.ok("var.set", json!({"name": "phase", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 6}));
+    assert_eq!(
+        seated_in(&mut s),
+        json!("Loader"),
+        "the start seats the player in the loader"
+    );
+    // Into the better dumper without owning it: the rules put the player out at once and say
+    // why; the player is on foot.
+    stand_beside(&mut s, "Dumper HD");
+    s.ok(
+        "vehicle.enter",
+        json!({"entity": "Player", "vehicle": "Dumper HD"}),
+    );
+    s.ok("sim.step", json!({"ticks": 6}));
+    assert_eq!(
+        seated_in(&mut s),
+        json!(null),
+        "put out of the locked dumper"
+    );
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    assert_eq!(vars["machine"], json!(""), "{vars}");
+    assert_eq!(vars["owned_hd"], json!(0.0), "{vars}");
+    // Back into the loader: its machine again, with its bucket's capacity.
+    stand_beside(&mut s, "Loader");
+    s.ok(
+        "vehicle.enter",
+        json!({"entity": "Player", "vehicle": "Loader"}),
+    );
+    s.ok("sim.step", json!({"ticks": 6}));
+    assert_eq!(seated_in(&mut s), json!("Loader"));
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    assert_eq!(vars["machine"], json!("Loader"), "{vars}");
+    assert_eq!(vars["capacity"], json!(3.0), "{vars}");
+    // Bought with the money on hand: the HD is a machine like the others from then on.
+    s.ok("var.set", json!({"name": "cash", "value": 2000}));
+    s.ok("var.set", json!({"name": "buy", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 6}));
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    assert_eq!(vars["owned_hd"], json!(1.0), "{vars}");
+    assert_eq!(vars["cash"], json!(0.0), "{vars}");
+    assert_eq!(vars["buy"], json!(0.0), "the ask is spent: {vars}");
+    stand_beside(&mut s, "Dumper HD");
+    s.ok(
+        "vehicle.enter",
+        json!({"entity": "Player", "vehicle": "Dumper HD"}),
+    );
+    s.ok("sim.step", json!({"ticks": 6}));
+    assert_eq!(seated_in(&mut s), json!("Dumper HD"));
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    assert_eq!(vars["machine"], json!("Dumper HD"), "{vars}");
+    assert_eq!(vars["capacity"], json!(16.0), "{vars}");
+    assert!(s.finish(), "serve did not end well");
+}
+
+/// The inputs an action is bound to, in order; a missing action is an empty list.
+fn keys_of(actions: &Value, id: &str) -> Vec<String> {
+    actions["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .map(|a| {
+            a["bindings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["input"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn spoilbank_binds_its_driving_keys_and_tools_and_unbinds_a_walker_and_a_shooter() {
+    let (_dir, mut s) = open_project("spoilbank-controls");
+    let actions = s.ok("input.actions", json!({}));
+    // The pack's keys, over the engine's defaults.
+    for (id, keys) in [
+        (
+            "throttle",
+            vec!["KeyW", "ArrowUp", "KeyS", "ArrowDown", "PadLeftStickY"],
+        ),
+        (
+            "steer",
+            vec!["KeyA", "ArrowLeft", "KeyD", "ArrowRight", "PadLeftStickX"],
+        ),
+        ("brake", vec!["Space", "PadSouth"]),
+        ("handbrake", vec!["KeyH", "ShiftLeft", "PadRightThumb"]),
+        ("interact", vec!["KeyE", "PadWest"]),
+        ("bucket", vec!["KeyF", "PadNorth"]),
+        ("jobs", vec!["KeyJ", "PadEast"]),
+        ("shop", vec!["KeyK", "PadLeftThumb"]),
+    ] {
+        assert_eq!(keys_of(&actions, id), keys, "{id}: {actions}");
+    }
+    // Nothing of a walker's or a shooter's: Space brakes and does not jump, Shift is the
+    // handbrake and does not make run, F is the bucket and not the way into a machine.
+    for id in [
+        "move_forward",
+        "move_right",
+        "run",
+        "jump",
+        "vault",
+        "crouch",
+        "prone",
+        "fire",
+        "aim",
+        "reload",
+        "inventory",
+        "map",
+        "gear_up",
+    ] {
+        assert!(keys_of(&actions, id).is_empty(), "{id} is bound: {actions}");
+    }
+    // No key does two things.
+    let conflicts = s.ok("input.conflicts", json!({}));
+    assert_eq!(conflicts["conflicts"], json!([]), "{conflicts}");
+    assert!(s.finish(), "serve did not end well");
+}
+
+#[test]
+fn spoilbank_a_job_put_back_on_the_board_keeps_what_was_hauled_for_it() {
+    let (_dir, mut s) = open_project("spoilbank-quit");
+    s.ok("sim.start", json!({}));
+    let mut play = Play::new();
+    // Up to the first dump at the crusher: 3 m³ hauled for job 1.
+    play.presses(&mut s, 2);
+    s.ok("sim.step", json!({"ticks": 6}));
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    assert_eq!(vars["hauled_m3"], json!(3.0), "{vars}");
+    // Put back on the board: the job is nobody's, what was hauled stays.
+    s.ok("var.set", json!({"name": "quit", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 6}));
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    assert_eq!(vars["job"], json!(0.0), "{vars}");
+    assert_eq!(vars["hauled_m3"], json!(3.0), "{vars}");
+    // Taken again: on hand from 3 m³.
+    s.ok("var.set", json!({"name": "pick", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 6}));
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    assert_eq!(vars["job"], json!(1.0), "{vars}");
+    assert_eq!(vars["hauled_m3"], json!(3.0), "{vars}");
+    assert!(s.finish(), "serve did not end well");
+}
+
+#[test]
+fn spoilbank_saves_by_slot_and_loads_back_to_its_tick_and_hash() {
+    let (_dir, mut s) = open_project("spoilbank-save");
+    s.ok("sim.start", json!({}));
+    let mut play = Play::new();
+    play.presses(&mut s, 1);
+    s.ok("sim.step", json!({"ticks": 6}));
+    let at = s.ok("sim.state", json!({}));
+    let saved = s.ok("sim.save", json!({"slot": "1"}));
+    assert_eq!(saved["tick"], at["tick"], "{saved}");
+    assert_eq!(saved["hash"], at["hash"], "{saved}");
+    // The work goes on; the save brings the site back to where it was.
+    play.presses(&mut s, 2);
+    s.ok("sim.step", json!({"ticks": 60}));
+    let later = s.ok("sim.state", json!({}));
+    assert_ne!(later["hash"], at["hash"]);
+    let loaded = s.ok("sim.load", json!({"slot": "1"}));
+    assert_eq!(loaded["tick"], at["tick"], "{loaded}");
+    assert_eq!(loaded["hash"], at["hash"], "{loaded}");
+    let state = s.ok("sim.state", json!({}));
+    assert_eq!(state["hash"], at["hash"], "{state}");
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    assert_eq!(vars["load_m3"], json!(3.0), "{vars}");
+    let saves = s.ok("sim.saves", json!({}));
+    assert_eq!(saves["saves"][0]["slot"], json!("1"), "{saves}");
+    let root = saves["root"].as_str().unwrap();
+    assert!(
+        root.ends_with("saves/quarry"),
+        "the save root is the project's: {root}"
+    );
+    assert!(s.finish(), "serve did not end well");
+}

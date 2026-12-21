@@ -94,7 +94,8 @@ there.
 | `screen_effect` | `vignette`, `veil`, `desaturate`, `blur`, `flash` over the frame | `effect`, `color`, `role`, `curve` |
 | `notices` | the notices showing for the character, the newest first, at most `lines` of them, each fading out over `fade_s` before it goes; reads no binding | `lines` (1 to 8, 4), `fade_s` (0 to 60 s, 0.5), `color`, `role`, `backing` |
 
-**`format`**: `{}` the value, `{upper}`, `{0}` to `{6}` the value with that many decimals,
+**`format`**: `{}` the value, `{upper}`, `{0}` to `{6}` the value with that many decimals
+(a number that rounds to zero has no sign: a parked vehicle reads `0 km/h`, never `-0`),
 `{name}` another binding, `{{` and `}}` braces. Or a text **by key**: `{"key": "hud.dead",
 "args": {"partly": {"bind": "weapon.pouch.partly"}}}` (`design/locale.md`), resolved in the
 language in use with the bound value as `{value}` and each argument a value or a binding's; a

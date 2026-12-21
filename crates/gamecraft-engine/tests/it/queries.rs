@@ -832,7 +832,8 @@ fn ground_height_on_flat_and_noise_terrain_and_without_ground() {
 
     let none = json!({"x": 500.0, "z": 0.0, "height_m": null, "normal": null, "slope_deg": null,
                       "surface": null, "water_level_m": null, "water_depth_m": null,
-                      "water_flow_mps": null, "rut_depth_m": null, "material": null});
+                      "water_flow_mps": null, "rut_depth_m": null, "runoff_depth_m": null,
+                      "runoff_wetness": null, "material": null});
     assert_eq!(
         s.run("query.ground_height", &json!({"x": 500, "z": 0}))
             .unwrap(),
@@ -1159,7 +1160,10 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "task",
             "worker",
             "sprite",
-            "tilemap"
+            "tilemap",
+            "load",
+            "runoff_source",
+            "breakable"
         ]
     );
     for c in list {
@@ -1248,9 +1252,10 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             continue;
         }
         let mut components = Vec::new();
+        // A body, a joint, a vehicle, a door or a breakable needs the entity's shape.
         if matches!(
             c["type"].as_str(),
-            Some("body" | "joint" | "vehicle" | "door")
+            Some("body" | "joint" | "vehicle" | "door" | "breakable")
         ) {
             components.push(json!({"type": "shape", "kind": "box"}));
             if matches!(c["type"].as_str(), Some("joint" | "vehicle")) {

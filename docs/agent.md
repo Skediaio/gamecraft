@@ -511,6 +511,43 @@ wall is a `shape`; the pictures go over them.
   layer without a `material` is the picture it always was. A layer whose image no pack provides
   is drawn in its colour and `view.render` says so.
 
+## Ground that can be moved
+
+A tool takes soil out of the ground and a heap is set down where it is tipped; what was moved
+stays moved, in the world's file (`design/soil.md`). The ground everywhere is one height field:
+the terrain, the roads and rivers, and the soil layer over them.
+
+```json
+{"command": "soil.take", "params": {"at": [8, -10], "radius_m": 4, "depth_m": 0.5}}
+{"command": "soil.take", "params": {"at": [0, 0], "radius_m": 2, "depth_m": 1, "into": "Wagon"}}
+{"command": "soil.put", "params": {"at": [40, 40], "volume_m3": 20, "from": "Wagon", "spread_m": 3}}
+{"command": "query.soil", "params": {"x": 8, "z": -10}}
+```
+
+- `soil.take {at, radius_m or box_m, volume_m3 or depth_m, into?, falloff? = 0}` takes soil out
+  of the ground under a disc or a box: the loose soil lying there first, then a cut into the
+  firm ground. It answers what it took, soil by soil, and what that weighed; with `into` the
+  volume goes into the `load` of that entity (made where there is none), without it the soil
+  leaves the world. A depth is the same over the shape; a volume's depth follows from it.
+- `soil.put {at, volume_m3, from or soil, spread_m? = 1}` sets soil down over a disc: out of an
+  entity's `load` (`from`, which must hold it; the load goes when it is empty), or out of
+  nothing with `soil` (a heap a world starts with). Poured at a point (`spread_m` 1) it
+  becomes a cone; over a wider disc it keeps its top and gains sides at the angle of repose.
+- A heap settles when the command answers: no two neighbours stand further apart than the
+  soil's angle of repose allows, and it flows into a cut beside it. `soil.settle {at?, radius_m?}`
+  settles again (where a settle ran out of its budget), `soil.inspect {}` says how many samples
+  are moved, the volumes cut and filled and the tiles, and `query.soil {x, z}` says at a point
+  how deep the ground was cut, how high soil lies loose there and which soils they are.
+- The engine knows `earth`, `topsoil`, `sand`, `gravel`, `clay` and `snow` (density, angle of
+  repose, resistance to cutting). `soil.define {name, density_kg_m3?, repose_deg?,
+  cut_resistance_mpa?, layer?}` changes one or adds a soil of the world's own (a new name says
+  all three numbers); `layer` is the terrain layer the soil wears, so where that layer covers
+  most the firm ground digs up as this soil. `soil.forget {name}` takes the entry away.
+- The commands work while the world plays: dig a trench under a running game and whatever
+  stands over it falls in; `query.ground_height`, the navigation mesh, the physics and the
+  picture all read the moved ground. A command is refused, naming the parameter, where the
+  ground cannot give what is asked or a heap would stand over 100 m deep: spread it wider.
+
 ## Navigation
 
 Where a character can walk is worked out from the world: `nav.path {from, to}` answers with the
@@ -891,12 +928,22 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   a light), `weapon` (a character switched the slot in its hands; `from` and `to` filter by
   the slots' names), `fall` (a landing after a fall cost a character health, on the ground or
   in water deep enough to swim in: `$who` is the character, and the event says the speed and
-  the damage; `design/falls.md`) and `splash` (something met the surface of water:
+  the damage; `design/falls.md`), `splash` (something met the surface of water:
   `max_speed_mps` 50 waits for a body that falls in and not for a round; the splash is a sound
-  too in a world with `sound` settings: `design/sound.md`, *The splash*); `who` and `target`
-  filter by entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
+  too in a world with `sound` settings: `design/sound.md`, *The splash*), and `plant_felled`,
+  `trunk_landed` and `entity_broken` (a plant was cut down and its trunk is going to fall, the
+  trunk came to rest, an entity broke into pieces: `design/physics.md`, *Felling and breaking*);
+  `who` and `target`
+  filter by entity or `"tag:<tag>"` (never a tag for what broke: it is gone when the event
+  comes). "When the last enemy is down": a trigger on `{"event": "down",
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
-  that sets the objective done.
+  that sets the objective done. "When the three oaks on the plot are down": the same two
+  triggers on `{"event": "plant_felled", "target": "tag:oak"}`; a trigger on `{"event":
+  "trunk_landed", "target": "tag:oak"}` that sets a variable waits for a trunk to lie still
+  before a machine is sent in. A tree that has a `health` component can be shot down instead of
+  cut: a round stops at its trunk and the one that uses up its health says `plant_felled` with
+  the shooter as `who`, so the same triggers fire; a tree without `health` is passed through by
+  rounds (`decisions.md`, 2026-12-20).
 
 ## A running window: the bridge
 

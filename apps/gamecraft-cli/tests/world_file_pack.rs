@@ -419,3 +419,49 @@ fn project_export_with_assets_draws_from_the_folder_beside_the_file() {
     assert_eq!(r.code, 0, "{}", r.err);
     assert_eq!(r.json_lines()[0]["name"], "Yard");
 }
+
+/// A server started with a world file and its pack (`serve --file WORLD --pack DIR`) has the
+/// pack's keys from its first command on: `input.actions` lists the pack's bindings with
+/// their source, as it does after `project.open`. Before the fix the pack layer was cleared
+/// again right after the open, on a host's first file, so only a project got its keys.
+#[test]
+fn a_server_with_a_world_file_and_its_pack_has_the_packs_controls() {
+    let t = setup("world-file-controls");
+    std::fs::write(
+        t.path("demo/controls.json"),
+        r#"{"gamecraft_controls": 1, "bindings": {"reload": ["KeyR"], "jump": []}}"#,
+    )
+    .unwrap();
+    let root = t.0.display().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--file",
+            "loose.gamecraft",
+            "--pack",
+            "demo",
+            "--automation-read-root",
+            &root,
+        ],
+        &t.0,
+    );
+    let listed = s.ok("input.actions", json!({}));
+    let action = |id: &str| {
+        listed["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == id)
+            .unwrap_or_else(|| panic!("`{id}` is not listed: {listed}"))
+    };
+    // The pack's list, with the pack as its source.
+    let reload = action("reload");
+    assert_eq!(reload["source"], "pack", "{reload}");
+    assert_eq!(reload["bindings"].as_array().unwrap().len(), 1, "{reload}");
+    assert_eq!(reload["bindings"][0]["input"], "KeyR", "{reload}");
+    assert_eq!(reload["bindings"][0]["source"], "pack", "{reload}");
+    // The pack takes every key off jump; an action it does not name keeps the engine's.
+    assert_eq!(action("jump")["bindings"], json!([]), "{}", action("jump"));
+    assert_eq!(action("fire")["source"], "default", "{}", action("fire"));
+    assert!(s.finish(), "serve did not end well");
+}

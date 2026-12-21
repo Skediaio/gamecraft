@@ -835,6 +835,15 @@ fn every_listed_example_runs() {
                 ok(&mut fresh, "edit.undo", json!({}));
             }
         }
+        // The example of soil.forget names `ballast`, which soil.define's example makes: the
+        // session gets one first.
+        if id == "soil.forget" {
+            ok(
+                &mut fresh,
+                "soil.define",
+                json!({"name": "ballast", "density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}),
+            );
+        }
         // The timer commands' examples name the timer `chime`: the example world has no
         // timers (giving it one would change its hash), so the session gets one first.
         if id.starts_with("timer.") && id != "timer.add" {
@@ -970,6 +979,15 @@ fn every_listed_example_runs() {
                 &mut fresh,
                 "entity.attach",
                 json!({"id": "Crate", "parent": "Oak"}),
+            );
+        }
+        // `entity.break`'s example breaks the crate, which is not breakable in the example
+        // world (giving it a `breakable` would change its hash): it gets one first.
+        if id == "entity.break" {
+            ok(
+                &mut fresh,
+                "entity.set_component",
+                json!({"id": "Crate", "component": {"type": "breakable"}}),
             );
         }
         // The sheet and tile map commands' examples name the sheet `town` and the entity

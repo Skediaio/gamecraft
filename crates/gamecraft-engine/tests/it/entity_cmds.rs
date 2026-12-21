@@ -481,6 +481,7 @@ fn set_component_adds_or_replaces() {
             seed: 0,
             growth: 1.0,
             leaf_density_per_m: None,
+            felled: None,
         })
     );
     assert_eq!(e.components.len(), 2);

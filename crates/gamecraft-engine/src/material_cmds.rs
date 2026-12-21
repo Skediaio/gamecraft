@@ -515,8 +515,25 @@ fn surface_set_spec() -> CommandSpec {
                  to 0.5, recovery_mps?: 0 to 0.1} (Bekker's and Mohr-Coulomb's constants; `{}` \
                  is the engine's damp loam); null: firm ground.",
             ),
+            param(
+                "soak_mps",
+                T::Number,
+                "How fast the ground takes water once it is soaked, metres a second, 0 to 0.01: \
+                 what a puddle drains into it at its slowest (design/run-water.md). Asphalt, \
+                 concrete and ice take nothing (0), so any rain ponds on them; gravel and sand \
+                 0.0001 take a shower as it falls; mud 0.000005. Left out: the engine's row \
+                 for the name, else 0.000015.",
+            ),
+            param(
+                "manning_n",
+                T::Number,
+                "Manning's roughness of a sheet of water over the ground, 0.001 to 1: how \
+                 fast water runs off it (design/run-water.md). Asphalt 0.012, gravel 0.025, \
+                 grass 0.15, a ploughed field 0.2. Left out: the engine's row for the name, \
+                 else 0.05.",
+            ),
         ],
-        "{material, surface: {friction, rolling_resistance?, soft?}}",
+        "{material, surface: {friction, rolling_resistance?, soft?, soak_mps?, manning_n?}}",
         json!({"material": "clay", "friction": 0.5, "rolling_resistance": 0.03,
                "soft": {"n": 0.6, "k_c_pa": 8000.0, "k_phi_pa": 1200000.0, "cohesion_pa": 2500.0,
                         "friction_angle_deg": 24.0}}),
@@ -553,6 +570,8 @@ fn surface_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError
             .ok_or_else(|| bad("missing `friction`"))?,
         rolling_resistance: p.f64("rolling_resistance")?,
         soft,
+        soak_mps: p.f64("soak_mps")?,
+        manning_n: p.f64("manning_n")?,
     };
     let name_cloned = name.clone();
     probe(|w| {

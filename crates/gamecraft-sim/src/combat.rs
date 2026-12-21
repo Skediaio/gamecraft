@@ -33,7 +33,9 @@
 //!   and the leaves.
 //! - **Flight.** Per tick, projectiles in id order, each over [`crate::PROJECTILE_SUBSTEPS`]
 //!   substeps of [`crate::ballistics::advance`]. The segment flown in a substep is tested
-//!   against the terrain, every entity's shape (solid or not) and the capsules of the
+//!   against the terrain, every entity's shape (solid or not), the trunk of a standing plant
+//!   with a `health` component ([`trunk_with_health`]; every other plant is passed through, as
+//!   it always was) and the capsules of the
 //!   characters near it (feet to head by its posture, `radius_m`; lying along the ground when
 //!   prone), found through the cells of the tick ([`crate::cells`]) or, by
 //!   [`Cast::Walk`], over every character; the nearest hit ends the flight with a `hit`
@@ -53,7 +55,12 @@
 //!   beyond the coordinate limit of the world document.
 //! - **Damage.** A hit takes `energy_j * damage_per_joule - armor` (at least 0) from the
 //!   `health` of the entity hit, `energy_j` being `mass * speed^2 / 2` at the hit; the hit that
-//!   brings it to 0 produces a `down` event. A downed character takes no input and stops.
+//!   brings it to 0 produces a `down` event. A downed character takes no input and stops. A
+//!   standing plant with a `health` component takes the same from a round its trunk stops, by
+//!   the same rule: the hit is against the plant, and the one that brings its health to 0 fells
+//!   it, saying `plant_felled` with the shooter as `who` after that round's `hit`, the tree
+//!   falling the way the round was going ([`crate::felling`]; `docs/design/physics.md`, *Felling
+//!   and breaking*).
 //! - **Bodies with hit zones** ([`crate::zones`]). A character with a `hit_zones` or a `plates`
 //!   component is not one volume: the round meets the zones of its body where its posture puts
 //!   them, a plate over a zone first, and what each zone it passes costs it (its share of the
@@ -87,10 +94,12 @@ use crate::ballistics::{
 };
 use crate::bleed::Bleeding;
 use crate::cells::CharacterCells;
+use crate::felling::trunk_of;
 use crate::incapacity::{self, Downed};
 use crate::index::SpatialIndex;
 use crate::penetrate;
 use crate::ray::{self, Strike};
+use crate::vegetation::PlantSpecies;
 use crate::vehicle_damage::{ZoneHealth, ZoneHit};
 use crate::water::Waters;
 use crate::wear::WornPlates;
@@ -757,6 +766,30 @@ pub(crate) struct Field<'a> {
     /// The vehicles with hit zones, in id order ([`crate::vehicle_damage`]): their chassis is
     /// left out of what a round meets, and it meets their zones instead.
     pub(crate) zoned: &'a [EntityId],
+    /// The plant species the engine handed over ([`crate::Sim::set_plant_species`]): the trunk
+    /// a round meets of a standing plant with a `health` component ([`trunk_with_health`]).
+    /// Empty for a simulation on its own, whose rounds then pass through every plant.
+    pub(crate) plants: &'a BTreeMap<String, PlantSpecies>,
+}
+
+/// The trunk a round meets the entity `e` as, where it meets one at all: [`trunk_of`] for a
+/// standing plant with a `health` component; `None` for every other entity. **A plant opts in
+/// by its health** (`docs/design/physics.md`, *Felling and breaking*; `decisions.md`,
+/// 2026-12-20): the tree a pack makes possible to shoot down stops the rounds that shoot it
+/// down, at its trunk, the column `query.raycast` reports with `plants: true`, as wide and as
+/// long as the trunk a felling makes a body of. A plant without `health` (every tree of every
+/// example) is passed through by rounds as it always was (`decisions.md`, 2026-11-27), and so
+/// is a felled one (its stump is a `shape`), one of a species the simulation was not handed,
+/// and one without a trunk of its own (a shrub, grass, a hedge): leaves are no wall to a
+/// round.
+pub(crate) fn trunk_with_health(
+    e: &Entity,
+    species: &BTreeMap<String, PlantSpecies>,
+) -> Option<ray::PlantCylinder> {
+    e.health()?;
+    trunk_of(e, species)
+        .ok()
+        .map(|trunk| (trunk.radius_m, trunk.length_m))
 }
 
 impl<'a> Field<'a> {
@@ -925,7 +958,8 @@ pub(crate) fn heard_within(
 }
 
 /// The nearest hit along the segment from `from` with unit `dir` and length `len`: terrain,
-/// shapes, collider boxes and character capsules, leaving out `skip` and the chassis of the
+/// shapes, collider boxes, the trunk of a standing plant with a `health` component
+/// ([`trunk_with_health`]) and character capsules, leaving out `skip` and the chassis of the
 /// vehicles with hit zones ([`Field::zoned`]: a round meets their zones instead,
 /// [`crate::vehicle_damage`]); with what a round needs of it ([`Strike`]: the exit of the
 /// solid, the material the surface names). The characters are found through `cast`, with
@@ -943,7 +977,7 @@ pub(crate) fn impact<'f, 'c>(
 ) -> Option<Strike<'f>> {
     let world = field.world;
     let left_out = |id: EntityId| Some(id) == skip || field.zoned.contains(&id);
-    let mut best = ray::strike_in(
+    let mut best = ray::strike_in_with_plants(
         world,
         field.heights,
         Some(field.index),
@@ -951,6 +985,7 @@ pub(crate) fn impact<'f, 'c>(
         dir,
         len,
         left_out,
+        &|e| trunk_with_health(e, field.plants),
     );
     // The characters' capsules, in id order, each the capsule of the posture its body has
     // when this substep tests it: a round that broke a leg earlier in this tick has put the
@@ -1189,12 +1224,14 @@ fn speed_of(v: [f64; 3]) -> f64 {
 /// stopped before it came there), a round that meets it under
 /// [`crate::ballistics::WATER_RICOCHET_DEG`] skips off with a `ricochet` event, and a round
 /// that ends a stretch under water slower than [`crate::ballistics::WATER_SPENT_MPS`] is spent
-/// with a `spent` event and no hit.
+/// with a `spent` event and no hit. `plants` is the species table the simulation was handed: a
+/// round meets the trunk of a standing plant with a `health` component ([`trunk_with_health`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fly(
     world: &mut World,
     heights: Option<&HeightField>,
     index: &SpatialIndex,
+    plants: &BTreeMap<String, PlantSpecies>,
     characters: &[EntityId],
     bodies: &mut BTreeMap<EntityId, Body>,
     pending: &mut BTreeMap<EntityId, PendingDown>,
@@ -1337,6 +1374,7 @@ pub(crate) fn fly(
                     characters,
                     bodies: &*bodies,
                     zoned,
+                    plants,
                 },
                 cast,
                 p,
@@ -1689,6 +1727,7 @@ mod cells_tests {
     use super::{Cast, Field, impact};
     use crate::cells::CharacterCells;
     use crate::index::SpatialIndex;
+    use crate::vegetation::PlantSpecies;
     use crate::{Body, Posture};
     use gamecraft_math::{Portable, Rng, deg_to_rad};
     use gamecraft_world::{
@@ -1770,6 +1809,8 @@ mod cells_tests {
         let mut rng = Rng::new(2026);
         let index = SpatialIndex::new();
         let zoned: Vec<EntityId> = Vec::new();
+        // No species handed over: no trunk for a round to meet in this scene.
+        let no_plants: BTreeMap<String, PlantSpecies> = BTreeMap::new();
         let mut near = Vec::new();
         let (mut segments, mut hits, mut on_the_ground, mut dropped) = (0, 0, 0, 0);
         let (mut by_walk, mut by_cells) = (0u64, 0u64);
@@ -1850,6 +1891,7 @@ mod cells_tests {
                         characters: &characters,
                         bodies: &bodies,
                         zoned: &zoned,
+                        plants: &no_plants,
                     };
                     let (mut cells_tests, mut walk_tests) = (0u64, 0u64);
                     let hit = impact(

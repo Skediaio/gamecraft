@@ -112,6 +112,8 @@ mod bake;
 mod barrel;
 pub mod bed;
 pub mod body;
+/// The `breakable` component: what an entity breaks into.
+pub mod breaking;
 pub mod cable;
 pub mod camera;
 mod combat;
@@ -129,6 +131,8 @@ mod effect;
 mod entity;
 mod environment;
 mod error;
+/// The felling of a plant: the record its component keeps, and the world's felling settings.
+pub mod felling;
 pub mod flatten;
 pub mod format;
 pub mod gear;
@@ -148,6 +152,7 @@ pub mod jump;
 pub mod junction;
 pub mod layers;
 pub mod limits;
+mod load;
 pub mod marking;
 mod material;
 pub mod mixer;
@@ -162,11 +167,13 @@ pub mod resident;
 pub mod ring_mount;
 pub mod river;
 pub mod road;
+pub mod runoff;
 mod scale;
 mod scenario;
 pub mod sculpt;
 mod sides;
 pub mod sky;
+pub mod soil;
 pub mod sound;
 mod sprite;
 pub mod statemachine;
@@ -226,6 +233,7 @@ pub use body::{
     DEFAULT_RESTITUTION, EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Ischaemia, Limb,
     PLATE_SIDE_EPSILON, Plate, PlateBand, PlateFacing, PlateSides, Plates, Reperfusion,
 };
+pub use breaking::Breakable;
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
@@ -260,6 +268,7 @@ pub use environment::{
     STANDARD_TEMPERATURE_C, SunPosition,
 };
 pub use error::WorldError;
+pub use felling::{Felled, Felling};
 pub use flatten::{FlattenStats, Flattener, ProfileStation, RetainingWall, RoadProfileRead};
 pub use format::ENGINE_VERSION;
 pub use glow::{Glow, Interior};
@@ -298,7 +307,9 @@ pub use layers::{
     LayerMasks, LayerTable, Layers, LooseItems, MAX_COLLIDES_WITH, MAX_LAYER_NAME_CHARS,
     MAX_LAYERS, is_collision_layer,
 };
+pub use limits::WOOD_DENSITY_DEFAULT_KG_M3;
 pub use limits::is_action_name;
+pub use load::SoilLoad;
 pub use marking::{
     DEFAULT_MARKING_EDGE_IN_M, DEFAULT_MARKING_WIDTH_M, MarkingFrom, MarkingKind, MarkingPaint,
     MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,
@@ -328,6 +339,12 @@ pub use road::{
     RoadProfile, RoadRuts, RoadUv, RoadWall, RoadWear, RutBand, free_road_tier, raycast_roads,
     retier_roads, road_neighbours,
 };
+pub use runoff::{
+    CHEZY_PER_MANNING, CellState, EVAPORATION_MPS_DEFAULT, MANNING_REFERENCE_M, MUD_AT,
+    RAIN_M_PER_S_DEFAULT, RUNOFF_CELL_DEFAULT_M, Runoff, RunoffCell, RunoffSource,
+    SOIL_STORE_M_DEFAULT, STANDING_GRIP_DEPTH_M, STANDING_GRIP_LOSS, STANDING_ROLLING,
+    STANDING_ROLLING_DEPTH_M, WET_AT, cell_state,
+};
 pub use scale::Scale;
 pub use scenario::{
     CLIP_END_REASONS, CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX,
@@ -339,6 +356,7 @@ pub use sculpt::{
 };
 pub use sides::{DEFAULT_RELATION, Relation, SIDE_TAG_PREFIX, Sides};
 pub use sky::Date;
+pub use soil::{Amount, Footprint, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take};
 pub use sound::{Footsteps, Sound};
 pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};
 pub use statemachine::{GRAPH_FORMAT, Machine};

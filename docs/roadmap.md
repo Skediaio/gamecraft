@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-12-20. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-21. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -44,7 +44,8 @@ milestone below has a *Done when*. The order:
    2026-12-20 the peers are paced in the session, so every host plays at the pace of the
    slowest: a slow peer gives an empty record for a tick it stepped without input, and the
    ticks a peer stepped on a repeat of its last record are counted per peer and said in
-   `net.state`.
+   `net.state`. A window tells the first warning of each session of peers it is in, also
+   after one that ended with its warning on (2026-12-21).
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
@@ -207,7 +208,9 @@ share one clock, and a peer that steps a tick without input gives an empty recor
 (`design/rollback.md`, *As built: the session's pace and the empty record*). batch24 (2026-12-20)
 merged the pace with Kindle Isle's Host and Join screens (the players' names, the host's relay
 address), the seats a kept world keeps and a vehicle's wear and flat tyres (M4, below), and
-Spoilbank's roadmap item (12, under *Versatile engine*).
+Spoilbank's roadmap item (12, under *Versatile engine*). Since 2026-12-21 the window tells the
+first warning of each session of peers it is in, also after one that ended with its warning on
+(batch24's observation; `tests/peer_warning.rs`).
 
 ## M0: Foundation (done 2026-11-18)
 
@@ -2828,7 +2831,9 @@ condition.
    a hollow, dry and in the rain; the car is the engine's vehicle dynamics as they are and
    the course is terrain built by commands; the rules are five pack scripts and a trigger (the
    reset key runs `body.teleport`), the best time of each weather a record; the laps of
-   `tools/drive.py` (94.0 s dry, 116.6 s in the rain) replay to one state hash natively and
+   `tools/drive.py` (94.0 s dry; 125.8 s in the rain since 2026-12-21, when the driver began
+   to brake for the hollow and the jump on the ground run-water soaks: 116.6 s before) replay
+   to one state hash natively and
    as wasm; stills of its play over the control protocol, looked at.
 5. **Relay**, a networked game: two players in browsers and a game master in one world,
    carrying a token between them. Tests M9. **Built headless 2026-12-09** as **Hearthward**
@@ -2884,23 +2889,70 @@ Later examples, each for what the first five do not test (the order follows the 
     haul gravel to a crusher), earn money and buy better machines: a wheel loader, a dumper, an
     excavator and a dozer. The ground stays as the players leave it. An original game of our own,
     its name, look, map and machines ours. Tests ground that is moved, machines with working
-    tools, water that runs and saving a changed world. Not built yet. The engine work comes
-    first, each step a capability in its general form with closed-form oracles:
-    1. **Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
+    tools, water that runs and saving a changed world. The game is not built yet: the pack is
+    built as far as the engine goes (step 5, part a, 2026-12-20: `examples/spoilbank`), and
+    the engine work comes first, each step a capability in its general form with closed-form
+    oracles. batch25 (2026-12-21) merged the engine work so far, steps 1, 3 and 4 below with
+    the felling events and the trunks that stop a round, and the pack's part a:
+    1. ~~**Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
        the volume is carried (in a bucket, a bed) and set down as a pile that settles to its
        angle of repose; the volume taken equals the volume set down (an oracle), the change is
        an edit of the document so a saved world keeps it, and it stays deterministic and equal
        natively and in wasm. Soil types as data (density, angle of repose, how hard a blade
-       bites), layered as the painted material layers are.
+       bites), layered as the painted material layers are.~~ Done 2026-12-20 (`design/soil.md`):
+       a soil layer of the document (per sample how deep the firm ground was cut and how high
+       loose soil lies on it), six soils and a world's own, a `load` component, `soil.take`,
+       `soil.put`, `soil.settle`, `soil.define`, `soil.forget`, `soil.inspect` and `query.soil`;
+       a heap settles to its angle of repose by a deterministic slump pass that runs where the
+       terrain is cut, into it and at its edge; the volume taken is the volume set down, the
+       ground is rebuilt in the tiles that changed, on a running world too, and the
+       `soil-dig-dump` scenario (a tool takes ground away, a wagon carries it and a heap grows
+       where it is tipped) hashes alike natively and as wasm. The follow-up of 2026-12-20
+       redraws a dig per chunk: the terrain chunks over the changed samples and a ring round
+       them, their road chunks and the apron where it is touched, are replaced in place and the
+       rest of the scene stays (a bite on the 400 m site is 1 chunk and 8,192 triangles where a
+       whole build is 17 and 89,600; counted by the renderer). The terrain collider per tile was
+       tried the same day and not taken: characters are pushed differently across a tile's
+       border and the pinned hashes move (`design/soil.md`).
     2. **Machines with working tools** (M4): hydraulic joints driven by input (an excavator's
        boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
        joints and vehicles that exist, the tool's contact with the ground calling step 1, and
        the load's mass on the vehicle's dynamics.
-    3. **Water that runs** (M3): water that flows downhill over the terrain into puddles and
-       ponds and wets the ground, which changes grip (the surfaces table) and how soil behaves.
-    4. **Felling and breaking** (M4): a tree that is cut falls as a body; a rock broken into
-       pieces.
+    3. ~~**Water that runs** (M3): water that flows downhill over the terrain into puddles and
+       ponds and wets the ground, which changes grip (the surfaces table) and how soil
+       behaves.~~ Done 2026-12-20 (`design/run-water.md`): a layer of storage cells over the
+       height field, state of the running world, stepped every third tick; water from a source
+       (`water.source`), a pour (`water.pour`) or the rain runs downhill, gathers in puddles,
+       soaks in, dries, and a tyre's grip, the rolling resistance and the soft ground's
+       strength follow it (`vehicle.inspect`, `query.water_depth`, `query.ground_height`);
+       the `run-water` scene is bit-equal natively and in wasm. The shoreline 2026-12-20
+       (`design/run-water.md`, *The picture*): a pond's sheet ends where its level crosses the
+       ground and runs into the dry bank beside it, so its outline is the ground's and not the
+       cells'; the soaked rim's bands end where the soak crosses their bounds. Not yet: the
+       picture of it where a host draws no water layer, a current in a puddle, water in a moved
+       terrain's new hollows following a deformation at once (it reads the ground again on a
+       change).
+    4. ~~**Felling and breaking**~~: done 2026-12-20 (`design/physics.md`, *Felling and
+       breaking*): `plant.fell` cuts a tree and its trunk falls about its stump's edge as a
+       body, in the time its equation gives, and lies; `entity.break` breaks a `breakable` into
+       pieces whose volumes add up to its own, the same from the same seed; both are edits of
+       the document, both act on a running world, and the `felling-and-breaking` scenario of
+       `cargo xtask wasm-hash` pins them natively and in wasm. Since 2026-12-20 they are
+       events too (`plant_felled`, `trunk_landed`, `entity_broken`; `decisions.md`), so a
+       trigger can wait for a tree to go down or a crate to break, and a round stops at the
+       trunk of a tree that has `health` and the one that uses it up fells it, by the shooter
+       (`decisions.md`).
     5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.
+       *Part a done (2026-12-20)*: `examples/spoilbank`, one player: the site built by commands
+       (a pit 7 m deep with a ring road of a twelfth cut into its wall, a crusher, a yard, a
+       building pad, a hollow), the loader and the dumper as vehicles (the excavator and the
+       dozer drive, their tools wait for step 2), three jobs on a board (haul 6 m³ to the
+       crusher, level the pad within 12 cm, fill the hollow), money, a shop with a better
+       dumper, saving by slot, six menus, a HUD, `en` and `nl-BE`, eleven sounds, and an
+       agent's playthrough of the first job to a pinned hash natively and as wasm. The bucket's
+       work stands in with `terrain.sculpt` (marked in the rules) until the pack takes step 1,
+       which landed on 2026-12-20 (above). Open: steps 1 to 4 in the game, the co-op, two to
+       four players.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and

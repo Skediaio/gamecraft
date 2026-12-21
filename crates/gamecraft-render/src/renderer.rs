@@ -69,8 +69,10 @@ use std::sync::Arc;
 use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
+mod ground;
 mod stream_parts;
-use stream_parts::{StreamParts, cell_cost_of};
+use ground::GroundDrawn;
+use stream_parts::{RoadKey, StreamParts, cell_cost_of};
 
 use crate::downpose;
 use crate::picture_log;
@@ -215,6 +217,27 @@ impl UnitMeshes {
             ShapeKind::Prism => self.cube,
         }
     }
+}
+
+/// The water on the ground as the renderer has it ([`WorldRenderer::set_runoff`]).
+#[derive(Default)]
+struct RunoffDrawn {
+    /// The layer as the host last handed it: it is made again only when the host hands one of
+    /// another revision (the simulation's moves whenever water is given, flows, soaks or
+    /// dries).
+    seen: Option<Arc<gamecraft_sim::RunoffView>>,
+    /// The document's cells (`runoff.cells`: a pour where nobody played, a run a session
+    /// kept), drawn where the host hands no layer of a running world; made again when they
+    /// change ([`crate::runoff::document_view`]).
+    document: Option<Arc<gamecraft_sim::RunoffView>>,
+    /// The items that draw the water and the bands of damp ground, with their mesh and
+    /// material; made again when the layer changes and after every rebuild.
+    items: Vec<(vc::ItemId, vc::MeshId, vc::MaterialId)>,
+    /// How many cells the items draw as water, and how many as damp ground.
+    water_cells: usize,
+    damp_cells: usize,
+    /// Whether the items are out of date: the layer changed, or a rebuild freed the scene.
+    dirty: bool,
 }
 
 /// The ruts of the run as the renderer has them ([`WorldRenderer::set_ruts`]).
@@ -402,7 +425,7 @@ fn place_decals_of(r: &mut vc::Renderer, built: &mut Built, eye: DVec3) {
 /// Whether `e` moves without a rebuild: a character without a shape or a plant, whose items
 /// follow it between syncs ([`WorldRenderer::move_characters`]).
 fn walks(e: &Entity) -> bool {
-    e.character().is_some() && e.visible_shape().is_none() && e.plant().is_none()
+    e.character().is_some() && e.visible_shape().is_none() && e.standing_plant().is_none()
 }
 
 /// Whether `e` is a cable and nothing that is drawn in its own place: its tube follows the
@@ -410,7 +433,7 @@ fn walks(e: &Entity) -> bool {
 fn cable_only(e: &Entity) -> bool {
     e.cable().is_some()
         && e.visible_shape().is_none()
-        && e.plant().is_none()
+        && e.standing_plant().is_none()
         && e.character().is_none()
         && e.model().is_none()
         && e.road().is_none()
@@ -919,7 +942,7 @@ fn placed(
         }
         // Beside the shape or the model, when the entity has both: a planter with a shrub
         // shows its box and its shrub.
-        if let Some(p) = e.plant() {
+        if let Some(p) = e.standing_plant() {
             vertices += coarsest.vertices(&p.species, p.seed, p.growth);
             out.push(Placed::Plant {
                 at: placement_of(e, [e.scale.middle(); 3]),
@@ -1306,7 +1329,7 @@ impl HlodPlan {
             let plant_vertices = e
                 .plant()
                 .map_or(0, |p| coarsest.vertices(&p.species, p.seed, p.growth));
-            let plant = e.plant().filter(|_| plant_vertices > 0);
+            let plant = e.standing_plant().filter(|_| plant_vertices > 0);
             let shape_or_model = if let Some(m) = e.visible_model() {
                 let Some(Ok(model)) = resident.get(&m.asset) else {
                     continue;
@@ -1464,9 +1487,9 @@ impl HlodPlan {
                 ));
                 for &id in &members {
                     if let Some(end) = plan.ends.get_mut(&id)
-                        && world
-                            .entity(id)
-                            .is_some_and(|e| e.visible_shape().is_some() || e.plant().is_some())
+                        && world.entity(id).is_some_and(|e| {
+                            e.visible_shape().is_some() || e.standing_plant().is_some()
+                        })
                     {
                         *end = f64::INFINITY;
                     }
@@ -2553,7 +2576,7 @@ fn drawn_slots(e: &Entity) -> Vec<DrawnSlot> {
 /// not: its item is made again.
 fn draws(e: &Entity) -> bool {
     e.visible_shape().is_some()
-        || e.plant().is_some()
+        || e.standing_plant().is_some()
         || e.visible_model().is_some()
         || (e.character().is_some_and(|c| c.visible) && e.model().is_none())
         || e.road().is_some()
@@ -2572,7 +2595,7 @@ fn draws(e: &Entity) -> bool {
 fn pictures_only(e: &Entity) -> bool {
     (e.sprite().is_some() || e.tile_map().is_some())
         && e.visible_shape().is_none()
-        && e.plant().is_none()
+        && e.standing_plant().is_none()
         && e.character().is_none()
         && e.model().is_none()
         && e.road().is_none()
@@ -2586,8 +2609,12 @@ fn pictures_only(e: &Entity) -> bool {
 impl DrawnEntity {
     /// What of `e` is drawn; `None` when it draws nothing (a zone, a light, tags).
     fn of(e: &Entity) -> Option<DrawnEntity> {
-        let (shape, plant, character, cable) =
-            (e.visible_shape(), e.plant(), e.character(), e.cable());
+        let (shape, plant, character, cable) = (
+            e.visible_shape(),
+            e.standing_plant(),
+            e.character(),
+            e.cable(),
+        );
         if !draws(e) {
             return None;
         }
@@ -2624,7 +2651,7 @@ impl DrawnEntity {
         self.id == e.id
             && self.scale == e.scale
             && self.shape.as_ref() == e.visible_shape()
-            && self.plant.as_ref() == e.plant()
+            && self.plant.as_ref() == e.standing_plant()
             && self.character.as_ref() == e.character()
             && self.model.as_ref() == e.model()
             && self.slots == drawn_slots(e)
@@ -2654,6 +2681,12 @@ impl DrawnEntity {
 struct GeometryKey {
     terrain: Option<Terrain>,
     heights: Option<FieldShape>,
+    /// The ground a tool moved (`World::soil`, `docs/design/soil.md`): the layer is sparse,
+    /// so it is compared as it is; another layer is another ground (the chunks, the roads).
+    soil: Option<gamecraft_world::SoilLayer>,
+    /// The world's soils: a soil that comes, goes or wears another layer repaints the moved
+    /// ground, without the layer changing.
+    soils: std::collections::BTreeMap<String, gamecraft_world::SoilEntry>,
     entities: Vec<DrawnEntity>,
     /// The world's sheets ([`Scene::sheets`]): another cut or image of a sheet redraws every
     /// sprite and tile map that shows it, and no entity changes.
@@ -2689,15 +2722,26 @@ impl GeometryKey {
         GeometryKey {
             terrain: world.terrain.clone(),
             heights: heights.map(FieldShape::of),
+            soil: world.soil.clone(),
+            soils: world.soils.clone(),
             entities: world.entities().filter_map(DrawnEntity::of).collect(),
             sheets: world.sheets.clone(),
             assets,
         }
     }
 
-    /// Whether the terrain, the height field, the sheets and the assets are those the key
-    /// was made from.
+    /// Whether the terrain, the height field, the moved ground, the sheets and the assets are
+    /// those the key was made from.
     fn same_inputs(&self, world: &World, heights: Option<&HeightField>, assets: u64) -> bool {
+        self.same_scene_inputs(world, heights, assets)
+            && self.soil == world.soil
+            && self.soils == world.soils
+    }
+
+    /// [`Self::same_inputs`] without the moved ground: the terrain's recipe, the height
+    /// field's shape, the sheets and the assets. True while only the soil layer or the soils
+    /// table changed, which redraw the chunks they touched alone (`renderer/ground.rs`).
+    fn same_scene_inputs(&self, world: &World, heights: Option<&HeightField>, assets: u64) -> bool {
         self.terrain == world.terrain
             && self.heights == heights.map(FieldShape::of)
             && self.sheets == world.sheets
@@ -2912,8 +2956,16 @@ pub struct WorldRenderer {
     /// The near meshes of plant recipes, kept from one part of the scene to the next
     /// ([`crate::stream_scene::PlantMeshes`]).
     plant_meshes: PlantMeshes,
-    /// How many terrain chunks were uploaded since the renderer was made: a count for tests.
-    chunk_uploads: u64,
+    /// What the scene's builds uploaded since the renderer was made (AGENTS.md rule 18): a
+    /// count for tests and measurements ([`WorldRenderer::terrain_chunk_uploads`]).
+    uploads: UploadCounts,
+    /// What the last whole build drew for the ground, by chunk: what a change of the moved
+    /// ground replaces where it stands (`renderer/ground.rs`).
+    ground_drawn: GroundDrawn,
+    /// How many times a change of the moved ground rebuilt the chunks it touched alone
+    /// ([`WorldRenderer::rebuild_ground`]): the partial builds, apart from
+    /// [`WorldRenderer::rebuild_count`].
+    ground_rebuilds: u64,
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
     environment: Option<(Environment, bool)>,
     /// The lights handed to the renderer at the last sync.
@@ -3002,6 +3054,8 @@ pub struct WorldRenderer {
     /// The ruts the wheels of the run left in soft ground, as the host last handed them
     /// ([`WorldRenderer::set_ruts`]) and as they are drawn.
     ruts: RutDrawn,
+    /// The water on the ground of the run ([`WorldRenderer::set_runoff`]).
+    runoff: RunoffDrawn,
     /// The height field of the last build when the host gave none (the renderer built the
     /// ground itself): what the ruts are laid on between rebuilds.
     own_field: Option<std::sync::Arc<HeightField>>,
@@ -3840,6 +3894,7 @@ impl WorldRenderer {
             wheels: BTreeMap::new(),
             mounts: BTreeMap::new(),
             ruts: RutDrawn::default(),
+            runoff: RunoffDrawn::default(),
             own_field: None,
             terrain_material,
             pond_material,
@@ -3929,7 +3984,9 @@ impl WorldRenderer {
             coarsest: plants::Coarsest::default(),
             stream_parts: None,
             plant_meshes: PlantMeshes::default(),
-            chunk_uploads: 0,
+            uploads: UploadCounts::default(),
+            ground_rebuilds: 0,
+            ground_drawn: GroundDrawn::default(),
             hlod_builds: 0,
             hlod_notes: Vec::new(),
             lod_scale: quality_lod_scale(&vc::Quality::LOW),
@@ -4148,27 +4205,52 @@ impl WorldRenderer {
             let stale = in_parts && (self.stream_parts.is_none() || self.stale_models(source));
             // The terrain, the ground's grid, the sheets or the assets changed: what stands
             // was built from other ground (the chunks, the roads, the tile maps).
-            let inputs = self
+            let scene_inputs = self
                 .synced
                 .as_ref()
-                .is_none_or(|key| !key.same_inputs(source, heights, self.assets_revision));
+                .is_some_and(|key| key.same_scene_inputs(source, heights, self.assets_revision));
+            let inputs = !scene_inputs
+                || self
+                    .synced
+                    .as_ref()
+                    .is_none_or(|key| !key.same_inputs(source, heights, self.assets_revision));
             let whole = stale
                 || inputs
                 || standing
                     .as_deref()
                     .is_none_or(|list| Self::standing_changed(source, before, list));
-            match (in_parts, whole) {
-                (false, _) => self.rebuild(world, heights),
-                (true, true) => self.rebuild_parts(source, world, heights),
-                (true, false) => self.restream_cells(
-                    source,
-                    world,
-                    heights,
-                    standing.as_deref().unwrap_or(&[]),
-                    budgeted,
-                ),
+            // A change of the moved ground alone redraws the chunks it touched, where they
+            // stand (`renderer/ground.rs`); any other change builds the scene as before.
+            let ground = scene_inputs
+                .then(|| self.ground_change(source, before, heights, stale, standing.as_deref()))
+                .flatten();
+            let partial = match (&ground, in_parts) {
+                (Some(dirty), false) => self.rebuild_ground(world, heights, dirty),
+                (Some(dirty), true) => self.restream_ground(source, world, heights, dirty),
+                (None, false) => {
+                    self.rebuild(world, heights);
+                    false
+                }
+                (None, true) if whole => {
+                    self.rebuild_parts(source, world, heights);
+                    false
+                }
+                (None, true) => {
+                    self.restream_cells(
+                        source,
+                        world,
+                        heights,
+                        standing.as_deref().unwrap_or(&[]),
+                        budgeted,
+                    );
+                    false
+                }
+            };
+            if partial {
+                self.ground_rebuilds += 1;
+            } else {
+                self.rebuilds += 1;
             }
-            self.rebuilds += 1;
             self.stream_budgeted = false;
             self.synced = Some(GeometryKey::of(world, heights, self.assets_revision));
             self.move_characters(world);
@@ -4181,10 +4263,33 @@ impl WorldRenderer {
         self.move_decals(world);
         self.move_glows(world);
         self.move_sprites(world);
-        if self.ruts.dirty {
+        // The water the document keeps is drawn where the host handed no layer of a running
+        // world: a pour where nobody played, a run a session kept.
+        if self.runoff.seen.is_none() {
+            let kept = crate::runoff::document_view(source);
+            let same = match (&self.runoff.document, &kept) {
+                (Some(a), Some(b)) => a.revision == b.revision,
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                self.runoff.document = kept;
+                self.runoff.dirty = true;
+            }
+        }
+        if self.ruts.dirty || self.runoff.dirty {
             let mut problems = std::mem::take(&mut self.problems);
             let own = self.own_field.clone();
             self.place_ruts(heights.or(own.as_deref()), &mut problems);
+            let roads: Vec<(&Entity, &Road)> = if self.runoff.dirty {
+                source
+                    .entities()
+                    .filter_map(|e| Some((e, e.road()?)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.place_runoff(heights.or(own.as_deref()), &roads, &mut problems);
             self.problems = problems;
         }
         self.problems()
@@ -5125,6 +5230,112 @@ impl WorldRenderer {
         self.ruts.dirty = true;
     }
 
+    /// Says what water stands on the ground and where it is soaked, for the next frame or
+    /// picture: the simulation's layer as it stands ([`gamecraft_sim::Sim::runoff_view`]), or
+    /// `None` when nothing stands. The layer is read again only when the host hands another
+    /// than it did (the simulation gives the same one until water is given, flows, soaks or
+    /// dries); then the water is made again as a translucent sheet over the height field and
+    /// the soaked ground as a darkening under it, at the next sync ([`crate::runoff`]). A
+    /// rebuild makes them again too, and frees the ones before.
+    pub fn set_runoff(&mut self, runoff: Option<Arc<gamecraft_sim::RunoffView>>) {
+        let same = match (&self.runoff.seen, &runoff) {
+            (Some(a), Some(b)) => a.revision == b.revision,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.runoff.seen = runoff;
+        self.runoff.dirty = true;
+    }
+
+    /// How many cells the items of the last sync draw as water, and how many as damp ground.
+    pub fn runoff_cells_drawn(&self) -> (usize, usize) {
+        (self.runoff.water_cells, self.runoff.damp_cells)
+    }
+
+    /// How many items draw the water layer: one for the water, one per band of damp ground
+    /// that has a cell.
+    pub fn runoff_items(&self) -> usize {
+        self.runoff.items.len()
+    }
+
+    /// Removes the items of the water layer, their meshes and their materials: before a
+    /// rebuild frees the scene, and before the layer is made again.
+    fn clear_runoff(&mut self) {
+        for (item, mesh, material) in self.runoff.items.drain(..) {
+            self.renderer.remove_item(item);
+            self.renderer.remove_mesh(mesh);
+            self.renderer.remove_material(material);
+        }
+        self.runoff.water_cells = 0;
+        self.runoff.damp_cells = 0;
+        self.runoff.dirty = self.runoff.seen.is_some() || self.runoff.document.is_some();
+    }
+
+    /// Makes the items of the water layer when they are out of date and `field` is a height
+    /// field to lay them on; else they stay out of date until a sync brings one. An empty
+    /// layer draws nothing and is not out of date.
+    fn place_runoff(
+        &mut self,
+        field: Option<&HeightField>,
+        roads: &[(&Entity, &Road)],
+        problems: &mut Vec<String>,
+    ) {
+        if !self.runoff.dirty {
+            return;
+        }
+        self.clear_runoff();
+        self.runoff.dirty = false;
+        let Some(view) = self
+            .runoff
+            .seen
+            .as_deref()
+            .or(self.runoff.document.as_deref())
+            .filter(|v| !v.is_empty())
+        else {
+            return;
+        };
+        let Some(field) = field else {
+            self.runoff.dirty = true;
+            return;
+        };
+        let meshes = crate::runoff::meshes_over(view, field, roads);
+        self.runoff.water_cells = meshes.water_cells;
+        self.runoff.damp_cells = meshes.damp_cells;
+        let mut place = |mesh: &MeshData, material: vc::Material, what: String| {
+            if mesh.indices.is_empty() {
+                return;
+            }
+            match upload_mesh(&mut self.renderer, mesh) {
+                Ok(id) => {
+                    let material = self.renderer.add_material(&material);
+                    let item = self
+                        .renderer
+                        .add_lod_item(&[(id, material, f32::INFINITY)], &[Mat4::IDENTITY]);
+                    self.runoff.items.push((item, id, material));
+                }
+                Err(e) => problems.push(format!(
+                    "The {what} could not be uploaded, so it is not drawn: {e}."
+                )),
+            }
+        };
+        // The soaked ground first, the water over it.
+        for (band, mesh) in meshes.damp.iter().enumerate() {
+            place(
+                mesh,
+                crate::runoff::damp_material(band),
+                format!("band {band} of the soaked ground"),
+            );
+        }
+        place(
+            &meshes.water,
+            crate::runoff::water_material(),
+            "water on the ground".to_owned(),
+        );
+    }
+
     /// How many rut cells the items of the last sync draw.
     pub fn rut_cells_drawn(&self) -> usize {
         self.ruts.drawn
@@ -5155,6 +5366,7 @@ impl WorldRenderer {
             return;
         }
         self.clear_ruts();
+        self.clear_runoff();
         let Some(field) = field else {
             return;
         };
@@ -9343,9 +9555,25 @@ impl WorldRenderer {
     }
 
     /// How many terrain chunks were uploaded since the renderer was made: a count for tests
-    /// ([`Self::rebuild_parts`] uploads a chunk once while a resident cell touches it).
+    /// ([`Self::rebuild_parts`] uploads a chunk once while a resident cell touches it; a dig
+    /// uploads the chunks it touched, [`Self::rebuild_ground`]).
     pub fn terrain_chunk_uploads(&self) -> u64 {
-        self.chunk_uploads
+        self.uploads.chunks
+    }
+
+    /// How many triangles the scene's builds uploaded since the renderer was made: those of
+    /// every mesh a build adds through its scene (terrain chunks, the apron, the roads, the
+    /// prisms, the shapes' and characters' meshes, ponds, decals and glows), not the models'
+    /// and the far levels', which a rebuild keeps (AGENTS.md rule 18: count the work).
+    pub fn scene_triangles_uploaded(&self) -> u64 {
+        self.uploads.triangles
+    }
+
+    /// How many changes of the moved ground rebuilt the chunks they touched alone since the
+    /// renderer was made ([`Self::rebuild_ground`]): a count for tests. A change that
+    /// rebuilt the whole scene is [`Self::rebuild_count`]'s.
+    pub fn ground_rebuild_count(&self) -> u64 {
+        self.ground_rebuilds
     }
 
     /// How many near meshes of plants were uploaded since the renderer was made: a count for
@@ -9545,12 +9773,16 @@ impl WorldRenderer {
         // The ruts are not of the scene's build, so the build does not free them: they go
         // here and are made again below, on the new ground.
         self.clear_ruts();
+        self.clear_runoff();
         // The scene in parts, if cells were streamed: gone, as the world is drawn from one
         // build again; the plant meshes too, which a single build uploads again.
         self.free_parts();
         free(&mut self.renderer, &mut self.built, &mut self.plant_meshes);
         self.plant_meshes.clear(&mut self.renderer);
         self.stream_cost = None;
+        // Everything of the ground was freed with the build: what this one draws is noted
+        // anew (`renderer/ground.rs`).
+        self.ground_drawn = GroundDrawn::default();
         // Every item of the scene is new: nothing posed is left to put back, and the items
         // that drew loose parts are gone ([`WorldRenderer::place_loose`] makes them again).
         self.posed.clear();
@@ -9629,7 +9861,7 @@ impl WorldRenderer {
             cascades: self.cascades,
             cache: &mut self.far_cache,
             plant_meshes: &mut self.plant_meshes,
-            chunk_uploads: &mut self.chunk_uploads,
+            uploads: &mut self.uploads,
         };
         let natural = self.natural.clone();
         scene.roads(
@@ -9638,6 +9870,7 @@ impl WorldRenderer {
             natural.as_deref(),
             &self.surfaces,
             &self.decal_images,
+            Some(&mut self.ground_drawn),
         );
         match field.as_deref() {
             Some(h) => {
@@ -9648,6 +9881,7 @@ impl WorldRenderer {
                     self.terrain_material,
                     self.streaming.as_ref(),
                     &mut self.stream_counts,
+                    Some(&mut self.ground_drawn),
                 );
                 scene.r.set_ground(Some(vc::Ground {
                     height: plane as f32,
@@ -9764,6 +9998,11 @@ impl WorldRenderer {
         let own = self.own_field.clone();
         let field = heights.or(own.as_deref());
         self.place_ruts(field, &mut problems);
+        let roads: Vec<(&Entity, &Road)> = world
+            .entities()
+            .filter_map(|e| Some((e, e.road()?)))
+            .collect();
+        self.place_runoff(field, &roads, &mut problems);
         // A species nothing shows any more goes with this build too: its materials and its
         // textures. A plant the world no longer has is not kept for the next build either.
         let stale: Vec<String> = self
@@ -11556,18 +11795,9 @@ fn mesh_of<'a>(
 }
 
 fn upload_mesh(r: &mut vc::Renderer, m: &MeshData) -> Result<vc::MeshId, String> {
-    r.add_mesh(&vc::Mesh {
-        positions: &m.positions,
-        normals: &m.normals,
-        indices: &m.indices,
-        face_ids: None,
-        uvs: m.uvs.as_deref(),
-        wind: None,
-        skin: None,
-        // No file's tangents here: the mesh's normal map (if any) is shaded in a frame built
-        // per pixel from screen-space derivatives.
-        tangents: None,
-    })
+    // No file's tangents here: the mesh's normal map (if any) is shaded in a frame built
+    // per pixel from screen-space derivatives.
+    r.add_mesh(&ground::vc_mesh(m))
 }
 
 /// How a texture is used, which decides its colour space and what is done to it.
@@ -12536,9 +12766,20 @@ struct Scene<'a> {
     /// The near meshes of plant recipes, kept from one build to the next
     /// ([`WorldRenderer::plant_meshes`]).
     plant_meshes: &'a mut PlantMeshes,
-    /// How many terrain chunks were uploaded since the renderer was made
+    /// What the builds uploaded since the renderer was made
     /// ([`WorldRenderer::terrain_chunk_uploads`]).
-    chunk_uploads: &'a mut u64,
+    uploads: &'a mut UploadCounts,
+}
+
+/// What the scene's builds uploaded since the renderer was made, counted (AGENTS.md rule 18):
+/// terrain chunks, and the triangles of the meshes the scene added.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UploadCounts {
+    /// Terrain chunks uploaded, the apron among them.
+    pub chunks: u64,
+    /// Triangles of the meshes the scene uploaded ([`Scene::add_mesh`],
+    /// [`Scene::terrain_chunk`]).
+    pub triangles: u64,
 }
 
 impl Scene<'_> {
@@ -12547,6 +12788,10 @@ impl Scene<'_> {
             Ok(id) => {
                 self.built.meshes.push(id);
                 self.built.uploaded = self.built.uploaded.saturating_add(mesh::mesh_bytes(m));
+                self.uploads.triangles = self
+                    .uploads
+                    .triangles
+                    .saturating_add(m.triangle_count() as u64);
                 Some(id)
             }
             Err(e) => {
@@ -12626,6 +12871,7 @@ impl Scene<'_> {
     /// the chunks a resident cell touches are made and uploaded; the apron is the terrain
     /// border's, so it is drawn only when the whole field is. What was kept and left out is
     /// counted in `counts`.
+    #[allow(clippy::too_many_arguments)]
     fn terrain(
         &mut self,
         h: &HeightField,
@@ -12633,6 +12879,7 @@ impl Scene<'_> {
         material: vc::MaterialId,
         streamer: Option<&Streamer>,
         counts: &mut StreamingCounts,
+        mut ground: Option<&mut GroundDrawn>,
     ) {
         let total = mesh::terrain_chunk_count(h);
         let mut kept =
@@ -12642,11 +12889,24 @@ impl Scene<'_> {
         counts.chunks_left_out = total.saturating_sub(chunks.len());
         let whole = counts.chunks_left_out == 0;
         let apron = whole.then(|| mesh::terrain_apron(h, plane_height_m));
-        let chunks = chunks
+        let edge = chunks.len();
+        let chunks: Vec<mesh::TerrainChunkMesh> = chunks
             .into_iter()
-            .chain(apron.filter(|a| !a.mesh.positions.is_empty()));
-        for chunk in chunks {
-            self.terrain_chunk(&chunk, material);
+            .chain(apron.filter(|a| !a.mesh.positions.is_empty()))
+            .collect();
+        for (n, chunk) in chunks.iter().enumerate() {
+            let drawn = self.terrain_chunk(chunk, material);
+            // What the whole world's scene drew for the ground, for a change of the moved
+            // ground to replace where it stands (`renderer/ground.rs`); the apron last.
+            if let (Some(ground), Some(part)) = (ground.as_deref_mut(), drawn) {
+                if n < edge {
+                    ground
+                        .chunks
+                        .insert([chunk.first_col, chunk.first_row], part.mesh);
+                } else {
+                    ground.apron = Some(part.mesh);
+                }
+            }
         }
     }
 
@@ -12666,7 +12926,11 @@ impl Scene<'_> {
         match self.r.add_terrain_chunk(&tc) {
             Ok(mesh) => {
                 let bytes = mesh::terrain_chunk_bytes(chunk);
-                *self.chunk_uploads += 1;
+                self.uploads.chunks = self.uploads.chunks.saturating_add(1);
+                self.uploads.triangles = self
+                    .uploads
+                    .triangles
+                    .saturating_add(chunk.mesh.triangle_count() as u64);
                 self.built.uploaded = self.built.uploaded.saturating_add(bytes);
                 self.built.meshes.push(mesh);
                 let item = self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
@@ -12700,12 +12964,13 @@ impl Scene<'_> {
         natural: Option<&HeightField>,
         surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
         images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
+        mut ground: Option<&mut GroundDrawn>,
     ) {
         let built = crate::roads::road_meshes_over(world, field, natural);
         self.problems.extend(built.problems);
         let mut materials: BTreeMap<(RoadLook, Option<crate::roads::RutLook>), vc::MaterialId> =
             BTreeMap::new();
-        self.walls(built.walls, surfaces, &mut materials);
+        self.walls(built.walls, surfaces, &mut materials, ground.as_deref_mut());
         for chunk in built.chunks {
             let what = format!("the roads of chunk {:?}", chunk.chunk);
             let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
@@ -12721,8 +12986,12 @@ impl Scene<'_> {
                 }
             };
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+            // For a change of the moved ground to replace it where it stands.
+            if let Some(ground) = ground.as_deref_mut() {
+                ground.roads.insert(RoadKey::of_road(&chunk), mesh);
+            }
         }
-        self.markings(built.markings, images);
+        self.markings(built.markings, images, ground);
     }
 
     /// The wall chunks of [`Scene::roads`]: one item each, the material of their look, as a
@@ -12732,6 +13001,7 @@ impl Scene<'_> {
         chunks: Vec<crate::roads::WallChunk>,
         surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
         materials: &mut BTreeMap<(RoadLook, Option<crate::roads::RutLook>), vc::MaterialId>,
+        mut ground: Option<&mut GroundDrawn>,
     ) {
         for chunk in chunks {
             let what = format!("the retaining walls of chunk {:?}", chunk.chunk);
@@ -12748,6 +13018,10 @@ impl Scene<'_> {
                 }
             };
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+            // For a change of the moved ground to replace it where it stands.
+            if let Some(ground) = ground.as_deref_mut() {
+                ground.roads.insert(RoadKey::of_wall(&chunk), mesh);
+            }
         }
     }
 
@@ -12756,6 +13030,7 @@ impl Scene<'_> {
         &mut self,
         chunks: Vec<crate::roads::MarkingChunk>,
         images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
+        mut ground: Option<&mut GroundDrawn>,
     ) {
         let mut materials: BTreeMap<crate::roads::MarkingLook, vc::MaterialId> = BTreeMap::new();
         let mut said: BTreeSet<String> = BTreeSet::new();
@@ -12774,6 +13049,10 @@ impl Scene<'_> {
             };
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
             self.built.marking_items += 1;
+            // For a change of the moved ground to replace it where it stands.
+            if let Some(ground) = ground.as_deref_mut() {
+                ground.roads.insert(RoadKey::of_marking(&chunk), mesh);
+            }
         }
     }
 
@@ -14055,7 +14334,9 @@ impl Scene<'_> {
         // Per (species, seed, growth, take-over): the instances, and the take-over itself.
         let mut groups: PlantGroups = BTreeMap::new();
         for e in world.entities() {
-            let Some(p) = e.plant() else { continue };
+            let Some(p) = e.standing_plant() else {
+                continue;
+            };
             if !plants::known(&p.species) {
                 let nearest = plants::nearest_species(&p.species).map_or_else(String::new, |id| {
                     format!(" The nearest known id is \"{id}\".")
@@ -14601,9 +14882,199 @@ fn plant_material(kind: PartKind, tex: PlantTextures, tint: [f32; 3]) -> vc::Mat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer::ground::DirtyGround;
     use gamecraft_world::{
-        Component, EntityDraft, Glow, ModelCollider, Sprite, TileMap, TilePlane,
+        Amount, Component, EntityDraft, Footprint, Glow, ModelCollider, Sprite, TileMap, TilePlane,
     };
+
+    /// Spoilbank's site: flat ground 400 m across at 2 m cells, with a road along x through
+    /// the second chunk border.
+    fn site_with_road() -> World {
+        let mut world = World::new("site", 1);
+        world.terrain = Some(Terrain::new(
+            400.0,
+            2.0,
+            gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+        ));
+        world
+            .add_entity(EntityDraft {
+                name: "Haul road".into(),
+                components: vec![Component::Road(Road::new(vec![
+                    [-190.0, 56.0],
+                    [190.0, 56.0],
+                ]))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        world
+    }
+
+    /// A pit ten metres round and three deep at `[56, 56]`, where four chunks meet.
+    fn pit(world: &World) -> World {
+        let mut after = world.clone();
+        after
+            .soil_take(
+                &Footprint::Disc {
+                    center: [56.0, 56.0],
+                    radius_m: 10.0,
+                    falloff: 0.0,
+                },
+                Amount::Depth(3.0),
+                None,
+            )
+            .unwrap();
+        after
+    }
+
+    #[test]
+    fn a_dig_marks_the_chunks_over_its_samples_the_ring_round_them_and_both_sides_of_a_border() {
+        let world = site_with_road();
+        let field = world.build_ground().unwrap().unwrap().field;
+        let mut bite = world.clone();
+        bite.soil_take(
+            &Footprint::Disc {
+                center: [0.0, 0.0],
+                radius_m: 2.0,
+                falloff: 0.0,
+            },
+            Amount::Depth(1.0),
+            None,
+        )
+        .unwrap();
+        // The centre and its four neighbours, samples 99 to 101 on both axes, with the ring:
+        // one chunk.
+        let dirty = DirtyGround::of(&world, &bite, &field).unwrap();
+        assert_eq!(dirty.chunks, BTreeSet::from([[64, 64]]));
+        assert!(!dirty.border);
+        let [x0, z0, x1, z1] = dirty.area;
+        // The samples' box, -2 to 2, one cell larger on every side.
+        assert_eq!([x0, z0, x1, z1], [-4.0, -4.0, 4.0, 4.0]);
+        // A sample on a chunk border, 64 cells along x (x = -72), is drawn by the chunk before
+        // too; z = 3 is row 102, the second chunk along z.
+        let mut edge = world.clone();
+        edge.soil_take(
+            &Footprint::Disc {
+                center: [-72.0, 3.0],
+                radius_m: 2.0,
+                falloff: 0.0,
+            },
+            Amount::Depth(1.0),
+            None,
+        )
+        .unwrap();
+        let dirty = DirtyGround::of(&world, &edge, &field).unwrap();
+        assert_eq!(dirty.chunks, BTreeSet::from([[0, 64], [64, 64]]));
+        // A sample one short of the border is drawn by the chunk before: the normal of its
+        // last vertex reads it.
+        let mut near = world.clone();
+        near.soil_take(
+            &Footprint::Disc {
+                center: [-74.0, 3.0],
+                radius_m: 2.0,
+                falloff: 0.0,
+            },
+            Amount::Depth(1.0),
+            None,
+        )
+        .unwrap();
+        let dirty = DirtyGround::of(&world, &near, &field).unwrap();
+        assert_eq!(dirty.chunks, BTreeSet::from([[0, 64], [64, 64]]));
+        // The pit where four chunks meet: the four, and the chunks of its road among them.
+        let after = pit(&world);
+        let dirty = DirtyGround::of(&world, &after, &field).unwrap();
+        assert_eq!(
+            dirty.chunks,
+            BTreeSet::from([[64, 64], [64, 128], [128, 64], [128, 128]])
+        );
+        let built = crate::roads::road_meshes_over(&after, Some(&field), None);
+        let over: BTreeSet<[usize; 2]> = built
+            .chunks
+            .iter()
+            .map(RoadKey::of_road)
+            .filter(|key| dirty.has(key.chunk_start()))
+            .map(|key| key.chunk_start())
+            .collect();
+        println!(
+            "the road's chunks: {:?}; over the pit: {over:?}",
+            built.chunks.iter().map(|c| c.chunk).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            over,
+            BTreeSet::from([[64, 64], [64, 128], [128, 64], [128, 128]])
+        );
+        // A dig at the terrain's border touches the apron's chunks; one inside does not.
+        let mut rim = world.clone();
+        rim.soil_take(
+            &Footprint::Disc {
+                center: [-199.0, -199.0],
+                radius_m: 2.0,
+                falloff: 0.0,
+            },
+            Amount::Depth(1.0),
+            None,
+        )
+        .unwrap();
+        let dirty = DirtyGround::of(&world, &rim, &field).unwrap();
+        assert!(dirty.border);
+        assert_eq!(dirty.chunks, BTreeSet::from([[0, 0]]));
+        // A soils table that changed repaints every moved sample: all the layer's chunks.
+        let mut repainted = after.clone();
+        repainted
+            .soils
+            .insert("earth".into(), gamecraft_world::SoilEntry::default());
+        let dirty = DirtyGround::of(&after, &repainted, &field).unwrap();
+        assert_eq!(dirty.chunks.len(), 4);
+        // Nothing moved, nothing is dirty; another terrain is not a change of the ground alone.
+        assert!(DirtyGround::of(&world, &world, &field).is_none());
+        let mut other = world.clone();
+        other.terrain.as_mut().unwrap().cell_m = 1.0;
+        assert!(DirtyGround::of(&world, &other, &field).is_none());
+    }
+
+    #[test]
+    fn a_prism_with_its_walls_on_the_ground_near_a_dig_builds_the_scene_whole() {
+        let world = site_with_road();
+        let after = pit(&world);
+        let field = world.build_ground().unwrap().unwrap().field;
+        let dirty = DirtyGround::of(&world, &after, &field).unwrap();
+        assert!(!ground::prism_on_ground(&after, dirty.area));
+        let prism = |on_ground: bool| {
+            Component::Shape(Shape {
+                kind: ShapeKind::Prism,
+                outline: vec![[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]],
+                height_m: Some(3.0),
+                base: if on_ground {
+                    gamecraft_world::prism::Base::Terrain
+                } else {
+                    gamecraft_world::prism::Base::Flat
+                },
+                ..Shape::default()
+            })
+        };
+        // A building 30 m from the pit, its walls down to the ground: near enough to be looked
+        // at again only when the dig reaches it.
+        let mut far = after.clone();
+        let building = far
+            .add_entity(EntityDraft {
+                position: [56.0 + 30.0, 0.0, 56.0],
+                components: vec![prism(true)],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        assert!(!ground::prism_on_ground(&far, dirty.area));
+        let mut near = far.clone();
+        near.entity_mut(building).unwrap().position = [56.0 + 14.0, 0.0, 56.0];
+        assert!(ground::prism_on_ground(&near, dirty.area));
+        // On a flat base a prism reads no ground.
+        let mut flat = after.clone();
+        flat.add_entity(EntityDraft {
+            position: [56.0, 0.0, 56.0],
+            components: vec![prism(false)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+        assert!(!ground::prism_on_ground(&flat, dirty.area));
+    }
 
     /// A lamp: a sprite and a glow on one entity, both shown.
     fn lamp() -> EntityDraft {
@@ -15459,6 +15930,7 @@ mod tests {
                 seed,
                 growth: 1.0,
                 leaf_density_per_m: None,
+                felled: None,
             })
         };
         let add = |world: &mut World, name: &str, at: [f64; 3], components: Vec<Component>| {

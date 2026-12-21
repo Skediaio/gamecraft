@@ -2,7 +2,9 @@
 //! ([`crate::flatten`]), then the beds of the rivers that cut into it ([`crate::bed`]).
 //!
 //! [`Terrain::build`] gives the terrain's own field. A world's ground is that field, then every
-//! road with `flatten` applied in a fixed order, then every river with a `bed`
+//! road with `flatten` applied in a fixed order, then every river with a `bed`, then the soil
+//! layer over it ([`crate::soil`]: the ground a tool moved, [`Ground::firm`] being the ground
+//! before it)
 //! ([`World::build_ground`]). Everything that walks, draws or casts rays over the ground is
 //! handed this one field, so the simulation, the queries, the draped road surfaces, the
 //! navigation mesh and the renderer all agree with each other.
@@ -43,6 +45,10 @@ pub struct Ground {
     /// The terrain's own field, kept only while roads flatten the ground or rivers cut their
     /// beds into it (`None` otherwise: `field` is the terrain's own then).
     pub natural: Option<Arc<HeightField>>,
+    /// The ground before the soil layer ([`crate::soil`]): the terrain's own field with every
+    /// levelling road and every river's bed applied, kept only while the world has moved
+    /// ground (`None` otherwise: `field` is that ground then, and nothing was moved).
+    pub firm: Option<Arc<HeightField>>,
     /// What levelling the ground took and did in this build (AGENTS.md rule 18); all zero when
     /// no road flattens and no river cuts.
     pub levelled: FlattenStats,
@@ -55,9 +61,18 @@ pub struct Ground {
 
 impl Ground {
     /// The ground of `natural`, the terrain's own field (as [`Terrain::build`] or a tile cache
-    /// gives it): the field itself, levelled under the world's roads. An error without a
-    /// terrain or for a field of another grid.
+    /// gives it): the field itself, levelled under the world's roads, its rivers' beds cut into
+    /// it and the soil layer applied over it. An error without a terrain or for a field of
+    /// another grid.
     pub fn over(world: &World, natural: HeightField) -> Result<Ground, WorldError> {
+        let mut ground = Self::shaped(world, natural)?;
+        world.apply_soil(&mut ground)?;
+        Ok(ground)
+    }
+
+    /// [`Self::over`] before the soil layer: the terrain's own field with the roads and the
+    /// rivers applied, and no ground moved ([`Ground::firm`] is `None`).
+    pub(crate) fn shaped(world: &World, natural: HeightField) -> Result<Ground, WorldError> {
         let Some(terrain) = &world.terrain else {
             return Err(WorldError::Invalid {
                 entity: None,
@@ -72,44 +87,107 @@ impl Ground {
         let cutters = world.cutters();
         let tiles = all_tiles(&grid);
         let tiles_total = tile_total(&grid);
-        if flatteners.is_empty() && cutters.is_empty() {
-            return Ok(Ground {
+        let ground = if flatteners.is_empty() && cutters.is_empty() {
+            Ground {
                 field: Arc::new(natural),
                 natural: None,
+                firm: None,
                 levelled: FlattenStats::default(),
                 tiles,
                 tiles_total,
-            });
-        }
-        let mut field = natural.clone();
-        let (_, levelled) = level(
-            terrain,
-            &grid,
-            &flatteners,
-            &cutters,
-            &natural,
-            &mut field,
-            None,
-        )?;
-        Ok(Ground {
-            field: Arc::new(field),
-            natural: Some(Arc::new(natural)),
-            levelled,
-            tiles,
-            tiles_total,
-        })
+            }
+        } else {
+            let mut field = natural.clone();
+            let (_, levelled) = level(
+                terrain,
+                &grid,
+                &flatteners,
+                &cutters,
+                &natural,
+                &mut field,
+                None,
+            )?;
+            Ground {
+                field: Arc::new(field),
+                natural: Some(Arc::new(natural)),
+                firm: None,
+                levelled,
+                tiles,
+                tiles_total,
+            }
+        };
+        Ok(ground)
     }
 
     /// A ground shared from its fields, as a simulation keeps them: it does not say which
     /// tiles were last computed ([`Ground::tiles`] is empty) nor what the last levelling did.
-    pub fn shared(field: Arc<HeightField>, natural: Option<Arc<HeightField>>) -> Ground {
+    pub fn shared(
+        field: Arc<HeightField>,
+        natural: Option<Arc<HeightField>>,
+        firm: Option<Arc<HeightField>>,
+    ) -> Ground {
         Ground {
             field,
             natural,
+            firm,
             levelled: FlattenStats::default(),
             tiles: Vec::new(),
             tiles_total: 0,
         }
+    }
+}
+
+impl World {
+    /// Applies the soil layer to `ground` over its tiles ([`Ground::tiles`], every tile of a
+    /// whole build), which carry the ground as the roads and rivers left it: the height of a
+    /// moved sample is that ground plus its fill minus its cut, and it wears the layer of the
+    /// soil that lies loose there, or of the soil that was cut out of it. The ground before
+    /// the layer is kept as [`Ground::firm`] while the world has moved ground.
+    pub(crate) fn apply_soil(&self, ground: &mut Ground) -> Result<(), WorldError> {
+        let Some(soil) = self.soil.as_ref().filter(|s| !s.is_empty()) else {
+            ground.firm = None;
+            return Ok(());
+        };
+        let Some(terrain) = &self.terrain else {
+            ground.firm = None;
+            return Ok(());
+        };
+        let grid = terrain.grid()?;
+        let tiles: BTreeSet<[usize; 2]> = if ground.tiles.len() >= ground.tiles_total {
+            all_tiles(&grid).into_iter().collect()
+        } else {
+            ground.tiles.iter().copied().collect()
+        };
+        let firm = ground.field.clone();
+        let mut field = (*firm).clone();
+        for tile in tiles {
+            let rect = tile_rect(&grid, tile);
+            for (c, r) in rect.samples() {
+                let Some(sample) = soil.get([c as u32, r as u32]) else {
+                    continue;
+                };
+                let Some(base) = firm.sample(c, r) else {
+                    continue;
+                };
+                field.set_sample(c, r, f64::from(base) + sample.rise_m());
+                // The layer the sample wears: that of the loose soil, or of the soil cut out
+                // of the firm ground there.
+                let soil_here = if sample.fill_m > 0.0 {
+                    sample.soil.as_deref()
+                } else {
+                    Some(self.ground_soil(&firm, c, r))
+                };
+                let worn = soil_here.and_then(|name| self.soil_wearing(name));
+                if let Some(layer) = worn.and_then(|name| terrain.layer_index(name)) {
+                    let mut share = [0.0; crate::sculpt::WEIGHT_SLOTS];
+                    crate::sculpt::paint(&mut share, layer, 1.0);
+                    field.set_weight(c, r, crate::sculpt::to_bytes(&share));
+                }
+            }
+        }
+        ground.field = Arc::new(field);
+        ground.firm = Some(firm);
+        Ok(())
     }
 }
 
@@ -215,13 +293,14 @@ impl World {
     }
 
     /// Whether the ground of this world and of `other` follows from the same recipe: the same
-    /// terrain and, for every entity that differs between them, the same flattening road (or
-    /// none on both sides). When that is so a ground built for one is the ground of the other.
+    /// terrain, the same soil layer and the same soils (what a moved sample is painted with),
+    /// and, for every entity that differs between them, the same flattening road (or none on
+    /// both sides). When that is so a ground built for one is the ground of the other.
     /// Work in proportion to what changed; every entity is looked at only when neither side
     /// can list the differences ([`World::changes_since`], which lists an entity that was
     /// removed too; a side that cannot is helped by the other).
     pub fn same_ground(&self, other: &World) -> bool {
-        if self.terrain != other.terrain {
+        if self.terrain != other.terrain || self.soil != other.soil || self.soils != other.soils {
             return false;
         }
         match self
@@ -235,14 +314,17 @@ impl World {
 
     /// Whether every entity of `touched` is the same flattening road ([`Entity::flattener`])
     /// and the same cutting river ([`Entity::cutter`]) in this world and in `other`, or
-    /// neither in both: what [`World::same_ground`] asks of the entities a change lists,
-    /// whose terrain is known to be the same. Work in proportion to `touched`.
+    /// neither in both, and the soil layer and the soils are the same: what
+    /// [`World::same_ground`] asks of the entities a change lists, whose terrain is known to
+    /// be the same. Work in proportion to `touched`.
     pub fn same_roads(&self, other: &World, touched: &[EntityId]) -> bool {
         // The terrain is the same on both sides, so the wall's reach is too.
         let wall_reach = self.wall_reach();
-        touched
-            .iter()
-            .all(|&id| same_shaper(self, other, id, wall_reach))
+        self.soil == other.soil
+            && self.soils == other.soils
+            && touched
+                .iter()
+                .all(|&id| same_shaper(self, other, id, wall_reach))
     }
 
     /// The zones of the ground that the entities `touched` of a change from `before` to this
@@ -345,10 +427,11 @@ impl World {
     }
 
     /// [`Self::build_ground`] of `self`, from `before`, the ground of `previous`: only what
-    /// changed is computed again (the tiles the terrain's change touches, and the zones of the
-    /// roads that went and of the roads that came), bit for bit what the whole build gives. A
-    /// world that had no terrain builds everything. `None` without a terrain. [`Ground::tiles`]
-    /// names the tiles whose heights or weights were computed again.
+    /// changed is computed again (the tiles the terrain's change touches, the zones of the
+    /// roads that went and of the roads that came, and the tiles over the moved ground that
+    /// came, went or changed), bit for bit what the whole build gives. A world that had no
+    /// terrain builds everything. `None` without a terrain. [`Ground::tiles`] names the tiles
+    /// whose heights or weights were computed again.
     pub fn rebuild_ground(
         &self,
         previous: &World,
@@ -357,16 +440,56 @@ impl World {
         let Some(terrain) = &self.terrain else {
             return Ok(None);
         };
+        let grid = terrain.grid()?;
+        // The tiles over the moved samples that came, went or changed, with the ring round
+        // them: their ground is computed again from the terrain, then the layer is applied.
+        let empty = crate::soil::SoilLayer::default();
+        let soil = self.soil.as_ref().unwrap_or(&empty);
+        let old_soil = previous.soil.as_ref().unwrap_or(&empty);
+        let soil_dirty = if previous.terrain.as_ref() != Some(terrain) {
+            soil.tiles(&grid)
+        } else if previous.soils != self.soils {
+            // What a moved sample wears follows from the soils table too: every tile over a
+            // sample of either layer is painted again.
+            let mut tiles = soil.tiles(&grid);
+            tiles.extend(soil.changed_tiles(old_soil, &grid));
+            tiles
+        } else {
+            soil.changed_tiles(old_soil, &grid)
+        };
+        let Some(mut ground) = self.rebuild_shaped(previous, before, soil_dirty)? else {
+            return Ok(None);
+        };
+        self.apply_soil(&mut ground)?;
+        Ok(Some(ground))
+    }
+
+    /// [`Self::rebuild_ground`] before the soil layer, with `extra` among the tiles computed
+    /// again.
+    fn rebuild_shaped(
+        &self,
+        previous: &World,
+        before: &Ground,
+        extra: BTreeSet<[usize; 2]>,
+    ) -> Result<Option<Ground>, WorldError> {
+        let Some(terrain) = &self.terrain else {
+            return Ok(None);
+        };
         let Some(old_terrain) = &previous.terrain else {
-            return self.build_ground();
+            return Ok(Some(Ground::shaped(self, terrain.build()?)?));
         };
         let roads = self.flatteners();
         let old_roads = previous.flatteners();
         let cutters = self.cutters();
         let old_cutters = previous.cutters();
-        // The terrain's own field, from the one it had (the ground itself when no road
-        // flattened it and no river cut it before).
-        let natural_before = before.natural.as_deref().unwrap_or(&before.field);
+        // The terrain's own field, from the one it had: the terrain's own when a road
+        // flattened it or a river cut it, else the ground before the soil layer, else the
+        // ground itself.
+        let natural_before = before
+            .natural
+            .as_deref()
+            .or(before.firm.as_deref())
+            .unwrap_or(&before.field);
         let natural = terrain.rebuild(old_terrain, natural_before)?;
         let grid = terrain.grid()?;
         let old: BTreeMap<EntityId, &Flattener> = old_roads.iter().map(|f| (f.id(), f)).collect();
@@ -378,6 +501,7 @@ impl World {
         // Dirty: the tiles the terrain's change touches, and the zones as they were of the
         // roads and rivers that went or changed.
         let mut dirty: BTreeSet<[usize; 2]> = natural.tiles.iter().copied().collect();
+        dirty.extend(extra);
         for f in old_roads.iter().filter(|f| changed.contains(&f.id())) {
             dirty.extend(f.zone_tiles(&grid));
         }
@@ -391,6 +515,7 @@ impl World {
             return Ok(Some(Ground {
                 field: Arc::new(natural.field),
                 natural: None,
+                firm: None,
                 levelled: FlattenStats::default(),
                 tiles: dirty.into_iter().collect(),
                 tiles_total,
@@ -398,7 +523,7 @@ impl World {
         }
         // Everything again: the whole build.
         if natural.tiles.len() >= natural.tiles_total {
-            return Ok(Some(Ground::over(self, natural.field)?));
+            return Ok(Some(Ground::shaped(self, natural.field)?));
         }
         // The zones as they are now of the roads that came or changed; and the whole zone of
         // a road that stayed where the terrain's change meets it, since its profile follows
@@ -441,6 +566,7 @@ impl World {
         Ok(Some(Ground {
             field: Arc::new(field),
             natural: Some(Arc::new(natural.field)),
+            firm: None,
             levelled,
             tiles: dirty.into_iter().collect(),
             tiles_total,

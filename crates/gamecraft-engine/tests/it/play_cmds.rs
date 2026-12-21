@@ -430,6 +430,11 @@ fn every_world_command_acts_on_the_running_world() {
             // Their examples name the entity `Ground`, a tile map of the sheet `town`, which
             // the example world has not.
             common::with_tilemap(true)
+        } else if name.starts_with("soil.") {
+            // Their examples need loose soil standing as poured (which no command leaves:
+            // a take and a put settle) and a soil of the world's own, as
+            // tests/examples.rs gives them.
+            common::with_soil(true)
         } else {
             playing()
         };
@@ -523,6 +528,15 @@ fn every_world_command_acts_on_the_running_world() {
             // (giving it one would change its hash): it gets one first.
             s.run("body.add", &serde_json::json!({"entity": "Crate"}))
                 .unwrap();
+        }
+        if name == "entity.break" {
+            // Its example breaks the example world's crate, which is not breakable (giving
+            // it one would change its hash): it gets one first.
+            s.run(
+                "entity.set_component",
+                &json!({"id": "Crate", "component": {"type": "breakable"}}),
+            )
+            .unwrap();
         }
         if name == "entity.detach" {
             // Its example makes the crate stand on its own; the example world's has no parent

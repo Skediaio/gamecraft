@@ -214,6 +214,9 @@ impl GpuPictures {
         // picture's tick.
         gpu.renderer
             .set_ruts(request.ruts.as_ref().map(|ruts| (ruts, request.tick)));
+        // The water on the ground and the soaked ground under it, as the layer stands at the
+        // picture's tick.
+        gpu.renderer.set_runoff(request.runoff.clone());
         let rehidden = gpu.hidden != request.hidden;
         gpu.hidden = request.hidden;
         if rehidden {

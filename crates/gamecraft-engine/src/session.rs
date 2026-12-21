@@ -97,6 +97,9 @@ pub struct Edit<'a> {
     /// The simulation, read only, while the world is a running one: what a handler asks of
     /// the running state before it changes anything.
     live: Option<&'a Sim>,
+    /// The plant species of the session ([`Session::plant_species`]): what a handler that
+    /// fells a plant must know of it.
+    plants: Arc<BTreeMap<String, PlantSpecies>>,
     /// Events of the running world the command raises even when it fails
     /// ([`Edit::raise_even_when_failed`]).
     raise: Vec<gamecraft_sim::EventKind>,
@@ -150,6 +153,18 @@ impl Edit<'_> {
         self.ground.as_ref()
     }
 
+    /// The world to change and the ground before the soil layer of the world before the
+    /// command (`gamecraft_world::Ground::firm`, the ground itself where none is kept):
+    /// borrowed apart, so a command changes the one while it reads the other. `None` without
+    /// a ground.
+    pub(crate) fn world_and_firm(&mut self) -> (&mut World, Option<&HeightField>) {
+        let firm = self
+            .ground
+            .as_ref()
+            .map(|g| g.firm.as_deref().unwrap_or(&g.field));
+        (&mut self.world, firm)
+    }
+
     /// Whether the command edits a running world: its changes cannot be undone, since a
     /// running world has no history; otherwise the document is the one being edited.
     pub fn is_playing(&self) -> bool {
@@ -165,6 +180,12 @@ impl Edit<'_> {
     /// document is edited.
     pub fn simulation(&self) -> Option<&Sim> {
         self.live
+    }
+
+    /// Every species of the plant library the session knows ([`Session::plant_species`]):
+    /// what a plant's trunk is, to fell it.
+    pub(crate) fn plant_species(&self) -> Arc<BTreeMap<String, PlantSpecies>> {
+        Arc::clone(&self.plants)
     }
 
     /// Asks that the running simulation hands out `kind` with its next events, also when
@@ -226,6 +247,7 @@ pub struct Registration {
 /// Every command module's list. A new module of commands is one more line here.
 const MODULES: &[&[Registration]] = &[
     crate::world_cmds::SPECS,
+    crate::runoff_cmds::SPECS,
     crate::clock_cmds::SPECS,
     crate::record_cmds::SPECS,
     crate::report_cmds::SPECS,
@@ -270,6 +292,7 @@ const MODULES: &[&[Registration]] = &[
     crate::team_cmds::SPECS,
     crate::side_cmds::SPECS,
     crate::terrain_cmds::SPECS,
+    crate::soil_cmds::SPECS,
     crate::road_cmds::SPECS,
     crate::road_junction_cmds::SPECS,
     crate::marking_cmds::SPECS,
@@ -284,6 +307,7 @@ const MODULES: &[&[Registration]] = &[
     crate::mount_cmds::SPECS,
     crate::seat_cmds::SPECS,
     crate::door_cmds::SPECS,
+    crate::felling_cmds::SPECS,
     crate::plate_cmds::SPECS,
     crate::material_cmds::SPECS,
     crate::expr_cmds::SPECS,
@@ -879,6 +903,19 @@ impl Session {
         }
     }
 
+    /// The water on the ground at `x`, `z` of the current world: how deep it stands and how
+    /// soaked the ground under it is, metres and 0 to 1 (0, 0 where none and dry). Of the
+    /// running world's layer while the world plays, else of the document's `runoff.cells`.
+    pub fn current_runoff(&self, x: f64, z: f64) -> (f64, f64) {
+        match &self.live {
+            Some(sim) => (sim.runoff().depth_at(x, z), sim.runoff().wetness_at(x, z)),
+            None => match &self.document.runoff {
+                Some(runoff) => (runoff.depth_at(x, z), runoff.wetness_at(x, z)),
+                None => (0.0, 0.0),
+            },
+        }
+    }
+
     /// Grows with every change of the document (commands, undo, redo, `sim.stop` with
     /// `keep`, `replace_document`).
     pub fn revision(&self) -> u64 {
@@ -993,6 +1030,7 @@ impl Session {
                 tick: self.live.as_ref().map(Sim::tick),
                 after: None,
                 live: self.live.as_ref(),
+                plants: Arc::clone(&self.plants),
                 raise: Vec::new(),
             };
             let result = f(&mut edit, params);
@@ -1006,6 +1044,7 @@ impl Session {
                 playing: _,
                 tick: _,
                 live: _,
+                plants: _,
                 raise: _,
             } = edit;
             (result, world, built, after, raise)

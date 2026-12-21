@@ -265,6 +265,8 @@ pub mod avoid;
 pub mod ballistics;
 pub mod behaviour;
 mod bleed;
+/// Breaking: an entity with a `breakable` component replaced by its pieces as bodies.
+pub mod breaking;
 pub mod carry;
 pub mod cells;
 pub mod climb;
@@ -280,6 +282,8 @@ pub mod drive;
 pub mod drivetrain;
 mod events;
 pub mod falls;
+/// Felling: a tree that is cut falls as a body, hinged to its stump while it falls.
+pub mod felling;
 pub mod held_back;
 mod hierarchy;
 mod incapacity;
@@ -299,8 +303,10 @@ pub mod physics;
 mod queries;
 pub mod ray;
 pub mod reports;
+mod runoff;
 mod ruts;
 mod seats;
+pub mod soil;
 mod solid;
 pub mod sound;
 pub mod stance;
@@ -334,6 +340,7 @@ pub use behaviour::{
     HASH_MARK_GRAPHS, Rhythm,
 };
 pub use bleed::{Blood, TICKS_PER_MINUTE};
+pub use breaking::{Broken, Piece, Planned, break_entity, plan, shares_out, volume_of};
 pub use carry::Reload;
 pub use clips::{
     ClipEnd, ClipError, ClipLayer, ClipPhase, ClipPlay, ClipPlaying, DEFAULT_BLEND_S, MAX_BLEND_S,
@@ -353,6 +360,10 @@ pub use events::{Again, Cause, Event, EventKind, ItemPlace, VehicleOutcome};
 pub use falls::{
     FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS, WATER_FATAL_ENTRY_MPS,
     WATER_SAFE_ENTRY_MPS,
+};
+pub use felling::{
+    BASE_CLEARANCE_M, FelledTrunk, Trunk, Trunkless, fell, felled_event, lean_deg, stump_height_m,
+    stump_top, trunk_of,
 };
 pub use held_back::{
     Chain, HASH_MARK_CHAIN, HELD_MIN_SPEED_MPS, HELD_SHARE, HELD_TOUCH_M, HeldBack,
@@ -378,8 +389,13 @@ pub use physics::{
     pedals,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
+pub use runoff::{
+    HASH_MARK_RUNOFF, Ledger, RAIN_VISITS_PER_STEP, RUNOFF_STEP_DT, RUNOFF_STEP_TICKS, Runoff,
+    RunoffError, RunoffRead, RunoffView, RunoffViewCell, Work,
+};
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose, SeatedBody};
+pub use soil::{Settled, settle as settle_soil};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
@@ -1378,6 +1394,13 @@ pub struct TickWork {
     /// The places those queries weighed in the tick ([`cover::CoverWork::weighs`]): a
     /// candidate each, and more for a low wall's or a trunk's places.
     pub cover_weighs: u64,
+    /// The cells of water on the ground the tick's step of the runoff layer went through
+    /// ([`runoff`]): nothing in the two ticks of every three without a step, and in a world
+    /// without water on the ground.
+    pub runoff_cells: u64,
+    /// The cells of the terrain the rain's sweep visited in the tick, at most
+    /// [`runoff::RAIN_VISITS_PER_STEP`] in a step.
+    pub runoff_visits: u64,
 }
 
 impl TickWork {
@@ -1389,6 +1412,8 @@ impl TickWork {
         task_looks: 0,
         cover_rays: 0,
         cover_weighs: 0,
+        runoff_cells: 0,
+        runoff_visits: 0,
     };
 }
 
@@ -1400,6 +1425,9 @@ pub struct Sim {
     heights: Option<Arc<HeightField>>,
     /// The terrain's own field while roads flatten the ground (what a rebuild levels again).
     natural: Option<Arc<HeightField>>,
+    /// The ground before the soil layer while the world has moved ground
+    /// (`gamecraft_world::Ground::firm`): what the slump pass reads.
+    firm: Option<Arc<HeightField>>,
     /// The two fields the retaining walls' colliders were made from, if any
     /// ([`Sim::sync_walls`]): made again when either is another field.
     walls_of: Option<(Arc<HeightField>, Arc<HeightField>)>,
@@ -1416,6 +1444,11 @@ pub struct Sim {
     /// The layer as a host draws it, shared ([`Sim::ruts_view`]): made again when the layer
     /// changed since.
     ruts_view: Option<(u64, Option<Arc<gamecraft_world::Deformation>>)>,
+    /// The water on the ground ([`runoff`]): state of the running world, stepped every
+    /// [`runoff::RUNOFF_STEP_TICKS`] ticks, hashed with it under its own mark and written into
+    /// the document only by [`Sim::into_world`]. Made from the document's cells when the
+    /// simulation starts, kept as it is by a take-over between ticks.
+    runoff: runoff::Runoff,
     tick: u64,
     bodies: BTreeMap<EntityId, Body>,
     inputs: BTreeMap<EntityId, Input>,
@@ -1427,8 +1460,10 @@ pub struct Sim {
     solids: solid::Solids,
     index: SpatialIndex,
     /// The plant species the engine handed over ([`Sim::set_plant_species`]): what the index
-    /// holds the plants by and the crowns that hide a character ([`vegetation`]); empty for a
-    /// simulation on its own, which then sees through every plant.
+    /// holds the plants by, the crowns that hide a character ([`vegetation`]) and the trunk a
+    /// round meets of a standing plant with a `health` component (`combat::trunk_with_health`);
+    /// empty for a simulation on its own, which then sees through every plant and shoots
+    /// through it.
     plants: Arc<BTreeMap<String, PlantSpecies>>,
     /// The water areas of `world`, derived by [`Sim::replace_world`] ([`water`]).
     water: water::Waters,
@@ -1780,6 +1815,24 @@ pub struct Sim {
     /// The items a character dropped or threw and that are still moving, by item ([`loose`]
     /// docs): part of the state hash while there is any.
     loose_items: BTreeMap<EntityId, loose::Loose>,
+    /// The trunks still hinged to their stumps with their plants, by trunk, in id order
+    /// ([`felling`] docs): derived from the document, the hinge itself lives in the physics.
+    fellings: Vec<(EntityId, EntityId)>,
+    /// The trunks released from their stumps and not yet at rest, in id order ([`felling`]
+    /// docs): their roll is damped until they lie still, and each is said to land once.
+    settling: Vec<felling::Settling>,
+    /// The way the rounds that hit a standing plant this tick were going, by plant, for the
+    /// felling damage brings about ([`Sim::fell_damaged`]); spent within the tick.
+    fell_directions: BTreeMap<EntityId, f64>,
+    /// The entities a round hit this tick, or a change taken over brought to no health, that
+    /// a `breakable` or a standing plant with a `health` component is ([`Sim::at_stake`]):
+    /// what a tick breaks or fells is chosen from these, never from a walk of the world.
+    /// Spent within the tick.
+    at_stake: Vec<EntityId>,
+    /// The shooter of the last round that hit each entity at stake this tick, by entity: the
+    /// `who` of the `entity_broken` or `plant_felled` the tick says for it; spent with the
+    /// list.
+    at_stake_by: BTreeMap<EntityId, EntityId>,
     /// The bodies in somebody's hands that a take-over made again, in id order: let go of
     /// once the physics is brought up to date ([`Sim::take_over`]).
     unheld: Vec<EntityId>,
@@ -1959,11 +2012,13 @@ impl Sim {
             world: World::new("", 0),
             heights: None,
             natural: None,
+            firm: None,
             walls_of: None,
             wall_roads: Vec::new(),
             feet_of: None,
             ruts: Ruts::EMPTY,
             ruts_view: None,
+            runoff: Runoff::empty(),
             tick: 0,
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
@@ -2083,6 +2138,11 @@ impl Sim {
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
             loose_items: BTreeMap::new(),
+            fellings: Vec::new(),
+            settling: Vec::new(),
+            fell_directions: BTreeMap::new(),
+            at_stake: Vec::new(),
+            at_stake_by: BTreeMap::new(),
             unheld: Vec::new(),
             layers: LayerTable::default(),
             touching_before: None,
@@ -2096,12 +2156,16 @@ impl Sim {
             problems_dropped: 0,
             unnamed_ammo: BTreeSet::new(),
         };
+        // The layer of water on the ground before the take-over, which reads the ground under
+        // the document's cells.
+        sim.runoff = Runoff::of(&mut sim.world, sim.heights.as_deref());
         if let (Some(terrain), Some(ground)) = (&world.terrain, ground) {
             // Taken over as built: the empty world's terrain differs, so replace_world would
             // build it again; set both first so it sees the ground as unchanged.
             sim.world.terrain = Some(terrain.clone());
             sim.heights = Some(ground.field);
             sim.natural = ground.natural;
+            sim.firm = ground.firm;
             sim.take_over(world, None, true)?;
         } else {
             sim.replace_world(world)?;
@@ -2134,6 +2198,7 @@ impl Sim {
             }
         }
         self.keep_seats_in_document();
+        self.world.runoff = self.runoff.document();
         self.world
     }
 
@@ -2189,11 +2254,61 @@ impl Sim {
         view
     }
 
+    /// The water on the ground of the running world, as it stands at the current tick
+    /// ([`Runoff::read`], [`Runoff::depth_at`], [`Runoff::wetness_at`]).
+    pub fn runoff(&self) -> &Runoff {
+        &self.runoff
+    }
+
+    /// Pours `volume_m3` of water on the ground at the point `at` of the ground plane
+    /// ([`Runoff::pour`], the `water.pour` command): into the cell the layer holds there, else
+    /// where the ground is and no water stands. An error names what is wrong and gives nothing.
+    pub fn pour_water(&mut self, at: [f64; 2], volume_m3: f64) -> Result<(), RunoffError> {
+        self.runoff.pour(
+            at,
+            volume_m3,
+            &self.world,
+            self.heights.as_deref(),
+            self.water.areas(),
+        )
+    }
+
+    /// How deep the water stands on the ground at the point `x`, `z` of the ground plane,
+    /// metres: 0 where no water runs.
+    pub fn runoff_depth_at(&self, x: f64, z: f64) -> f64 {
+        self.runoff.depth_at(x, z)
+    }
+
+    /// What the ground is at the point `x`, `z` of the ground plane for a tyre and a wading
+    /// character: dry, wet or mud ([`gamecraft_world::CellState`]), by the water on the
+    /// ground there and the rain's own wetting.
+    pub fn runoff_state_at(&self, x: f64, z: f64) -> gamecraft_world::CellState {
+        let soft = self
+            .heights
+            .as_deref()
+            .and_then(|h| self.world.ground_material_at(h, x, z))
+            .or_else(|| self.world.ground_material_name())
+            .is_some_and(|material| self.world.surface(Some(material)).soft.is_some());
+        self.runoff
+            .state_at(x, z, soft, self.world.environment.ground_wetness())
+    }
+
+    /// The layer of water on the ground to draw or to hand over, as it stands: its cells
+    /// with their revision, which moves whenever water is given, flows, soaks or dries, so a
+    /// host that draws it makes its picture again only then ([`RunoffView::revision`]).
+    pub fn runoff_view(&self) -> Option<Arc<RunoffView>> {
+        self.runoff.view()
+    }
+
     /// The ground of the running world: the height field and, while roads flatten it, the
     /// terrain's own field, to rebuild it in place from ([`World::rebuild_ground`]). `None`
     /// without terrain. It does not say which tiles were last computed.
     pub fn ground(&self) -> Option<Ground> {
-        Some(Ground::shared(self.heights.clone()?, self.natural.clone()))
+        Some(Ground::shared(
+            self.heights.clone()?,
+            self.natural.clone(),
+            self.firm.clone(),
+        ))
     }
 
     /// The height field of the running world's ground (the terrain's, levelled under the
@@ -3770,6 +3885,7 @@ impl Sim {
             bodies: &self.bodies,
             // Only a round in flight meets the zones: nothing is met while a shot is made.
             zoned: &[],
+            plants: &self.plants,
         }
     }
 
@@ -3813,9 +3929,10 @@ impl Sim {
     /// Hands over the plant library's species (by id: their mature size, where their leaves
     /// begin and how thick these are), so that the index also holds the plants, a query with
     /// `plants: true` finds them while playing, and the crowns hide a character from another
-    /// ([`vegetation`]). The index is built again. The simulation's own rays never hit plants;
-    /// what a character sees may change from its next decision, and nothing of it is written
-    /// into the state hash.
+    /// ([`vegetation`]). The index is built again. The rays of sight never hit plants, and
+    /// neither do rounds, but for the trunk of a standing plant with a `health` component
+    /// (`combat::trunk_with_health`, since 2026-12-20). What a character sees may
+    /// change from its next decision; nothing of the seeing is written into the state hash.
     pub fn set_plant_species(&mut self, plants: Arc<BTreeMap<String, PlantSpecies>>) {
         self.plants = plants;
         self.index = SpatialIndex::build_with_plants(&self.world, Arc::clone(&self.plants));
@@ -3908,6 +4025,13 @@ impl Sim {
         self.cover_weighs
     }
 
+    /// How many height samples the terrain collider was built from since the simulation was
+    /// made ([`physics::Physics::terrain_samples_built`]): the whole field each time a change
+    /// of the ground made it again.
+    pub fn terrain_samples_built(&self) -> u64 {
+        self.physics.terrain_samples_built()
+    }
+
     /// The physics' work of every tick since the start, summed tick by tick
     /// ([`physics::Work`]): the work of a run, for a test that divides by its ticks, as
     /// [`Sim::solid_tests`] is read. The awake bodies it counts are body-steps: 1,000 awake
@@ -3963,12 +4087,18 @@ impl Sim {
     }
 
     /// The depth of the water the character `id` stands in, metres: `None` for a character on
-    /// dry land (or no character). What the next tick's wading reads.
+    /// dry land (or no character). What the next tick's wading reads: the deeper of a water
+    /// area's water and the water on the ground ([`Sim::runoff`]).
     pub fn water_depth(&self, id: EntityId) -> Option<f64> {
         let e = self.world.entity(id)?;
         e.character()?;
-        self.water
-            .depth_at(e.position[0], e.position[2], e.position[1])
+        water::Waters::depth_with(
+            &self.water,
+            &self.runoff,
+            e.position[0],
+            e.position[2],
+            e.position[1],
+        )
     }
 
     /// The medium the projectile `p` of [`Sim::projectiles`] flies through at its position:
@@ -5238,6 +5368,7 @@ impl Sim {
                 &mut self.world,
                 heights.as_deref(),
                 &self.index,
+                &self.plants,
                 &self.characters,
                 &mut self.bodies,
                 &mut self.pending_downs,
@@ -5277,6 +5408,39 @@ impl Sim {
             events.extend(mine);
             flies
         });
+        // What a round hit, for the break or the felling damage brings about
+        // ([`Sim::what_damage_brought_about`]): a breakable or a standing plant with a
+        // `health` component is noted here, from the hit, and a plant the way the round was
+        // going, from the hit and the shooter's place.
+        for kind in &events {
+            if let EventKind::Hit {
+                shooter,
+                target: Some(target),
+                point,
+                ..
+            } = kind
+                && self.world.entity(*target).is_some_and(|e| {
+                    e.health().is_some()
+                        && (e.breakable().is_some()
+                            || e.plant().is_some_and(|plant| plant.felled.is_none()))
+                })
+            {
+                self.at_stake.push(*target);
+                self.at_stake_by.insert(*target, *shooter);
+                let from = self.world.entity(*shooter).map(|e| e.position);
+                if let Some(from) = from
+                    && self
+                        .world
+                        .entity(*target)
+                        .is_some_and(|e| e.plant().is_some_and(|p| p.felled.is_none()))
+                {
+                    self.note_felling_direction(
+                        *target,
+                        [point[0] - from[0], 0.0, point[2] - from[2]],
+                    );
+                }
+            }
+        }
         self.projectiles = flying;
         self.character_tests = self.character_tests.saturating_add(tests);
         self.cracks = stretches;
@@ -5693,6 +5857,7 @@ impl Sim {
                     index: &self.index,
                     tests: &tests,
                     water: &self.water,
+                    runoff: &self.runoff,
                 };
                 let mut state = State {
                     position: entity.position,
@@ -6080,6 +6245,9 @@ impl Sim {
             let held_events = self.note_held_back(&walked, &progresses, crowd.as_ref(), stepping);
             let ran_out = self.step_rigids();
             self.contact_hits();
+            // The felled trunks that have fallen past horizontal are released from their
+            // stumps and go on as free bodies; those that came to rest are said to land.
+            let trunks_landed = self.settle_fellings();
             // The loose items that came to rest in the step lie still from now on.
             let landed = self.settle_loose();
             // The landings hurt, in id order of the characters that landed; then the shots.
@@ -6098,6 +6266,10 @@ impl Sim {
             self.carry_children();
             let shots = self.shoot();
             let hits = self.fly();
+            // What a hit broke or brought down: a breakable at no health, a tree used up,
+            // each said with the one whose round did it.
+            let at_stake_by = std::mem::take(&mut self.at_stake_by);
+            let brought_about = self.what_damage_brought_about(&at_stake_by);
             // Who a round hit or a fall hurt in this tick, before the events go their way:
             // it interrupts whoever treats among them.
             let hurt = hurt_of(&hits, &falls);
@@ -6122,6 +6294,13 @@ impl Sim {
                 clock.write(&mut self.world.environment, self.tick);
             }
             wetness::step(&mut self.world.environment);
+            // The water on the ground runs, soaks and dries every third tick: between the
+            // ground's own wetting and drying, which it reads, and the wheels that read it.
+            let runoff_stepped = self.tick.is_multiple_of(RUNOFF_STEP_TICKS);
+            if runoff_stepped {
+                self.runoff
+                    .step(&self.world, self.heights.as_deref(), self.water.areas());
+            }
             self.detect(&ids);
             for kind in transfers {
                 self.push_event(tick, kind);
@@ -6134,6 +6313,9 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             for kind in landed {
+                self.push_event(tick, kind);
+            }
+            for kind in trunks_landed {
                 self.push_event(tick, kind);
             }
             for kind in downs.drain(..) {
@@ -6171,6 +6353,10 @@ impl Sim {
                 self.note_sound(&kind);
                 self.push_event(tick, kind);
             }
+            // What a round of this tick broke or brought down: said after the round's `hit`.
+            for kind in brought_about {
+                self.push_event(tick, kind);
+            }
             // What a round or a landing of this tick did to who treats or is treated: said
             // after their `down`. Then what those and the ticks' inputs ended: a treater
             // that was hit or hurt, that moved or fired, or a target out of its reach.
@@ -6203,6 +6389,16 @@ impl Sim {
                 task_looks: self.task_looks.saturating_sub(looks_before),
                 cover_rays: self.cover_rays.saturating_sub(rays_before),
                 cover_weighs: self.cover_weighs.saturating_sub(weighs_before),
+                runoff_cells: if runoff_stepped {
+                    self.runoff.work().cells as u64
+                } else {
+                    0
+                },
+                runoff_visits: if runoff_stepped {
+                    self.runoff.work().visits as u64
+                } else {
+                    0
+                },
             };
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
         }
@@ -7386,6 +7582,10 @@ impl Sim {
         }
         // The world before the take-over.
         let running = self.world.clone();
+        // Whether the water on the ground must read the ground under every cell again: a
+        // whole take-over, a deformation, or (set where the solids are renewed) a `water`
+        // that came, moved or left.
+        let mut runoff_refresh = true;
         // The doors: where each panel is on its swing is kept, and written where the panel
         // stands into the world taken over, before anything below reads it.
         self.sync_doors(
@@ -7496,6 +7696,7 @@ impl Sim {
             // The entities the change touched or drove out, in id order: what was kept of
             // each comes out and goes back in as what it is now.
             Some(changes) => {
+                runoff_refresh = rebuilt.is_some();
                 let touched = changes.touched();
                 // What else differs from the world the solids, the water and the index are
                 // as (the take-over before): the ticks move and hurt characters, and water
@@ -7563,6 +7764,13 @@ impl Sim {
                 }
                 self.solids.renew(&world, &derived);
                 self.water.renew(&world, &derived);
+                // Water that came, moved or left changes what the runoff holds under it; so
+                // does a respaved ground.
+                runoff_refresh |= world.surfaces != running.surfaces;
+                runoff_refresh |= derived.iter().any(|id| {
+                    running.entity(*id).and_then(Entity::water).is_some()
+                        || world.entity(*id).and_then(Entity::water).is_some()
+                });
                 touched.len().max(checked)
             }
         };
@@ -7750,7 +7958,17 @@ impl Sim {
         if let Some(ground) = rebuilt.flatten() {
             self.heights = Some(ground.field);
             self.natural = ground.natural;
+            self.firm = ground.firm;
         }
+        // The water on the ground as the world now is: the cells the document names leave it,
+        // the layer reads the ground again where it was deformed, respaved or watered, and
+        // what left the terrain, came under a water or lost its ground is spilled.
+        self.runoff.take_over(
+            &mut self.world,
+            self.heights.as_deref(),
+            self.water.areas(),
+            runoff_refresh,
+        );
         self.index = index;
         self.sync_kits();
         // The collision layers of the world just taken over, by bit.
@@ -8113,6 +8331,7 @@ impl Sim {
             &self.world,
             self.heights.as_deref(),
             &mut self.ruts,
+            &self.runoff,
             self.tick,
         );
         // The tyres that ran out of air in the step: said once, in this tick.
@@ -8224,6 +8443,7 @@ impl Sim {
                 index: &self.index,
                 tests: &tests,
                 water: &self.water,
+                runoff: &self.runoff,
             };
             if body.grounded
                 && let Some(support) = around.riding(entity.position, character.radius_m)
@@ -8268,6 +8488,7 @@ impl Sim {
                 index: &self.index,
                 tests: &tests,
                 water: &self.water,
+                runoff: &self.runoff,
             };
             let support = riders.get(&id).and_then(|&(support, previous)| {
                 let pose = self.physics.pose(support).ok()?;
@@ -8444,6 +8665,8 @@ impl Sim {
     fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
         self.sync_rigids(before, touched);
         self.sync_joints(before, touched);
+        self.sync_fellings(touched);
+        self.note_brought_down(touched);
         self.sync_vehicles(touched);
         self.keep_seats(before);
         self.keep_mounts(before);
@@ -8802,15 +9025,23 @@ impl Sim {
         self.joints = kept;
         self.joint_frames
             .retain(|id, _| sorted_has(&self.joints, *id));
-        // Out what is a joint in the physics but no longer one of the world.
+        // Out what is a joint in the physics but no longer one of the world, but for the
+        // hinge of a felled trunk, which is the simulation's own ([`Sim::sync_fellings`]).
         let stray: Vec<EntityId> = self
             .physics
             .joint_ids()
-            .filter(|id| !sorted_has(&self.joints, *id))
+            .filter(|id| !sorted_has(&self.joints, *id) && !self.hinged(*id))
             .collect();
         for id in stray {
             self.physics.remove_joint(id);
         }
+    }
+
+    /// Whether the trunk `id` hangs on its stump: it is among the felled trunks ([`felling`]).
+    fn hinged(&self, id: EntityId) -> bool {
+        self.fellings
+            .binary_search_by(|&(trunk, _)| trunk.cmp(&id))
+            .is_ok()
     }
 
     /// The vehicles of the world, after the bodies ([`Sim::sync_rigids`]): each entity with
@@ -9302,6 +9533,12 @@ impl Sim {
                 hasher.write_u64(HASH_MARK_RUTS);
                 self.ruts.write_hash(&mut hasher);
             }
+        }
+        // The water on the ground, under a mark of its own, only while it holds any: a
+        // world without water on the ground hashes as before.
+        if !self.runoff.is_empty() {
+            hasher.write_u64(HASH_MARK_RUNOFF);
+            self.runoff.write_hash(&mut hasher);
         }
         // Written only while a vehicle was given an input, so a world without one hashes as
         // before: the bodies of the vehicles are in the bodies' mark.

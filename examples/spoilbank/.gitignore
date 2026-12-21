@@ -1,0 +1,9 @@
+# Scratch of the tools: the build's log, the project the world is written through, the
+# probes' outputs, the stills, Python's cache.
+.build.log
+.tmp-project/
+__pycache__/
+probe-out/
+shots/
+.spin.txt
+.trace.txt

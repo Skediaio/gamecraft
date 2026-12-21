@@ -27,7 +27,7 @@ PACK = "examples/ridgeback-run"
 # (script, seconds the CLI's `play` is given, what the test expects of it).
 SCRIPTS = [
     ("playthrough.json", "97", "won, dry"),
-    ("playthrough-wet.json", "118", "won, in the rain"),
+    ("playthrough-wet.json", "128", "won, in the rain"),
     ("lose-clock.json", "242", "lost: the clock ran out"),
     ("lose-rolled.json", "13", "lost: on its roof"),
 ]

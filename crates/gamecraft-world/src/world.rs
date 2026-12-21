@@ -22,7 +22,9 @@ use crate::model::{
 };
 use crate::network::Network;
 use crate::prefab::{check_components, place_child, relative, same_turn};
+use crate::runoff::Runoff;
 use crate::sides::{Relation, Sides};
+use crate::soil::{SoilEntry, SoilLayer};
 use crate::sound::Sound;
 use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
@@ -78,6 +80,11 @@ pub const DOCUMENT_FORMAT: Format = Format {
 
 /// Most candidates listed in a [`WorldError::NotFound`] or [`WorldError::Ambiguous`].
 const MAX_CANDIDATES: usize = 10;
+
+/// Whether the document leaves its `runoff` section out: absent, or saying nothing.
+fn runoff_unsaid(runoff: &Option<Runoff>) -> bool {
+    runoff.as_ref().is_none_or(Runoff::is_default)
+}
 
 /// A world: terrain recipe, environment, entities and the scenario. The source of truth of a
 /// game world.
@@ -144,10 +151,23 @@ pub struct World {
     /// resistance. Empty: the engine's surfaces by name and full grip for any other, and the
     /// file writes none.
     pub surfaces: BTreeMap<String, Surface>,
+    /// The soils of the world, by name ([`crate::soil`]): what each changes of the engine's
+    /// soil of that name, and whole for a soil the engine does not know. Empty: the engine's
+    /// six, and the file writes none.
+    pub soils: BTreeMap<String, SoilEntry>,
+    /// The ground a tool moved ([`crate::soil`]): per height sample of the terrain, how deep
+    /// the firm ground was cut and how high loose soil lies on it. `None`: nothing was moved,
+    /// and the file writes none.
+    pub soil: Option<SoilLayer>,
     /// The ruts the wheels of a run left in soft ground ([`crate::deformation`]): state of
     /// the running world, which the document holds only where a session kept the result of a
     /// run. `None`: no rut is kept, and the file writes none.
     pub deformation: Option<Deformation>,
+    /// Water that runs over the terrain ([`crate::runoff`], `docs/design/run-water.md`): the
+    /// layer's numbers and the water standing on the ground where nobody plays. While the
+    /// world plays the document keeps no cell of it: the layer is the running world's.
+    /// `None`: the world says nothing of it, and the file writes none.
+    pub runoff: Option<Runoff>,
     /// The sheets of the world, by name: the images of its packs cut into frames, which the
     /// `sprite` and `tilemap` components show ([`crate::sprite`]). Empty: the file writes
     /// none.
@@ -290,10 +310,22 @@ pub struct Document {
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub surfaces: BTreeMap<String, Surface>,
+    /// Absent when the world has none, so a world without soils writes the text it always
+    /// did (`docs/design/soil.md`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub soils: BTreeMap<String, SoilEntry>,
+    /// Absent when no ground was moved, so a world without a soil layer writes the text it
+    /// always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soil: Option<SoilLayer>,
     /// Absent when the document keeps no rut, so a world without a deformation layer writes
     /// the text it always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deformation: Option<Deformation>,
+    /// Absent when the world says nothing of water that runs over the terrain, so a world
+    /// without it writes the text it always wrote (`docs/design/run-water.md`).
+    #[serde(default, skip_serializing_if = "runoff_unsaid")]
+    pub runoff: Option<Runoff>,
     /// Absent when the world has no sheets, so it writes the text it always did
     /// (`docs/design/sprites.md`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -549,7 +581,10 @@ impl World {
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             surfaces: BTreeMap::new(),
+            soils: BTreeMap::new(),
+            soil: None,
             deformation: None,
+            runoff: None,
             sheets: BTreeMap::new(),
             sides: Sides::default(),
             entities: EntityMap::default(),
@@ -1700,6 +1735,7 @@ impl World {
         let mut doomed = gone.clone();
         doomed.extend(children.iter().copied());
         self.unjoint(&doomed);
+        self.untrunk(&doomed);
         self.unkey(&doomed);
         self.unlist_all(&gone);
         let removed = self.entities.remove(id)?;
@@ -1740,6 +1776,7 @@ impl World {
         let held: Vec<EntityId> = doomed.iter().flat_map(|id| self.contents(*id)).collect();
         doomed.extend(held);
         self.unjoint(&doomed);
+        self.untrunk(&doomed);
         self.unkey(&doomed);
         self.unlist_all(&doomed);
         let count = doomed.len();
@@ -1814,6 +1851,35 @@ impl World {
                 e.character()
                     .and_then(|c| c.seated.as_ref())
                     .is_some_and(|seated| vehicles.binary_search(&seated.vehicle).is_ok())
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
+    /// Clears the trunk of every felled plant that stays and names one of `gone`: the trunk
+    /// was hauled away or removed, the stump stays felled (`Plant::felled`, `felling.rs`).
+    fn untrunk(&mut self, gone: &BTreeSet<EntityId>) {
+        let gone: Vec<EntityId> = gone.iter().copied().collect();
+        for id in self.felled_to(&gone) {
+            if let Some(felled) = self
+                .entities
+                .get_mut(id)
+                .and_then(Entity::plant_mut)
+                .and_then(|plant| plant.felled.as_mut())
+            {
+                felled.trunk = None;
+            }
+        }
+    }
+
+    /// The felled plants whose trunk is one of `gone`, in id order.
+    pub fn felled_to(&self, gone: &[EntityId]) -> Vec<EntityId> {
+        self.entities
+            .values()
+            .filter(|e| {
+                e.plant()
+                    .and_then(|plant| plant.felled.as_ref())
+                    .is_some_and(|felled| felled.trunk.is_some_and(|t| gone.contains(&t)))
             })
             .map(|e| e.id)
             .collect()
@@ -2591,8 +2657,41 @@ impl World {
         }
         self.check_materials()?;
         self.check_surfaces()?;
+        self.check_soils()?;
+        self.check_soil()?;
         if let Some(deformation) = &self.deformation {
             deformation.validate("deformation")?;
+        }
+        if let Some(runoff) = &self.runoff {
+            runoff.validate("runoff")?;
+            if !runoff.cells.is_empty() {
+                let Some(terrain) = &self.terrain else {
+                    return Err(Ctx::WORLD.invalid(
+                        "runoff.cells",
+                        format!("{} cells", runoff.cells.len()),
+                        "a world with no terrain keeps no water on its ground",
+                    ));
+                };
+                let (half, cell) = (terrain.size_m * 0.5, runoff.cell_size());
+                for (i, kept) in runoff.cells.iter().enumerate() {
+                    let centre = Runoff::centre_of(kept.cell, cell);
+                    if centre[0] < -half
+                        || centre[0] >= half
+                        || centre[1] < -half
+                        || centre[1] >= half
+                    {
+                        return Err(Ctx::WORLD.invalid(
+                            format!("runoff.cells[{i}].cell"),
+                            format!("{:?}", kept.cell),
+                            format!(
+                                "a cell of the terrain's square, {cell} m cells over \
+                                 {:.1} m about the origin",
+                                terrain.size_m
+                            ),
+                        ));
+                    }
+                }
+            }
         }
         self.check_sheets()?;
         if before.is_none_or(|b| b.sides != self.sides) {
@@ -2672,6 +2771,7 @@ impl World {
                     keys = merged(keys, self.referring_to(&changes.removed));
                     keys = merged(keys, self.jointed_to(&changes.removed));
                     keys = merged(keys, self.keyed_to(&changes.removed));
+                    keys = merged(keys, self.felled_to(&changes.removed));
                 }
                 if vehicles.iter().any(|&id| is_vehicle(id)) {
                     keys = merged(keys, self.seated_in(&vehicles));
@@ -2719,6 +2819,7 @@ impl World {
                 self.check_joints(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_doors(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_seats(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                self.check_fellings(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 layers::check_entity_layers(
                     self,
                     keys.iter().filter_map(|key| self.entities.get(*key)),
@@ -2739,6 +2840,7 @@ impl World {
                 self.check_joints(self.entities.values())?;
                 self.check_doors(self.entities.values())?;
                 self.check_seats(self.entities.values())?;
+                self.check_fellings(self.entities.values())?;
                 layers::check_entity_layers(self, self.entities.values())?;
                 self.check_physics_counts(None, None)?;
                 self.entities.len()
@@ -2958,6 +3060,20 @@ impl World {
         }
         if let Some(effect) = entity.effect() {
             self.check_effect_as(ectx, "effect", crate::effect::Place::Component, effect)?;
+        }
+        if let Some(load) = entity.load()
+            && !self.knows_soil(&load.soil)
+        {
+            return Err(ectx.invalid(
+                "components.load.soil",
+                &load.soil,
+                format!(
+                    "it must name a soil the world knows: one of {} or an entry of the \
+                     world's soils{}",
+                    crate::soil::Soil::NAMES.join(", "),
+                    crate::soil::known_list(&self.soils)
+                ),
+            ));
         }
         if let Some(sprite) = entity.sprite() {
             let sheet = self.sheet_of(ectx, "sprite.sheet", &sprite.sheet)?;
@@ -3338,6 +3454,32 @@ impl World {
         Ok(())
     }
 
+    /// The felled plants among the entities `checked`: each names, when it names a trunk, an
+    /// entity that is in the world (the entity's own rule refuses the plant itself).
+    fn check_fellings<'a>(
+        &self,
+        checked: impl Iterator<Item = &'a Entity>,
+    ) -> Result<(), WorldError> {
+        for entity in checked {
+            let Some(felled) = entity.plant().and_then(|plant| plant.felled.as_ref()) else {
+                continue;
+            };
+            let Some(trunk) = felled.trunk else {
+                continue;
+            };
+            if self.entities.contains_key(trunk) {
+                continue;
+            }
+            return Err(Ctx::entity(entity.id).invalid(
+                "plant.felled.trunk",
+                trunk,
+                "no entity of this world has that id; name the entity the felling made \
+                 (plant.fell makes it), or set it to null when the trunk is gone",
+            ));
+        }
+        Ok(())
+    }
+
     /// The doors of the entities `checked`: each names, when it names a key, an entity that
     /// is in the world and has an `item` component.
     fn check_doors<'a>(&self, checked: impl Iterator<Item = &'a Entity>) -> Result<(), WorldError> {
@@ -3546,7 +3688,10 @@ impl World {
             timers: self.timers.clone(),
             materials: self.materials.clone(),
             surfaces: self.surfaces.clone(),
+            soils: self.soils.clone(),
+            soil: self.soil.clone(),
             deformation: self.deformation.clone(),
+            runoff: self.runoff.clone(),
             sheets: self.sheets.clone(),
             sides: self.sides.clone(),
             sound: self.sound.clone(),
@@ -3748,7 +3893,10 @@ impl World {
             prefabs: document.prefabs,
             materials: document.materials,
             surfaces: document.surfaces,
+            soils: document.soils,
+            soil: document.soil,
             deformation: document.deformation,
+            runoff: document.runoff,
             sheets: document.sheets,
             sides: document.sides,
             sound: document.sound,

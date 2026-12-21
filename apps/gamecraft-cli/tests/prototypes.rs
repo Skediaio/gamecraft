@@ -992,9 +992,10 @@ fn lamplighter_drift_is_lost_when_the_night_falls() {
 /// jump, no penalty, the race won) and 97 s in all. A change means the simulation, the vehicle
 /// model, the rules or the course of the example changed.
 const RIDGEBACK_WON_HASH: &str = "84d277212fe98a06";
-/// After the playthrough in the rain (`wet` set, the rain at its fullest: 0.7 of the grip)
-/// and 118 s in all.
-const RIDGEBACK_WET_HASH: &str = "4da2d5e48b4440fb";
+/// After the playthrough in the rain (`wet` set, the rain at its fullest: 0.7 of the grip),
+/// driven again on 2026-12-21 with the driver slowing for the hollow's mud and for the jump
+/// since run-water softened soaked soft ground, and 128 s in all.
+const RIDGEBACK_WET_HASH: &str = "ee84c20d9f4da9ef";
 /// After the script that starts the race and drives nothing, and 242 s in all: the clock
 /// ran out.
 const RIDGEBACK_SLOW_HASH: &str = "6ef9439fbf7d8fb0";
@@ -1061,7 +1062,7 @@ fn ridgeback_run_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
 #[test]
 fn ridgeback_run_is_won_in_the_rain_by_its_own_playthrough() {
     let script = text(&game("ridgeback-run").join("playthrough-wet.json"));
-    let first = play("ridgeback-run", Some(&script), "118");
+    let first = play("ridgeback-run", Some(&script), "128");
     assert_eq!(status(&first, "course"), "done", "{first}");
     assert_eq!(first["trigger_errors"], json!([]), "{first}");
     assert_eq!(first["problems"], json!([]), "{first}");
@@ -1070,7 +1071,7 @@ fn ridgeback_run_is_won_in_the_rain_by_its_own_playthrough() {
         first["hash"], RIDGEBACK_WON_HASH,
         "the rain changes the race"
     );
-    let second = play("ridgeback-run", Some(&script), "118");
+    let second = play("ridgeback-run", Some(&script), "128");
     assert_eq!(first["hash"], second["hash"]);
 }
 

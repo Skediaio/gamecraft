@@ -133,7 +133,10 @@ fn ground_height_spec() -> CommandSpec {
          fastest in mid-stream), else the surface is \"ground\" and all three are null). A rut \
          the wheels of the run left in soft \
          ground (`design/vehicle-dynamics.md`, *Step 4*) is taken off the height, and \
-         `rut_depth_m` says how deep: 0 where none is. `material` is what the ground is made \
+         `rut_depth_m` says how deep: 0 where none is. `runoff_depth_m` is how deep water \
+         stands on the ground there and `runoff_wetness` how soaked the ground under it is, \
+         of the water that runs over the terrain (`design/run-water.md`; 0 and 0 where none \
+         does). `material` is what the ground is made \
          of there: the name of the terrain layer's `made_of` where one is painted, else the \
          terrain's `material`; null where neither names one. Terrain only (shapes are not \
          ground); null outside the terrain or without one.",
@@ -147,7 +150,8 @@ fn ground_height_spec() -> CommandSpec {
         ],
         "{x, z, height_m: number | null, normal: [x, y, z] | null, slope_deg: number | null, \
          surface: \"ground\" | \"water\" | null, water_level_m: number | null, water_depth_m: \
-         number | null, water_flow_mps: [x, z] | null, rut_depth_m: number | null, material: string | null}",
+         number | null, water_flow_mps: [x, z] | null, rut_depth_m: number | null, \
+         runoff_depth_m: number | null, runoff_wetness: number | null, material: string | null}",
         json!({"x": 8, "z": -10}),
     )
     .query()
@@ -163,6 +167,7 @@ fn ground_point(
     x: f64,
     z: f64,
     rut_m: f64,
+    runoff: (f64, f64),
 ) -> Value {
     let height = field.and_then(|f| f.height_at(x, z)).map(|h| h - rut_m);
     let normal = field.and_then(|f| f.normal_at(x, z));
@@ -185,6 +190,10 @@ fn ground_point(
         "water_depth_m": wet,
         "water_flow_mps": flow,
         "rut_depth_m": height.map(|_| rut_m),
+        // The water on the ground there (`design/run-water.md`): how deep it stands and how
+        // soaked the ground under it is.
+        "runoff_depth_m": height.map(|_| runoff.0),
+        "runoff_wetness": height.map(|_| runoff.1),
         // What the ground is made of there: the painted layer's material, else the terrain's.
         "material": height.map_or(Value::Null, |_| {
             field.and_then(|f| world.ground_material_at(f, x, z))
@@ -205,6 +214,7 @@ fn ground_height(session: &Session, p: Params<'_>) -> Result<Value, CommandError
         x,
         z,
         rut,
+        session.current_runoff(x, z),
     ))
 }
 
@@ -233,7 +243,8 @@ fn ground_spec() -> CommandSpec {
         "{points: [{x, z, height_m: number | null, normal: [x, y, z] | null, slope_deg: \
          number | null, surface: \"ground\" | \"water\" | null, water_level_m: number | null, \
          water_depth_m: number | null, water_flow_mps: [x, z] | null, rut_depth_m: number | \
-         null}, ...]}: one per point \
+         null, runoff_depth_m: number | null, runoff_wetness: number | null}, ...]}: one per \
+         point \
          given, in order",
         json!({"points": [[8, -10], [12, -4], [500, 500]]}),
     )
@@ -278,6 +289,7 @@ fn ground(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             xz[0],
             xz[1],
             session.current_rut_depth(xz[0], xz[1]),
+            session.current_runoff(xz[0], xz[1]),
         ));
     }
     Ok(json!({ "points": points }))
@@ -286,10 +298,11 @@ fn ground(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
 /// The upright cylinder a plant entity is hit as with `plants: true`: its trunk where its
 /// species has one ([`crate::plants::trunk`]), else the cylinder around the whole plant (as
 /// wide as its mature width and as tall as its mature height); the plant's growth and the
-/// entity's scale applied as the renderer sizes it. `None` for an entity without a plant, or
-/// for a species the library does not know: not hit.
+/// entity's scale applied as the renderer sizes it. `None` for an entity without a plant, for
+/// a felled one (what stands is its stump, a `shape` the ray meets as any solid) or for a
+/// species the library does not know: not hit.
 fn plant_cylinder(e: &Entity) -> Option<PlantCylinder> {
-    let plant = e.plant()?;
+    let plant = e.standing_plant()?;
     let size = plant.growth * e.scale.middle();
     let (radius, height) = match crate::plants::trunk(&plant.species) {
         Some(trunk) => (trunk.radius_m, trunk.height_m),

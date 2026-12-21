@@ -184,7 +184,13 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "reticle", 106),
     gpu("gamecraft-render", "rig_check", 17),
     gpu("gamecraft-render", "ruts", 55),
+    gpu("gamecraft-render", "runoff", 60),
+    // A bowl of 400 x 400 twice, from above: about 20 s on a software adapter (2026-12-20).
+    gpu("gamecraft-render", "shoreline", 20),
     gpu("gamecraft-render", "shadow_in_the_air", 55),
+    // Five pictures of 640x480 over a 400 m site and two whole builds of it: an estimate at
+    // the others'.
+    gpu("gamecraft-render", "soil_chunks", 120),
     // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
     // two tests at a time (2026-12-06).
     gpu("gamecraft-render", "ssao", 308),
@@ -285,6 +291,10 @@ const GPU: &[Gpu] = &[
     // host's typed name, typed address and Flemish Dutch at 100 % and 150 %): an estimate at
     // tumble_pictures' plus the screens; its first gate replaces it with what it reports.
     gpu("gamecraft-cli", "kindle_isle_pictures", 170),
+    // Ten stills of 1280x720 with the HUD, the menus, a whole playthrough over `serve` and a
+    // save in between: an estimate at ridgeback_pictures'; its first gate replaces it with
+    // what it reports.
+    gpu("gamecraft-cli", "spoilbank_pictures", 900),
     gpu("gamecraft-cli", "world_file_pack", 135),
 ];
 
@@ -369,6 +379,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "held_view"),
     ("gamecraft", "net"),
     ("gamecraft", "obstruct"),
+    ("gamecraft", "peer_warning"),
     ("gamecraft", "relay_page"),
     ("gamecraft", "stderr_pipe"),
     ("gamecraft-cli", "bake"),
@@ -389,6 +400,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "net_play"),
     ("gamecraft-cli", "net_relay"),
     ("gamecraft-cli", "projects"),
+    ("gamecraft-cli", "spoilbank"),
     ("gamecraft-cli", "prototypes"),
     ("gamecraft-cli", "terrain"),
     ("gamecraft-cli", "tumble"),

@@ -1,0 +1,412 @@
+{
+  "gamecraft_menu": 1,
+  "id": "jobs",
+  "pause": true,
+  "screens": [
+    {
+      "id": "jobs",
+      "title": {
+        "key": "sb.jobs_title"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "intro",
+              "text": {
+                "key": "sb.jobs_intro"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "job1",
+              "text": {
+                "key": "sb.job1"
+              },
+              "space": 1
+            },
+            {
+              "kind": "text",
+              "id": "state1",
+              "text": {
+                "key": "sb.job_state1",
+                "args": {
+                  "n": {
+                    "bind": "var.hauled_m3"
+                  }
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "job",
+                    "op": "==",
+                    "value": 1
+                  },
+                  {
+                    "var": "job1_done",
+                    "op": "==",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "text",
+              "id": "done1",
+              "text": {
+                "key": "sb.job_is_done"
+              },
+              "when": {
+                "var": "job1_done",
+                "op": "==",
+                "value": 1
+              }
+            },
+            {
+              "kind": "button",
+              "id": "take1",
+              "text": {
+                "key": "sb.take"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "pick",
+                  "value": 1
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "job1_done",
+                    "op": "==",
+                    "value": 0
+                  },
+                  {
+                    "var": "job",
+                    "op": "!=",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "button",
+              "id": "quit1",
+              "text": {
+                "key": "sb.quit_job"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "quit",
+                  "value": 1
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "job",
+                    "op": "==",
+                    "value": 1
+                  },
+                  {
+                    "var": "job1_done",
+                    "op": "==",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "text",
+              "id": "job2",
+              "text": {
+                "key": "sb.job2"
+              },
+              "space": 1
+            },
+            {
+              "kind": "text",
+              "id": "state2",
+              "text": {
+                "key": "sb.job_state2",
+                "args": {
+                  "n": {
+                    "bind": "var.level_ok"
+                  }
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "job",
+                    "op": "==",
+                    "value": 2
+                  },
+                  {
+                    "var": "job2_done",
+                    "op": "==",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "text",
+              "id": "done2",
+              "text": {
+                "key": "sb.job_is_done"
+              },
+              "when": {
+                "var": "job2_done",
+                "op": "==",
+                "value": 1
+              }
+            },
+            {
+              "kind": "button",
+              "id": "take2",
+              "text": {
+                "key": "sb.take"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "pick",
+                  "value": 2
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "job2_done",
+                    "op": "==",
+                    "value": 0
+                  },
+                  {
+                    "var": "job",
+                    "op": "!=",
+                    "value": 2
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "button",
+              "id": "quit2",
+              "text": {
+                "key": "sb.quit_job"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "quit",
+                  "value": 1
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "job",
+                    "op": "==",
+                    "value": 2
+                  },
+                  {
+                    "var": "job2_done",
+                    "op": "==",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "text",
+              "id": "job3",
+              "text": {
+                "key": "sb.job3"
+              },
+              "space": 1
+            },
+            {
+              "kind": "text",
+              "id": "state3",
+              "text": {
+                "key": "sb.job_state3",
+                "args": {
+                  "n": {
+                    "bind": "var.filled_m3"
+                  }
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "job",
+                    "op": "==",
+                    "value": 3
+                  },
+                  {
+                    "var": "job3_done",
+                    "op": "==",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "text",
+              "id": "done3",
+              "text": {
+                "key": "sb.job_is_done"
+              },
+              "when": {
+                "var": "job3_done",
+                "op": "==",
+                "value": 1
+              }
+            },
+            {
+              "kind": "button",
+              "id": "take3",
+              "text": {
+                "key": "sb.take"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "pick",
+                  "value": 3
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "job3_done",
+                    "op": "==",
+                    "value": 0
+                  },
+                  {
+                    "var": "job",
+                    "op": "!=",
+                    "value": 3
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "button",
+              "id": "quit3",
+              "text": {
+                "key": "sb.quit_job"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "quit",
+                  "value": 1
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "job",
+                    "op": "==",
+                    "value": 3
+                  },
+                  {
+                    "var": "job3_done",
+                    "op": "==",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "button",
+              "id": "shop",
+              "text": {
+                "key": "sb.to_shop"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "open_shop",
+                  "value": 1
+                }
+              },
+              "space": 1
+            },
+            {
+              "kind": "button",
+              "id": "back",
+              "text": {
+                "key": "sb.back"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "screen",
+                  "value": 0
+                }
+              },
+              "when": {
+                "var": "phase",
+                "op": "==",
+                "value": 1
+              }
+            },
+            {
+              "kind": "button",
+              "id": "back-paid",
+              "text": {
+                "key": "sb.back"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "phase",
+                  "value": 1
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "var": "phase",
+                    "op": "==",
+                    "value": 2
+                  },
+                  {
+                    "var": "screen",
+                    "op": "==",
+                    "value": 0
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": []
+      }
+    }
+  ],
+  "opens": {
+    "var": "screen",
+    "op": "==",
+    "value": 1
+  }
+}

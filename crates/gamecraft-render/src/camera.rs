@@ -754,7 +754,7 @@ pub(crate) fn world_bounds(world: &World, heights: Option<&HeightField>) -> (DVe
 fn entity_height(e: &Entity) -> f64 {
     let shape = e.shape().map_or(0.0, |s| s.size[1] * e.scale.y);
     let character = e.character().map_or(0.0, |c| c.height_m);
-    let plant = e.plant().map_or(0.0, |p| {
+    let plant = e.standing_plant().map_or(0.0, |p| {
         plants::mature_height_m(&p.species).unwrap_or(0.0) * p.growth * e.scale.middle()
     });
     shape.max(character).max(plant)

@@ -31,6 +31,13 @@ MAX_STEER_DEG = 36.0     # and its wheels turn at most this far
 V_MAX = 20.0             # m/s on the straights
 A_LAT = 2.4              # the sideways acceleration the driver asks of the tyres, m/s^2
 LOOK_AHEAD_M = 60.0      # how far ahead the driver reads the corners
+# In the rain the driver comes at two places of the course more slowly: the hollow's mud
+# between gates 2 and 3, and the jump before gate 5 (see `Drive.slow_zones`). Measured on
+# 2026-12-21, after run-water: through the hollow at 10 m/s the lap is won with every speed
+# at the take-off from 4.5 to 6.5 m/s, and at 6 m/s there with every speed through the hollow
+# from 8 to 20 m/s; from 7 m/s at the take-off the car lands on its side or roof in the dip.
+WET_HOLLOW_MPS = 10.0     # m/s through the hollow
+WET_JUMP_MPS = 6.0        # m/s at the take-off
 
 
 def wrap(degrees):
@@ -57,6 +64,22 @@ class Drive:
         self.reversing = 0        # control steps left of backing out of a wrong heading
         self.still_wrong = 0      # control steps stood still facing the wrong way
         self.wet = wet
+        self.zones = self.slow_zones() if wet else []
+
+    def slow_zones(self):
+        """The places the driver slows for in the rain, as (distance along from, to, speed):
+        the hollow's mud and the jump from its take-off to its landing. Since run-water
+        (2026-12-21) a wheel on soaked soft ground stands on ground half as strong
+        (`SoftGround::softened`): at the lap's old pace the recorded car ran wide in the hollow,
+        and the driver as it was went off the road after the landing of the jump, so it
+        brakes for both as for a corner."""
+        track = self.track
+        return [
+            (track.waypoint(course.MUD_WAYPOINTS[0])[1], track.waypoint(course.MUD_WAYPOINTS[1])[1],
+             WET_HOLLOW_MPS),
+            (track.s[track.nearest(*course.JUMP_TAKEOFF)], track.s[track.nearest(*course.JUMP_LANDING)],
+             WET_JUMP_MPS),
+        ]
 
     def ask(self, command, **params):
         return self.c.ask(command, **params)["result"]
@@ -106,6 +129,11 @@ class Drive:
                 v_allow = math.sqrt(v_corner * v_corner + 2.0 * 2.0 * grip * dist)
                 v = min(v, v_allow)
             j += 3
+        for s0, s1, v_zone in self.zones:
+            # The same braking distance to the zone's speed, from where the zone begins.
+            if self.track.s[index] <= s1:
+                dist = max(s0 - self.track.s[index], 0.0)
+                v = min(v, math.sqrt(v_zone * v_zone + 2.0 * 2.0 * grip * dist))
         return v
 
     def control(self, index):

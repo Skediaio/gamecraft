@@ -3,6 +3,7 @@
 use crate::WorldError;
 use crate::audio::AudioZone;
 use crate::body::{Body, HitZones, Plates};
+use crate::breaking::Breakable;
 use crate::cable::Cable;
 use crate::camera::Camera;
 use crate::combat::{Behaviour, Health, Launcher, Weapons};
@@ -10,6 +11,7 @@ use crate::decal::Decal;
 use crate::door::Door;
 use crate::effect::Effect;
 use crate::error::Ctx;
+use crate::felling::Felled;
 use crate::glow::Glow;
 use crate::inventory::{Container, Item, Magazine};
 use crate::joint::Joint;
@@ -20,6 +22,7 @@ use crate::limits::{
     MAX_DROP_MAX_M, MAX_DROP_MIN_M, MAX_NAME_CHARS, MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS,
     MAX_TEXT_CHARS, SHAPE_SIZE_MAX_M, SHAPE_SIZE_MIN_M,
 };
+use crate::load::SoilLoad;
 use crate::material::MadeOf;
 use crate::model::Model;
 use crate::nav_link::NavLink;
@@ -133,11 +136,20 @@ pub enum Component {
     /// are named.
     #[serde(rename = "tilemap")]
     TileMap(TileMap),
+    /// A load of soil the entity carries: how much, of which soil, and what it weighs
+    /// (`load.rs`, `docs/design/soil.md`). Filled by `soil.take` and emptied by `soil.put`.
+    Load(SoilLoad),
+    /// A source of water that runs over the terrain (`docs/design/run-water.md`): water
+    /// comes out of the entity onto the ground under it while the world plays.
+    RunoffSource(crate::runoff::RunoffSource),
+    /// What the entity breaks into when it is broken (`breaking.rs`): cubes that are rigid
+    /// bodies, as many as it says, whose volumes add up to its shape's.
+    Breakable(Breakable),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 38] = [
+    pub const KINDS: [&'static str; 41] = [
         "shape",
         "plant",
         "character",
@@ -176,14 +188,17 @@ impl Component {
         "worker",
         "sprite",
         "tilemap",
+        "load",
+        "runoff_source",
+        "breakable",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
-    /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite` or
-    /// `tilemap`),
+    /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite`,
+    /// `tilemap`, `load`, `runoff_source` or `breakable`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -225,6 +240,9 @@ impl Component {
             Component::Worker(_) => "worker",
             Component::Sprite(_) => "sprite",
             Component::TileMap(_) => "tilemap",
+            Component::Load(_) => "load",
+            Component::RunoffSource(_) => "runoff_source",
+            Component::Breakable(_) => "breakable",
         }
     }
 
@@ -269,6 +287,9 @@ impl Component {
             Component::Worker(w) => w.validate(ctx),
             Component::Sprite(s) => s.validate(ctx),
             Component::TileMap(t) => t.validate(ctx),
+            Component::Load(l) => l.validate(ctx),
+            Component::RunoffSource(source) => source.validate(ctx, "runoff_source"),
+            Component::Breakable(b) => b.validate(ctx),
         }
     }
 }
@@ -738,6 +759,12 @@ pub struct Plant {
     /// Written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leaf_density_per_m: Option<f64>,
+    /// The felling of the plant, once its trunk was cut (`felling.rs`): the way the trunk
+    /// fell, the entity it became and whether it still hangs on the stump. Default None (the
+    /// plant stands whole); written only when set. A felled plant has no crown and no trunk
+    /// column any more: its `shape` is its stump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub felled: Option<Felled>,
 }
 
 impl Plant {
@@ -765,6 +792,9 @@ impl Plant {
                 LEAF_DENSITY_MAX_PER_M,
                 " per metre",
             )?;
+        }
+        if let Some(felled) = &self.felled {
+            felled.validate(ctx)?;
         }
         Ok(())
     }

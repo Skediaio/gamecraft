@@ -395,8 +395,13 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     thrown, or come to rest: design/inventory.md, *A dropped item falls*) and {\"event\": \
     \"inventory_failed\", \
     \"item\"?, \"who\"?, \"reason\"?} (a character's transfer landed or was refused: `who` is the \
-    character, `item` an entity or \"prefab:<id>\", `reason` the refusal's name). `zone`, `target` and `who` \
-    are entity ids or names, or \"tag:<tag>\".";
+    character, `item` an entity or \"prefab:<id>\", `reason` the refusal's name), {\"event\": \
+    \"plant_felled\", \"target\"?, \"who\"?} (a plant was cut down: `target` the plant, `who` the \
+    character that cut it), {\"event\": \"trunk_landed\", \"target\"?} (the trunk of the felled plant \
+    `target` came to rest; nobody's doing) and {\"event\": \"entity_broken\", \"target\"?, \"who\"?} \
+    (an entity broke: `target` what broke, by its id or the name it had; `who` the character that \
+    broke it: design/physics.md, *Felling and breaking*). `zone`, `target` and `who` \
+    are entity ids or names, or \"tag:<tag>\" (a `target` of entity_broken is never a tag)";
 const IF_DOC: &str = "A condition over the variables: {\"var\", \"op\": \
     \"==\"|\"!=\"|\"<\"|\"<=\"|\">\"|\">=\", \"value\"}, {\"objective\", \"status\"}, {\"all\": [...]}, {\"any\": [...]} \
     or {\"expr\": \"...\"}, the text of an expression that gives true or false \
@@ -407,10 +412,11 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     expression evaluated when the step runs. A parameter \
     that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
     for hit, down, heard, splash, vault, picked_up, put_down, thrown, door_opened, \
-    door_closed, door_unlocked, door_locked_refused, task_started, task_done and lamp the \
+    door_closed, door_unlocked, door_locked_refused, task_started, task_done, lamp, plant_felled, \
+    trunk_landed and entity_broken the \
     event's `target`; for item_moved, item_picked, \
     item_dropped, item_thrown, item_landed and inventory_failed the item). A `fall`, `action`, \
-    `weapon` or `clip_ended` event has `$who` only.";
+    `weapon` or `clip_ended` event has `$who` only; a `trunk_landed` event has `$target` only.";
 
 fn trigger_add_spec() -> CommandSpec {
     spec(

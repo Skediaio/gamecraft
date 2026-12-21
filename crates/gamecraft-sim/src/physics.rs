@@ -108,7 +108,7 @@ use gamecraft_world::trimesh::MAX_MESH_TRIANGLES as MAX_FIXED_MESH_TRIANGLES;
 use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
 use rapier::dynamics::{
     GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, RigidBody,
-    RigidBodyBuilder, RigidBodyHandle,
+    RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle,
 };
 use rapier::geometry::InteractionTestMode;
 use rapier::geometry::{
@@ -128,6 +128,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::drivetrain::DrivetrainTick;
+use crate::runoff::Runoff;
 use crate::ruts::Ruts;
 use crate::vehicle_damage::{
     FLAT_DRAG_SHARE, FLAT_GRIP_SHARE, FLAT_RADIUS_SHARE, VehicleDamage, ZoneCard, ZoneHealth,
@@ -2627,6 +2628,9 @@ pub struct Physics {
     dynamic: usize,
     /// The work of the last step ([`Physics::last_work`]): counted when the step is over.
     work: Work,
+    /// How many height samples the terrain's shape was built from since the physics was
+    /// made ([`Physics::terrain_samples_built`]): the whole field at each making.
+    terrain_samples: u64,
     /// For the tests of the simulation's fence around the terrain
     /// ([`Physics::refuse_next_terrain`]).
     #[cfg(test)]
@@ -2740,6 +2744,7 @@ impl Clone for Physics {
             held: Vec::new(),
             dynamic: self.dynamic,
             work: self.work,
+            terrain_samples: self.terrain_samples,
             #[cfg(test)]
             refuse_terrain: self.refuse_terrain,
         }
@@ -2770,6 +2775,7 @@ impl Physics {
             held: Vec::new(),
             dynamic: 0,
             work: Work::ZERO,
+            terrain_samples: 0,
             #[cfg(test)]
             refuse_terrain: false,
         }
@@ -3433,13 +3439,14 @@ impl Physics {
                 "the terrain was refused, as a test of the simulation asked".to_string(),
             ));
         }
-        let (shape, centre) = terrain_of(field)?;
+        let (shape, centre, samples) = terrain_of(field)?;
         let collider = ColliderBuilder::new(shape)
             .translation(centre)
             .friction(TERRAIN_FRICTION)
             .restitution(0.0);
         self.remove_terrain();
         self.terrain = Some(self.world.insert_collider(collider, None));
+        self.terrain_samples = self.terrain_samples.saturating_add(samples);
         Ok(())
     }
 
@@ -3448,7 +3455,7 @@ impl Physics {
     /// have stood, kept apart from the world so that nothing is inserted behind the
     /// simulation's back.
     pub(crate) fn spare_terrain(field: &HeightField) -> Result<Standing, SimError> {
-        let (shape, at) = terrain_of(field)?;
+        let (shape, at, _) = terrain_of(field)?;
         Ok(Standing::One {
             shape,
             at: LibraryPose::from_translation(at),
@@ -3775,6 +3782,14 @@ impl Physics {
         self.work
     }
 
+    /// How many height samples the terrain collider was built from since the physics was
+    /// made (AGENTS.md rule 18): the whole field each time it was made again. The library's
+    /// height field cannot be changed in place, so a change of the ground costs every sample
+    /// (`docs/design/soil.md`, *What is not here yet*).
+    pub fn terrain_samples_built(&self) -> u64 {
+        self.terrain_samples
+    }
+
     /// A tick that stepped nothing (a world without a dynamic body): the work of the physics
     /// is none from now on, whatever the last step it made did.
     pub(crate) fn stepped_nothing(&mut self) {
@@ -3825,13 +3840,15 @@ impl Physics {
     /// so that the state holds still, unless a wheel is still sinking. Nothing in a world
     /// without a vehicle. `tick` is the simulation's, for the layer. `heights` is the ground's
     /// height field, for what its painted layers are made of under each wheel
-    /// ([`World::ground_material_at`]).
+    /// ([`World::ground_material_at`]). `runoff` is the water on the ground: a wheel on the
+    /// terrain reads the cell under it (`docs/design/run-water.md`, *Grip and footing*).
     pub fn step_vehicles(
         &mut self,
         inputs: &BTreeMap<EntityId, VehicleInput>,
         world: &World,
         heights: Option<&HeightField>,
         ruts: &mut Ruts,
+        runoff: &Runoff,
         at_tick: u64,
     ) {
         if self.vehicles.is_empty() {
@@ -3995,10 +4012,14 @@ impl Physics {
                                     world.ground_material_name()
                                 }
                             });
-                        Some((
-                            material.map(str::to_owned),
-                            world.surface(material).wet(wetness),
-                        ))
+                        let under = world.surface(material);
+                        let under = if on_the_ground && !runoff.is_empty() {
+                            let (x, z) = (plane.point[0], plane.point[2]);
+                            under.in_runoff(runoff.wetness_at(x, z), wetness, runoff.depth_at(x, z))
+                        } else {
+                            under.wet(wetness)
+                        };
+                        Some((material.map(str::to_owned), under))
                     })
                 })
                 .collect();
@@ -4293,6 +4314,24 @@ impl Physics {
         };
         body.set_linvel(vector(velocity.linear), true);
         body.set_angvel(vector(velocity.angular), true);
+        Ok(())
+    }
+
+    /// Gives the dynamic body of entity `id` another velocity without waking it or setting
+    /// its sleep back: for what only slows a body (a damping), applied tick after tick. A
+    /// body that sleeps is left asleep as it is. A speed beyond what a body is given is
+    /// refused before anything changes.
+    pub fn slow_down(&mut self, id: EntityId, velocity: Velocity) -> Result<(), SimError> {
+        let velocity = check_velocity(id, velocity)?;
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        if body.is_sleeping() {
+            return Ok(());
+        }
+        body.set_linvel(vector(velocity.linear), false);
+        body.set_angvel(vector(velocity.angular), false);
         Ok(())
     }
 
@@ -5298,6 +5337,26 @@ impl Physics {
             .is_some_and(|handle| self.world.impulse_joints.contains(*handle))
     }
 
+    /// Whether the dynamic body of `id` may fall asleep. It may by default; kept awake, it
+    /// never sleeps until it may again, however still it lies: for a trunk the simulation
+    /// hinges to its stump while it falls ([`crate::felling`]), which starts slower than the
+    /// library's sleep threshold and would else lie asleep on its lean forever. The setting
+    /// is the body's, so a body made again may sleep until this is asked again. Wakes the
+    /// body. An entity without a dynamic body is [`SimError::NoBody`].
+    pub fn set_may_sleep(&mut self, id: EntityId, may_sleep: bool) -> Result<(), SimError> {
+        let handle = moved_handle(self, id, "a sleep setting")?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        *body.activation_mut() = if may_sleep {
+            RigidBodyActivation::default()
+        } else {
+            RigidBodyActivation::cannot_sleep()
+        };
+        body.wake_up(true);
+        Ok(())
+    }
+
     /// The joint of entity `id` as the last substep left it: what it measures and what it
     /// carried ([`JointState`]). Before the first step it carried nothing.
     pub fn joint(&self, id: EntityId) -> Result<JointState, SimError> {
@@ -6157,9 +6216,9 @@ fn sweep_shape(
     }))
 }
 
-/// The terrain's collider as [`Physics::set_terrain`] builds it: its shape, and the centre
-/// of where it stands.
-fn terrain_of(field: &HeightField) -> Result<(SharedShape, Vector), SimError> {
+/// The terrain's collider as [`Physics::set_terrain`] builds it: its shape, the centre of
+/// where it stands, and how many samples it was built from (AGENTS.md rule 18).
+fn terrain_of(field: &HeightField) -> Result<(SharedShape, Vector, u64), SimError> {
     let (rows, cols) = (field.rows(), field.cols());
     if rows < 2 || cols < 2 {
         return Err(SimError::BadInput(format!(
@@ -6176,6 +6235,7 @@ fn terrain_of(field: &HeightField) -> Result<(SharedShape, Vector), SimError> {
     }
     let cell = field.cell_m();
     let heights = field.heights();
+    let samples = u64::try_from(rows.saturating_mul(cols)).unwrap_or(u64::MAX);
     // The library keeps its samples column by column (a row along z, a column along x).
     let mut data = Vec::with_capacity(rows.saturating_mul(cols));
     for col in 0..cols {
@@ -6209,7 +6269,7 @@ fn terrain_of(field: &HeightField) -> Result<(SharedShape, Vector), SimError> {
     }
     let [x0, z0] = field.min();
     let centre = Vector::new(x0 + scale.x * 0.5, 0.0, z0 + scale.z * 0.5);
-    Ok((SharedShape::new(shape), centre))
+    Ok((SharedShape::new(shape), centre, samples))
 }
 
 /// The collision layers of a collider: as the library holds them, with a heavy body's upper

@@ -706,6 +706,7 @@ mod tests {
                 seed,
                 growth,
                 leaf_density_per_m: density,
+                felled: None,
             };
         let cell = Cell::of(0.0, 0.0);
         let e = w.entity(id).unwrap();

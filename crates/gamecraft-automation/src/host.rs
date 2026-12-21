@@ -852,6 +852,10 @@ pub struct RenderRequest {
     /// the layer stands at `tick`; `None` when nothing plays or no wheel sank. A renderer
     /// applies them as `gamecraft_render::WorldRenderer::set_ruts`.
     pub ruts: Option<gamecraft_sim::Ruts>,
+    /// The water on the ground and where it is soaked ([`gamecraft_sim::Sim::runoff_view`]),
+    /// as the layer stood at the picture's tick; `None` when nothing plays or nothing stands.
+    /// A renderer applies it as `gamecraft_render::WorldRenderer::set_runoff`.
+    pub runoff: Option<std::sync::Arc<gamecraft_sim::RunoffView>>,
     /// What the simulation has of each vehicle's wheels ([`gamecraft_sim::WheelState`]), in
     /// the order of its `vehicle` component; empty when nothing plays. A renderer applies
     /// them as `gamecraft_render::WorldRenderer::set_wheels`; a vehicle left out shows its
@@ -1216,6 +1220,7 @@ fn prefab_request(shot: &PrefabShot) -> RenderRequest {
         wheels: Vec::new(),
         mounts: Vec::new(),
         ruts: None,
+        runoff: None,
         hands: Default::default(),
         lamps: Default::default(),
         lamp_look: None,

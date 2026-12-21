@@ -320,6 +320,10 @@ fn wrong_field(object: &Map<String, Value>, kind: &str, field: &str, fallback: &
                 m.insert("cell_m".into(), Value::from([1.0, 1.0]));
                 m.insert("tiles".into(), Value::from([-1, -1]));
             }
+            "load" => {
+                m.insert("volume_m3".into(), Value::from(1.0));
+                m.insert("soil".into(), Value::from("earth"));
+            }
             _ => {}
         }
         m

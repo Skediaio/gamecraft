@@ -7,7 +7,9 @@
 //! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
 //! `ricochet`, `fragment`, `spall`, `fracture`, `wounded`, `bleeding`, `plate_failed`,
 //! `splash` and `spent`; the
-//! combat module writes those). Pure
+//! combat module writes those), and a plant cut, its trunk come to rest and an entity broken
+//! ([`crate::felling`], [`crate::breaking`]; the simulation and the two commands raise those).
+//! Pure
 //! functions of the world after a tick, so every platform detects the same events in the
 //! same order. What the detection needs of the world ([`Watch`]) is gathered when the
 //! world is taken over, never per tick.
@@ -1151,6 +1153,59 @@ pub enum EventKind {
         /// The wheel whose tyre it is, by its place in the vehicle's wheels.
         wheel: usize,
     },
+    /// The plant `target` was cut ([`crate::felling`]): its shape is a stump, and the trunk
+    /// the felling made (`trunk`, a new entity with a body) falls from the next tick, towards
+    /// `direction_deg`. Said once, on the tick of the cut: the tick of the `plant.fell` that
+    /// cut it, or of the round that used up its health, after that round's `hit`; never for a
+    /// tree a document brings felled (`sim.start` of a saved world). `who` cut it when a
+    /// character did: the `who` of the `plant.fell`, or the shooter of the round; `None` for
+    /// the game master's command without one, or when a change brought the plant to no
+    /// health. A trigger waits for it with `{"event": "plant_felled", "who"?, "target"?}`.
+    PlantFelled {
+        /// The plant (`$target`): a stump from now on.
+        target: EntityId,
+        /// The trunk the felling made, which falls and lies where it fell.
+        trunk: EntityId,
+        /// The way it falls, degrees as an entity's yaw: 0 towards -z, 90 towards -x.
+        direction_deg: f64,
+        /// Who cut it (`$who`); absent when nobody did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityId>,
+    },
+    /// The trunk `trunk` of the felled plant `target` came to rest ([`crate::felling`], *It
+    /// lies still*): the physics puts it to sleep, and from this tick it lies where it fell
+    /// until something moves it. Said once, the tick after its release on which it first
+    /// sleeps; not for a trunk that is gone before, and never for one a document brings lying
+    /// (`sim.start` of a saved world), as `item_landed` is not said for an item that lies. It
+    /// is the moment a machine may take the trunk up; the fall itself is `plant_felled`'s.
+    /// Nobody does it: there is no `who`. A trigger waits for it with `{"event":
+    /// "trunk_landed", "target"?}`.
+    TrunkLanded {
+        /// The plant (`$target`), a stump.
+        target: EntityId,
+        /// The trunk that lies still.
+        trunk: EntityId,
+    },
+    /// The entity `target` broke ([`crate::breaking`]): it is gone from the world, and
+    /// `pieces` cubes with a body stand in its place, named `<name> piece N`. Said once, on
+    /// the tick of the breaking: the tick of the `entity.break` that broke it, or of the round
+    /// that used up its health, after that round's `hit`; never for what a document brings
+    /// broken. `who` broke it when a character did: the `who` of the `entity.break`, or the
+    /// shooter of the round; `None` for the game master's command without one, or when a
+    /// change brought the entity to no health. The entity being gone, a trigger's `target`
+    /// matches its id or the name the event keeps. A trigger waits for it with `{"event":
+    /// "entity_broken", "who"?, "target"?}`.
+    EntityBroken {
+        /// What broke (`$target`); it is gone from the world.
+        target: EntityId,
+        /// Its name, kept for the pieces': what a trigger's `target` by name matches.
+        name: String,
+        /// How many pieces it broke into: the `count` of its `breakable`.
+        pieces: usize,
+        /// Who broke it (`$who`); absent when nobody did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityId>,
+    },
 }
 
 /// What a round did at the armour of a zone of a vehicle.
@@ -1250,6 +1305,9 @@ impl EventKind {
             EventKind::VehicleHit { .. } => "vehicle_hit",
             EventKind::VehicleDisabled { .. } => "vehicle_disabled",
             EventKind::VehicleTyreFlat { .. } => "vehicle_tyre_flat",
+            EventKind::PlantFelled { .. } => "plant_felled",
+            EventKind::TrunkLanded { .. } => "trunk_landed",
+            EventKind::EntityBroken { .. } => "entity_broken",
         }
     }
 
@@ -1317,6 +1375,10 @@ impl EventKind {
             EventKind::Fracture { .. } | EventKind::LimbLost { .. } => None,
             // A tyre that ran out of air: nobody's doing.
             EventKind::VehicleTyreFlat { .. } => None,
+            // A trunk that came to rest: nobody's doing.
+            EventKind::TrunkLanded { .. } => None,
+            // A plant cut or an entity broken: the character that did, when one did.
+            EventKind::PlantFelled { who, .. } | EventKind::EntityBroken { who, .. } => *who,
         }
     }
 
@@ -1369,7 +1431,10 @@ impl EventKind {
             | EventKind::Dived { target, .. }
             | EventKind::Surfaced { target, .. }
             | EventKind::Entered { target, .. }
-            | EventKind::Exited { target, .. } => Some(*target),
+            | EventKind::Exited { target, .. }
+            | EventKind::PlantFelled { target, .. }
+            | EventKind::TrunkLanded { target, .. }
+            | EventKind::EntityBroken { target, .. } => Some(*target),
             EventKind::VehicleHit { target, .. }
             | EventKind::VehicleDisabled { target, .. }
             | EventKind::VehicleTyreFlat { target, .. } => Some(*target),

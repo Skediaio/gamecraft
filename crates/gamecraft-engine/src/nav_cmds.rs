@@ -443,6 +443,14 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
                 slot.cache.mark_dirty(lo, hi);
                 marked = true;
             }
+            // Ground a tool moved: the soil layer changed under these samples, as they were
+            // and as they are (`World::soil_changed_area`).
+            if base.soil != current.soil
+                && let Some([x0, z0, x1, z1]) = current.soil_changed_area(&base).ok().flatten()
+            {
+                slot.cache.mark_dirty([x0, z0], [x1, z1]);
+                marked = true;
+            }
             // What an entity is to the mesh, where it is (or was): the tiles its solids lie
             // in, its link's two tiles, the tiles either side of its door's panel; water makes
             // the water stale.

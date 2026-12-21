@@ -112,6 +112,13 @@ pub(crate) struct Net {
     /// The ticks of wall time since the window became a peer at a relay, a frame's worth a
     /// frame: the link's time while it is one ([`PeerSession`]).
     peer_now: Rc<Cell<u64>>,
+    /// Whether the session of peers' last warning was told already ([`Game::tell_peer_warning`]):
+    /// told once each time it starts, not a frame long. It is the session's own, `false` from
+    /// the moment the window takes up a session ([`Net::peers`]), so a new session tells its
+    /// first warning whatever the last one told (2026-12-21: until then it was the window's,
+    /// cleared only when a warning went off, and stayed set over a session that ended with its
+    /// warning on).
+    pub(super) peer_warning_told: Rc<Cell<bool>>,
     /// The tokens that return this window to the seats it held, by seat.
     tokens: Rc<RefCell<BTreeMap<u32, u64>>>,
     /// Whether a window that serves plays a character of its own meanwhile; `false` when it
@@ -199,6 +206,7 @@ impl Net {
             state: Rc::default(),
             now: Rc::default(),
             peer_now: Rc::default(),
+            peer_warning_told: Rc::default(),
             tokens: Rc::default(),
             watching: Rc::default(),
             returning: Rc::default(),
@@ -447,6 +455,11 @@ impl NetBackend for Net {
             "seat": seat,
         });
         self.peer_now.set(0);
+        // A new session: whatever the last one's warning told, this one's first warning is
+        // told. Every way the window becomes a peer goes through here (`Game::join_peers`, a
+        // menu's button, a line of the control socket, the page's `?relay=`), so no list of
+        // the places a session ends is needed.
+        self.peer_warning_told.set(false);
         *self.state.borrow_mut() = State::Peers(Box::new(peer));
         Ok(answer)
     }

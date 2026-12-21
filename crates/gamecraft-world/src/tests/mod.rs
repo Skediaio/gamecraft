@@ -45,11 +45,13 @@ mod resident;
 mod river;
 mod road;
 mod road_junctions;
+mod runoff;
 mod scale;
 mod scenario;
 mod sculpt;
 mod seat_keep;
 mod sides;
+mod soil;
 mod sound;
 mod sprites;
 mod stock;
@@ -215,6 +217,7 @@ pub(crate) fn example_world() -> World {
                 seed: 11,
                 growth: 1.0,
                 leaf_density_per_m: None,
+                felled: None,
             })],
             ..EntityDraft::default()
         })
