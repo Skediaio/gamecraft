@@ -4220,7 +4220,9 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
 /// the trench, the answers of the soil queries, the document and the document read back, the
 /// ground built in one go, and two crates that come to rest on the heap and in the trench in
 /// two sessions. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm. (A
-/// test that finds other values prints the pins to paste here.)
+/// test that finds other values prints the pins to paste here.) The eighth, `query.ground_height`'s
+/// answer, was re-pinned on 2026-12-21 (batch25): run-water's `runoff_depth_m` and
+/// `runoff_wetness` joined every point of that answer; the other 22 are the branch's own.
 const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "b0a232df6e302635",
     "ca6a8b16c4f699df",
@@ -4229,7 +4231,7 @@ const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "3bf3f5960be9e1aa",
     "6b95625919199562",
     "737a2d3d3dab0ea7",
-    "4455ce8ae7383fe2",
+    "3902dcc78b220656",
     "5e2e543bab30907a",
     "f885dc6454841b94",
     "4781d95430bf5e65",
