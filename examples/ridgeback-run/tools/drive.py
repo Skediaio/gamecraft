@@ -31,11 +31,15 @@ MAX_STEER_DEG = 36.0     # and its wheels turn at most this far
 V_MAX = 20.0             # m/s on the straights
 A_LAT = 2.4              # the sideways acceleration the driver asks of the tyres, m/s^2
 LOOK_AHEAD_M = 60.0      # how far ahead the driver reads the corners
-# In the rain the driver comes at two places of the course more slowly: the hollow's mud
-# between gates 2 and 3, and the jump before gate 5 (see `Drive.slow_zones`). Measured on
-# 2026-12-21, after run-water: through the hollow at 10 m/s the lap is won with every speed
-# at the take-off from 4.5 to 6.5 m/s, and at 6 m/s there with every speed through the hollow
-# from 8 to 20 m/s; from 7 m/s at the take-off the car lands on its side or roof in the dip.
+# In the rain the driver comes at the jump before gate 5 more slowly, from its take-off to its
+# landing (`Drive.slow_zones`, the default of `--wet-zones`): at the pace of the dry lap it
+# leaves the road in the dip after gate 4. It does not slow for the hollow's mud between gates
+# 2 and 3 any more (it did from the morning of 2026-12-21 until its afternoon: the mud of the
+# hollow soaks and loses half its strength, and the car takes its corners at 9 m/s as it asks,
+# its wheels 2 to 4 cm deep in it); `--wet-zones hollow` or `both` slows for it at
+# WET_HOLLOW_MPS, and `none` slows nowhere. Measured on 2026-12-21: with the jump at 6 m/s
+# the lap is won at every speed through the hollow from 8 to 20 m/s; from 7 m/s at the
+# take-off the car lands on its side or roof in the dip, and from 12 m/s it flies over it.
 WET_HOLLOW_MPS = 10.0     # m/s through the hollow
 WET_JUMP_MPS = 6.0        # m/s at the take-off
 
@@ -57,29 +61,32 @@ def tilt_of(pitch_deg, roll_deg):
 
 
 class Drive:
-    def __init__(self, c, track, wet=False):
+    def __init__(self, c, track, wet=False, zones="jump"):
         self.c, self.track, self.t = c, track, course.Track()
         self.inputs = []          # (throttle, steer, brake, ticks)
         self.fail = None
         self.reversing = 0        # control steps left of backing out of a wrong heading
         self.still_wrong = 0      # control steps stood still facing the wrong way
         self.wet = wet
-        self.zones = self.slow_zones() if wet else []
+        self.zones = self.slow_zones(zones) if wet else []
 
-    def slow_zones(self):
+    def slow_zones(self, which="jump"):
         """The places the driver slows for in the rain, as (distance along from, to, speed):
-        the hollow's mud and the jump from its take-off to its landing. Since run-water
-        (2026-12-21) a wheel on soaked soft ground stands on ground half as strong
-        (`SoftGround::softened`): at the lap's old pace the recorded car ran wide in the hollow,
-        and the driver as it was went off the road after the landing of the jump, so it
-        brakes for both as for a corner."""
+        the jump from its take-off to its landing, and the hollow's mud too with `which` `both`
+        or `hollow`, only the hollow with `hollow`, neither with `none`. Since run-water
+        (2026-12-21) a wheel on soaked soft ground stands on weaker ground
+        (`SoftGround::softened`: the hollow's mud loses half its strength; the gravel road is
+        firm and loses nothing). Driven with the engine in the loop on 2026-12-21, the driver
+        that slows nowhere leaves the road in the dip after gate 4 at 64.8 s; slowing for the
+        jump only it wins in 122.7 s, for the hollow only in 119.5 s (the car arrives at the
+        take-off at 12 m/s and flies over the dip), for both in 125.8 s. The jump is what
+        fails, so the jump is what it brakes for."""
         track = self.track
-        return [
-            (track.waypoint(course.MUD_WAYPOINTS[0])[1], track.waypoint(course.MUD_WAYPOINTS[1])[1],
-             WET_HOLLOW_MPS),
-            (track.s[track.nearest(*course.JUMP_TAKEOFF)], track.s[track.nearest(*course.JUMP_LANDING)],
-             WET_JUMP_MPS),
-        ]
+        hollow = (track.waypoint(course.MUD_WAYPOINTS[0])[1], track.waypoint(course.MUD_WAYPOINTS[1])[1],
+                  WET_HOLLOW_MPS)
+        jump = (track.s[track.nearest(*course.JUMP_TAKEOFF)], track.s[track.nearest(*course.JUMP_LANDING)],
+                WET_JUMP_MPS)
+        return {"both": [hollow, jump], "hollow": [hollow], "jump": [jump], "none": []}[which]
 
     def ask(self, command, **params):
         return self.c.ask(command, **params)["result"]
@@ -378,6 +385,8 @@ def main():
     ap.add_argument("--species", action="store_true", help="list the plant library's trees")
     ap.add_argument("--out")
     ap.add_argument("--wet", action="store_true")
+    ap.add_argument("--wet-zones", choices=("jump", "both", "hollow", "none"), default="jump",
+                    help="where the driver slows in the rain beyond the corners (see `Drive.slow_zones`)")
     ap.add_argument("--seconds", type=int, default=240)
     args = ap.parse_args()
     build(ROOT)
@@ -388,7 +397,7 @@ def main():
         c.close()
         return 0
     track = course.Track()
-    drive = Drive(c, track, wet=args.wet)
+    drive = Drive(c, track, wet=args.wet, zones=args.wet_zones)
     if args.jump:
         jump_shapes(c)
         c.close()

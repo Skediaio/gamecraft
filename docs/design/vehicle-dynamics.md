@@ -328,7 +328,7 @@ our own measurements, never from another engine's code, files or numbers.
     150 kPa) and the laps recorded again with the same driver, 94.0 s dry and 116.6 s in
     the rain for 95.0 and 115.5 (`decisions.md` of that date); the rain lap again on
     2026-12-21, for run-water's soaked soft ground, with the driver braking for the hollow
-    and the jump (125.8 s).
+    and the jump (125.8 s), and that afternoon for the jump only (122.7 s).
   - **As built (2026-12-09): a wet surface that dries.** One number for the whole world, the
     `wetness` of the ground in `environment` (0 dry, 1 soaked), which every wheel's share of
     its grip reads in place of the rain: the share times `1 - 0.3 wetness`, the same 0.7 at
@@ -651,13 +651,15 @@ roof for ten seconds has lost. Dry and in the rain, with a best time per weather
   ahead, the throttle held back while a wheel slips) and writes what it sent; `play` replays
   it to one state hash, natively and as wasm (`gamecraft-wasmcheck`:
   `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 94.0 s
-  dry and 125.8 s in the rain, on the car retuned on 2026-12-10 (brake bias 0.86, tyres at
+  dry and 122.7 s in the rain, on the car retuned on 2026-12-10 (brake bias 0.86, tyres at
   150 kPa: 95.0 and 115.5 on bias 0.6 and 190 kPa until then, and with a stop that dives as
   it should that car spun in the braking turn into the hollow). In the rain the driver brakes
-  for the hollow's mud and for the jump as for a corner since run-water (2026-12-21): a
-  wheel on soaked soft ground stands on ground half as strong: at the pace of the lap before
-  (116.6 s) the recorded car ran wide in the hollow, and from 7 m/s at the take-off the
-  driver's car lands on its side or roof in the dip.
+  for the jump as for a corner, 6 m/s at the take-off, since run-water (2026-12-21): a wheel
+  on the soaked mud of the hollow stands on ground half as strong and sinks 2 to 4 cm, and at
+  the dry lap's pace the driver's car leaves the road in the dip after gate 4 (the morning's
+  driver slowed for the hollow too, at 10 m/s, and took 125.8 s; with the engine in the loop
+  the hollow is taken at its corners' speed; `decisions.md` of that day). The gravel road is
+  firm and loses nothing when soaked.
 - **What the game asked of the engine**, built with it: the material and surface commands and
   a layer's `made_of`; a vehicle held at rest noticing ground that turns soft under it;
   `body.teleport {still: true}`, which a rule may run (the reset key, `decisions.md`); the
