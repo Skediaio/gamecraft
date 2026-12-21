@@ -223,6 +223,10 @@ first tick its judge was due, `apps/gamecraft/tests/kindle_late.rs`). The same d
 every path that steps a tick found no other one outside a command, and both funnels of the
 engine, a tick stepped and triggers fired, refuse to run there with a sentence that names the
 path and the depth (`design/rollback.md`, *Every tick steps inside a command*).
+2026-12-21:
+`relay_page`'s hold test gives its frames in real time; the 120 frames it gave after the long
+one stood for a frame or two and passed in 26 ms on a fast desktop, before the peer's packets
+it waited for came (5 of 5 failed there, on main too).
 
 ## M0: Foundation (done 2026-11-18)
 
