@@ -159,6 +159,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "plate-width",
             "centre-of-mass",
             "surface-dries",
+            "run-water",
             "ai-low-wall",
             "ai-relief-bound",
             "ai-report",
@@ -4015,27 +4016,31 @@ const SURFACE_DRIES_HASHES: usize = 32;
 /// roll or to pitch where it did not, and the two struts of an axle shared their load
 /// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
 /// before.
+/// Re-pinned 2026-12-20 with the water layer (`design/run-water.md`): the shower's water
+/// stands in the layer's cells from the tick the rain comes on and is in the hash while it
+/// does, so the pins move from the fourth on; the tyre's grip is the wetness's alone within
+/// the film a cell holds, so the stops are as before.
 const SURFACE_DRIES_PINS: [&str; SURFACE_DRIES_HASHES] = [
     "a0d23bc2e3d98126",
     "a142627327c0acb8",
     "08abaff13ed73563",
-    "cf332bf4adb28112",
-    "c6fea48406ff6981",
-    "d5e280deabdf1fe7",
-    "42302070d049c44c",
-    "2e0e12edb6cb5706",
-    "70b8be1f1abeee3c",
-    "7b4537237f58ed19",
-    "95634cb2d8aaf7f4",
-    "befb6ca3cd9598cc",
-    "50029edf40bf6337",
-    "e7e43909bbdd9a2a",
-    "e72bc92253534506",
-    "5f382078d2e5d266",
-    "e0c92415d2670272",
-    "182b3420cb480625",
-    "e89b77bc9a8f6efb",
-    "c65c37172882ec10",
+    "00cce3d3ec9c5429",
+    "5b2976efa8f2759a",
+    "69a138f6776123a4",
+    "0f958bc7f473d417",
+    "5388beb63fcd3571",
+    "d5e38d3708706db7",
+    "3a1ea2a598136356",
+    "a0f2f640cae1c343",
+    "0aeef225d06dde97",
+    "eb5ef102005de24c",
+    "f6ca7c23fbc663cd",
+    "7a2a4d4591dfbd41",
+    "370973fb87d112a1",
+    "93388f98161249b5",
+    "d1f5a65899309fda",
+    "5b0eede239ccbcf8",
+    "622eedadf838e8e3",
     "d33c9e3488f66d76",
     "704e881446775396",
     "8d0b9907381a7964",
@@ -4124,6 +4129,10 @@ fn the_surface_dries_scene_hashes_are_pinned_and_a_tyre_reads_the_wetness() {
     // Re-pinned 2026-12-10 with the hashes, the struts now stepped after the grip: 1.639 m,
     // 1.932 m, 1.529 m and 1.387 m, each three or four millimetres shorter; the soaked stop
     // is 1.393 times the dry one (1.391 before), still furthest, the dry one still least.
+    // Re-pinned 2026-12-20 with the water layer (design/run-water.md): its hashes, the
+    // shower's water standing in the layer's cells and in the hash from the tick the rain
+    // comes on; the readings are those of 2026-12-10 again, to the digit: within the film a
+    // cell holds the tyre's grip is the wetness's alone, so the car stops as it did.
     assert_eq!(
         &got[SURFACE_DRIES_HASHES..],
         [
@@ -4291,4 +4300,98 @@ fn the_soil_scenario_hashes_the_moved_ground_the_answers_the_document_and_the_cr
         }
         panic!("golden hash changed; pins: [\n{pins}]");
     }
+}
+
+/// The run-water scene's hashes (`scenarios::run_water`): tick 0, the spring placed, every
+/// second to tick 600, the pour, every second to tick 1200, the re-grid, tick 1260, the rain
+/// on and every second to tick 1560.
+const RUN_WATER_HASHES: usize = 32;
+const RUN_WATER_PINS: [&str; RUN_WATER_HASHES] = [
+    "fc6935767842792c",
+    "934ed2ace336a875",
+    "d91b5ef169fc2008",
+    "12db4818da1ad706",
+    "fc64c8dc0f3931bf",
+    "414798799e842d12",
+    "7762f6d47c0dd57b",
+    "0527020514f35ea5",
+    "7d4b5c2b8271e88e",
+    "607c84fd33e1f114",
+    "ca675e966bdda0a9",
+    "e94d7142cc1949a0",
+    "89f4dd17424fda9d",
+    "0005a7f3b9fd4ac9",
+    "9f080363989aa261",
+    "27900c9108bac2b0",
+    "c5d718fc31c916fc",
+    "e4b952b4412db0ed",
+    "0143af7e97772bc0",
+    "a73b7c812c4c9ef5",
+    "6daa875bfee66c11",
+    "f44711ea2e44d9e6",
+    "53b302ed0194d876",
+    "08df6c3fe15c5068",
+    "75b9b1d7c1eb82ff",
+    "b0cc844443a03fb3",
+    "4cdf2843dd13b8a6",
+    "542d7985aaf665e9",
+    "8eabeafaedc7df40",
+    "88d1be9e6b20293a",
+    "e3c90df8b16c1c22",
+    "e04ae74cf269f7fe",
+];
+
+#[test]
+fn the_run_water_scene_hashes_are_pinned_and_the_ledger_balances() {
+    let o = outcome("run-water");
+    let labels = labels(&o);
+    let mut expected: Vec<String> = Vec::new();
+    expected.push("tick 0".to_owned());
+    expected.push("spring placed".to_owned());
+    for tick in (60..=600).step_by(60) {
+        expected.push(format!("tick {tick}"));
+    }
+    expected.push("spring removed".to_owned());
+    expected.push("poured".to_owned());
+    for tick in (660..=1200).step_by(60) {
+        expected.push(format!("tick {tick}"));
+    }
+    expected.push("re-gridded".to_owned());
+    expected.push("tick 1260".to_owned());
+    expected.push("rain on".to_owned());
+    for tick in (1320..=1560).step_by(60) {
+        expected.push(format!("tick {tick}"));
+    }
+    let readings: Vec<String> = labels[RUN_WATER_HASHES..]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(&labels[..RUN_WATER_HASHES], &expected[..], "{labels:?}");
+    assert_eq!(
+        readings,
+        [
+            "cells with water on the ground at tick 1560, under the rain",
+            "cubic metres given after the spring's ten seconds and at tick 1560, thousandths",
+            "cubic metres on the ground at tick 1560, thousandths",
+            "the ledger's remainder at tick 1560 (given less all it became), thousandths of a \
+             cubic metre",
+            "cells the kept document hands on, and the cubic metres the next run takes over at \
+             tick 0, thousandths",
+        ],
+        "{readings:?}"
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(&got[..RUN_WATER_HASHES], &RUN_WATER_PINS, "{got:?}");
+    // What the scene read, pinned natively on 2026-12-20: 256 cells under the rain (16 by 16
+    // of 8 m), 10.000 m³ from the spring in its ten seconds and 15.638 m³ given by tick 1560
+    // (the spring's ten, the pour's four and 1.638 m³ of five seconds of rain over 128 m
+    // square), 15.151 m³ on the ground (half a cubic metre dried in the twenty-one seconds
+    // without rain), the ledger's remainder 0, and the kept document handing its 256 cells
+    // and the next run taking over the same 15.151 m³. `cargo xtask wasm-hash` compares
+    // the hashes with wasm's.
+    assert_eq!(
+        &got[RUN_WATER_HASHES..],
+        ["256", "10000 | 15638", "15151", "0", "256 | 15151"],
+        "{got:?}"
+    );
 }

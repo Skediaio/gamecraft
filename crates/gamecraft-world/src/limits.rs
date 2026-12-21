@@ -387,6 +387,43 @@ pub const SOIL_SETTLE_PASSES_MAX: u32 = 2048;
 /// Most pairs of neighbouring samples the slump pass looks at in one settle: about a second
 /// of work.
 pub const SOIL_SETTLE_WORK_MAX: u64 = 1 << 27;
+/// Smallest side of a cell of the runoff layer, metres (`crate::runoff`): the layer is never
+/// finer than a metre, as a finer one would hold more cells than the cap for a small site.
+pub const RUNOFF_CELL_MIN_M: f64 = 1.0;
+/// Largest side of a cell of the runoff layer, metres: the coarsest a terrain's samples are.
+pub const RUNOFF_CELL_MAX_M: f64 = 64.0;
+/// Largest index of a cell of the runoff layer on either axis.
+pub const RUNOFF_CELL_INDEX_MAX: i64 = 1 << 24;
+/// Deepest water a cell of the runoff layer keeps, metres: a flooded pit, not a lake (a lake
+/// is a `water` component).
+pub const RUNOFF_DEPTH_MAX_M: f64 = 50.0;
+/// Most cells the runoff layer keeps (`docs/design/run-water.md`, *The grid and its caps*): a
+/// square of 724 m at 4 m. Past it a new cell is refused.
+pub const RUNOFF_CELLS_MAX: usize = 32_768;
+/// Deepest the rain may fall per second at `rain` 1, metres: 3.6 m an hour, past any cloudburst.
+pub const RUNOFF_RAIN_MAX_M_PER_S: f64 = 1.0e-3;
+/// Fastest standing water may dry, metres a second: a millimetre a second empties a puddle in
+/// a minute.
+pub const RUNOFF_EVAPORATION_MAX_MPS: f64 = 1.0e-3;
+/// Most water the ground under a cell may take before it is soaked, metres of depth: a metre
+/// of soil soaked through.
+pub const RUNOFF_SOIL_STORE_MAX_M: f64 = 1.0;
+/// Most a `runoff_source` may give, cubic metres a second: a river in flood.
+pub const RUNOFF_SOURCE_RATE_MAX_M3_PER_S: f64 = 100.0;
+/// Most water one `water.pour` puts on the ground, cubic metres.
+pub const RUNOFF_POUR_MAX_M3: f64 = 1.0e6;
+
+/// The film of water a cell of the water layer holds, metres: below it water does not flow,
+/// it only soaks or dries. It is the ground being wet rather than a puddle: a tyre in no more
+/// of it keeps the wet ground's grip, to the bit, and gains no rolling resistance
+/// (`Surface::in_runoff`; `docs/design/run-water.md`, *Grip and footing*).
+pub const RUNOFF_FILM_M: f64 = 0.002;
+/// Fastest a surface takes water once soaked (`soak_mps`), metres a second: clean gravel.
+pub const SURFACE_SOAK_MAX_MPS: f64 = 1.0e-2;
+/// Smallest Manning's roughness a surface names (`manning_n`): smoother than glass.
+pub const SURFACE_MANNING_MIN_N: f64 = 0.001;
+/// Largest Manning's roughness a surface names: a dense, muddy field.
+pub const SURFACE_MANNING_MAX_N: f64 = 1.0;
 /// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,
 /// `-` and `_`).
 pub const MAX_MATERIAL_NAME_CHARS: usize = 64;

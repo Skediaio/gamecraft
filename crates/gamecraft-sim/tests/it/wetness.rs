@@ -65,6 +65,15 @@ fn with_a_character(rain: f64, wetness: Option<f64>) -> gamecraft_world::World {
     let mut world = common::flat_world(0.0);
     world.environment.rain = rain;
     world.environment.wetness = wetness;
+    // The rain wets the ground here; it does not pond: the water layer's own rain is all but
+    // turned off, so two worlds alike but for their wetness are the same world once soaked
+    // (since 2026-12-20 the rain also fills the layer's cells and the ground's store, which a
+    // world already wet and one soaked by this rain keep differently: `runoff.rs` has the
+    // layer's hash).
+    world.runoff = Some(gamecraft_world::Runoff {
+        rain_m_per_s: Some(1.0e-12),
+        ..gamecraft_world::Runoff::default()
+    });
     common::add_character(&mut world, [0.0, 0.0, 0.0]);
     world
 }

@@ -22,6 +22,7 @@ use crate::model::{
 };
 use crate::network::Network;
 use crate::prefab::{check_components, place_child, relative, same_turn};
+use crate::runoff::Runoff;
 use crate::sides::{Relation, Sides};
 use crate::soil::{SoilEntry, SoilLayer};
 use crate::sound::Sound;
@@ -79,6 +80,11 @@ pub const DOCUMENT_FORMAT: Format = Format {
 
 /// Most candidates listed in a [`WorldError::NotFound`] or [`WorldError::Ambiguous`].
 const MAX_CANDIDATES: usize = 10;
+
+/// Whether the document leaves its `runoff` section out: absent, or saying nothing.
+fn runoff_unsaid(runoff: &Option<Runoff>) -> bool {
+    runoff.as_ref().is_none_or(Runoff::is_default)
+}
 
 /// A world: terrain recipe, environment, entities and the scenario. The source of truth of a
 /// game world.
@@ -157,6 +163,11 @@ pub struct World {
     /// the running world, which the document holds only where a session kept the result of a
     /// run. `None`: no rut is kept, and the file writes none.
     pub deformation: Option<Deformation>,
+    /// Water that runs over the terrain ([`crate::runoff`], `docs/design/run-water.md`): the
+    /// layer's numbers and the water standing on the ground where nobody plays. While the
+    /// world plays the document keeps no cell of it: the layer is the running world's.
+    /// `None`: the world says nothing of it, and the file writes none.
+    pub runoff: Option<Runoff>,
     /// The sheets of the world, by name: the images of its packs cut into frames, which the
     /// `sprite` and `tilemap` components show ([`crate::sprite`]). Empty: the file writes
     /// none.
@@ -311,6 +322,10 @@ pub struct Document {
     /// the text it always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deformation: Option<Deformation>,
+    /// Absent when the world says nothing of water that runs over the terrain, so a world
+    /// without it writes the text it always wrote (`docs/design/run-water.md`).
+    #[serde(default, skip_serializing_if = "runoff_unsaid")]
+    pub runoff: Option<Runoff>,
     /// Absent when the world has no sheets, so it writes the text it always did
     /// (`docs/design/sprites.md`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -569,6 +584,7 @@ impl World {
             soils: BTreeMap::new(),
             soil: None,
             deformation: None,
+            runoff: None,
             sheets: BTreeMap::new(),
             sides: Sides::default(),
             entities: EntityMap::default(),
@@ -2615,6 +2631,37 @@ impl World {
         if let Some(deformation) = &self.deformation {
             deformation.validate("deformation")?;
         }
+        if let Some(runoff) = &self.runoff {
+            runoff.validate("runoff")?;
+            if !runoff.cells.is_empty() {
+                let Some(terrain) = &self.terrain else {
+                    return Err(Ctx::WORLD.invalid(
+                        "runoff.cells",
+                        format!("{} cells", runoff.cells.len()),
+                        "a world with no terrain keeps no water on its ground",
+                    ));
+                };
+                let (half, cell) = (terrain.size_m * 0.5, runoff.cell_size());
+                for (i, kept) in runoff.cells.iter().enumerate() {
+                    let centre = Runoff::centre_of(kept.cell, cell);
+                    if centre[0] < -half
+                        || centre[0] >= half
+                        || centre[1] < -half
+                        || centre[1] >= half
+                    {
+                        return Err(Ctx::WORLD.invalid(
+                            format!("runoff.cells[{i}].cell"),
+                            format!("{:?}", kept.cell),
+                            format!(
+                                "a cell of the terrain's square, {cell} m cells over \
+                                 {:.1} m about the origin",
+                                terrain.size_m
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
         self.check_sheets()?;
         if before.is_none_or(|b| b.sides != self.sides) {
             self.sides.validate()?;
@@ -3584,6 +3631,7 @@ impl World {
             soils: self.soils.clone(),
             soil: self.soil.clone(),
             deformation: self.deformation.clone(),
+            runoff: self.runoff.clone(),
             sheets: self.sheets.clone(),
             sides: self.sides.clone(),
             sound: self.sound.clone(),
@@ -3788,6 +3836,7 @@ impl World {
             soils: document.soils,
             soil: document.soil,
             deformation: document.deformation,
+            runoff: document.runoff,
             sheets: document.sheets,
             sides: document.sides,
             sound: document.sound,

@@ -440,6 +440,9 @@ impl GameView {
         // Where the wheels of the run left ruts in soft ground, as the layer stands now.
         self.renderer
             .set_ruts(game.session().live().map(|sim| (sim.ruts(), sim.tick())));
+        // The water on the ground and where it is soaked, as the layer stands now.
+        self.renderer
+            .set_runoff(game.session().live().and_then(|sim| sim.runoff_view()));
         let (lamps, look) = game.lamps();
         self.renderer.set_lamps(&lamps);
         self.renderer.set_lamp_look(look);

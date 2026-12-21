@@ -69,6 +69,7 @@ binary_id(=gamecraft-render::helmet_look) |
 binary_id(=gamecraft-render::reticle) |
 binary_id(=gamecraft-render::rig_check) |
 binary_id(=gamecraft-render::ruts) |
+binary_id(=gamecraft-render::runoff) |
 binary_id(=gamecraft-render::shadow_in_the_air) |
 binary_id(=gamecraft-render::soil_chunks) |
 binary_id(=gamecraft-render::ssao) |

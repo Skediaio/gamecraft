@@ -2242,6 +2242,16 @@ const WORKER_FIELDS: &[Field] = &[
     ),
 ];
 
+const RUNOFF_SOURCE_FIELDS: &[Field] = &[field(
+    "rate_m3_per_s",
+    "number",
+    Some("m3/s"),
+    "Required. How much water comes out onto the ground under the entity, above 0 and at \
+         most 100: a fire hose gives 0.05, a tank truck emptying 1, a burst main 5. While the \
+         world plays the water runs downhill over the terrain, gathers in puddles, soaks in \
+         and dries (design/run-water.md).",
+)];
+
 const KINDS: &[Kind] = &[
     Kind {
         kind: "shape",
@@ -2764,6 +2774,17 @@ const KINDS: &[Kind] = &[
         fields: LOAD_FIELDS,
         minimal: || json!({"type": "load", "volume_m3": 1, "soil": "earth"}),
         example: || json!({"type": "load", "volume_m3": 2.5, "soil": "sand", "mass_kg": 4000.0}),
+    },
+    Kind {
+        kind: "runoff_source",
+        summary: "A source of water that runs over the terrain (design/run-water.md): while \
+                  the world plays, water comes out of the entity onto the ground under it, \
+                  wherever it stands, and runs downhill, gathers in puddles, soaks in and dries. \
+                  water.source places one; water.pour puts a volume on the ground at once; \
+                  query.water_depth says what stands there.",
+        fields: RUNOFF_SOURCE_FIELDS,
+        minimal: || json!({"type": "runoff_source", "rate_m3_per_s": 20.0}),
+        example: || json!({"type": "runoff_source", "rate_m3_per_s": 0.05}),
     },
 ];
 

@@ -603,6 +603,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::surface_dries,
     },
     Scenario {
+        name: "run-water",
+        run: scenarios::run_water,
+    },
+    Scenario {
         name: "ai-low-wall",
         run: scenarios::ai_low_wall,
     },

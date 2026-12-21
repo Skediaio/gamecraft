@@ -238,6 +238,7 @@ pub struct Registration {
 /// Every command module's list. A new module of commands is one more line here.
 const MODULES: &[&[Registration]] = &[
     crate::world_cmds::SPECS,
+    crate::runoff_cmds::SPECS,
     crate::clock_cmds::SPECS,
     crate::record_cmds::SPECS,
     crate::report_cmds::SPECS,
@@ -889,6 +890,19 @@ impl Session {
         match &self.live {
             Some(sim) => sim.rut_depth_at(x, z),
             None => self.document.rut_depth_at(x, z),
+        }
+    }
+
+    /// The water on the ground at `x`, `z` of the current world: how deep it stands and how
+    /// soaked the ground under it is, metres and 0 to 1 (0, 0 where none and dry). Of the
+    /// running world's layer while the world plays, else of the document's `runoff.cells`.
+    pub fn current_runoff(&self, x: f64, z: f64) -> (f64, f64) {
+        match &self.live {
+            Some(sim) => (sim.runoff().depth_at(x, z), sim.runoff().wetness_at(x, z)),
+            None => match &self.document.runoff {
+                Some(runoff) => (runoff.depth_at(x, z), runoff.wetness_at(x, z)),
+                None => (0.0, 0.0),
+            },
         }
     }
 

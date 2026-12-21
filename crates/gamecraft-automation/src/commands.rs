@@ -2077,6 +2077,7 @@ impl Host {
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),
             ruts: self.live_ruts(),
+            runoff: self.live_runoff(),
             hands: self.live_hands(),
             lamps: std::collections::BTreeMap::new(),
             lamp_look: None,
@@ -2158,6 +2159,12 @@ impl Host {
     /// skinned on the canonical skeleton; nothing when nothing plays.
     /// The ruts the wheels of the run left in soft ground, as the layer stands; `None` when
     /// nothing plays or no wheel sank.
+    /// The water on the ground and where it is soaked, as the layer stands; `None` when
+    /// nothing plays or nothing stands.
+    pub(crate) fn live_runoff(&self) -> Option<std::sync::Arc<gamecraft_sim::RunoffView>> {
+        self.session.live().and_then(|sim| sim.runoff_view())
+    }
+
     pub(crate) fn live_ruts(&self) -> Option<gamecraft_sim::Ruts> {
         self.session
             .live()
@@ -2797,6 +2804,7 @@ impl Host {
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),
             ruts: self.live_ruts(),
+            runoff: self.live_runoff(),
             hands: self.live_hands(),
             lamps,
             lamp_look,

@@ -535,6 +535,7 @@ impl Host {
             wheels: Vec::new(),
             mounts: Vec::new(),
             ruts: None,
+            runoff: None,
             hands: Default::default(),
             lamps: Default::default(),
             lamp_look: None,

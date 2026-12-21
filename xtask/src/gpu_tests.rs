@@ -184,6 +184,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "reticle", 106),
     gpu("gamecraft-render", "rig_check", 17),
     gpu("gamecraft-render", "ruts", 55),
+    gpu("gamecraft-render", "runoff", 60),
     gpu("gamecraft-render", "shadow_in_the_air", 55),
     // Five pictures of 640x480 over a 400 m site and two whole builds of it: an estimate at
     // the others'.

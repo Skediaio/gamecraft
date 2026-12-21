@@ -132,6 +132,7 @@
 //! a water, whatever the range. A world without water sees as it did, to the bit.
 //! `docs/design/water.md`, *Sight under water*.
 
+use crate::runoff::Runoff;
 use gamecraft_world::{EntityId, UnderWater, WaterArea, World, depth_at, under_water};
 
 /// Up to this depth of water, metres, a character walks as fast as on dry land (knee-deep).
@@ -164,6 +165,34 @@ pub(crate) struct Waters {
 }
 
 impl Waters {
+    /// How deep the water is at (`x`, `z`) over the ground `ground` (`None`: dry): the deeper
+    /// of the water areas' ([`Waters::depth_at`]) and the water on the ground's
+    /// ([`Runoff::depth_above`]): what a character wades in. An associated function: it
+    /// needs no areas of its own.
+    pub(crate) fn depth_with(
+        water: &Waters,
+        runoff: &Runoff,
+        x: f64,
+        z: f64,
+        ground: f64,
+    ) -> Option<f64> {
+        let areas = water.depth_at(x, z, ground);
+        if runoff.is_empty() {
+            return areas;
+        }
+        let on_ground = runoff.depth_above(x, z, ground);
+        if on_ground > 0.0 {
+            Some(areas.map_or(on_ground, |depth| depth.max(on_ground)))
+        } else {
+            areas
+        }
+    }
+
+    /// The areas as they stand, for what else reads them (the runoff layer).
+    pub(crate) fn areas(&self) -> &[WaterArea] {
+        &self.areas
+    }
+
     /// The water areas of `world`.
     pub(crate) fn of(world: &World) -> Waters {
         Waters {

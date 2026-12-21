@@ -18,8 +18,10 @@ use crate::limits::{
     MAX_MATERIAL_NAME_CHARS, SOFT_COHESION_MAX_PA, SOFT_FRICTION_ANGLE_MAX_DEG, SOFT_K_C_MIN_PA,
     SOFT_K_PHI_MIN_PA, SOFT_MODULUS_MAX_PA, SOFT_RECOVERY_MAX_MPS, SOFT_SINKAGE_EXPONENT_MAX,
     SOFT_SINKAGE_EXPONENT_MIN, SOFT_SLIP_SINKAGE_MAX_M, SURFACE_FRICTION_MAX,
-    SURFACE_ROLLING_RESISTANCE_MAX,
+    SURFACE_MANNING_MAX_N, SURFACE_MANNING_MIN_N, SURFACE_ROLLING_RESISTANCE_MAX,
+    SURFACE_SOAK_MAX_MPS,
 };
+use crate::runoff::SOIL_SOFTENING;
 use crate::{World, WorldError, material::is_material_name};
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +55,29 @@ pub struct Surface {
     /// ([`crate::deformation`]). Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soft: Option<SoftGround>,
+    /// How fast the ground takes water once it is soaked, metres a second (`soak_mps`;
+    /// `docs/design/run-water.md`, *Soak and dry*): what a puddle drains into the ground at
+    /// its slowest. Asphalt, concrete and ice take nothing; gravel and sand 0.0001, the
+    /// engine's default 0.000015, mud 0.000005. 0 to [`SURFACE_SOAK_MAX_MPS`]. Left out: the
+    /// engine's row for the name, else [`SURFACE_SOAK_DEFAULT_MPS`]. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soak_mps: Option<f64>,
+    /// Manning's roughness of a sheet of water over the ground (`manning_n`): how fast water
+    /// runs off it, as `(1/n) h^(5/3) sqrt(slope)` has it. Asphalt 0.012, gravel 0.025, grass
+    /// 0.15, a ploughed field 0.2. [`SURFACE_MANNING_MIN_N`] to [`SURFACE_MANNING_MAX_N`].
+    /// Left out: the engine's row for the name, else [`SURFACE_MANNING_DEFAULT_N`]. Not written
+    /// when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manning_n: Option<f64>,
 }
+
+/// How fast a surface takes water once soaked where neither it nor the engine's row for its
+/// material says, metres a second: a loam, on the game's clock (a puddle 5 cm deep drains
+/// into it in half an hour).
+pub const SURFACE_SOAK_DEFAULT_MPS: f64 = 1.5e-5;
+/// Manning's roughness of a sheet over a surface where neither it nor the engine's row for its
+/// material says.
+pub const SURFACE_MANNING_DEFAULT_N: f64 = 0.05;
 
 fn one() -> f64 {
     1.0
@@ -298,6 +322,30 @@ impl SoftGround {
         )?;
         Ok(())
     }
+
+    /// The same ground wetted to `wetness` (0 to 1) by a cell of the runoff layer
+    /// (`docs/design/run-water.md`, *Grip and footing*): its two moduli and its cohesion times
+    /// `1 - SOIL_SOFTENING * wetness`, half as strong soaked, as wet soil is. The sinkage
+    /// exponent, the angle of internal friction, the slip sinkage and the recovery are the
+    /// same: a wet clay lets a wheel in deeper and holds it less. A wetness that is not
+    /// finite or is negative weakens nothing; one past 1 soaks it.
+    pub fn softened(self, wetness: f64) -> SoftGround {
+        let wetness = if wetness.is_finite() {
+            wetness.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let share = 1.0 - SOIL_SOFTENING * wetness;
+        SoftGround {
+            n: self.n,
+            k_c_pa: self.k_c_pa * share,
+            k_phi_pa: self.k_phi_pa * share,
+            cohesion_pa: self.cohesion_pa * share,
+            friction_angle_deg: self.friction_angle_deg,
+            slip_sinkage_m: self.slip_sinkage_m,
+            recovery_mps: self.recovery_mps,
+        }
+    }
 }
 
 impl Surface {
@@ -307,6 +355,8 @@ impl Surface {
         friction: 1.0,
         rolling_resistance: None,
         soft: None,
+        soak_mps: None,
+        manning_n: None,
     };
 
     /// A surface of a share `friction` and no rolling resistance of its own.
@@ -315,6 +365,8 @@ impl Surface {
             friction,
             rolling_resistance: None,
             soft: None,
+            soak_mps: None,
+            manning_n: None,
         }
     }
 
@@ -325,6 +377,26 @@ impl Surface {
             friction,
             rolling_resistance: Some(rolling_resistance),
             soft: Some(ground),
+            soak_mps: None,
+            manning_n: None,
+        }
+    }
+
+    /// A soft surface that says how it takes water: [`Surface::soft`] with `soak_mps` and
+    /// `manning_n`.
+    pub const fn soaking(
+        friction: f64,
+        rolling_resistance: f64,
+        ground: SoftGround,
+        soak_mps: f64,
+        manning_n: f64,
+    ) -> Surface {
+        Surface {
+            friction,
+            rolling_resistance: Some(rolling_resistance),
+            soft: Some(ground),
+            soak_mps: Some(soak_mps),
+            manning_n: Some(manning_n),
         }
     }
 
@@ -332,6 +404,12 @@ impl Surface {
     /// (`vehicle-dynamics-research.md`, *2.7*, after Gillespie 1992, chapter 4, and Wong 2008,
     /// chapter 3): `None` for any other name. Wet asphalt is dry asphalt on soaked ground, which
     /// the simulation reads from the environment ([`crate::Environment::ground_wetness`]).
+    /// The rows say too how fast the ground takes water once soaked and how rough a sheet of
+    /// water finds it (`docs/design/run-water.md`, *Grip and footing*): asphalt, concrete and
+    /// ice take nothing, so any rain ponds on them; gravel and sand take a shower as it falls;
+    /// the roughness is Manning's `n` as Engman lists it for overland flow (*Roughness
+    /// coefficients for routing surface runoff*, 1986: concrete 0.011, bare sand 0.010, a
+    /// gravelled surface 0.012, sparse vegetation 0.20).
     ///
     /// Mud, deep mud, sand, a ploughed field and snow are soft ([`Surface::soft`]): a wheel
     /// sinks into them and leaves a rut, and their rolling resistance is what a wheel in a
@@ -345,26 +423,36 @@ impl Surface {
                 friction: 1.0,
                 rolling_resistance: Some(0.012),
                 soft: None,
+                soak_mps: Some(0.0),
+                manning_n: Some(0.012),
             },
             "gravel" => Surface {
                 friction: 0.6,
                 rolling_resistance: Some(0.025),
                 soft: None,
+                soak_mps: Some(1.0e-4),
+                manning_n: Some(0.025),
             },
             "grass" => Surface {
                 friction: 0.45,
                 rolling_resistance: Some(0.065),
                 soft: None,
+                soak_mps: Some(1.5e-5),
+                manning_n: Some(0.15),
             },
-            "mud" => Surface::soft(0.6, 0.02, SoftGround::MUD),
-            "deep_mud" => Surface::soft(0.8, 0.03, SoftGround::DEEP_MUD),
-            "sand" => Surface::soft(0.55, 0.02, SoftGround::SAND),
-            "ploughed_field" => Surface::soft(0.75, 0.02, SoftGround::PLOUGHED_FIELD),
-            "snow" => Surface::soft(0.4, 0.015, SoftGround::SNOW),
+            "mud" => Surface::soaking(0.6, 0.02, SoftGround::MUD, 5.0e-6, 0.10),
+            "deep_mud" => Surface::soaking(0.8, 0.03, SoftGround::DEEP_MUD, 2.0e-6, 0.12),
+            "sand" => Surface::soaking(0.55, 0.02, SoftGround::SAND, 1.0e-4, 0.020),
+            "ploughed_field" => {
+                Surface::soaking(0.75, 0.02, SoftGround::PLOUGHED_FIELD, 2.0e-5, 0.20)
+            }
+            "snow" => Surface::soaking(0.4, 0.015, SoftGround::SNOW, 1.0e-5, 0.030),
             "ice" => Surface {
                 friction: 0.1,
                 rolling_resistance: Some(0.01),
                 soft: None,
+                soak_mps: Some(0.0),
+                manning_n: Some(0.010),
             },
             _ => return None,
         };
@@ -385,6 +473,8 @@ impl Surface {
             friction: self.friction * (1.0 - RAIN_GRIP_LOSS * wetness),
             rolling_resistance: self.rolling_resistance,
             soft: self.soft,
+            soak_mps: self.soak_mps,
+            manning_n: self.manning_n,
         }
     }
 
@@ -412,6 +502,24 @@ impl Surface {
         }
         if let Some(soft) = &self.soft {
             soft.validate(ctx, &format!("{at}.soft"))?;
+        }
+        if let Some(soak) = self.soak_mps {
+            ctx.range(
+                format!("{at}.soak_mps"),
+                soak,
+                0.0,
+                SURFACE_SOAK_MAX_MPS,
+                "",
+            )?;
+        }
+        if let Some(n) = self.manning_n {
+            ctx.range(
+                format!("{at}.manning_n"),
+                n,
+                SURFACE_MANNING_MIN_N,
+                SURFACE_MANNING_MAX_N,
+                "",
+            )?;
         }
         Ok(())
     }

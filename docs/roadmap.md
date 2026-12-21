@@ -2884,8 +2884,8 @@ Later examples, each for what the first five do not test (the order follows the 
     haul gravel to a crusher), earn money and buy better machines: a wheel loader, a dumper, an
     excavator and a dozer. The ground stays as the players leave it. An original game of our own,
     its name, look, map and machines ours. Tests ground that is moved, machines with working
-    tools, water that runs and saving a changed world. Not built yet. The engine work comes
-    first, each step a capability in its general form with closed-form oracles:
+    tools, water that runs and saving a changed world. The game is not built yet; the engine
+    work comes first, each step a capability in its general form with closed-form oracles:
     1. ~~**Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
        the volume is carried (in a bucket, a bed) and set down as a pile that settles to its
        angle of repose; the volume taken equals the volume set down (an oracle), the change is
@@ -2910,8 +2910,16 @@ Later examples, each for what the first five do not test (the order follows the 
        boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
        joints and vehicles that exist, the tool's contact with the ground calling step 1, and
        the load's mass on the vehicle's dynamics.
-    3. **Water that runs** (M3): water that flows downhill over the terrain into puddles and
-       ponds and wets the ground, which changes grip (the surfaces table) and how soil behaves.
+    3. ~~**Water that runs** (M3): water that flows downhill over the terrain into puddles and
+       ponds and wets the ground, which changes grip (the surfaces table) and how soil
+       behaves.~~ Done 2026-12-20 (`design/run-water.md`): a layer of storage cells over the
+       height field, state of the running world, stepped every third tick; water from a source
+       (`water.source`), a pour (`water.pour`) or the rain runs downhill, gathers in puddles,
+       soaks in, dries, and a tyre's grip, the rolling resistance and the soft ground's
+       strength follow it (`vehicle.inspect`, `query.water_depth`, `query.ground_height`);
+       the `run-water` scene is bit-equal natively and in wasm. Not yet: the picture of it
+       where a host draws no water layer, a current in a puddle, water in a moved terrain's
+       new hollows following a deformation at once (it reads the ground again on a change).
     4. **Felling and breaking** (M4): a tree that is cut falls as a body; a rock broken into
        pieces.
     5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.

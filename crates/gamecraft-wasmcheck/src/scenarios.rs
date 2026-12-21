@@ -13993,7 +13993,8 @@ pub fn surface_dries(hashes: &mut Hashes) -> Result<(), String> {
     hashes.push(("problems".to_owned(), readings.problems.join(" | ")));
     // What the scene promises, or the hashes say nothing: the ground wetted by a fifth in a
     // second, was listed only where it was not as wet as the rain, gave a dry tyre all its
-    // grip and a soaked one seven tenths, stopped the car furthest on soaked ground, least on
+    // grip and a soaked one seven tenths less the standing rain, stopped the car furthest on
+    // soaked ground, least on
     // dry ground and in between while it wets and half dry, and nothing went wrong.
     if (wetness_after_a_second - 0.2).abs() >= 1e-9 {
         return Err(format!(
@@ -14010,9 +14011,12 @@ pub fn surface_dries(hashes: &mut Hashes) -> Result<(), String> {
     if (dry.1 - 1.0).abs() >= 1e-9 {
         return Err(format!("a tyre on dry ground has grip {}, not 1", dry.1));
     }
-    if (soaked.1 - 0.7).abs() >= 1e-9 {
+    // Seven tenths, less the hundredth the rain standing on the asphalt costs at the most
+    // (the water layer, design/run-water.md: a soaked ground is not a dry one, and the shower
+    // of the scene ponds on it a tenth of a millimetre).
+    if !(0.69..=0.7).contains(&soaked.1) {
         return Err(format!(
-            "a tyre on soaked ground has grip {}, not 0.7",
+            "a tyre on soaked ground has grip {}, not 0.7 less the standing rain",
             soaked.1
         ));
     }
@@ -14040,6 +14044,217 @@ pub fn surface_dries(hashes: &mut Hashes) -> Result<(), String> {
             "the surface-dries scene has problems: {:?}",
             readings.problems
         ));
+    }
+    Ok(())
+}
+
+/// The seed of the run-water scene.
+const RUN_WATER_SEED: u64 = 0x5255_4E57_4154_4531;
+/// The side of the run-water scene's terrain, metres.
+const RUN_WATER_SIZE_M: f64 = 128.0;
+/// How long the spring of the run-water scene gives a cubic metre a second, in ticks.
+const RUN_WATER_SPRING_TICKS: u64 = 600;
+
+/// The run-water scene (`docs/design/run-water.md`): flat asphalt, 128 m square in cells of
+/// 4 m, no rain. A spring gives a cubic metre a second for ten seconds and is removed; 4 m³
+/// is poured 20 m east of the origin; the cells are re-gridded to 8 m; the rain comes on for
+/// five seconds and every cell of the terrain ponds; the run is kept, and the next takes the
+/// document's cells. The state hash at tick 0, after each command and every second (32); the
+/// readings at the end: how many cells hold water, the cubic metres given and on the ground,
+/// thousandths of a cubic metre, the ledger's remainder (given less everything it became: zero
+/// to a thousandth), and what the kept document hands the next run.
+///
+/// This is the oracle that the layer gives the same bits on every target: the sweep's order,
+/// the flow's square root and the pour's arithmetic all meet here.
+pub fn run_water(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("run-water", RUN_WATER_SEED);
+    world.terrain = Some(Terrain {
+        size_m: RUN_WATER_SIZE_M,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    if let Some(terrain) = world.terrain.as_mut() {
+        terrain.material = Some("asphalt".to_owned());
+    }
+    world.materials.insert(
+        "asphalt".to_owned(),
+        gamecraft_world::Material {
+            resistance_mpa: 5.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            spall: None,
+            wear: None,
+            effect: None,
+        },
+    );
+    world.environment.rain = 0.0;
+    world
+        .validate()
+        .map_err(|e| format!("the run-water scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let ledger = |play: &mut Play<'_>| -> Result<Value, String> {
+        run(
+            play.session_mut(),
+            "query.water_depth",
+            &json!({"ledger": true}),
+        )
+        .map(|mut answer| {
+            answer
+                .get_mut("ledger")
+                .map(Value::take)
+                .unwrap_or(Value::Null)
+        })
+    };
+    let spring = run(
+        play.session_mut(),
+        "water.source",
+        &json!({"at": [-30.0, 0.0], "rate_m3_per_s": 1.0, "name": "Spring"}),
+    )?;
+    if spring.get("rate_m3_per_s").and_then(Value::as_f64) != Some(1.0) {
+        return Err(format!("the spring is not placed as asked: {spring}"));
+    }
+    play.mark("spring placed")?;
+    play.play_to(RUN_WATER_SPRING_TICKS)?;
+    let after_the_spring = ledger(&mut play)?;
+    // The spring leaves the world: no more water comes from it.
+    let spring = spring
+        .get("entity")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| format!("water.source does not say the entity: {spring}"))?;
+    run(play.session_mut(), "entity.remove", &json!({"id": spring}))?;
+    play.mark("spring removed")?;
+    run(
+        play.session_mut(),
+        "water.pour",
+        &json!({"at": [20.0, 0.0], "volume_m3": 4.0}),
+    )?;
+    play.mark("poured")?;
+    play.play_to(2 * RUN_WATER_SPRING_TICKS)?;
+    run(play.session_mut(), "runoff.set", &json!({"cell_m": 8.0}))?;
+    play.mark("re-gridded")?;
+    play.play_to(2 * RUN_WATER_SPRING_TICKS + CHECKPOINT_TICKS)?;
+    run(play.session_mut(), "environment.set", &json!({"rain": 1.0}))?;
+    play.mark("rain on")?;
+    play.play_to(2 * RUN_WATER_SPRING_TICKS + 6 * CHECKPOINT_TICKS)?;
+    let depth = run(
+        play.session_mut(),
+        "query.water_depth",
+        &json!({"ledger": true}),
+    )?;
+    let cells = depth
+        .get("cells")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "query.water_depth does not say how many cells hold water".to_owned())?;
+    let ledger = depth
+        .get("ledger")
+        .cloned()
+        .ok_or_else(|| "query.water_depth does not say the ledger".to_owned())?;
+    let m3 = |field: &str| -> Result<f64, String> {
+        ledger
+            .get(field)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the ledger does not say {field}: {ledger}"))
+    };
+    let given = m3("given_m3")?;
+    let on_grid = play
+        .session
+        .live()
+        .map(|sim| sim.runoff().on_grid_m3())
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    let rest = given
+        - on_grid
+        - m3("soaked_m3")?
+        - m3("percolated_m3")?
+        - m3("evaporated_m3")?
+        - m3("spilled_m3")?
+        - m3("refused_m3")?;
+    // The run is kept: the document keeps the cells, and the next run takes them.
+    run(play.session_mut(), "sim.stop", &json!({"keep": true}))?;
+    let kept = play
+        .session
+        .document()
+        .runoff
+        .as_ref()
+        .map(|runoff| runoff.cells.len())
+        .ok_or_else(|| "the kept document has no runoff section".to_owned())?;
+    run(play.session_mut(), "sim.start", &json!({}))?;
+    let taken = play
+        .session
+        .live()
+        .map(|sim| sim.runoff().on_grid_m3())
+        .ok_or_else(|| "the simulation did not start again".to_owned())?;
+    drop(play);
+    hashes.push((
+        "cells with water on the ground at tick 1560, under the rain".to_owned(),
+        cells.to_string(),
+    ));
+    hashes.push((
+        "cubic metres given after the spring's ten seconds and at tick 1560, thousandths"
+            .to_owned(),
+        format!(
+            "{} | {}",
+            thousandths(
+                after_the_spring
+                    .get("given_m3")
+                    .and_then(Value::as_f64)
+                    .ok_or("the ledger after the spring does not say given_m3")?,
+            ),
+            thousandths(given)
+        ),
+    ));
+    hashes.push((
+        "cubic metres on the ground at tick 1560, thousandths".to_owned(),
+        thousandths(on_grid),
+    ));
+    hashes.push((
+        "the ledger's remainder at tick 1560 (given less all it became), thousandths of a \
+         cubic metre"
+            .to_owned(),
+        thousandths(rest),
+    ));
+    hashes.push((
+        "cells the kept document hands on, and the cubic metres the next run takes over at \
+         tick 0, thousandths"
+            .to_owned(),
+        format!("{kept} | {}", thousandths(taken)),
+    ));
+    // What the scene promises, or the hashes say nothing: the spring gave its ten cubic metres
+    // (to a step) and no more once removed; asphalt takes nothing and the shower ponds on
+    // every cell of the terrain (16 by 16 of 8 m); the ledger balances to a thousandth, and
+    // the kept water is the next run's.
+    let spring_given = after_the_spring
+        .get("given_m3")
+        .and_then(Value::as_f64)
+        .ok_or("the ledger after the spring does not say given_m3")?;
+    if (spring_given - 10.0).abs() >= 0.06 {
+        return Err(format!(
+            "the spring gave {spring_given} m³ in ten seconds, not 10"
+        ));
+    }
+    if cells != 256 {
+        return Err(format!("{cells} cells hold water under the rain, not 256"));
+    }
+    if !(0.75 * given..given).contains(&on_grid) {
+        return Err(format!(
+            "{on_grid} m³ are on the ground at tick 1560: not most of the {given} m³ given, \
+             less what dried"
+        ));
+    }
+    if rest.abs() >= 1e-3 {
+        return Err(format!(
+            "the ledger is out by {rest} m³: given {given}, on the ground {on_grid}, {ledger}"
+        ));
+    }
+    if (taken - on_grid).abs() >= 1e-9 {
+        return Err(format!(
+            "the next run took over {taken} m³, not the {on_grid} m³ the document kept"
+        ));
+    }
+    if kept != 256 {
+        return Err(format!("the kept document has {kept} cells, not 256"));
     }
     Ok(())
 }

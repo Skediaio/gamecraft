@@ -832,7 +832,8 @@ fn ground_height_on_flat_and_noise_terrain_and_without_ground() {
 
     let none = json!({"x": 500.0, "z": 0.0, "height_m": null, "normal": null, "slope_deg": null,
                       "surface": null, "water_level_m": null, "water_depth_m": null,
-                      "water_flow_mps": null, "rut_depth_m": null, "material": null});
+                      "water_flow_mps": null, "rut_depth_m": null, "runoff_depth_m": null,
+                      "runoff_wetness": null, "material": null});
     assert_eq!(
         s.run("query.ground_height", &json!({"x": 500, "z": 0}))
             .unwrap(),
@@ -1160,7 +1161,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "worker",
             "sprite",
             "tilemap",
-            "load"
+            "load",
+            "runoff_source",
         ]
     );
     for c in list {

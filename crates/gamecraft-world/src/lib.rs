@@ -163,6 +163,7 @@ pub mod resident;
 pub mod ring_mount;
 pub mod river;
 pub mod road;
+pub mod runoff;
 mod scale;
 mod scenario;
 pub mod sculpt;
@@ -330,6 +331,12 @@ pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
     RoadProfile, RoadRuts, RoadUv, RoadWall, RoadWear, RutBand, free_road_tier, raycast_roads,
     retier_roads, road_neighbours,
+};
+pub use runoff::{
+    CHEZY_PER_MANNING, CellState, EVAPORATION_MPS_DEFAULT, MANNING_REFERENCE_M, MUD_AT,
+    RAIN_M_PER_S_DEFAULT, RUNOFF_CELL_DEFAULT_M, Runoff, RunoffCell, RunoffSource,
+    SOIL_STORE_M_DEFAULT, STANDING_GRIP_DEPTH_M, STANDING_GRIP_LOSS, STANDING_ROLLING,
+    STANDING_ROLLING_DEPTH_M, WET_AT, cell_state,
 };
 pub use scale::Scale;
 pub use scenario::{

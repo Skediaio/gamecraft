@@ -137,11 +137,14 @@ pub enum Component {
     /// A load of soil the entity carries: how much, of which soil, and what it weighs
     /// (`load.rs`, `docs/design/soil.md`). Filled by `soil.take` and emptied by `soil.put`.
     Load(SoilLoad),
+    /// A source of water that runs over the terrain (`docs/design/run-water.md`): water
+    /// comes out of the entity onto the ground under it while the world plays.
+    RunoffSource(crate::runoff::RunoffSource),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 39] = [
+    pub const KINDS: [&'static str; 40] = [
         "shape",
         "plant",
         "character",
@@ -181,6 +184,7 @@ impl Component {
         "sprite",
         "tilemap",
         "load",
+        "runoff_source",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
@@ -188,7 +192,7 @@ impl Component {
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
     /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite`,
-    /// `tilemap` or `load`),
+    /// `tilemap`, `load` or `runoff_source`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -231,6 +235,7 @@ impl Component {
             Component::Sprite(_) => "sprite",
             Component::TileMap(_) => "tilemap",
             Component::Load(_) => "load",
+            Component::RunoffSource(_) => "runoff_source",
         }
     }
 
@@ -276,6 +281,7 @@ impl Component {
             Component::Sprite(s) => s.validate(ctx),
             Component::TileMap(t) => t.validate(ctx),
             Component::Load(l) => l.validate(ctx),
+            Component::RunoffSource(source) => source.validate(ctx, "runoff_source"),
         }
     }
 }
