@@ -2757,6 +2757,21 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "load", "volume_m3": 1, "soil": "earth"}),
         example: || json!({"type": "load", "volume_m3": 2.5, "soil": "sand", "mass_kg": 4000.0}),
     },
+    Kind {
+        kind: "tool",
+        summary: "A bucket or a blade on the entity's rigid body (`design/soil.md`, *Tools*): \
+                  its cutting edge, the two ends of a line in the entity's own frame. While \
+                  the world plays each tick cuts the ground under the edge's way down to the \
+                  edge, as far as the joints' drives the body hangs from can push; a bucket \
+                  keeps what it cuts as its `load`, up to `capacity_m3`, and lets it go when it \
+                  tilts past `dump_deg`; a blade sets what it cuts down ahead of itself. A \
+                  bucket pushed into rock stalls. tool.add adds one, tool.set changes it, \
+                  tool.remove takes it off, tool.inspect reads what it met. Only on an entity \
+                  with a `body`.",
+        fields: TOOL_FIELDS,
+        minimal: || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]]}),
+        example: || json!({"type": "tool", "kind": "blade", "edge": [[-1.2, 0, -0.6], [1.2, 0, -0.6]]}),
+    },
 ];
 
 /// An example of a component, as the catalog lists it.
@@ -2767,6 +2782,14 @@ type Example = fn() -> Value;
 /// prism's outline and height to its kind), one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
 /// component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
+    // A bucket's capacity and dump angle are not a blade's, whose kind is written: one
+    // example of each.
+    (
+        "tool",
+        &[
+            || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "capacity_m3": 0.8, "dump_deg": 95}),
+        ],
+    ),
     // A burst is not a standing effect's, but the field is the component's: what a material's
     // effect or effect.burst takes.
     (
@@ -3300,6 +3323,40 @@ const LOAD_FIELDS: &[Field] = &[
         Some("kg"),
         "What it weighs, above 0. Left out: the soil's density_kg_m3 times volume_m3. A load \
          soil.take filled keeps the mass of what it took, a mix.",
+    ),
+];
+
+const TOOL_FIELDS: &[Field] = &[
+    field(
+        "kind",
+        "string",
+        None,
+        "`bucket` or `blade`. Default bucket. A bucket holds what it cuts and dumps it past \
+         `dump_deg`; a blade sets what it cuts down ahead of itself, as a ridge. Written only \
+         when it is a blade.",
+    ),
+    field(
+        "edge",
+        "[[x, y, z], [x, y, z]]",
+        Some("m"),
+        "Required. The two ends of the cutting edge, each in metres from the entity's base \
+         along its own axes (x right, y up, z back); 0.05 to 16 m apart, such as [[-0.6, 0, \
+         0.6], [0.6, 0, 0.6]] for a 1.2 m bucket whose edge is at the front of its bottom.",
+    ),
+    field(
+        "capacity_m3",
+        "number",
+        Some("m3"),
+        "What a bucket holds, above 0 and at most 1e4. Default 1. Past it the edge pushes \
+         what it cuts ahead, as a blade does. Not for a blade. Written only when it is set.",
+    ),
+    field(
+        "dump_deg",
+        "number",
+        Some("deg"),
+        "How far a bucket tilts before it lets its load go, in degrees between its own up and \
+         the world's: above 0 and at most 180. Default 100. Not for a blade. Written only \
+         when it is not the default.",
     ),
 ];
 

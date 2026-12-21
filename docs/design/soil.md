@@ -56,8 +56,8 @@ public tables', rounded: angles of repose as Wikipedia's *Angle of repose* lists
 sand, crushed stone, dry clay, soil and snow; dry bulk densities as Wikipedia's *Bulk density*
 gives the range of a mineral soil (1.0 to 1.6 g/cm³) and of one rich in organic matter (below
 1.0). The resistance to cutting is a penetrometer reading (the pressure a cone meets, MPa), an
-estimate in the range the agricultural literature gives for loose to compacted ground; nothing
-reads it in this step (tools are step 2).
+estimate in the range the agricultural literature gives for loose to compacted ground; a
+tool's edge meets it as the ground's resistance to being cut (*Tools*).
 
 | Soil | `density_kg_m3` | `repose_deg` | `cut_resistance_mpa` | `layer` |
 |---|---|---|---|---|
@@ -97,10 +97,11 @@ world gives, and *what the taken ground weighed* for a load a command filled: a 
 what it took soil by soil, the load takes the soil the most was taken of and keeps the mass of
 the mix (a mixed load is homogenised to its main soil by volume).
 
-**Mass is read, nothing more, in this step**: a rigid body's mass is its own plus the mass of
-its load (`colliders.rs`, as an additional mass, so a load that comes and goes moves a body's
-mass without making its collider again), and a vehicle's chassis is its body, so a loaded
-truck weighs what it carries. A change that only changed an entity's `load` keeps the body
+**Mass is read**: a rigid body's mass is its own plus the mass of its load (since 2026-12-21,
+`Physics::weigh`: an additional mass on the body, so a load that comes and goes moves a body's
+mass without making its collider again; weighed at every take-over and, for what a tool
+fills, every tick), and a vehicle's chassis is its body, so a loaded truck weighs what it
+carries. A change that only changed an entity's `load` keeps the body
 flying (`Sim::sync_rigids`): loading a wagon on the move does not stop it. A character's
 carried mass (`World::carried_mass_kg`) counts a load too, so a barrow one pushes is heavy.
 
@@ -247,6 +248,93 @@ between two ticks, as `terrain.sculpt` does.
   uploads nothing. The dug picture is a whole rebuild's within two levels a channel
   (`tests/soil_chunks.rs`).
 
+## Tools
+
+*Decided 2026-12-21, step 2b.* A **tool** is a component of an entity with a rigid body
+(`gamecraft_world::Tool`; `tool.add`, `tool.set`, `tool.remove`): a cutting **edge**, the two
+ends of a straight line in the entity's own frame (0.05 to 16 m apart; for a 1 m bucket whose
+edge runs along the front of its bottom, `[[-0.5, 0, -0.5], [0.5, 0, -0.5]]`), and what it
+does with the ground it meets. A `bucket` keeps what it cuts as its `load`, up to
+`capacity_m3` (1 m³ left out, at most 1e4), and lets it go once it tilts past `dump_deg` (100
+left out: the angle between its own up and the world's); a `blade` keeps nothing. Every field
+has a default, a unit, bounds and an error that names it; a world holds at most `MAX_TOOLS`
+(1024) tools. The mechanism is general: any pack's bucket, blade or ripper is an edge, a kind
+and two numbers.
+
+The running world's side is `gamecraft-sim`'s `tools` (`design/physics.md`, *Tools on
+bodies*). Each tick, before the physics steps, for every tool in id order:
+
+- **Who moves the edge.** While a drive of the chain the body hangs from is asked to move, the
+  edge goes the way the drives send it together; else, when the body the chain ends at (a
+  machine driving, a falling body) carries the edge along, it goes as that body does; else,
+  in a chain drives hold, it stands still. A chain without a drive goes as it is carried or
+  as it falls.
+- **Cut.** The edge cuts the samples of its *way*: the band it moves through this tick, the
+  face one cell before it and the floor under the body's footprint a cell out (so the ground
+  is flat under the body's sides: the mesh rises from a sample to its neighbour, and a tool
+  whose sides stand where the rise begins is wedged into its trench). Loose soil on the way
+  goes first, then the firm ground, each sample down to the edge's own height, by
+  `soil_lower`. The volume of a tick is what stands above the edge on the way; whether it may
+  be cut at all is the rule below. A tool that stands still has the face before its *facing*
+  cut too, within what it can push with, so a bucket's box neither rides up the ground its
+  edge has not passed nor chafes against it while it stands in it.
+- **The ground pushes back.** What the edge meets is the soil's `cut_resistance_mpa` over
+  the edge's length by the depth of its way below the ground (read at the edge and one cell
+  beyond the face; loose soil counts for a sixth). What the tool can push with is read from
+  the chain of joints it hangs from, kinematically: each actuated joint's torque (force)
+  limit over the moment arm (axis share) with which it moves the edge's midpoint along the
+  way, and the least of them. Within it the way is cut. Above it nothing is cut, the
+  actuators are told to hold and the tool is **stalled** after a quarter of a second: a bucket
+  pushed into rock stalls, one in sand goes through. The joint's impulse is not read instead:
+  a cutting edge has no contact to read once the ground ahead of it is cut. A chain no drive
+  moves along the way (a blade on a body that falls or is carried) is pushed back by the
+  resistance, or by what stops it in a tick, whichever is less; a chain its actuators drive is
+  not pushed (`design/physics.md`, *Tools on bodies*: the solver's motors take a steady force
+  badly).
+- **Where the soil goes.** A bucket's cut goes into its `load`: volume, mass (the taken
+  ground's) and soil (the most taken, as a take's), kept in the document and hashed. Past its
+  capacity, and for a blade, the cut is set down half a cell beyond the farthest the way
+  reaches, as a ridge as wide as the way; the next settle stands it at the soil's angle of
+  repose, and the volume is conserved.
+- **Dumping.** A bucket tilted past its dump angle puts a thirtieth of its load down each
+  tick for half a second, with `soil_put` under its opening; the volume set down is the volume
+  carried, to the rounding of the layer (exact, in the tests).
+- **The load's mass** is added to the body (`Physics::weigh`), so a boom feels the bucket
+  fill: a bucket that takes 0.06 m³ of sand raises the boom's hinge by 2 m × 96 kg × g.
+- **The ground follows.** What was set down is settled over the cells round it, and the
+  ground a tick moved is rebuilt in place (`World::reground_soil`: bit-identical to a whole
+  rebuild), the terrain collider made again.
+- **The hash** carries what each tool keeps (how long it stalled, its load) and the soil
+  layer, under a mark of its own, only while there is a tool: every pinned hash of a world
+  without tools stayed.
+- **Nothing is hidden.** `tool.inspect {entity}` and `sim.state`'s `tools` say where the edge
+  is, how it moves and tilts, how deep its way lies, what it met and what it could push with,
+  whether it is held or stalled, and what the last tick cut, carried, pushed and dumped;
+  `entity.get` shows the component and the `load` as any other.
+
+**Oracles** (`gamecraft-sim`'s `tests/it/tools.rs`, on sand of 2.5 MPa at cells of 25 cm; a
+1 m tray on a slider at 0.2 m/s): sand passes (a 5 cm cut, 125 kN met, under a 500 kN slider)
+and rock stalls (15 times its capacity: nothing cut, the tray 9 nm from where it stood after
+five seconds); a drive of half the resistance's strength is held too, from its first tick; a
+bucket of 0.06 m³ fills in its first tick, keeps exactly that and pushes the rest on while it
+digs 0.25 m³ more; a blade pushes a ridge whose samples stand at the sand's angle (no two
+neighbours further apart than their distance times the tangent, plus half a percent) with an
+apex under half a metre; the ground a blade moved over 240 ticks is what a whole rebuild makes,
+sample for sample; a body weighs its load (a boom of 300 kg with a 100 kg bucket reads 4905
+N·m at its hinge at rest, and 1884 N·m more once the bucket holds 0.06 m³ of sand: within a
+tenth); a bucket tilted past its angle lets 0.3 m³ go at 0.01 m³ a tick and the heap is the
+load to a nanocubic metre, a cone at its foot; a bucket that digs, curls and dumps conserves
+volume at each of 200 ticks; the hash follows the tools and only them.
+
+**Not here yet.** A bucket's load is one soil (a mix's main one, as a take's). Teeth, wear,
+a tool's own weight class. A tool's cut is decided by the drives' limits, not by the force
+they happen to give this tick (an actuator near its stall is as strong as one at rest). The
+ground's push is not put on a chain its actuators drive: the actuators hold, and the joint's
+`load` does not show what the edge met. A boom's actuator that sinks under a load near its
+limit takes its bucket down with it, and the bucket digs deeper as it goes
+(`design/physics.md`, *Tools on bodies*). Cohesion, layers of ground, compaction and water
+stay below.
+
 ## Oracles
 
 - **Conservation.** A take's `volume_m3` is the volume the layer lost; the load's is the same
@@ -276,8 +364,8 @@ between two ticks, as `terrain.sculpt` does.
   would settle it: a terrain for the capsules apart from the tiles, or internal edges fixed
   across shapes in the library.
 - **A dig under a prism on the ground** builds the scene whole (above), walls and all.
-- **Cohesion.** A cut in clay stands as dug and a heap of wet sand is as loose as dry. A
-  soil's `cut_resistance_mpa` is data for the tools of step 2; nothing reads it.
+- **Cohesion.** A cut in clay stands as dug and a heap of wet sand is as loose as dry: a
+  soil's `cut_resistance_mpa` is the one number a tool's edge meets.
 - **Layers of ground.** Topsoil over clay over rock: a sample of the firm ground is one soil,
   whatever was cut away above it.
 - **Compaction and wetting.** Soil that was dug is loose (the heap's bulk density is the

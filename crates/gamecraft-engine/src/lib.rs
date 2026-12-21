@@ -127,6 +127,7 @@ mod terrain_bake_cmds;
 mod terrain_cmds;
 mod throw_cmds;
 mod timer_cmds;
+mod tool_cmds;
 mod triggers;
 pub mod ui_cmds;
 mod vehicle_cmds;

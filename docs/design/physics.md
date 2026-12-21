@@ -1031,8 +1031,9 @@ speed of the document or an actuator that goes where input sends it.
   and `body.assembly` carries the crate through all three. Before the ramp the same orders
   threw the crate (2026-12-20).
 - **Open.** A kept world's actuators start again at 0 where the bodies then stand (as every
-  joint's zero pose is not in the document). Digging, the soil an actuator's tool meets, is a
-  decision for after soil lands (`docs/roadmap.md`). And a limitation of the library's
+  joint's zero pose is not in the document). The soil a tool on an actuator's body meets is
+  *Tools on bodies* below (2026-12-21), with what was found there about a hinge under a load
+  near its limit. And a limitation of the library's
   motors, the document's `motor` as much as an actuator: the motor counts the two bodies of
   its own joint only, so a body that carries a heavier one *bolted* to it behind a second
   (fixed) joint does not come up to speed: a 150 kg arm with a 400 kg blade bolted to its
@@ -1041,6 +1042,74 @@ speed of the document or an actuator that goes where input sends it.
   welded into its arm). Weld the pair into one body, or hang the load on a hinge, as a real
   bucket or shovel hangs; whether the solver can count what is bolted behind a joint is the
   library's question (`docs/decisions.md`).
+
+### Tools on bodies (2026-12-21)
+
+A tool is a cutting edge on a rigid body (`docs/design/soil.md`, *Tools*: the component, the
+commands and the oracles). This is the physics of it, `gamecraft-sim`'s `tools`, which runs
+each tick before the physics steps, after the actuators are told their speeds and before the
+bodies are stepped.
+
+- **Who moves the edge.** The edge is a segment of the body, so it moves as the body does;
+  what decides whether it digs is *who* moves it, and that is read from the chain of joints
+  the body hangs from (`World::actuator_head`, at most 32 links), not from the solver's
+  velocities alone: (1) while a drive of the chain is asked to move (an actuator whose axis
+  is not zero, or a motor), the edge goes the way the drives send it together, each drive's
+  commanded speed through its joint's kinematics (a hinge's turn of the edge about its axis
+  through its anchor, a slider's axis); (2) else, when the body the chain ends at (the head:
+  a machine driving, a falling body) accounts for more than a tenth of the edge's measured
+  speed, it goes as that body does; (3) else, in a chain drives hold, it stands still: what
+  the solver reads of such a chain's speed is its settling (a boom gives a few millimetres
+  under a load), and taken for a way it finds capacity the chain has not (found 2026-12-21:
+  a bucket at rest under a boom was held by its own settling and the boom, told to hold, sank
+  until its edge had dug 20 cm). A chain without a drive goes as it is carried or as it
+  falls, by what is measured.
+- **The resistance** is the soil's `cut_resistance_mpa` over the edge's length by the depth of
+  the edge below the ground, read along the edge and on a line one cell beyond the face (the
+  ground the face is about to reach); loose soil on the way counts for a sixth, for it is
+  broken already.
+- **The capacity** is what the chain can push with along the way, read from the drives'
+  limits and the chain's kinematics: for every actuated joint, its torque (force) limit over
+  the moment arm with which a unit of its own motion moves the edge's midpoint along the way,
+  and the least of them. Not the joint's impulse and not a contact impulse: a cutting edge
+  has no contact once the ground ahead of it is cut, and a joint's impulse says what the
+  load *was*, not what the drive *can* hold. So the cut is decided by the drive's limit,
+  whatever it gives this tick.
+- **Cut or hold.** Within the capacity the way is cut and the body's collider meets ground
+  already lowered to the edge. Above it nothing is cut, every actuated joint that moves the
+  edge along the way is told to hold (its motor's target 0, its commanded speed 0, so the
+  actuator's controller does not drive it on), and the tool is *stalled* after a quarter of a
+  second. **The ground's push is not put on the body** when its chain's drives move it: they
+  are told to hold or to go on. A steady force on a joint driven to a speed is not taken well
+  by the solver's velocity motors: a push of nine tenths of a slider's limit against a 50 kg
+  body on it (450 kN of 500 kN) drove the body *forward* at 7 m/s, the motor reading exactly
+  the push (measured 2026-12-21); a tenth under the limit, an equilibrium nothing holds, made
+  the edge creep back and forth. Gravity's own kick is 0.04 m/s a substep on any body and is
+  taken; 37 m/s is not. A chain no drive moves along the way is pushed back with the
+  resistance, or what stops the chain in a tick from its speed (at least 1 m/s when it stands
+  on a free slider), whichever is less: a blade that falls into the ground is stopped by its
+  momentum, a blade carried by a machine loads the machine.
+- **The load's mass** is an additional mass on the body (`Physics::weigh`, the library's
+  `set_additional_mass`, which scales the inertia with it): the assembly is heavier by it and
+  a joint above carries it (a hinge reads a hanging bucket's load to the newton-metre while
+  it holds). It is set at every take-over for every dynamic body and every tick a tool's load
+  changes. A force at a point over one step is `Physics::push_at` (the push back above).
+- **The hash.** What each tool keeps and the soil layer are hashed under a mark of the
+  tool's own, only while there is one.
+- **Found on the way, and open** (for the actuators' owner; all with a boom of 300 kg hinged
+  to the world at one end, its actuator's limit 40 000 N·m): a slow actuator, 2 degrees a
+  second, rests 2.09 degrees below its start under the boom's own weight, and a quick one, 30
+  degrees a second as the tests' actuators are, at 0.00; at rest a hinge reads its load exactly
+  up to some way under its limit (a bucket of 420 kg at 2 m: 11 181 N·m read, 11 183 looked
+  for) and above it (640 kg: 17 462) the boom sinks to -4.42 degrees whatever the load, the
+  island sleeps there and the reading is worth little (-5607). So a boom that holds a bucket
+  digging under it takes the bucket down when the load grows past that share, and the bucket
+  digs deeper as it goes; the tests keep a boom's load under it. A box of a jointed chain
+  resting *exactly on* the terrain surface is not held still in the solver's first ticks (a
+  bucket on a slider under a boom's end was 1.68 m away after one tick, the same with its box
+  5 cm under the surface); the same box 5 cm up is (a world-anchored slider on the same box
+  is, buried or not). The excavator's bucket hangs clear of the ground it cuts by the length
+  of its teeth.
 
 ### Vehicles (2026-12-05; the wheel model of step 1, 2026-12-04)
 

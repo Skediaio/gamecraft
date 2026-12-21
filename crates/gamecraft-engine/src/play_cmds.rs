@@ -2709,6 +2709,13 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     {
         map.insert("actuators".into(), Value::Array(loose_actuators));
     }
+    // The tools, only where there is one, for the same reason.
+    let tools = crate::tool_cmds::tools_json(sim);
+    if !tools.is_empty()
+        && let Some(map) = answer.as_object_mut()
+    {
+        map.insert("tools".into(), Value::Array(tools));
+    }
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         // Only where the ground is not as wet as it rains: a world of steady rain keeps the
         // answer, and so the hash of its text, that it always had.
