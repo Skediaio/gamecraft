@@ -636,3 +636,92 @@ fn run_ok(s: &mut Session, command: &str, params: Value) {
     s.run(command, &params)
         .unwrap_or_else(|e| panic!("{command} {params}: {e}"));
 }
+
+/// A number variable of the running world.
+fn var_number(s: &Session, name: &str) -> f64 {
+    match s.current_world().vars.get(name) {
+        Some(gamecraft_world::VarValue::Number(v)) => *v,
+        other => panic!("variable {name}: {other:?}"),
+    }
+}
+
+/// A rule reads what a carrier holds and the loose soil lying in a disc (`load`,
+/// `loose_soil`, 2026-12-21): what a game's jobs need to judge a heap tipped at a place and
+/// to show a machine's load, read from the world and not from a counter of its own.
+#[test]
+fn expressions_read_a_load_and_the_loose_soil_in_a_disc() {
+    let mut s = flat();
+    run_ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Barrow", "at": [0, 0], "components": [
+            {"type": "load", "volume_m3": 0.5, "soil": "sand"}]}),
+    );
+    run_ok(&mut s, "entity.add", json!({"name": "Post", "at": [4, 4]}));
+    run_ok(
+        &mut s,
+        "soil.put",
+        json!({"at": [20, -10], "volume_m3": 12, "soil": "sand", "spread_m": 2}),
+    );
+    run_ok(&mut s, "sim.start", json!({}));
+    run_ok(&mut s, "var.set", json!({"name": "go", "value": 0}));
+    run_ok(
+        &mut s,
+        "trigger.add",
+        json!({"id": "read", "when": {"event": "var", "name": "go"}, "once": false, "do": [
+            {"command": "var.set", "params": {"name": "held",
+             "value": {"expr": "load(\"Barrow\")"}}},
+            {"command": "var.set", "params": {"name": "none",
+             "value": {"expr": "load(\"Post\")"}}},
+            {"command": "var.set", "params": {"name": "heap",
+             "value": {"expr": "loose_soil(20, -10, 30)"}}},
+            {"command": "var.set", "params": {"name": "half",
+             "value": {"expr": "loose_soil(20.0, -10, 1)"}}},
+            {"command": "var.set", "params": {"name": "away",
+             "value": {"expr": "loose_soil(-40, 40, 10)"}}}
+        ]}),
+    );
+    run_ok(&mut s, "var.set", json!({"name": "go", "value": 1}));
+    run_ok(&mut s, "sim.step", json!({"ticks": 1}));
+    assert_eq!(var_number(&s, "held"), 0.5);
+    assert_eq!(var_number(&s, "none"), 0.0);
+    // The whole heap lies within 30 m: what the layer holds, to the rounding of the sums.
+    let layer = s.run("soil.inspect", &json!({})).unwrap();
+    let fill = number(&layer, "fill_m3");
+    assert!(fill > 11.9, "{layer}");
+    assert!((var_number(&s, "heap") - fill).abs() < 1e-9, "{layer}");
+    // A disc of 1 m (the middle sample) holds part of it, and one far away nothing.
+    let half = var_number(&s, "half");
+    assert!(half > 0.0 && half < fill, "{half} of {fill}");
+    assert_eq!(var_number(&s, "away"), 0.0);
+    // A radius below 0 or a point that is not a number is an error that names it.
+    run_ok(
+        &mut s,
+        "trigger.add",
+        json!({"id": "bad", "when": {"event": "var", "name": "go"}, "once": false, "do": [
+            {"command": "var.set", "params": {"name": "bad",
+             "value": {"expr": "loose_soil(0, 0, -1)"}}}]}),
+    );
+    run_ok(
+        &mut s,
+        "trigger.add",
+        json!({"id": "worse", "when": {"event": "var", "name": "go"}, "once": false, "do": [
+            {"command": "var.set", "params": {"name": "worse",
+             "value": {"expr": "loose_soil(0, \"north\", 5)"}}}]}),
+    );
+    run_ok(&mut s, "var.set", json!({"name": "go", "value": 2}));
+    run_ok(&mut s, "sim.step", json!({"ticks": 1}));
+    let state = s.run("sim.state", &json!({"hash": false})).unwrap();
+    let errors: Vec<String> = state["trigger_errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["error"].as_str().unwrap().to_string())
+        .collect();
+    assert!(errors.iter().any(|e| e.contains("radius_m")), "{errors:?}");
+    assert!(
+        errors.iter().any(|e| e.contains("`z` is a number")),
+        "{errors:?}"
+    );
+    run_ok(&mut s, "sim.stop", json!({"keep": false}));
+}

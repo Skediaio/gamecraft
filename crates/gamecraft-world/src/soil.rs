@@ -1330,6 +1330,44 @@ impl World {
         }))
     }
 
+    /// The loose soil lying within `radius_m` of the point `[x, z]`, cubic metres: the sum,
+    /// over the samples of the layer whose point lies in the disc (its edge included), of the
+    /// area a sample owns times the loose soil on it as it lies (less where wheels compacted
+    /// it), as [`World::soil_volumes`] sums the whole layer. 0 without a terrain or a layer.
+    /// A point or a radius that is not a finite number, or a radius below 0, is refused.
+    pub fn loose_soil_within(&self, x: f64, z: f64, radius_m: f64) -> Result<f64, WorldError> {
+        if !(x.is_finite() && z.is_finite()) {
+            return Err(Ctx::WORLD.invalid(
+                "point",
+                format!("[{x}, {z}]"),
+                "the point is two finite numbers, metres, such as [0, 0]",
+            ));
+        }
+        if !(radius_m.is_finite() && radius_m >= 0.0) {
+            return Err(Ctx::WORLD.invalid(
+                "radius_m",
+                radius_m,
+                "the radius is a finite number of metres, 0 or more, such as 10",
+            ));
+        }
+        let (Some(terrain), Some(layer)) = (&self.terrain, &self.soil) else {
+            return Ok(0.0);
+        };
+        let grid = terrain.grid()?;
+        let reach = radius_m * radius_m;
+        let mut volume = 0.0;
+        for s in layer.iter() {
+            let [col, row] = s.at;
+            let dx = grid.min[0] + f64::from(col) * grid.cell - x;
+            let dz = grid.min[1] + f64::from(row) * grid.cell - z;
+            if dx * dx + dz * dz <= reach {
+                volume +=
+                    SoilLayer::node_area(&grid, col as usize, row as usize) * positive(s.fill_m);
+            }
+        }
+        Ok(volume)
+    }
+
     /// The tiles `[x, z]` over the moved samples, with the ring round them, in order; empty
     /// without a terrain or a layer.
     pub fn soil_tiles(&self) -> Result<Vec<[usize; 2]>, WorldError> {

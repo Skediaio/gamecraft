@@ -123,6 +123,11 @@ moves in the air the picture shows), `count("tag")` (the characters with the tag
   an entity without a body and while nobody plays), `tilt(e)` (how far it leans from upright, in
   degrees: 0 upright, 90 on its side, 180 upside down), `facing(e)` (the way its front
   points as `[x, y, z]`, a vector of length 1: `[0, 0, -1]` points north, `[1, 0, 0]` east),
+  `load(e)` (since 2026-12-21: the cubic metres of soil the entity's `load` holds, a
+  bucket's or a dumper body's; 0 when it holds none) and `loose_soil(x, z, radius_m)` (the
+  cubic metres of loose soil lying on the ground within `radius_m` of `[x, z]`, as the soil
+  layer has it: a heap tipped there; `soil.md`, *Where the moved soil lives*; 0 on a world
+  without terrain, an error for a radius below 0 or a number that is not finite),
   `record("name")` (since 2026-12-07: the value of a record of the player's runs beside the
   world, `design/records.md`; an error when there is none) and `has_record("name")` (1 when
   it is there, 0 when it is not) read the running
