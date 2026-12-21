@@ -433,6 +433,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::hydraulics,
     },
     Scenario {
+        name: "tool-dig",
+        run: scenarios::tool_dig,
+    },
+    Scenario {
         name: "vehicle-drivetrain",
         run: scenarios::vehicle_drivetrain,
     },

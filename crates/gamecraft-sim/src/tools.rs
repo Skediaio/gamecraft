@@ -1,0 +1,1640 @@
+//! Tools (`docs/design/soil.md`, *Tools*): the cutting edges that dig ground while the world
+//! plays.
+//!
+//! A **tool** is data of the entity ([`gamecraft_world::Tool`]: its cutting edge in the
+//! entity's own frame, a bucket or a blade, what it holds and when it lets it go); this
+//! module is the running world's side of it. Each tick, before the physics steps, in id order:
+//!
+//! - **Who moves the edge.** The edge is where the entity's body has it. While a drive of
+//!   the chain it hangs from is going somewhere (an actuator with an axis or with a target
+//!   it has not reached, a motor), the edge goes the way the drives together send it: their
+//!   commanded speeds through the chain's kinematics. Else, when the body the chain ends at
+//!   (a machine driving, a falling body)
+//!   carries the edge along, it goes as that body does. Else, in a chain drives hold, the
+//!   edge stands still: what the solver reads of such a chain's speed is its settling, not a
+//!   way. A chain without a drive goes as it is carried or as it falls, by what is measured.
+//! - **The way.** Its *way* is the ground it is about to pass over: the band from where its
+//!   edge was to where the edge ends the tick (cut to where the edge began left a bucket
+//!   pushing into each tick's floor), the strip one cell ahead of it at the edge's height,
+//!   the face before the body and the floor under it. Every sample of the soil layer's grid
+//!   on the way that stands above the lowest of these is cut down to it
+//!   ([`gamecraft_world::World::soil_lower`]): loose soil first, then the firm ground. The
+//!   face is cut before the body's collider reaches it, so a bucket's box neither rides up
+//!   the ground its edge has not passed nor chafes against it while the tool stands in it.
+//!   The floor under the body is the body's own bottom: for a box, the lowest point of its
+//!   downward faces straight over each sample ([`box_floor`]), a cell beyond the sides of a
+//!   face that lies near level, so the mesh does not rise into them (cut to the edge's
+//!   height, a block as deep as its edge took 3.2 m³ for one scoop). A tool that moves
+//!   cuts [`TOOL_CUT_CLEARANCE_M`] under what is in the ground, and only there: an edge
+//!   scraping the very floor it cut rang on its hinge. A tool that stands still has the face
+//!   before its *facing* (from the body's base toward the middle of its edge) for its way:
+//!   the ground yields where the edge has sunk, within what the tool can push with, and
+//!   nothing more.
+//! - **The resistance.** What the edge meets is the soil's resistance to cutting as a
+//!   pressure over the edge: `cut_resistance_mpa` times the edge's length times the depth
+//!   of the deepest point of its way below the ground. The depth is read where the edge is
+//!   itself and one cell beyond the face, the ground the face is about to reach (the loose
+//!   soil where any lies, else the soil of the firm ground): a tool in the trench it made
+//!   meets the depth it is cutting through, tick after tick, not only on the ticks a sample
+//!   of the grid comes within its face.
+//! - **The capacity.** What moves the edge is the chain of joints it hangs from, read
+//!   through the kinematics of that chain as the drive's limits seen at the edge: for every
+//!   actuated joint, the moment arm of the edge's midpoint about a hinge's axis (or a
+//!   slider's axis share along the way) turns its torque or force limit into a force at the
+//!   edge, and together they are what the tool can push with along its way: a drive going
+//!   somewhere pushes along the way only when its own motion is, and one holding its place
+//!   with all it has. The joint's
+//!   contact impulse is not read instead: a cutting edge has no contact to read once the
+//!   ground ahead of it is cut, and every tool hangs from its machine through joints.
+//! - **Cut or hold.** Resistance within the capacity: the way is cut. Above it: nothing is
+//!   cut, the actuators of the chain are commanded to hold where they are, and the tool is
+//!   **stalled** ([`ToolRead::stalled`]): rock stalls a bucket that sand lets pass. The
+//!   ground's push is not put on a chain its actuators drive: they are told to hold or to
+//!   go on, and a steady force on a joint driven to a speed is not taken well (a push of
+//!   nine tenths of a slider's limit drove a 50 kg body on it forward at 7 m/s). A tool no
+//!   drive moves along its way (a blade on a body that falls or is carried) is held by its
+//!   chain's momentum: its push back is the resistance, or what stops the chain in a tick,
+//!   whichever is less.
+//! - **What becomes of the ground.** A bucket keeps what it cuts as its `load`, up to its
+//!   capacity; past it, and for a blade, the soil is set down one cell ahead of the face, as
+//!   a ridge the tool pushes. A full bucket digs no more: the face before it is left, and
+//!   while its edge and its body still make room for themselves (a curl that goes on, a
+//!   lift out of the trench) what they take is a ridge before it, as a blade's. A bucket tilted past its dump angle lets its load go over
+//!   [`TOOL_DUMP_TICKS`], under its opening. A body weighs its load
+//!   ([`crate::physics::Physics::weigh`]): a full bucket raises the boom's torque.
+//! - **The ground follows.** What was set down is settled over the cells round it, so a
+//!   ridge and a heap stand at their angle of repose; the ground a tick moved is rebuilt in
+//!   place ([`gamecraft_world::World::reground_soil`]) and the terrain collider made again.
+//! - **Nothing is hidden**: [`Sim::tool`] and [`Sim::tools`] say of each tool where its edge
+//!   is, how deep its way lies below the ground, what it met, what it could push with,
+//!   whether it is stalled, and what it cut, carried, pushed and dumped in the last tick.
+//! - **The hash.** Under a mark of its own, only while there is a tool: what each keeps
+//!   (how long it stalled, its load) and the soil layer as it stands, which a world without
+//!   tools hashes as it did before they existed.
+
+use gamecraft_math::{
+    DQuat, DVec3, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg_signed,
+};
+use gamecraft_world::joint::JointKind;
+use gamecraft_world::limits::ACTUATOR_CHAIN_MAX;
+use gamecraft_world::{Component, Entity, EntityId, Footprint, Ground, Soil, SoilLoad};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::physics::{Pose, Velocity};
+use crate::{DT, Sim, settle_soil};
+
+/// Marks what the tools keep in the state hash, written only while there is one.
+pub const HASH_MARK_TOOLS: u64 = 0x7001_7001_70D1_0001;
+
+/// Below this speed, metres per second, an edge is taken to stand still: it has no way and
+/// cuts nothing; it meets only what it is buried in. A body at rest is not exactly still.
+pub const TOOL_STILL_MPS: f64 = 0.002;
+
+/// How far ahead of its end-of-tick position an edge's way reaches, in cells: one, so the
+/// ground the edge is about to meet is cut to it before the body's collider reaches it.
+pub const TOOL_LOOKAHEAD_CELLS: f64 = 1.0;
+
+/// Most points along an edge its own burial is read at.
+pub const TOOL_EDGE_SAMPLES_MAX: usize = 64;
+
+/// Least moment arm of the edge about a joint's axis, metres, and least share of a slider's
+/// axis along the way, for a joint to take part in the motion: below it the joint does not
+/// move the edge along its way and neither limits nor drives it.
+pub const TOOL_ARM_MIN: f64 = 1e-3;
+
+/// The share of an edge's speed the body the chain ends at (the head: a machine driving, a
+/// falling body) may account for at most, for the tool to be held to its chain's capacity:
+/// a tool the head carries along its way, within this tenth of its speed, is held by the
+/// chain's momentum alone.
+pub const TOOL_DRIVEN_MIN_SHARE: f64 = 0.1;
+
+/// How far from its target an actuator of a hinge may be, degrees, for the tool it moves to
+/// count as holding still: nearer than that it arrives along its braking curve, and what is
+/// asked of it from then on is its droop alone.
+pub const TOOL_DRIVE_ARRIVED_DEG: f64 = 0.5;
+
+/// [`TOOL_DRIVE_ARRIVED_DEG`] for a slider, metres.
+pub const TOOL_DRIVE_ARRIVED_M: f64 = 0.005;
+
+/// How much lower than the edge a moving tool cuts the ground before it, metres: soil fails
+/// a little under a cutting edge, and an edge that scrapes the very floor it cut drags on
+/// it (a bucket at the end of its curl rang on its hinge, its actuator's droop estimate
+/// growing under the friction until it swung 2 degrees past its target; 2026-12-21). Enough
+/// for a tick of a tool that descends 2 cm a tick. A tool at rest cuts to its edge and its
+/// body's own bottom: it settles into the ground by this much once, not tick after tick.
+pub const TOOL_CUT_CLEARANCE_M: f64 = 0.02;
+
+/// The most a chain no actuator drives is kicked back along its way in a tick by what its
+/// edge met, metres per second, when it stood still: a tool that falls or is carried into
+/// the ground is stopped by its momentum, and one that rests on a free slider is pushed off
+/// it at no more than this.
+pub const TOOL_FREE_KICK_MPS: f64 = 1.0;
+
+/// Over how many ticks a bucket lets its load go once it tilts past its dump angle: half a
+/// second, so a heap forms as it falls.
+pub const TOOL_DUMP_TICKS: f64 = 30.0;
+
+/// The share of its depth that loose soil lying on the way counts for in what the edge
+/// meets: it is broken already, and is pushed, not cut. A sixth.
+pub const TOOL_LOOSE_RESISTANCE_SHARE: f64 = 1.0 / 6.0;
+
+/// Least depth of a way worth cutting, metres: less is the play of a body in its joints
+/// (a held tool bobs by a fraction of a millimetre), not ground the edge has come into.
+pub const TOOL_CUT_MIN_M: f64 = 1e-3;
+
+/// How many cells round what a tick set down the slump pass runs: a ridge's or a heap's
+/// slope at an angle of repose stands within it.
+pub const TOOL_SETTLE_RING_CELLS: f64 = 3.0;
+
+/// On the ground's plane, this close to the border of the way is in it.
+const ON_THE_EDGE_M: f64 = 1e-9;
+
+/// A tool as the last step left it ([`Sim::tool`]). Readings: they follow from the bodies'
+/// poses, the ground and the layer, and are not hashed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolRead {
+    /// The entity whose tool it is.
+    pub entity: EntityId,
+    /// `bucket` or `blade`.
+    pub kind: &'static str,
+    /// The cutting edge in the world: its two ends, metres.
+    pub edge: [[f64; 3]; 2],
+    /// How fast the edge moves, metres per second: the mean of its two ends.
+    pub motion_mps: f64,
+    /// How far the tool is tilted from upright, degrees: between its own up and the world's.
+    pub tilt_deg: f64,
+    /// How deep the deepest point of the edge's way lies below the ground, metres; 0 while
+    /// the edge is above the ground and stands still.
+    pub depth_m: f64,
+    /// What the edge meets along its way, newtons: the soil's resistance to cutting over the
+    /// edge's length and the depth; 0 while there is nothing to cut.
+    pub resistance_n: f64,
+    /// The most the actuators of the tool's chain can push with along its way, newtons;
+    /// `None` for a tool no actuator moves along it.
+    pub capacity_n: Option<f64>,
+    /// Whether the ground held the tool this tick: it met more than its chain can push
+    /// through, or the ground ahead could not take what it would set down.
+    pub held: bool,
+    /// Whether the tool is stalled: held for [`crate::actuators::STALL_TICKS`] ticks in a row.
+    pub stalled: bool,
+    /// Ticks in a row the tool has been held.
+    pub stall_ticks: u32,
+    /// What the tick cut, cubic metres.
+    pub cut_m3: f64,
+    /// Of it, what went into the bucket, cubic metres.
+    pub carried_m3: f64,
+    /// Of it, what was set down ahead of the tool as a ridge, cubic metres.
+    pub pushed_m3: f64,
+    /// What the bucket let go this tick, cubic metres.
+    pub dumped_m3: f64,
+    /// What the bucket holds, cubic metres, and what it may hold.
+    pub load_m3: f64,
+    pub capacity_m3: f64,
+}
+
+/// What the simulation keeps of a tool from one tick to the next: in the state hash under
+/// [`HASH_MARK_TOOLS`] with the tool's load and the soil layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Kept {
+    /// Ticks in a row the ground held it.
+    pub stall_ticks: u16,
+    /// The unit vector it last moved along: the way it pushes while it stands still.
+    pub way: Option<[f64; 3]>,
+    /// What a bucket lets go each tick while it dumps, cubic metres; `None` while it dumps
+    /// nothing.
+    pub dumping: Option<f64>,
+    /// The last tick's readings.
+    pub read: Option<ToolRead>,
+}
+
+impl ToolRead {
+    /// The reading of a tool `entity` carries that has done nothing: its edge at `edge` in
+    /// the world, holding `load_m3`.
+    fn at_rest(
+        entity: EntityId,
+        tool: &gamecraft_world::Tool,
+        edge: [[f64; 3]; 2],
+        load_m3: f64,
+    ) -> ToolRead {
+        ToolRead {
+            entity,
+            kind: tool.kind.name(),
+            edge,
+            motion_mps: 0.0,
+            tilt_deg: 0.0,
+            depth_m: 0.0,
+            resistance_n: 0.0,
+            capacity_n: None,
+            held: false,
+            stalled: false,
+            stall_ticks: 0,
+            cut_m3: 0.0,
+            carried_m3: 0.0,
+            pushed_m3: 0.0,
+            dumped_m3: 0.0,
+            load_m3,
+            capacity_m3: tool.capacity_m3(),
+        }
+    }
+}
+
+impl Kept {
+    fn fresh() -> Kept {
+        Kept {
+            stall_ticks: 0,
+            way: None,
+            dumping: None,
+            read: None,
+        }
+    }
+}
+
+/// One joint of the chain a tool hangs from: its entity and where that body stands.
+struct Link {
+    entity: EntityId,
+    joint: gamecraft_world::Joint,
+    pose: Option<Pose>,
+}
+
+/// The body a chain ends at, when no joint holds it: a vehicle, a free body.
+struct Head {
+    entity: EntityId,
+    pose: Pose,
+    velocity: Velocity,
+}
+
+impl Sim {
+    /// Brings the tools up to date with the world just taken over, `touched` being the
+    /// entities the change named: the entities with a `tool` and a `body`, in id order; what
+    /// each kept is kept while it still has one. Every dynamic body is given what it carries
+    /// to weigh, as a body made again is not.
+    pub(crate) fn sync_tools(&mut self, touched: Option<&[EntityId]>) {
+        let tooled = |entity: &Entity| entity.tool().is_some() && entity.body().is_some();
+        match touched {
+            Some(touched) => {
+                for &id in touched {
+                    if let (Err(at), Some(true)) = (
+                        self.tool_ids.binary_search(&id),
+                        self.world.entity(id).map(&tooled),
+                    ) {
+                        self.tool_ids.insert(at, id);
+                    }
+                }
+            }
+            None => {
+                self.tool_ids = self
+                    .world
+                    .entities()
+                    .filter(|entity| tooled(entity))
+                    .map(|entity| entity.id)
+                    .collect();
+            }
+        }
+        let ids = std::mem::take(&mut self.tool_ids);
+        self.tool_ids = ids
+            .into_iter()
+            .filter(|id| self.world.entity(*id).is_some_and(&tooled))
+            .collect();
+        let tools = std::mem::take(&mut self.tools);
+        self.tools = tools
+            .into_iter()
+            .filter(|(id, _)| self.tool_ids.binary_search(id).is_ok())
+            .collect();
+        let weights: Vec<(EntityId, f64)> = self
+            .physics
+            .dynamic_ids()
+            .map(|id| (id, self.carried_kg(id)))
+            .collect();
+        for (id, mass_kg) in weights {
+            if let Err(why) = self.physics.weigh(id, mass_kg) {
+                self.problem(why.to_string());
+            }
+        }
+    }
+
+    /// What entity `id`'s load of soil weighs, kilograms; 0 without one.
+    pub(crate) fn carried_kg(&self, id: EntityId) -> f64 {
+        let Some(load) = self.world.entity(id).and_then(Entity::load) else {
+            return 0.0;
+        };
+        load.weighs_kg(self.density_of(&load.soil))
+    }
+
+    /// A tool as the last step left it; `None` for an entity without a tool. Before the
+    /// first step it has cut nothing and carries what the document gives it.
+    pub fn tool(&self, id: EntityId) -> Option<ToolRead> {
+        if self.tool_ids.binary_search(&id).is_err() {
+            return None;
+        }
+        self.tools
+            .get(&id)
+            .and_then(|kept| kept.read)
+            .or_else(|| self.at_rest(id))
+    }
+
+    /// Every tool as the last step left it, in id order.
+    pub fn tools(&self) -> impl Iterator<Item = ToolRead> + '_ {
+        self.tool_ids
+            .iter()
+            .filter_map(|id| self.tool(*id))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// A tool's reading before its first step: where its edge is, what it may hold, and
+    /// nothing done.
+    fn at_rest(&self, id: EntityId) -> Option<ToolRead> {
+        let entity = self.world.entity(id)?;
+        let tool = entity.tool()?;
+        let load_m3 = entity.load().map_or(0.0, |load| load.volume_m3);
+        let mut edge = tool.edge;
+        if let Ok(pose) = self.physics.pose(id) {
+            let turn = DQuat::from_xyzw(
+                pose.rotation[0],
+                pose.rotation[1],
+                pose.rotation[2],
+                pose.rotation[3],
+            );
+            edge = [
+                add(pose.position, rotate(turn, edge[0])),
+                add(pose.position, rotate(turn, edge[1])),
+            ];
+        }
+        Some(ToolRead::at_rest(id, tool, edge, load_m3))
+    }
+
+    /// What the tools keep, under [`HASH_MARK_TOOLS`], only while there is one: how long
+    /// each has been held, what each lets go and carries, and the soil layer as it stands
+    /// (the ground a tick moved, which no change of the document lists).
+    pub(crate) fn hash_tools(&self, hasher: &mut StateHasher) {
+        if self.tool_ids.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_TOOLS);
+        for id in &self.tool_ids {
+            hasher.write_u64(id.0);
+            let fresh = Kept::fresh();
+            let kept = self.tools.get(id).unwrap_or(&fresh);
+            hasher.write_u64(u64::from(kept.stall_ticks));
+            hasher.write_f64(kept.dumping.unwrap_or(0.0));
+            match self.world.entity(*id).and_then(Entity::load) {
+                Some(load) => {
+                    hasher.write_f64(load.volume_m3);
+                    hasher.write_f64(load.mass_kg.unwrap_or(0.0));
+                    hasher.write_str(&load.soil);
+                }
+                None => {
+                    hasher.write_f64(0.0);
+                    hasher.write_f64(0.0);
+                    hasher.write_str("");
+                }
+            }
+        }
+        if let Some(layer) = &self.world.soil {
+            for sample in layer.iter() {
+                hasher.write_u32(sample.at[0]);
+                hasher.write_u32(sample.at[1]);
+                hasher.write_f64(sample.cut_m);
+                hasher.write_f64(sample.fill_m);
+                match &sample.soil {
+                    Some(soil) => {
+                        hasher.write_bool(true);
+                        hasher.write_str(soil);
+                    }
+                    None => hasher.write_bool(false),
+                }
+            }
+        }
+    }
+
+    /// Before the step: every tool, in id order, dumps, cuts, carries, pushes or is held
+    /// (the module's docs); then what was set down is settled and the ground follows.
+    pub(crate) fn step_tools(&mut self) {
+        if self.tool_ids.is_empty() {
+            return;
+        }
+        let Some(heights) = self.heights.clone() else {
+            for kept in self.tools.values_mut() {
+                *kept = Kept::fresh();
+            }
+            return;
+        };
+        let firm = self.firm.clone().unwrap_or_else(|| heights.clone());
+        let layer_before = self.world.soil.clone();
+        let cell = heights.cell_m();
+        let [min_x, min_z] = heights.min();
+        let (cols, rows) = (heights.cols(), heights.rows());
+        let mut ground_moved = false;
+        let mut settle_round: Vec<([f64; 2], f64)> = Vec::new();
+        let mut weigh: Vec<EntityId> = Vec::new();
+        let ids = self.tool_ids.clone();
+        for id in ids {
+            let Some(tool) = self.world.entity(id).and_then(|e| e.tool().cloned()) else {
+                continue;
+            };
+            if self.physics.is_dynamic(id) != Some(true) {
+                continue;
+            }
+            let (Ok(pose), Ok(velocity)) = (self.physics.pose(id), self.physics.velocity(id))
+            else {
+                continue;
+            };
+            let turn = DQuat::from_xyzw(
+                pose.rotation[0],
+                pose.rotation[1],
+                pose.rotation[2],
+                pose.rotation[3],
+            );
+            let a = to_world(&pose, tool.edge[0]);
+            let b = to_world(&pose, tool.edge[1]);
+            let length = tool.length_m();
+            let middle = scale(add(a, b), 0.5);
+            let mut kept = self.tools.get(&id).copied().unwrap_or_else(Kept::fresh);
+            kept.read = None;
+
+            // What the chain's drives are asked to make of the edge this tick: each
+            // actuated link's commanded speed, by how that link moves the edge.
+            let (links, head) = self.chain_of(id);
+            let mut asked: [f64; 3] = [0.0; 3];
+            for link in &links {
+                let Some(link_pose) = link.pose else {
+                    continue;
+                };
+                asked = add(
+                    asked,
+                    scale(
+                        motion_of(&link.joint, &link_pose, middle),
+                        asked_of(self, link),
+                    ),
+                );
+            }
+            // Who moves the edge, and so how: its drives, while one is asked to; else the
+            // body the chain ends at, when that carries the edge along (within a tenth of
+            // its speed); else, in a chain drives hold, nobody: what the solver reads of
+            // such a chain's speed is its settling (a boom gives a few millimetres under a
+            // load), and along a way that is not a drive's the chain seems to have capacity
+            // it has not. A chain without a drive goes as it is carried or as it falls:
+            // its measured speed is its way.
+            let asked_speed = length_of(asked);
+            let driven = asked_speed > TOOL_STILL_MPS;
+            let (va, vb) = (at_point(&velocity, &pose, a), at_point(&velocity, &pose, b));
+            let measured = scale(add(va, vb), 0.5);
+            let measured_speed = length_of(measured);
+            let of_the_head = head
+                .as_ref()
+                .map_or(0.0, |head| {
+                    let towards = unit(measured).unwrap_or([0.0; 3]);
+                    dot(at_point(&head.velocity, &head.pose, middle), towards).abs()
+                })
+                .min(measured_speed);
+            let drives = links.iter().any(|link| drive_of(self, link).is_some());
+            let carried_along = measured_speed > TOOL_STILL_MPS
+                && (!drives || of_the_head > (1.0 - TOOL_DRIVEN_MIN_SHARE) * measured_speed);
+            let (va, vb, mean, speed) = if driven {
+                (asked, asked, asked, asked_speed)
+            } else if carried_along {
+                (va, vb, measured, measured_speed)
+            } else {
+                ([0.0; 3], [0.0; 3], [0.0; 3], 0.0)
+            };
+            let moving = speed > TOOL_STILL_MPS;
+            if moving {
+                kept.way = Some(scale(mean, 1.0 / speed));
+            }
+
+            // The tilt, and the dump.
+            let up = rotate(turn, [0.0, 1.0, 0.0]);
+            let tilt_deg = rad_to_deg(up[1].clamp(-1.0, 1.0).pacos());
+            let dump_cos = deg_to_rad(tool.dump_deg).pcos();
+            let load_now = self
+                .world
+                .entity(id)
+                .and_then(Entity::load)
+                .map_or(0.0, |load| load.volume_m3);
+            // Whether the tool has room for more: a full one digs no more (the face before
+            // it is left; what its edge and body make room for is pushed on before it).
+            let room = tool.capacity_m3.unwrap_or(f64::INFINITY) - load_now > 1e-9;
+            let mut dumped = 0.0;
+            let mut cut = 0.0;
+            let mut carried = 0.0;
+            let mut pushed = 0.0;
+            if tool.holds() && load_now > 0.0 && up[1] < dump_cos {
+                let rate = kept.dumping.unwrap_or(load_now / TOOL_DUMP_TICKS);
+                let out = load_now.min(rate);
+                let radius = (length / 2.0)
+                    .max(cell)
+                    .max(gamecraft_world::limits::SOIL_RADIUS_MIN_M);
+                let centre = [pose.position[0], pose.position[2]];
+                let footprint = Footprint::Disc {
+                    center: centre,
+                    radius_m: radius,
+                    falloff: 0.0,
+                };
+                let soil = self
+                    .world
+                    .entity(id)
+                    .and_then(Entity::load)
+                    .map_or_else(|| "earth".to_owned(), |load| load.soil.clone());
+                match self.world.soil_put(&footprint, out, &soil) {
+                    Ok(_) => {
+                        dumped = out;
+                        kept.dumping = Some(rate);
+                        ground_moved = true;
+                        settle_round.push((centre, radius + TOOL_SETTLE_RING_CELLS * cell));
+                        let left = load_now - out;
+                        let was = self
+                            .world
+                            .entity(id)
+                            .and_then(Entity::load)
+                            .map(|load| load.weighs_kg(self.density_of(&load.soil)))
+                            .unwrap_or(0.0);
+                        if let Some(entity) = self.world.entity_mut(id) {
+                            if left > 1e-9
+                                && let Some(load) = entity.load_mut()
+                            {
+                                load.volume_m3 = left;
+                                load.mass_kg = Some(was * (left / load_now));
+                            } else {
+                                entity.remove_component("load");
+                            }
+                        }
+                        weigh.push(id);
+                    }
+                    Err(why) => {
+                        kept.dumping = None;
+                        self.problem(format!(
+                            "the load of entity {id}, tilted past {} degrees, could not be set \
+                             down: {why}",
+                            tool.dump_deg
+                        ));
+                    }
+                }
+            }
+
+            // Where its face is on the ground plane: from the middle of its body to the
+            // middle of its edge; a tool whose edge is under its middle faces the way it
+            // was drawn, -z. The way it lies on: where it moves, else where it last moved,
+            // else where its face is.
+            let facing = unit(xz_flat(sub(middle, pose.position)))
+                .or_else(|| unit(xz_flat(rotate(turn, [0.0, 0.0, -1.0]))));
+            let flat = moving
+                .then(|| unit(xz_flat(mean)))
+                .flatten()
+                .or_else(|| kept.way.and_then(|w| unit(xz_flat(w))))
+                .or(facing);
+            // The way it is pushed back along: where it moves, else where it last moved,
+            // else where its face is.
+            let way_push = if moving {
+                Some(scale(mean, 1.0 / speed))
+            } else {
+                kept.way.or(flat)
+            };
+            let look = TOOL_LOOKAHEAD_CELLS * cell;
+            let a1 = add(a, scale(va, DT));
+            let b1 = add(b, scale(vb, DT));
+
+            // The faces of the body's box that look down, each where it ends the tick and
+            // which way it looks: the body stands, over a point of the ground, above the
+            // highest of them ([`box_floor`]). The floor under the body is cut to that, not
+            // to the edge's height: a bucket curling through the ground scoops what its
+            // edge and its faces sweep, a V as wide as the box, and not a block as deep as
+            // its edge over all the box's footprint (3.2 m³ for one scoop of a 1 m bucket,
+            // measured 2026-12-21, against a third of a cubic metre of edge). Each face is
+            // taken where it descends to in the tick, as the edge is ([`Sim::step_tools`]),
+            // so the box never meets a floor a tick behind it.
+            let box_faces = self.world.entity(id).and_then(Entity::shape).map(|shape| {
+                let centre = to_world(&pose, [0.0, shape.size[1] * 0.5, 0.0]);
+                let axis_of = |axis: usize| -> [f64; 3] {
+                    match axis {
+                        0 => [1.0, 0.0, 0.0],
+                        1 => [0.0, 1.0, 0.0],
+                        _ => [0.0, 0.0, 1.0],
+                    }
+                };
+                let half_of = |axis: usize| shape.size.get(axis).copied().unwrap_or(0.0) * 0.5;
+                let mut faces: Vec<DownFace> = Vec::new();
+                for axis in 0..3 {
+                    for sign in [-1.0, 1.0] {
+                        let normal = rotate(turn, scale(axis_of(axis), sign));
+                        if normal[1] < -1.0e-9 {
+                            let at = add(centre, scale(normal, half_of(axis)));
+                            let (along, across) = match axis {
+                                0 => (1, 2),
+                                1 => (2, 0),
+                                _ => (0, 1),
+                            };
+                            let along_of = rotate(turn, axis_of(along));
+                            let across_of = rotate(turn, axis_of(across));
+                            let along_half = half_of(along);
+                            let across_half = half_of(across);
+                            // How far the face descends in the tick: the most of its
+                            // corners (a box that turns has its corners coming down
+                            // faster than the middle of a face).
+                            let mut descends = 0.0_f64;
+                            for (s1, s2) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                                let corner = add(
+                                    add(at, scale(along_of, s1 * along_half)),
+                                    scale(across_of, s2 * across_half),
+                                );
+                                descends = descends
+                                    .max((-at_point(&velocity, &pose, corner)[1]).max(0.0) * DT);
+                            }
+                            faces.push(DownFace {
+                                at,
+                                normal,
+                                along: along_of,
+                                along_half,
+                                across: across_of,
+                                across_half,
+                                descends,
+                            });
+                        }
+                    }
+                }
+                faces
+            });
+
+            // The tool's footprint on the ground: its shape's and every cell it touches (a
+            // cell out, so a sample beyond each of its sides is cut and the ground is flat
+            // under them: the mesh rises from a sample to its neighbour, and a tool whose
+            // sides stand where the rise begins is wedged into its trench); without a shape,
+            // as wide as its edge and as deep as the body behind it.
+            let spread = cell + 1.0e-6;
+            let footprint = self
+                .world
+                .entity(id)
+                .and_then(Entity::shape)
+                .map(|shape| {
+                    let (hx, hz) = (shape.size[0] * 0.5 + spread, shape.size[2] * 0.5 + spread);
+                    [
+                        [-hx, 0.0, -hz],
+                        [hx, 0.0, -hz],
+                        [hx, 0.0, hz],
+                        [-hx, 0.0, hz],
+                    ]
+                    .map(|corner| add(pose.position, rotate(turn, corner)))
+                })
+                .or_else(|| {
+                    flat.map(|flat| {
+                        let back = scale(flat, -reach_behind(pose.position, middle, flat));
+                        let out = cell * 0.5;
+                        let across =
+                            unit([b[0] - a[0], 0.0, b[2] - a[2]]).unwrap_or([1.0, 0.0, 0.0]);
+                        let wide = |p: [f64; 3]| add(p, scale(across, out));
+                        let narrow = |p: [f64; 3]| sub(p, scale(across, out));
+                        [narrow(add(a, back)), wide(add(b, back)), wide(b), narrow(a)]
+                    })
+                });
+            // How far the way reaches before the middle of the edge along the way, and how
+            // wide it is across the edge: the footprint's; without a shape, the strip below
+            // is a cell wide, half a cell out either side of the edge.
+            let across_unit = unit([b[0] - a[0], 0.0, b[2] - a[2]]);
+            let (reach, half_width) = match (&footprint, flat) {
+                (Some(corners), Some(flat)) => {
+                    let from_middle = |c: [f64; 3], u: [f64; 3]| {
+                        dot([c[0] - middle[0], 0.0, c[2] - middle[2]], u)
+                    };
+                    let reach = corners
+                        .iter()
+                        .map(|c| from_middle(*c, flat))
+                        .fold(0.0, f64::max)
+                        .max(0.0);
+                    let half = across_unit.map_or(length * 0.5, |u| {
+                        corners
+                            .iter()
+                            .map(|c| from_middle(*c, u).abs())
+                            .fold(0.0, f64::max)
+                    });
+                    (reach, half)
+                }
+                _ => (0.0, length * 0.5 + cell * 0.5),
+            };
+
+            // The depth of the way: at the edge itself, and a cell beyond the farthest the
+            // way reaches before it, the ground the face is about to reach. Loose soil lying
+            // there is broken already: it counts for [`TOOL_LOOSE_RESISTANCE_SHARE`] of its
+            // depth, the firm ground for all of its own.
+            let mut deepest = 0.0;
+            let mut deepest_soil: Option<String> = None;
+            let depth_at =
+                |p: [f64; 3], way_y: f64, deepest: &mut f64, soil: &mut Option<String>| {
+                    let Some(ground) = heights.height_at(p[0], p[2]) else {
+                        return;
+                    };
+                    let depth = ground - way_y;
+                    if depth <= 0.0 {
+                        return;
+                    }
+                    let node = match (
+                        sample_of(min_x, cell, cols, p[0]),
+                        sample_of(min_z, cell, rows, p[2]),
+                    ) {
+                        (Some(col), Some(row)) => Some([col as u32, row as u32]),
+                        _ => None,
+                    };
+                    let Some(at) = node else {
+                        return;
+                    };
+                    let loose = self
+                        .world
+                        .soil
+                        .as_ref()
+                        .and_then(|layer| layer.get(at))
+                        .map_or(0.0, |sample| sample.fill_m)
+                        .clamp(0.0, depth);
+                    let met = depth - loose * (1.0 - TOOL_LOOSE_RESISTANCE_SHARE);
+                    if met > *deepest {
+                        *deepest = met;
+                        *soil = Some(self.soil_at(&firm, at));
+                    }
+                };
+            let points = TOOL_EDGE_SAMPLES_MAX
+                .min(length.max(1.0).ceil() as usize)
+                .max(2);
+            for k in 0..points {
+                let p = lerp3(a, b, k as f64 / (points - 1) as f64);
+                depth_at(p, p[1], &mut deepest, &mut deepest_soil);
+            }
+            if let Some(flat) = flat {
+                let beyond = scale(flat, reach + look + cell);
+                let a3 = add(a1, beyond);
+                let b3 = add(b1, beyond);
+                let line = (half_width * 2.0).max(length);
+                let stops = TOOL_EDGE_SAMPLES_MAX
+                    .min(line.max(1.0).ceil() as usize)
+                    .max(2);
+                for k in 0..stops {
+                    let t = k as f64 / (stops - 1) as f64;
+                    let p = lerp3(a3, b3, t);
+                    let way_y = lerp3(a1, b1, t)[1];
+                    depth_at(p, way_y, &mut deepest, &mut deepest_soil);
+                }
+            }
+
+            // The way on the ground, all of it down to the edge's height: the band the edge
+            // moves through this tick; the strip one cell before the edge; the footprint a
+            // cell before where it stands (the face: the ground the body is about to pass
+            // into, as wide as the body); and the floor under the body, where the tool stands
+            // on what its edge has passed.
+            let mut ways: BTreeMap<[u32; 2], f64> = BTreeMap::new();
+            let mut ahead: Option<([f64; 2], f64)> = None;
+            // The edge as it ends the tick, for a tool that moves: the ground is cut to
+            // where the edge will be, so the collider meets a floor already at its own
+            // height at every substep of the step. Cut to where the edge was, a bucket
+            // curling 2 cm a tick pushed into each tick's floor, was thrown up out of its
+            // trench and jammed its stick 8 degrees past its target (2026-12-21).
+            let (e0, e1) = if moving { (a1, b1) } else { (a, b) };
+            let along = sub(e1, e0);
+            let along_edge = |p: [f64; 3]| -> f64 {
+                (dot(sub(p, e0), along) / dot(along, along).max(1.0e-12)).clamp(0.0, 1.0)
+            };
+            let edge_height = |p: [f64; 3]| lerp3(e0, e1, along_edge(p))[1];
+            let shift = flat.map(|flat| scale(flat, look));
+            let band = moving.then_some([a, b, b1, a1]);
+            let strip = shift.map(|shift| [e0, e1, add(e1, shift), add(e0, shift)]);
+            let face = match (footprint, shift) {
+                (Some(q), Some(shift)) => Some(q.map(|corner| add(corner, shift))),
+                _ => None,
+            };
+            // The lowest of what the patches over a sample ask of it: the band, from where
+            // the edge was to where it ends; the strip one cell before it; the face and
+            // the floor under the body, at the edge's own height along the edge.
+            let clearance = if moving { TOOL_CUT_CLEARANCE_M } else { 0.0 };
+            let height_of = |p: [f64; 3], ground: f64| -> Option<f64> {
+                let mut lowest: Option<f64> = None;
+                // The clearance is under what is in the ground; ground a part of the tool
+                // stands above is left as it is.
+                let mut take = |height: f64| {
+                    let cut = if height < ground {
+                        height - clearance
+                    } else {
+                        height
+                    };
+                    lowest = Some(lowest.map_or(cut, |low: f64| low.min(cut)));
+                };
+                // A full tool digs no more: the face before it is not cut (that swath is
+                // what fills it). Its edge's way and the floor under its body are still
+                // cut, so that it is never wedged in the ground: what they take is pushed
+                // on before it, as a blade's ridge.
+                if let Some([q0, q1, q2, q3]) = band
+                    && in_patch(p, q0, q1, q2, q3)
+                {
+                    take(patch_height(p, q0, q1, q3, q2));
+                }
+                if let Some([q0, q1, q2, q3]) = strip
+                    && in_patch(p, q0, q1, q2, q3)
+                {
+                    take(patch_height(p, q0, q1, q3, q2));
+                }
+                // The floor under the body, and the face before it: where the body's own
+                // bottom is above the sample (the edge's height without a shape); the face
+                // never lower than the edge, which leads it.
+                let bottom = box_faces
+                    .as_ref()
+                    .and_then(|faces| box_floor(p, faces, cell));
+                if room
+                    && let Some([q0, q1, q2, q3]) = face
+                    && in_patch(p, q0, q1, q2, q3)
+                {
+                    take(bottom.unwrap_or_else(|| edge_height(p)).max(edge_height(p)));
+                }
+                if let Some(bottom) = bottom
+                    && let Some([q0, q1, q2, q3]) = footprint
+                    && in_patch(p, q0, q1, q2, q3)
+                {
+                    take(bottom);
+                }
+                lowest
+            };
+            let mut quads: Vec<[[f64; 3]; 4]> = Vec::new();
+            if let (Some(flat), Some(shift)) = (flat, shift) {
+                quads.push([a, b, add(a1, shift), add(b1, shift)]);
+                // Where what is pushed goes: half a cell beyond the farthest the way reaches
+                // before the edge, along the way, as wide as the way.
+                let ahead_by = reach + look + cell * 0.5;
+                let centre = [
+                    middle[0] + flat[0] * ahead_by,
+                    middle[2] + flat[2] * ahead_by,
+                ];
+                if let Some(heading) = unit([b[0] - a[0], 0.0, b[2] - a[2]]) {
+                    ahead = Some((centre, rad_to_deg((-heading[2]).patan2(heading[0]))));
+                }
+            }
+            quads.extend(face);
+            quads.extend(footprint);
+            // Every sample under one of them, once: what it is cut to follows from where it
+            // lies, not from which of them reached it.
+            let mut nodes: BTreeSet<[u32; 2]> = BTreeSet::new();
+            for quad in quads {
+                for (col, row) in samples_under(quad, min_x, min_z, cell, cols, rows) {
+                    nodes.insert([col as u32, row as u32]);
+                }
+            }
+            for at in nodes {
+                let p = [
+                    min_x + f64::from(at[0]) * cell,
+                    0.0,
+                    min_z + f64::from(at[1]) * cell,
+                ];
+                let Some(ground) = heights.sample(at[0] as usize, at[1] as usize) else {
+                    continue;
+                };
+                let Some(height) = height_of(p, f64::from(ground)) else {
+                    continue;
+                };
+                if f64::from(ground) - height > TOOL_CUT_MIN_M {
+                    ways.entry(at).or_insert(height);
+                }
+            }
+
+            let depth_m = deepest.max(0.0);
+            let resistance = if depth_m > 0.0 {
+                let soil = deepest_soil.as_deref().unwrap_or("earth");
+                let pressure = self
+                    .world
+                    .soil(soil)
+                    .unwrap_or(Soil::EARTH)
+                    .cut_resistance_mpa
+                    * 1.0e6;
+                pressure * length * depth_m
+            } else {
+                0.0
+            };
+
+            // What the chain can push with along the way, and whether it is the chain's
+            // actuators that move the edge along it: the head of the chain (the body no
+            // joint holds) accounts for the edge's speed otherwise.
+            let capacity = match way_push {
+                Some(u) => self.capacity_along(&links, middle, u),
+                None => f64::INFINITY,
+            };
+            let by_actuators =
+                capacity.is_finite() && of_the_head <= (1.0 - TOOL_DRIVEN_MIN_SHARE) * speed;
+            let mut held = false;
+            if depth_m > 0.0
+                && resistance > 0.0
+                && let Some(u) = way_push
+            {
+                if by_actuators && resistance > capacity {
+                    // Held: the actuators are told to hold where they are, and nothing is
+                    // cut.
+                    held = true;
+                    for link in &links {
+                        hold_link(self, link, middle, u);
+                    }
+                } else if !ways.is_empty() {
+                    let layer_was = self.world.soil.clone();
+                    let moved_before = ground_moved;
+                    let taken = self.world.soil_lower(&firm, &ways);
+                    match taken {
+                        Ok(taken) if taken.volume_m3 > 0.0 => {
+                            ground_moved = true;
+                            cut = taken.volume_m3;
+                            let room = if tool.holds() {
+                                (tool.capacity_m3() - load_now).max(0.0)
+                            } else {
+                                0.0
+                            };
+                            carried = taken.volume_m3.min(room);
+                            pushed = taken.volume_m3 - carried;
+                            let mut set_down = true;
+                            if carried > 0.0 {
+                                let mass = taken.mass_kg * (carried / taken.volume_m3);
+                                let was = self
+                                    .world
+                                    .entity(id)
+                                    .and_then(Entity::load)
+                                    .map(|load| load.weighs_kg(self.density_of(&load.soil)))
+                                    .unwrap_or(0.0);
+                                if let Some(entity) = self.world.entity_mut(id) {
+                                    match entity.load_mut() {
+                                        Some(load) => {
+                                            load.volume_m3 += carried;
+                                            load.mass_kg = Some(was + mass);
+                                        }
+                                        None => entity.set_component(Component::Load(
+                                            SoilLoad::new(carried, taken.soil.clone(), Some(mass)),
+                                        )),
+                                    }
+                                }
+                                weigh.push(id);
+                            }
+                            if pushed > 0.0 {
+                                // Where what is pushed goes: ahead of the edge, half a cell
+                                // beyond the farthest the way reaches before it, as wide as
+                                // the way: a blade's ridge, and a full bucket's too (it digs
+                                // no more, and what its edge and body make room for is a
+                                // ridge before it, taken and set down again as it goes).
+                                let share = pushed / taken.volume_m3;
+                                let put = |sim: &mut Self,
+                                           at: [f64; 2],
+                                           size_m: [f64; 2],
+                                           heading: f64,
+                                           share: f64,
+                                           settle_round: &mut Vec<([f64; 2], f64)>|
+                                 -> bool {
+                                    let footprint = Footprint::Box {
+                                        center: at,
+                                        size_m,
+                                        rotation_deg: heading,
+                                        falloff: 0.0,
+                                    };
+                                    let mut ok = true;
+                                    for (soil, volume) in &taken.by_soil {
+                                        if sim
+                                            .world
+                                            .soil_put(&footprint, volume * share, soil)
+                                            .is_err()
+                                        {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                    if ok {
+                                        settle_round.push((
+                                            at,
+                                            footprint.radius() + TOOL_SETTLE_RING_CELLS * cell,
+                                        ));
+                                    }
+                                    ok
+                                };
+                                set_down = match ahead {
+                                    Some((centre, heading)) => put(
+                                        self,
+                                        centre,
+                                        [(half_width + cell * 0.5) * 2.0, cell],
+                                        heading,
+                                        share,
+                                        &mut settle_round,
+                                    ),
+                                    None => false,
+                                };
+                            }
+                            if !set_down {
+                                // The ground ahead takes nothing: nothing is cut either.
+                                self.world.soil = layer_was;
+                                ground_moved = moved_before;
+                                cut = 0.0;
+                                carried = 0.0;
+                                pushed = 0.0;
+                                held = true;
+                            } else if !by_actuators {
+                                // The push back on a chain no actuator drives along the way
+                                // (a blade that falls or is driven): what the edge met, or
+                                // what stops the chain in a tick, whichever is less. A chain
+                                // its actuators drive is not pushed: they are told to hold or
+                                // to go on, and a steady force on a joint driven to a speed is
+                                // not taken well (a push of nine tenths of a slider's limit
+                                // drove a 50 kg body on it forward at 7 m/s, 2026-12-21).
+                                let mass = links
+                                    .iter()
+                                    .filter_map(|link| {
+                                        self.physics.mass_properties(link.entity).ok()
+                                    })
+                                    .map(|(mass, _)| mass)
+                                    .sum::<f64>()
+                                    + head
+                                        .as_ref()
+                                        .and_then(|head| {
+                                            self.physics.mass_properties(head.entity).ok()
+                                        })
+                                        .map_or(0.0, |(mass, _)| mass);
+                                let back =
+                                    resistance.min(mass * speed.max(TOOL_FREE_KICK_MPS) / DT);
+                                self.push(id, scale(u, -back), middle);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(why) => {
+                            self.problem(format!("entity {id}'s tool cannot cut the ground: {why}"))
+                        }
+                    }
+                }
+            }
+            let stall_ticks = if held {
+                kept.stall_ticks.saturating_add(1)
+            } else {
+                0
+            };
+            kept.stall_ticks = stall_ticks;
+            let load_after = self
+                .world
+                .entity(id)
+                .and_then(Entity::load)
+                .map_or(0.0, |load| load.volume_m3);
+            kept.read = Some(ToolRead {
+                entity: id,
+                kind: tool.kind.name(),
+                edge: [a, b],
+                motion_mps: speed,
+                tilt_deg,
+                depth_m,
+                resistance_n: resistance,
+                capacity_n: by_actuators.then_some(capacity),
+                held,
+                stalled: stall_ticks >= crate::actuators::STALL_TICKS,
+                stall_ticks: u32::from(stall_ticks),
+                cut_m3: cut,
+                carried_m3: carried,
+                pushed_m3: pushed,
+                dumped_m3: dumped,
+                load_m3: load_after,
+                capacity_m3: tool.capacity_m3(),
+            });
+            self.tools.insert(id, kept);
+        }
+        // What was set down stands at its angle; the ground follows the layer.
+        for (centre, radius_m) in settle_round {
+            self.settle_round(centre, radius_m, &firm);
+        }
+        if ground_moved {
+            self.reground(layer_before.as_ref());
+        }
+        for id in weigh {
+            let mass_kg = self.carried_kg(id);
+            if let Err(why) = self.physics.weigh(id, mass_kg) {
+                self.problem(why.to_string());
+            }
+        }
+    }
+
+    /// The density of the soil `name`, kilograms per cubic metre.
+    fn density_of(&self, name: &str) -> f64 {
+        self.world
+            .soil(name)
+            .map_or(Soil::EARTH.density_kg_m3, |soil| soil.density_kg_m3)
+    }
+
+    /// The soil the edge meets at the sample `at` of the layer's grid: the loose soil lying
+    /// there, else the soil of the firm ground (`firm`: the ground before the layer).
+    fn soil_at(&self, firm: &gamecraft_world::HeightField, at: [u32; 2]) -> String {
+        let loose = self
+            .world
+            .soil
+            .as_ref()
+            .and_then(|layer| layer.get(at))
+            .filter(|sample| sample.fill_m > 0.0)
+            .and_then(|sample| sample.soil.clone());
+        loose.unwrap_or_else(|| {
+            self.world
+                .ground_soil(firm, at[0] as usize, at[1] as usize)
+                .to_owned()
+        })
+    }
+
+    /// The chain of the tool `id`: its joint, and each joint above it up to the body it
+    /// hangs from ([`gamecraft_world::World::actuator_head`]), at most
+    /// [`ACTUATOR_CHAIN_MAX`] links; and the body the chain ends at when no joint holds it.
+    fn chain_of(&self, id: EntityId) -> (Vec<Link>, Option<Head>) {
+        let mut links = Vec::new();
+        let mut head = None;
+        let mut entity = id;
+        for _ in 0..ACTUATOR_CHAIN_MAX {
+            let Some(entity_now) = self.world.entity(entity) else {
+                break;
+            };
+            let Some(joint) = entity_now.joint() else {
+                if let (Ok(pose), Ok(velocity)) =
+                    (self.physics.pose(entity), self.physics.velocity(entity))
+                {
+                    head = Some(Head {
+                        entity,
+                        pose,
+                        velocity,
+                    });
+                }
+                break;
+            };
+            links.push(Link {
+                entity,
+                joint: *joint,
+                pose: self.physics.pose(entity).ok(),
+            });
+            match joint.other {
+                Some(other) => entity = other,
+                None => break,
+            }
+        }
+        (links, head)
+    }
+
+    /// What the actuated joints of the chain can push with at `middle` along `u`, together:
+    /// for each joint whose axis moves `middle` along `u`, its drive's limit over that
+    /// moment arm (a hinge) or that share of its axis (a slider). A drive going somewhere
+    /// pushes along the way only when its own motion is along it; one holding its place
+    /// resists any way with all it has. The least of them was taken before 2026-12-21, and
+    /// a bucket at the end of its curl, where its own hinge barely moves the edge downward,
+    /// was held by 9 kN while its stick could push with 140 (and both, told to hold,
+    /// stayed stalled for good). A joint a body the physics holds none for is left out;
+    /// with none, what cannot be withstood is not bounded.
+    fn capacity_along(&self, links: &[Link], middle: [f64; 3], u: [f64; 3]) -> f64 {
+        let mut capacity: Option<f64> = None;
+        for link in links {
+            let Some(pose) = link.pose else {
+                continue;
+            };
+            let arm = arm_along(&link.joint, &pose, middle, u);
+            if arm.abs() <= TOOL_ARM_MIN {
+                continue;
+            }
+            let Some((limit, _)) = drive_of(self, link) else {
+                continue;
+            };
+            let asked = asked_of(self, link);
+            capacity = Some(
+                capacity.unwrap_or(0.0)
+                    + if asked == 0.0 || arm * asked > 0.0 {
+                        limit / arm.abs()
+                    } else {
+                        0.0
+                    },
+            );
+        }
+        capacity.unwrap_or(f64::INFINITY)
+    }
+
+    /// A force on the tool's body, over the next step.
+    fn push(&mut self, id: EntityId, force: [f64; 3], at: [f64; 3]) {
+        if let Err(why) = self.physics.push_at(id, force, at) {
+            self.problem(why.to_string());
+        }
+    }
+
+    /// The slump pass over the disc of `radius_m` round `centre`: what a tick set down
+    /// stands at its angle of repose.
+    fn settle_round(
+        &mut self,
+        centre: [f64; 2],
+        radius_m: f64,
+        firm: &gamecraft_world::HeightField,
+    ) {
+        let Some(mut layer) = self.world.soil.take() else {
+            return;
+        };
+        let known: Vec<(String, Soil)> = Soil::NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .chain(self.world.soils.keys().cloned())
+            .map(|name| {
+                let soil = self.world.soil(&name).unwrap_or(Soil::EARTH);
+                (name, soil)
+            })
+            .collect();
+        let settled = settle_soil(
+            &mut layer,
+            firm,
+            |name| {
+                known
+                    .iter()
+                    .find(|(known, _)| known == name)
+                    .map_or(Soil::EARTH, |(_, soil)| *soil)
+            },
+            Some((centre, radius_m)),
+        );
+        if let Err(why) = settled {
+            self.problem(format!(
+                "the ground a tool moved could not be settled: {why}"
+            ));
+        }
+        self.world.soil = (!layer.is_empty()).then_some(layer);
+    }
+
+    /// The ground after a tick of digging: rebuilt in place from the layer as it was, the
+    /// terrain collider made again.
+    fn reground(&mut self, layer_before: Option<&gamecraft_world::SoilLayer>) {
+        let Some(heights) = self.heights.clone() else {
+            return;
+        };
+        let before = Ground::shared(heights, self.natural.clone(), self.firm.clone());
+        match self.world.reground_soil(layer_before, &before) {
+            Ok(Some(ground)) => {
+                self.heights = Some(ground.field);
+                self.natural = ground.natural;
+                self.firm = ground.firm;
+                self.sync_terrain();
+            }
+            Ok(None) => {}
+            Err(why) => self.problem(format!(
+                "the ground a tool moved could not be rebuilt: {why}"
+            )),
+        }
+    }
+}
+
+/// The drive of a link's joint, where it has one: its actuator's limit and the speed the
+/// simulation last asked of it, or its motor's torque and its speed. Radians and
+/// newton-metres for a hinge, metres and newtons for a slider.
+fn drive_of(sim: &Sim, link: &Link) -> Option<(f64, f64)> {
+    let commanded = || sim.actuators.get(&link.entity).map(|kept| kept.commanded);
+    match &link.joint.kind {
+        JointKind::Revolute(revolute) => match (&revolute.actuator, &revolute.motor) {
+            (Some(actuator), _) => Some((actuator.max_torque_nm, commanded()?)),
+            (None, Some(motor)) => Some((motor.max_torque_nm, deg_to_rad(motor.target_dps))),
+            (None, None) => None,
+        },
+        JointKind::Prismatic(prismatic) => prismatic
+            .actuator
+            .as_ref()
+            .map(|actuator| (actuator.max_force_n, commanded().unwrap_or(0.0))),
+        _ => None,
+    }
+}
+
+/// Whether the actuator of `link` is going somewhere: its target is further from where its
+/// joint is than [`TOOL_DRIVE_ARRIVED_DEG`] ([`TOOL_DRIVE_ARRIVED_M`] for a slider). An
+/// axis moves the target every tick, and so does a target the actuator has not reached; one
+/// at its target holds, whatever it is asked to correct its droop with. Read from the axis
+/// alone (until 2026-12-21), a bucket sent by `sim.input`'s `targets` cut nothing and
+/// curled into the ground uncut.
+fn driving(sim: &Sim, link: &Link, rotary: bool) -> bool {
+    let Some(kept) = sim.actuators.get(&link.entity) else {
+        return false;
+    };
+    let Ok(now) = sim.physics.joint(link.entity) else {
+        return false;
+    };
+    if rotary {
+        wrap_deg_signed(kept.target - now.angle_deg).abs() > TOOL_DRIVE_ARRIVED_DEG
+    } else {
+        (kept.target - now.offset_m).abs() > TOOL_DRIVE_ARRIVED_M
+    }
+}
+
+/// The speed a link's drive is asked to go at this tick, in the joint's own units (radians
+/// or metres a second): an actuator's while it is going somewhere ([`driving`]), and a
+/// motor's target. An actuator at its target holds its place, correcting its droop by small
+/// speeds: it is not driving. On the first tick of an order the actuator's speed is still
+/// zero (it ramps): then the sign of the way to its target is given, so that a drive told
+/// to pull back along a way is known to before it moves.
+fn asked_of(sim: &Sim, link: &Link) -> f64 {
+    let towards = |rotary: bool| -> Option<f64> {
+        let drive = sim.actuators.get(&link.entity)?;
+        if drive.commanded != 0.0 {
+            return Some(drive.commanded);
+        }
+        let now = sim.physics.joint(link.entity).ok()?;
+        let gap = if rotary {
+            wrap_deg_signed(drive.target - now.angle_deg)
+        } else {
+            drive.target - now.offset_m
+        };
+        Some(if gap > 0.0 {
+            1.0
+        } else if gap < 0.0 {
+            -1.0
+        } else {
+            0.0
+        })
+    };
+    match &link.joint.kind {
+        JointKind::Revolute(revolute) => match (&revolute.actuator, &revolute.motor) {
+            (Some(_), _) if driving(sim, link, true) => towards(true).unwrap_or(0.0),
+            (None, Some(motor)) => deg_to_rad(motor.target_dps),
+            _ => 0.0,
+        },
+        JointKind::Prismatic(prismatic) if driving(sim, link, false) => match &prismatic.actuator {
+            Some(_) => towards(false).unwrap_or(0.0),
+            None => 0.0,
+        },
+        _ => 0.0,
+    }
+}
+
+/// How the point `at` moves per unit of the joint's own motion, on the world axes: a
+/// slider's axis, or the turn of `at` about a hinge's axis through its anchor; nothing for
+/// a joint that lets nothing move.
+fn motion_of(joint: &gamecraft_world::Joint, pose: &Pose, at: [f64; 3]) -> [f64; 3] {
+    let turn = DQuat::from_xyzw(
+        pose.rotation[0],
+        pose.rotation[1],
+        pose.rotation[2],
+        pose.rotation[3],
+    );
+    match &joint.kind {
+        JointKind::Revolute(revolute) => {
+            let axis = rotate(turn, revolute.axis);
+            let anchor = to_world(pose, joint.anchor);
+            cross(axis, sub(at, anchor))
+        }
+        JointKind::Prismatic(prismatic) => rotate(turn, prismatic.axis),
+        _ => [0.0; 3],
+    }
+}
+
+/// How a point `middle` moves along `u` per unit of the joint's own motion: the moment arm
+/// of `middle` about a hinge's axis, signed, metres; a slider's axis share along `u`.
+fn arm_along(joint: &gamecraft_world::Joint, pose: &Pose, middle: [f64; 3], u: [f64; 3]) -> f64 {
+    dot(motion_of(joint, pose, middle), u)
+}
+
+/// Commands an actuated joint of a held tool's chain that moves `middle` along `u` to hold
+/// where it is, this tick.
+fn hold_link(sim: &mut Sim, link: &Link, middle: [f64; 3], u: [f64; 3]) {
+    let Some(pose) = link.pose else {
+        return;
+    };
+    let arm = arm_along(&link.joint, &pose, middle, u);
+    if arm.abs() <= TOOL_ARM_MIN || drive_of(sim, link).is_none() {
+        return;
+    }
+    // A drive going somewhere that pulls the edge back along the way helps against the
+    // ground: it is left going.
+    let asked = asked_of(sim, link);
+    if asked != 0.0 && arm * asked <= 0.0 {
+        return;
+    }
+    if link.joint.actuator().is_some() {
+        if let Err(why) = sim.physics.drive_joint(link.entity, 0.0, true) {
+            sim.problem(why.to_string());
+        }
+        if let Some(kept) = sim.actuators.get_mut(&link.entity) {
+            kept.commanded = 0.0;
+        }
+    }
+}
+
+/// The samples `[col, row]` of a grid whose positions lie under the points, and a cell
+/// round them.
+fn samples_under(
+    points: [[f64; 3]; 4],
+    min_x: f64,
+    min_z: f64,
+    cell: f64,
+    cols: usize,
+    rows: usize,
+) -> Vec<(usize, usize)> {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for p in points {
+        lo[0] = lo[0].min(p[0]);
+        lo[1] = lo[1].min(p[2]);
+        hi[0] = hi[0].max(p[0]);
+        hi[1] = hi[1].max(p[2]);
+    }
+    let mut out = Vec::new();
+    let (Some(c0), Some(r0)) = (
+        sample_of(min_x, cell, cols, lo[0] - cell),
+        sample_of(min_z, cell, rows, lo[1] - cell),
+    ) else {
+        return out;
+    };
+    for row in r0..rows {
+        let z = min_z + row as f64 * cell;
+        if z > hi[1] + cell {
+            break;
+        }
+        for col in c0..cols {
+            let x = min_x + col as f64 * cell;
+            if x > hi[0] + cell {
+                break;
+            }
+            out.push((col, row));
+        }
+    }
+    out
+}
+
+/// The sample nearest `x` on an axis that starts at `min` with samples `cell` apart, `n`
+/// of them; `None` when `x` is a cell or more outside them.
+fn sample_of(min: f64, cell: f64, n: usize, x: f64) -> Option<usize> {
+    if !(cell > 0.0 && x.is_finite()) || n == 0 {
+        return None;
+    }
+    let at = ((x - min) / cell).round();
+    if at < -1.0 {
+        return None;
+    }
+    let at = if at < 0.0 { 0.0 } else { at };
+    usize::try_from(at as i64).ok().filter(|at| *at < n)
+}
+
+/// A point in the entity's own frame, in the world.
+fn to_world(pose: &Pose, own: [f64; 3]) -> [f64; 3] {
+    let turn = DQuat::from_xyzw(
+        pose.rotation[0],
+        pose.rotation[1],
+        pose.rotation[2],
+        pose.rotation[3],
+    );
+    add(pose.position, rotate(turn, own))
+}
+
+/// How a point of a body moves with it.
+fn at_point(velocity: &Velocity, pose: &Pose, p: [f64; 3]) -> [f64; 3] {
+    add(
+        velocity.linear,
+        cross(velocity.angular, sub(p, pose.position)),
+    )
+}
+
+/// Whether `p` lies in the patch with the corners `a`, `b`, `c`, `d` in order, on the
+/// ground's plane; a patch flattened to a line is its line.
+fn in_patch(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> bool {
+    in_triangle(xz(p), xz(a), xz(b), xz(c)) || in_triangle(xz(p), xz(a), xz(c), xz(d))
+}
+
+/// The height of the patch with the line `a`-`b` and the line `c`-`d` at `p`, on the
+/// ground's plane: along the lines as `p` is along them, and between them as `p` is between
+/// them, both kept to the patch.
+fn patch_height(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+    let m0 = scale(add(a, b), 0.5);
+    let e = scale(add(sub(b, a), sub(d, c)), 0.5);
+    let n = dot_xz(e, e);
+    let s = if n > 1e-12 {
+        (dot_xz(sub(p, m0), e) / n).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let l0 = lerp3(a, b, s);
+    let l1 = lerp3(c, d, s);
+    let m = sub(l1, l0);
+    let n = dot_xz(m, m);
+    let t = if n > 1e-12 {
+        (dot_xz(sub(p, l0), m) / n).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    l0[1] + (l1[1] - l0[1]) * t
+}
+
+/// A face of a tool's box that looks downward: the centre of the face, its outward
+/// normal, its two sides (directions and half lengths) and how far its corners descend in
+/// the tick.
+struct DownFace {
+    at: [f64; 3],
+    normal: [f64; 3],
+    along: [f64; 3],
+    along_half: f64,
+    across: [f64; 3],
+    across_half: f64,
+    descends: f64,
+}
+
+/// A face within this much of straight down is a floor: the ground under it is cut a cell
+/// beyond its sides too, so the mesh does not rise into them.
+const FLOOR_LIKE: f64 = 0.5;
+
+/// The lowest point of a box straight over the ground's point `p`: where its downward
+/// faces are over `p`, at the point of the face that a vertical line through `p` meets
+/// (a face that stands nearly upright is met by few samples); the lowest of those, less
+/// how far the face descends in the tick. None where no face is over `p`: the sample is
+/// beside the box.
+fn box_floor(p: [f64; 3], faces: &[DownFace], cell: f64) -> Option<f64> {
+    faces
+        .iter()
+        .filter_map(|face| {
+            let normal = face.normal;
+            // A vertical face has no floor: where its plane is over a sample is nowhere.
+            if normal[1] > -0.2 {
+                return None;
+            }
+            let slope = normal[0] * (p[0] - face.at[0]) + normal[2] * (p[2] - face.at[2]);
+            let y = face.at[1] - slope / normal[1];
+            let over = [p[0], y, p[2]];
+            let du = dot(sub(over, face.at), face.along);
+            let dv = dot(sub(over, face.at), face.across);
+            let floor_like = if normal[1] <= -FLOOR_LIKE { cell } else { 0.0 };
+            let within = du.abs() <= face.along_half + floor_like
+                && dv.abs() <= face.across_half + floor_like;
+            (within && y.is_finite()).then_some(y - face.descends)
+        })
+        .reduce(f64::min)
+}
+
+/// Whether `p` lies in the triangle `(a, b, c)` on the plane, or on one of its sides: a
+/// patch flattened to a line is its line.
+fn in_triangle(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
+    const EPSILON: f64 = 1e-12;
+    let side = |from: [f64; 2], to: [f64; 2]| {
+        let u = [to[0] - from[0], to[1] - from[1]];
+        let v = [p[0] - from[0], p[1] - from[1]];
+        u[0] * v[1] - u[1] * v[0]
+    };
+    let d = [side(a, b), side(b, c), side(c, a)];
+    if !(d.iter().any(|d| *d < -EPSILON) && d.iter().any(|d| *d > EPSILON)) {
+        return true;
+    }
+    dist_to_segment(p, a, b) <= ON_THE_EDGE_M
+        || dist_to_segment(p, b, c) <= ON_THE_EDGE_M
+        || dist_to_segment(p, c, a) <= ON_THE_EDGE_M
+}
+
+/// The distance from `p` to the segment `a`-`b` on the plane.
+fn dist_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let n = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if n > 0.0 {
+        (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / n).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let q = [a[0] + ab[0] * t, a[1] + ab[1] * t];
+    ((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1])).sqrt()
+}
+
+/// How far the tool's body reaches behind the middle of its edge along the ground, away
+/// from `flat` (the way it faces): from the edge to the body's base.
+fn reach_behind(base: [f64; 3], middle: [f64; 3], flat: [f64; 3]) -> f64 {
+    dot(sub(base, middle), [-flat[0], 0.0, -flat[2]])
+        .max(0.0)
+        .clamp(0.0, gamecraft_world::limits::TOOL_EDGE_MAX_M)
+}
+
+/// The ground's plane of a point.
+fn xz(p: [f64; 3]) -> [f64; 2] {
+    [p[0], p[2]]
+}
+
+/// A direction kept to the ground's plane.
+fn xz_flat(p: [f64; 3]) -> [f64; 3] {
+    [p[0], 0.0, p[2]]
+}
+
+fn dot_xz(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[2] * b[2]
+}
+
+fn rotate(turn: DQuat, v: [f64; 3]) -> [f64; 3] {
+    (turn * DVec3::from_array(v)).to_array()
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn length_of(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+    let length = length_of(a);
+    (length > 1e-12).then(|| scale(a, 1.0 / length))
+}
+
+fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}

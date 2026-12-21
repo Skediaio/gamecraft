@@ -2736,6 +2736,13 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     {
         map.insert("actuators".into(), Value::Array(loose_actuators));
     }
+    // The tools, only where there is one, for the same reason.
+    let tools = crate::tool_cmds::tools_json(sim);
+    if !tools.is_empty()
+        && let Some(map) = answer.as_object_mut()
+    {
+        map.insert("tools".into(), Value::Array(tools));
+    }
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         // The loose soil the wheels packed: how many samples wait to be written, and the
         // writes made so far (`design/soil.md`, *Fewer writes*). Only once a wheel noted or

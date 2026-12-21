@@ -318,6 +318,7 @@ pub mod sway;
 pub mod tasks;
 pub mod teams;
 pub mod throw;
+pub mod tools;
 mod transfer;
 pub mod treat;
 pub mod vault;
@@ -420,6 +421,7 @@ pub use throw::{
     HOLD_LOWEST_M, Held, LET_GO_AHEAD_M, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after,
     charge_ticks, direction, hand_point,
 };
+pub use tools::{TOOL_CUT_CLEARANCE_M, TOOL_DUMP_TICKS, ToolRead};
 pub use treat::{
     DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatPhase, TreatSite, Treating,
 };
@@ -1824,6 +1826,12 @@ pub struct Sim {
     /// ([`Sim::set_actuator_axes`]), by actuator, those that are on: read by every tick's
     /// step, kept from one take-over to the next while the joint still has its actuator.
     actuator_axes: BTreeMap<EntityId, f64>,
+    /// The entities with a tool on a body, in id order ([`Sim::sync_tools`]).
+    tool_ids: Vec<EntityId>,
+    /// What each tool of the running world keeps ([`tools`]'s module docs): how long the
+    /// ground held it, its way and what it lets go, by entity, kept from one take-over to
+    /// the next while the entity still has its tool.
+    tools: BTreeMap<EntityId, tools::Kept>,
     /// The presses of the three driver's buttons made between two ticks, by sender (a
     /// vehicle or a seated driver): a button that turned on as its stored input was replaced
     /// reaches the next tick whole, even when the input is replaced again, off, before a tick
@@ -2160,6 +2168,8 @@ impl Sim {
             vehicle_inputs: BTreeMap::new(),
             actuators: BTreeMap::new(),
             actuator_axes: BTreeMap::new(),
+            tool_ids: Vec::new(),
+            tools: BTreeMap::new(),
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
@@ -8389,6 +8399,7 @@ impl Sim {
         let riders = self.place_character_colliders();
         self.carry_rigids();
         self.drive_actuators();
+        self.step_tools();
         self.physics.step();
         self.read_actuators();
         // What a driver seated in a vehicle asks of it adds itself to the vehicle's own input.
@@ -8763,6 +8774,7 @@ impl Sim {
         self.sync_fellings(touched);
         self.note_brought_down(touched);
         self.keep_actuators();
+        self.sync_tools(touched);
         self.sync_vehicles(touched);
         self.keep_seats(before);
         self.keep_mounts(before);
@@ -9761,6 +9773,7 @@ impl Sim {
         self.hash_lamps(&mut hasher);
         self.hash_mounts(&mut hasher);
         self.hash_actuators(&mut hasher);
+        self.hash_tools(&mut hasher);
         self.hash_weapons(&mut hasher);
         self.hash_kits(&mut hasher);
         self.hash_limbs(&mut hasher);

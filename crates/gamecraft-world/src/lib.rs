@@ -190,6 +190,7 @@ pub mod text;
 pub mod throw;
 mod tilemap;
 pub mod tiles;
+mod tool;
 mod transfer;
 pub mod treatment;
 pub mod trimesh;
@@ -375,6 +376,7 @@ pub use text::{Still, Text};
 pub use throw::Throw;
 pub use tilemap::{EMPTY_TILE, TileMap, TilePlane};
 pub use tiles::CachedBuild;
+pub use tool::{Tool, ToolKind};
 pub use transfer::{
     Applied, Found, ItemThrow, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport,
     REACH_DEFAULT_M, REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind,

@@ -2913,8 +2913,8 @@ Later examples, each for what the first five do not test (the order follows the 
     oracles. batch25 (2026-12-21) merged the engine work so far, steps 1, 3 and 4 below with
     the felling events and the trunks that stop a round, and the pack's part a. batch26
     (2026-12-21) merged the rest of the engine work approved that day: the actuators of step 2
-    (part a), the loose soil a wheel finds and the compaction it makes (step 1), and the
-    batch's fixes. The steps:
+    and the tools that dig (parts a and b), the loose soil a wheel finds and the compaction it
+    makes (step 1), and the batch's fixes. The steps:
     1. ~~**Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
        the volume is carried (in a bucket, a bed) and set down as a pile that settles to its
        angle of repose; the volume taken equals the volume set down (an oracle), the change is
@@ -2955,8 +2955,19 @@ Later examples, each for what the first five do not test (the order follows the 
        `vehicle.inspect`, `sim.state` and `body.assembly` (a vehicle's mass and centre of mass
        follow its tools). The `hydraulics` scenario (an excavator that swings its arm round and
        lifts a crate, a dumper that tips one out at `tan phi = mu`, a loader, a dozer, a crane
-       that stalls) hashes alike natively and as wasm. **Part b**, after step 1: the tool's
-       contact with the ground.
+       that stalls) hashes alike natively and as wasm. **Part b done 2026-12-21**
+       (`design/soil.md`, *Tools*; `design/physics.md`, *Tools on bodies*): a `tool` component
+       on a body, a bucket's or a blade's cutting edge, with `tool.add`, `tool.set`,
+       `tool.remove` and `tool.inspect`. Each tick the edge cuts the ground its way goes
+       through, as far as the chain's drives can push (their limits over the chain's kinematics,
+       not a contact's impulse: a cutting edge has no contact to read once the ground ahead of
+       it is cut), and a bucket pushed into rock stalls while one in sand goes through. A bucket
+       keeps what it cuts as its `load` up to `capacity_m3` and lets it go when it tilts past
+       `dump_deg`; a blade and a full bucket push a ridge before them; a body weighs its load, so
+       the boom feels it. Taken from the ground equals carried plus set down at every tick, and
+       the `tool-dig` scene (the excavator digs a bucket of sand, swings and dumps it) hashes
+       alike natively and as wasm. Not yet: a load of more than one soil, teeth and wear, and
+       the stick's overshoot under a laden bucket (the actuators' owner).
     3. ~~**Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil
        behaves.~~ Done 2026-12-20 (`design/run-water.md`): a layer of storage cells over the

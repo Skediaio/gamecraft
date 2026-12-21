@@ -130,6 +130,7 @@ mod terrain_cmds;
 mod throw;
 mod tick_walks;
 mod timer_cmds;
+mod tools;
 mod tourniquet;
 mod transfer;
 mod triggers;

@@ -835,6 +835,22 @@ fn every_listed_example_runs() {
                 ok(&mut fresh, "edit.undo", json!({}));
             }
         }
+        // The tool commands' examples give the example world's crate a tool, which has no
+        // body and no tool (giving it either would change its hash): `tool.add` gets the
+        // body first, the others both.
+        if id.starts_with("tool.") {
+            ok(&mut fresh, "body.add", json!({"entity": "Crate"}));
+            if id != "tool.add" {
+                ok(
+                    &mut fresh,
+                    "tool.add",
+                    json!({"entity": "Crate", "edge": [[-0.5, 0.0, -0.5], [0.5, 0.0, -0.5]]}),
+                );
+            }
+        }
+        if id == "tool.inspect" {
+            ok(&mut fresh, "sim.start", json!({}));
+        }
         // The example of soil.forget names `ballast`, which soil.define's example makes: the
         // session gets one first.
         if id == "soil.forget" {

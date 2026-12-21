@@ -9,7 +9,7 @@ use crate::{
     AudioZone, Behaviour, Body, Breakable, Cable, Camera, Character, Collision, Component, Decal,
     Effect, Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model,
     NavLink, Plant, Plates, Road, RunoffSource, Scale, Shape, ShapeCollider, ShapeKind, SoilLoad,
-    Sprite, Task, Team, TileMap, Vehicle, Water, Weapons, Worker, WorldError, Zone,
+    Sprite, Task, Team, TileMap, Tool, Vehicle, Water, Weapons, Worker, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -808,10 +808,27 @@ impl Entity {
         })
     }
 
+    /// The tool component, if any: the cutting edge the entity's body digs with
+    /// ([`crate::tool`]).
+    pub fn tool(&self) -> Option<&Tool> {
+        self.components.iter().find_map(|c| match c {
+            Component::Tool(t) => Some(t),
+            _ => None,
+        })
+    }
+
     /// The `breakable` component, if any, to change.
     pub fn breakable_mut(&mut self) -> Option<&mut Breakable> {
         self.components.iter_mut().find_map(|c| match c {
             Component::Breakable(b) => Some(b),
+            _ => None,
+        })
+    }
+
+    /// The tool component, if any, to change.
+    pub fn tool_mut(&mut self) -> Option<&mut Tool> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Tool(t) => Some(t),
             _ => None,
         })
     }
@@ -976,6 +993,13 @@ impl Entity {
                  every tick; a rigid body would be pushed open by a walking character and a \
                  joint would be made again where the body stands. Take the `body`, the `joint` \
                  or the `vehicle` off, or the `door`"
+                    .to_owned(),
+            );
+        }
+        if self.tool().is_some() {
+            return Err(
+                "a door swings by its own animation and has no rigid body to dig with; take \
+                 the `tool` off, or the `door`"
                     .to_owned(),
             );
         }
@@ -1258,6 +1282,15 @@ impl Entity {
                      `body` component, or leave `other` out to joint it to the world",
                 ));
             }
+        }
+        // A tool digs with the entity's rigid body: without one nothing moves the edge.
+        if self.tool().is_some() && self.body().is_none() {
+            return Err(ctx.invalid(
+                "components.tool",
+                "set",
+                "a tool is the cutting edge of the entity's rigid body, moved by it while \
+                 playing; add a `body` component first or remove the `tool`",
+            ));
         }
         // A vehicle is the entity's rigid body on its wheels: without a body there is
         // nothing to drive.

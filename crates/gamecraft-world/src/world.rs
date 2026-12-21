@@ -11,7 +11,7 @@ use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_d
 use crate::layers::{self, Layers};
 use crate::limits::{
     ACTUATOR_CHAIN_MAX, MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PHYSICS_JOINTS,
-    MAX_PREFABS, MAX_RIGID_BODIES, MAX_SHEETS, MAX_VEHICLES, TILEMAPS_MAX,
+    MAX_PREFABS, MAX_RIGID_BODIES, MAX_SHEETS, MAX_TOOLS, MAX_VEHICLES, TILEMAPS_MAX,
 };
 use crate::material::{Material, MaterialUsers, unknown_material};
 use crate::mixer::Audio;
@@ -4100,8 +4100,8 @@ struct Counted {
     named: &'static str,
 }
 
-/// The bodies, the joints, the vehicles and the tile maps of a world.
-const COUNTED: [Counted; 4] = [
+/// The bodies, the joints, the tools, the vehicles and the tile maps of a world.
+const COUNTED: [Counted; 5] = [
     Counted {
         has: |entity| entity.body().is_some(),
         max: MAX_RIGID_BODIES,
@@ -4115,6 +4115,13 @@ const COUNTED: [Counted; 4] = [
         field: "joints",
         component: "joint",
         named: "joints",
+    },
+    Counted {
+        has: |entity| entity.tool().is_some(),
+        max: MAX_TOOLS,
+        field: "tools",
+        component: "tool",
+        named: "tools",
     },
     Counted {
         has: |entity| entity.vehicle().is_some(),
