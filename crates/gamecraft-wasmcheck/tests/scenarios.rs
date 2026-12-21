@@ -456,19 +456,21 @@ fn the_convex_scenario_hashes_each_second_the_stops_the_ball_and_the_rays() {
 /// triangles of their meshes, three walkers, a ball held by the wall of a second L, two rounds
 /// and four rays. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm.
 /// Pinned from the native run in CI on 2026-12-08 (the draft's `quick-tests`, job 147809578007
-/// of run 48159973227; a test that finds other values prints the pins to paste here).
+/// of run 48159973227), and again from the native run on the build server on 2026-12-21: from
+/// the third second the two that walk into the L's walls on their input are held back by the
+/// Ruin (`nav.held`; a test that finds other values prints the pins to paste here).
 const TRIMESH_HASHES: [&str; 11] = [
     "3a88eb6c9de6bd10",
     "802989a611ac7ada",
-    "6429f3894ae2d5c7",
-    "1c2d695e53f6e552",
-    "2b433f6ee2a7d370",
-    "12b07561a757795a",
-    "00782f58bca93696",
-    "e1a2b7b9a31f8f32",
-    "8308a98c62530932",
-    "a8c50b7fb445a43b",
-    "2b060158c95ee0df",
+    "87683245a73ffb5b",
+    "e21f3903a9453c04",
+    "98c21d05efa3038f",
+    "4adaee7cdcd486ad",
+    "979f76fa42d522d1",
+    "4f9dc92346a05a75",
+    "f890fa742120e475",
+    "6f647243db844d88",
+    "ce3439b0ef68ddb4",
 ];
 
 /// The triangles (`trimesh-walls`) hash every second for ten seconds, then where its three
