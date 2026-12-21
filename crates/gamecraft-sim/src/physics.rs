@@ -2721,6 +2721,11 @@ pub struct Physics {
     /// The forces a tool's edge met in the ground this tick ([`Physics::push_at`]), on the
     /// body and at the point given: over the next step only.
     pushes: Vec<Push>,
+    /// What each dynamic body was given with [`Physics::weigh`], kilograms: a body that
+    /// carries nothing is never touched (the library makes a body's mass properties whole
+    /// again when they are set, and a world of bodies that roll is not bit for bit the
+    /// same after it; 2026-12-21).
+    weighed: BTreeMap<EntityId, f64>,
     /// How many of `bodies` are dynamic.
     dynamic: usize,
     /// The work of the last step ([`Physics::last_work`]): counted when the step is over.
@@ -2850,6 +2855,7 @@ impl Clone for Physics {
             damage: self.damage.clone(),
             held: Vec::new(),
             pushes: Vec::new(),
+            weighed: BTreeMap::new(),
             dynamic: self.dynamic,
             work: self.work,
             terrain_samples: self.terrain_samples,
@@ -2882,6 +2888,7 @@ impl Physics {
             damage: BTreeMap::new(),
             held: Vec::new(),
             pushes: Vec::new(),
+            weighed: BTreeMap::new(),
             dynamic: 0,
             work: Work::ZERO,
             terrain_samples: 0,
@@ -3595,6 +3602,7 @@ impl Physics {
             // The library takes the joints of the body along, this entity's own and those
             // that held another to it: their handles go from the map.
             self.world.remove_body(handle);
+            self.weighed.remove(&id);
             self.joints
                 .retain(|_, joint| self.world.impulse_joints.contains(*joint));
             self.actuated.retain(|id, _| self.joints.contains_key(id));
@@ -4422,11 +4430,21 @@ impl Physics {
                  {BODY_MASS_MAX_KG} kilograms"
             )));
         }
+        let was = self.weighed.get(&id).copied().unwrap_or(0.0);
+        if was == mass_kg {
+            return Ok(());
+        }
         let handle = self.dynamic_handle(id)?;
         let Some(body) = self.world.bodies.get_mut(handle) else {
             return Err(SimError::NoBody(id));
         };
-        body.set_additional_mass(mass_kg, true);
+        if mass_kg > 0.0 {
+            body.set_additional_mass(mass_kg, true);
+            self.weighed.insert(id, mass_kg);
+        } else {
+            body.set_additional_mass(0.0, true);
+            self.weighed.remove(&id);
+        }
         Ok(())
     }
 

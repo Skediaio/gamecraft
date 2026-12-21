@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use gamecraft_math::{Portable, deg_to_rad};
-use gamecraft_sim::{GRAVITY_MPS2, Sim, SimError, TOOL_DUMP_TICKS};
+use gamecraft_sim::{GRAVITY_MPS2, Sim, SimError, TOOL_CUT_CLEARANCE_M, TOOL_DUMP_TICKS};
 use gamecraft_world::joint::{Fixed, LinearActuator, Prismatic, Revolute, RotaryActuator};
 use gamecraft_world::sculpt::TerrainLayer;
 use gamecraft_world::{
@@ -55,6 +55,9 @@ const SAND_AT_5_CM_N: f64 = Soil::SAND.cut_resistance_mpa * 1.0e6 * 1.0 * 0.05;
 const STRONG_N: f64 = 4.0 * SAND_AT_5_CM_N;
 /// What one sample of the grid holds at 5 cm of sand, cubic metres.
 const NODE_M3: f64 = CELL * CELL * 0.05;
+/// How deep a tray moving over the sand is cut: its teeth's 5 cm and the clearance a moving
+/// tool cuts under them.
+const MOVING_M: f64 = 0.05 + TOOL_CUT_CLEARANCE_M;
 /// The columns of samples the tray's trench counts: its footprint and every cell it touches,
 /// so a sample beyond each of its sides.
 const COLUMNS: [f64; 7] = [-0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75];
@@ -188,13 +191,13 @@ fn sand_passes_and_rock_stalls() {
         "the slider's force is the capacity: {capacity}"
     );
     // Seven columns (the tray and every cell it touches), from the floor it stood on at
-    // the start to the face a cell before it: nine or ten rows of 5 cm.
+    // the start to the face a cell before it: nine or ten rows. The six rows round where
+    // it stood are cut the teeth's 5 cm (at rest, before it moved); the rows it moved over
+    // are cut 7 cm: the teeth's 5 and the clearance a moving tool cuts under them.
+    let rest_m3 = (6.0 * 0.05 + 3.0 * MOVING_M) / 0.05 * COLUMNS.len() as f64 * NODE_M3;
+    let moved_m3 = (6.0 * 0.05 + 4.0 * MOVING_M) / 0.05 * COLUMNS.len() as f64 * NODE_M3;
     assert!(
-        between(
-            read.load_m3,
-            9.0 * COLUMNS.len() as f64 * NODE_M3 - 1e-9,
-            10.0 * COLUMNS.len() as f64 * NODE_M3 + 1e-9
-        ),
+        between(read.load_m3, rest_m3 - 1e-9, moved_m3 + 1e-9),
         "{read:?}"
     );
     assert!(read.pushed_m3 == 0.0, "{read:?}");
@@ -208,21 +211,27 @@ fn sand_passes_and_rock_stalls() {
     // The tray went about a metre: a metre of travel less the ramp.
     let z = crate::common::pos(&sim, sand)[2];
     assert!(between(z, -1.05, -0.8), "the tray is at z {z}");
-    // The trench is under the tray's way and a cell before it: its samples are cut 5 cm,
-    // the ones further beside it and behind the start are not.
+    // The trench is under the tray's way and a cell before it: the rows from where the
+    // tray stood (and a cell behind it) to its start are cut the teeth's 5 cm, the rows it
+    // moved over 7 cm; the ones further beside it and behind are not.
     let layer = sim.world().soil.as_ref().unwrap();
     let mut trench = 0;
+    let mut deep = 0;
     for row in layer.iter() {
         let [x, sz] = world_at(row.at);
         let known = COLUMNS.contains(&x) && between(sz, -1.8, 0.6);
         if known {
-            assert!((row.cut_m - 0.05).abs() < 1e-9, "{row:?}");
+            let at_rest = (row.cut_m - 0.05).abs() < 1e-9 && sz >= -0.75;
+            let moving = (row.cut_m - MOVING_M).abs() < 1e-9 && sz <= -1.0;
+            assert!(at_rest || moving, "{row:?}");
+            deep += usize::from(moving);
             assert!(row.fill_m.abs() < 1e-12, "{row:?}");
             trench += 1;
         } else {
             panic!("cut outside the trench: {row:?}");
         }
     }
+    assert!(deep >= 3 * COLUMNS.len(), "{deep} samples of {trench}");
     let rows = 9 * COLUMNS.len()..=10 * COLUMNS.len();
     assert!(
         rows.contains(&trench) && trench % COLUMNS.len() == 0,
@@ -238,7 +247,7 @@ fn sand_passes_and_rock_stalls() {
     );
     // The ground follows: the field is the trench.
     let heights = sim.heights().unwrap();
-    assert!((heights.height_at(0.0, -1.0).unwrap() + 0.05).abs() < 1e-5);
+    assert!((heights.height_at(0.0, -1.0).unwrap() + MOVING_M).abs() < 1e-5);
     assert!((heights.height_at(1.0, -1.0).unwrap()).abs() < 1e-9);
 
     // Rock: the same tray on its teeth, with the same drive, is stalled: nothing is cut,
@@ -288,6 +297,74 @@ fn sand_passes_and_rock_stalls() {
     let read = sim.tool(weak).unwrap();
     assert!(read.held && read.stalled, "{read:?}");
     assert!(ground(&sim).0 < 1e-9);
+}
+
+#[test]
+fn a_target_drives_the_dig_as_an_axis_does() {
+    // `sim.input`'s `targets` moves an actuator without an axis: a bucket sent a metre
+    // along its slider digs as one driven by an axis. (It cut nothing before 2026-12-21: a
+    // drive was read from the axis alone, and the bucket curled into the ground uncut.)
+    let mut world = dig_world("sand");
+    let sent = tray(
+        &mut world,
+        "Tray",
+        ON_THE_GROUND,
+        Tool::bucket(TEETH),
+        STRONG_N,
+    );
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_actuator_targets(sent, BTreeMap::from([(sent, 1.0)]))
+        .unwrap();
+    let mut cut = 0.0;
+    for _ in 0..300 {
+        sim.step(1);
+        let read = sim.tool(sent).unwrap();
+        assert!(!read.held && !read.stalled, "{read:?}");
+        cut += read.cut_m3;
+    }
+    let read = sim.tool(sent).unwrap();
+    assert!(cut > 0.05, "cut {cut}");
+    assert!(
+        read.load_m3 > 0.05 && (read.load_m3 - cut).abs() < 1e-9,
+        "{read:?}"
+    );
+    let (lost, set_down) = ground(&sim);
+    assert!((lost - cut).abs() < 1e-9, "{cut} cut, {lost} in the layer");
+    assert_eq!(set_down, 0.0, "a bucket under its capacity pushes nothing");
+    let z = crate::common::pos(&sim, sent)[2];
+    assert!(z < -0.9, "the tray is at z {z}");
+    // At its target the tool stands still: the face before it is cut once, as it arrives
+    // (a cell, 0.02 m³), and nothing after that.
+    sim.step(120);
+    let rest = ground(&sim).0;
+    assert!(rest - lost < 0.03, "{} cut on arriving", rest - lost);
+    sim.step(120);
+    assert_eq!(ground(&sim).0, rest, "the ground went on being cut at rest");
+    let read = sim.tool(sent).unwrap();
+    assert_eq!(read.motion_mps, 0.0, "{read:?}");
+    assert!(!read.held && !read.stalled, "{read:?}");
+}
+
+#[test]
+fn a_drive_holding_its_target_digs_its_face_once_and_nothing_more() {
+    // Its teeth 5 cm under the sand, the tray's slider holds the target it was made at:
+    // the tool stands still, whatever its drive is asked to correct its droop with. It
+    // cuts the face before it and the floor under it, once, as a bucket standing in its
+    // trench does (so its box does not chafe in uncut ground), and nothing after that.
+    let mut world = dig_world("sand");
+    let idle = tray(&mut world, "Tray", TRAY_AT, Tool::bucket(TEETH), STRONG_N);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(60);
+    let (face, set_down) = ground(&sim);
+    let read = sim.tool(idle).unwrap();
+    assert!(face > 0.0 && face < 0.5, "{face} cut");
+    assert_eq!(set_down, 0.0);
+    assert!(!read.held && !read.stalled, "{read:?}");
+    assert_eq!(read.motion_mps, 0.0, "{read:?}");
+    sim.step(240);
+    assert_eq!(ground(&sim).0, face, "the ground went on being cut at rest");
+    let z = crate::common::pos(&sim, idle)[2];
+    assert!(z.abs() < 1e-3, "the tray moved: z {z}");
 }
 
 #[test]
@@ -507,27 +584,38 @@ fn a_body_weighs_its_load_and_the_boom_feels_the_bucket_fill() {
         "{mb} - {ma} is not {load_kg}"
     );
 
-    // A bucket under the boom that digs fills to a small capacity in its first tick and
-    // pushes the rest on: the assembly is heavier by what it holds, and the boom, at rest,
-    // carries the bucket and its load at twice its own arm. (A hinge reads its load exactly
-    // at rest up to some way under its actuator's limit; a third over it, here, the boom
+    // A bucket under the boom that digs fills to a small capacity on its way and pushes
+    // the rest on: the assembly is heavier by what it holds, and the boom, at rest,
+    // carries the bucket and its load at the same arm. Both buckets are sent 0.6 m along their sliders: the digging one fills on the way, the clear one goes
+    // empty, and both end at rest, the same arm out. (A hinge reads its load exactly at
+    // rest up to some way under its actuator's limit; a third over it, here, the boom
     // sinks a few degrees, sleeps, and says little.)
     let capacity = 0.06;
     let held_kg = capacity * Soil::SAND.density_kg_m3;
-    let (clear, bare_boom, _) = boom_world(CLEAR_AT, None, None);
+    let (clear, bare_boom, clear_bucket) = boom_world(CLEAR_AT, None, None);
     let (digging, boom, bucket) = boom_world(DIGGING_AT, None, Some(capacity));
     let mut bare = Sim::new(clear).unwrap();
     let mut sim = Sim::new(digging).unwrap();
-    bare.step(60);
-    sim.step(1);
-    let first = sim.tool(bucket).unwrap();
+    bare.set_actuator_targets(bare_boom, BTreeMap::from([(clear_bucket, 0.6)]))
+        .unwrap();
+    sim.set_actuator_targets(boom, BTreeMap::from([(bucket, 0.6)]))
+        .unwrap();
+    let mut pushed = 0.0;
+    let mut filled_at = None;
+    for tick in 1..=240 {
+        bare.step(1);
+        sim.step(1);
+        let read = sim.tool(bucket).unwrap();
+        pushed += read.pushed_m3;
+        if filled_at.is_none() && read.load_m3 >= capacity - 1e-9 {
+            filled_at = Some(tick);
+        }
+    }
     assert!(
-        between(first.cut_m3, 41.0 * NODE_M3, 43.0 * NODE_M3)
-            && (first.load_m3 - capacity).abs() < 1e-9
-            && first.pushed_m3 > 0.04,
-        "{first:?}"
+        filled_at.is_some_and(|tick| (5..=200).contains(&tick)) && pushed > 0.02,
+        "the bucket fills on the way and pushes the rest on: filled at {filled_at:?}, \
+         {pushed} pushed"
     );
-    sim.step(59);
     let t_bare = bare.actuator(bare_boom).unwrap().load;
     let t_laden = sim.actuator(boom).unwrap().load;
     let m_bare = bare.assembly(bare_boom).unwrap().mass_kg;
@@ -536,13 +624,15 @@ fn a_body_weighs_its_load_and_the_boom_feels_the_bucket_fill() {
         (m_laden - m_bare - held_kg).abs() < 1e-6,
         "mass {m_bare} to {m_laden}, load {held_kg}"
     );
-    // The boom's own weight at 1 m and the bucket's at 2 m; the load's at 2 m on top.
-    let own = (300.0 * 1.0 + 100.0 * 2.0) * GRAVITY_MPS2;
+    // The boom's own weight at 1 m and the bucket's at 2 m, wherever it is along its
+    // slider; the load's at 2 m on top.
+    let arm = 2.0;
+    let own = (300.0 * 1.0 + 100.0 * arm) * GRAVITY_MPS2;
     assert!(
         (t_bare - own).abs() < 0.02 * own,
         "the boom carries the empty bucket: {t_bare}, {own} looked for"
     );
-    let looked = held_kg * GRAVITY_MPS2 * 2.0;
+    let looked = held_kg * GRAVITY_MPS2 * arm;
     assert!(
         (t_laden - t_bare - looked).abs() < 0.1 * looked,
         "the boom carries {t_bare} and with the bucket filled {t_laden}: {} apart, {looked} \
@@ -617,8 +707,8 @@ fn a_dig_and_dump_cycle_conserves_volume_at_every_tick() {
         "dumps at tick {started}"
     );
     assert!(
-        (dumped - 41.0 * NODE_M3).abs() < 2.0 * NODE_M3 && dumped > 0.0,
-        "what it let go is what it held: {dumped}"
+        dumped > 0.05 && dumped < 0.6,
+        "what it let go is a scoop of the tray: {dumped}"
     );
     assert!(sim.world().entity(bucket).unwrap().load().is_none());
     assert!((cut - fill).abs() < 1e-9, "{cut} cut, {fill} set down");

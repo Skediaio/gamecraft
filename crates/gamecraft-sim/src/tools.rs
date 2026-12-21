@@ -6,9 +6,10 @@
 //! module is the running world's side of it. Each tick, before the physics steps, in id order:
 //!
 //! - **Who moves the edge.** The edge is where the entity's body has it. While a drive of
-//!   the chain it hangs from is asked to move (an actuator with an axis, a motor), the edge
-//!   goes the way the drives together send it: their commanded speeds through the chain's
-//!   kinematics. Else, when the body the chain ends at (a machine driving, a falling body)
+//!   the chain it hangs from is going somewhere (an actuator with an axis or with a target
+//!   it has not reached, a motor), the edge goes the way the drives together send it: their
+//!   commanded speeds through the chain's kinematics. Else, when the body the chain ends at
+//!   (a machine driving, a falling body)
 //!   carries the edge along, it goes as that body does. Else, in a chain drives hold, the
 //!   edge stands still: what the solver reads of such a chain's speed is its settling, not a
 //!   way. A chain without a drive goes as it is carried or as it falls, by what is measured.
@@ -32,7 +33,9 @@
 //!   through the kinematics of that chain as the drive's limits seen at the edge: for every
 //!   actuated joint, the moment arm of the edge's midpoint about a hinge's axis (or a
 //!   slider's axis share along the way) turns its torque or force limit into a force at the
-//!   edge, and the least of them is what the tool can push with along its way. The joint's
+//!   edge, and together they are what the tool can push with along its way: a drive going
+//!   somewhere pushes along the way only when its own motion is, and one holding its place
+//!   with all it has. The joint's
 //!   contact impulse is not read instead: a cutting edge has no contact to read once the
 //!   ground ahead of it is cut, and every tool hangs from its machine through joints.
 //! - **Cut or hold.** Resistance within the capacity: the way is cut. Above it: nothing is
@@ -59,7 +62,9 @@
 //!   (how long it stalled, its load) and the soil layer as it stands, which a world without
 //!   tools hashes as it did before they existed.
 
-use gamecraft_math::{DQuat, DVec3, Portable, StateHasher, deg_to_rad, rad_to_deg};
+use gamecraft_math::{
+    DQuat, DVec3, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg_signed,
+};
 use gamecraft_world::joint::JointKind;
 use gamecraft_world::limits::ACTUATOR_CHAIN_MAX;
 use gamecraft_world::{Component, Entity, EntityId, Footprint, Ground, Soil, SoilLoad};
@@ -92,6 +97,22 @@ pub const TOOL_ARM_MIN: f64 = 1e-3;
 /// a tool the head carries along its way, within this tenth of its speed, is held by the
 /// chain's momentum alone.
 pub const TOOL_DRIVEN_MIN_SHARE: f64 = 0.1;
+
+/// How far from its target an actuator of a hinge may be, degrees, for the tool it moves to
+/// count as holding still: nearer than that it arrives along its braking curve, and what is
+/// asked of it from then on is its droop alone.
+pub const TOOL_DRIVE_ARRIVED_DEG: f64 = 0.5;
+
+/// [`TOOL_DRIVE_ARRIVED_DEG`] for a slider, metres.
+pub const TOOL_DRIVE_ARRIVED_M: f64 = 0.005;
+
+/// How much lower than the edge a moving tool cuts the ground before it, metres: soil fails
+/// a little under a cutting edge, and an edge that scrapes the very floor it cut drags on
+/// it (a bucket at the end of its curl rang on its hinge, its actuator's droop estimate
+/// growing under the friction until it swung 2 degrees past its target; 2026-12-21). Enough
+/// for a tick of a tool that descends 2 cm a tick. A tool at rest cuts to its edge and its
+/// body's own bottom: it settles into the ground by this much once, not tick after tick.
+pub const TOOL_CUT_CLEARANCE_M: f64 = 0.02;
 
 /// The most a chain no actuator drives is kicked back along its way in a tick by what its
 /// edge met, metres per second, when it stood still: a tool that falls or is carried into
@@ -559,6 +580,37 @@ impl Sim {
             let a1 = add(a, scale(va, DT));
             let b1 = add(b, scale(vb, DT));
 
+            // The faces of the body's box that look down, each where it ends the tick and
+            // which way it looks: the body stands, over a point of the ground, above the
+            // highest of them ([`box_floor`]). The floor under the body is cut to that, not
+            // to the edge's height: a bucket curling through the ground scoops what its
+            // edge and its faces sweep, a V as wide as the box, and not a block as deep as
+            // its edge over all the box's footprint (3.2 m³ for one scoop of a 1 m bucket,
+            // measured 2026-12-21, against a third of a cubic metre of edge). Each face is
+            // taken where it descends to in the tick, as the edge is ([`Sim::step_tools`]),
+            // so the box never meets a floor a tick behind it.
+            let box_faces = self.world.entity(id).and_then(Entity::shape).map(|shape| {
+                let centre = to_world(&pose, [0.0, shape.size[1] * 0.5, 0.0]);
+                let mut faces: Vec<([f64; 3], [f64; 3], f64)> = Vec::new();
+                for axis in 0..3 {
+                    let half = shape.size.get(axis).copied().unwrap_or(0.0) * 0.5;
+                    for sign in [-1.0, 1.0] {
+                        let normal = match axis {
+                            0 => [sign, 0.0, 0.0],
+                            1 => [0.0, sign, 0.0],
+                            _ => [0.0, 0.0, sign],
+                        };
+                        let world = rotate(turn, normal);
+                        if world[1] < -1.0e-9 {
+                            let at = add(centre, scale(world, half));
+                            let descends = (-at_point(&velocity, &pose, at)[1]).max(0.0) * DT;
+                            faces.push((at, world, descends));
+                        }
+                    }
+                }
+                faces
+            });
+
             // The tool's footprint on the ground: its shape's and every cell it touches (a
             // cell out, so a sample beyond each of its sides is cut and the ground is flat
             // under them: the mesh rises from a sample to its neighbour, and a tool whose
@@ -683,36 +735,68 @@ impl Sim {
             // on what its edge has passed.
             let mut ways: BTreeMap<[u32; 2], f64> = BTreeMap::new();
             let mut ahead: Option<([f64; 2], f64)> = None;
-            let across = sub(b, a);
+            // The edge as it ends the tick, for a tool that moves: the ground is cut to
+            // where the edge will be, so the collider meets a floor already at its own
+            // height at every substep of the step. Cut to where the edge was, a bucket
+            // curling 2 cm a tick pushed into each tick's floor, was thrown up out of its
+            // trench and jammed its stick 8 degrees past its target (2026-12-21).
+            let (e0, e1) = if moving { (a1, b1) } else { (a, b) };
+            let along = sub(e1, e0);
             let along_edge = |p: [f64; 3]| -> f64 {
-                (dot(sub(p, a), across) / dot(across, across).max(1.0e-12)).clamp(0.0, 1.0)
+                (dot(sub(p, e0), along) / dot(along, along).max(1.0e-12)).clamp(0.0, 1.0)
             };
-            let edge_height = |p: [f64; 3]| lerp3(a, b, along_edge(p))[1];
+            let edge_height = |p: [f64; 3]| lerp3(e0, e1, along_edge(p))[1];
             let shift = flat.map(|flat| scale(flat, look));
             let band = moving.then_some([a, b, b1, a1]);
-            let strip = shift.map(|shift| [a, b, add(b, shift), add(a, shift)]);
+            let strip = shift.map(|shift| [e0, e1, add(e1, shift), add(e0, shift)]);
             let face = match (footprint, shift) {
                 (Some(q), Some(shift)) => Some(q.map(|corner| add(corner, shift))),
                 _ => None,
             };
-            let height_of = |p: [f64; 3]| -> Option<f64> {
+            // The lowest of what the patches over a sample ask of it: the band, from where
+            // the edge was to where it ends; the strip one cell before it; the face and
+            // the floor under the body, at the edge's own height along the edge.
+            let clearance = if moving { TOOL_CUT_CLEARANCE_M } else { 0.0 };
+            let height_of = |p: [f64; 3], ground: f64| -> Option<f64> {
+                let mut lowest: Option<f64> = None;
+                // The clearance is under what is in the ground; ground a part of the tool
+                // stands above is left as it is.
+                let mut take = |height: f64| {
+                    let cut = if height < ground {
+                        height - clearance
+                    } else {
+                        height
+                    };
+                    lowest = Some(lowest.map_or(cut, |low: f64| low.min(cut)));
+                };
                 if let Some([q0, q1, q2, q3]) = band
                     && in_patch(p, q0, q1, q2, q3)
                 {
-                    return Some(patch_height(p, q0, q1, q3, q2));
+                    take(patch_height(p, q0, q1, q3, q2));
                 }
                 if let Some([q0, q1, q2, q3]) = strip
                     && in_patch(p, q0, q1, q2, q3)
                 {
-                    return Some(patch_height(p, q0, q1, q3, q2));
+                    take(patch_height(p, q0, q1, q3, q2));
                 }
-                for quad in [face, footprint].into_iter().flatten() {
-                    let [q0, q1, q2, q3] = quad;
-                    if in_patch(p, q0, q1, q2, q3) {
-                        return Some(edge_height(p));
-                    }
+                // The floor under the body, and the face before it: where the body's own
+                // bottom is above the sample (the edge's height without a shape); the face
+                // never lower than the edge, which leads it.
+                let bottom = box_faces
+                    .as_ref()
+                    .map(|faces| box_floor(p, faces))
+                    .unwrap_or_else(|| edge_height(p));
+                if let Some([q0, q1, q2, q3]) = face
+                    && in_patch(p, q0, q1, q2, q3)
+                {
+                    take(bottom.max(edge_height(p)));
                 }
-                None
+                if let Some([q0, q1, q2, q3]) = footprint
+                    && in_patch(p, q0, q1, q2, q3)
+                {
+                    take(bottom);
+                }
+                lowest
             };
             let mut quads: Vec<[[f64; 3]; 4]> = Vec::new();
             if let (Some(flat), Some(shift)) = (flat, shift) {
@@ -744,10 +828,10 @@ impl Sim {
                     0.0,
                     min_z + f64::from(at[1]) * cell,
                 ];
-                let Some(height) = height_of(p) else {
+                let Some(ground) = heights.sample(at[0] as usize, at[1] as usize) else {
                     continue;
                 };
-                let Some(ground) = heights.sample(at[0] as usize, at[1] as usize) else {
+                let Some(height) = height_of(p, f64::from(ground)) else {
                     continue;
                 };
                 if f64::from(ground) - height > TOOL_CUT_MIN_M {
@@ -1006,12 +1090,17 @@ impl Sim {
         (links, head)
     }
 
-    /// What the actuated joints of the chain can push with at `middle` along `u`: for each
-    /// joint whose axis moves `middle` along `u`, its drive's limit over that moment arm (a
-    /// hinge) or that share of its axis (a slider); the least of them. A joint a body the
-    /// physics holds none for is left out.
+    /// What the actuated joints of the chain can push with at `middle` along `u`, together:
+    /// for each joint whose axis moves `middle` along `u`, its drive's limit over that
+    /// moment arm (a hinge) or that share of its axis (a slider). A drive going somewhere
+    /// pushes along the way only when its own motion is along it; one holding its place
+    /// resists any way with all it has. The least of them was taken before 2026-12-21, and
+    /// a bucket at the end of its curl, where its own hinge barely moves the edge downward,
+    /// was held by 9 kN while its stick could push with 140 (and both, told to hold,
+    /// stayed stalled for good). A joint a body the physics holds none for is left out;
+    /// with none, what cannot be withstood is not bounded.
     fn capacity_along(&self, links: &[Link], middle: [f64; 3], u: [f64; 3]) -> f64 {
-        let mut capacity = f64::INFINITY;
+        let mut capacity: Option<f64> = None;
         for link in links {
             let Some(pose) = link.pose else {
                 continue;
@@ -1023,9 +1112,17 @@ impl Sim {
             let Some((limit, _)) = drive_of(self, link) else {
                 continue;
             };
-            capacity = capacity.min(limit / arm.abs());
+            let asked = asked_of(self, link);
+            capacity = Some(
+                capacity.unwrap_or(0.0)
+                    + if asked == 0.0 || arm * asked > 0.0 {
+                        limit / arm.abs()
+                    } else {
+                        0.0
+                    },
+            );
         }
-        capacity
+        capacity.unwrap_or(f64::INFINITY)
     }
 
     /// A force on the tool's body, over the next step.
@@ -1115,23 +1212,43 @@ fn drive_of(sim: &Sim, link: &Link) -> Option<(f64, f64)> {
     }
 }
 
+/// Whether the actuator of `link` is going somewhere: its target is further from where its
+/// joint is than [`TOOL_DRIVE_ARRIVED_DEG`] ([`TOOL_DRIVE_ARRIVED_M`] for a slider). An
+/// axis moves the target every tick, and so does a target the actuator has not reached; one
+/// at its target holds, whatever it is asked to correct its droop with. Read from the axis
+/// alone (until 2026-12-21), a bucket sent by `sim.input`'s `targets` cut nothing and
+/// curled into the ground uncut.
+fn driving(sim: &Sim, link: &Link, rotary: bool) -> bool {
+    let Some(kept) = sim.actuators.get(&link.entity) else {
+        return false;
+    };
+    let Ok(now) = sim.physics.joint(link.entity) else {
+        return false;
+    };
+    if rotary {
+        wrap_deg_signed(kept.target - now.angle_deg).abs() > TOOL_DRIVE_ARRIVED_DEG
+    } else {
+        (kept.target - now.offset_m).abs() > TOOL_DRIVE_ARRIVED_M
+    }
+}
+
 /// The speed a link's drive is asked to go at this tick, in the joint's own units (radians
-/// or metres a second): an actuator's while its axis is not zero, and a motor's target. An
-/// actuator told nothing holds its place, correcting it by small speeds: it is not driving.
+/// or metres a second): an actuator's while it is going somewhere ([`driving`]), and a
+/// motor's target. An actuator at its target holds its place, correcting its droop by small
+/// speeds: it is not driving.
 fn asked_of(sim: &Sim, link: &Link) -> f64 {
     let commanded = || {
         sim.actuators
             .get(&link.entity)
             .map_or(0.0, |drive| drive.commanded)
     };
-    let driving = sim.actuator_axis_of(link.entity) != 0.0;
     match &link.joint.kind {
         JointKind::Revolute(revolute) => match (&revolute.actuator, &revolute.motor) {
-            (Some(_), _) if driving => commanded(),
+            (Some(_), _) if driving(sim, link, true) => commanded(),
             (None, Some(motor)) => deg_to_rad(motor.target_dps),
             _ => 0.0,
         },
-        JointKind::Prismatic(prismatic) if driving => match &prismatic.actuator {
+        JointKind::Prismatic(prismatic) if driving(sim, link, false) => match &prismatic.actuator {
             Some(_) => commanded(),
             None => 0.0,
         },
@@ -1172,9 +1289,14 @@ fn hold_link(sim: &mut Sim, link: &Link, middle: [f64; 3], u: [f64; 3]) {
     let Some(pose) = link.pose else {
         return;
     };
-    if arm_along(&link.joint, &pose, middle, u).abs() <= TOOL_ARM_MIN
-        || drive_of(sim, link).is_none()
-    {
+    let arm = arm_along(&link.joint, &pose, middle, u);
+    if arm.abs() <= TOOL_ARM_MIN || drive_of(sim, link).is_none() {
+        return;
+    }
+    // A drive going somewhere that pulls the edge back along the way helps against the
+    // ground: it is left going.
+    let asked = asked_of(sim, link);
+    if asked != 0.0 && arm * asked <= 0.0 {
         return;
     }
     if link.joint.actuator().is_some() {
@@ -1289,6 +1411,22 @@ fn patch_height(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3])
         0.0
     };
     l0[1] + (l1[1] - l0[1]) * t
+}
+
+/// The height of the lowest point of a box, over the ground's point `p`: the highest of
+/// its downward faces' planes there, for a convex box stands above them all (`faces` as
+/// [`Sim::step_tools`] makes them: each face's centre, its outward normal and how far it
+/// descends in the tick).
+fn box_floor(p: [f64; 3], faces: &[([f64; 3], [f64; 3], f64)]) -> f64 {
+    faces
+        .iter()
+        .filter_map(|(centre, normal, descends)| {
+            let slope = normal[0] * (p[0] - centre[0]) + normal[2] * (p[2] - centre[2]);
+            let y = centre[1] - slope / normal[1] - descends;
+            y.is_finite().then_some(y)
+        })
+        .reduce(f64::max)
+        .unwrap_or(f64::INFINITY)
 }
 
 /// Whether `p` lies in the triangle `(a, b, c)` on the plane, or on one of its sides: a
