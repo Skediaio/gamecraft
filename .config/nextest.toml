@@ -71,6 +71,7 @@ binary_id(=gamecraft-render::rig_check) |
 binary_id(=gamecraft-render::ruts) |
 binary_id(=gamecraft-render::shadow_in_the_air) |
 binary_id(=gamecraft-render::soil_chunks) |
+binary_id(=gamecraft-render::prism_dig) |
 binary_id(=gamecraft-render::ssao) |
 binary_id(=gamecraft-render::skinned_poses) |
 binary_id(=gamecraft-render::skinned_gear) |

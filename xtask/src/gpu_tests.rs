@@ -188,6 +188,10 @@ const GPU: &[Gpu] = &[
     // Five pictures of 640x480 over a 400 m site and two whole builds of it: an estimate at
     // the others'.
     gpu("gamecraft-render", "soil_chunks", 120),
+    // Six pictures of 640x480 over the same site and two whole builds of it, in four
+    // renderers: counted as `soil_chunks`' (a sync without models, a picture, a whole build of
+    // a site with three prisms, 30 s a binary): an estimate until its first gate reports.
+    gpu("gamecraft-render", "prism_dig", 110),
     // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
     // two tests at a time (2026-12-06).
     gpu("gamecraft-render", "ssao", 308),

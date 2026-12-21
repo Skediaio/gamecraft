@@ -8,16 +8,22 @@
 //! endless ground's height, the scene's box, the ruts). The items stay as they were, so the
 //! picture is a whole build's to the pixel.
 //!
+//! A prism with its walls down to the ground reads the ground under its corners, so the items
+//! that hold the prisms on the ground near the change have their meshes made again from the
+//! entities they merged ([`Built::prisms`]), and replaced where they stand; the prisms that
+//! kept their ground keep their meshes.
+//!
 //! - [`DirtyGround`] says which chunks a change touched: those over the samples that differ
 //!   between the two layers, or over every moved sample when the `soils` table changed (what a
-//!   moved sample wears follows from it), and the ring.
+//!   moved sample wears follows from it), and the ring; and which prisms on the ground it came
+//!   near ([`prisms_on_ground`]).
 //! - [`GroundDrawn`] is what the last whole build drew for the ground, by chunk: the meshes.
 //! - [`WorldRenderer::rebuild_ground`] replaces the chunks of the whole world's scene;
 //!   [`WorldRenderer::restream_ground`] those the resident cells keep, in parts.
 //!
-//! Anything else that stands on the changed ground, a prism with its walls down to it, makes
-//! the change build the scene whole, as any change did before; so does a mesh that cannot be
-//! replaced where it stands. Both are counted as whole builds.
+//! Anything else that stands on the changed ground makes the change build the scene whole, as
+//! any change did before; so does a mesh that cannot be replaced where it stands. Both are
+//! counted as whole builds.
 
 use super::stream_parts::RoadKey;
 use super::*;
@@ -38,6 +44,10 @@ pub(super) struct DirtyGround {
     pub(super) area: [f64; 4],
     /// Whether a touched chunk is on the terrain's border: the apron follows those samples.
     pub(super) border: bool,
+    /// The prisms with their walls on the ground whose footprint meets the change
+    /// ([`prisms_on_ground`]), in id order: the items that hold them have their meshes made
+    /// again over the new ground.
+    pub(super) prisms: Vec<EntityId>,
 }
 
 impl DirtyGround {
@@ -70,6 +80,7 @@ impl DirtyGround {
             chunks: BTreeSet::new(),
             area: [0.0; 4],
             border: false,
+            prisms: Vec::new(),
         };
         let mut area: Option<[f64; 4]> = None;
         let (mut cols, mut rows) = (Vec::new(), Vec::new());
@@ -104,6 +115,7 @@ impl DirtyGround {
         }
         let [x0, z0, x1, z1] = area?;
         dirty.area = [x0 - cell, z0 - cell, x1 + cell, z1 + cell];
+        dirty.prisms = prisms_on_ground(world, dirty.area);
         Some(dirty)
     }
 
@@ -128,27 +140,61 @@ fn chunks_of(v: usize, out: &mut Vec<usize>) {
     }
 }
 
-/// Whether a prism of `world` stands on the ground in or near `area`: its walls go down to the
-/// ground under their corners, which the change may have moved, so its mesh is not what it
-/// was. A prism on a flat base reads no ground.
-pub(super) fn prism_on_ground(world: &World, area: [f64; 4]) -> bool {
+/// The prisms of `world` that stand on the ground in or near `area`, in id order: their walls
+/// go down to the ground under their corners, which the change may have moved, so their meshes
+/// are not what they were. The box is the box of the changed samples a cell larger on every
+/// side ([`DirtyGround::area`]): a corner reads the ground of the four samples round it, so a
+/// corner outside it reads no changed sample and its wall is as it was. A prism on a flat base
+/// reads no ground.
+pub(super) fn prisms_on_ground(world: &World, area: [f64; 4]) -> Vec<EntityId> {
+    world
+        .entities()
+        .filter(|e| prism_meets(e, area))
+        .map(|e| e.id)
+        .collect()
+}
+
+/// Whether the prism `e` draws stands on the ground and the box round its footprint meets
+/// `area`: its rings reach `reach` from its origin in its own frame, over any turn, so the box
+/// of that half-width round its position holds the footprint whole.
+fn prism_meets(e: &Entity, area: [f64; 4]) -> bool {
+    let Some(shape) = e.visible_shape() else {
+        return false;
+    };
+    if shape.kind != ShapeKind::Prism || shape.base.is_flat() {
+        return false;
+    }
     let [x0, z0, x1, z1] = area;
-    world.entities().any(|e| {
-        let Some(shape) = e.visible_shape() else {
-            return false;
-        };
-        if shape.kind != ShapeKind::Prism || shape.base.is_flat() {
-            return false;
+    // The rings in the entity's frame: how far they reach from its origin, over any turn.
+    let mut reach = 0.0_f64;
+    for ring in shape.prism_rings(e.scale) {
+        for &[x, z] in &ring {
+            reach = reach.max(x.abs()).max(z.abs());
         }
-        // The rings in the entity's frame: how far they reach from its origin, over any turn.
-        let mut reach = 0.0_f64;
-        for ring in shape.prism_rings(e.scale) {
-            for &[x, z] in &ring {
-                reach = reach.max(x.abs()).max(z.abs());
-            }
-        }
-        let [px, _, pz] = e.position;
-        px + reach >= x0 && px - reach <= x1 && pz + reach >= z0 && pz - reach <= z1
+    }
+    let [px, _, pz] = e.position;
+    px + reach >= x0 && px - reach <= x1 && pz + reach >= z0 && pz - reach <= z1
+}
+
+/// The mesh of the prisms of `entities` as the item that holds them drew it: merged in world
+/// coordinates in that order over `ground` ([`merge_prism`]), as a whole build merges them
+/// ([`Scene::prisms`]). `None` when an entity is gone, draws no prism now or its walls could
+/// not be made: the scene is built whole then.
+pub(super) fn prism_group_mesh(
+    world: &World,
+    entities: &[EntityId],
+    ground: &HeightField,
+) -> Option<MeshData> {
+    let mut merged = hlod::Merged::default();
+    for &id in entities {
+        let e = world.entity(id)?;
+        merge_prism(&mut merged, e, Some(ground))?;
+    }
+    Some(MeshData {
+        positions: merged.positions,
+        normals: merged.normals,
+        indices: merged.indices,
+        uvs: None,
     })
 }
 
@@ -227,8 +273,9 @@ impl WorldRenderer {
     /// The chunks a change from `before` to `source` touched, when the moved ground is all
     /// that changed the scene ([`DirtyGround::of`]): the terrain's recipe, the field's shape,
     /// the sheets and the assets as the key has them, no entity that stands changed what it
-    /// draws (`standing`: the change list of the mounted world; `None` when there is none),
-    /// and no prism on the ground near the change. `None` otherwise: the scene is built whole.
+    /// draws (`standing`: the change list of the mounted world; `None` when there is none).
+    /// `None` otherwise: the scene is built whole. The prisms on the ground near the change
+    /// are the set's ([`DirtyGround::prisms`]): their items' meshes are made again.
     pub(super) fn ground_change(
         &self,
         source: &World,
@@ -250,8 +297,7 @@ impl WorldRenderer {
             return None;
         }
         let field = heights.or(self.own_field.as_deref())?;
-        let dirty = DirtyGround::of(before, source, field)?;
-        (!prism_on_ground(source, dirty.area)).then_some(dirty)
+        DirtyGround::of(before, source, field)
     }
 
     /// [`Self::rebuild_ground`] for the whole world's scene. Whether the chunks were replaced
@@ -423,6 +469,30 @@ impl WorldRenderer {
                     .triangles
                     .saturating_add(data.triangle_count() as u64);
             }
+            // The prisms whose walls stand on the ground over the change: the mesh of every
+            // item that holds one is made again from the entities it merged, over the new
+            // ground, and replaced where it stands. An item whose prisms all kept their
+            // ground keeps its mesh.
+            let again: Vec<(vc::MeshId, Vec<EntityId>)> = scene
+                .built
+                .prisms
+                .iter()
+                .filter(|group| group.entities.iter().any(|id| dirty.prisms.contains(id)))
+                .map(|group| (group.mesh, group.entities.clone()))
+                .collect();
+            for (mesh, entities) in again {
+                let Some(data) = prism_group_mesh(world, &entities, h) else {
+                    return Err(());
+                };
+                if scene.r.replace_mesh(mesh, &vc_mesh(&data)).is_err() {
+                    return Err(());
+                }
+                scene.built.uploaded = scene.built.uploaded.saturating_add(mesh::mesh_bytes(&data));
+                scene.uploads.triangles = scene
+                    .uploads
+                    .triangles
+                    .saturating_add(data.triangle_count() as u64);
+            }
         }
         // What follows from the field as a whole, as a whole build sets it.
         self.renderer.set_ground(Some(vc::Ground {
@@ -454,8 +524,9 @@ impl WorldRenderer {
     /// terrain chunks the resident cells keep over `dirty` have their data replaced where they
     /// stand, so have the chunks of the roads the view keeps over them, and the apron when it
     /// is drawn and the change reached the border; what is whole over the view stands, as do
-    /// the cells' parts (no prism on the ground is near, [`Self::ground_change`]). Whether
-    /// that was done; false when the parts were built whole instead.
+    /// the cells' parts, but for the meshes of the prisms on the ground over the change
+    /// ([`Self::ground_change`]). Whether that was done; false when the parts were built whole
+    /// instead.
     pub(super) fn restream_ground(
         &mut self,
         source: &World,
@@ -600,6 +671,30 @@ impl WorldRenderer {
                 }
                 drawn.data = (*data).clone();
                 scene_bytes = scene_bytes.saturating_add(mesh::mesh_bytes(data));
+                scene.uploads.triangles = scene
+                    .uploads
+                    .triangles
+                    .saturating_add(data.triangle_count() as u64);
+            }
+            // The prisms of the resident cells whose walls stand on the ground over the
+            // change: the mesh of each cell's item that holds one is made again from the
+            // entities it merged, over the new ground, and replaced where it stands, as the
+            // whole world's is ([`WorldRenderer::replace_ground`]).
+            let again: Vec<(vc::MeshId, Vec<EntityId>)> = parts
+                .cells
+                .values()
+                .flat_map(|part| part.built.prisms.iter())
+                .filter(|group| group.entities.iter().any(|id| dirty.prisms.contains(id)))
+                .map(|group| (group.mesh, group.entities.clone()))
+                .collect();
+            for (mesh, entities) in again {
+                let Some(data) = prism_group_mesh(view, &entities, h) else {
+                    return false;
+                };
+                if scene.r.replace_mesh(mesh, &vc_mesh(&data)).is_err() {
+                    return false;
+                }
+                scene_bytes = scene_bytes.saturating_add(mesh::mesh_bytes(&data));
                 scene.uploads.triangles = scene
                     .uploads
                     .triangles
