@@ -19,6 +19,7 @@ mod colliders;
 mod combat;
 #[path = "../common/mod.rs"]
 mod common;
+mod compaction;
 mod concealment;
 mod contact;
 mod convex;

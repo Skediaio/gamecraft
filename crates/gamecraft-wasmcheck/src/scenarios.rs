@@ -11933,6 +11933,261 @@ pub fn vehicle_loose_soil(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the compaction scene.
+const COMPACTION_SEED: u64 = 0x434f_4d50_4143_5431;
+/// The compaction scene's passes: ten, each the same way over the heap.
+const COMPACTION_PASSES: usize = 10;
+/// Where the car stands between two passes, south of the heap, and where a pass ends,
+/// north of it.
+const COMPACTION_START_Z: f64 = 20.0;
+const COMPACTION_END_Z: f64 = -100.0;
+/// The sample of the heap's centre the passes are read at.
+const COMPACTION_TRACK: [f64; 2] = [0.0, -46.0];
+
+/// The compaction scene (`docs/design/soil.md`, *Compaction by wheels*): a metre of loose
+/// earth tipped by `soil.put` over 80 m of a road, and the default car (1.2 t on four tyres
+/// at 220 kPa) that stands a second and then drives over it ten times, each pass from the
+/// same start to past the heap and the car set down again at the start in between. What
+/// each pass packed at the heap's centre is read with `query.soil` after it and recorded in
+/// micrometres, the state hash after each pass, and the work of the run (`sim.state`, the
+/// layer's packed volume) and the problems at the end.
+///
+/// This is the oracle that compaction gives the same bits on every target: the ruts a wheel
+/// notes, the share of the loose soil under the next one and what each write puts in the
+/// document are stepped in a fixed order. `cargo xtask wasm-hash` and CI compare these
+/// hashes natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn vehicle_compaction(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("compaction", COMPACTION_SEED);
+    // The ground's material is one of the world's (it stops projectiles too); the surface a
+    // tyre finds under that name is the engine's asphalt.
+    world.materials.insert(
+        "asphalt".into(),
+        gamecraft_world::Material {
+            spall: None,
+            effect: None,
+            resistance_mpa: 2.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: Some(2200.0),
+            wear: None,
+        },
+    );
+    let mut session = Session::new(world);
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2, "height_m": 0, "material": "asphalt"}),
+    )?;
+    // A metre of loose earth over 24 x 80 m of the road (from 6 m ahead of the car to 86 m
+    // on), tipped as a load is.
+    run(
+        &mut session,
+        "soil.put",
+        &json!({"at": [0, -6], "box_m": [24, 80], "volume_m3": 2112, "soil": "earth"}),
+    )?;
+    let heap = run(
+        &mut session,
+        "query.soil",
+        &json!({"x": COMPACTION_TRACK[0], "z": COMPACTION_TRACK[1]}),
+    )?;
+    let heap_fill_m = heap
+        .get("fill_m")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("the heap does not say how deep it is: {heap}"))?;
+    let tyre = |x: f64, z: f64, field: &str| {
+        let mut wheel = serde_json::Map::new();
+        wheel.insert("position".to_owned(), json!([x, 0.0, z]));
+        wheel.insert("radius_m".to_owned(), json!(0.35));
+        wheel.insert("tyre_pressure_kpa".to_owned(), json!(220));
+        wheel.insert(field.to_owned(), json!(true));
+        Value::Object(wheel)
+    };
+    // The car starts with its wheels just touching the road.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Car", "at": [0, COMPACTION_START_Z], "offset_m": 0.65, "components": [
+            {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+            {"type": "body", "mass_kg": 1200},
+            {"type": "vehicle", "brake_force_n": 10000, "wheels": [
+                tyre(-0.8, -1.3, "steer"), tyre(0.8, -1.3, "steer"),
+                tyre(-0.8, 1.3, "drive"), tyre(0.8, 1.3, "drive")
+            ]}
+        ]}),
+    )?;
+    let packed_m = |session: &mut Session| -> Result<f64, String> {
+        run(
+            session,
+            "query.soil",
+            &json!({"x": COMPACTION_TRACK[0], "z": COMPACTION_TRACK[1]}),
+        )?
+        .get("compacted_m")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| "the ground does not say how deep its ruts packed it".to_owned())
+    };
+    let z = |session: &Session| -> Result<f64, String> {
+        session
+            .live()
+            .and_then(|sim| {
+                sim.world()
+                    .entities()
+                    .find(|e| e.name == "Car")
+                    .map(|e| e.position)
+            })
+            .map(|at| at.get(2).copied().unwrap_or(f64::NAN))
+            .ok_or_else(|| "the car is gone".to_owned())
+    };
+    /// What the run read: what each pass packed at the heap's centre (metres of loose
+    /// soil), the work of the compaction, the layer's packed volume and the problems.
+    struct Readings {
+        passes: Vec<f64>,
+        writes: u64,
+        samples: u64,
+        settled_m3: f64,
+        packed_m3: f64,
+        problems: Vec<String>,
+    }
+    let readings = {
+        let mut play = Play::start(session.document().clone(), hashes)?;
+        // (Not `play.step`: the hash is marked after each pass, at ticks no round number.)
+        run(&mut play.session, "sim.step", &json!({"ticks": 60}))?;
+        let mut before = packed_m(&mut play.session)?;
+        let mut passes = Vec::new();
+        for pass in 1..=COMPACTION_PASSES {
+            run(
+                &mut play.session,
+                "sim.input",
+                &json!({"entity": "Car", "throttle": 1.0, "brake": 0.0}),
+            )?;
+            let mut ticks = 0u64;
+            while ticks < 3600 && z(&play.session)? >= COMPACTION_END_Z {
+                run(&mut play.session, "sim.step", &json!({"ticks": 30}))?;
+                ticks += 30;
+            }
+            let end_z = z(&play.session)?;
+            if end_z >= COMPACTION_END_Z {
+                return Err(format!(
+                    "pass {pass}: the car did not cross the heap, it is at z {end_z} after \
+                     {ticks} ticks"
+                ));
+            }
+            let after = packed_m(&mut play.session)?;
+            passes.push(after - before);
+            before = after;
+            play.mark(&format!("pass {pass}"))?;
+            if pass < COMPACTION_PASSES {
+                // Back to the start: a change of the running world that moves the body, so
+                // it starts again at rest where the new world puts it.
+                run(
+                    &mut play.session,
+                    "sim.input",
+                    &json!({"entity": "Car", "throttle": 0.0, "brake": 1.0}),
+                )?;
+                run(
+                    &mut play.session,
+                    "entity.set",
+                    &json!({"id": "Car", "at": [0, COMPACTION_START_Z], "offset_m": 0.65,
+                            "rotation_y_deg": 0, "pitch_deg": 0, "roll_deg": 0}),
+                )?;
+                run(&mut play.session, "sim.step", &json!({"ticks": 30}))?;
+            }
+        }
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let compaction = state
+            .get("compaction")
+            .ok_or_else(|| format!("the state shows no compaction: {state}"))?;
+        let count = |field: &str| -> Result<u64, String> {
+            compaction
+                .get(field)
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("the state's compaction does not say {field}: {state}"))
+        };
+        let settled_m3 = compaction
+            .get("settled_m3")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the state's compaction does not say settled_m3: {state}"))?;
+        let layer = run(&mut play.session, "soil.inspect", &json!({}))?;
+        let packed_m3 = layer
+            .get("packed_m3")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the layer does not say its packed volume: {layer}"))?;
+        let problems = play
+            .session
+            .live()
+            .map(|sim| sim.problems().to_vec())
+            .unwrap_or_default();
+        Readings {
+            passes,
+            writes: count("writes")?,
+            samples: count("samples")?,
+            settled_m3,
+            packed_m3,
+            problems,
+        }
+    };
+    let Readings {
+        passes,
+        writes,
+        samples,
+        settled_m3,
+        packed_m3,
+        problems,
+    } = readings;
+    for (pass, packed) in passes.iter().enumerate() {
+        hashes.push((
+            format!(
+                "how deep pass {} packed the heap's centre, micrometres",
+                pass + 1
+            ),
+            ((packed * 1.0e6).round() as i64).to_string(),
+        ));
+    }
+    hashes.push((
+        "the packed volume of the heap after ten passes, thousandths of a cubic metre".to_owned(),
+        thousandths(packed_m3),
+    ));
+    hashes.push(("the writes the run made".to_owned(), writes.to_string()));
+    hashes.push(("the samples they changed".to_owned(), samples.to_string()));
+    hashes.push((
+        "the ground they settled, thousandths of a cubic metre".to_owned(),
+        thousandths(settled_m3),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing.
+    let read = format!("read: {passes:?}, {writes} writes over {samples} samples, {packed_m3} m3");
+    if !(0.95..=1.1).contains(&heap_fill_m) {
+        return Err(format!("the heap is not a metre of earth: {heap_fill_m} m"));
+    }
+    let first = passes.first().copied().unwrap_or(0.0);
+    let second = passes.get(1).copied().unwrap_or(0.0);
+    let third = passes.get(2).copied().unwrap_or(0.0);
+    let tenth = passes.last().copied().unwrap_or(0.0);
+    if !(0.03..=0.3).contains(&first) {
+        return Err(format!("the first pass packed {first} m; {read}"));
+    }
+    if !(1.0e-4..first).contains(&second) || third > second {
+        return Err(format!(
+            "the second and third passes packed {second} and {third} after {first}; {read}"
+        ));
+    }
+    if tenth > 0.05 * second {
+        return Err(format!(
+            "the tenth pass packed {tenth} after {second}; {read}"
+        ));
+    }
+    if passes.iter().any(|p| !p.is_finite() || *p < 0.0) {
+        return Err(format!("a pass took soil out: {read}"));
+    }
+    if writes < COMPACTION_PASSES as u64 || packed_m3 < 1.0 {
+        return Err(format!("nothing was written into the document: {read}"));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the compaction scene has problems: {problems:?}"));
+    }
+    Ok(())
+}
+
 /// A prism keeps its footprint (`prism-footprint`): an L 3 m high with two characters walking
 /// into it, one over its missing quadrant up to the wall of its long arm and one along that
 /// wall that ends in its inner corner, a radius from each; a square with a courtyard, one

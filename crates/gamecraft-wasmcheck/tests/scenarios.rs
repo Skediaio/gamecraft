@@ -113,6 +113,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-drivetrain",
             "vehicle-soft-ground",
             "vehicle-loose-soil",
+            "vehicle-compaction",
             "vehicle-damage",
             "handbrake-turn",
             "character-body-lanes",
@@ -3496,6 +3497,92 @@ fn the_loose_soil_scene_hashes_are_pinned_and_the_truck_sinks_into_the_heap_and_
         .map(|(_, h)| h.as_str())
         .collect();
     if got != LOOSE_SOIL_PINS || LOOSE_SOIL_PINS[0] == "0000000000000000" {
+        let mut pins = String::new();
+        for h in &got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+}
+
+/// The compaction scene's (`vehicle-compaction`) hashes: tick 0 and the end of each of its
+/// ten passes.
+const COMPACTION_HASHES: usize = 11;
+
+/// The native hashes of the compaction scene (`vehicle-compaction`), pinned 2026-12-21,
+/// the day the scene was written.
+const COMPACTION_PINS: [&str; COMPACTION_HASHES] = [
+    "417c5493a0c9b072",
+    "844902d2a69c6f67",
+    "7b2b01e923c84127",
+    "1f0716414ff2abfa",
+    "db411f3020657c0e",
+    "8e6f71f67b66d028",
+    "abca7b0beb0d031c",
+    "2869a43cfdee43af",
+    "16970521c11c662f",
+    "43a71ae558fd01c7",
+    "17f0b6a59f8763cf",
+];
+
+/// The compaction scene (`vehicle-compaction`, `docs/design/soil.md`, *Compaction by
+/// wheels*): the first pass of the car packs the depth of its ruts, the second a small part
+/// of it, the tenth next to nothing; the run wrote its notes into the document and had no
+/// problems.
+#[test]
+fn the_compaction_scene_hashes_are_pinned_and_each_pass_packs_less_than_the_one_before() {
+    let o = outcome("vehicle-compaction");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(COMPACTION_HASHES);
+    let passes: Vec<String> = (1..=10)
+        .map(|pass| format!("how deep pass {pass} packed the heap's centre, micrometres"))
+        .collect();
+    let mut expected_readings = passes;
+    expected_readings.extend(
+        [
+            "the packed volume of the heap after ten passes, thousandths of a cubic metre",
+            "the writes the run made",
+            "the samples they changed",
+            "the ground they settled, thousandths of a cubic metre",
+            "problems",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(readings, expected_readings, "{readings:?}");
+    let expected: Vec<String> = ["tick 0"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((1..=10).map(|pass| format!("pass {pass}")))
+        .collect();
+    assert_eq!(labels, expected, "{labels:?}");
+    let values: Vec<&str> = o.hashes[COMPACTION_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    // The first pass packs centimetres, the second at most a quarter of it and more than a
+    // tenth of a millimetre, the third less than the second, the tenth next to nothing; the
+    // document keeps a packed volume; no problems. (The scenario says so too, or it would
+    // have been an error: these are the numbers it read.)
+    let depth = |k: usize| values[k].parse::<i64>().unwrap();
+    assert!((30_000..=300_000).contains(&depth(0)), "{}", values[0]);
+    assert!(
+        depth(1) >= 100 && depth(1) * 4 <= depth(0),
+        "{} {}",
+        values[0],
+        values[1]
+    );
+    assert!(depth(2) < depth(1), "{} {}", values[1], values[2]);
+    assert!(depth(9) * 20 < depth(1), "{} {}", values[1], values[9]);
+    assert!(values[10].parse::<i64>().unwrap() > 1000, "{}", values[10]);
+    assert!(values[11].parse::<u64>().unwrap() >= 10, "{}", values[11]);
+    assert!(values[12].parse::<u64>().unwrap() >= 10, "{}", values[12]);
+    assert!(values[13].parse::<i64>().unwrap() > 100, "{}", values[13]);
+    assert_eq!(values[14], "", "{}", values[14]);
+    let got: Vec<&str> = o.hashes[..COMPACTION_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    if got != COMPACTION_PINS || COMPACTION_PINS[0] == "0000000000000000" {
         let mut pins = String::new();
         for h in &got {
             writeln!(&mut pins, "    \"{h}\",").unwrap();

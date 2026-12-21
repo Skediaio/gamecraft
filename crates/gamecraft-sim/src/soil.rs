@@ -97,8 +97,13 @@ struct Bed {
     /// The ground the loose soil lies on at the sample: the firm ground minus what was cut
     /// away there, metres.
     firm: Vec<f64>,
-    /// The loose soil on it, metres.
+    /// The loose soil on it, metres: as it lies, a compacted part with it.
     fill: Vec<f64>,
+    /// The part of the loose soil wheels compacted, metres: it stays where it lies.
+    packed: Vec<f64>,
+    /// The loose soil lying over the compacted part, metres: it is the sample's loose soil
+    /// over something that holds, and it is all that flows off it.
+    covered: Vec<f64>,
     /// The soil of the loose soil at the sample, an index into [`Soils::names`]; [`NONE`]
     /// where none lies there.
     soil: Vec<u16>,
@@ -340,6 +345,8 @@ impl Bed {
             rect,
             firm: Vec::with_capacity(n),
             fill: Vec::with_capacity(n),
+            packed: Vec::with_capacity(n),
+            covered: Vec::with_capacity(n),
             soil: vec![NONE; n],
             area: Vec::with_capacity(n),
             delta: vec![0.0; n],
@@ -355,6 +362,20 @@ impl Bed {
                 bed.area.push(node_area(cols, rows, cell, c, r));
                 let fill = sample.map_or(0.0, |s| s.fill_m);
                 bed.fill.push(fill);
+                bed.packed.push(sample.map_or(0.0, |s| {
+                    if s.packed_m.is_finite() {
+                        s.packed_m.clamp(0.0, fill.max(0.0))
+                    } else {
+                        0.0
+                    }
+                }));
+                bed.covered.push(sample.map_or(0.0, |s| {
+                    if s.covered_m.is_finite() {
+                        s.covered_m.clamp(0.0, (fill - s.packed_m).max(0.0))
+                    } else {
+                        0.0
+                    }
+                }));
                 if fill > 0.0 {
                     let i = bed.index(c, r);
                     let soil =
@@ -389,6 +410,17 @@ fn settle_bed(bed: &mut Bed, tangents: &[f64], cell: f64, done: &mut Settled) ->
                 if fill <= 0.0 || !fill.is_finite() {
                     continue;
                 }
+                // What can flow off: all the loose soil where no wheel compacted any, and
+                // only what lies loose over the compacted part where one did (the compacted
+                // part, and the loose soil it holds down, stay as a block).
+                let loose = if at(&bed.packed, i) > 0.0 {
+                    at(&bed.covered, i)
+                } else {
+                    fill
+                };
+                if loose <= 0.0 {
+                    continue;
+                }
                 let tangent = tangents
                     .get(usize::from(at_u16(&bed.soil, i)))
                     .copied()
@@ -409,7 +441,7 @@ fn settle_bed(bed: &mut Bed, tangents: &[f64], cell: f64, done: &mut Settled) ->
                     let threshold = distance * cell * tangent;
                     let excess = surface - (at(&bed.firm, j) + at(&bed.fill, j)) - threshold;
                     if excess > threshold * MOVE_EPSILON {
-                        let give = (excess / 2.0).min(fill);
+                        let give = (excess / 2.0).min(loose);
                         gives.push((i, j, give, at_u16(&bed.soil, i)));
                         add(&mut bed.out, i, give);
                         moved = true;
@@ -426,7 +458,12 @@ fn settle_bed(bed: &mut Bed, tangents: &[f64], cell: f64, done: &mut Settled) ->
         // spreads, and the heap grows as a cone. A move is a volume.
         for &(i, j, give, soil) in &gives {
             let out = at(&bed.out, i);
-            let keep = at(&bed.fill, i) / 2.0;
+            let loose = if at(&bed.packed, i) > 0.0 {
+                at(&bed.covered, i)
+            } else {
+                at(&bed.fill, i)
+            };
+            let keep = loose / 2.0;
             let scale = if out > keep { keep / out } else { 1.0 };
             let given = give * scale;
             let volume = given * at(&bed.area, i);
@@ -471,8 +508,8 @@ fn write_back(layer: &mut SoilLayer, bed: Bed, names: &[String]) {
             let i = r * w + c;
             let sample_at = [(bed.rect.c0 + c) as u32, (bed.rect.r0 + r) as u32];
             let old = layer.get(sample_at);
-            let loose = at(&bed.fill, i);
-            let fill = if loose > 1e-12 { loose } else { 0.0 };
+            let after = at(&bed.fill, i);
+            let fill = if after > 1e-12 { after } else { 0.0 };
             let cut = old.map_or(0.0, |s| s.cut_m);
             if old.is_none() && fill == 0.0 {
                 continue;
@@ -482,7 +519,24 @@ fn write_back(layer: &mut SoilLayer, bed: Bed, names: &[String]) {
                     .get(usize::from(at_u16(&bed.soil, i)))
                     .map_or("earth", String::as_str)
             });
-            layer.put(SoilSample::new(sample_at, cut, fill, soil));
+            // The compacted part stays as it was. The loose soil over it grew by what came
+            // to the sample and shrank by what left it: the block under it does not flow.
+            let packed = at(&bed.packed, i);
+            let covered = if packed > 0.0 {
+                let before = old.map_or(0.0, |s| s.covered_m);
+                (before + after - old.map_or(0.0, |s| s.fill_m))
+                    .clamp(0.0, (fill - packed).max(0.0))
+            } else {
+                0.0
+            };
+            layer.put(SoilSample::compacted(
+                sample_at,
+                cut,
+                fill,
+                soil,
+                if fill > 0.0 { packed } else { 0.0 },
+                covered,
+            ));
         }
     }
 }
@@ -729,7 +783,7 @@ mod tests {
         assert!(near.cut_m > 1.99 && near.fill_m > 0.5, "{near:?}");
         let centre = layer.get([19, 16]).expect("the trench's centre sample");
         assert!(centre.cut_m > 1.99 && centre.fill_m == 0.0, "{centre:?}");
-        let (cut, fill) = world.soil_volumes().unwrap();
+        let (cut, fill, _) = world.soil_volumes().unwrap();
         assert!((fill - 24.0).abs() < 1e-9, "{fill}");
         assert!((cut - 40.0).abs() < 1e-9, "{cut}");
         let worst = steepest(layer, &firm, &of(&soils));

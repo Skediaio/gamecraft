@@ -397,6 +397,19 @@ pub const SOIL_LOOSE_FADE_M: f64 = 0.05;
 /// ground under it for any rut the wheel digs. Between the two the loose soil counts more
 /// the deeper it lies (`crate::soil::loose_share`).
 pub const SOIL_LOOSE_DEPTH_M: f64 = 0.3;
+/// The share of its volume that loose soil keeps where a wheel compacted it: the rest is the
+/// settlement, so a compacted sample lies lower and is denser in the same proportion and its
+/// mass does not change. 0.8 is a middle estimate for fill packed under a loaded wheel: a
+/// loose earth or spoil heap put down at 70 to 80 percent of its compacted density settles
+/// 15 to 25 percent under the first passes of heavy traffic (`docs/design/soil.md`,
+/// *Compaction by wheels*). One number for every soil until a soil says its own.
+pub const SOIL_PACKED_VOLUME_SHARE: f64 = 0.8;
+/// Least settling of the ground, metres, for which the simulation writes a wheel's compaction
+/// into the soil layer at a sample: a rut that would settle it less is kept unwritten until
+/// it grows past this. One millimetre: a fortieth of what a loaded truck's wheels settle in
+/// a metre of loose earth on a first pass, and less than a picture of the ground can tell
+/// (`docs/design/soil.md`, *Fewer writes*).
+pub const SOIL_COMPACT_MIN_SETTLE_M: f64 = 0.001;
 /// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,
 /// `-` and `_`).
 pub const MAX_MATERIAL_NAME_CHARS: usize = 64;

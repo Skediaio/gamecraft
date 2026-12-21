@@ -2547,8 +2547,8 @@ fn state_spec() -> CommandSpec {
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              task_looks, cover_rays, cover_weighs, physics: {{awake_bodies, sleeping_bodies, \
              contact_pairs, touching_pairs, joints, wheel_casts}}}}, ruts: {{cells, cap, \
-             evicted}}, clock: {{date, time_of_day_h, time_scale}}, wetness?, turns?, \
-             move_pending?}}"
+             evicted}}, compaction: {{pending, writes, samples, settled_m3}}, clock: {{date, \
+             time_of_day_h, time_scale}}, wetness?, turns?, move_pending?}}"
         ),
         json!({}),
     )
@@ -2600,6 +2600,14 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             "cells": sim.ruts().len(),
             "cap": gamecraft_sim::Ruts::cap(),
             "evicted": sim.ruts().evicted(),
+        },
+        // The loose soil the wheels packed: how many samples wait to be written, and the
+        // writes made so far (`design/soil.md`, *Fewer writes*).
+        "compaction": {
+            "pending": sim.compaction().work().pending,
+            "writes": sim.compaction().work().writes,
+            "samples": sim.compaction().work().samples,
+            "settled_m3": sim.compaction().work().settled_m3,
         },
     });
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {

@@ -109,6 +109,8 @@ use gamecraft_world::limits::{
 use gamecraft_world::loose_share;
 use gamecraft_world::trimesh::MAX_MESH_TRIANGLES as MAX_FIXED_MESH_TRIANGLES;
 use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
+
+use crate::compaction::{Compaction, ROLLED_M as COMPACT_ROLLED_M};
 use rapier::dynamics::{
     GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, RigidBody,
     RigidBodyBuilder, RigidBodyHandle,
@@ -1936,6 +1938,12 @@ struct Vehicle {
     drivetrain: Option<DrivetrainTick>,
     /// How far each wheel had sunk into soft ground after the step before, metres.
     sinkage_before: Vec<f64>,
+    /// How deep the rut under each wheel was after the step before, metres: a wheel whose
+    /// rut is deeper now packs the loose soil it went through ([`crate::compaction`]).
+    rut_before: Vec<f64>,
+    /// The loose soil each wheel found when it came onto the cell of the ground it is over,
+    /// and how deep the soil lay there then ([`LooseSeen`]).
+    loose_seen: Vec<Option<LooseSeen>>,
     /// The tick a wheel's sinkage in soft ground last moved at: from then the body has
     /// [`SOFT_SETTLE_TICKS`] to find its rest in the rut before the step holds it still.
     soft_changed_at: Option<u64>,
@@ -2230,6 +2238,16 @@ fn drag_flats(body: &mut RigidBody, vehicle: &Vehicle, flats: &[bool], dt: f64) 
 /// surface's softness under it where the surface has one, and the loose soil's share of the
 /// ground under the wheel (`loose_share`). `heights` is the ground with the soil layer applied,
 /// given only where the wheel stands on the ground itself.
+/// The loose soil a wheel found when it came onto the cell of the ground it is over: the
+/// cell's first sample and how much of the ground the loose soil was then
+/// ([`LooseStand::share`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LooseSeen {
+    cell: [usize; 2],
+    share: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn soft_stand(
     world: &World,
     heights: Option<&HeightField>,
@@ -2237,7 +2255,9 @@ fn soft_stand(
     plane: &ContactPlane,
     own: Option<SoftGround>,
     ruts: &Ruts,
+    compaction: &Compaction,
     at_tick: u64,
+    seen: Option<&mut Option<LooseSeen>>,
 ) -> Option<SoftStand> {
     let cell = Deformation::cell_of(frame.mount[0], frame.mount[2])?;
     let depth_m = ruts.depth_at(cell, at_tick);
@@ -2245,13 +2265,48 @@ fn soft_stand(
         Some(field) => (field, plane.point[0], plane.point[2]),
         None => return own.map(|own| SoftStand::in_ground(own, cell, depth_m)),
     };
-    let Some(found) = world.loose_soil_at(field, x, z) else {
-        return own.map(|own| SoftStand::in_ground(own, cell, depth_m));
+    // The loose soil as the run left it: a rut the wheels packed since the layer was written
+    // counts as written (`docs/design/soil.md`, *Compaction by wheels*), so the share is of
+    // the loose soil no wheel compacted yet and a second pass finds firmer ground.
+    let unwritten = |at: [u32; 2]| compaction.depth_at(at);
+    let on_own = |own: Option<SoftGround>| own.map(|own| SoftStand::in_ground(own, cell, depth_m));
+    let forget = |seen: Option<&mut Option<LooseSeen>>| {
+        if let Some(seen) = seen {
+            *seen = None;
+        }
     };
-    let share = loose_share(found.depth_m);
-    if share.is_nan() || share <= 0.0 {
-        return own.map(|own| SoftStand::in_ground(own, cell, depth_m));
+    let Some(found) = world.loose_soil_under(field, x, z, &unwritten) else {
+        forget(seen);
+        return on_own(own);
+    };
+    let share_now = loose_share(found.loose_m);
+    if share_now.is_nan() || share_now <= 0.0 {
+        forget(seen);
+        return on_own(own);
     }
+    // The loose soil as the wheel found it when it came onto this cell of the ground, kept
+    // while it stays in it (`docs/design/soil.md`, *Compaction by wheels*): what it packs
+    // under itself is its own sinking: the wheel sinks to the depth its load asks of the
+    // soil it came onto, not less from the moment that is written; the wheel that comes
+    // after reads the soil as firmed. Loose soil tipped under it while it stands is felt.
+    let ground_cell = field
+        .triangle_at(x, z)
+        .and_then(|triangle| triangle.first().map(|&([col, row], _)| [col, row]));
+    let share = match (seen, ground_cell) {
+        (Some(seen), Some(ground_cell)) => {
+            let kept = match *seen {
+                Some(LooseSeen { cell, share }) if cell == ground_cell => Some(share),
+                _ => None,
+            };
+            let share = kept.unwrap_or(share_now).max(share_now);
+            *seen = Some(LooseSeen {
+                cell: ground_cell,
+                share,
+            });
+            share
+        }
+        _ => share_now,
+    };
     Some(SoftStand {
         ground: world.soil(found.soil).unwrap_or(Soil::EARTH).soft,
         cell,
@@ -3858,13 +3913,17 @@ impl Physics {
     /// so that the state holds still, unless a wheel is still sinking. Nothing in a world
     /// without a vehicle. `tick` is the simulation's, for the layer. `heights` is the ground's
     /// height field, for what its painted layers are made of under each wheel
-    /// ([`World::ground_material_at`]).
+    /// ([`World::ground_material_at`]). Over loose soil of the document a wheel that sank
+    /// further or rolled on notes how deep its rut is at the samples under it in
+    /// `compaction` (`crate::compaction`): the ground its wheels packed, written into the
+    /// document at the simulation's pace.
     pub fn step_vehicles(
         &mut self,
         inputs: &BTreeMap<EntityId, VehicleInput>,
         world: &World,
         heights: Option<&HeightField>,
         ruts: &mut Ruts,
+        compaction: &mut Compaction,
         at_tick: u64,
     ) {
         if self.vehicles.is_empty() {
@@ -3991,6 +4050,13 @@ impl Physics {
             // surface's own softness under it where the surface has one.
             let wetness = world.environment.ground_wetness();
             let terrain = self.terrain;
+            // What each wheel found of loose soil when it came onto the ground's cell it is
+            // over, kept while it stays in it.
+            let mut loose_seen: Vec<Option<LooseSeen>> = self
+                .vehicles
+                .get_mut(&id)
+                .map_or_else(Vec::new, |vehicle| std::mem::take(&mut vehicle.loose_seen));
+            loose_seen.resize(frames.len(), None);
             let mut stands: Vec<Option<SoftStand>> = Vec::with_capacity(frames.len());
             let surfaces: Vec<Option<(Option<String>, Surface)>> = frames
                 .iter()
@@ -4016,6 +4082,7 @@ impl Physics {
                             }
                         });
                     let under = world.surface(material).wet(wetness);
+                    let cell = stands.len();
                     stands.push(soft_stand(
                         world,
                         heights.filter(|_| on_the_ground),
@@ -4023,7 +4090,9 @@ impl Physics {
                         plane,
                         under.soft,
                         ruts,
+                        compaction,
                         at_tick,
+                        loose_seen.get_mut(cell),
                     ));
                     Some((material.map(str::to_owned), under))
                 })
@@ -4031,6 +4100,7 @@ impl Physics {
             let Some(vehicle) = self.vehicles.get_mut(&id) else {
                 continue;
             };
+            vehicle.loose_seen = loose_seen;
             let count = vehicle.model.wheels.len();
             // The grip is relative to a body a wheel stands on, when it moves, and it is
             // what the surface under the wheel leaves of it.
@@ -4167,15 +4237,46 @@ impl Physics {
                 }
             }
             // The layer: each wheel presses the cell under it to the depth it stands in. A
-            // press that sinks no further than the cell has changes nothing.
-            for (stand, wheel) in stands.iter().zip(tick.wheels.iter()) {
-                if let (Some(stand), true) = (stand, wheel.contact) {
+            // press that sinks no further than the cell has changes nothing. Over loose soil
+            // of the document the rut packs what it went through (`crate::compaction`): noted
+            // where the wheel sank further this step or rolled on, over the samples under its
+            // contact, and written into the document at the simulation's pace.
+            let soil = world.soil.as_ref();
+            for (i, (stand, wheel)) in stands.iter().zip(tick.wheels.iter()).enumerate() {
+                let Some(stand) = stand else {
+                    continue;
+                };
+                if wheel.contact {
                     ruts.press(
                         stand.cell,
                         wheel.rut_depth_m,
                         wheel.ground_pressure_pa,
                         stand.recovery_mps(),
                         at_tick,
+                    );
+                }
+                if stand.loose.is_none()
+                    || !(wheel.rut_depth_m.is_finite() && wheel.rut_depth_m > 0.0)
+                {
+                    continue;
+                }
+                let sank = vehicle
+                    .rut_before
+                    .get(i)
+                    .is_none_or(|before| wheel.rut_depth_m > *before);
+                let rolled = vehicle
+                    .spin_step
+                    .get(i)
+                    .is_some_and(|step| step.is_finite() && step.abs() >= COMPACT_ROLLED_M);
+                if (sank || rolled)
+                    && let (Some(frame), Some(field)) = (frames.get(i), heights)
+                {
+                    compaction.reach(
+                        field,
+                        frame.mount[0],
+                        frame.mount[2],
+                        wheel.rut_depth_m,
+                        soil,
                     );
                 }
             }
@@ -4199,6 +4300,11 @@ impl Physics {
                 vehicle.soft_changed_at = Some(at_tick);
             }
             vehicle.sinkage_before = vehicle.ticks.iter().map(|wheel| wheel.sinkage_m).collect();
+            vehicle.rut_before = vehicle
+                .ticks
+                .iter()
+                .map(|wheel| wheel.rut_depth_m)
+                .collect();
             let settling = vehicle
                 .soft_changed_at
                 .is_some_and(|at| at_tick.saturating_sub(at) <= SOFT_SETTLE_TICKS);
@@ -4489,6 +4595,8 @@ impl Physics {
         vehicle.landing = Landing::NONE;
         vehicle.previous = None;
         vehicle.sinkage_before = Vec::new();
+        vehicle.rut_before = Vec::new();
+        vehicle.loose_seen = Vec::new();
         vehicle.soft_changed_at = None;
         Ok(())
     }
@@ -5465,6 +5573,8 @@ impl Physics {
                 landing: Landing::NONE,
                 previous: None,
                 sinkage_before: Vec::new(),
+                rut_before: Vec::new(),
+                loose_seen: Vec::new(),
                 soft_changed_at: None,
                 released: false,
                 problem: None,

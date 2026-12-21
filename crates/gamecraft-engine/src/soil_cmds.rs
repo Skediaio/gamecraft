@@ -16,7 +16,8 @@ use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::settle_soil;
-use gamecraft_world::soil::{Amount, Footprint, Put, Soil, SoilEntry, SoilLayer, Take};
+use gamecraft_world::limits::SOIL_PACKED_VOLUME_SHARE;
+use gamecraft_world::soil::{Amount, Footprint, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take};
 use gamecraft_world::{
     Component, EntityId, HeightField, SoftGround, SoftGroundEntry, SoilLoad, World, WorldError,
 };
@@ -322,10 +323,10 @@ fn inspect_spec() -> CommandSpec {
         "soil.inspect",
         "Inspect Soil",
         "The soil layer of the world: how many samples are moved, the volume cut out of the \
-         firm ground and the volume of loose soil lying on it, the tiles over them, and the \
-         soils the world knows with their numbers (the engine's with the world's entries over \
-         them). With `soft` true every soil also says how soft it is loose, the ground a wheel \
-         finds on a heap of it (design/soil.md).",
+         firm ground, the volume of loose soil lying on it and the part of that the wheels \
+         compacted, the tiles over them, and the soils the world knows with their numbers \
+         (the engine's with the world's entries over them). With `soft` true every soil also \
+         says how soft it is loose, the ground a wheel finds on a heap of it (design/soil.md).",
         vec![
             param(
                 "soft",
@@ -335,8 +336,8 @@ fn inspect_spec() -> CommandSpec {
             )
             .default(json!(false)),
         ],
-        "{samples, cut_m3, fill_m3, tiles: [[x, z]], soils: {name: {density_kg_m3, repose_deg, \
-         cut_resistance_mpa, layer, soft?}}}",
+        "{samples, cut_m3, fill_m3, packed_m3, tiles: [[x, z]], soils: {name: {density_kg_m3, \
+         repose_deg, cut_resistance_mpa, layer, soft?}}}",
         json!({}),
     )
     .query()
@@ -349,8 +350,11 @@ fn query_spec() -> CommandSpec {
         "The ground a tool moved at a point of the ground plane of the current world: the \
          height of the ground there, the firm ground under it (before the soil layer), how \
          deep it was cut, how high loose soil lies on it and which soil that is (null where the \
-         ground is firm), and the soil of the firm ground there with its angle of repose and \
-         density. Nulls outside the terrain or without one.",
+         ground is firm), how much of it the wheels compacted (`packed_m`: the compacted part's \
+         thickness; `covered_m`: loose soil tipped over it since; `compacted_m`: how deep the \
+         ruts went in all, a rut not yet written in the document included, and `unwritten_m`: \
+         how deep those reach), and the soil of the firm ground there with its angle of repose \
+         and density. Nulls outside the terrain or without one.",
         vec![
             param("x", T::Number, "East-west coordinate.")
                 .required()
@@ -359,7 +363,8 @@ fn query_spec() -> CommandSpec {
                 .required()
                 .unit("m"),
         ],
-        "{x, z, height_m, firm_m, cut_m, fill_m, soil, ground_soil, repose_deg, density_kg_m3}",
+        "{x, z, height_m, firm_m, cut_m, fill_m, soil, ground_soil, repose_deg, density_kg_m3, \
+         packed_m, covered_m, compacted_m, unwritten_m}",
         json!({"x": 8, "z": -10}),
     )
     .query()
@@ -844,7 +849,7 @@ fn forget(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
 fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let soft = p.bool("soft")?.unwrap_or(false);
     let world = session.current_world();
-    let (cut_m3, fill_m3) = world.soil_volumes().map_err(refused)?;
+    let (cut_m3, fill_m3, packed_m3) = world.soil_volumes().map_err(refused)?;
     let tiles = world.soil_tiles().map_err(refused)?;
     let mut out = Map::new();
     out.insert(
@@ -853,6 +858,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     );
     out.insert("cut_m3".into(), json!(cut_m3));
     out.insert("fill_m3".into(), json!(fill_m3));
+    out.insert("packed_m3".into(), json!(packed_m3));
     out.insert(
         "tiles".into(),
         json!(tiles.iter().take(MAX_LISTED_TILES).collect::<Vec<_>>()),
@@ -871,6 +877,10 @@ fn query(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let mut firm_height: Option<f64> = None;
     let mut cut = 0.0;
     let mut fill = 0.0;
+    // What the wheels compacted of the loose soil at the sample: as the document has it, with
+    // the ruts not written yet (`design/soil.md`, *Compaction by wheels*).
+    let mut packed = SoilSample::new([0, 0], 0.0, 0.0, None);
+    let mut unwritten = 0.0;
     let mut soil: Option<String> = None;
     let mut ground_soil: Option<String> = None;
     // The nearest height sample of the point, where there is one.
@@ -895,6 +905,10 @@ fn query(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             let sample = world.soil.as_ref().and_then(|s| s.get(at));
             cut = sample.map_or(0.0, |s| s.cut_m);
             fill = sample.map_or(0.0, |s| s.fill_m);
+            if let Some(s) = sample {
+                packed = s.clone();
+                unwritten = session.live().map_or(0.0, |sim| sim.unwritten_at(at));
+            }
             soil = sample
                 .filter(|s| s.fill_m > 0.0)
                 .and_then(|s| s.soil.clone());
@@ -913,6 +927,29 @@ fn query(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     out.insert("firm_m".into(), json!(firm_height));
     out.insert("cut_m".into(), json!(cut));
     out.insert("fill_m".into(), json!(fill));
+    // As if the ruts that are not written were: what a wheel that comes now finds.
+    let as_if = packed.after_rut(unwritten);
+    out.insert(
+        "packed_m".into(),
+        json!(if packed.packed_m.is_finite() {
+            packed.packed_m
+        } else {
+            0.0
+        }),
+    );
+    out.insert(
+        "covered_m".into(),
+        json!(if packed.covered_m.is_finite() {
+            packed.covered_m
+        } else {
+            0.0
+        }),
+    );
+    out.insert(
+        "compacted_m".into(),
+        json!(as_if.packed_m / SOIL_PACKED_VOLUME_SHARE),
+    );
+    out.insert("unwritten_m".into(), json!(unwritten));
     out.insert("soil".into(), json!(soil));
     out.insert("ground_soil".into(), json!(ground_soil));
     out.insert(

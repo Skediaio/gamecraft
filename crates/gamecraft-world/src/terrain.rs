@@ -971,7 +971,7 @@ impl HeightField {
     /// another per-sample number of the ground, as the loose soil lying on it
     /// (`crate::soil::World::loose_soil_at`), shares between them to follow the ground's own
     /// surface. `None` outside the terrain or for non-finite input.
-    pub(crate) fn triangle_at(&self, x: f64, z: f64) -> Option<[([usize; 2], f64); 3]> {
+    pub fn triangle_at(&self, x: f64, z: f64) -> Option<[([usize; 2], f64); 3]> {
         let p = self.locate(x, z)?;
         let (c, r) = (p.col, p.row);
         if p.fu >= p.fv {
