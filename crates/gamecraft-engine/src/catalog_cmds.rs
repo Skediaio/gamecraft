@@ -2849,12 +2849,15 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         kind: "tool",
-        summary: "A bucket or a blade on the entity's rigid body (`design/soil.md`, *Tools*): \
-                  its cutting edge, the two ends of a line in the entity's own frame. While \
-                  the world plays each tick cuts the ground under the edge's way down to the \
-                  edge, as far as the joints' drives the body hangs from can push; a bucket \
-                  keeps what it cuts as its `load`, up to `capacity_m3`, and lets it go when it \
-                  tilts past `dump_deg`; a blade sets what it cuts down ahead of itself. A \
+        summary: "A bucket, a blade or a body on the entity's rigid body (`design/soil.md`, \
+                  *Tools* and *Bodies that carry*): its edge, the two ends of a line in the \
+                  entity's own frame. While the world plays, each tick a bucket or a blade cuts \
+                  the ground under the edge's way down to the edge, as far as the joints' \
+                  drives the body hangs from can push; a bucket keeps what it cuts as its \
+                  `load`, up to `capacity_m3`, and lets it go when it tilts past `dump_deg`; a \
+                  blade sets what it cuts down ahead of itself; a body cuts nothing: its edge is \
+                  its tail, a bucket that dumps over it fills it up to `capacity_m3`, and tipped \
+                  past `dump_deg` with the tail down it lets its load out through the tail. A \
                   bucket pushed into rock stalls. tool.add adds one, tool.set changes it, \
                   tool.remove takes it off, tool.inspect reads what it met. Only on an entity \
                   with a `body`.",
@@ -2873,11 +2876,12 @@ type Example = fn() -> Value;
 /// component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
     // A bucket's capacity and dump angle are not a blade's, whose kind is written: one
-    // example of each.
+    // example of each; and a body's tail is neither's.
     (
         "tool",
         &[
             || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "capacity_m3": 0.8, "dump_deg": 95}),
+            || json!({"type": "tool", "kind": "body", "edge": [[-1.2, 0.1, 2.8], [1.2, 0.1, 2.8]], "capacity_m3": 4}),
         ],
     ),
     // A burst is not a standing effect's, but the field is the component's: what a material's
@@ -3421,32 +3425,36 @@ const TOOL_FIELDS: &[Field] = &[
         "kind",
         "string",
         None,
-        "`bucket` or `blade`. Default bucket. A bucket holds what it cuts and dumps it past \
-         `dump_deg`; a blade sets what it cuts down ahead of itself, as a ridge. Written only \
-         when it is a blade.",
+        "`bucket`, `blade` or `body`. Default bucket. A bucket holds what it cuts and dumps it \
+         past `dump_deg`; a blade sets what it cuts down ahead of itself, as a ridge; a body \
+         cuts nothing, holds what a bucket dumps over it and tips its load out through its \
+         edge past `dump_deg`. Written only when it is not a bucket.",
     ),
     field(
         "edge",
         "[[x, y, z], [x, y, z]]",
         Some("m"),
-        "Required. The two ends of the cutting edge, each in metres from the entity's base \
-         along its own axes (x right, y up, z back); 0.05 to 16 m apart, such as [[-0.6, 0, \
-         0.6], [0.6, 0, 0.6]] for a 1.2 m bucket whose edge is at the front of its bottom.",
+        "Required. The two ends of the cutting edge (a body's: of its tail), each in metres from \
+         the entity's base along its own axes (x right, y up, z back); 0.05 to 16 m apart, such \
+         as [[-0.6, 0, 0.6], [0.6, 0, 0.6]] for a 1.2 m bucket whose edge is at the front of \
+         its bottom.",
     ),
     field(
         "capacity_m3",
         "number",
         Some("m3"),
-        "What a bucket holds, above 0 and at most 1e4. Default 1. Past it the edge pushes \
-         what it cuts ahead, as a blade does. Not for a blade. Written only when it is set.",
+        "What a bucket or a body holds, above 0 and at most 1e4. Default 1. Past a bucket's \
+         the edge pushes what it cuts ahead, as a blade does; past a body's what is dumped \
+         over it falls beside it. Not for a blade. Written only when it is set.",
     ),
     field(
         "dump_deg",
         "number",
         Some("deg"),
-        "How far a bucket tilts before it lets its load go, in degrees between its own up and \
-         the world's: above 0 and at most 180. Default 100. Not for a blade. Written only \
-         when it is not the default.",
+        "How far a bucket tilts before it lets its load go, or a body before it tips its load \
+         out, in degrees between its own up and the world's: above 0 and at most 180. Default \
+         100 for a bucket, 35 for a body. Not for a blade. Written only when it is not the \
+         kind's default.",
     ),
 ];
 
