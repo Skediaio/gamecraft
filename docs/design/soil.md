@@ -316,8 +316,12 @@ for every body in id order (*Bodies that carry*):
   the trench) is a ridge before it, as a blade's: taken and set down again as the edge
   advances, so the counters run past the layer's own sums by what was taken back.
 - **Dumping.** A bucket tilted past its dump angle puts a thirtieth of its load down each
-  tick for half a second, with `soil_put` under its opening; the volume set down is the volume
-  carried, to the rounding of the layer (exact, in the tests).
+  tick for half a second, under its opening, as that tick's share of the cone of the whole
+  dump at the soil's angle of repose (`World::soil_pour_heap`, *Bodies that carry*, since
+  2026-12-21): the heap grows as a cone and stands at its angle; the volume set down is the
+  volume carried, to the rounding of the layer (exact, in the tests). A bucket's walls hold
+  its load up to its dump angle, and what it carries above them spills as a body's does
+  (*Pressing and spilling*, below).
 - **The load's mass** is added to the body (`Physics::weigh`), so a boom feels the bucket
   fill: a bucket that takes 0.06 m³ of sand raises the boom's hinge by 2 m × 96 kg × g.
 - **The ground follows.** What was set down is settled over the cells round it, and the
@@ -328,8 +332,9 @@ for every body in id order (*Bodies that carry*):
   without tools stayed.
 - **Nothing is hidden.** `tool.inspect {entity}` and `sim.state`'s `tools` say where the edge
   is, how it moves and tilts, how deep its way lies, what it met and what it could push with,
-  whether it is held or stalled, and what the last tick cut, carried, pushed and dumped;
-  `entity.get` shows the component and the `load` as any other.
+  whether it is held or stalled, and what the last tick cut, carried, pushed, dumped and
+  spilled, and of a bucket or a body what its walls hold and how the load presses
+  (*Bodies that carry*); `entity.get` shows the component and the `load` as any other.
 
 **Oracles** (`gamecraft-sim`'s `tests/it/tools.rs`, on sand of 2.5 MPa at cells of 25 cm; a
 1 m tray on a slider at 0.2 m/s): sand passes (a 5 cm cut, 125 kN met, under a 500 kN slider)
@@ -384,15 +389,58 @@ box, on the ground's plane, is the footprint soil can land in.
   the body's footprint. Without a body under it the heap lies under the opening, as before.
   The body's `received_m3`, in `tool.inspect` and `sim.state` only while it took any, is what
   it took in the last tick.
+- **Walls.** A bucket's or a body's load lies on its floor between **walls**: `wall_m`, how
+  high they stand above the floor (left out: the height at which they hold `capacity_m3`
+  level, over the area of the entity's box on the ground's plane: `Tool::wall_height_m`;
+  above 0, at most `TOOL_WALL_MAX_M` (20 m); written only where it is set; a blade has none).
+  What the walls hold when the load lies level is the **struck** volume (`Tool::struck_m3`:
+  with `wall_m` left out, the capacity); what the load carries above them is a **heap**. A
+  body's **tail** is the one side without a wall: its `edge`, the line the load leaves
+  through. (Since 2026-12-21; before, a body was a plate with a capacity.)
+- **Pressing and spilling** (since 2026-12-21, *loadspill*). The load is loose soil in a
+  box that tilts and accelerates. In the body's own frame it lies under an effective gravity:
+  gravity less the body's horizontal acceleration (the body's velocity's change over the
+  tick, `DT`), turned into the body's frame. Its share along the floor over its share across
+  it is the **slope** the load lies on: the floor's tilt and the lateral acceleration over
+  gravity together (`press_of`: a bed on a slope of 33° and a bed braked at 0.66 g read the
+  same). A free surface of loose soil holds while that slope is at most the tangent of its
+  angle of repose: the standard approximation of a granular heap, a Coulomb material whose
+  friction coefficient is tan of its angle of repose (a heap at rest stands at that angle
+  because the friction on a plane through the heap holds exactly that slope). Past it the
+  soil slides toward the side of the box the slope points to most (`toward_slope`: the
+  slope's share along that side's outward normal; the tail, the front, the left or the
+  right):
+  - over a **wall**, the heap above the struck volume goes: a thirtieth of the surplus a
+    tick (`TOOL_SPILL_TICKS`: the surplus in half a second, and a spill once begun goes on at
+    the rate it began with), set down beside that wall, clear of it by `TOOL_DUMP_GAP_M`,
+    the heap's foot and `TOOL_HEAP_SKIRT_M` (*The heap*). The struck volume stays behind
+    the walls: on a slope with a wall downhill, the whole load stays.
+  - past the **tail** (no wall), the whole load goes, as a tip does: `load / 60` a tick over
+    a second. With the tail uphill or the slope under the repose, the tail holds.
+  A bucket's lip holds its load up to its dump angle whatever the press (it digs with its lip
+  low); only its heap can spill.
 - **Tipping.** The load leaves when the body tilts past `dump_deg` (35 left out: about the
   angle of repose, at which soil slides) **with the tail the low side**: the tail's midpoint
   below the body's base, as a bed hinged at its tail stands once its front rises. Then
   `load / 60` leaves every tick (`TOOL_BODY_DUMP_TICKS`: a full load in a second, and a dump
-  once begun goes on at the rate it began with), into a strip `TOOL_DUMP_STRIP_M` (1 m) deep
-  from `TOOL_DUMP_GAP_M` beyond the tail and as wide as the tail and a cell: not one point.
+  once begun goes on at the rate it began with), into a heap beyond the tail (*The heap*).
   Tipped the other way round, the load stays. The hinge and the actuator are hydraulics'
   (`design/physics.md`, *Actuators*): a `Revolute` about the tail with limits `[0, 60]` and an
   actuator, ordered by `sim.input`'s `targets`.
+- **The heap** (since 2026-12-21). What leaves a tail, a wall or a bucket's opening falls
+  from its height and piles where it lands, as a **cone at the soil's angle of repose**
+  (`World::soil_pour_heap`): each tick's share of the load is laid as that share of the cone
+  of the whole load, whose foot is `(3 V / (pi tan θ))^(1/3)`, so the heap grows as that
+  cone and, once the last share is down, stands at its angle. Its centre is the middle of
+  the tail's edge (the wall, the opening), a gap (`TOOL_DUMP_GAP_M`), the foot and
+  `TOOL_HEAP_SKIRT_M` (0.5 m) beyond it, on the ground's plane, so none of it lies under the
+  body that dropped it: the soil fell, it was not placed. The slump pass runs over the
+  heap's disc each tick and stays the one authority on slopes: what the heap meets (a slope,
+  a wall of soil, the ground's rise) it relaxes, and a heap of a few cells' foot, whose
+  samples stand coarser than the cone, it flattens a little (a 0.2 m³ spill ends half the
+  cone's height; 1.2 m³ at 34° stands 0.7 m, a cone of 0.8). Before, a tip laid a strip
+  (`TOOL_DUMP_STRIP_M`) as wide as the tail, 0.45 m for 1.2 m³; the heap is one and a half
+  times taller and narrower.
 - **Weighing.** The body's rigid body weighs its load from the tick it takes it
   (`Physics::weigh`): a truck of 6.8 t with 1.2 m³ of sand (1920 kg) sits more than 2 cm lower
   on its springs and covers less than 0.9 of the empty truck's distance in the same four
@@ -404,23 +452,39 @@ box, on the ground's plane, is the footprint soil can land in.
   beside it; what the body tipped is what the ground gained. The layer's cut less its fill is
   what is held, in buckets and in bodies, at every tick of the `dump-body` scene.
 
-**Oracles** (`gamecraft-sim`'s `tests/it/dump_body.rs`, loose sand at cells of 25 cm): a
-bucket that dumps 0.3 m³ over a body fills it and nothing reaches the ground (the body's
-assembly of 800 kg weighs 480 more); beyond its capacity the rest falls behind the tail, and a
-dump beside the body stays on the ground; a bed hinged at its tail and ordered to 50 lets go
-between 35.0 and 36.5°, at most a sixtieth of its load a tick, for exactly 60 ticks, into a
-strip of eight samples and more with an apex under 1.5 m, and weighs 800 kg again; with the
-tail the high side the load stays. The `dump-body` scene of `gamecraft-wasmcheck`: the tool
-dig's excavator digs two bucketfuls at two places and dumps both over a truck's body, which
-takes them whole; the truck weighs 1920 kg more, drives 20 m off with its load and tips it out
-behind itself in a strip: the ground gains what was loaded, the body is empty, the layer
-balances, and the hashes are pinned and compared with wasm.
+**Oracles** (`gamecraft-sim`'s `tests/it/dump_body.rs` and `tests/it/load_spill.rs`, loose
+sand at cells of 25 cm): a bucket that dumps 0.3 m³ over a body fills it and nothing reaches
+the ground (the body's assembly of 800 kg weighs 480 more); beyond its capacity the rest
+falls behind the tail, and a dump beside the body stays on the ground; a bed hinged at its
+tail and ordered to 50 lets go between 35.0 and 36.5°, at most a sixtieth of its load a
+tick, for exactly 60 ticks, and weighs 800 kg again; with the tail the high side the load
+stays. Sand of a repose of 30°, four bodies on slopes of 33°: with its tail downhill a body
+lets its whole load go over exactly 60 ticks, with its front wall or its side wall downhill
+it keeps all of it, and at 28° the tail holds too. A body heaped with 2 m³ over walls of
+1 m³ on a slope of 33° toward its front wall keeps the cubic metre and spills the rest over
+that wall in exactly 30 ticks, before the body; at 28° nothing moves. A bed on a slider
+that accelerates at 1 g (a brake at 1 g): the surplus goes over the front wall (braked from
+forward), the whole load leaves through the tail (braked from reverse), the surplus goes over
+the left wall (a turn), and at 0.3 g, under tan 34°, nothing moves; the side it presses on
+is named while the slope is past the repose and none is named under it. A tipped heap's apex
+is at least one and a half times the strip's height and at most the cone's (plus 2 cm), its
+sides at the angle (no two neighbours further apart than their distance times the tangent, a
+tenth over), beyond the tail and its gap; a bucket's dump lands as a heap too. Volume and
+mass are kept at every tick (the load, the layer's fill and the body's weight). The
+`dump-body` scene of `gamecraft-wasmcheck`: the tool dig's excavator digs two bucketfuls at
+two places and dumps both over a truck's body, which takes them whole; the truck weighs
+1920 kg more, drives 20 m off with its load and tips it out behind itself in a heap: the
+ground gains what was loaded, the body is empty, the layer balances, and the hashes are
+pinned and compared with wasm.
 
-**Not here yet.** A body's load is one soil. Nothing spills on a slope, in a turn or over a
-bump: a body's load leaves only past its tip angle. The heap behind a tipped body has the
-slump's shape, not the one a moving tailgate would make. A bed's walls are not modelled: a
-body is a plate with a capacity, and a dump anywhere over its footprint lands in it; what it
-cannot hold falls in one disc, not where it overflowed.
+**Not here yet.** A body's load is one soil. The walls are one height all round (a bed with
+a tailgate lower than its sides, or none, is not a thing: the tail is open, the other three
+sides stand `wall_m`); what they hold is struck level, never heaped toward one side by the
+press itself: the heap slides out, it does not shift within the box. A heap of a few cells'
+foot is flattened by the slump more than a cone would be. The heap behind a tipped body is
+the slump's shape, not the one a moving tailgate would make. A bump (a vertical jolt) does
+not spill: only the horizontal acceleration counts. What a body cannot hold of a dump falls
+in one heap beyond its tail, not where it overflowed.
 
 ## Oracles
 
@@ -446,6 +510,11 @@ cannot hold falls in one disc, not where it overflowed.
 - **A body's load.** What a bucket dumps over a body is the body's and what fell beside it;
   what a tipped body lets go is what the ground gained; the layer's cut less its fill is what
   is held, at every tick (`gamecraft-sim`'s `dump_body`, `gamecraft-wasmcheck`'s `dump-body`).
+  What spills over a wall is the surplus over the struck volume, and no more, at every tick;
+  the body weighs what it holds (`load_spill`).
+- **A heap.** A tipped or spilled load's apex is at least one and a half times the strip it
+  used to be laid as, at most the cone's of its volume (`(3 V tan²θ / π)^(1/3)`, plus 2 cm),
+  and its sides stand at the angle of repose (`load_spill`).
 
 ## What is not here yet
 
