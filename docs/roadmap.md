@@ -2886,12 +2886,20 @@ Later examples, each for what the first five do not test (the order follows the 
     its name, look, map and machines ours. Tests ground that is moved, machines with working
     tools, water that runs and saving a changed world. Not built yet. The engine work comes
     first, each step a capability in its general form with closed-form oracles:
-    1. **Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
+    1. ~~**Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
        the volume is carried (in a bucket, a bed) and set down as a pile that settles to its
        angle of repose; the volume taken equals the volume set down (an oracle), the change is
        an edit of the document so a saved world keeps it, and it stays deterministic and equal
        natively and in wasm. Soil types as data (density, angle of repose, how hard a blade
-       bites), layered as the painted material layers are.
+       bites), layered as the painted material layers are.~~ Done 2026-12-20 (`design/soil.md`):
+       a soil layer of the document (per sample how deep the firm ground was cut and how high
+       loose soil lies on it), six soils and a world's own, a `load` component, `soil.take`,
+       `soil.put`, `soil.settle`, `soil.define`, `soil.forget`, `soil.inspect` and `query.soil`;
+       a heap settles to its angle of repose by a deterministic slump pass that runs where the
+       terrain is cut, into it and at its edge; the volume taken is the volume set down, the
+       ground is rebuilt in the tiles that changed, on a running world too, and the
+       `soil-dig-dump` scenario (a tool takes ground away, a wagon carries it and a heap grows
+       where it is tipped) hashes alike natively and as wasm.
     2. **Machines with working tools** (M4): hydraulic joints driven by input (an excavator's
        boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
        joints and vehicles that exist, the tool's contact with the ground calling step 1, and

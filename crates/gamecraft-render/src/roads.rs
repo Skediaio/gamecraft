@@ -304,6 +304,7 @@ pub fn road_meshes_over(
         && let Ok(walls) = world.retaining_walls(&gamecraft_world::Ground::shared(
             std::sync::Arc::new(field.clone()),
             Some(std::sync::Arc::new(natural.clone())),
+            None,
         ))
     {
         wall_meshes(world, &walls, field, &mut out);

@@ -148,6 +148,7 @@ pub mod jump;
 pub mod junction;
 pub mod layers;
 pub mod limits;
+mod load;
 pub mod marking;
 mod material;
 pub mod mixer;
@@ -167,6 +168,7 @@ mod scenario;
 pub mod sculpt;
 mod sides;
 pub mod sky;
+pub mod soil;
 pub mod sound;
 mod sprite;
 pub mod statemachine;
@@ -299,6 +301,7 @@ pub use layers::{
     MAX_LAYERS, is_collision_layer,
 };
 pub use limits::is_action_name;
+pub use load::SoilLoad;
 pub use marking::{
     DEFAULT_MARKING_EDGE_IN_M, DEFAULT_MARKING_WIDTH_M, MarkingFrom, MarkingKind, MarkingPaint,
     MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,
@@ -339,6 +342,7 @@ pub use sculpt::{
 };
 pub use sides::{DEFAULT_RELATION, Relation, SIDE_TAG_PREFIX, Sides};
 pub use sky::Date;
+pub use soil::{Amount, Footprint, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take};
 pub use sound::{Footsteps, Sound};
 pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};
 pub use statemachine::{GRAPH_FORMAT, Machine};

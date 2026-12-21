@@ -301,6 +301,7 @@ pub mod ray;
 pub mod reports;
 mod ruts;
 mod seats;
+pub mod soil;
 mod solid;
 pub mod sound;
 pub mod stance;
@@ -380,6 +381,7 @@ pub use physics::{
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose, SeatedBody};
+pub use soil::{Settled, settle as settle_soil};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
@@ -1400,6 +1402,9 @@ pub struct Sim {
     heights: Option<Arc<HeightField>>,
     /// The terrain's own field while roads flatten the ground (what a rebuild levels again).
     natural: Option<Arc<HeightField>>,
+    /// The ground before the soil layer while the world has moved ground
+    /// (`gamecraft_world::Ground::firm`): what the slump pass reads.
+    firm: Option<Arc<HeightField>>,
     /// The two fields the retaining walls' colliders were made from, if any
     /// ([`Sim::sync_walls`]): made again when either is another field.
     walls_of: Option<(Arc<HeightField>, Arc<HeightField>)>,
@@ -1959,6 +1964,7 @@ impl Sim {
             world: World::new("", 0),
             heights: None,
             natural: None,
+            firm: None,
             walls_of: None,
             wall_roads: Vec::new(),
             feet_of: None,
@@ -2102,6 +2108,7 @@ impl Sim {
             sim.world.terrain = Some(terrain.clone());
             sim.heights = Some(ground.field);
             sim.natural = ground.natural;
+            sim.firm = ground.firm;
             sim.take_over(world, None, true)?;
         } else {
             sim.replace_world(world)?;
@@ -2193,7 +2200,11 @@ impl Sim {
     /// terrain's own field, to rebuild it in place from ([`World::rebuild_ground`]). `None`
     /// without terrain. It does not say which tiles were last computed.
     pub fn ground(&self) -> Option<Ground> {
-        Some(Ground::shared(self.heights.clone()?, self.natural.clone()))
+        Some(Ground::shared(
+            self.heights.clone()?,
+            self.natural.clone(),
+            self.firm.clone(),
+        ))
     }
 
     /// The height field of the running world's ground (the terrain's, levelled under the
@@ -7750,6 +7761,7 @@ impl Sim {
         if let Some(ground) = rebuilt.flatten() {
             self.heights = Some(ground.field);
             self.natural = ground.natural;
+            self.firm = ground.firm;
         }
         self.index = index;
         self.sync_kits();

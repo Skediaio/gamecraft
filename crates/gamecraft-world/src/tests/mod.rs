@@ -50,6 +50,7 @@ mod scenario;
 mod sculpt;
 mod seat_keep;
 mod sides;
+mod soil;
 mod sound;
 mod sprites;
 mod stock;

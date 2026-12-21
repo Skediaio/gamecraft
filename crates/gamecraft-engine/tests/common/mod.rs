@@ -157,6 +157,39 @@ pub fn with_sheets(playing: bool, ground: bool) -> Session {
     s
 }
 
+/// The example world with a column of loose sand standing as poured (5 m on the sample round
+/// (8, -10): no command leaves one, a take and a put settle) and a soil `ballast` of its own
+/// (other numbers than `soil.define`'s example gives it), for the soil commands' examples
+/// (`soil.settle`'s settles the column, `soil.forget`'s forgets the soil, `soil.define`'s
+/// changes it). The example world itself has neither, which would change its hash.
+pub fn with_soil(playing: bool) -> Session {
+    use gamecraft_world::{SoilEntry, SoilLayer, SoilSample};
+    let mut world = example_world();
+    world.soils.insert(
+        "ballast".into(),
+        SoilEntry {
+            density_kg_m3: Some(1750.0),
+            repose_deg: Some(29.0),
+            cut_resistance_mpa: Some(5.0),
+            layer: None,
+        },
+    );
+    let ground = world.build_ground().unwrap().unwrap();
+    let field = &ground.field;
+    let [mx, mz] = field.min();
+    let cell = field.cell_m();
+    let col = ((8.0 - mx) / cell).round() as u32;
+    let row = ((-10.0 - mz) / cell).round() as u32;
+    let mut layer = SoilLayer::new();
+    layer.put(SoilSample::new([col, row], 0.0, 5.0, Some("sand")));
+    world.soil = Some(layer);
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &Value::Null).unwrap();
+    }
+    s
+}
+
 /// Everything a failed command must leave unchanged.
 #[derive(Debug, PartialEq)]
 pub struct Snapshot {

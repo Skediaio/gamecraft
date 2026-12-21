@@ -285,7 +285,9 @@ What the files are, where it differs from the method above or adds to it:
   `-2`, `-3`, ... when taken).
 - **`world.json`** is `{"gamecraft_world": 1, ...}` with the world's fields (`name`, `seed`,
   `terrain`, `environment`, `view`, `sound`, `vars`, `objectives`, `triggers`, `timers`, `materials`,
-  and `scripts`, `audio_environment`, `audio` and `physics` where the world has them; the name
+  and `scripts`, `audio_environment`, `audio`, `physics`, `soils` and `soil` where the world has
+  them (the soils table by name, merged like the materials; the moved ground's list of samples,
+  replaced by a layer's list: `design/soil.md`); the name
   defaults to the folder; the materials are written only where the world has some, so a pack's
   file adds to a pack below's table by name: `design/ballistics.md`, *Materials*; `sides` too,
   only where the world sets a relation or another default than `enemy`: how two sides stand to
