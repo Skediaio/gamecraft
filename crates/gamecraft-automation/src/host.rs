@@ -381,7 +381,7 @@ pub fn streaming_json(report: &StreamingReport) -> Value {
         "memory_bytes": report.settings.memory_bytes,
         "cell_m": report.settings.cell_m,
         "frustum_far_m": report.settings.frustum_far_m,
-        "frustum": report.frustum.map(|frustum| frustum_json(&frustum)),
+        "frustum": report.frustum.as_ref().map(frustum_json),
         "radius_in_force_m": report.radius_m,
         "memory": report.memory.map(|memory| memory_json(&memory)),
         "eye": report.point.map(|e| serde_json::json!(e)),
