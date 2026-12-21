@@ -196,10 +196,11 @@ fn firm_ground_reads_no_sinkage_no_rut_and_no_soil() {
         }
         assert!(wheel["soil_friction"].is_null(), "{wheel}");
     }
-    assert_eq!(
-        run(&mut s, "sim.state", json!({}))["ruts"]["cells"],
-        json!(0)
-    );
+    let state = run(&mut s, "sim.state", json!({}));
+    assert_eq!(state["ruts"]["cells"], json!(0));
+    // Nothing noted and nothing written: no `compaction` at all, so a world on firm ground
+    // keeps the answer, and the hash of its text, that it always had (as with `wetness`).
+    assert!(state.get("compaction").is_none(), "{state}");
     let ground = run(&mut s, "query.ground_height", json!({"x": 0.8, "z": 21.3}));
     assert_eq!(ground["rut_depth_m"].as_f64().unwrap(), 0.0);
     assert!(s.document().deformation.is_none());
@@ -353,6 +354,9 @@ fn a_wheel_packs_the_loose_soil_under_it_and_the_commands_say_so() {
         assert_eq!(before[field], json!(0.0), "{before}");
     }
     run(&mut s, "sim.start", json!({}));
+    // Said only once there is something to say: at tick 0 nothing is noted.
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert!(state.get("compaction").is_none(), "{state}");
     seconds(&mut s, 2);
     let under = run(&mut s, "query.soil", json!({"x": 0.8, "z": 18.7}));
     let packed_m = under["packed_m"].as_f64().unwrap();
@@ -383,6 +387,7 @@ fn a_wheel_packs_the_loose_soil_under_it_and_the_commands_say_so() {
         assert_eq!(away[field], json!(0.0), "{away}");
     }
     let state = run(&mut s, "sim.state", json!({"hash": false}));
+    // Listed from the first write on, and after the last note is written too: a wheel wrote.
     let compaction = &state["compaction"];
     assert!(compaction["writes"].as_u64().unwrap() >= 1, "{compaction}");
     assert!(compaction["samples"].as_u64().unwrap() >= 4, "{compaction}");

@@ -2264,15 +2264,12 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
 /// what it was. Repinned 2026-12-11: `work` in `sim.state` counts the cover queries of the
 /// tick (`cover_rays`, `cover_weighs`), so the text of the answer changed once more; the state
 /// hash at every second is what it was, and of the 92 scenarios of before this is the only
-/// hash that moved. Repinned 2026-12-21: `sim.state` says what the wheels' compaction still
-/// has to write (`compaction`: `pending`, `writes`, `samples`, `settled_m3`), so the text of
-/// the answer changed once more; the state hash at the failure below is what it was (this
-/// world has no loose soil, so no wheel notes anything).
+/// hash that moved.
 /// The hash of `sim.state`'s answer when the scout is got round the crate and has arrived,
 /// and the state hash when the second one's order failed at the gate: the finding, the tries
 /// and the failure are the same on every target (the browser's half is `cargo xtask
 /// wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "e4dbc60a59f7422a";
+const HELD_BACK_ARRIVED: &str = "f4d760dfcd9938cf";
 const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
 
 #[test]

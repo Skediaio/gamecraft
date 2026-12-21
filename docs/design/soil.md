@@ -360,8 +360,10 @@ collider per tick on a haul road. So:
 - **The notes are state of the running world** (rule 6): in the state hash (behind
   `HASH_MARK_COMPACTION`), read by the next wheel as if they were written
   (`World::loose_soil_under`, `unwritten_m` in `query.soil`), counted in `sim.state`
-  (`pending`, `writes`, `samples`, `settled_m3`), let go when a command changes the soil
-  layer under them, and all written when a run ends (`Sim::into_world`). A write the
+  (`compaction?`: `pending`, `writes`, `samples`, `settled_m3`; only while a wheel has noted
+  or written something, as `wetness` is, so a world without loose soil answers as it always
+  did), let go when a command changes the soil layer under them, and all written when a run
+  ends (`Sim::into_world`). A write the
   take-over refuses is said in `problems` once.
 
 **Oracles** (`gamecraft-sim`'s `tests/it/compaction.rs`, `gamecraft-world`'s soil tests,
