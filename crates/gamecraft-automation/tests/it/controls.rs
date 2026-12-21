@@ -450,6 +450,64 @@ fn a_packs_controls_json_is_the_pack_layer_and_a_bad_one_a_warning() {
     );
 }
 
+/// A world file opened with a pack has the pack's `controls.json` from the first open,
+/// whether `file.open` names the pack or it is the host's own (a command line's `--pack
+/// DIR`): before the fix the layer was cleared again right after it was set, on a host's
+/// first file, so only a project got its keys. A world file without a pack, opened after one
+/// with, has none of the pack's.
+#[test]
+fn a_world_file_opened_with_its_pack_has_the_packs_controls_from_the_first_open() {
+    let dir = TempDir::new("controls-file-pack");
+    let mut made = host_in(&dir);
+    ok(&mut made, "file.new", json!({"name": "Loose", "seed": 5}));
+    ok(&mut made, "file.save", json!({"path": "loose.gamecraft"}));
+    ok(
+        &mut made,
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    fs::write(
+        dir.path().join("game/controls.json"),
+        r#"{"gamecraft_controls": 1, "bindings": {"reload": ["KeyR"], "jump": []}}"#,
+    )
+    .unwrap();
+
+    // Named by the open.
+    let mut h = host_in(&dir);
+    let opened = ok(
+        &mut h,
+        "file.open",
+        json!({"path": "loose.gamecraft", "pack": "game"}),
+    );
+    assert_eq!(opened["pack"]["found"], "given", "{opened}");
+    let listed = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(find(&listed, "reload")["source"], "pack", "{listed}");
+    assert_eq!(inputs(find(&listed, "reload")), ["KeyR"]);
+    assert_eq!(find(&listed, "reload")["bindings"][0]["source"], "pack");
+    assert_eq!(find(&listed, "jump")["bindings"], json!([]));
+    assert_eq!(find(&listed, "fire")["source"], "default");
+
+    // The host's own pack, as a server's `--pack DIR` is: a fresh host, its first file.
+    let mut h = host_in(&dir).with_pack(dir.path().join("game"));
+    let opened = ok(&mut h, "file.open", json!({"path": "loose.gamecraft"}));
+    assert_eq!(opened["pack"]["found"], "default", "{opened}");
+    let listed = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(find(&listed, "reload")["source"], "pack", "{listed}");
+    assert_eq!(inputs(find(&listed, "reload")), ["KeyR"]);
+    assert_eq!(find(&listed, "jump")["bindings"], json!([]), "{listed}");
+
+    // The same file without the pack: none of the pack's keys stay.
+    ok(
+        &mut h,
+        "file.open",
+        json!({"path": "loose.gamecraft", "pack": null}),
+    );
+    let listed = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(find(&listed, "reload")["source"], "default", "{listed}");
+    assert_ne!(inputs(find(&listed, "reload")), ["KeyR"]);
+    assert_eq!(find(&listed, "jump")["source"], "default", "{listed}");
+}
+
 #[test]
 fn the_users_file_round_trips_and_a_bad_one_keeps_the_defaults() {
     let dir = TempDir::new("controls-user");
