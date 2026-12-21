@@ -6653,7 +6653,8 @@ it sixteen times, 1.59 s.
 - **The game master's overview takes the characters from the bodies**, as step P's answers, messages
   and window do, and who each of them sees likewise: one private helper, no second list beside
   `Sim::bodies`. `gm.sight`'s characters too; its "things" still walk the world once per call, and
-  while editing it still builds a simulation for one answer.
+  while editing it still builds a simulation for one answer (until 2026-12-21, when the
+  session began to keep one between two changes of the document: see below).
 - **The work is counted with step P's counter**: `a_tick_does_not_walk_the_world` and
   `gm_overview_does_not_walk_the_world` assert no walk for a hashed tick, a `sim.state` and an
   overview; `SpatialIndex::near_counted` says how many members a lookup looked at, and
@@ -11967,3 +11968,31 @@ what a run left), rule 3 (the hash is the oracle, and nothing moves for a world 
 data), rule 4 (nothing is hidden: the torque left and the air left are in `vehicle.inspect`),
 rule 8 (shares and kilopascals, limits in `limits.rs`), rule 16 (a mechanism: any pack's
 engine, tyre and tank).
+
+### 2026-12-21: While nothing plays, the session keeps one simulation of the document for the game master's questions
+
+- **`gm.sight` reads the simulation's own perception** (`Sim::sees`, `Sim::sight_line`, the
+  eye of a seat, the index and the ground). While a world plays it reads the running
+  simulation; while editing it built one of the whole document for every question: a clone, a
+  validation and a build, 39 walks of the world, each time a game master hovered over a guard.
+- **One is kept, by the session** (`Session::perception_world`): built from the document with
+  the session's ground and plant species by the first question that needs it, handed out for
+  the next ones as long as the document keeps its revision, and let go by every edit, undo,
+  redo, replaced document, failed transaction, hand-over of the host (the heightmap's
+  samples, the models' colliders, sockets, clips and nodes, the ammunition, the markings,
+  the effects) and the start of a run. Read through `&Sim` and never stepped: each answer is
+  the one a build per question gave, the same JSON (`gm_sight_cost.rs` pins what came before).
+- **Counted, not timed**: `Session::perception_builds` says how often the session built it.
+  Ten `gm.sight` between two edits on the town of `tick_walks.rs` (300 337 entities) built
+  ten simulations and walked the world 390 times; now one build and 57 walks. In an optimized
+  build on the build server, one sitting: 2.5 s a question to 52 ms, the first keeping its
+  build. What is left of a question is its own two walks of the document (its characters and
+  its things).
+- **Derived data**: never in the document, in a hash or in the journal, and whether anybody
+  asks changes nothing. Kept in an `Arc`, so a copy of the session (a client's predictor,
+  every tick) does not copy it; one at most, and never while a world plays.
+
+Why: rule 2 (what follows from the document is derived and rebuilt at will), rule 3 (nothing
+of it is stepped or hashed: no pinned hash moves), rule 4 (the answers are the sentences of
+before), rule 18 (the work is counted), rule 9 (kept in the session: no file, clock or
+thread).
