@@ -159,8 +159,9 @@ def hud():
                  backing=hint),
             text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint5", conditions=(v("hint", "==", 5),),
                  backing=hint),
-            # The notices of the rules.
-            {"kind": "notices", "anchor": "top", "offset": [0.0, 0.12], "size": 0.03, "lines": 3,
+            # The notices of the rules, under the job block (its second line ends at 0.13 of
+            # the height): a hint over it hid the job's progress in the first stills.
+            {"kind": "notices", "anchor": "top", "offset": [0.0, 0.145], "size": 0.03, "lines": 3,
              "fade_s": 0.5, "backing": [0.08, 0.1, 0.16, 0.55]},
         ],
     }
