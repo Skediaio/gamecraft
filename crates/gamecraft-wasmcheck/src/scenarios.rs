@@ -15944,6 +15944,268 @@ pub fn run_water(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the wet-dig scene.
+const WET_DIG_SEED: u64 = 0x5745_5444_4947_3131;
+/// The side of the wet-dig scene's terrain, metres.
+const WET_DIG_SIZE_M: f64 = 128.0;
+/// A cell of the wet-dig scene's layer, metres (the engine's): four samples of 2 m.
+const WET_DIG_CELL_M: f64 = 4.0;
+/// How hard it rains on the wet-dig scene, metres a second over the rain of 1.0: the most the
+/// layer takes (a cloudburst, a millimetre a second), so that a pit fills in seconds.
+const WET_DIG_RAIN_M_PER_S: f64 = 1.0e-3;
+/// The west cell of the pit of the wet-dig scene, the one the readings follow.
+const WET_DIG_WEST: [f64; 2] = [6.0, 2.0];
+/// The pit of the wet-dig scene: three cells east of the origin, each cut a metre deep by a
+/// command while the world plays.
+const WET_DIG_PIT: [[f64; 2]; 3] = [WET_DIG_WEST, [10.0, 2.0], [14.0, 2.0]];
+/// How long the wet-dig scene rains before the dig, and after it, in ticks.
+const WET_DIG_HALF_TICKS: u64 = 10 * CHECKPOINT_TICKS;
+
+/// The wet-dig scene (`docs/design/run-water.md`, *The ground moves*): flat asphalt, 128 m
+/// square in samples of 2 m, under a cloudburst (a millimetre a second). A cell of the layer
+/// (4 m) has its centre on a sample, so a dig at a cell's centre moves that cell's ground and
+/// no other's. Ten seconds of rain pond on every cell; then a pit of three cells is dug east
+/// of the origin while the world plays (`soil.take`): the water the rain stood on the dug
+/// cells stands on the new floor at once, a metre lower, and the pit fills for ten seconds
+/// with what runs into it from round about. The state hash at tick 0, every second to tick
+/// 600, the pit dug and every second to tick 1200 (22); the readings: the pit's west cell
+/// before and right after the dig, the cubic metres in the pit at tick 1200 and how flat its
+/// level, how far its surface rose, the cells with water and the cubic metres on the ground,
+/// the ledger's remainder, and how many times the ground was read again under the water by
+/// tick 600 and by tick 1200.
+///
+/// This is the oracle that water follows the ground a dig moves with the same bits on every
+/// target: the re-read ground meets the flow's square root and the rain's sweep here.
+pub fn wet_dig(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("wet-dig", WET_DIG_SEED);
+    world.terrain = Some(Terrain {
+        size_m: WET_DIG_SIZE_M,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    if let Some(terrain) = world.terrain.as_mut() {
+        terrain.material = Some("asphalt".to_owned());
+    }
+    world.materials.insert(
+        "asphalt".to_owned(),
+        gamecraft_world::Material {
+            resistance_mpa: 5.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            spall: None,
+            wear: None,
+            effect: None,
+        },
+    );
+    world.environment.rain = 1.0;
+    world.runoff = Some(gamecraft_world::Runoff {
+        rain_m_per_s: Some(WET_DIG_RAIN_M_PER_S),
+        ..gamecraft_world::Runoff::default()
+    });
+    world
+        .validate()
+        .map_err(|e| format!("the wet-dig scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    // What stands at a point, as an agent asks for it: how deep the water is, and the height
+    // of its surface.
+    let stand = |play: &mut Play<'_>, at: [f64; 2]| -> Result<(f64, f64), String> {
+        let said = run(
+            play.session_mut(),
+            "query.ground_height",
+            &json!({ "x": at[0], "z": at[1] }),
+        )?;
+        let depth = said
+            .get("runoff_depth_m")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("query.ground_height does not say the water's depth: {said}"))?;
+        let height = said
+            .get("height_m")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("query.ground_height does not say the height: {said}"))?;
+        Ok((depth, height + depth))
+    };
+    // How many times the ground was read again under the water since the run began.
+    let rereads = |play: &Play<'_>| -> Result<u64, String> {
+        play.session
+            .live()
+            .map(|sim| sim.runoff().ground_rereads())
+            .ok_or_else(|| "the simulation stopped during the play".to_owned())
+    };
+    play.play_to(WET_DIG_HALF_TICKS)?;
+    // Ten seconds of rain: the pit's cells each stand under their puddle. What stands on
+    // each, west to east.
+    let cell_area = WET_DIG_CELL_M * WET_DIG_CELL_M;
+    let stand_on = |play: &mut Play<'_>| -> Result<Vec<(f64, f64)>, String> {
+        WET_DIG_PIT
+            .iter()
+            .map(|at| stand(play, *at))
+            .collect::<Result<Vec<_>, String>>()
+    };
+    let before = stand_on(&mut play)?;
+    for (depth, _) in &before {
+        if *depth <= 0.0 {
+            return Err(
+                "no rain stands on the pit's cells after ten seconds: the pit would be dug \
+                 under dry ground"
+                    .to_owned(),
+            );
+        }
+    }
+    let read_by_600 = rereads(&play)?;
+    // The pit, dug by commands while the world plays.
+    for at in WET_DIG_PIT {
+        let taken = run(
+            play.session_mut(),
+            "soil.take",
+            &json!({ "at": at, "radius_m": 0.1, "depth_m": 1.0 }),
+        )?;
+        if taken.get("volume_m3").and_then(Value::as_f64) != Some(4.0) {
+            return Err(format!(
+                "the pit is not cut one sample deep at {at:?}: {taken}"
+            ));
+        }
+    }
+    play.mark("pit dug")?;
+    // Right after the dig: the same water, on the floor a metre lower.
+    let after = stand_on(&mut play)?;
+    let read_after_the_dig = rereads(&play)?;
+    play.play_to(2 * WET_DIG_HALF_TICKS)?;
+    // Ten seconds on: the pit has been filling with what runs into it.
+    let mut in_pit = 0.0;
+    let (mut low, mut high) = (f64::MAX, f64::MIN);
+    for (depth, level) in stand_on(&mut play)? {
+        in_pit += cell_area * depth;
+        low = low.min(level);
+        high = high.max(level);
+    }
+    let west_level = stand(&mut play, WET_DIG_WEST)?.1;
+    let said = run(
+        play.session_mut(),
+        "query.water_depth",
+        &json!({ "ledger": true }),
+    )?;
+    let cells = said
+        .get("cells")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "query.water_depth does not say how many cells hold water".to_owned())?;
+    let ledger = said
+        .get("ledger")
+        .cloned()
+        .ok_or_else(|| "query.water_depth does not say the ledger".to_owned())?;
+    let m3 = |field: &str| -> Result<f64, String> {
+        ledger
+            .get(field)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the ledger does not say {field}: {ledger}"))
+    };
+    let given = m3("given_m3")?;
+    let on_grid = play
+        .session
+        .live()
+        .map(|sim| sim.runoff().on_grid_m3())
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    let rest = given
+        - on_grid
+        - m3("soaked_m3")?
+        - m3("percolated_m3")?
+        - m3("evaporated_m3")?
+        - m3("spilled_m3")?
+        - m3("refused_m3")?;
+    let read_by_1200 = rereads(&play)?;
+    drop(play);
+    // The west cell of the pit: what stood on it before the dig and right after it.
+    let west = |of: &[(f64, f64)]| of.first().copied().unwrap_or((f64::NAN, f64::NAN));
+    let spread = high - low;
+    let in_pit_after_the_dig = cell_area * after.iter().map(|(depth, _)| depth).sum::<f64>();
+    let gained = in_pit - in_pit_after_the_dig;
+    // What the rain alone gave the pit since the dig.
+    let rain_alone = 3.0 * cell_area * WET_DIG_RAIN_M_PER_S * 10.0;
+    hashes.push((
+        "the pit's west cell before the dig, thousandths of a metre deep and its surface at, thousandths of a metre".to_owned(),
+        format!(
+            "{} | {}",
+            thousandths(west(&before).0),
+            thousandths(west(&before).1)
+        ),
+    ));
+    hashes.push((
+        "the same cell right after the dig, thousandths of a metre deep and its surface at, thousandths of a metre".to_owned(),
+        format!(
+            "{} | {}",
+            thousandths(west(&after).0),
+            thousandths(west(&after).1)
+        ),
+    ));
+    hashes.push((
+        "cubic metres in the pit at tick 1200, thousandths, and the spread of its level, thousandths of a metre".to_owned(),
+        format!("{} | {}", thousandths(in_pit), thousandths(spread)),
+    ));
+    hashes.push((
+        "how far the pit's surface rose from right after the dig to tick 1200, thousandths of a metre".to_owned(),
+        thousandths(west_level - west(&after).1),
+    ));
+    hashes.push((
+        "cells with water on the ground at tick 1200, and the cubic metres on it, thousandths"
+            .to_owned(),
+        format!("{cells} | {}", thousandths(on_grid)),
+    ));
+    hashes.push((
+        "the ledger's remainder at tick 1200 (given less all it became), thousandths of a cubic metre".to_owned(),
+        thousandths(rest),
+    ));
+    hashes.push((
+        "times the ground was read again under the water by tick 600, and by tick 1200".to_owned(),
+        format!("{read_by_600} | {read_by_1200}"),
+    ));
+    // What the scene promises, or the hashes say nothing: the rain stood on the cells the
+    // dig cut and stands on the new floor at once, as deep as it was; the dig read the
+    // ground again under those three held cells and under no other; the pit fills with more
+    // than the rain alone gives it (what runs in from round about), at one level; every cell
+    // of the terrain holds water; and the ledger balances to a thousandth.
+    for (at, (was, is)) in WET_DIG_PIT.iter().zip(before.iter().zip(after.iter())) {
+        if (is.0 - was.0).abs() >= 1e-9 || (is.1 - (was.1 - 1.0)).abs() >= 1e-3 {
+            return Err(format!(
+                "the water at {at:?} is {} m deep with its surface at {} right after the dig, \
+                 where it was {} m deep with its surface at {}: not the same water a metre \
+                 lower",
+                is.0, is.1, was.0, was.1
+            ));
+        }
+    }
+    if read_by_600 != 0 || read_after_the_dig.saturating_sub(read_by_600) != 3 {
+        return Err(format!(
+            "the ground was read again under {read_by_600} held cells by tick 600 and under \
+             {} for the dig: none before it, and the three the rain stood on for it",
+            read_after_the_dig.saturating_sub(read_by_600)
+        ));
+    }
+    if gained < 1.5 * rain_alone {
+        return Err(format!(
+            "the pit gained {gained} m³ in ten seconds, the rain alone {rain_alone}: nothing \
+             ran into it"
+        ));
+    }
+    if spread.is_nan() || spread >= 1e-3 {
+        return Err(format!(
+            "the water in the pit is not at one level: {low} to {high}"
+        ));
+    }
+    if rest.abs() >= 1e-3 {
+        return Err(format!(
+            "the ledger is out by {rest} m³: given {given}, on the ground {on_grid}, {ledger}"
+        ));
+    }
+    if cells != 1024 {
+        return Err(format!(
+            "{cells} cells hold water under the cloudburst at tick 1200, not the terrain's 1024"
+        ));
+    }
+    Ok(())
+}
+
 /// The seed of the vehicle damage scene.
 const VEHICLE_DAMAGE_SEED: u64 = 0x5645_4844_414D_4731;
 
