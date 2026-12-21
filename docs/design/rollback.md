@@ -750,7 +750,10 @@ frame in it (`frame`), the clock of this peer it saw then (`seen`), where it is 
 now (`stood`), how far behind this peer that is (`behind`), its rate and its repeats; and the
 peer's own `clock` (its tick and the frames it waited in) since 2026-12-20. The window tells the sentence once each time a warning
 starts, as a notice (`Game::tell_peer_warning`), and the page shows it beside the canvas; an
-agent reads `net.state`.
+agent reads `net.state`. The telling is the session's own (2026-12-21): a window that leaves
+a session with its warning on (`net.leave`, a failure) tells the first warning of its next
+session, which a late joiner behind the present has from its first frame of the running
+session.
 
 **A record sampled again while a peer waits is replaced, in order.** A peer that waits a
 frame (by the pace or at the window) samples the tick its host aims at again, and what it says

@@ -44,7 +44,8 @@ milestone below has a *Done when*. The order:
    2026-12-20 the peers are paced in the session, so every host plays at the pace of the
    slowest: a slow peer gives an empty record for a tick it stepped without input, and the
    ticks a peer stepped on a repeat of its last record are counted per peer and said in
-   `net.state`.
+   `net.state`. A window tells the first warning of each session of peers it is in, also
+   after one that ended with its warning on (2026-12-21).
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
@@ -207,7 +208,9 @@ share one clock, and a peer that steps a tick without input gives an empty recor
 (`design/rollback.md`, *As built: the session's pace and the empty record*). batch24 (2026-12-20)
 merged the pace with Kindle Isle's Host and Join screens (the players' names, the host's relay
 address), the seats a kept world keeps and a vehicle's wear and flat tyres (M4, below), and
-Spoilbank's roadmap item (12, under *Versatile engine*).
+Spoilbank's roadmap item (12, under *Versatile engine*). Since 2026-12-21 the window tells the
+first warning of each session of peers it is in, also after one that ended with its warning on
+(batch24's observation; `tests/peer_warning.rs`).
 
 ## M0: Foundation (done 2026-11-18)
 

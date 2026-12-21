@@ -579,10 +579,6 @@ pub struct Game {
     /// What the session of peers said since the last call, a line each, for the page
     /// (`take_peer_lines`): the same lines as `told`.
     peer_lines: Vec<String>,
-    /// Whether the session of peers' last warning (`Rollback::warning`: this peer behind and
-    /// catching up without input, a peer whose repeats were rolled back, a peer waited for
-    /// by the pace) was told already: it is told once each time it starts, not a frame long.
-    peer_warning_told: bool,
     /// The script a peer of a session at a relay follows (`Game::follow_script`): the input
     /// records of its character, by tick.
     script: Option<Value>,
@@ -1080,7 +1076,6 @@ impl Game {
             noticed: false,
             told: Vec::new(),
             peer_lines: Vec::new(),
-            peer_warning_told: false,
             script: None,
             hold: None,
             clock_owed: 0.0,
@@ -4083,18 +4078,21 @@ impl Game {
     /// (`Rollback::warning`: this peer is behind and catches up without input, a peer's
     /// repeats were rolled back, this peer waits by the pace), once each time it starts, and
     /// nothing while it goes on: the counts are in `net.state` and the page's `peer` readout.
+    /// What was told is the session's own (`Net::peer_warning_told`): a session that ends
+    /// with its warning on (`net.leave`, a failure) leaves nothing to the next one, whose
+    /// first warning is told.
     fn tell_peer_warning(&mut self) {
         let said = self
             .session()
             .rollback()
             .and_then(|rollback| rollback.warning());
         match said {
-            Some(said) if !self.peer_warning_told => {
+            Some(said) if !self.net.peer_warning_told.get() => {
                 self.tell_peer(said);
-                self.peer_warning_told = true;
+                self.net.peer_warning_told.set(true);
             }
             Some(_) => {}
-            None => self.peer_warning_told = false,
+            None => self.net.peer_warning_told.set(false),
         }
     }
 
