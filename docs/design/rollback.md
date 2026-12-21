@@ -485,7 +485,15 @@ is behind the present, and catches up as above: over the relay of the tests (thr
 latency, a tick of jitter, 5 % loss, 5 % duplication) three peers end on one hash at tick 300
 with the joiner sixty ticks late, and two peers play the rollback-seesaw scene to its pinned
 hash `138825fe3854d3c8` (`crates/gamecraft-net/tests/relay.rs`,
-`apps/gamecraft-cli/tests/net_relay.rs`).
+`apps/gamecraft-cli/tests/net_relay.rs`). The replay steps its ticks as a step's handler
+does, nested in a command (`Session::nested`): what the triggers and scripts of a tick emit
+is not refused by the gate of a session of peers, which refuses a command sent from outside,
+and is not journaled (2026-12-21). Before, the replay ran from outside any command, so the
+gate refused every world command a script emitted, and a late joiner of Kindle Isle stood on
+another hash from the first tick its judge was due (tick 6) while the ticks before it matched;
+the walkers' late joins never showed it, as nothing changes their world (`apps/gamecraft/tests/
+kindle_late.rs` through two windows, `apps/gamecraft-cli/tests/kindle_isle_late.rs` through the
+command line).
 
 **The commands.** `net.open {relay, name}` and `net.join {url, seat, peers, name}` make a
 relay the transport (`NetBackend::peers`); from then `net.send`, `net.receive` and

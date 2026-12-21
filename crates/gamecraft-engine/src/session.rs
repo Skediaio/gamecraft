@@ -980,6 +980,18 @@ impl Session {
         outcome
     }
 
+    /// Runs `within` as the handler of a step runs a tick: nested in a command, so that a
+    /// session of peers does not refuse the commands a tick's triggers and scripts emit
+    /// ([`crate::rollback::gate`]: a tick runs alike on every peer) and nothing is journaled
+    /// as a command sent from outside. A late join's replay steps its ticks from outside any
+    /// command ([`Self::rollback_catch_up`]), where a step's handler steps from within.
+    pub(crate) fn nested<R>(&mut self, within: impl FnOnce(&mut Self) -> R) -> R {
+        self.depth = self.depth.saturating_add(1);
+        let out = within(self);
+        self.depth = self.depth.saturating_sub(1);
+        out
+    }
+
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {
         // `edit` borrows the session (the world and the ground before the command) and is
         // dropped inside this block, before the session is changed.

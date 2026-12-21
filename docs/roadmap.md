@@ -44,7 +44,8 @@ milestone below has a *Done when*. The order:
    2026-12-20 the peers are paced in the session, so every host plays at the pace of the
    slowest: a slow peer gives an empty record for a tick it stepped without input, and the
    ticks a peer stepped on a repeat of its last record are counted per peer and said in
-   `net.state`.
+   `net.state`. A late joiner of a round whose scripts change the world reaches the opener's
+   hash since 2026-12-21 (the replay steps its ticks nested, as a step's do).
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
@@ -207,7 +208,11 @@ share one clock, and a peer that steps a tick without input gives an empty recor
 (`design/rollback.md`, *As built: the session's pace and the empty record*). batch24 (2026-12-20)
 merged the pace with Kindle Isle's Host and Join screens (the players' names, the host's relay
 address), the seats a kept world keeps and a vehicle's wear and flat tyres (M4, below), and
-Spoilbank's roadmap item (12, under *Versatile engine*).
+Spoilbank's roadmap item (12, under *Versatile engine*). Since 2026-12-21 a peer that joins a
+round whose scripts change the world late replays to the opener's hash: the replay steps its
+ticks nested, as a step's do, so the gate of the session does not refuse what a tick's scripts
+emit (`design/rollback.md`, *A late join*; Kindle Isle's late join stood on another hash from
+the first tick its judge was due, `apps/gamecraft/tests/kindle_late.rs`).
 
 ## M0: Foundation (done 2026-11-18)
 
