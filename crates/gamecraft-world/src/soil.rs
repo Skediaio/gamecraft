@@ -20,11 +20,12 @@ use crate::error::{Ctx, WorldError};
 use crate::limits::{
     MAX_MATERIAL_NAME_CHARS, MAX_SOILS, SOIL_CUT_MAX_M, SOIL_CUT_RESISTANCE_MAX_MPA,
     SOIL_CUT_RESISTANCE_MIN_MPA, SOIL_DENSITY_MAX_KG_M3, SOIL_DENSITY_MIN_KG_M3, SOIL_FILL_MAX_M,
-    SOIL_RADIUS_MIN_M, SOIL_REPOSE_MAX_DEG, SOIL_REPOSE_MIN_DEG, SOIL_SAMPLES_MAX,
-    SOIL_VOLUME_MAX_M3,
+    SOIL_LOOSE_DEPTH_M, SOIL_LOOSE_FADE_M, SOIL_RADIUS_MIN_M, SOIL_REPOSE_MAX_DEG,
+    SOIL_REPOSE_MIN_DEG, SOIL_SAMPLES_MAX, SOIL_VOLUME_MAX_M3,
 };
 use crate::material::is_material_name;
 use crate::sculpt::{Grid, Rect, TerrainLayer, brush_weight};
+use crate::surface::{SoftGround, SoftGroundEntry};
 use crate::terrain::{HeightField, Shared};
 use crate::tiles::tiles_of;
 use gamecraft_math::{Portable, deg_to_rad};
@@ -43,44 +44,92 @@ pub struct Soil {
     /// Resistance to cutting, megapascals: the pressure a blade or a cone meets. Data for the
     /// tools of a later step; nothing reads it yet.
     pub cut_resistance_mpa: f64,
+    /// How soft the soil is where it lies loose, as a heap or as tipped spoil: the constants
+    /// a wheel's sinkage reads on soft ground, the `soft` of a surface's own names and units
+    /// ([`SoftGround`]). Where this soil lies deep enough under a wheel, this is what it finds
+    /// (`LooseSoil`, `docs/design/soil.md`, *Loose soil under a wheel*).
+    pub soft: SoftGround,
 }
 
 impl Soil {
-    /// The soil of ground no other soil names.
+    /// The soil of ground no other soil names. Loose, it is the loam the engine's mud is
+    /// (`SoftGround::MUD`, Wong's sandy loam at 15 % moisture): the softest state of a loam
+    /// in which a loaded truck still crosses a heap of it, sinking visibly. The table has no
+    /// looser state of the same soil; its drier rows (11 %) let a heap of it stop a loaded
+    /// truck in this model, and its wetter ones are `deep_mud`'s and the clays' part
+    /// (`docs/design/soil.md`, *Loose soil under a wheel*).
     pub const EARTH: Soil = Soil {
         density_kg_m3: 1500.0,
         repose_deg: 35.0,
         cut_resistance_mpa: 2.0,
+        soft: SoftGround::MUD,
     };
-    /// Rich in organic matter: lighter, and it heaps a little steeper.
+    /// Rich in organic matter: lighter, and it heaps a little steeper. Loose, it is the
+    /// tilled loam of the engine's ploughed field: Wong's sandy loam at 23 % moisture.
     pub const TOPSOIL: Soil = Soil {
         density_kg_m3: 1200.0,
         repose_deg: 40.0,
         cut_resistance_mpa: 1.0,
+        soft: SoftGround::PLOUGHED_FIELD,
     };
-    /// Dry sand (Wikipedia, *Angle of repose*: 34 degrees for dry sand).
+    /// Dry sand (Wikipedia, *Angle of repose*: 34 degrees for dry sand). Loose, it is the
+    /// table's dry sand, as the engine's sand surface is.
     pub const SAND: Soil = Soil {
         density_kg_m3: 1600.0,
         repose_deg: 34.0,
         cut_resistance_mpa: 2.5,
+        soft: SoftGround::SAND,
     };
-    /// Crushed stone (45 degrees).
+    /// Crushed stone (45 degrees). Loose, it is an estimate: no row of the table is a gravel.
+    /// None of it holds together (no cohesion) and its angle of shear is its angle of repose,
+    /// 45 degrees; its exponent is dry sand's, a granular material's; its frictional modulus
+    /// is chosen that the default car's tyre sinks a centimetre and a half into it, as on a
+    /// ploughed field (a loaded truck's four).
     pub const GRAVEL: Soil = Soil {
         density_kg_m3: 1700.0,
         repose_deg: 45.0,
         cut_resistance_mpa: 5.0,
+        soft: SoftGround {
+            n: 1.1,
+            k_c_pa: 0.0,
+            k_phi_pa: 21.0e6,
+            cohesion_pa: 0.0,
+            friction_angle_deg: 45.0,
+            ..SoftGround::MUD
+        },
     };
-    /// Dry clay: a low angle, hard to cut.
+    /// Dry clay: a low angle, hard to cut. Loose, it is a stiff plastic clay as a pit brings
+    /// it up, Wong's clayey soil at 38 % moisture: a wheel finds little grip in it, and it
+    /// bogs a truck down.
     pub const CLAY: Soil = Soil {
         density_kg_m3: 1500.0,
         repose_deg: 32.0,
         cut_resistance_mpa: 4.0,
+        soft: SoftGround {
+            n: 0.5,
+            k_c_pa: 13.19e3,
+            k_phi_pa: 692.15e3,
+            cohesion_pa: 4.14e3,
+            friction_angle_deg: 13.0,
+            ..SoftGround::MUD
+        },
     };
-    /// Settled snow: light, and 38 degrees.
+    /// Settled snow: light, and 38 degrees. A heap of it is fresh snow, unpacked by traffic:
+    /// the table's first snow row, in which a car tyre sinks 40 cm (the engine's snow surface
+    /// is a road of it, packed).
     pub const SNOW: Soil = Soil {
         density_kg_m3: 300.0,
         repose_deg: 38.0,
         cut_resistance_mpa: 0.3,
+        soft: SoftGround {
+            n: 1.6,
+            k_c_pa: 4.37e3,
+            k_phi_pa: 196.72e3,
+            cohesion_pa: 1.03e3,
+            friction_angle_deg: 19.7,
+            recovery_mps: 0.001,
+            ..SoftGround::MUD
+        },
     };
 
     /// The soils the engine knows, by name, in the order a tie of two is broken.
@@ -148,7 +197,7 @@ impl Soil {
             SOIL_CUT_RESISTANCE_MAX_MPA,
             " megapascals",
         )?;
-        Ok(())
+        self.soft.validate(ctx, &format!("{at}.soft"))
     }
 }
 
@@ -170,6 +219,11 @@ pub struct SoilEntry {
     /// this soil is painted with it. A soil without one changes no weights.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
+    /// How soft the soil is where it lies loose: what it changes of [`SoftGround`]'s numbers
+    /// ([`Soil::soft`]). Left out: the engine's soil's own, `earth`'s for a soil the engine
+    /// does not know. A block that says nothing is not written.
+    #[serde(skip_serializing_if = "SoftGroundEntry::is_empty")]
+    pub soft: SoftGroundEntry,
 }
 
 impl SoilEntry {
@@ -180,6 +234,7 @@ impl SoilEntry {
             repose_deg: Some(soil.repose_deg),
             cut_resistance_mpa: Some(soil.cut_resistance_mpa),
             layer: None,
+            soft: SoftGroundEntry::of(soil.soft),
         }
     }
 
@@ -194,6 +249,7 @@ impl SoilEntry {
             density_kg_m3: self.density_kg_m3.unwrap_or(base.density_kg_m3),
             repose_deg: self.repose_deg.unwrap_or(base.repose_deg),
             cut_resistance_mpa: self.cut_resistance_mpa.unwrap_or(base.cut_resistance_mpa),
+            soft: self.soft.over(base.soft),
         }
     }
 
@@ -243,6 +299,7 @@ impl SoilEntry {
                 ));
             }
         }
+        self.soft.validate(ctx, &format!("{at}.soft"))?;
         match Soil::named(name) {
             Some(base) => self.over(base).validate(ctx, at),
             None => {
@@ -310,6 +367,30 @@ impl SoilSample {
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// The loose soil lying at a point of the ground ([`World::loose_soil_at`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LooseSoil<'a> {
+    /// The soil that lies there, by name (a soil the world knows, `earth` where a sample
+    /// says none).
+    pub soil: &'a str,
+    /// How deep it lies, metres.
+    pub depth_m: f64,
+}
+
+/// How much of the ground under a wheel is loose soil lying `depth_m` deep, 0 to 1: nothing
+/// up to [`SOIL_LOOSE_FADE_M`], all from [`SOIL_LOOSE_DEPTH_M`], eased in between so that a
+/// wheel crossing the edge of a heap is not jerked (`docs/design/soil.md`, *Loose soil under
+/// a wheel*). A depth that is not a number counts for nothing.
+pub fn loose_share(depth_m: f64) -> f64 {
+    if !(depth_m.is_finite() && depth_m > SOIL_LOOSE_FADE_M) {
+        return 0.0;
+    }
+    if depth_m >= SOIL_LOOSE_DEPTH_M {
+        return 1.0;
+    }
+    smoothstep((depth_m - SOIL_LOOSE_FADE_M) / (SOIL_LOOSE_DEPTH_M - SOIL_LOOSE_FADE_M))
 }
 
 /// The soil layer of the document: the terrain's samples a tool moved, by column then row,
@@ -953,6 +1034,37 @@ impl World {
             .and_then(|i| self.terrain_layers().get(i))
             .and_then(|l| self.soil_of_layer(&l.name))
             .unwrap_or("earth")
+    }
+
+    /// The loose soil lying on the ground at world `x`, `z` of `field`, the ground with the
+    /// soil layer applied; `None` where none lies there, outside the terrain, or for a point
+    /// that is not a number. How deep it lies is shared between the three samples of the
+    /// triangle under the point, as the ground's own height is (`HeightField::height_at`), so
+    /// a heap's flank is one slope to a wheel and to the ground alike; the soil is that of
+    /// the sample round the point holding the most of it, the first of equal ones in the
+    /// triangle's order. What a wheel finds under it (`docs/design/soil.md`, *Loose soil under
+    /// a wheel*).
+    pub fn loose_soil_at(&self, field: &HeightField, x: f64, z: f64) -> Option<LooseSoil<'_>> {
+        let layer = self.soil.as_ref().filter(|s| !s.is_empty())?;
+        let mut depth_m = 0.0;
+        let mut most: Option<(&str, f64)> = None;
+        for ([col, row], share) in field.triangle_at(x, z)? {
+            let Some(sample) = layer.get([col as u32, row as u32]) else {
+                continue;
+            };
+            if !(sample.fill_m.is_finite() && sample.fill_m > 0.0) {
+                continue;
+            }
+            depth_m += share * sample.fill_m;
+            let held = share * sample.fill_m;
+            if most.is_none_or(|(_, kept)| held > kept) {
+                most = Some((sample.soil.as_deref().unwrap_or("earth"), held));
+            }
+        }
+        let soil = most
+            .map(|(soil, _)| soil)
+            .filter(|_| depth_m.is_finite() && depth_m > 0.0)?;
+        Some(LooseSoil { soil, depth_m })
     }
 
     /// The cut out of the firm ground and the loose soil lying on it over the whole layer,

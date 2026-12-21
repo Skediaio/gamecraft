@@ -424,6 +424,16 @@ pub const SURFACE_SOAK_MAX_MPS: f64 = 1.0e-2;
 pub const SURFACE_MANNING_MIN_N: f64 = 0.001;
 /// Largest Manning's roughness a surface names: a dense, muddy field.
 pub const SURFACE_MANNING_MAX_N: f64 = 1.0;
+/// Loose soil lying no deeper than this, metres, is a dressing a wheel does not feel: the
+/// rut of a car tyre on ground it crosses is two to five centimetres, and a layer that holds
+/// no more than a rut is what the rut pressed (`docs/design/soil.md`, *Loose soil under a
+/// wheel*).
+pub const SOIL_LOOSE_FADE_M: f64 = 0.05;
+/// Loose soil lying at least this deep, metres, is all a wheel finds: about the rut a loaded
+/// truck leaves in ground it can still cross, so a thicker layer is softer than the firm
+/// ground under it for any rut the wheel digs. Between the two the loose soil counts more
+/// the deeper it lies (`crate::soil::loose_share`).
+pub const SOIL_LOOSE_DEPTH_M: f64 = 0.3;
 /// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,
 /// `-` and `_`).
 pub const MAX_MATERIAL_NAME_CHARS: usize = 64;

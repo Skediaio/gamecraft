@@ -93,6 +93,8 @@ use gamecraft_world::Decompose;
 use gamecraft_world::Deformation;
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
+use gamecraft_world::SoftGround;
+use gamecraft_world::Soil;
 use gamecraft_world::Surface;
 use gamecraft_world::TriMesh;
 use gamecraft_world::World;
@@ -104,6 +106,7 @@ use gamecraft_world::limits::{
     WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_MAX, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M,
     WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
 };
+use gamecraft_world::loose_share;
 use gamecraft_world::trimesh::MAX_MESH_TRIANGLES as MAX_FIXED_MESH_TRIANGLES;
 use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
 use rapier::dynamics::{
@@ -135,9 +138,9 @@ use crate::vehicle_damage::{
     ZoneRead,
 };
 use crate::vehicle_dynamics::{
-    Chassis, ContactPlane, Dynamics, Landing, ModelError, STOP_RATIO, SoftStand, SteeringAsk,
-    TyreAsk, TyreModel, VehicleModel, VehicleTick, WheelDynamic, WheelFrame, WheelTick, landing,
-    mat_inverse, mat_vec, wheel_frame,
+    Chassis, ContactPlane, Dynamics, Landing, LooseStand, ModelError, STOP_RATIO, SoftStand,
+    SteeringAsk, TyreAsk, TyreModel, VehicleModel, VehicleTick, WheelDynamic, WheelFrame,
+    WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
 };
 
 use crate::{DT, GRAVITY_MPS2, SimError, TICK_HZ};
@@ -2280,6 +2283,48 @@ fn drag_flats(body: &mut RigidBody, vehicle: &Vehicle, flats: &[bool], dt: f64) 
     }
 }
 
+/// Where a wheel stands in soft ground ([`SoftStand`]), for [`step_vehicles`]: the cell of the
+/// deformation layer under the wheel's mount and how deep the layer has it; where the ground
+/// is firm and no loose soil lies, nowhere (`None`). Over loose soil of the document that lies
+/// deep enough (`World::loose_soil_at`, `docs/design/soil.md`, *Loose soil under a wheel*) the
+/// wheel stands in that soil, loose ([`Soil::soft`], by the soil's name), with `own` the
+/// surface's softness under it where the surface has one, and the loose soil's share of the
+/// ground under the wheel (`loose_share`). `heights` is the ground with the soil layer applied,
+/// given only where the wheel stands on the ground itself.
+fn soft_stand(
+    world: &World,
+    heights: Option<&HeightField>,
+    frame: &WheelFrame,
+    plane: &ContactPlane,
+    own: Option<SoftGround>,
+    ruts: &Ruts,
+    at_tick: u64,
+) -> Option<SoftStand> {
+    let cell = Deformation::cell_of(frame.mount[0], frame.mount[2])?;
+    let depth_m = ruts.depth_at(cell, at_tick);
+    let (field, x, z) = match heights {
+        Some(field) => (field, plane.point[0], plane.point[2]),
+        None => return own.map(|own| SoftStand::in_ground(own, cell, depth_m)),
+    };
+    let Some(found) = world.loose_soil_at(field, x, z) else {
+        return own.map(|own| SoftStand::in_ground(own, cell, depth_m));
+    };
+    let share = loose_share(found.depth_m);
+    if share.is_nan() || share <= 0.0 {
+        return own.map(|own| SoftStand::in_ground(own, cell, depth_m));
+    }
+    Some(SoftStand {
+        ground: world.soil(found.soil).unwrap_or(Soil::EARTH).soft,
+        cell,
+        depth_m,
+        loose: Some(LooseStand {
+            depth_m: found.depth_m,
+            share,
+        }),
+        own,
+    })
+}
+
 /// The compaction of the ruts ([`crate::vehicle_dynamics::compaction_n`]) as one impulse at
 /// the centre of mass, against the way the body rolls forward as the step left it: the
 /// wheels climb out of their own ruts all the time, which holds the body back but never
@@ -4107,7 +4152,12 @@ impl Physics {
             // (its `material` component), else the ground's where the wheel stands, by the
             // layer painted there since 2026-12-07 (`World::ground_material_at`), as the
             // world's `surfaces` and the wetness of the ground give it (the rain in a world of
-            // steady rain; less while a shower wets it, more while it dries: `wetness`).
+            // steady rain; less while a shower wets it, more while it dries: `wetness`). The
+            // soft ground under each wheel and the rut it finds there (step 4) is found in
+            // the pass after it (`soft_stand`): the cell under the wheel's mount, how deep the
+            // layer has it, and where loose soil of the document lies deep enough on the
+            // ground (`docs/design/soil.md`, *Loose soil under a wheel*), that soil, loose,
+            // with the surface's own softness under it where the surface has one.
             let wetness = world.environment.ground_wetness();
             let terrain = self.terrain;
             let surfaces: Vec<Option<(Option<String>, Surface)>> = planes
@@ -4145,18 +4195,25 @@ impl Physics {
                 })
                 .collect();
             // The soft ground under each wheel and the rut it finds there (step 4): the cell
-            // under the wheel's mount, and how deep the layer has it.
+            // under the wheel's mount, how deep the layer has it, and where loose soil of the
+            // document lies deep enough on the ground (`soft_stand`).
             let stands: Vec<Option<SoftStand>> = frames
                 .iter()
+                .zip(planes.iter())
                 .zip(surfaces.iter())
-                .map(|(frame, surface)| {
-                    let ground = surface.as_ref().and_then(|(_, under)| under.soft)?;
-                    let cell = Deformation::cell_of(frame.mount[0], frame.mount[2])?;
-                    Some(SoftStand {
-                        ground,
-                        cell,
-                        depth_m: ruts.depth_at(cell, at_tick),
-                    })
+                .map(|((frame, found), surface)| {
+                    let Some((plane, collider)) = found else {
+                        return None;
+                    };
+                    soft_stand(
+                        world,
+                        heights.filter(|_| terrain == Some(*collider)),
+                        frame,
+                        plane,
+                        surface.as_ref().and_then(|(_, under)| under.soft),
+                        ruts,
+                        at_tick,
+                    )
                 })
                 .collect();
             let Some(vehicle) = self.vehicles.get_mut(&id) else {
@@ -4306,7 +4363,7 @@ impl Physics {
                         stand.cell,
                         wheel.rut_depth_m,
                         wheel.ground_pressure_pa,
-                        stand.ground.recovery_mps,
+                        stand.recovery_mps(),
                         at_tick,
                     );
                 }

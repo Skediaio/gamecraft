@@ -268,59 +268,25 @@ impl SoftGround {
         (cohesive + self.k_phi_pa).max(SOFT_K_PHI_MIN_PA)
     }
 
+    /// These constants, each the `share` of the way to `other`'s: 0 gives these, 1 the other's.
+    /// What a wheel stands in where two grounds count together (`crate::soil::LooseSoil`).
+    pub fn mix(self, other: SoftGround, share: f64) -> SoftGround {
+        let between = |a: f64, b: f64| a + (b - a) * share;
+        SoftGround {
+            n: between(self.n, other.n),
+            k_c_pa: between(self.k_c_pa, other.k_c_pa),
+            k_phi_pa: between(self.k_phi_pa, other.k_phi_pa),
+            cohesion_pa: between(self.cohesion_pa, other.cohesion_pa),
+            friction_angle_deg: between(self.friction_angle_deg, other.friction_angle_deg),
+            slip_sinkage_m: between(self.slip_sinkage_m, other.slip_sinkage_m),
+            recovery_mps: between(self.recovery_mps, other.recovery_mps),
+        }
+    }
+
     /// Checks the fields' ranges; `at` is where the ground sits in the document
     /// (`surfaces.mud`), so an error names `surfaces.mud.soft.n`.
     pub(crate) fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
-        ctx.range(
-            format!("{at}.n"),
-            self.n,
-            SOFT_SINKAGE_EXPONENT_MIN,
-            SOFT_SINKAGE_EXPONENT_MAX,
-            "",
-        )?;
-        ctx.range(
-            format!("{at}.k_c_pa"),
-            self.k_c_pa,
-            SOFT_K_C_MIN_PA,
-            SOFT_MODULUS_MAX_PA,
-            "",
-        )?;
-        ctx.range(
-            format!("{at}.k_phi_pa"),
-            self.k_phi_pa,
-            SOFT_K_PHI_MIN_PA,
-            SOFT_MODULUS_MAX_PA,
-            "",
-        )?;
-        ctx.range(
-            format!("{at}.cohesion_pa"),
-            self.cohesion_pa,
-            0.0,
-            SOFT_COHESION_MAX_PA,
-            "",
-        )?;
-        ctx.range(
-            format!("{at}.friction_angle_deg"),
-            self.friction_angle_deg,
-            0.0,
-            SOFT_FRICTION_ANGLE_MAX_DEG,
-            "",
-        )?;
-        ctx.range(
-            format!("{at}.slip_sinkage_m"),
-            self.slip_sinkage_m,
-            0.0,
-            SOFT_SLIP_SINKAGE_MAX_M,
-            "",
-        )?;
-        ctx.range(
-            format!("{at}.recovery_mps"),
-            self.recovery_mps,
-            0.0,
-            SOFT_RECOVERY_MAX_MPS,
-            "",
-        )?;
-        Ok(())
+        SoftGroundEntry::of(*self).validate(ctx, at)
     }
 
     /// The same ground wetted to `wetness` (0 to 1) by a cell of the runoff layer
@@ -528,6 +494,113 @@ impl Surface {
 /// How much of a surface's grip a soaked ground takes: wet asphalt keeps 0.7 of dry
 /// (0.6 to 0.8 in the research's table).
 pub const RAIN_GRIP_LOSS: f64 = 0.3;
+
+/// A `soft` block of a document's table as the document keeps it: what it changes of a
+/// ground's softness, field by field, with [`SoftGround`]'s names, units and ranges. A soil's
+/// entry carries one for its loose state ([`crate::soil::SoilEntry::soft`]): a field left out
+/// is the soil's own. A block that says nothing is not written. (A surface's own `soft`
+/// block is a [`SoftGround`] whose defaults are the engine's mud's: it replaces whole.)
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SoftGroundEntry {
+    /// The sinkage exponent `n`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n: Option<f64>,
+    /// `k_c`, pascals per metre to the `n + 1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k_c_pa: Option<f64>,
+    /// `k_phi`, pascals per metre to the `n + 2`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k_phi_pa: Option<f64>,
+    /// The soil's cohesion `c`, pascals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cohesion_pa: Option<f64>,
+    /// The soil's angle of internal shear resistance `phi`, degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub friction_angle_deg: Option<f64>,
+    /// How much deeper a wheel digs per unit of slip, metres.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slip_sinkage_m: Option<f64>,
+    /// How fast a rut springs back, metres per second.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_mps: Option<f64>,
+}
+
+impl SoftGroundEntry {
+    /// The entry that says every number of `ground`.
+    pub fn of(ground: SoftGround) -> SoftGroundEntry {
+        SoftGroundEntry {
+            n: Some(ground.n),
+            k_c_pa: Some(ground.k_c_pa),
+            k_phi_pa: Some(ground.k_phi_pa),
+            cohesion_pa: Some(ground.cohesion_pa),
+            friction_angle_deg: Some(ground.friction_angle_deg),
+            slip_sinkage_m: Some(ground.slip_sinkage_m),
+            recovery_mps: Some(ground.recovery_mps),
+        }
+    }
+
+    /// Whether the entry says nothing.
+    pub fn is_empty(&self) -> bool {
+        *self == SoftGroundEntry::default()
+    }
+
+    /// The entry over `base`: every field the entry gives, else the base's.
+    pub(crate) fn over(&self, base: SoftGround) -> SoftGround {
+        SoftGround {
+            n: self.n.unwrap_or(base.n),
+            k_c_pa: self.k_c_pa.unwrap_or(base.k_c_pa),
+            k_phi_pa: self.k_phi_pa.unwrap_or(base.k_phi_pa),
+            cohesion_pa: self.cohesion_pa.unwrap_or(base.cohesion_pa),
+            friction_angle_deg: self.friction_angle_deg.unwrap_or(base.friction_angle_deg),
+            slip_sinkage_m: self.slip_sinkage_m.unwrap_or(base.slip_sinkage_m),
+            recovery_mps: self.recovery_mps.unwrap_or(base.recovery_mps),
+        }
+    }
+
+    /// Every number the entry gives in range ([`SoftGround`]'s); `at` is where the block sits
+    /// in the document (`surfaces.mud.soft`, `soils.sand.soft`), so an error names
+    /// `soils.sand.soft.n`.
+    pub(crate) fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        let number = |field: &str, v: Option<f64>, min: f64, max: f64| match v {
+            Some(v) => ctx.range(format!("{at}.{field}"), v, min, max, ""),
+            None => Ok(()),
+        };
+        number(
+            "n",
+            self.n,
+            SOFT_SINKAGE_EXPONENT_MIN,
+            SOFT_SINKAGE_EXPONENT_MAX,
+        )?;
+        number("k_c_pa", self.k_c_pa, SOFT_K_C_MIN_PA, SOFT_MODULUS_MAX_PA)?;
+        number(
+            "k_phi_pa",
+            self.k_phi_pa,
+            SOFT_K_PHI_MIN_PA,
+            SOFT_MODULUS_MAX_PA,
+        )?;
+        number("cohesion_pa", self.cohesion_pa, 0.0, SOFT_COHESION_MAX_PA)?;
+        number(
+            "friction_angle_deg",
+            self.friction_angle_deg,
+            0.0,
+            SOFT_FRICTION_ANGLE_MAX_DEG,
+        )?;
+        number(
+            "slip_sinkage_m",
+            self.slip_sinkage_m,
+            0.0,
+            SOFT_SLIP_SINKAGE_MAX_M,
+        )?;
+        number(
+            "recovery_mps",
+            self.recovery_mps,
+            0.0,
+            SOFT_RECOVERY_MAX_MPS,
+        )?;
+        Ok(())
+    }
+}
 
 impl World {
     /// The surface a tyre finds where the world is made of `material` (`None`: of nothing it

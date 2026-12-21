@@ -534,3 +534,105 @@ fn a_trench_wears_the_layer_of_the_soil_cut_and_a_heap_its_own_through_the_comma
         Some(dirt)
     );
 }
+
+#[test]
+fn a_soil_says_how_soft_it_is_loose_and_a_world_may_change_it_field_by_field() {
+    let mut s = flat();
+    // Without `soft` a soil says nothing of it, as before.
+    let plain = s.run("soil.inspect", &json!({})).unwrap();
+    assert!(plain["soils"]["sand"].get("soft").is_none());
+    let soft = s.run("soil.inspect", &json!({"soft": true})).unwrap();
+    assert_eq!(
+        soft["soils"]["sand"]["soft"],
+        json!({"n": 1.1, "k_c_pa": 990.0, "k_phi_pa": 1_528_430.0, "cohesion_pa": 1040.0,
+               "friction_angle_deg": 28.0, "slip_sinkage_m": 0.03, "recovery_mps": 0.0005})
+    );
+    // The engine's mud row: the loam a heap of earth is loose.
+    assert_eq!(
+        soft["soils"]["earth"]["soft"],
+        json!({"n": 0.7, "k_c_pa": 5270.0, "k_phi_pa": 1_515_040.0, "cohesion_pa": 1720.0,
+               "friction_angle_deg": 29.0, "slip_sinkage_m": 0.03, "recovery_mps": 0.0005})
+    );
+    assert_eq!(soft["soils"]["snow"]["soft"]["recovery_mps"], 0.001);
+    assert_eq!(soft["soils"]["topsoil"]["soft"]["k_c_pa"], 11_420.0);
+    // A world changes the fields it names; the rest is the engine's. The result of the
+    // command is as it was.
+    let defined = s
+        .run(
+            "soil.define",
+            &json!({"name": "sand", "soft": {"n": 1.0, "k_phi_pa": 3e6}}),
+        )
+        .unwrap();
+    assert_eq!(
+        defined["soil"],
+        json!({"density_kg_m3": 1600.0, "repose_deg": 34.0, "cut_resistance_mpa": 2.5, "layer": "sand"})
+    );
+    let soft = s.run("soil.inspect", &json!({"soft": true})).unwrap();
+    assert_eq!(
+        soft["soils"]["sand"]["soft"],
+        json!({"n": 1.0, "k_c_pa": 990.0, "k_phi_pa": 3.0e6, "cohesion_pa": 1040.0,
+               "friction_angle_deg": 28.0, "slip_sinkage_m": 0.03, "recovery_mps": 0.0005})
+    );
+    // The file keeps what was said and only that, and reads the same again.
+    let text = s.document().to_json().unwrap();
+    let read: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        read["soils"],
+        json!({"sand": {"soft": {"n": 1.0, "k_phi_pa": 3.0e6}}}),
+        "{text}"
+    );
+    let again = Session::new(World::from_json(&text).unwrap());
+    assert_eq!(again.document().soil("sand"), s.document().soil("sand"));
+    // One undo step takes it out again.
+    assert_eq!(common::undo_depth(&s), 1);
+    s.undo().unwrap();
+    assert!(s.document().soils.is_empty());
+    // Hostile softness: refused naming the field, and nothing changed.
+    for (block, field) in [
+        (json!({"n": 0.0}), "soft.n"),
+        (json!({"k_phi_pa": 0.5}), "soft.k_phi_pa"),
+        (
+            json!({"friction_angle_deg": 85.0}),
+            "soft.friction_angle_deg",
+        ),
+        (json!({"recovery_mps": 0.02}), "soft.recovery_mps"),
+        (json!({"kc": 1.0}), "kc"),
+        (json!({"n": "one"}), "soft.n"),
+    ] {
+        refuse(
+            &mut s,
+            "soil.define",
+            json!({"name": "sand", "soft": block}),
+            &[field],
+        );
+    }
+    assert!(s.document().soils.is_empty());
+    // A soil the engine does not know is as soft loose as earth unless it says otherwise.
+    s.run(
+        "soil.define",
+        &json!({"name": "ballast", "density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}),
+    )
+    .unwrap();
+    let soft = s.run("soil.inspect", &json!({"soft": true})).unwrap();
+    assert_eq!(
+        soft["soils"]["ballast"]["soft"],
+        soft["soils"]["earth"]["soft"]
+    );
+    // And it works on a running world.
+    run_ok(&mut s, "sim.start", json!({}));
+    s.run(
+        "soil.define",
+        &json!({"name": "ballast", "density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6,
+                 "soft": {"friction_angle_deg": 50.0}}),
+    )
+    .unwrap();
+    let soft = s.run("soil.inspect", &json!({"soft": true})).unwrap();
+    assert_eq!(soft["soils"]["ballast"]["soft"]["friction_angle_deg"], 50.0);
+    assert_eq!(soft["soils"]["ballast"]["soft"]["n"], 0.7);
+    run_ok(&mut s, "sim.stop", json!({"keep": false}));
+}
+
+fn run_ok(s: &mut Session, command: &str, params: Value) {
+    s.run(command, &params)
+        .unwrap_or_else(|e| panic!("{command} {params}: {e}"));
+}

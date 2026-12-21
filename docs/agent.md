@@ -540,10 +540,19 @@ the terrain, the roads and rivers, and the soil layer over them.
   are moved, the volumes cut and filled and the tiles, and `query.soil {x, z}` says at a point
   how deep the ground was cut, how high soil lies loose there and which soils they are.
 - The engine knows `earth`, `topsoil`, `sand`, `gravel`, `clay` and `snow` (density, angle of
-  repose, resistance to cutting). `soil.define {name, density_kg_m3?, repose_deg?,
-  cut_resistance_mpa?, layer?}` changes one or adds a soil of the world's own (a new name says
-  all three numbers); `layer` is the terrain layer the soil wears, so where that layer covers
-  most the firm ground digs up as this soil. `soil.forget {name}` takes the entry away.
+  repose, resistance to cutting, and how soft each is where it lies loose). `soil.define
+  {name, density_kg_m3?, repose_deg?, cut_resistance_mpa?, layer?, soft?}` changes one or
+  adds a soil of the world's own (a new name says all three numbers); `layer` is the terrain
+  layer the soil wears, so where that layer covers most the firm ground digs up as this soil;
+  `soft` says how soft the soil is loose (the `soft` block of a surface: a heap of the soil is
+  the ground a wheel finds). `soil.forget {name}` takes the entry away.
+- A wheel on loose soil finds it: where soil lies 0.3 m or deeper on the ground, a tyre sinks
+  into it as the soil is loose (`vehicle.inspect`: `sinkage_m`, `rut_depth_m`,
+  `ground_pressure_pa`, `soil_friction`), between 5 and 30 cm partly, and under 5 cm not at
+  all. A loaded truck crosses a heap of `earth` sunk to its tyres' bottoms and bogs down in
+  one of `clay` or fresh `snow`; the default car crosses `earth` slowly and is stopped by
+  `sand`. `soil.inspect {soft: true}` says of every soil how soft it is loose
+  (*design/soil.md*, *Loose soil under a wheel*).
 - The commands work while the world plays: dig a trench under a running game and whatever
   stands over it falls in; `query.ground_height`, the navigation mesh, the physics and the
   picture all read the moved ground. A command is refused, naming the parameter, where the

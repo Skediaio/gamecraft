@@ -55,6 +55,7 @@ mod joints;
 mod jump;
 mod limit_circle;
 mod links;
+mod loose_soil;
 mod low_wall;
 mod lower;
 mod models;
