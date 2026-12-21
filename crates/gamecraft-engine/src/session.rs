@@ -26,7 +26,7 @@ use gamecraft_world::{
     ModelDecomposition, ModelHulls, ModelMeshes, Socket, World, WorldError,
 };
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -384,6 +384,17 @@ impl HeightCache {
     }
 }
 
+/// The document as the simulation sees it while nothing plays
+/// ([`Session::perception_world`]): a simulation of the document, built for an answer that
+/// reads the simulation's own perception (`gm.sight`), with the revision of the document it
+/// was built from. Shared, so a copy of the session (a client's, every tick) does not copy it.
+#[derive(Clone)]
+struct Perception {
+    /// The revision of the document it was built from ([`Session::revision`]).
+    revision: u64,
+    sim: Arc<Sim>,
+}
+
 /// What a World handler asks to run once the session took its change ([`Edit::after`]): it
 /// completes the answer with what only the session knows then, and may tell the simulation
 /// something of the change (who asked for a door's swing, for the event when it arrives).
@@ -464,11 +475,20 @@ pub struct Session {
     validated: Option<World>,
     /// How many entities the last World command checked.
     checked_entities: usize,
+    /// How many times this session built that simulation ([`Session::perception_builds`]).
+    perception_builds: Cell<u64>,
     /// The spatial index of the document for the queries, built the first time one needs
     /// it and brought up to date for the entities a change touched (the world it was made
     /// for is kept beside it: a copy shares its entities). `None` until then. While playing
     /// the simulation's own index is used.
     document_index: RefCell<Option<(World, SpatialIndex)>>,
+    /// The document as the simulation sees it while nothing plays
+    /// ([`Session::perception_world`]): a simulation of the document for the answers that
+    /// read the simulation's own perception (`gm.sight`), built by the first question that
+    /// asks for it and let go when the document changes under it or a run starts. `None`
+    /// until one asks. Derived data: never in the document, never hashed. Shared, so a copy
+    /// of the session does not copy it.
+    perception: RefCell<Option<Perception>>,
     /// Every species of the plant library ([`gamecraft_sim::PlantSpecies`]): what the
     /// document's index is built with, so the queries that hit plants (`plants: true`) find
     /// them and a line of sight's visibility counts their leaves, and what a simulation is
@@ -554,7 +574,9 @@ impl Session {
             depth: 0,
             validated: None,
             checked_entities: 0,
+            perception_builds: Cell::new(0),
             document_index: RefCell::new(None),
+            perception: RefCell::new(None),
             plants: Arc::new(crate::plants::species_table()),
             nav: RefCell::new(None),
             clock: None,
@@ -670,6 +692,57 @@ impl Session {
             // Just set above: an empty index for an empty session.
             None => f(&SpatialIndex::new()),
         }
+    }
+
+    /// The document as the simulation sees it, for an answer while nothing plays that reads
+    /// the simulation's own perception (`gm.sight`): a simulation of the document with the
+    /// session's ground and plant species, built by the first question that asks for it and
+    /// kept for the next ones until the document changes under it
+    /// ([`Session::perception_stale`]). A game master who asks ten times between two edits
+    /// pays one build, not ten. It is read through `&Sim` and never stepped, so every answer
+    /// is the one a simulation built for that question alone gives. Let go when a run
+    /// starts: at most one is kept, and only while nothing plays. Derived data (AGENTS.md
+    /// rule 2): never written into the document, never in a hash, and whether anybody asks
+    /// changes nothing. Refused as `Sim::with_plants` refuses the document.
+    pub(crate) fn perception_world(&self) -> Result<Arc<Sim>, CommandError> {
+        {
+            let kept = self.perception.borrow();
+            if let Some(kept) = kept.as_ref()
+                && kept.revision == self.revision
+            {
+                return Ok(Arc::clone(&kept.sim));
+            }
+        }
+        self.perception_builds
+            .set(self.perception_builds.get().saturating_add(1));
+        let sim = Sim::with_plants(
+            self.document.clone(),
+            self.document_ground_shared(),
+            self.plant_species(),
+        )
+        .map_err(failed)?;
+        let sim = Arc::new(sim);
+        *self.perception.borrow_mut() = Some(Perception {
+            revision: self.revision,
+            sim: Arc::clone(&sim),
+        });
+        Ok(sim)
+    }
+
+    /// The document changed, a host handed over something of the document a simulation
+    /// reads (its samples and the models' colliders, without a change of its text), a
+    /// transaction failed or a run starts: the simulation kept of the document
+    /// ([`Session::perception_world`]) is let go, and the next question that needs one
+    /// builds it again from the document as it is then.
+    fn perception_stale(&mut self) {
+        self.perception.get_mut().take();
+    }
+
+    /// How many times this session built a simulation of the document for an answer while
+    /// nothing plays ([`Session::perception_world`]): a measure of the work questions cost
+    /// (AGENTS.md rule 18).
+    pub fn perception_builds(&self) -> u64 {
+        self.perception_builds.get()
     }
 
     /// How many entities the validation of the last World command looked at: those it
@@ -817,6 +890,14 @@ impl Session {
         std::mem::swap(&mut self.live, &mut other.live);
         std::mem::swap(&mut self.play, &mut other.play);
         self.view_revision = self.view_revision.saturating_add(1);
+        // The one that shows the run from now on lets go of the simulation it kept of the
+        // document ([`Session::perception_world`]): that is for the questions while nothing
+        // plays.
+        for shown in [self, other] {
+            if shown.live.is_some() {
+                shown.perception_stale();
+            }
+        }
     }
 
     /// Hands what `other` runs over to this session, which leaves the other running nothing:
@@ -826,6 +907,7 @@ impl Session {
         self.live = other.live.take();
         self.play = std::mem::take(&mut other.play);
         self.view_revision = self.view_revision.saturating_add(1);
+        self.perception_stale();
     }
 
     /// Puts the character `id` of the running world in `state` ([`Sim::set_character_state`]):
@@ -1155,6 +1237,7 @@ impl Session {
         self.revision += 1;
         self.view_revision += 1;
         self.refresh_heights(built, ground_changed);
+        self.perception_stale();
     }
 
     /// The commands a change of the document is named by in the history: the one whose
@@ -1246,6 +1329,9 @@ impl Session {
         self.turns = Arc::default();
         self.rollback = None;
         self.view_revision += 1;
+        // The simulation kept of the document for the questions while editing is not needed
+        // while a world plays.
+        self.perception_stale();
         let journal = Some(Journal::new(world));
         let old = std::mem::replace(&mut self.journal, journal);
         if self.in_transaction && self.journal_stash.is_none() {
@@ -1256,6 +1342,7 @@ impl Session {
     pub(crate) fn resume_live(&mut self, mut restored: Session, journal: Journal) {
         self.live = restored.live.take();
         self.play = restored.play;
+        self.perception_stale();
         // The turns the replay rebuilt are the run's: what it can undo after the load.
         self.turns = restored.turns;
         self.resume_revision = self.resume_revision.saturating_add(1);
@@ -1913,6 +2000,7 @@ impl Session {
         self.revision += 1;
         self.view_revision += 1;
         self.refresh_heights(None, ground_changed);
+        self.perception_stale();
         Ok(History { steps, changes })
     }
 
@@ -1951,6 +2039,7 @@ impl Session {
         self.revision += 1;
         self.view_revision += 1;
         self.refresh_heights(None, ground_changed);
+        self.perception_stale();
         Ok(History { steps, changes })
     }
 
@@ -2007,6 +2096,7 @@ impl Session {
         self.heights = HeightCache::for_world(&self.document);
         // The ground of every tile changed without the document saying so.
         self.nav_stale();
+        self.perception_stale();
         self.sync_walks();
         Ok(())
     }
@@ -2042,6 +2132,7 @@ impl Session {
         }
         // What the solids of models are changed without the document.
         self.nav_stale();
+        self.perception_stale();
         self.sync_walks();
     }
 
@@ -2070,6 +2161,7 @@ impl Session {
             let _ = sim.replace_world(running);
         }
         self.nav_stale();
+        self.perception_stale();
         self.sync_walks();
     }
 
@@ -2135,6 +2227,7 @@ impl Session {
             let _ = sim.replace_world(running);
         }
         self.nav_stale();
+        self.perception_stale();
         self.sync_walks();
     }
 
@@ -2154,6 +2247,7 @@ impl Session {
             // fail; if it did, the simulation would keep the sockets it had.
             let _ = sim.replace_world(running);
         }
+        self.perception_stale();
     }
 
     /// Hands over what the host measured for the first person of the model assets (the hold
@@ -2170,6 +2264,7 @@ impl Session {
             running.set_model_holds(held);
             let _ = sim.replace_world(running);
         }
+        self.perception_stale();
     }
 
     /// Hands over the clips of the model assets as the host read them (by asset path;
@@ -2187,6 +2282,7 @@ impl Session {
             running.set_model_clips(clips);
             let _ = sim.replace_world(running);
         }
+        self.perception_stale();
     }
 
     /// Hands over the named nodes the host measured of the model assets (by asset path,
@@ -2204,6 +2300,7 @@ impl Session {
             running.set_model_nodes(nodes);
             let _ = sim.replace_world(running);
         }
+        self.perception_stale();
     }
 
     /// Hands over the ammunition catalog the document's launchers name (a project's
@@ -2221,6 +2318,7 @@ impl Session {
             running.set_ammo_catalog(catalog);
             let _ = sim.replace_world(running);
         }
+        self.perception_stale();
     }
 
     /// Hands over the kinds of road marking the roads' `markings` name (a project's
@@ -2238,6 +2336,7 @@ impl Session {
             running.set_marking_catalog(catalog);
             let _ = sim.replace_world(running);
         }
+        self.perception_stale();
     }
 
     /// Hands over the effect presets the document's effects name beside the engine's (a
@@ -2257,6 +2356,7 @@ impl Session {
             running.set_effect_presets(presets);
             let _ = sim.replace_world(running);
         }
+        self.perception_stale();
     }
 
     /// Changes the document through `change`, as a command of the Play scope does when what
@@ -2298,6 +2398,7 @@ impl Session {
         self.revision += 1;
         self.view_revision += 1;
         self.refresh_heights(None, ground_changed);
+        self.perception_stale();
     }
 
     /// Runs `f`, which may run any commands; all or nothing.
@@ -2370,6 +2471,8 @@ impl Session {
                 self.revision = revision;
                 self.view_revision = view_revision;
                 self.resume_revision = resume_revision;
+                // What was kept of a document inside the run is not the one shown again.
+                self.perception_stale();
                 Err(e)
             }
         }
