@@ -141,11 +141,13 @@ fn set_spec() -> CommandSpec {
          Leaves the \
          rest of the behaviour (team, mode, route, ranges) as it is; a character without a \
          behaviour gets one with the defaults. `held_after_s` (0.1 to 60, default 1) is how \
-         long a character that walks the navigation mesh makes less than a quarter of the \
-         progress it set out to make before it says it is held back by something the mesh does \
-         not know, and `held_tries` (a whole number, 0 to 10, default 2) how many times the \
-         engine gets it round it before its order fails: the first try a sidestep, the others \
-         a new way, each with the blocker's footprint kept out; 0 only says so \
+         long a character makes less than a quarter of the progress it set out to make before \
+         it says it is held back by something the mesh does not know, walking the mesh, straight \
+         or as its input says (since 2026-12-21 for the last two), and `held_tries` (a whole \
+         number, 0 to 10, default 2) how many times the engine gets round it a character that \
+         walks the mesh before its order fails: the first try a sidestep, the others a new way, \
+         each with the blocker's footprint kept out; 0 only says so, and one that walks straight \
+         or by input is only said to be held at any number \
          (`design/navigation.md`, *Held back by what the mesh does not know*). One command sets \
          a squad: `entity` takes a list and `tag:<tag>`. Works on the running world as on the \
          document (`design/ai.md`).",
@@ -255,17 +257,18 @@ fn set_spec() -> CommandSpec {
             param(
                 "held_after_s",
                 T::Number,
-                "How long a character that walks the navigation mesh makes less than a quarter \
-                 of the progress it set out to make before it says it is held back, seconds, \
-                 0.1 to 60 (default 1).",
+                "How long a character makes less than a quarter of the progress it set out to \
+                 make before it says it is held back, walking the mesh, straight or as its \
+                 input says, seconds, 0.1 to 60 (default 1).",
             )
             .unit("s"),
             param(
                 "held_tries",
                 T::Number,
-                "How many times the engine gets a held character round what holds it before \
-                 its order fails, a whole number 0 to 10 (default 2): the first try a sidestep, \
-                 the others a new way; 0 only says so.",
+                "How many times the engine gets a held character that walks the mesh round \
+                 what holds it before its order fails, a whole number 0 to 10 (default 2): the \
+                 first try a sidestep, the others a new way; 0 only says so, and one that walks \
+                 straight or by input is only said to be held.",
             ),
             param(
                 "state",
