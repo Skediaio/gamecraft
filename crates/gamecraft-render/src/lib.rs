@@ -144,6 +144,7 @@ mod streaming_view;
 pub mod swim;
 pub mod terrain_surface;
 pub mod theme;
+pub mod tracks;
 mod ui;
 mod water;
 pub mod wheels;

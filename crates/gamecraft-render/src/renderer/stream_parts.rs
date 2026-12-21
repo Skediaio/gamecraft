@@ -760,6 +760,7 @@ impl WorldRenderer {
         }
         // What is whole over the view.
         let scene_bytes = self.rebuild_whole(&prepared, &common, view, &mut problems);
+        self.place_tracks(view, heights, &mut problems);
         self.end_of_change(heights, prepared.build, &mut problems);
         self.stream_cost = Some(StreamCost {
             cells_added: added,
@@ -1045,6 +1046,7 @@ impl WorldRenderer {
         let mut blocks = std::mem::take(&mut self.built.horizon);
         let old_maps = std::mem::take(&mut self.built.tile_maps);
         self.clear_ruts();
+        self.clear_tracks();
         free(&mut self.renderer, &mut self.built, &mut self.plant_meshes);
         self.posed.clear();
         self.loose_items.clear();
@@ -1126,8 +1128,8 @@ impl WorldRenderer {
 
     /// The end of a change in parts: the cells that stand ask for what they show again, a
     /// colour, a glowing variant or a species nothing shows goes, the plant meshes nothing
-    /// shows are removed, the ruts are laid on the ground of this change, and the problems of
-    /// every part are the scene's.
+    /// shows are removed, the ruts are laid on the ground of this change (the tracks were, by
+    /// the caller, which knows the view), and the problems of every part are the scene's.
     pub(super) fn end_of_change(
         &mut self,
         heights: Option<&HeightField>,

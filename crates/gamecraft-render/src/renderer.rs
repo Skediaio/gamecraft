@@ -258,6 +258,18 @@ struct RutDrawn {
     dirty: bool,
 }
 
+/// The tracks the wheels compacted into the soil layer of the world ([`crate::tracks`]), as
+/// the last build or ground change drew them: made again wherever the ruts are, for the
+/// ground they lie on is the same change's.
+#[derive(Default)]
+struct TrackDrawn {
+    /// The item that draws the track, with its mesh and material; `None` while no sample of
+    /// the layer is compacted.
+    item: Option<(vc::ItemId, vc::MeshId, vc::MaterialId)>,
+    /// How many samples the item draws.
+    drawn: usize,
+}
+
 /// What the last sync added to the renderer, freed by the next rebuild.
 #[derive(Default)]
 struct Built {
@@ -3076,6 +3088,9 @@ pub struct WorldRenderer {
     /// The ruts the wheels of the run left in soft ground, as the host last handed them
     /// ([`WorldRenderer::set_ruts`]) and as they are drawn.
     ruts: RutDrawn,
+    /// The tracks the wheels compacted into the soil layer of the world, as the last build or
+    /// ground change drew them ([`crate::tracks`]).
+    tracks: TrackDrawn,
     /// The water on the ground of the run ([`WorldRenderer::set_runoff`]).
     runoff: RunoffDrawn,
     /// The height field of the last build when the host gave none (the renderer built the
@@ -3916,6 +3931,7 @@ impl WorldRenderer {
             wheels: BTreeMap::new(),
             mounts: BTreeMap::new(),
             ruts: RutDrawn::default(),
+            tracks: TrackDrawn::default(),
             runoff: RunoffDrawn::default(),
             own_field: None,
             terrain_material,
@@ -5366,6 +5382,62 @@ impl WorldRenderer {
     /// How many items draw the ruts: one per depth band that has a cell.
     pub fn rut_items(&self) -> usize {
         self.ruts.items.len()
+    }
+
+    /// How many compacted samples of the soil layer the item of the tracks draws
+    /// ([`crate::tracks`]).
+    pub fn track_samples_drawn(&self) -> usize {
+        self.tracks.drawn
+    }
+
+    /// How many items draw the tracks: one while a sample of the soil layer is compacted.
+    pub fn track_items(&self) -> usize {
+        usize::from(self.tracks.item.is_some())
+    }
+
+    /// Removes the item of the tracks, its mesh and its material: before a rebuild frees the
+    /// scene, and before the tracks are made again.
+    fn clear_tracks(&mut self) {
+        if let Some((item, mesh, material)) = self.tracks.item.take() {
+            self.renderer.remove_item(item);
+            self.renderer.remove_mesh(mesh);
+            self.renderer.remove_material(material);
+        }
+        self.tracks.drawn = 0;
+    }
+
+    /// Makes the item of the tracks over `field` from the soil layer of `world`, and nothing
+    /// else (`crate::tracks`): the samples a wheel compacted, each as a quad lying on the
+    /// ground. What stood goes first; without a height field nothing is drawn until a sync
+    /// brings one.
+    fn place_tracks(
+        &mut self,
+        world: &World,
+        field: Option<&HeightField>,
+        problems: &mut Vec<String>,
+    ) {
+        self.clear_tracks();
+        let Some(field) = field else {
+            return;
+        };
+        let empty = gamecraft_world::SoilLayer::default();
+        let layer = world.soil.as_ref().unwrap_or(&empty);
+        let Some((mesh, drawn)) = crate::tracks::mesh(layer, field) else {
+            return;
+        };
+        self.tracks.drawn = drawn;
+        match upload_mesh(&mut self.renderer, &mesh) {
+            Ok(id) => {
+                let material = self.renderer.add_material(&crate::tracks::material());
+                let item = self
+                    .renderer
+                    .add_lod_item(&[(id, material, f32::INFINITY)], &[Mat4::IDENTITY]);
+                self.tracks.item = Some((item, id, material));
+            }
+            Err(e) => problems.push(format!(
+                "The track the wheels compacted could not be uploaded, so it is not drawn: {e}."
+            )),
+        }
     }
 
     /// Removes the items of the ruts, their meshes and their materials: before a rebuild
@@ -9792,9 +9864,10 @@ impl WorldRenderer {
         );
         // The tile maps of the build before: kept where all but the tiles is the same.
         let old_maps = std::mem::take(&mut self.built.tile_maps);
-        // The ruts are not of the scene's build, so the build does not free them: they go
-        // here and are made again below, on the new ground.
+        // The ruts and the tracks are not of the scene's build, so the build does not free
+        // them: they go here and are made again below, on the new ground.
         self.clear_ruts();
+        self.clear_tracks();
         self.clear_runoff();
         // The scene in parts, if cells were streamed: gone, as the world is drawn from one
         // build again; the plant meshes too, which a single build uploads again.
@@ -10020,6 +10093,7 @@ impl WorldRenderer {
         let own = self.own_field.clone();
         let field = heights.or(own.as_deref());
         self.place_ruts(field, &mut problems);
+        self.place_tracks(world, field, &mut problems);
         let roads: Vec<(&Entity, &Road)> = world
             .entities()
             .filter_map(|e| Some((e, e.road()?)))
