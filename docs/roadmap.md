@@ -2892,12 +2892,25 @@ Later examples, each for what the first five do not test (the order follows the 
        the pack's numbers): the dumper, empty and laden with 12 m3, drives a 1 in 12 ramp of
        80 m under `ai.drive` on firm gravel and on loose soil and stops at the top within its
        time bound (the way over the speed of the order, plus three times the work over the
-       rated power: 37 s empty, 64.8 s laden; it takes 30 to 54 s). Two engine causes stood in
+       rated power: 37 s empty, 64.8 s laden; it takes 31 to 64 s). Two engine causes stood in
        the way and are fixed: a tyre resting on the ground read the seams of flat ground as
        tilts (`design/vehicle-dynamics.md`, step 1), which cost the laden dumper its pull on
        loose soil, and the order planned its stop with more brake than a laden dumper has
        (`design/ai.md`, *Driving*). On the pack's tyres the rut of the loose ramp takes 11 kN of
-       the 36 kN its first gear pulls; let down from 250 to 120 kPa it takes 3.5 kN.
+       the 36 kN its first gear pulls; let down from 250 to 120 kPa it takes 3.6 kN.
+       **The jointed load is carried** (2026-12-21, `gamecraft-sim`'s `joint_load` test): a
+       third engine cause, found by a check of the ring road's open numbers. The wheel model
+       counted the chassis body alone, so the dumper's bed and its load weighed on its tyres
+       and in none of its sums: the struts settled 28 kN under them and the rolling resistance
+       was a third of what it should be. The copy of the chassis is now the chassis with every
+       dynamic body a joint holds to it (`design/vehicle-dynamics.md`, *A vehicle's jointed
+       bodies*); a vehicle with nothing jointed to it steps to the bit as it did. Counted
+       whole, the laden dumper takes 6 to 7 s longer over the ramp road (arrived at 49.3 s on
+       gravel, 61.4 on loose soil, 63.5 let down, inside the same bounds), and what holds it
+       on the loose ramp is 41 kN against its first gear's 36, let down 34. The drive it lost
+       on tyres let down is the friction of its own chassis' rear edge on the ground, the
+       pack's geometry: named for the pack in `decisions.md`, 2026-12-21, with the numbers to
+       look at again.
     3. **Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil behaves.
     4. **Felling and breaking** (M4): a tree that is cut falls as a body; a rock broken into

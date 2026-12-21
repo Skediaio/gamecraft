@@ -787,6 +787,85 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
   ratio and the steering wheel are not there (a pack's force feedback reads
   `aligning_torque_nm`). A wheel the service brakes lock keeps the ellipse's sideways force.
 
+## A vehicle's jointed bodies
+
+A vehicle is seldom one body. A dumper's bed hinges on its chassis, a trailer is jointed to
+the tractor, an excavator's boom, stick and bucket are jointed to its deck and hold what they
+lift. The library carries all of that: each joint hands the weight of one body on to the next,
+and the wheels of the chassis carry the sum. The wheel model has to count with the same
+vehicle. Until 2026-12-21 it did not: its copy of the chassis was the chassis body alone, so a
+dumper whose bed and load weighed twice its chassis had its struts, its rolling resistance and
+its landing worked out for a third of the vehicle.
+
+**The rule.** The copy of the chassis the wheel model steps is the chassis body with every
+dynamic body a joint holds to it, as one rigid body: their masses, their centres of mass and
+their inertias, at the poses the step left them. Everything else about the chassis body is as
+it was.
+
+**As built (2026-12-21).** What that is in the engine (`physics.rs`, `carried_of` and
+`stood_carried`):
+
+- **The walk.** From the chassis over its impulse joints that are enabled, one joint further
+  each round; each body once, so a cycle ends where it closes; at most
+  `ACTUATOR_CHAIN_MAX` (32) joints away. It does not enter a body that is not dynamic (a joint
+  to the world holds, it carries nothing) and it ends at the chassis of another vehicle, which
+  has wheels and a copy of its own. A chassis with nothing jointed to it is taken as it stands,
+  to the bit, and a world without a joint makes no walk at all. The bodies are summed in the
+  order of the library's handles: the same bits on every run.
+- **The copy.** Its centre of mass is that of all it carries and its velocity there is the
+  body's own, `v + w x r`. Its inertia is each body's about its own centre with its mass at its
+  arm from the common centre. The wheels hang from the body, so their places, counted from the
+  body's own centre of mass, are moved to the copy's by `Chassis::offset`. What the wheels
+  give is held on the chassis body as a force at the body's own centre and the torque about
+  it, the push of that force at the end of the arm included. The landing (`landing`) is lent
+  with the mass of all it carries and turns with its inertia. The rolling resistance, the drag
+  of a flat tyre and the compaction of a rut are a share of that mass and take at most what
+  stops it; the way the body travelled is read from the body's own centre, whatever a body
+  jointed to it does. The mass the brakes stop (`braking_mps2`) already counted every body
+  jointed to the chassis.
+- **What stays the chassis body's own.** A spring and a damper given for each kilogram are
+  scaled with the mass of the chassis body (`VehicleModel::resolve`, `check`), never with
+  what is jointed to it. Their rate is the vehicle's, the one its builder gave the vehicle as
+  it was built; a bed swung on a hinge with a load in it does not stiffen it. So the same mass
+  bolted to the chassis is another vehicle, on springs so many times stiffer (three times, for
+  the dumper below), and a test that compares the two must give the bolted one the springs of
+  the hinged one.
+- **Where it falls back.** A body carried whose inverse inertia has no inverse (it cannot be
+  turned about some axis), or a sum that is not finite, leaves the chassis carried alone, as
+  before this was built.
+
+**What it measured** (`gamecraft-sim`'s `joint_load` test: the dumper of `ramp_climb`, 12 m³
+of earth in a hinged bed, 30 t on wheels whose chassis body weighs 10.5 t, against the same
+mass on the chassis alone, at the centre of mass of the whole, on the same springs).
+
+- **Before.** Standing on the pack's tyres, the wheels carried 324 kN for a dumper that weighs
+  305 with its wheels (the rear axle 241 kN against 224 with the mass bolted on), and over a
+  launch on tyres let down to 120 kPa the struts read 265 kN under a dumper whose springs carry
+  294. Pushed up by struts that held the whole dumper, the copy of 10.5 t accelerated at
+  15 m/s², and in its frame each wheel weighed 6.8 kN more: the springs settled 28 kN under the
+  tyres. The rolling resistance was 2.6 kN where 7.4 is the share of 30 t, and let go at 6 m/s
+  the dumper took 13.4 s to lose a metre a second where the same mass on its chassis took 4.7.
+- **After.** The tyres carry 305 kN against a dumper of 305 with its wheels, 0.3 percent from
+  the same mass bolted on, axle by axle; its centre of mass stands within two centimetres of
+  the bolted one's; it coasts 4.66 s against 4.67, and empty on tyres let down to 120 kPa
+  4.49 against 4.49. Launched at full throttle on tyres let down to 120 kPa it gains 0.95 m/s²
+  against 0.93. On the pack's own tyres nothing of it touches the ground but the tyres, and
+  over a launch the pull of the wheels is the momentum the dumper gains and its rolling
+  resistance to within a kilonewton: 40.7 kN of pull, 34.2 of momentum and 7.4 of rolling
+  resistance (before: 40.8 and 40.6, with the 2.0 kN that is the share of 10.5 t).
+- **A vehicle with nothing jointed to it steps as it did, to the bit:** the copy is `stood_of`
+  of its body and every impulse is the same expression as before.
+
+**The drive that went missing** (the open item of the ring road, `decisions.md` 2026-12-21)
+was the friction of the chassis' own rear edge. With 12 m³ in the bed and the tyres let down
+from 250 to 120 kPa the dumper squats 4 degrees nose-up, and the rear edge of its chassis box
+rests on the ground: 23 kN standing and 16 to 44 kN over a launch. The friction of that edge
+took 10 to 12 kN of what the engine pulled with, and the dumper gained what was left faster
+than the bolted one only because its rolling resistance was 4.8 kN too small. That is the
+geometry of the pack, not of the joint: the same mass bolted on, on the same springs, rests
+on the same edge with 23 kN standing and 42 kN at most over a launch. On the pack's own tyres
+the edge is 12 cm off the ground and nothing touches but the tyres.
+
 ## Later
 
 - **Bodies that deform** (`soft-body-vehicles.md`). A vehicle body as a mesh of masses and beams that bend and break,
