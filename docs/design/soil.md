@@ -237,15 +237,22 @@ between two ticks, as `terrain.sculpt` does.
   replaced in place (`vc::Renderer::replace_terrain_chunk`), with the road chunks, their
   walls and markings over the same chunks, and the apron when a chunk on the terrain's border
   is among them. Everything else stays: the entities, the plants, the walls, the markings of
-  the chunks that did not move, the scene's box. A prism whose walls stand on the ground near
-  the change builds the scene whole, for its walls are cut by the ground there; so does any
-  other change of the terrain's recipe, as before. The streamed scene does the same with the
-  chunks its resident cells keep. What it is counted by: `WorldRenderer::terrain_chunk_uploads`,
+  the chunks that did not move, the scene's box. A prism whose walls stand on the ground
+  (`shape.base` `terrain`) reads the ground under its corners, so the prisms on the ground
+  whose footprint's box meets the changed samples and their ring have the meshes of their
+  items made again over the new ground, from the entities each item merged, and replaced
+  where they stand (since 2026-12-21). A prism on its base reads no ground and keeps its
+  mesh, and so does one whose footprint the change did not reach, whichever chunk it lies
+  in. Any other change of the terrain's recipe builds the scene whole, as before. The
+  streamed scene does the same with the chunks its resident cells keep, and the prisms of
+  those cells. What it is counted by: `WorldRenderer::terrain_chunk_uploads`,
   `scene_triangles_uploaded` and `ground_rebuild_count`. On Spoilbank's site a whole build is
   17 terrain chunks and 89,600 triangles; a bite is 1 chunk and 8,192 triangles, a pit where
-  four chunks meet under a road 4 chunks and 34,075; a second sync of the same document
-  uploads nothing. The dug picture is a whole rebuild's within two levels a channel
-  (`tests/soil_chunks.rs`).
+  four chunks meet under a road 4 chunks and 34,075, a bite 3 m from the corner of a building
+  on the ground 1 chunk and the building's 10 and nothing more; a second sync of the same
+  document uploads nothing. The dug picture is a whole rebuild's within two levels a channel
+  (`tests/soil_chunks.rs`), and the one beside the building is a whole rebuild's to the
+  pixel (`tests/prism_dig.rs`).
 
 ## Oracles
 
@@ -275,7 +282,6 @@ between two ticks, as `terrain.sculpt` does.
   characters are pushed differently across a tile's border and the pinned hashes move. What
   would settle it: a terrain for the capsules apart from the tiles, or internal edges fixed
   across shapes in the library.
-- **A dig under a prism on the ground** builds the scene whole (above), walls and all.
 - **Cohesion.** A cut in clay stands as dug and a heap of wet sand is as loose as dry. A
   soil's `cut_resistance_mpa` is data for the tools of step 2; nothing reads it.
 - **Layers of ground.** Topsoil over clay over rock: a sample of the firm ground is one soil,
