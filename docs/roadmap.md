@@ -526,8 +526,16 @@ frame and picture) and wants the cells of the round ahead of the camera before t
 the cells the frustum meets beyond the radius up to that distance, within the same budgets in cells,
 bytes and memory; the round stays the floor, a cell the frustum meets stays until it is beyond the
 far distance and the band or out of a wedge 15 degrees wider, and `view.streaming` sets and reports
-it (`frustum`). Off by default; open in it: the footprint of a camera that looks steeply down, and
-the window turning it on by itself (`design/streaming.md`, *The cells a camera's frustum meets*).
+it (`frustum`). Off by default. Also 2026-12-21, the footprint of a camera that looks steeply
+down: a look pitched by more than half its field of view up the picture takes only ground, and
+the streamer wants the cells of what the four sides of its picture cut from the plane of the
+lowest ground, round the point under the view and as far as the far distance on the ground, so a
+picture from high above (an overview, a site camera, a game master looking down, a strategy
+view) no longer needs a radius that reaches what it shows, with a small round; a camera straight
+down holds a rectangle round the point under it; the wedge stays for a look that takes the
+horizon; a resident cell stays in the footprint of a field of view 15 degrees wider; and
+`view.streaming` says which form was taken and the footprint's corners. Open in it: the window
+turning it on by itself (`design/streaming.md`, *The cells a camera's frustum meets*).
 Open: a frame of the window drawn from the part while the rest is read on a thread (its first frame
 still waits for the whole), the cells' own files and a model's images read off the frame, a page
 that fetches a project's cells, and the browser fetching while frames are drawn, a budget for the

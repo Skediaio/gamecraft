@@ -9,7 +9,8 @@ files round the view since 2026-12-11 (*Opening from the cells' files*, below), 
 network client's document is a view of its resident cells since 2026-12-11 (*A client's
 resident set*, below), and the page in a browser chooses its radius from a memory budget
 since 2026-12-11 (*The browser*, below), and the cells a camera's frustum meets are wanted
-first and kept longer since 2026-12-16 (*The cells a camera's frustum meets*, below). The
+first and kept longer since 2026-12-16 (*The cells a camera's frustum meets*, below), and the
+footprint of a camera that looks steeply down since 2026-12-21 (the same section). The
 rest of step 2 is *(planned)*; everything named
 here that does not exist yet is marked.
 
@@ -95,7 +96,8 @@ The view stands at a point on the ground (its x and z; the height is not looked 
   radius that reaches what it shows, or streaming off; a view on foot, from a vehicle or from
   a third person's camera a few metres back never notices. With `frustum_far_m` the cells
   the camera's frustum meets are kept too, beyond the radius (*The cells a camera's frustum
-  meets*, below); the round stays the floor.
+  meets*, below), and since 2026-12-21 a camera that looks steeply down keeps the footprint
+  its picture lands on; the round stays the floor.
 
 | Constant | Value | Why |
 |---|---|---|
@@ -218,8 +220,10 @@ hold on the host (`resident_bytes`), what the last build kept of the world and l
 the streamer's sake, and what the last change of the cells cost (`last_change`).
 `memory_bytes` is the budget of *The browser*, for any host; 0 is none. `frustum_far_m` is
 the far distance of *The cells a camera's frustum meets*; 0 is the round alone, and
-`frustum` says `{far_m, heading, half_deg, resident_met, resident_beyond}`, `null` without
-it. A parameter that is wrong is refused naming it, and nothing
+`frustum` says `{far_m, form, heading, half_deg, footprint, resident_met, resident_beyond}`,
+`null` without it: `form` is `"wedge"` or `"footprint"` (`null` while nothing is taken) and
+`footprint` the footprint's corners as `[[x, z], ...]` (`null` for a wedge). A parameter
+that is wrong is refused naming it, and nothing
 changes. The document does not change and there is nothing to undo.
 
 A project opened with the cells round a view read first answers `near: {at, radius_m,
@@ -463,23 +467,46 @@ viewer as ahead. With `frustum_far_m` (off by default: `None`, and 0 at the comm
 streamer also takes where the camera looks, as engines do, and within the same budgets:
 
 - **The look is the host's to say** (`Streamer::look`, a `ViewLook`: the forward direction
-  and the field of view across the picture). The renderer says it by itself at every frame
-  and picture, from the camera it draws with; an orthographic camera says none. It is in no
-  document and no hash.
-- **The frustum is taken on the ground as a wedge** (`gamecraft-project::frustum`): its point
-  at the view, its middle along the look's direction on the ground, as long as
-  `frustum_far_m` (the far distance the picture draws). It is as wide as the picture's middle
-  row: a camera pitched by `p` covers `atan(tan(fov / 2) / cos p)` to each side, wider than
-  half its field of view, and at most 74 degrees (`MAX_WEDGE_HALF_DEG`), so the wedge stays
-  convex. A camera that looks straight down or up (the look's part on the ground under 0.05
-  of its length, `MIN_LOOK_LEVEL`) has no direction on the ground: there is no wedge then,
-  and the round alone is kept. A cell *meets* the wedge when the nearest of its points
-  within the wedge is within the far distance; the cell's square is cut by the wedge's two
-  sides exactly, so a cell a side crosses is measured to the part within.
-- **Wanted first.** The order of entering is: the cells of the round the wedge meets, nearest
-  first; then the rest of the round (those beside and behind the camera), nearest first; then
-  the cells the wedge meets beyond the radius, nearest first; as near as each other by x,
-  then z. A frame's budgets in cells and bytes cut that list as they cut the round's.
+  and the fields of view across and up the picture). The renderer says it by itself at every
+  frame and picture, from the camera it draws with; an orthographic camera says none. It is
+  in no document and no hash.
+- **A look whose picture takes the horizon is taken on the ground as a wedge**
+  (`gamecraft-project::frustum`): its point at the view, its middle along the look's
+  direction on the ground, as long as `frustum_far_m` (the far distance the picture draws).
+  It is as wide as the picture's middle row: a camera pitched by `p` covers
+  `atan(tan(fov / 2) / cos p)` to each side, wider than half its field of view, and at most
+  74 degrees (`MAX_WEDGE_HALF_DEG`), so the wedge stays convex. A camera that looks straight
+  down or up (the look's part on the ground under 0.05 of its length, `MIN_LOOK_LEVEL`) has
+  no direction on the ground: there is no wedge then. A cell *meets* the wedge when the
+  nearest of its points within the wedge is within the far distance; the cell's square is cut
+  by the wedge's two sides exactly, so a cell a side crosses is measured to the part within.
+- **A camera that looks steeply down leaves a footprint** (2026-12-21). A look pitched by
+  more than half its field of view up the picture takes only ground, and a wedge from the
+  point under the camera says nothing of where its picture lands: before, such a picture
+  needed a radius that reached everything it showed. Now the picture's four sides are cut
+  against the plane of the lowest ground. That height is the host's to say
+  ([`Streamer::ground`]); the renderer says the bottom of its scene's box, which is the
+  terrain's lowest sample and every entity's base. Each side, which is a plane through the
+  view, cuts the ground plane in a line, and the footprint is what the four half planes leave
+  round the point under the view, as far as `frustum_far_m` from it on the ground, as a wedge
+  is. The near side is moved back to the point under the view where it lies ahead of it, so
+  the ground between the view and the picture's near row is taken in too. A camera straight
+  down leaves a rectangle round the point under it, cut at the far distance; one 300 m up,
+  pitched 75 degrees, 90 degrees across and 60 up its picture, a trapezoid from 80 m behind
+  the point under it (its bottom row, 15 degrees past the vertical) to 300 m ahead of it,
+  367 m to each side at its top and 269 m at its bottom. A cell *meets* the footprint when the
+  nearest of its points within it is within the far distance; the cell's square is cut by the
+  footprint's sides exactly, as by a wedge's.
+  Without the ground said ([`Streamer::ground`] left out), or with the view at or below that
+  plane, there is no footprint and the wedge is taken, as before (the round alone for a
+  camera straight down). The look is taken as the renderer's camera takes one that does not
+  roll: its up is the world's, and the negative z axis once it is nearly straight down or up
+  (`STRAIGHT_UP_DOWN`).
+- **Wanted first.** The order of entering is: the cells of the round the frustum meets (the
+  wedge or the footprint), nearest first; then the rest of the round (those beside and behind
+  the camera), nearest first; then the cells the frustum meets beyond the radius, nearest
+  first; as near as each other by x, then z. A frame's budgets in cells and bytes cut that
+  list as they cut the round's.
 - **The round stays the floor.** No cell of the round waits for one beyond it: they are
   earlier in the order at every update. Under a memory budget the radius is chosen as
   before, from the round alone; the cells beyond it come in only while they keep the
@@ -489,31 +516,55 @@ streamer also takes where the camera looks, as engines do, and within the same b
   do.
 - **Kept longer.** A resident cell leaves only when it is beyond the round's band *and*
   beyond the frustum's keep: farther than `frustum_far_m + band_m`, or out of a wedge 15
-  degrees wider to each side (`FRUSTUM_KEEP_DEG`). That is the hysteresis of a camera that
-  turns a little to and fro, as the band is of one that moves. A cell behind the camera has
-  only the round's band, as before.
+  degrees wider to each side (`FRUSTUM_KEEP_DEG`), or out of the footprint of a field of view
+  15 degrees wider to each side and to that farther distance. That is the hysteresis of a
+  camera that turns a little to and fro, as the band is of one that moves. A cell behind the
+  camera has only the round's band, as before.
 - **The cap on what an update looks at** counts the far distance: `frustum_far_m + band_m`
   with the side of a cell must stay within `MAX_AREA_CELLS`, or the setting is refused
   naming it.
-- **Reported.** `view.streaming` answers `frustum_far_m` and `frustum: {far_m, heading,
-  half_deg, resident_met, resident_beyond}`: the look's direction on the ground (`null`
-  while no look was said or it has none), half the wedge's angle, the resident cells the
-  frustum meets and those of them that are resident for its sake alone.
+- **Reported.** `view.streaming` answers `frustum_far_m` and `frustum: {far_m, form,
+  heading, half_deg, footprint, resident_met, resident_beyond}`: which form was taken (`form`:
+  `"wedge"`, `"footprint"`, or `null` while no look was said or it takes neither), the look's
+  direction on the ground (`null` while no look was said, or one nearly straight down or
+  up), half the wedge's angle (`null` for a footprint), the footprint's corners as
+  `[[x, z], ...]` in metres, in order round it (`footprint`, `null` for a wedge: the
+  footprint cut by a polygon of sixteen sides that holds the circle of the far distance, so
+  that it shows every cell the streamer wants of it), the resident cells the frustum meets
+  and those of them that are resident for its sake alone.
+  Nothing is hidden: an agent can draw what the streamer will want.
 
 | Constant | Value | Why |
 |---|---|---|
 | `DEFAULT_FRUSTUM_FAR_M` | 4000 m | twice the default radius; named in errors as the example |
 | `MIN_FRUSTUM_FAR_M`, `MAX_FRUSTUM_FAR_M` | 16, 20 000 m | the radius's limits |
 | `MAX_WEDGE_HALF_DEG` | 74 | with the 15 of the keep, under a quarter turn: the wedge is convex |
-| `FRUSTUM_KEEP_DEG` | 15 | a head's turn to and fro does not unload a cell |
+| `FRUSTUM_KEEP_DEG` | 15 | a head's turn to and fro does not unload a cell, for a wedge or a footprint |
 | `MIN_LOOK_LEVEL` | 0.05 | a pitch over about 87 degrees has no heading worth a wedge |
+| `STRAIGHT_UP_DOWN` | 0.999 | where a look nearly straight down or up takes its up from the negative z axis, as the renderer's camera does |
+| `FAR_SIDES` | 16 | the sides of the polygon a footprint's corners are reported by: it holds the circle of the far distance, within two hundredths of it |
+
+The footprint of a camera that looks steeply down was the open item of this section until
+2026-12-21. Its oracles:
+
+| Test | Oracle |
+|---|---|
+| `a_camera_that_looks_steeply_down_holds_the_cells_its_picture_lands_on` (`gamecraft-project`, cells of 64 m, a round of 64 m, the frustum to 2000 m) | the picture's trapezoid by closed forms (300 m up, 75 degrees down, 90 across, 60 up): every cell that a grid of 21 by 21 points of it covers is resident; the round of 9 cells is the floor; cells far to the side, far ahead, far behind and beyond the far distance are not; the report says `footprint` with the four corners; by live frames the round comes first, then the nearest cell beyond it, and the set is the settled one's; under a memory budget of 20 cells the round is held and nothing more |
+| `a_camera_straight_down_holds_the_rectangle_round_the_point_under_it` (`gamecraft-project`) | 500 m up, 90 across and 60 up: every cell that a grid of points of the rectangle of 500 m to each side and 288.7 m before and behind covers is resident, the cells beyond it on every side are not, `heading` is `null` |
+| `a_steep_camera_keeps_its_cells_over_a_small_turn_and_keeps_its_wedge_without_ground` (`gamecraft-project`) | a turn of 10 degrees and a tilt of 10 degrees keep every resident cell; a turn about face drops the cells that were far to one side; without the ground said the wedge is taken as before (`2240 m` ahead resident, the ground behind the view not), a height that is not a number is refused naming `ground`, a view at the lowest ground has no footprint |
+| `frustum.rs`'s own tests (`gamecraft-project`) | the straight-down footprint is the rectangle of 500 by 288.68 m to a rounding; the 75-degree one has the four closed-form corners and the view's point inside it; the 45-degree one takes the point under the view into its near side (a cell behind it is not met); the 31-degree one is cut at the far distance on the ground (a cell of its picture's ground beyond it is not met); a look at or below the plane, a number that is not whole and a hostile place give no footprint and never panic |
+| `a_picture_from_high_above_holds_the_cells_its_picture_lands_on` (`gamecraft-render`, llvmpipe or a GPU) | a yard of cubes from 150 m up, pitched 75 degrees: the picture with the footprint differs from the whole build's in fewer than a tenth of the pixels the round alone's picture does, and more than 500 pixels differ between the round alone and the whole build; the report says `footprint`; a camera straight down from 300 m holds the cells of its picture's rectangle round the point under it, within the far distance |
 
 Not done: the window and the page do not turn it on by themselves (`view.streaming
 {frustum_far_m}` does, on any host); the command line says the eye before a picture's sync
 but not the look, so a picture with a frustum builds its scene a second time for the cells
-ahead; a server's residency has no camera and refuses the setting; the wedge is the ground's,
-so a camera high above that looks steeply down still needs a radius that reaches what it
-shows.
+ahead; a server's residency has no camera and refuses the setting; the footprint's plane is
+the lowest ground of the whole scene, so over a map with high relief it is larger than the
+picture's ground (the cells from the point under the view out, and farther ahead than the
+picture lands); the look carries no roll, so a camera that rolls has the footprint of one
+that does not; and a look that takes the horizon keeps its wedge from high above too, which
+wants the cells from the point under the camera out to the far distance where the picture
+shows ground only from its bottom row on.
 
 ## Reading off the frame (2026-12-16)
 
@@ -575,6 +626,7 @@ with `near` are still read by the first command that needs the rest.
   drawn from the part while the rest is read on a thread, and a page that fetches a
   project's cells.
 - **The cells the camera's frustum meets**: built 2026-12-16, above, beside the round and not
-  in its place. Open in it: the frustum's footprint for a camera that looks steeply down (a
-  picture from far above still needs a radius that reaches what it shows), and turning it on
-  by default in the window.
+  in its place; the footprint of a camera that looks steeply down since 2026-12-21, so that a
+  picture from high above no longer needs a radius that reaches what it shows. Open in it:
+  turning it on by default in the window, the footprint's plane taken from the ground round
+  the view rather than from the whole scene, and a rolled camera.
