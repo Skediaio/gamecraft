@@ -396,7 +396,10 @@ between two ticks, as `terrain.sculpt` does.
   marks their tiles dirty with the terrain's and the roads', and recomputes those only: the
   terrain's own samples, the levelling, the soil and the weights. `Ground.tiles` says which.
   It goes both ways: an undo (the layer as it was against the ground with it) starts from the
-  firm ground the old ground kept, so the trench closes exactly.
+  firm ground the old ground kept, so the trench closes exactly. The same tiles say where
+  the ground moved (`HeightField::moved_from`: the rectangle of the samples that differ, per
+  tile), and what is derived from the ground and kept in place follows them, as the water on
+  the ground does (`run-water.md`, *The ground moves*).
 - **The firm ground is kept** beside the final one (`Ground::firm`) while the world has a
   layer: the slump pass reads it, the painted soil is found on it, and a road's retaining
   walls are the step between the terrain's own ground and the levelled one, as they were (a
@@ -518,7 +521,10 @@ bodies*). Each tick, before the physics steps, for every tool in id order:
   fill: a bucket that takes 0.06 m³ of sand raises the boom's hinge by 2 m × 96 kg × g.
 - **The ground follows.** What was set down is settled over the cells round it, and the
   ground a tick moved is rebuilt in place (`World::reground_soil`: bit-identical to a whole
-  rebuild), the terrain collider made again.
+  rebuild), the terrain collider made again, and the water on the ground reads the moved
+  ground again in that tick, under the cells over it and no others (`run-water.md`, *The
+  ground moves*; since 2026-12-21): a puddle over a cut stands on the floor the bucket made,
+  and water over a heap a blade pushes rides up on it.
 - **The hash** carries what each tool keeps (how long it stalled, its load) and the soil
   layer, under a mark of its own, only while there is a tool: every pinned hash of a world
   without tools stayed.
@@ -609,4 +615,5 @@ stay below.
 - **Compaction and wetting.** A wheel packs the loose soil it goes through (*Compaction by
   wheels*); nothing settles under its own weight or under rain, the share is one number for
   every soil, and a soil does not wet (step 3 wets the ground).
-- **Water.** Step 3.
+- **Water.** Step 3 (`run-water.md`); since 2026-12-21 the water on the ground follows a dig
+  or a fill in the tick it lands (*The ground moves* there).
