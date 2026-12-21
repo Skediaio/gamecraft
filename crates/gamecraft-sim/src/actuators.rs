@@ -18,18 +18,38 @@
 //!   actuator's acceleration over a tick, up and down alike, so an actuator starts and stops
 //!   on a ramp (half a second to its speed unless the joint gives `accel_dps2` or
 //!   `accel_mps2`) and nothing lying loose on what it drives is thrown
-//!   ([`physics::Physics::drive_joint`]). The library's motor reaches that speed with at most
-//!   the actuator's torque or force: it holds where it is put under a lesser load (what is
-//!   left of the way is asked of it again and again), and yields under a greater one. After
-//!   the step each actuator's push and its travel are read back: at its limit for
-//!   [`STALL_TICKS`] ticks in a row without gaining a creep's worth on its target, it is
-//!   **stalled** (a heavy swing coming up to speed pushes at its limit while it gains way,
-//!   and is not stalled; a jib that yields under its load is); at its limit while it changes
-//!   its speed toward its target, that change is what it is taken to be able to brake with
-//!   from then on, so a weak one, a slewing ring under a long arm, is asked to slow down
-//!   early enough and never swings past its target; slower than it was asked, it asks that
-//!   much more from now on (`lag`, *How the motor is driven* in `physics.rs`), so it moves
-//!   at its speed and rests at its target whatever it carries.
+//!   ([`physics::Physics::drive_joint`]), on a curve whose time constant is
+//!   [`APPROACH_TICKS`] or, for a joint whose chain over many ticks outweighs what its row
+//!   moves within one, longer in proportion ([`Kept::approach`]). A hinge goes to its
+//!   target the way that reaches it ([`way_round`]). **The chain counts**
+//!   ([`Sim::measure_chains`]): the library's motor row counts the joint's two bodies only,
+//!   each about its own centre, and is solved once a substep; made with the stiffness of
+//!   its limit over the creep it rings on every chain lighter than some 1250 kg·m2 for
+//!   150 kN·m (its impulse grows from one substep to the next by the warm start until the
+//!   chain overshoots and the error turns), and asked a speed unscaled it gives a laden
+//!   stick a thirtieth of it a substep. So each tick the simulation weighs what hangs
+//!   beyond the joint about its axis ([`physics::Physics::joint_inertias`]), sets the
+//!   row's damping to what keeps its impulse at `own * error`
+//!   ([`physics::JointInertia::row_damping`]) and scales the speed asked of it by what
+//!   makes the chain close on the order in a tick
+//!   ([`physics::JointInertia::target_scale`]): laden or empty, the joint follows its
+//!   profile within a tick, and the servo stays calm while the chain is held back. It
+//!   reaches the speed asked with at most the actuator's torque or force: it holds where
+//!   it is put under a lesser load, and yields under a greater one. After the step each
+//!   actuator's push and its travel are read back: at its limit for [`STALL_TICKS`] ticks
+//!   in a row without gaining a creep's worth on its target, it is **stalled** (a heavy
+//!   swing coming up to speed pushes at its limit while it gains way, and is not stalled;
+//!   a jib that yields under its load is); at its limit while it changes its speed toward
+//!   its target, that change is what it is taken to be able to brake with from then on, so
+//!   a weak one, a slewing ring under a long arm, is asked to slow down early enough and
+//!   never swings past its target. **What it carries is asked on top of the speed**, not
+//!   left to the speed to sag for: the chain's weight ([`physics::Physics::joint_gravity`])
+//!   and the integral of the speed it lacked ([`Kept::push`], a tenth of what the row gives
+//!   for that lack a tick and four times that out again when it goes faster than asked),
+//!   each as the speed the motor sags by under it ([`physics::ROW_REACH`]). So a stick
+//!   holds its angle under a laden bucket from the first tick while the boom lifts, a
+//!   joint slowed by the soil pushes harder until it moves or reaches its limit, and when
+//!   the soil lets go the integral comes out faster than it went in: no swing past.
 //! - **Nothing is hidden**: [`Sim::actuator`], [`Sim::actuators`] and [`Sim::actuators_of`]
 //!   say of each where it is, where it is going, how hard it pushed in the last step and
 //!   whether it is stalled; `joint.inspect`, `vehicle.inspect` and `sim.state` show it.
@@ -42,8 +62,8 @@
 
 use std::collections::BTreeMap;
 
-use gamecraft_math::{StateHasher, deg_to_rad, rad_to_deg, wrap_deg_signed};
-use gamecraft_world::limits::{JOINT_LIMIT_MAX_DEG, MAX_COORDINATE_M};
+use gamecraft_math::{StateHasher, deg_to_rad, rad_to_deg, wrap_deg, wrap_deg_signed};
+use gamecraft_world::limits::{ACTUATOR_CHAIN_MAX, JOINT_LIMIT_MAX_DEG, MAX_COORDINATE_M};
 use gamecraft_world::{Entity, EntityId};
 
 use crate::{DT, Sim, SimError, physics};
@@ -59,10 +79,20 @@ pub const HASH_MARK_ACTUATOR_AXES: u64 = 0xAC7A_AC7A_0A5A_0002;
 /// before it is said to be stalled: a quarter of a second.
 pub const STALL_TICKS: u16 = 15;
 
-/// How fast an actuator's estimate of its own droop follows what the last step showed (0 to
-/// 1): half of the difference each tick, so it is found in a few ticks and smooths the
-/// solver's own step-to-step jitter.
-pub const LAG_RATE: f64 = 0.5;
+/// How much of what the motor's row gives for the speed an actuator lacked last tick is
+/// added to what it pushes with from now on ([`Kept::push`]): a tenth, so the integral
+/// closes a lack in about seven ticks. The row gives the chain a tick of what it lacks at
+/// once ([`physics::JointInertia::target_scale`]); half as much again a tick (0.5 here)
+/// rings with the chain's own answer, measured on the tool-dig stick as a swing of half a
+/// degree every forty-five ticks (2026-12-21).
+pub const PUSH_RATE: f64 = 0.1;
+
+/// How many times faster what an actuator pushes with unwinds when the joint goes faster
+/// than asked than it winds when the joint is slowed: four. Wound at the same rate, the
+/// integral of a boom that swings follows the swing half a period late and grows it
+/// (measured 2026-12-21 on the tool-dig excavator: a lift of the boom left it swinging
+/// three degrees, then five, every eighty ticks).
+pub const UNWIND: f64 = 4.0;
 
 /// In how many ticks the speed asked of an actuator would close the way left to its target:
 /// a tenth of a second. One tick would stop it on its target at once, which under a load
@@ -125,8 +155,8 @@ pub struct ActuatorRead {
 }
 
 /// What the simulation keeps of an actuator from one tick to the next.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Kept {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Kept {
     /// Where it is going, from the pose the joint was made at.
     pub target: f64,
     /// The speed the simulation last asked of the joint, radians per second (metres per
@@ -136,29 +166,55 @@ pub(crate) struct Kept {
     /// ([`gamecraft_sim::physics::ACTUATOR_BAND_RADPS`]), so a joint holding still is left
     /// alone and its bodies may sleep.
     pub commanded: f64,
-    /// How much slower the joint moved last than it was asked while carrying its load,
-    /// radians per second (metres per second), as a running estimate: the library's motor is
-    /// a spring on the speed error, so under a load the joint trails the speed it is asked by
-    /// the load over the spring. It is added to every speed asked from then on (the module
-    /// docs, *How*), so the actuator moves at its speed and rests at its target whatever it
-    /// carries. Zero while it is stalled (nothing can be told then) and halved each tick it
-    /// is.
-    pub lag: f64,
+    /// What more than the chain's weight the actuator pushes against, newton-metres
+    /// (newtons), in the way it is asked: what the ground and the other joints do to it,
+    /// and what the motor's own count of the chain misses. The integral of the speed it
+    /// lacked: a tenth of what the motor's row gives for that lack ([`PUSH_RATE`]) each tick,
+    /// and asked of the motor on top of the speed and the weight
+    /// ([`Sim::command_actuator`]), so the joint moves at its speed whatever it carries,
+    /// rests at its target under it, and pushes with its limit while something holds it
+    /// (it is kept, not grown, while the motor is at its limit). Never beyond the limit.
+    pub push: f64,
+    /// What the motor must push with to hold the chain's weight against gravity,
+    /// newton-metres (newtons), as the last step left the bodies
+    /// ([`physics::Physics::joint_gravity`]): asked of the motor on top of the speed, so a
+    /// loaded joint holds from the first tick and the integral is left for what is not
+    /// weight. Not hashed: the bodies say it.
+    pub gravity: f64,
     /// Where the joint was before the last step, as the actuator counts it: what the step
     /// moved is read against it.
     pub position_before: f64,
     /// How fast the joint moved in the step before the last, radians per second (metres per
     /// second): what the last step changed its speed by is read against it.
     pub speed_before: f64,
-    /// The change of speed, radians per second per second (metres per second per second),
-    /// the joint showed at its limit while it came up to speed or slowed down toward its
-    /// target: half the last step's and half what was kept before, and never under its speed
-    /// over [`BRAKE_FLOOR_S`] (the floor only keeps a joint from being asked a crawl).
-    /// Positive infinity until it showed any; the ramp's acceleration bounds it from above
-    /// (a joint that follows its ramp can stop within it), so it is the lesser one for a
-    /// joint that showed less than its ramp at its limit. From its speed `v` it needs
-    /// `v^2 / (2 brake)` of the way to stop, and it is asked no speed it could not
-    /// stop from in the way left, less [`BRAKE_MARGIN`].
+    /// How fast the joint moved when its motor was last told its target: a change of more
+    /// than a creep since then is a disturbance (the chain's load let go or grew), and the
+    /// motor is told again.
+    pub moved_at_command: f64,
+    /// The speed the motor was last told (its target, [`Sim::command_actuator`]): the next
+    /// one is told when it differs by more than the band, so a change of the load's estimate
+    /// reaches the motor as surely as a change of the order does. Not hashed: it follows
+    /// from what is.
+    pub told: f64,
+    /// What answered the joint's motor as the last step left the bodies, kilograms square
+    /// metres (kilograms): the chain below it and what yields above it in series
+    /// ([`physics::JointInertia::effective`]), as the scale was made from.
+    pub chain: f64,
+    /// How hard the motor's row holds the speed asked of it, newton-metres per radian per
+    /// second (newtons per metre per second), as last set from the chain
+    /// ([`Sim::measure_chains`]): what the motor sags by under a load, and what the estimate
+    /// of the load is asked over.
+    pub row: f64,
+    /// How much the speed asked of the motor is scaled by so that the chain closes on it in
+    /// a tick ([`physics::JointInertia::target_scale`]).
+    pub scale: f64,
+    /// In how many ticks the speed asked closes on the target ([`APPROACH_TICKS`], longer
+    /// for a joint whose chain over many ticks outweighs what its row moves within one:
+    /// the square root of the one over the other, [`physics::JointInertia::long`] over
+    /// `effective`). What the row gives for a lack is set by the latter and cannot be
+    /// raised (the row would overshoot what it moves within a tick), so a heavier chain is
+    /// brought in on a softer curve. Not hashed: the bodies say it.
+    pub approach: f64,
     pub brake: f64,
     /// Ticks in a row it pushed at its limit without coming a creep's worth closer to its
     /// target.
@@ -178,9 +234,16 @@ impl Kept {
                 limits.map_or(f64::INFINITY, |[_, high]| high),
             ),
             commanded: 0.0,
-            lag: 0.0,
+            push: 0.0,
+            gravity: 0.0,
             position_before: 0.0,
             speed_before: 0.0,
+            moved_at_command: 0.0,
+            told: 0.0,
+            chain: 0.0,
+            row: 0.0,
+            scale: 1.0,
+            approach: APPROACH_TICKS,
             brake: f64::INFINITY,
             stall_ticks: 0,
             load: 0.0,
@@ -212,6 +275,56 @@ fn free_limits(rotary: bool) -> [f64; 2] {
         [-JOINT_LIMIT_MAX_DEG, JOINT_LIMIT_MAX_DEG]
     } else {
         [-MAX_COORDINATE_M, MAX_COORDINATE_M]
+    }
+}
+
+/// How far from exactly half a turn either way round counts as half a turn
+/// ([`way_round`]): a hundredth of a degree, the solver's own noise on a joint at rest (a
+/// hinge told to rest at -90 rests at -90.0004).
+pub const WAY_TIE_DEG: f64 = 0.01;
+
+/// The way round a hinge at `position` goes to its `target`, degrees: how far its angle
+/// grows on the way (positive, the way a positive speed turns) or shrinks (negative).
+/// Within limits no wider than a turn it is the way that stays inside them, whichever is
+/// shorter when both do; the shorter way without limits (or with wider ones), and at half a
+/// turn either way, to within [`WAY_TIE_DEG`], the way a positive speed turns. A hinge at -90
+/// ordered to 90 within -150 to 90 goes up through 0, not down into its limit; at -170
+/// ordered to 170 within -170 to 170 it goes round through 0, the long way, since the short
+/// way runs through 180. Zero for a target where the hinge is. (Found 2026-12-21 in the
+/// tool-dig scene: a bucket at -90 ordered to 90 went round the wrong way to its limit.)
+pub fn way_round(position: f64, target: f64, limits: Option<[f64; 2]>) -> f64 {
+    let ahead = wrap_deg(target - position);
+    let shorter = |ahead: f64| {
+        if ahead <= 180.0 + WAY_TIE_DEG {
+            ahead
+        } else {
+            ahead - 360.0
+        }
+    };
+    let Some([low, high]) = limits else {
+        return shorter(ahead);
+    };
+    if !low.is_finite() || !high.is_finite() || high - low >= 360.0 {
+        return shorter(ahead);
+    }
+    // The joint's angle read in the period of its limits, and kept within them for the test:
+    // a joint resting a hair beyond a limit is at it.
+    let middle = 0.5 * (low + high);
+    let rounds = ((middle - position) / 360.0).round();
+    let here = if rounds.is_finite() {
+        position + 360.0 * rounds
+    } else {
+        position
+    }
+    .clamp(low, high);
+    let up = wrap_deg(target - here);
+    let down = up - 360.0;
+    let up_inside = here + up <= high + 1.0e-9;
+    let down_inside = here + down >= low - 1.0e-9;
+    match (up_inside, down_inside) {
+        (true, false) => up,
+        (false, true) => down,
+        _ => shorter(up),
     }
 }
 
@@ -304,14 +417,171 @@ impl Sim {
         sum.clamp(-1.0, 1.0)
     }
 
+    /// The bodies a joint of entity `id` moves with its own: `id` and, in id order, every
+    /// entity with a joint whose chain of joints to its head runs through `id`
+    /// ([`gamecraft_world::limits::ACTUATOR_CHAIN_MAX`] links at most).
+    pub(crate) fn below(&self, id: EntityId) -> Vec<EntityId> {
+        let mut below = vec![id];
+        for &other in &self.joints {
+            if other == id {
+                continue;
+            }
+            let mut at = other;
+            for _ in 0..ACTUATOR_CHAIN_MAX {
+                let Some(joint) = self.world.entity(at).and_then(Entity::joint) else {
+                    break;
+                };
+                match joint.other {
+                    Some(next) => {
+                        if next == id {
+                            below.push(other);
+                            break;
+                        }
+                        at = next;
+                    }
+                    None => break,
+                }
+            }
+        }
+        below
+    }
+
+    /// The bodies that give way above the joint of entity `id`: the body it is jointed to
+    /// and every body above that, up to the head of the chain, nearest first (at most
+    /// [`ACTUATOR_CHAIN_MAX`]).
+    pub(crate) fn above(&self, id: EntityId) -> Vec<EntityId> {
+        let mut above = Vec::new();
+        let mut at = id;
+        for _ in 0..ACTUATOR_CHAIN_MAX {
+            let Some(joint) = self.world.entity(at).and_then(Entity::joint) else {
+                break;
+            };
+            match joint.other {
+                Some(next) => {
+                    above.push(next);
+                    at = next;
+                }
+                None => break,
+            }
+        }
+        above
+    }
+
+    /// Weighs what each actuator's chain does about its joint, as the last step left the
+    /// bodies, and sets its motor's row to give `own * error` and no more
+    /// ([`physics::JointInertia::row_damping`]); while nothing of the chain can move the
+    /// row keeps the damping it was made with and nothing is asked of it.
+    fn measure_chains(&mut self) {
+        let ids: Vec<EntityId> = self.actuators.keys().copied().collect();
+        for id in ids {
+            if self
+                .world
+                .entity(id)
+                .and_then(Entity::joint)
+                .and_then(|joint| joint.actuator())
+                .is_none()
+            {
+                continue;
+            }
+            let below = self.below(id);
+            let above = self.above(id);
+            let Ok(inertia) = self.physics.joint_inertias(id, &below, &above) else {
+                continue;
+            };
+            let scale = inertia.target_scale();
+            let row = inertia.row_damping();
+            let gravity = self.physics.joint_gravity(id, &below).unwrap_or(0.0);
+            let approach = if inertia.effective.is_finite() && inertia.effective > 0.0 {
+                (APPROACH_TICKS * (inertia.long / inertia.effective).sqrt()).max(APPROACH_TICKS)
+            } else {
+                APPROACH_TICKS
+            };
+            if let Some(kept) = self.actuators.get_mut(&id) {
+                kept.chain = inertia.effective;
+                kept.row = row;
+                kept.scale = scale;
+                kept.approach = approach;
+                kept.gravity = gravity;
+            }
+            // Nothing of the chain can move: the row keeps the damping it was made with.
+            if scale > 0.0
+                && let Err(why) = self.physics.set_actuator_damping(id, row)
+            {
+                self.problem(why.to_string());
+            }
+        }
+    }
+
+    /// Commands the motor of actuator `id` to take its joint to `asked`, radians per second
+    /// (metres per second). The row's impulse settles at `own * error` over the tick's
+    /// substeps and counts the joint's two bodies only; the chain beyond them turns what it
+    /// gives into a share of the speed asked, so the motor's target is the lack scaled by
+    /// the inverse of what a tick's substeps close ([`physics::JointInertia::target_scale`],
+    /// from [`Sim::measure_chains`]): the chain closes on the order within the tick, whatever
+    /// hangs beyond the joint, and the actuator pushes with its limit when its joint cannot
+    /// follow. Both bodies and every body jointed to them are woken. What the actuator moved
+    /// when told is kept, to know a disturbance from settling.
+    pub(crate) fn command_actuator(&mut self, id: EntityId, asked: f64) {
+        let Some(kept) = self.actuators.get_mut(&id) else {
+            return;
+        };
+        kept.moved_at_command = kept.speed_before;
+        let motor = Self::motor_target(kept, asked);
+        kept.told = motor;
+        if let Err(why) = self.physics.drive_joint(id, motor, true) {
+            self.problem(why.to_string());
+        }
+    }
+
+    /// The speed the motor of an actuator is told for the joint to go at `asked`: the lack
+    /// scaled by what the chain closes in a tick ([`Kept::scale`]), and what the motor sags
+    /// by under what it pushes against on top (the chain's weight and [`Kept::push`]), so
+    /// the row's output carries that from the first tick and the speed asked is left for the
+    /// speed.
+    fn motor_target(kept: &Kept, asked: f64) -> f64 {
+        let motor = kept.speed_before + kept.scale * (asked - kept.speed_before);
+        if kept.row > 0.0 {
+            motor + (kept.push + kept.gravity) / (kept.row * physics::ROW_REACH)
+        } else {
+            motor
+        }
+    }
+
+    /// Commands the actuator of `id` to hold where it is this tick: asked nothing, its
+    /// profile speed from now 0, the chain braked as any order is ([`Sim::command_actuator`]).
+    pub(crate) fn hold_actuator(&mut self, id: EntityId) {
+        if let Some(kept) = self.actuators.get_mut(&id) {
+            kept.commanded = 0.0;
+        }
+        self.command_actuator(id, 0.0);
+    }
+
+    /// The way the actuator of `id` goes to its target from where it is, as its controller
+    /// counts it: degrees of a hinge ([`way_round`]), metres of a slider. `None` for an entity
+    /// that is not an actuator or whose joint the physics holds none for.
+    pub(crate) fn actuator_way(&self, id: EntityId) -> Option<f64> {
+        let joint = self.world.entity(id)?.joint()?;
+        let actuator = joint.actuator()?;
+        let kept = self.actuators.get(&id)?;
+        let rotary = actuator.is_rotary();
+        let position = position_of(self, id, rotary)?;
+        Some(if rotary {
+            way_round(position, kept.target, joint.limits())
+        } else {
+            kept.target - position
+        })
+    }
+
     /// Before the step: each actuator's target is moved by its axis at its speed and brought
     /// within the joint's limits, and the joint is commanded the speed that closes on the
-    /// target in a tick, at most the actuator's speed. A joint the physics holds none for is
-    /// left alone until it does.
+    /// target on its profile, at most the actuator's speed, as much of it as its chain can be
+    /// asked in a tick. A joint the physics holds none for is left alone until it does; one
+    /// at rest is told again only when its speed changed since it was told (the module docs).
     pub(crate) fn drive_actuators(&mut self) {
         if self.actuators.is_empty() {
             return;
         }
+        self.measure_chains();
         let ids: Vec<EntityId> = self.actuators.keys().copied().collect();
         for id in ids {
             let Some(joint) = self.world.entity(id).and_then(Entity::joint) else {
@@ -332,9 +602,10 @@ impl Sim {
             if axis != 0.0 {
                 kept.target = (kept.target + actuator.speed() * axis * DT).clamp(low, high);
             }
-            // A hinge's angle is read -180 to 180: the target goes the short way round.
+            // A hinge goes the way that reaches its target: inside its limits, else the
+            // shorter way.
             let error = if rotary {
-                wrap_deg_signed(kept.target - position)
+                way_round(position, kept.target, joint.limits())
             } else {
                 kept.target - position
             };
@@ -353,14 +624,14 @@ impl Sim {
             // actuator's, and the droop the last steps showed on top: under a load the joint
             // trails the speed it is asked by that much, so asked for its speed and the
             // droop it moves at its speed.
-            let curve = (error / (APPROACH_TICKS * DT)).clamp(-speed, speed);
+            let curve = (error / (kept.approach * DT)).clamp(-speed, speed);
             // And no more than it can stop from in the way left: from speed `v` it needs
             // `v^2 / (2 a)` of the way for an acceleration `a` it can hold, a fifth held in
             // reserve. What it can hold is its ramp's, or less once it showed less at its
             // limit (a joint too weak to follow its ramp, coming up or slowing down).
             let capable = kept.brake.min(accel);
             let braking = (2.0 * BRAKE_MARGIN * capable * error.abs()).sqrt();
-            let wanted = curve.clamp(-braking, braking) + kept.lag;
+            let wanted = curve.clamp(-braking, braking);
             // The ramp: the speed asked moves from the last one asked by at most the
             // acceleration over a tick, up and down alike.
             let step = accel * DT;
@@ -370,17 +641,26 @@ impl Sim {
             let ramping = (wanted - kept.commanded).abs() > step;
             let asked = wanted.clamp(kept.commanded - step, kept.commanded + step);
             kept.position_before = position;
-            // The joint is told when the ramp carried the speed asked, and else only when it
-            // moved by more than the band: one holding still asks the same within it, tick
-            // after tick, and is left alone.
+            // The joint is told when the ramp carried the speed asked, when the motor's
+            // target moved by more than the band since it was told (the order's speed or the
+            // load's estimate: one holding still asks the same within it, tick after tick),
+            // and when the joint's speed changed since it was told by more than a creep: its
+            // chain was disturbed.
             let band = if rotary {
                 physics::ACTUATOR_BAND_RADPS
             } else {
                 physics::ACTUATOR_BAND_MPS
             };
-            if ramping || (asked - kept.commanded).abs() > band {
+            let creep = if rotary {
+                physics::ACTUATOR_CREEP_RADPS
+            } else {
+                physics::ACTUATOR_CREEP_MPS
+            };
+            let disturbed = (kept.speed_before - kept.moved_at_command).abs() > creep;
+            let moved_target = (Self::motor_target(kept, asked) - kept.told).abs() > band;
+            if ramping || moved_target || disturbed {
                 kept.commanded = asked;
-                let _ = self.physics.drive_joint(id, asked, true);
+                self.command_actuator(id, asked);
             }
         }
     }
@@ -415,11 +695,16 @@ impl Sim {
             if let Some(kept) = self.actuators.get_mut(&id) {
                 kept.load = load;
                 // What the step gained on the target and how much slower it was than asked (a
-                // hinge's angle is read -180 to 180): the estimate follows it while the
-                // actuator has something to say, and drains while it is stalled.
+                // hinge's angle is read -180 to 180, its way to its target as the controller
+                // counts it): the estimate follows it while the actuator has something to
+                // say, and drains while it is stalled.
                 let (gain, moved, creep_step) = if rotary {
                     let gain = wrap_deg_signed(moved - kept.position_before);
-                    let way = wrap_deg_signed(kept.target - kept.position_before);
+                    let way = way_round(
+                        kept.position_before,
+                        kept.target,
+                        joint.and_then(|joint| joint.limits()),
+                    );
                     let creep_step = rad_to_deg(physics::ACTUATOR_CREEP_RADPS) * DT;
                     (
                         if way >= 0.0 { gain } else { -gain },
@@ -465,15 +750,28 @@ impl Sim {
                 if kept.brake.is_finite() {
                     kept.brake = kept.brake.max(speed / BRAKE_FLOOR_S);
                 }
-                if saturated {
-                    kept.lag *= 1.0 - LAG_RATE;
+                // What more than its weight it pushes against: the integral of the speed it
+                // lacked, half of what the row gives for that lack a tick. Kept, not grown,
+                // while the motor is at its limit and the lack would push on the same way
+                // (nothing more can be asked of it); never beyond the limit.
+                let limit = joint
+                    .and_then(|joint| joint.actuator())
+                    .map_or(0.0, |actuator| actuator.limit());
+                let lacked = kept.commanded - moved;
+                // Faster out than in: a swing past unwinds more than a lag under a load
+                // winds, so the integral damps the chain's own motion instead of feeding it.
+                let rate = if lacked * kept.push < 0.0 {
+                    PUSH_RATE * UNWIND
                 } else {
-                    kept.lag += LAG_RATE * (kept.commanded - moved - kept.lag);
+                    PUSH_RATE
+                };
+                if !saturated || lacked * kept.push <= 0.0 {
+                    kept.push += rate * kept.row * kept.scale * lacked;
                 }
-                if !kept.lag.is_finite() {
-                    kept.lag = 0.0;
+                if !kept.push.is_finite() {
+                    kept.push = 0.0;
                 }
-                kept.lag = kept.lag.clamp(-speed, speed);
+                kept.push = kept.push.clamp(-limit, limit);
             }
         }
     }
@@ -497,6 +795,15 @@ impl Sim {
             load: kept.load,
             stalled: kept.stall_ticks >= STALL_TICKS,
         })
+    }
+
+    /// What the simulation keeps of actuator `id` ([`Kept`]): the speed last asked of it,
+    /// what it pushes with beyond the chain's weight, the curve it comes in on, the scale
+    /// of its motor's target, what it showed of its braking and how it moved when it was
+    /// last told. For traces and tests; what a game or an agent needs of it is in
+    /// [`Sim::actuator`]. None for an entity without an actuator.
+    pub fn actuator_kept(&self, id: EntityId) -> Option<Kept> {
+        self.actuators.get(&id).copied()
     }
 
     /// Every actuator of the running world, in id order.
@@ -614,7 +921,7 @@ impl Sim {
             hasher.write_u64(id.0);
             hasher.write_f64(kept.target);
             hasher.write_f64(kept.commanded);
-            hasher.write_f64(kept.lag);
+            hasher.write_f64(kept.push);
             hasher.write_u64(u64::from(kept.stall_ticks));
             match kept.brake {
                 brake if brake.is_finite() => {
