@@ -2911,7 +2911,10 @@ Later examples, each for what the first five do not test (the order follows the 
     built as far as the engine goes (step 5, part a, 2026-12-20: `examples/spoilbank`), and
     the engine work comes first, each step a capability in its general form with closed-form
     oracles. batch25 (2026-12-21) merged the engine work so far, steps 1, 3 and 4 below with
-    the felling events and the trunks that stop a round, and the pack's part a:
+    the felling events and the trunks that stop a round, and the pack's part a. batch26
+    (2026-12-21) merged the rest of the engine work approved that day: the actuators of step 2
+    (part a), the loose soil a wheel finds and the compaction it makes (step 1), and the
+    batch's fixes. The steps:
     1. ~~**Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
        the volume is carried (in a bucket, a bed) and set down as a pile that settles to its
        angle of repose; the volume taken equals the volume set down (an oracle), the change is
