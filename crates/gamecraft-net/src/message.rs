@@ -192,6 +192,13 @@ impl SoilEdit {
                 }
                 _ => return Err(malformed("an edit's `soil.gone` is not a list")),
             };
+        if !body.is_empty() {
+            let names: Vec<String> = body.keys().map(|name| format!("`{name}`")).collect();
+            return Err(malformed(format!(
+                "an edit's `soil` has fields that are not `set` or `gone`: {}",
+                names.join(", ")
+            )));
+        }
         Ok(SoilEdit { set, gone })
     }
 }
@@ -970,7 +977,9 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamecraft_world::{EntityDraft, World};
+    use std::collections::BTreeSet;
+
+    use gamecraft_world::{EntityDraft, Soil, World};
 
     fn notice() -> Notice {
         Notice {
@@ -989,6 +998,16 @@ mod tests {
             role: Some("objective".to_string()),
             shown_at_s: 2.0,
             until_s: 6.0,
+        }
+    }
+
+    fn soil_edit() -> SoilEdit {
+        SoilEdit {
+            set: vec![
+                SoilSample::new([127, 111], 0.1, 0.0, Some("sand")),
+                SoilSample::new([128, 111], 0.0, 0.25, Some("sand")).with_compacted(0.05, 0.1),
+            ],
+            gone: vec![[130, 111]],
         }
     }
 
@@ -1049,8 +1068,11 @@ mod tests {
                     ]))
                     .unwrap(),
                 }),
-                soils: None,
-                soil: None,
+                soils: Some(BTreeMap::from([(
+                    "sand".to_string(),
+                    SoilEntry::of(Soil::SAND),
+                )])),
+                soil: Some(soil_edit()),
             })),
             Message::Records(vec![(EntityId(1), Some(entity()))]),
             Message::Notice(Box::new(notice())),
@@ -1089,6 +1111,72 @@ mod tests {
                 message
             );
         }
+    }
+
+    #[test]
+    fn an_edit_of_an_older_client_carries_no_soil_and_one_of_too_many_samples_is_refused() {
+        // A message without the two fields, as a client before the soil sent one: both absent.
+        let Message::Document(edit) =
+            Message::decode(br#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": []}}"#)
+                .unwrap()
+        else {
+            panic!("not a document");
+        };
+        assert!(edit.soils.is_none() && edit.soil.is_none());
+        // The cap of the layer bounds a message: one sample more is an error that names it.
+        let too_many: Vec<Value> = (0..=MAX_SOIL_SAMPLES)
+            .map(|i| json!({"at": [i, 0], "cut_m": 0.1}))
+            .collect();
+        let text = json!({"doc": {
+            "journal": 1, "next_entity_id": 1, "entities": [],
+            "soil": {"set": too_many}
+        }})
+        .to_string();
+        match Message::decode(text.as_bytes()) {
+            Err(NetError::TooLarge { max, .. }) => assert_eq!(max, MAX_SOIL_SAMPLES),
+            other => panic!("not the cap's error: {other:?}"),
+        }
+        let gone: Vec<Value> = (0..=MAX_SOIL_SAMPLES).map(|i| json!([i, 0])).collect();
+        let text = json!({"doc": {
+            "journal": 1, "next_entity_id": 1, "entities": [],
+            "soil": {"gone": gone}
+        }})
+        .to_string();
+        match Message::decode(text.as_bytes()) {
+            Err(NetError::TooLarge { max, .. }) => assert_eq!(max, MAX_SOIL_SAMPLES),
+            other => panic!("not the cap's error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_edit_of_soil_is_cut_to_the_cells_a_seat_holds() {
+        let mut world = World::new("soil-cells", 7);
+        world.terrain = Some(gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 0.25,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+            ..gamecraft_world::Terrain::default()
+        });
+        // A block of samples four columns wide (127 to 130) and six rows (111 to 116), and
+        // two gone. Column 127 stands at x -0.25 m, in cell -1 of 8 m; columns 128 to 130 at
+        // 0 to 0.5 m, in cell 0; every row stands at z -4.25 to -3 m, in cell -1.
+        let edit = SoilEdit {
+            set: (0..24)
+                .map(|i| SoilSample::new([127 + i % 4, 111 + i / 4], 0.1, 0.0, Some("sand")))
+                .collect(),
+            gone: vec![[127, 111], [130, 116]],
+        };
+        assert_eq!(edit.len(), 26);
+        let place = |at: [u32; 2]| world.soil_sample_at(at);
+        let one = BTreeSet::from([Cell { x: 0, z: -1 }]);
+        let cut = edit.clone().in_cells(&one, 8.0, &place);
+        assert_eq!(cut.set.len(), 18, "the three columns of cell (0, -1)");
+        assert!(cut.set.iter().all(|sample| sample.at[0] >= 128));
+        assert_eq!(cut.gone, vec![[130, 116]]);
+        let both = BTreeSet::from([Cell { x: -1, z: -1 }, Cell { x: 0, z: -1 }]);
+        assert_eq!(edit.clone().in_cells(&both, 8.0, &place), edit);
+        let elsewhere = BTreeSet::from([Cell { x: 5, z: 5 }]);
+        assert!(edit.in_cells(&elsewhere, 8.0, &place).is_empty());
     }
 
     #[test]
@@ -1140,6 +1228,23 @@ mod tests {
             r#"{"resident": {"cell_m": 512, "cells": [[0]], "drop_rest": false}}"#,
             r#"{"resident": {"cell_m": 512, "cells": [[1.5, 0]], "drop_rest": false}}"#,
             r#"{"resident": {"cell_m": 512, "cells": [], "drop_rest": "yes"}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": 3}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": []}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": 3}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": 3}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": [3]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": [{"at": [1]}]}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": [{"cut_m": 0}]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [3]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1]]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1, 2, 3]]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1, "x"]]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1, -2]]}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1, 1.5]]}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": [], "other": 1}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soils": 3}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soils": {"sand": 3}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soils": {"sand": {"other": 1}}}}"#,
         ] {
             assert!(Message::decode(text.as_bytes()).is_err(), "{text}");
         }
