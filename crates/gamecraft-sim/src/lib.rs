@@ -259,6 +259,7 @@ use crate::bleed::Bleeding;
 use crate::physics::{MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, TERRAIN_FRICTION};
 use crate::treat::Treatment;
 pub mod actions;
+pub mod actuators;
 pub mod ai;
 pub mod aim;
 pub mod avoid;
@@ -325,6 +326,10 @@ pub mod wear;
 mod wetness;
 pub mod zones;
 
+pub use actuators::{
+    ActuatorRead, Assembly, CARRIED_SPEED_MAX_MPS, CARRIED_UP_MIN, HASH_MARK_ACTUATOR_AXES,
+    HASH_MARK_ACTUATORS, STALL_TICKS,
+};
 pub use ai::{Ai, CoverPhase, InCover, Knowledge};
 pub use ballistics::{
     Medium, WATER_DENSITY_KG_M3, WATER_RICOCHET_DEG, WATER_RICOCHET_TURN, WATER_SPENT_MPS,
@@ -373,8 +378,8 @@ pub use mounts::{HASH_MARK_MOUNTS, MountAim, MountAt, MountState};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
-    AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse, JointSpec,
-    JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape, Strike, Touch,
+    Actuator, AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse,
+    JointSpec, JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape, Strike, Touch,
     VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
     pedals,
 };
@@ -1724,6 +1729,14 @@ pub struct Sim {
     /// read by every tick's step, kept from one take-over to the next while the entity is
     /// still a vehicle.
     vehicle_inputs: BTreeMap<EntityId, VehicleInput>,
+    /// What each actuator of the running world keeps ([`actuators`]'s module docs): where it is
+    /// going and how long it has pushed at its limit, by entity, kept from one take-over to
+    /// the next while the joint still has one.
+    actuators: BTreeMap<EntityId, actuators::Kept>,
+    /// The axes the actuators were given by the body they hang from
+    /// ([`Sim::set_actuator_axes`]), by actuator, those that are on: read by every tick's
+    /// step, kept from one take-over to the next while the joint still has its actuator.
+    actuator_axes: BTreeMap<EntityId, f64>,
     /// The presses of the three driver's buttons made between two ticks, by sender (a
     /// vehicle or a seated driver): a button that turned on as its stored input was replaced
     /// reaches the next tick whole, even when the input is replaced again, off, before a tick
@@ -2037,6 +2050,8 @@ impl Sim {
             joints: Vec::new(),
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
+            actuators: BTreeMap::new(),
+            actuator_axes: BTreeMap::new(),
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
@@ -7925,7 +7940,9 @@ impl Sim {
         }
         let riders = self.place_character_colliders();
         self.carry_rigids();
+        self.drive_actuators();
         self.physics.step();
+        self.read_actuators();
         // What a driver seated in a vehicle asks of it adds itself to the vehicle's own input.
         let drivers = self.driver_inputs();
         let merged;
@@ -8279,6 +8296,7 @@ impl Sim {
     fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
         self.sync_rigids(before, touched);
         self.sync_joints(before, touched);
+        self.keep_actuators();
         self.sync_vehicles(touched);
         self.keep_seats(before);
         self.keep_mounts(before);
@@ -9256,6 +9274,7 @@ impl Sim {
         self.hash_rhythms(&mut hasher);
         self.hash_lamps(&mut hasher);
         self.hash_mounts(&mut hasher);
+        self.hash_actuators(&mut hasher);
         self.hash_weapons(&mut hasher);
         self.hash_kits(&mut hasher);
         self.hash_limbs(&mut hasher);
@@ -10731,10 +10750,16 @@ fn joint_spec(joint: &gamecraft_world::Joint) -> JointSpec {
             axis: revolute.axis,
             limits: limits(revolute.limits_deg),
             motor: revolute.motor.as_ref().map(motor),
+            actuator: revolute
+                .actuator
+                .map(|actuator| Actuator::rotary(actuator.max_torque_nm)),
         },
         JointKind::Prismatic(prismatic) => Link::Prismatic {
             axis: prismatic.axis,
             limits: prismatic.limits_m,
+            actuator: prismatic
+                .actuator
+                .map(|actuator| Actuator::linear(actuator.max_force_n)),
         },
         JointKind::Spherical(spherical) => Link::Spherical {
             axis: spherical.axis.unwrap_or([0.0, 1.0, 0.0]),

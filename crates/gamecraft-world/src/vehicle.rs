@@ -18,7 +18,7 @@ use crate::drivetrain::{Brakes, Drivetrain};
 use crate::error::Ctx;
 use crate::limits::{
     ANTI_ROLL_MAX_N_PER_M, FUEL_CAPACITY_MAX_L, FUEL_LEAK_DEFAULT_L_PER_S, FUEL_LEAK_MAX_L_PER_S,
-    MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_ROLE_DEFAULT, SEAT_ROLE_MAX_CHARS,
+    MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_CONTROLS_MAX, SEAT_ROLE_DEFAULT, SEAT_ROLE_MAX_CHARS,
     STEER_DAMPING_DEFAULT_NM_S, STEER_DAMPING_MAX_NM_S, STEER_DAMPING_MIN_NM_S,
     STEER_HALF_RATE_DEFAULT_MPS, STEER_HALF_RATE_MAX_MPS, STEER_HALF_RATE_MIN_MPS,
     STEER_INERTIA_DEFAULT_KG_M2, STEER_INERTIA_MAX_KG_M2, STEER_INERTIA_MIN_KG_M2,
@@ -1156,6 +1156,26 @@ pub struct Seat {
     /// rates. Left out: nobody seated here serves a weapon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mount: Option<crate::RingMount>,
+    /// The actuators the one seated here drives, and the action of its input that drives each
+    /// (`docs/design/physics.md`, *Actuators*): a control's `axis` names an action the controls
+    /// declare (`Input::actions`), and its value, -1 to 1, moves that actuator's target at its
+    /// speed. At most [`SEAT_CONTROLS_MAX`], each actuator once. Left out: none. Not written
+    /// when left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<SeatControl>,
+}
+
+/// A control of a seat: the `axis` of the occupant's input (an action a pack declares, its
+/// value -1 to 1) drives the `actuator`, a joint entity's, toward its target at its speed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeatControl {
+    /// The entity whose `joint` has the actuator, by id. It must hang from the vehicle: the
+    /// chain of the joints' `other`s from it ends at the vehicle's entity.
+    pub actuator: crate::entity::EntityId,
+    /// The name of the action whose value drives it: an action's name, as the controls declare
+    /// it (1 to 64 characters, a lowercase letter, then lowercase letters, digits and `_`).
+    pub axis: String,
 }
 
 /// How the one in a seat is posed ([`Seat::posture`]): sitting, unless the seat says it
@@ -1235,6 +1255,8 @@ struct SeatFields {
     feet: Option<[f64; 3]>,
     #[serde(default)]
     mount: Option<crate::RingMount>,
+    #[serde(default)]
+    controls: Vec<SeatControl>,
 }
 
 /// A seat's `posture` as a file gives it: `"sit"` or `"stand"`. Anything else is refused
@@ -1302,6 +1324,7 @@ impl<'de> Deserialize<'de> for Seat {
             cushion: fields.cushion,
             feet: fields.feet,
             mount: fields.mount,
+            controls: fields.controls,
         })
     }
 }
@@ -1323,6 +1346,7 @@ impl Seat {
             cushion: None,
             feet: None,
             mount: None,
+            controls: Vec::new(),
         }
     }
 
@@ -1480,6 +1504,39 @@ impl Seat {
         }
         if let Some(mount) = &self.mount {
             mount.validate(ctx, index)?;
+        }
+        if self.controls.len() > SEAT_CONTROLS_MAX {
+            return Err(ctx.invalid(
+                at("controls"),
+                format!("{} controls", self.controls.len()),
+                format!("it must hold at most {SEAT_CONTROLS_MAX} controls; give fewer"),
+            ));
+        }
+        for (place, control) in self.controls.iter().enumerate() {
+            let here = |field: &str| at(&format!("controls[{place}].{field}"));
+            if !crate::limits::is_action_name(&control.axis) {
+                return Err(ctx.invalid(
+                    here("axis"),
+                    &control.axis,
+                    "it must be 1 to 64 characters, a lowercase letter, then lowercase letters, \
+                     digits and `_`, the name of an action the controls declare",
+                ));
+            }
+            if let Some(first) = self
+                .controls
+                .iter()
+                .take(place)
+                .position(|other| other.actuator == control.actuator)
+            {
+                return Err(ctx.invalid(
+                    here("actuator"),
+                    format!("entity {}", control.actuator),
+                    format!(
+                        "this seat already drives it (controls[{first}].actuator); name each \
+                         actuator once"
+                    ),
+                ));
+            }
         }
         Ok(())
     }

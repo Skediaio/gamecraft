@@ -41,9 +41,9 @@ const VEHICLE_FIELDS: [&str; 17] = [
     "zones",
     "sound",
 ];
-const SEAT_FIELDS: [&str; 13] = [
+const SEAT_FIELDS: [&str; 14] = [
     "id", "role", "position", "exit", "yaw_deg", "camera", "eye", "door", "weapons", "posture",
-    "cushion", "feet", "mount",
+    "cushion", "feet", "mount", "controls",
 ];
 
 /// The command's id.
@@ -711,7 +711,8 @@ mod tests {
             "eye": [0.0, 1.2, 0.0], "door": false, "weapons": false,
             "cushion": [0.4, 0.5, 0.2], "feet": [0.4, 0.1, -0.3],
             "mount": {"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.1, 0.2],
-                      "muzzle": [0.0, 1.2, -0.8], "launcher": {}}
+                      "muzzle": [0.0, 1.2, -0.8], "launcher": {}},
+            "controls": [{"actuator": 3, "axis": "boom_up"}]
         });
         // A seat whose occupant stands has no cushion: its `posture` is written by a second.
         let standing = json!({

@@ -28,6 +28,7 @@ milestone below has a *Done when*. The order:
    since 2026-12-05).
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
+   Next among them: **Spoilbank** (2026-12-20), heavy machinery on ground that can be moved.
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
 3. **M9, many players**: the model is decided and its first four steps built (2026-12-09);
    then the six other steps of `design/networking.md`, proven by the networked example. For
@@ -2838,23 +2839,51 @@ Later examples, each for what the first five do not test (the order follows the 
     relay* and *Two seats on this machine*, a HUD in `en` and `nl-BE`, eight sounds; the agents'
     round (3 to 1 at 23 s) to one state hash natively, as wasm and over a lossy relay; stills
     with the HUD looked at.
-12. **Spoilbank**, a game of digging and heaping: a tool takes ground away, a wagon carries
-    it and a heap grows where it is tipped, in three steps. **Step 1, ground that can be moved,
-    done 2026-12-20** (`design/soil.md`): a soil layer of the document (per sample how deep the
-    firm ground was cut and how high loose soil lies on it), six soils and a world's own, a
-    `load` component, `soil.take`, `soil.put`, `soil.settle`, `soil.define`, `soil.forget`,
-    `soil.inspect` and `query.soil`; a heap settles to its angle of repose by a deterministic
-    slump pass that runs where the terrain is cut, into it and at its edge; the volume taken
-    is the volume set down, the ground is rebuilt in the tiles that changed, on a running
-    world too, and the `soil-dig-dump` scenario hashes alike natively and as wasm. The
-    follow-up of 2026-12-20 redraws a dig per chunk: the terrain chunks over the changed
-    samples and a ring round them, their road chunks and the apron where it is touched, are
-    replaced in place and the rest of the scene stays (a bite on the 400 m site is 1 chunk and
-    8,192 triangles where a whole build is 17 and 89,600; counted by the renderer). The
-    terrain collider per tile was tried the same day and not taken: characters are pushed
-    differently across a tile's border and the pinned hashes move (`design/soil.md`). Step 2
-    is the tools (a blade that cuts by `cut_resistance_mpa`, a bucket an agent fills); step 3
-    is water that runs and wets the ground.
+12. **Spoilbank**, a heavy-machinery sandbox (the developer, 2026-12-20): a small quarry and a
+    building site where one to four players take jobs (dig a trench, level a pad, fill a hollow,
+    haul gravel to a crusher), earn money and buy better machines: a wheel loader, a dumper, an
+    excavator and a dozer. The ground stays as the players leave it. An original game of our own,
+    its name, look, map and machines ours. Tests ground that is moved, machines with working
+    tools, water that runs and saving a changed world. Not built yet. The engine work comes
+    first, each step a capability in its general form with closed-form oracles:
+    1. **Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
+       the volume is carried (in a bucket, a bed) and set down as a pile that settles to its
+       angle of repose; the volume taken equals the volume set down (an oracle), the change is
+       an edit of the document so a saved world keeps it, and it stays deterministic and equal
+       natively and in wasm. Soil types as data (density, angle of repose, how hard a blade
+       bites), layered as the painted material layers are.
+       **Done 2026-12-20** (`design/soil.md`): a soil layer of the document (per sample how
+       deep the firm ground was cut and how high loose soil lies on it), six soils and a world's
+       own, a `load` component, `soil.take`, `soil.put`, `soil.settle`, `soil.define`, `soil.forget`,
+       `soil.inspect` and `query.soil`; a heap settles to its angle of repose by a deterministic
+       slump pass that runs where the terrain is cut, into it and at its edge; the volume taken
+       is the volume set down, the ground is rebuilt in the tiles that changed, on a running
+       world too, and the `soil-dig-dump` scenario hashes alike natively and as wasm. The
+       follow-up of 2026-12-20 redraws a dig per chunk: the terrain chunks over the changed
+       samples and a ring round them, their road chunks and the apron where it is touched, are
+       replaced in place and the rest of the scene stays (a bite on the 400 m site is 1 chunk and
+       8,192 triangles where a whole build is 17 and 89,600; counted by the renderer). The
+       terrain collider per tile was tried the same day and not taken: characters are pushed
+       differently across a tile's border and the pinned hashes move (`design/soil.md`).
+    2. **Machines with working tools** (M4): hydraulic joints driven by input (an excavator's
+       boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
+       joints and vehicles that exist, the tool's contact with the ground calling step 1, and
+       the load's mass on the vehicle's dynamics. **Part a done 2026-12-20**
+       (`design/physics.md`, *Actuators*): an actuator on a hinge or a slider
+       (`{speed_dps, max_torque_nm}`, `{speed_mps, max_force_n}`), driven toward its target by
+       `sim.input` (`targets`, `axes`) and by a seat's `controls`; it reaches its target at its
+       speed and stops there without swinging past, stops at its limits, holds under its load
+       and stalls above it, and what it carries is read back in `joint.inspect`,
+       `vehicle.inspect`, `sim.state` and `body.assembly` (a vehicle's mass and centre of mass
+       follow its tools). The `hydraulics` scenario (an excavator that swings its arm round and
+       lifts a crate, a dumper that tips one out at `tan phi = mu`, a loader, a dozer, a crane
+       that stalls) hashes alike natively and as wasm. **Part b**, after step 1: the tool's
+       contact with the ground.
+    3. **Water that runs** (M3): water that flows downhill over the terrain into puddles and
+       ponds and wets the ground, which changes grip (the surfaces table) and how soil behaves.
+    4. **Felling and breaking** (M4): a tree that is cut falls as a body; a rock broken into
+       pieces.
+    5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and

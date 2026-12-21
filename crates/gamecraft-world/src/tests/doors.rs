@@ -44,6 +44,7 @@ fn joint() -> Joint {
         axis: [0.0, 1.0, 0.0],
         limits_deg: Some([0.0, 90.0]),
         motor: None,
+        actuator: None,
     }))
 }
 

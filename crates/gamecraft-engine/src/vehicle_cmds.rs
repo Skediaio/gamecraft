@@ -24,7 +24,7 @@ use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, nearest, param, spec};
 use gamecraft_math::rad_to_deg;
 use gamecraft_world::limits::{VEHICLE_ENTER_REACH_DEFAULT_M, VEHICLE_ENTER_REACH_MAX_M};
-use gamecraft_world::{AntiRollBar, Component, EntityId, Vehicle, VehicleZone, Wheel};
+use gamecraft_world::{AntiRollBar, Component, EntityId, Vehicle, VehicleZone, Wheel, World};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -468,8 +468,13 @@ fn wheel_of(value: &Value, index: usize) -> Result<Wheel, CommandError> {
 }
 
 /// The vehicle the parameters say, on top of `was` (the entity's vehicle, when it has one):
-/// a field left out keeps its value; `wheels` replaces the whole list.
-fn vehicle_of(p: &Params<'_>, was: Option<&Vehicle>) -> Result<Vehicle, CommandError> {
+/// a field left out keeps its value; `wheels` replaces the whole list. A seat's `controls`
+/// may name their actuators by name, resolved against `world`.
+fn vehicle_of(
+    p: &Params<'_>,
+    was: Option<&Vehicle>,
+    world: &World,
+) -> Result<Vehicle, CommandError> {
     let mut vehicle = was.cloned().unwrap_or_default();
     if let Some(wheels) = wheels_of(p)? {
         vehicle.wheels = wheels;
@@ -489,7 +494,7 @@ fn vehicle_of(p: &Params<'_>, was: Option<&Vehicle>) -> Result<Vehicle, CommandE
     if let Some(v) = p.f64("drag")? {
         vehicle.drag = v;
     }
-    if let Some(seats) = seats_of(p)? {
+    if let Some(seats) = seats_of(p, world)? {
         vehicle.seats = seats;
     }
     if let Some(v) = p.f64("enter_reach_m")? {
@@ -766,7 +771,7 @@ fn add_spec() -> CommandSpec {
 
 fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let id = entity_of(&p, &edit.world)?;
-    let vehicle = vehicle_of(&p, None)?;
+    let vehicle = vehicle_of(&p, None, &edit.world)?;
     let shown = vehicle_json(&vehicle);
     match edit.world.entity_mut(id) {
         Some(entity) => entity.set_component(Component::Vehicle(vehicle)),
@@ -853,7 +858,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             "entity {id} has no vehicle to set; give it one with vehicle.add"
         )));
     };
-    let vehicle = vehicle_of(&p, Some(&was))?;
+    let vehicle = vehicle_of(&p, Some(&was), &edit.world)?;
     let shown = vehicle_json(&vehicle);
     match edit.world.entity_mut(id) {
         Some(entity) => entity.set_component(Component::Vehicle(vehicle)),
@@ -1016,7 +1021,13 @@ fn inspect_spec() -> CommandSpec {
          engine zone is at no health or a tank is empty), and its `zones`: each by `name`, what \
          it is for (`part`), whether a round goes on into it (`hollow`), its `health` and \
          `health_max`, and for a tank its `fuel_l` left and `leaked_l`. Before the first step \
-         the wheels are not on the ground.",
+         the wheels are not on the ground. Its `actuators`, the joints below it driven toward a \
+         target by input (design/physics.md, *Actuators*): each where it is, where it is \
+         going, how hard it pushed in the last step and whether it is stalled; `[]` without \
+         one. And its `assembly`: the vehicle with every body jointed below it and what it \
+         carries, as the last step left them, its `mass_kg` and its `centre_of_mass`, with the \
+         `parts` and the bodies `carried` (`design/physics.md`, *Actuators*). Each seat's \
+         `controls`: the actuators its occupant's actions drive, `{actuator, axis}` pairs.",
         vec![param("entity", T::Entity, "The vehicle: its id or name.").required()],
         "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, steer_deg, drivetrain: null | \
          {engine_rpm, engine_torque_nm, gear, gears, automatic, shifting, clutch, \
@@ -1029,8 +1040,9 @@ fn inspect_spec() -> CommandSpec {
          drive_torque_nm, brake_torque_nm, tyre_deflection_m, \
          tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim, sinkage_m, \
          rut_depth_m, compaction_n, ground_pressure_pa, soil_friction, aligning_torque_nm}], \
-         seats: [{id, role, weapons, occupant, eye_m, mount}], zones: [{name, part, hollow, health, health_max, fuel_l, \
-         leaked_l}], engine_runs, enter_reach_m, enter_prompt}",
+         seats: [{id, role, weapons, occupant, eye_m, mount, controls: [{actuator, axis}]}], zones: [{name, part, hollow, health, health_max, fuel_l, \
+         leaked_l}], engine_runs, enter_reach_m, enter_prompt, actuators: [{ACTUATOR_DOC}], \
+         assembly: null | {parts, mass_kg, centre_of_mass, carried, carried_kg}}",
         json!({"entity": "Crate"}),
     )
     .play()
@@ -1182,9 +1194,18 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
                     .flatten()
                     .and_then(|who| sim.eye(who)),
                 "mount": mount,
+                "controls": seat
+                    .controls
+                    .iter()
+                    .map(|control| json!({"actuator": control.actuator.0, "axis": control.axis}))
+                    .collect::<Vec<_>>(),
             })
         })
         .collect();
+    // The actuators below it and what it hangs together with (`design/physics.md`,
+    // *Actuators*).
+    let actuators = crate::actuator_cmds::actuators_json(sim, id);
+    let assembly = crate::actuator_cmds::assembly_json(sim, id);
     Ok(json!({
         "entity": id.0,
         "speed_mps": state.speed_mps,
@@ -1202,5 +1223,7 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "engine_runs": sim.engine_runs(id),
         "enter_reach_m": component.map(|v| v.enter_reach_m),
         "enter_prompt": component.map(|v| v.enter_prompt.as_str()),
+        "actuators": actuators,
+        "assembly": assembly,
     }))
 }

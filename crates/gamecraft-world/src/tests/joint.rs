@@ -43,6 +43,7 @@ fn hinge(other: Option<EntityId>) -> Joint {
             axis: [0.0, 1.0, 0.0],
             limits_deg: Some([0.0, 90.0]),
             motor: None,
+            actuator: None,
         }))
     }
 }
@@ -76,6 +77,7 @@ fn a_joint_is_read_and_written_like_every_component() {
                             target_dps: 45.0,
                             max_torque_nm: 20.0,
                         }),
+                        actuator: None,
                     }),
                     EntityId(7),
                 )
@@ -86,6 +88,7 @@ fn a_joint_is_read_and_written_like_every_component() {
             Component::Joint(Joint::to_world(JointKind::Prismatic(Prismatic {
                 axis: [0.0, 0.0, -1.0],
                 limits_m: Some([0.0, 0.6]),
+                actuator: None,
             }))),
             r#"{"type":"joint","kind":"prismatic","axis":[0.0,0.0,-1.0],"limits_m":[0.0,0.6],"other":null,"other_anchor":null}"#,
         ),
@@ -167,11 +170,13 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
         axis: [0.0, 2.0, 0.0],
         limits_deg: None,
         motor: None,
+        actuator: None,
     })));
     assert!(e.contains("joint.axis") && e.contains("[0, 1, 0]"), "{e}");
     let e = check(Joint::to_world(JointKind::Prismatic(Prismatic {
         axis: [0.0, 0.0, 0.0],
         limits_m: None,
+        actuator: None,
     })));
     assert!(
         e.contains("joint.axis") && e.contains("this one is 0 long"),
@@ -180,6 +185,7 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
     let e = check(Joint::to_world(JointKind::Prismatic(Prismatic {
         axis: [f64::NAN, 0.0, 1.0],
         limits_m: None,
+        actuator: None,
     })));
     assert!(e.contains("joint.axis[0]"), "{e}");
     // Limits: out of range, the wrong way round, wider than a turn.
@@ -194,12 +200,14 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
             axis: [0.0, 1.0, 0.0],
             limits_deg: Some(limits),
             motor: None,
+            actuator: None,
         })));
         assert!(e.contains(needle), "{limits:?}: {e}");
     }
     let e = check(Joint::to_world(JointKind::Prismatic(Prismatic {
         axis: [0.0, 1.0, 0.0],
         limits_m: Some([0.5, 0.5]),
+        actuator: None,
     })));
     assert!(e.contains("joint.limits_m[1]"), "{e}");
     // A motor: the speed and the torque within their ranges.
@@ -221,6 +229,7 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
             axis: [0.0, 1.0, 0.0],
             limits_deg: None,
             motor: Some(motor),
+            actuator: None,
         })));
         assert!(
             e.contains("joint.motor.target_dps") || e.contains("joint.motor.max_torque_nm"),
@@ -269,6 +278,7 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
                 target_dps: -2700.0,
                 max_torque_nm: 1.0e9,
             }),
+            actuator: None,
         })),
         Joint::to_world(JointKind::Spherical(Spherical {
             cone_deg: Some(0.0),
@@ -383,5 +393,149 @@ fn removing_an_entity_takes_the_joints_to_it_along() {
         .set_component(Component::Joint(hinge(Some(frame))));
     w.remove_entities(&[frame]);
     assert!(w.entity(door).unwrap().joint().is_none());
+    w.validate().unwrap();
+}
+
+#[test]
+fn an_actuator_ramps_to_its_speed_in_half_a_second_unless_it_is_given_an_acceleration() {
+    use crate::joint::{Actuator, LinearActuator, RotaryActuator};
+    use crate::limits::{
+        ACTUATOR_RAMP_S, JOINT_ACTUATOR_ACCEL_MAX_DPS2, JOINT_ACTUATOR_ACCEL_MAX_MPS2,
+    };
+    // Left out, it reaches its speed in half a second: twice its speed, in degrees (metres)
+    // per second squared.
+    let ramped = RotaryActuator {
+        speed_dps: 30.0,
+        max_torque_nm: 6000.0,
+        accel_dps2: None,
+    };
+    assert!((ACTUATOR_RAMP_S - 0.5).abs() < 1e-9);
+    assert_eq!(ramped.accel(), 60.0);
+    assert_eq!(Actuator::Rotary(ramped).accel(), 60.0);
+    let given = RotaryActuator {
+        accel_dps2: Some(20.0),
+        ..ramped
+    };
+    assert_eq!(given.accel(), 20.0);
+    let slider = LinearActuator {
+        speed_mps: 0.5,
+        max_force_n: 2000.0,
+        accel_mps2: None,
+    };
+    assert_eq!(slider.accel(), 1.0);
+    assert_eq!(
+        Actuator::Linear(LinearActuator {
+            accel_mps2: Some(0.25),
+            ..slider
+        })
+        .accel(),
+        0.25
+    );
+    // Written only when it is set, and read back from either.
+    let plain = r#"{"speed_dps":30.0,"max_torque_nm":6000.0}"#;
+    assert_eq!(serde_json::to_string(&ramped).unwrap(), plain);
+    assert_eq!(
+        serde_json::from_str::<RotaryActuator>(plain).unwrap(),
+        ramped
+    );
+    let set = r#"{"speed_dps":30.0,"max_torque_nm":6000.0,"accel_dps2":20.0}"#;
+    assert_eq!(serde_json::to_string(&given).unwrap(), set);
+    assert_eq!(serde_json::from_str::<RotaryActuator>(set).unwrap(), given);
+    assert_eq!(
+        serde_json::to_string(&Actuator::Linear(LinearActuator {
+            accel_mps2: Some(0.25),
+            ..slider
+        }))
+        .unwrap(),
+        r#"{"speed_mps":0.5,"max_force_n":2000.0,"accel_mps2":0.25}"#
+    );
+    // The acceleration's field is the kind's own.
+    let e = serde_json::from_str::<RotaryActuator>(
+        r#"{"speed_dps":30.0,"max_torque_nm":6000.0,"accel_mps2":20}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("unknown field") && e.contains("accel_mps2"),
+        "{e}"
+    );
+    // Out of range: the field is named, with what it must be.
+    let (mut w, _, _) = two_bodies();
+    for (accelerations, needle, rule) in [
+        (Some(0.0), "joint.actuator.accel_dps2", "above 0"),
+        (Some(-60.0), "joint.actuator.accel_dps2", "above 0"),
+        (Some(f64::NAN), "joint.actuator.accel_dps2", "above 0"),
+        (
+            Some(JOINT_ACTUATOR_ACCEL_MAX_DPS2 * 1.01),
+            "joint.actuator.accel_dps2",
+            "at most",
+        ),
+    ] {
+        w.entity_mut(EntityId(1))
+            .unwrap()
+            .set_component(Component::Joint(Joint::to_world(JointKind::Revolute(
+                Revolute {
+                    axis: [0.0, 0.0, 1.0],
+                    limits_deg: None,
+                    motor: None,
+                    actuator: accelerations.map(|accel_dps2| RotaryActuator {
+                        speed_dps: 30.0,
+                        max_torque_nm: 6000.0,
+                        accel_dps2: Some(accel_dps2),
+                    }),
+                },
+            ))));
+        let e = w.validate().unwrap_err().to_string();
+        assert!(
+            e.contains(needle) && e.contains(rule),
+            "{accelerations:?}: {e}"
+        );
+    }
+    // The top of the range is the edge, and is taken: its speed in a tick.
+    w.entity_mut(EntityId(1))
+        .unwrap()
+        .set_component(Component::Joint(Joint::to_world(JointKind::Revolute(
+            Revolute {
+                axis: [0.0, 0.0, 1.0],
+                limits_deg: None,
+                motor: None,
+                actuator: Some(RotaryActuator {
+                    accel_dps2: Some(JOINT_ACTUATOR_ACCEL_MAX_DPS2),
+                    ..ramped
+                }),
+            },
+        ))));
+    w.validate().unwrap();
+    // A slider's, likewise.
+    w.entity_mut(EntityId(1))
+        .unwrap()
+        .set_component(Component::Joint(Joint::to_world(JointKind::Prismatic(
+            Prismatic {
+                axis: [0.0, 1.0, 0.0],
+                limits_m: None,
+                actuator: Some(LinearActuator {
+                    speed_mps: 0.5,
+                    max_force_n: 2000.0,
+                    accel_mps2: Some(JOINT_ACTUATOR_ACCEL_MAX_MPS2 + 1.0),
+                }),
+            },
+        ))));
+    let e = w.validate().unwrap_err().to_string();
+    assert!(
+        e.contains("joint.actuator.accel_mps2") && e.contains("at most"),
+        "{e}"
+    );
+    w.entity_mut(EntityId(1))
+        .unwrap()
+        .set_component(Component::Joint(Joint::to_world(JointKind::Prismatic(
+            Prismatic {
+                axis: [0.0, 1.0, 0.0],
+                limits_m: None,
+                actuator: Some(LinearActuator {
+                    accel_mps2: Some(JOINT_ACTUATOR_ACCEL_MAX_MPS2),
+                    ..slider
+                }),
+            },
+        ))));
     w.validate().unwrap();
 }

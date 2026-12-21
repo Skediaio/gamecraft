@@ -216,6 +216,7 @@ fn a_joint_and_the_casts_of_a_vehicles_wheels_are_counted() {
                         axis: [0.0, 1.0, 0.0],
                         limits_deg: None,
                         motor: None,
+                        actuator: None,
                     }))
                 }),
             ],

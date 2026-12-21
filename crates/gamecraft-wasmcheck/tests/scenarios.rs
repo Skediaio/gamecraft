@@ -110,6 +110,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-seats",
             "vehicle-slope",
             "ring-mount",
+            "hydraulics",
             "vehicle-drivetrain",
             "vehicle-soft-ground",
             "vehicle-damage",
@@ -4169,4 +4170,122 @@ fn the_soil_scenario_hashes_the_moved_ground_the_answers_the_document_and_the_cr
         }
         panic!("golden hash changed; pins: [\n{pins}]");
     }
+}
+
+/// The hydraulics scene's (`hydraulics`) checkpoints: tick 0, every 60 ticks and every
+/// mark of its orders.
+const HYDRAULICS_HASHES: usize = 45;
+
+/// The native hashes of the hydraulics scene (`hydraulics`), pinned 2026-12-21 with the
+/// scene: an excavator's slewing ring, boom, stick and bucket, a dumper's bed, a loader's
+/// arms and shovel, a dozer's blade arm and a crane's jib, driven by `sim.input`'s `targets`
+/// on joints whose actuators ramp their speed (half a second to it).
+const HYDRAULICS_PINS: [&str; HYDRAULICS_HASHES] = [
+    "69bc48b374f96927",
+    "f2d297a1f5c90e6e",
+    "13fe8deeddc282b3",
+    "a5ba42e7ed19df34",
+    "6fc43e07593db3a3",
+    "78f529b5b71acb0a",
+    "796aafc30c7ccc81",
+    "0ee7aa3fcb6aa02d",
+    "f5cc9763296a735d",
+    "49a7e513b7958d36",
+    "e5539f9ea752bc89",
+    "2ddebfcf765b6203",
+    "e6d931112e6736e1",
+    "ee028084451ef38a",
+    "949f3d605cbc0b57",
+    "0d98872eb1770347",
+    "0d98872eb1770347",
+    "018b620580127893",
+    "f7b769dff5d7c1d4",
+    "f7b769dff5d7c1d4",
+    "7a0ea416e165bf78",
+    "3d9a5687606faffe",
+    "0ecb6321ee7f8e2f",
+    "68bb9c72a53f6b35",
+    "68bb9c72a53f6b35",
+    "4da9e8d0c8a04105",
+    "7e3ea2e9a4f06774",
+    "adc6b7ce219d088c",
+    "1e42a8b2b3cf7e9a",
+    "bad1f143d4c027a8",
+    "bad1f143d4c027a8",
+    "ca84011c5b0c5d90",
+    "d8d018231bfd4ef1",
+    "505cd04d6b8d5abc",
+    "4aa3883936e321b6",
+    "4aa3883936e321b6",
+    "abe5d7581f2f5bdf",
+    "6621de72f008869a",
+    "758874593f96d7b3",
+    "3d7ac43be7c182a9",
+    "3d7ac43be7c182a9",
+    "bfc5c5f0fdca5d65",
+    "22d1045e38f0af4f",
+    "22d1045e38f0af4f",
+    "9741e173ab3cda3d",
+];
+
+/// The hydraulics scene (`hydraulics`, `docs/design/physics.md`, *Actuators*). The scenario
+/// itself checks that every actuator reached its target, that the dumper's crate stays at 20
+/// degrees and slides off at 40, that the crane stalls and that each assembly weighs what it
+/// should (a failure there is `outcome`'s); here the bits are pinned.
+#[test]
+fn the_hydraulics_scene_hashes_are_pinned() {
+    let o = outcome("hydraulics");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "excavator ordered",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "tick 240",
+            "ring swung",
+            "boom ordered",
+            "tick 300",
+            "tick 360",
+            "tick 420",
+            "boom raised",
+            "stick ordered",
+            "tick 480",
+            "tick 540",
+            "tick 600",
+            "excavator raised",
+            "tick 660",
+            "tick 720",
+            "excavator held",
+            "dumper to 20",
+            "tick 780",
+            "tick 840",
+            "tick 900",
+            "dumper at 20",
+            "dumper to 40",
+            "tick 960",
+            "tick 1020",
+            "tick 1080",
+            "tick 1140",
+            "dumper tipped",
+            "loader ordered",
+            "tick 1200",
+            "tick 1260",
+            "tick 1320",
+            "loader raised",
+            "dozer ordered",
+            "tick 1380",
+            "tick 1440",
+            "tick 1500",
+            "blade lifted",
+            "crane ordered",
+            "tick 1560",
+            "crane stalled",
+            "tick 1620",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got.len(), HYDRAULICS_HASHES, "{got:#?}");
+    assert_eq!(got, HYDRAULICS_PINS, "golden hash changed: {got:#?}");
 }

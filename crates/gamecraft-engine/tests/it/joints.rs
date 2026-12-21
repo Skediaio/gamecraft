@@ -104,6 +104,7 @@ fn joint_add_set_and_remove_are_edits_of_the_document() {
                 "limits_deg": [0, 90],
                 "limits_m": Value::Null,
                 "motor": {"target_dps": 45, "max_torque_nm": 30},
+                "actuator": Value::Null,
                 "cone_deg": Value::Null,
                 "min_m": Value::Null,
                 "max_m": Value::Null,
@@ -136,7 +137,7 @@ fn joint_add_set_and_remove_are_edits_of_the_document() {
     assert!(
         same(
             &answer["joint"],
-            &json!({"kind": "revolute", "other": null, "anchor": [-0.5, 0, 0], "other_anchor": null, "axis": [0, 1, 0], "limits_deg": null, "limits_m": null, "motor": {"target_dps": 45, "max_torque_nm": 30}, "cone_deg": null, "min_m": null, "max_m": null})
+            &json!({"kind": "revolute", "other": null, "anchor": [-0.5, 0, 0], "other_anchor": null, "axis": [0, 1, 0], "limits_deg": null, "limits_m": null, "motor": {"target_dps": 45, "max_torque_nm": 30}, "actuator": null, "cone_deg": null, "min_m": null, "max_m": null})
         ),
         "{}",
         answer["joint"]
@@ -150,7 +151,7 @@ fn joint_add_set_and_remove_are_edits_of_the_document() {
     assert!(
         same(
             &answer["joint"],
-            &json!({"kind": "distance", "other": null, "anchor": [-0.5, 0, 0], "other_anchor": null, "axis": null, "limits_deg": null, "limits_m": null, "motor": null, "cone_deg": null, "min_m": null, "max_m": 3})
+            &json!({"kind": "distance", "other": null, "anchor": [-0.5, 0, 0], "other_anchor": null, "axis": null, "limits_deg": null, "limits_m": null, "motor": null, "actuator": null, "cone_deg": null, "min_m": null, "max_m": 3})
         ),
         "{}",
         answer["joint"]
@@ -161,7 +162,7 @@ fn joint_add_set_and_remove_are_edits_of_the_document() {
     assert!(
         same(
             &answer["joint"],
-            &json!({"kind": "fixed", "other": null, "anchor": [-0.5, 0, 0], "other_anchor": null, "axis": null, "limits_deg": null, "limits_m": null, "motor": null, "cone_deg": null, "min_m": null, "max_m": null})
+            &json!({"kind": "fixed", "other": null, "anchor": [-0.5, 0, 0], "other_anchor": null, "axis": null, "limits_deg": null, "limits_m": null, "motor": null, "actuator": null, "cone_deg": null, "min_m": null, "max_m": null})
         ),
         "{}",
         answer["joint"]
@@ -209,7 +210,8 @@ fn the_catalog_documents_the_joint() {
             "other_anchor",
             "axis",
             "limits_deg",
-            "motor"
+            "motor",
+            "actuator"
         ]
     );
     assert!(joint["summary"].as_str().unwrap().contains("joint.inspect"));
