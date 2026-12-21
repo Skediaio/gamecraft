@@ -368,10 +368,11 @@ fn spoilbank_hud_shows_the_money_the_job_the_load_and_the_paid_card() {
         "0 of 6 m³ at the crusher",
         "{playing}"
     );
-    // Parked, the loader's speed is a rounding of zero (its sign is not looked at).
+    // Parked, the loader's speed is a rounding of zero: the HUD says so without a sign
+    // (it read "-0 km/h" before the HUD dropped the sign of a zero).
     let (speed, speed_text) = widget(&playing, "vehicle.speed_kmh");
     assert!(speed.as_f64().unwrap().abs() < 0.5, "{playing}");
-    assert!(speed_text.ends_with(" km/h"), "{speed_text}");
+    assert_eq!(speed_text, "0 km/h", "{playing}");
     assert_eq!(
         widget(&playing, "sb.hud_load").1,
         "On board: 0 m³",

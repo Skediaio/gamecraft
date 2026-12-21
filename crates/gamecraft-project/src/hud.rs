@@ -2090,16 +2090,19 @@ pub struct Shown {
 }
 
 /// The value as a sentence says it: text as it is, a whole number without decimals, a number
-/// with at most two, a boolean as `true` or `false`; nothing for `null`.
+/// with at most two, a boolean as `true` or `false`; nothing for `null`. A number that rounds
+/// to zero has no sign.
 pub fn display(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => match n.as_f64() {
-            Some(f) if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 => format!("{f:.0}"),
+            Some(f) if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 => {
+                unsigned_zero(format!("{f:.0}"))
+            }
             Some(f) if f.is_finite() => {
                 let text = format!("{f:.2}");
-                text.trim_end_matches('0').trim_end_matches('.').to_string()
+                unsigned_zero(text.trim_end_matches('0').trim_end_matches('.').to_string())
             }
             _ => String::new(),
         },
@@ -2107,9 +2110,21 @@ pub fn display(value: &Value) -> String {
     }
 }
 
+/// A formatted number without the sign of a zero: `-0`, `-0.0` and `-0.00` read `0`, `0.0`
+/// and `0.00` (a parked vehicle's speed is -2e-10 m/s, and its HUD said "-0 km/h"); every
+/// other text is as it was.
+pub(crate) fn unsigned_zero(text: String) -> String {
+    match text.strip_prefix('-') {
+        Some(rest) if !rest.is_empty() && rest.bytes().all(|b| b == b'0' || b == b'.') => {
+            rest.to_string()
+        }
+        _ => text,
+    }
+}
+
 /// `format` with `value` put in: `{}` as it reads, `{upper}` in capitals, `{N}` a number with
 /// N decimals (as it reads for any other value), `{binding.name}` the value of another binding;
-/// `{{` and `}}` are the braces themselves.
+/// `{{` and `}}` are the braces themselves. A number that rounds to zero has no sign.
 pub fn apply_format(format: &str, value: &Value, lookup: &dyn Fn(&str) -> Value) -> String {
     let mut out = String::new();
     let mut rest = format;
@@ -2128,7 +2143,10 @@ pub fn apply_format(format: &str, value: &Value, lookup: &dyn Fn(&str) -> Value)
                 other if binding_kind(other).is_some() => out.push_str(&display(&lookup(other))),
                 _ => match (name.parse::<usize>(), value.as_f64()) {
                     (Ok(decimals), Some(n)) if n.is_finite() => {
-                        out.push_str(&format!("{n:.*}", decimals.min(MAX_DECIMALS)));
+                        out.push_str(&unsigned_zero(format!(
+                            "{n:.*}",
+                            decimals.min(MAX_DECIMALS)
+                        )));
                     }
                     _ => out.push_str(&display(value)),
                 },
@@ -2996,6 +3014,40 @@ mod tests {
         assert_eq!(display(&json!(12.0)), "12");
         assert_eq!(display(&json!(true)), "true");
         assert_eq!(display(&Value::Null), "");
+    }
+
+    /// A number that rounds to zero has no sign: a parked vehicle reads a speed of -2e-10,
+    /// and the HUD said "-0 km/h" (the dashboard of the engine and a pack's own alike) until
+    /// the first metre was driven. What does not round to zero keeps its sign.
+    #[test]
+    fn a_number_that_rounds_to_zero_has_no_sign() {
+        for (format, value, expected) in [
+            ("{0} km/h", json!(-2.2e-10), "0 km/h"),
+            ("{0} km/h", json!(0.0), "0 km/h"),
+            ("{0} km/h", json!(-0.0), "0 km/h"),
+            ("{2}", json!(-0.004), "0.00"),
+            ("{1}", json!(-0.04), "0.0"),
+            ("{}", json!(-2.2e-10), "0"),
+            ("{}", json!(-0.004), "0"),
+        ] {
+            assert_eq!(
+                apply_format(format, &value, &|_| Value::Null),
+                expected,
+                "{format} of {value}"
+            );
+        }
+        assert_eq!(display(&json!(-0.0)), "0");
+        assert_eq!(display(&json!(-0.004)), "0");
+        // What does not round to zero keeps its sign.
+        assert_eq!(
+            apply_format("{0} km/h", &json!(-3.0), &|_| Value::Null),
+            "-3 km/h"
+        );
+        assert_eq!(apply_format("{1}", &json!(-0.06), &|_| Value::Null), "-0.1");
+        assert_eq!(display(&json!(-0.5)), "-0.5");
+        assert_eq!(display(&json!(-12.0)), "-12");
+        // Text is text.
+        assert_eq!(display(&json!("-0")), "-0");
     }
 
     #[test]
