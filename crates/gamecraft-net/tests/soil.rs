@@ -41,7 +41,7 @@ use gamecraft_net::{
 };
 use gamecraft_project::cells::Cell;
 use gamecraft_project::streaming::StreamingSettings;
-use gamecraft_world::{EntityId, SoilLayer, SoilSample, World};
+use gamecraft_world::{Character, Component, EntityDraft, EntityId, SoilLayer, SoilSample, World};
 use serde_json::{Map, Value, json};
 
 use digger::{DIG_FROM, END_TICKS, START};
@@ -151,14 +151,15 @@ struct Host {
     net: NetServer,
     /// The seats, by id: the role and the entities each plays.
     joined: BTreeMap<u32, (Role, Vec<EntityId>)>,
-    machine: digger::Machine,
+    /// The digging machine, in a world that has one.
+    machine: Option<digger::Machine>,
 }
 
 impl Host {
     fn new(world: &World) -> Host {
         let mut session = Session::new(world.clone());
         session.run("sim.start", &json!({})).unwrap();
-        let machine = digger::machine(&session).unwrap();
+        let machine = digger::machine(&session).ok();
         let net = NetServer::new(session_config(), replication(), session.document())
             .unwrap()
             .with_residency(settings())
@@ -265,17 +266,18 @@ impl Lab {
     /// gives the script's records so that each is stepped where one session steps it; the
     /// far client walks toward the dig.
     fn drive(&self, index: usize, now: u64) -> Option<(u64, Map<String, Value>)> {
+        let machine = self.host.machine.as_ref()?;
         let entity = self.peers[index]
             .client
             .welcome()
             .and_then(|welcome| welcome.owned.first().copied())?;
-        if entity == self.host.machine.driver {
+        if entity == machine.driver {
             let tick = now + LEAD;
             let at = tick.checked_sub(START + 1)?;
             let actions = digger::record_at(at)?;
             return Some((tick, actions.as_object().cloned()?));
         }
-        if entity == self.host.machine.late && WALK.contains(&now) {
+        if entity == machine.late && WALK.contains(&now) {
             let mut input = Map::new();
             input.insert("forward".to_owned(), json!(1.0));
             input.insert("run".to_owned(), json!(true));
@@ -287,6 +289,18 @@ impl Lab {
 
     /// One tick of the host's loop, as `Serving` runs it.
     fn tick(&mut self, now: u64) {
+        self.tick_with(now, None);
+    }
+
+    /// One tick of the host's loop, giving the simulation `host_input` first: what the host
+    /// itself drives, as a game master's script would.
+    fn tick_with(&mut self, now: u64, host_input: Option<Value>) {
+        if let Some(input) = host_input {
+            self.host
+                .session
+                .run("sim.input", &input)
+                .unwrap_or_else(|e| panic!("the host's input at tick {now}: {e}"));
+        }
         for peer in self.peers.iter_mut() {
             while let Some(frame) = peer.up.receive(now) {
                 self.host
@@ -304,13 +318,10 @@ impl Lab {
         self.host.net.compensate(now, &mut self.host.session);
         self.host.net.note_shots(now, &self.host.session);
         self.host.net.note_messages(now, &self.host.session);
-        let bucket = self.host.machine.bucket;
         let load = self
             .host
-            .session
-            .live()
-            .unwrap()
-            .tool(bucket)
+            .machine
+            .and_then(|machine| self.host.session.live().unwrap().tool(machine.bucket))
             .map_or(0.0, |read| read.load_m3);
         self.loads.push(load);
         self.layers
@@ -371,7 +382,12 @@ fn cells_of(lab: &Lab, index: usize) -> Option<BTreeSet<Cell>> {
 
 /// Whether every sample the client holds was the server's within [`WINDOW`] ticks and stands
 /// in one of the cells it was told, and whether what it was told the bucket carries was too.
-fn within_window(lab: &Lab, index: usize, now: u64, bucket: EntityId) -> Result<(), String> {
+fn within_window(
+    lab: &Lab,
+    index: usize,
+    now: u64,
+    bucket: Option<EntityId>,
+) -> Result<(), String> {
     let peer = &lab.peers[index];
     let client = &peer.client;
     let cells = cells_of(lab, index);
@@ -400,7 +416,7 @@ fn within_window(lab: &Lab, index: usize, now: u64, bucket: EntityId) -> Result<
         }
     }
     // What the bucket holds travels in its record, as its `load` component.
-    if let Some(load) = load_of(client.world(), bucket)
+    if let Some(load) = bucket.and_then(|bucket| load_of(client.world(), bucket))
         && !lab.loads[from..=till].contains(&load)
     {
         return Err(format!(
@@ -545,7 +561,8 @@ fn a_client_s_ground_is_the_server_s_and_the_dig_reaches_the_cells_that_hold_it(
     let watcher = lab.connect(&world, "watcher", Role::Player);
     let gil = lab.connect(&world, "gil", Role::GameMaster);
     let late = lab.connect(&world, "late", Role::Player);
-    let bucket = lab.host.machine.bucket;
+    let machine = lab.host.machine.unwrap();
+    let bucket = machine.bucket;
     let dig_from = START + DIG_FROM;
     let mut before_dig = None;
     // What was said of the far client's soil before it walks, read at that tick.
@@ -563,20 +580,20 @@ fn a_client_s_ground_is_the_server_s_and_the_dig_reaches_the_cells_that_hold_it(
         if now == dig_from {
             before_dig = Some(
                 lab.host
-                    .seat_state(now, lab.host.machine.watcher)
+                    .seat_state(now, machine.watcher)
                     .expect("the watcher joined"),
             );
         }
         if now == *WALK.start() - 10 {
             far_before_walk = Some(
                 lab.host
-                    .seat_state(now, lab.host.machine.late)
+                    .seat_state(now, machine.late)
                     .expect("the far client joined"),
             );
         }
         for index in 0..lab.peers.len() {
             if lab.seated(index) {
-                within_window(&lab, index, now, bucket).unwrap();
+                within_window(&lab, index, now, Some(bucket)).unwrap();
             }
         }
         if let Some(load) = load_of(lab.peers[watcher].client.world(), bucket) {
@@ -584,7 +601,7 @@ fn a_client_s_ground_is_the_server_s_and_the_dig_reaches_the_cells_that_hold_it(
         }
         let bytes = lab
             .host
-            .seat_state(now, lab.host.machine.watcher)
+            .seat_state(now, machine.watcher)
             .and_then(|told| told["document"]["soil_bytes"].as_u64())
             .unwrap_or(0);
         largest_edit = largest_edit.max(bytes.saturating_sub(soil_bytes_seen));
@@ -594,10 +611,10 @@ fn a_client_s_ground_is_the_server_s_and_the_dig_reaches_the_cells_that_hold_it(
     assert!(driver == 0 && watcher == 1 && gil == 2 && late == 3 && joiner == 4);
     // Each plays the character it was connected for.
     for (index, entity) in [
-        (driver, lab.host.machine.driver),
-        (watcher, lab.host.machine.watcher),
-        (late, lab.host.machine.late),
-        (joiner, lab.host.machine.joiner),
+        (driver, machine.driver),
+        (watcher, machine.watcher),
+        (late, machine.late),
+        (joiner, machine.joiner),
     ] {
         let owned = lab.peers[index]
             .client
@@ -693,7 +710,7 @@ fn a_client_s_ground_is_the_server_s_and_the_dig_reaches_the_cells_that_hold_it(
     // One that joins after the dig holds it from its join edit alone.
     let joiner_state = lab
         .host
-        .seat_state(END, lab.host.machine.joiner)
+        .seat_state(END, machine.joiner)
         .expect("the joiner joined");
     let joiner_document = &joiner_state["document"];
     assert!(
@@ -704,7 +721,7 @@ fn a_client_s_ground_is_the_server_s_and_the_dig_reaches_the_cells_that_hold_it(
     // What the dig cost the watcher: a difference, under the bound, and so much a sample.
     let after = lab
         .host
-        .seat_state(END, lab.host.machine.watcher)
+        .seat_state(END, machine.watcher)
         .expect("the watcher joined");
     let before_dig = before_dig.expect("read at the dig's start");
     let soil_bytes = after["document"]["soil_bytes"].as_u64().unwrap()
@@ -758,5 +775,227 @@ fn a_client_s_ground_is_the_server_s_and_the_dig_reaches_the_cells_that_hold_it(
         digger::script().len(),
         12,
         "the script changed: see the bounds above"
+    );
+}
+
+/// The seed of the haul road.
+const ROAD_SEED: u64 = 0x434f_4d50_4143_5431;
+/// Where the heap's centre is read, on the car's track: the heap lies from 6 m south of
+/// the car to 86 m north ([`haul_road`]).
+const TRACK: [f64; 2] = [0.0, -46.0];
+/// The tick the host gives the car its throttle: after the clients sat down.
+const ROAD_START: u64 = 60;
+/// The ticks the car is given to cross the heap and a little beyond: thirty seconds.
+const ROAD_TICKS: u64 = 1800;
+/// The seconds the pass takes at most: what the bound below allows for.
+const ROAD_SECONDS: u64 = 30;
+/// The most bytes the compaction of one pass may take to one client: a tenth of what the
+/// budget allows a session in the time the pass takes.
+const ROAD_BYTES_MAX: u64 = BUDGET_BYTES_PER_S * ROAD_SECONDS / 10;
+
+/// The haul road of the compaction scene of `gamecraft-wasmcheck` (`vehicle-compaction`): a
+/// metre of loose earth tipped by `soil.put` over 24 x 80 m of an asphalt road, the default
+/// car on tyres south of it, facing north along the heap, and two characters on foot: the
+/// `Watcher`, six metres off the car's track at the heap's centre, whose cells hold it, and
+/// `Far`, sixty metres east and south, whose cells hold none of it.
+fn haul_road() -> Result<World, String> {
+    let mut world = World::new("soil-compaction", ROAD_SEED);
+    world.materials.insert(
+        "asphalt".into(),
+        gamecraft_world::Material {
+            spall: None,
+            effect: None,
+            resistance_mpa: 2.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: Some(2200.0),
+            wear: None,
+        },
+    );
+    let mut session = Session::new(world);
+    let mut run = |command: &str, params: Value| -> Result<Value, String> {
+        session
+            .run(command, &params)
+            .map_err(|e| format!("{command}: {e}"))
+    };
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 128, "cell_m": 2, "height_m": 0, "material": "asphalt"}),
+    )?;
+    run(
+        "soil.put",
+        json!({"at": [0, -6], "box_m": [24, 80], "volume_m3": 2112, "soil": "earth"}),
+    )?;
+    let tyre = |x: f64, z: f64, field: &str| json!({"position": [x, 0.0, z], "radius_m": 0.35, "tyre_pressure_kpa": 220, field: true});
+    run(
+        "entity.add",
+        json!({"name": "Car", "at": [0, 20], "offset_m": 0.65, "components": [
+            {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+            {"type": "body", "mass_kg": 1200},
+            {"type": "vehicle", "brake_force_n": 10000, "wheels": [
+                tyre(-0.8, -1.3, "steer"), tyre(0.8, -1.3, "steer"),
+                tyre(-0.8, 1.3, "drive"), tyre(0.8, 1.3, "drive")
+            ]}
+        ]}),
+    )?;
+    let mut world = session.document().clone();
+    for (name, at) in [
+        ("Watcher", [6.0, 0.0, TRACK[1]]),
+        ("Far", [60.0, 0.0, 60.0]),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: at,
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name}: {e}"))?;
+    }
+    world
+        .validate()
+        .map_err(|e| format!("the haul road is not valid: {e}"))?;
+    Ok(world)
+}
+
+#[test]
+fn a_wheel_s_compaction_of_the_heap_is_written_and_reaches_the_cells_that_hold_it() {
+    let world = haul_road().unwrap();
+    let car = world.find("Car").unwrap();
+    let watcher_id = world.find("Watcher").unwrap();
+    let far_id = world.find("Far").unwrap();
+    let mut lab = Lab::new(&world);
+    let watcher = lab.connect(&world, "watcher", Role::Player);
+    let far = lab.connect(&world, "far", Role::Player);
+    assert!(watcher == 0 && far == 1);
+    let mut largest_edit = 0u64;
+    let mut soil_bytes_seen = 0u64;
+    let mut crossed_at = None;
+    for now in 1..=ROAD_START + ROAD_TICKS {
+        let input = (now == ROAD_START).then(|| json!({"entity": car.0, "throttle": 1.0}));
+        lab.tick_with(now, input);
+        if lab.seated(watcher) {
+            within_window(&lab, watcher, now, None).unwrap();
+        }
+        let bytes = lab
+            .host
+            .seat_state(now, watcher_id)
+            .and_then(|told| told["document"]["soil_bytes"].as_u64())
+            .unwrap_or(0);
+        largest_edit = largest_edit.max(bytes.saturating_sub(soil_bytes_seen));
+        soil_bytes_seen = bytes;
+        // The far client's cells hold none of the heap: it is sent no soil at all.
+        if let Some(told) = lab.host.seat_state(now, far_id) {
+            assert_eq!(
+                told["document"]["soil_samples_sent"], 0,
+                "the far client was sent soil at tick {now}: {told}"
+            );
+        }
+        let car_at = lab
+            .host
+            .session
+            .live()
+            .and_then(|sim| sim.world().entity(car))
+            .map(|entity| entity.position);
+        // Past the heap and the last write flushed (a write every thirty ticks, an edit
+        // every fifteen): the car has crossed.
+        if car_at.is_some_and(|at| at[2] <= -100.0) {
+            crossed_at = Some(now);
+            break;
+        }
+    }
+    let crossed_at = crossed_at.expect("the car did not cross the heap");
+    for now in crossed_at + 1..=crossed_at + 90 {
+        lab.tick(now);
+        if lab.seated(watcher) {
+            within_window(&lab, watcher, now, None).unwrap();
+        }
+    }
+
+    // The server wrote the compaction: the track at the heap's centre lies packed.
+    let server = lab.host.session.current_world();
+    let server_at = |x: f64, z: f64| -> Value {
+        let mut session = Session::new(server.clone());
+        session.run("query.soil", &json!({"x": x, "z": z})).unwrap()
+    };
+    let track = server_at(TRACK[0], TRACK[1]);
+    let compacted = number(&track, "compacted_m");
+    assert!(
+        compacted >= 0.01,
+        "the server wrote no compaction at the track: {track}"
+    );
+    let written = server
+        .soil
+        .iter()
+        .flat_map(|layer| layer.iter())
+        .filter(|sample| sample.packed_m > 0.0)
+        .count();
+    assert!(written >= 6, "{written} samples are packed");
+
+    // The watcher holds the server's layer as far as its cells go, to the bit, and the
+    // ground answers the same on the client as on the server: the soil and its height at
+    // the track and four points of the rut round it.
+    let peer = &lab.peers[watcher];
+    let cells = cells_of(&lab, watcher);
+    let held_client: Vec<SoilSample> = peer
+        .client
+        .world()
+        .soil
+        .iter()
+        .flat_map(|layer| layer.iter())
+        .cloned()
+        .collect();
+    assert_eq!(
+        held_client,
+        held(server, cells.as_ref()),
+        "the watcher's layer is not the server's within its cells {cells:?}"
+    );
+    assert!(
+        held_client.iter().any(|sample| sample.packed_m > 0.0),
+        "the watcher holds no packed sample"
+    );
+    let readings = |world: &World| -> Vec<Value> {
+        let mut session = Session::new(world.clone());
+        let mut out = Vec::new();
+        for (x, z) in [
+            (TRACK[0], TRACK[1]),
+            (0.5, TRACK[1]),
+            (-0.5, TRACK[1] - 2.0),
+            (0.8, TRACK[1] + 2.0),
+            (-0.8, TRACK[1] + 4.0),
+        ] {
+            out.push(session.run("query.soil", &json!({"x": x, "z": z})).unwrap());
+            out.push(
+                session
+                    .run("query.ground_height", &json!({"x": x, "z": z}))
+                    .unwrap(),
+            );
+        }
+        out
+    };
+    assert_eq!(
+        readings(&peer.client.shown_world()),
+        readings(server),
+        "the ground answers otherwise on the watcher than on the server"
+    );
+    // The far client holds no soil, as its cells hold none.
+    assert!(lab.peers[far].client.world().soil.is_none());
+    let told = lab.host.seat_state(crossed_at + 90, watcher_id).unwrap();
+    let soil_bytes = told["document"]["soil_bytes"].as_u64().unwrap();
+    let samples = told["document"]["soil_samples_sent"].as_u64().unwrap();
+    let edits = told["document"]["soil_edits"].as_u64().unwrap();
+    eprintln!(
+        "soil: the pass took {soil_bytes} bytes in {samples} samples over {edits} edits to \
+         the watcher, its largest edit {largest_edit} bytes; the server packed {written} \
+         samples, the track {compacted:.3} m; the car crossed at tick {crossed_at}"
+    );
+    assert!(
+        soil_bytes.saturating_sub(largest_edit) <= ROAD_BYTES_MAX,
+        "the pass took {soil_bytes} bytes of soil to one client, over {ROAD_BYTES_MAX}"
+    );
+    assert!(
+        largest_edit <= EDIT_BYTES_MAX,
+        "one edit's soil took {largest_edit} bytes to one client, over {EDIT_BYTES_MAX}"
     );
 }
