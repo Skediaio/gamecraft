@@ -642,3 +642,71 @@ fn the_loops_of_a_vehicle_s_sound_block_are_read_from_its_pack_and_carried_by_an
         b"RIFF-engine"
     );
 }
+
+#[test]
+fn the_sounds_of_a_tool_and_of_an_actuator_are_read_from_their_pack_and_carried_by_an_export() {
+    let dir = TempDir::new("tool-sound");
+    let mut h = map_with_sounds(&dir);
+    // Files only a tool's `sound` block and an actuator's sound name, as assets of the map
+    // with their records.
+    sound(dir.path(), "map", "dig_cut.wav", b"RIFF-cut");
+    sound(dir.path(), "map", "dig_hydraulics.wav", b"RIFF-oil");
+    ok(&mut h, "project.open", json!({"path": "map"}));
+    let added = ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Bucket", "position": [4, 1, 4], "components": [
+            {"type": "shape", "kind": "box", "size": [1.0, 1.0, 1.0]},
+            {"type": "body", "mass_kg": 150},
+            {"type": "joint", "kind": "revolute", "axis": [0, 0, 1],
+             "actuator": {"speed_dps": 30, "max_torque_nm": 120000}},
+            {"type": "actuator_sound", "loop": {"file": "assets/sounds/dig_hydraulics.wav"},
+             "end_stop": {"file": "assets/sounds/dig_clunk.wav"}},
+            {"type": "tool", "edge": [[-0.5, 0.0, -0.5], [0.5, 0.0, -0.5]], "sound": {
+                "cut": [{"file": "assets/sounds/dig_cut.wav"}],
+                "dump": {"file": "assets/sounds/dig_dump.wav"}}}
+        ]}),
+    );
+    let bucket = added["id"].as_u64().unwrap();
+    // The window's reader reads them from the pack that has them.
+    let files = h.sound_files().expect("the project's sounds");
+    assert_eq!(
+        files.read("assets/sounds/dig_cut.wav").unwrap(),
+        b"RIFF-cut"
+    );
+    assert_eq!(
+        files.read("assets/sounds/dig_hydraulics.wav").unwrap(),
+        b"RIFF-oil"
+    );
+    // An export with its assets carries them; a file no pack has is in `missing`, with the
+    // entity that names it.
+    fs::create_dir_all(dir.join("out")).unwrap();
+    let with = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/dig.gamecraft", "with_assets": true}),
+    );
+    let mut missing = with["missing"].as_array().unwrap().clone();
+    missing.sort_by_key(|m| m["asset"].as_str().unwrap().to_owned());
+    assert_eq!(
+        json!(missing),
+        json!([
+            {"asset": "sounds/dig_clunk.wav", "entities": [bucket]},
+            {"asset": "sounds/dig_dump.wav", "entities": [bucket]}
+        ]),
+        "{with}"
+    );
+    for file in [
+        "assets/sounds/dig_cut.wav",
+        "assets/sounds/dig_hydraulics.wav",
+    ] {
+        assert!(
+            with["needs"].as_array().unwrap().contains(&json!(file)),
+            "{with}"
+        );
+    }
+    assert_eq!(
+        fs::read(dir.join("out/assets/sounds/dig_cut.wav")).unwrap(),
+        b"RIFF-cut"
+    );
+}

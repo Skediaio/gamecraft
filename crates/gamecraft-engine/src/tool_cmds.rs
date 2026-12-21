@@ -11,6 +11,7 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
+use crate::tool_sound::{TOOL_SOUND_PARAM_DOC, tool_sound_of};
 use gamecraft_sim::{Sim, ToolRead};
 use gamecraft_world::limits::{
     MAX_TOOLS, TOOL_BODY_TIP_DEG_DEFAULT, TOOL_CAPACITY_DEFAULT_M3, TOOL_CAPACITY_MAX_M3,
@@ -73,6 +74,12 @@ fn component_json(tool: &Tool) -> Value {
         && let Some(map) = json.as_object_mut()
     {
         map.insert("wall_m".into(), json!(wall));
+    }
+    // The sound block only where it is set, the same.
+    if let Some(sound) = tool.sound.as_ref()
+        && let Some(map) = json.as_object_mut()
+    {
+        map.insert("sound".into(), json!(sound));
     }
     json
 }
@@ -199,8 +206,10 @@ fn add_spec() -> CommandSpec {
              rock stalls a bucket that sand lets through. A field left out keeps what the \
              component had, else its default. The entity must have a `body`: a tool digs or \
              carries with it. Refused for an edge out of range, a capacity, dump angle or wall \
-             height out of range, a capacity, dump angle or wall height on a blade, and beyond \
-             {} tools in a world, naming the field, the entity and the limit. While a simulation runs the command acts on the \
+             height out of range, a capacity, dump angle or wall height on a blade, a `sound` \
+             block that is not the component's (naming the field all the way down, as \
+             `sound.cut[0].file`), and beyond {} tools in a world, naming the field, the \
+             entity and the limit. While a simulation runs the command acts on the \
              running world: the simulation takes the tool over from the next tick. What the \
              tool meets is in `tool.inspect` and in `sim.state`'s `tools`.",
             MAX_TOOLS
@@ -255,10 +264,11 @@ fn add_spec() -> CommandSpec {
                 ),
             )
             .unit("m"),
+            param("sound", T::Object, TOOL_SOUND_PARAM_DOC),
         ],
         "{entity, tool: {kind, edge, capacity_m3: number | null, dump_deg: number | null, \
-         wall_m?: number}}: the component as it is now (null: the default; `wall_m` only where \
-         it is set)",
+         wall_m?: number, sound?: {cut?, dump?, spill?, scrape?}}}: the component as it is now \
+         (null: the default; `wall_m` and `sound` only where they are set)",
         json!({"entity": "Crate", "edge": [[-0.5, 0, -0.5], [0.5, 0, -0.5]], "capacity_m3": 0.5}),
     )
 }
@@ -310,6 +320,11 @@ fn changed(p: &Params<'_>, was: Option<&Tool>) -> Result<Tool, CommandError> {
         tool.wall_m = Some(wall);
     } else if !tool.kind.holds() {
         tool.wall_m = None;
+    }
+    if p.is_null("sound") {
+        tool.sound = None;
+    } else if let Some(given) = p.value("sound") {
+        tool.sound = Some(tool_sound_of(given)?);
     }
     edge_in_range(&tool)?;
     if let Some(capacity) = tool.capacity_m3
@@ -400,9 +415,9 @@ fn set_spec() -> CommandSpec {
          component had, and one left out keeps it (a capacity or a dump angle on a blade is \
          refused; making a bucket a blade takes all three off; a kind changed with `dump_deg` left \
          out takes the new kind's default where the old one stood at its own: a bucket at 100 \
-         made a body tips at 35). Refused for an entity without a \
-         tool: `tool.add` gives it one. The refusals of `tool.add` apply, naming the field. \
-         While a simulation runs the command acts on the running world.",
+         made a body tips at 35); `sound` the whole block (null takes one away). Refused for an \
+         entity without a tool: `tool.add` gives it one. The refusals of `tool.add` apply, \
+         naming the field. While a simulation runs the command acts on the running world.",
         vec![
             param("entity", T::Entity, "The entity: its id or name.").required(),
             param("edge", T::Array, EDGE_DOC),
@@ -439,9 +454,11 @@ fn set_spec() -> CommandSpec {
                 ),
             )
             .unit("m"),
+            param("sound", T::Object, TOOL_SOUND_PARAM_DOC),
         ],
         "{entity, tool: {kind, edge, capacity_m3: number | null, dump_deg: number | null, \
-         wall_m?: number}}: the component as it is now",
+         wall_m?: number, sound?: {cut?, dump?, spill?, scrape?}}}: the component as it is now \
+         (`sound` only where it is set)",
         json!({"entity": "Crate", "capacity_m3": 0.25}),
     )
 }
@@ -459,10 +476,12 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         && p.f64("capacity_m3")?.is_none()
         && p.f64("dump_deg")?.is_none()
         && p.f64("wall_m")?.is_none()
+        && p.value("sound").is_none()
+        && !p.is_null("sound")
     {
         return Err(bad(
-            "give `edge`, `kind`, `capacity_m3`, `dump_deg` or `wall_m`; all left out change \
-             nothing",
+            "give `edge`, `kind`, `capacity_m3`, `dump_deg`, `wall_m` or `sound`; all left out \
+             change nothing",
         ));
     }
     let tool = changed(&p, Some(&was))?;

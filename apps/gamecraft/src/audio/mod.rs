@@ -722,11 +722,13 @@ impl Audio {
         self.engines.set_loader(shared);
     }
 
-    /// The vehicles' engines and tyres, following `audio.vehicle.state`: each loop the
-    /// state lists is a loop voice at its share and its level at the ear, its side, through
-    /// the cabin's low-pass, at its pitch; a starter, a shutdown and a gear change are cues
+    /// The vehicles' engines and tyres (`audio.vehicle.state`), and the tools and the
+    /// actuators of machines (`audio.tool.state`, `audio.actuator.state`), each with the key
+    /// of its list: each loop a state lists is a loop voice at its share and its level at
+    /// the ear, its side, through the cabin's low-pass, at its pitch; the one-shots (a
+    /// starter, a shutdown, a gear change, a dump, a spill, a scrape, an end stop) are cues
     /// when they reach the ear. Nothing of it is in any state hash.
-    pub fn engines_follow(&mut self, state: &Value) {
+    pub fn engines_follow(&mut self, states: &[(&str, &Value)]) {
         let clock = self.clock;
         let now = self.backend.now_s();
         let when = move |arrival_s: f64| {
@@ -739,7 +741,7 @@ impl Audio {
         };
         let known: Vec<String> = self.bus_mix.iter().map(|b| b.name.clone()).collect();
         self.engines.follow(
-            state,
+            states,
             &mut *self.backend,
             &|bus: &str| {
                 Arc::from(if known.iter().any(|name| name == bus) {

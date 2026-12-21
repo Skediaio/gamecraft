@@ -1161,7 +1161,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "sprite",
             "tilemap",
             "load",
-            "tool"
+            "tool",
+            "actuator_sound"
         ]
     );
     for c in list {
@@ -1186,6 +1187,22 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             .unwrap();
             let id = s.current_world().find("Brass key").unwrap().0;
             example["key"] = json!(id);
+        }
+        if example["type"] == "actuator_sound" {
+            // The sound of an actuator stands beside a joint that has one, on a body.
+            let mut with = gamecraft_engine::Session::new(gamecraft_engine::example_world());
+            let components = vec![
+                json!({"type": "shape", "kind": "box"}),
+                json!({"type": "body"}),
+                json!({"type": "joint", "kind": "revolute", "axis": [0, 0, 1], "actuator": {"speed_dps": 30, "max_torque_nm": 6000}}),
+                example,
+            ];
+            with.run(
+                "entity.add",
+                &json!({"position": [0, 0, 0], "components": components}),
+            )
+            .unwrap_or_else(|e| panic!("{c}: {e}"));
+            continue;
         }
         if example["type"] == "worker" {
             // A worker is a character that does tasks.

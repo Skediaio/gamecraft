@@ -9,10 +9,11 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, nearest, param, spec};
+use crate::tool_sound::actuator_sound_of;
 use gamecraft_world::joint::{
     Distance, Fixed, JointMotor, LinearActuator, Prismatic, Revolute, RotaryActuator, Spherical,
 };
-use gamecraft_world::{Component, EntityId, Joint, JointKind, World};
+use gamecraft_world::{ActuatorSound, Component, Entity, EntityId, Joint, JointKind, World};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -45,6 +46,11 @@ const KIND_DOC: &str = "What the joint lets the two bodies do: `fixed` (nothing:
      within `cone_deg` of `axis` when a cone is given) or `distance` (the anchors stay \\
      `min_m` to `max_m` apart: a rope has no `min_m`).";
 
+/// The notation of an actuator's sound in the answers of the joint commands: the
+/// `actuator_sound` component as it is now, where the entity has one.
+const SOUND_DOC: &str = "{loop: {file, level_db?, bus?} | null, strain: {file, level_db?, from?, \
+     bus?} | null, end_stop: {file, level_db?, bus?} | null, fade_s: number | null}";
+
 /// The notation of a joint in the answers: the component as it is now.
 const JOINT_DOC: &str = "{kind, other: id | null, anchor: [x, y, z], other_anchor: [x, y, z] | \
      null, axis: [x, y, z] | null, limits_deg: [min, max] | null, limits_m: [min, max] | null, \
@@ -63,6 +69,77 @@ const ACTUATOR_PARAM_DOC: &str = "A hinge's actuator, `{speed_dps, max_torque_nm
      second. It holds its target under less and stalls under more. Driven by `sim.input` naming what it \
      hangs from, or by a seat's `controls` (design/physics.md, *Actuators*). Not with \
      `motor`: a hinge has one drive. Left out, none.";
+
+/// What the `sound` parameter is, as `joint.add` and `joint.set` say it.
+const SOUND_PARAM_DOC: &str = "How the joint's `actuator` sounds while the world plays \
+    (design/sound.md, *Tools and actuators*): {loop?, strain?, end_stop?, fade_s?}, at least \
+    one. `loop`: {file, level_db?, bus?}, the oil through the drive, heard by how fast it \
+    moves over its rated speed (whole, and pitched by it); `strain`: {file, level_db?, from?, \
+    bus?}, what the drive carries of its limit, heard from `from` (0.5; 0 to 1) and whole at \
+    the stall; `end_stop`: {file, level_db?, bus?}, a clunk as the drive comes to a limit of \
+    the joint at speed (`level_db` 95; 85 and 80 for the loop and the strain at 1 m); \
+    `fade_s` (0.2; 0 to 60) how long the loop and the strain take to follow the drive. Every \
+    `file` a path under assets/ to a .wav or an .ogg; every `bus` effects. It stands beside \
+    the joint as the `actuator_sound` component. Left out, the entity keeps what it had; \
+    null takes it away. Refused for a joint without an `actuator`. A field that is not the \
+    block's is refused with the nearest; a number out of its range by the document's check, \
+    by name.";
+
+/// The `sound` of the entity's actuator as the parameters give it: `None` left out (the
+/// entity keeps what it had), `Some(None)` for `null` (it goes), a checked block otherwise.
+fn sound_of(p: &Params<'_>) -> Result<Option<Option<ActuatorSound>>, CommandError> {
+    if p.is_null("sound") {
+        return Ok(Some(None));
+    }
+    match p.value("sound") {
+        Some(given) => Ok(Some(Some(actuator_sound_of(given)?))),
+        None => Ok(None),
+    }
+}
+
+/// Whether a sound is given for a joint that has no actuator: refused before anything
+/// changes.
+fn sound_needs_actuator(
+    sound: &Option<Option<ActuatorSound>>,
+    joint: &Joint,
+) -> Result<(), CommandError> {
+    if sound.as_ref().is_some_and(|sound| sound.is_some()) && joint.actuator().is_none() {
+        return Err(bad(
+            "`sound`: an actuator's sound is the sound of the joint's own `actuator`; give the \
+             joint one (`actuator: {speed_dps, max_torque_nm}` of a hinge, `{speed_mps, \
+             max_force_n}` of a slider), or leave `sound` out",
+        ));
+    }
+    Ok(())
+}
+
+/// Puts the sound of the entity's actuator as the parameters say, after the joint `joint`
+/// was set: a joint without an actuator takes its sound along; a given block stands beside
+/// the joint; `null` takes it away.
+fn set_sound(entity: &mut Entity, joint: &Joint, sound: Option<Option<ActuatorSound>>) {
+    if joint.actuator().is_none() {
+        entity.remove_component("actuator_sound");
+    }
+    match sound {
+        Some(Some(sound)) => entity.set_component(Component::ActuatorSound(sound)),
+        Some(None) => {
+            entity.remove_component("actuator_sound");
+        }
+        None => {}
+    }
+}
+
+/// The joint commands' answer: the joint as it is now, and the sound of its actuator where
+/// the entity has one.
+fn joint_answer(id: EntityId, world: &World, joint: &Joint) -> Value {
+    let mut out = json!({"entity": id.0, "joint": joint_json(joint)});
+    if let Some(sound) = world.entity(id).and_then(|e| e.actuator_sound())
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("sound".into(), json!(sound));
+    }
+    out
+}
 
 /// The notation of an actuator as `joint.inspect`, `vehicle.inspect` and `sim.state` read it \
 /// back (`crate::actuator_cmds::actuator_json`).
@@ -547,7 +624,10 @@ fn add_spec() -> CommandSpec {
              with body.impulse at a point off the hinge; a body set spinning about its own \
              centre loses most of its spin to the pin in the first step, as a real pin takes \
              it. The two bodies collide as their layers say. Every number is checked and \
-             refused by name with the nearest valid value.",
+             refused by name with the nearest valid value. `sound` is how the joint's \
+             `actuator` sounds while the world plays (design/sound.md, *Tools and actuators*): \
+             it stands beside the joint as the `actuator_sound` component, and goes with the \
+             actuator when it does. Refused for a joint without an `actuator`.",
             gamecraft_world::limits::MAX_PHYSICS_JOINTS
         ),
         vec![
@@ -597,6 +677,7 @@ fn add_spec() -> CommandSpec {
                  (up to 1e9); left out, none.",
             ),
             param("actuator", T::Object, ACTUATOR_PARAM_DOC),
+            param("sound", T::Object, SOUND_PARAM_DOC),
             param(
                 "limits_m",
                 T::Array,
@@ -626,7 +707,7 @@ fn add_spec() -> CommandSpec {
             )
             .unit("m"),
         ],
-        &format!("{{entity, joint: {JOINT_DOC}}}"),
+        &format!("{{entity, joint: {JOINT_DOC}, sound?: {SOUND_DOC}}}"),
         json!({"entity": "Crate", "kind": "revolute", "axis": [0, 1, 0], "limits_deg": [0, 90]}),
     )
 }
@@ -634,11 +715,16 @@ fn add_spec() -> CommandSpec {
 fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let id = entity_of(&p, &edit.world)?;
     let joint = joint_of(&p, &edit.world, None)?;
+    let sound = sound_of(&p)?;
+    sound_needs_actuator(&sound, &joint)?;
     match edit.world.entity_mut(id) {
-        Some(entity) => entity.set_component(Component::Joint(joint)),
+        Some(entity) => {
+            entity.set_component(Component::Joint(joint));
+            set_sound(entity, &joint, sound);
+        }
         None => return Err(failed(format!("no entity {id} in the world"))),
     }
-    Ok(json!({"entity": id.0, "joint": joint_json(&joint)}))
+    Ok(joint_answer(id, &edit.world, &joint))
 }
 
 fn set_spec() -> CommandSpec {
@@ -652,8 +738,10 @@ fn set_spec() -> CommandSpec {
          given to a swinging door counts from where it was hinged; with another anchor, axis \
          or kind, it is made again satisfied where the bodies stand. An actuator taken off a \
          joint, or given to one, is taken over the same way: what it was driving toward goes \
-         with it. Refused for an entity \
-         without a joint (joint.add gives one).",
+         with it, and so does its sound (`actuator_sound`). `sound` is how the actuator sounds \
+         (design/sound.md, *Tools and actuators*): left out the entity keeps what it had, \
+         `null` takes it away, and it is refused for a joint left without an `actuator`. \
+         Refused for an entity without a joint (joint.add gives one).",
         vec![
             param("entity", T::Entity, "The entity: its id or name.").required(),
             param("kind", T::String, KIND_DOC).allowed(&JointKind::NAMES),
@@ -700,6 +788,7 @@ fn set_spec() -> CommandSpec {
                     ACTUATOR_PARAM_DOC
                 ),
             ),
+            param("sound", T::Object, SOUND_PARAM_DOC),
             param(
                 "limits_m",
                 T::Array,
@@ -726,7 +815,7 @@ fn set_spec() -> CommandSpec {
             )
             .unit("m"),
         ],
-        &format!("{{entity, joint: {JOINT_DOC}}}"),
+        &format!("{{entity, joint: {JOINT_DOC}, sound?: {SOUND_DOC}}}"),
         json!({"entity": "Crate", "kind": "revolute", "axis": [0, 1, 0], "limits_deg": [0, 120], "motor": {"target_dps": 30, "max_torque_nm": 40}}),
     )
 }
@@ -740,21 +829,27 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         )));
     };
     let joint = joint_of(&p, &edit.world, Some(&was))?;
+    let sound = sound_of(&p)?;
+    sound_needs_actuator(&sound, &joint)?;
     match edit.world.entity_mut(id) {
-        Some(entity) => entity.set_component(Component::Joint(joint)),
+        Some(entity) => {
+            entity.set_component(Component::Joint(joint));
+            set_sound(entity, &joint, sound);
+        }
         None => return Err(failed(format!("no entity {id} in the world"))),
     }
-    Ok(json!({"entity": id.0, "joint": joint_json(&joint)}))
+    Ok(joint_answer(id, &edit.world, &joint))
 }
 
 fn remove_spec() -> CommandSpec {
     spec(
         "joint.remove",
         "Remove Joint",
-        "Takes the `joint` component off the entity: the physics no longer holds its body to \
-         anything, and it falls or flies on its own from the next tick. Taking it off an \
-         entity that has no joint changes nothing. The joints of other entities that held on \
-         to this one stay: they are theirs to remove.",
+        "Takes the `joint` component off the entity, and the sound of its actuator with it \
+         (`actuator_sound`): the physics no longer holds its body to anything, and it falls or \
+         flies on its own from the next tick. Taking it off an entity that has no joint changes \
+         nothing. The joints of other entities that held on to this one stay: they are theirs to \
+         remove.",
         vec![param("entity", T::Entity, "The entity: its id or name.").required()],
         "{entity, removed}",
         json!({"entity": "Crate"}),
@@ -769,6 +864,11 @@ fn remove(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .ok_or_else(|| failed(format!("no entity {id} in the world")))?
         .remove_component("joint")
         .is_some();
+    // The sound of the joint's actuator goes with it.
+    if let Some(entity) = edit.world.entity_mut(id) {
+        entity.remove_component("actuator_sound");
+    }
+    let _ = removed;
     Ok(json!({"entity": id.0, "removed": removed}))
 }
 

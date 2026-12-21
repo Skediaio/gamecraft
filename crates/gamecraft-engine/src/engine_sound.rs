@@ -325,7 +325,7 @@ pub(crate) fn sound_of(value: &Value) -> Result<VehicleSound, CommandError> {
 }
 
 /// A number to a ten-thousandth; one that is not a number is 0.
-fn share(v: f64) -> f64 {
+pub(crate) fn share(v: f64) -> f64 {
     if v.is_finite() {
         (v * SHARE_DECIMALS).round() / SHARE_DECIMALS
     } else {
@@ -334,7 +334,7 @@ fn share(v: f64) -> f64 {
 }
 
 /// A level to a hundredth, or null for silence (minus infinity).
-fn level(v: f64) -> Value {
+pub(crate) fn level(v: f64) -> Value {
     if v.is_finite() {
         json!((v * LEVEL_DECIMALS).round() / LEVEL_DECIMALS)
     } else {
@@ -381,7 +381,7 @@ fn driver_seated(world: &World, vehicle: EntityId, sim: &Sim) -> bool {
         .any(|(occupant, seat)| occupant.is_some() && seat.is_driver())
 }
 
-fn listener_json(listener: VehicleListener) -> Value {
+pub(crate) fn listener_json(listener: VehicleListener) -> Value {
     json!({
         "at": listener.at.map_or(Value::Null, |p| json!(p)),
         "facing_deg": listener.facing_deg,

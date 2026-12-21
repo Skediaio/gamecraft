@@ -860,6 +860,7 @@ fn stop(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let keep = p.bool("keep")?.unwrap_or(false);
     let sim = session.take_live().ok_or_else(not_playing)?;
     session.mixer_mut().engines.clear();
+    session.mixer_mut().tools.clear();
     let tick = sim.tick();
     if keep {
         let world = session.rearm_once_triggers(sim.into_world());

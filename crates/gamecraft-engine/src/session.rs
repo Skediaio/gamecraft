@@ -266,6 +266,7 @@ const MODULES: &[&[Registration]] = &[
     crate::music_cmds::SPECS,
     crate::ambience_cmds::SPECS,
     crate::engine_sound_cmds::SPECS,
+    crate::tool_sound_cmds::SPECS,
     crate::timer_cmds::SPECS,
     crate::anim_cmds::SPECS,
     crate::prefab_cmds::SPECS,
@@ -1558,12 +1559,46 @@ impl Session {
 
     /// A tick of the simulation ran (or a run began): the engines and tyres of the running
     /// world's vehicles keep their speed and load for the arrival time, and what began or
-    /// ended is a one-shot (`audio.vehicle.state`). Like music, in no state hash.
+    /// ended is a one-shot (`audio.vehicle.state`); the tools and the actuators the same
+    /// (`audio.tool.state`, `audio.actuator.state`). Like music, in no state hash.
     pub(crate) fn engines_tick(&mut self) {
         let now = self.mixer.borrow().now();
         if let Some(sim) = self.live.as_ref() {
             self.mixer.get_mut().engines.tick(sim, now);
+            self.mixer.get_mut().tools.tick(sim);
         }
+    }
+
+    /// `audio.tool.state` for the `listener`: the loops of the tools' `sound` blocks (the
+    /// cut loop by the soil and the volume cut) with their share, pitch and level at the
+    /// ear, and the one-shots on their way. `only` names one tool. In no state hash and in
+    /// no journal.
+    pub fn tool_sound(
+        &self,
+        listener: crate::engine_sound::VehicleListener,
+        only: Option<gamecraft_world::EntityId>,
+    ) -> Value {
+        let now = self.mixer.borrow().now();
+        self.mixer
+            .borrow_mut()
+            .tools
+            .tool_state(self.live.as_ref(), listener, only, now)
+    }
+
+    /// `audio.actuator.state` for the `listener`: the loops of the actuators' sounds (the
+    /// flow by the speed, the strain by the load) with their share, pitch and level at the
+    /// ear, and the one-shots on their way. `only` names one actuator. In no state hash and
+    /// in no journal.
+    pub fn actuator_sound(
+        &self,
+        listener: crate::engine_sound::VehicleListener,
+        only: Option<gamecraft_world::EntityId>,
+    ) -> Value {
+        let now = self.mixer.borrow().now();
+        self.mixer
+            .borrow_mut()
+            .tools
+            .actuator_state(self.live.as_ref(), listener, only, now)
     }
 
     /// `audio.vehicle.state` for the `listener`: the loops of the vehicles' `sound` blocks

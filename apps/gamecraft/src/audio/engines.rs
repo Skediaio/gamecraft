@@ -1,11 +1,13 @@
-//! The engines and the tyres of the vehicles in the window (`docs/design/sound.md`,
-//! *Engines*). The session says which loops sound for the listener (`audio.vehicle.state`:
-//! each engine loop at its share, its pitch, its side and through the cabin's low-pass) and
-//! the window follows it with loop voices ([`Backend::set_loop`]): one a file of a vehicle,
-//! a short sample looping in memory whose gain, pan, low-pass and rate move every frame. The
-//! one-shots (a starter, a shutdown, a gear change) are cues ([`Cue`]) at the moment their
-//! sound reaches the ear. Nothing here is in any state hash: a listener's ears are not the
-//! world.
+//! The engines and the tyres of the vehicles, and the tools and the actuators of machines,
+//! in the window (`docs/design/sound.md`, *Engines* and *Tools and actuators*). The session
+//! says which loops sound for the listener (`audio.vehicle.state`, `audio.tool.state`,
+//! `audio.actuator.state`: each loop at its share, its pitch, its side and, from a seat in
+//! the vehicle, through the cabin's low-pass) and the window follows it with loop voices
+//! ([`Backend::set_loop`]): one a file of a source, a short sample looping in memory whose
+//! gain, pan, low-pass and rate move every frame. The one-shots (a starter, a shutdown, a
+//! gear change, a dump, a spill, a scrape, an end stop) are cues ([`Cue`]) at the moment
+//! their sound reaches the ear. Nothing here is in any state hash: a listener's ears are not
+//! the world.
 
 use super::backend::{Backend, Cue, LoopVoice};
 use super::gain_of;
@@ -22,14 +24,16 @@ pub const FIRST_LOOP_VOICE: u64 = 1 << 32;
 /// A file's sample, or why it could not be read.
 type Samples = HashMap<String, Result<Arc<Sample>, String>>;
 
-/// A loop voice sounding: the vehicle's, the file's.
+/// A loop voice sounding: the source's (which state lists it), the entity's, the file's.
 struct EngineVoice {
+    source: usize,
     entity: u64,
     file: String,
     voice: u64,
 }
 
-/// The vehicles' loops the window plays, following `audio.vehicle.state`.
+/// The loops of sounds the session derives, following `audio.vehicle.state`,
+/// `audio.tool.state` and `audio.actuator.state`.
 #[derive(Default)]
 pub struct Engines {
     voices: Vec<EngineVoice>,
@@ -74,135 +78,145 @@ impl Engines {
         self.played.clear();
     }
 
-    /// Follows `audio.vehicle.state`: every loop the state lists is a voice at its share
-    /// times the gain of its level at the ear, its pan, the cabin's low-pass and its pitch
-    /// (`rate`); a voice the state no longer lists is ended. Every one-shot is played once,
-    /// when the picture shows it reaching the ear (`when`: the output's clock of a moment on
-    /// the simulation's). A bus the world has not is `bus_of`'s.
+    /// Follows the sound states: every loop each lists is a voice at its share times the
+    /// gain of its level at the ear, its pan, the cabin's low-pass and its pitch (`rate`);
+    /// a voice no state lists any more is ended. Every one-shot is played once, when the
+    /// picture shows it reaching the ear (`when`: the output's clock of a moment on the
+    /// simulation's). A bus the world has not is `bus_of`'s. Each state comes with the key
+    /// its list is under (`vehicles`, `tools`, `actuators`): a voice is the state's, the
+    /// entity's and the file's, so one file may sound for a tool and for its actuator.
     pub fn follow(
         &mut self,
-        state: &Value,
+        states: &[(&str, &Value)],
         backend: &mut dyn Backend,
         bus_of: &dyn Fn(&str) -> Arc<str>,
         when: impl Fn(f64) -> f64,
     ) {
         let mut asked: Vec<u64> = Vec::with_capacity(self.voices.len());
-        let vehicles = state
-            .get("vehicles")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        for vehicle in &vehicles {
-            let entity = vehicle.get("entity").and_then(Value::as_u64).unwrap_or(0);
-            let loops = vehicle
-                .get("loops")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for loop_ in &loops {
-                let Some(file) = loop_.get("file").and_then(Value::as_str) else {
-                    continue;
-                };
-                // How it sounds: its share times the gain of its level at the ear.
-                let bus = bus_of(
-                    loop_
-                        .get("bus")
-                        .and_then(Value::as_str)
-                        .unwrap_or("effects"),
-                );
-                let sound = Sound {
-                    gain: (number(loop_, "gain")
-                        * f64::from(gain_of(
-                            loop_
-                                .get("level_db")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(f64::NAN),
-                        ))) as f32,
-                    pan: number(loop_, "pan") as f32,
-                    lowpass_hz: lowpass_of(loop_),
-                    rate: (number(loop_, "pitch") as f32).clamp(0.25, 4.0),
-                };
-                let known = self
-                    .voices
-                    .iter()
-                    .find(|v| v.entity == entity && v.file == file)
-                    .map(|v| v.voice);
-                let voice = match known {
-                    Some(voice) => voice,
-                    None => {
-                        let Some(sample) = self.sample(file) else {
+        let listed_sources: Vec<Vec<Value>> = states
+            .iter()
+            .map(|(key, state)| {
+                state
+                    .get(*key)
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect();
+        for (source, vehicles) in listed_sources.iter().enumerate() {
+            for vehicle in vehicles {
+                let entity = vehicle.get("entity").and_then(Value::as_u64).unwrap_or(0);
+                let loops = vehicle
+                    .get("loops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                for loop_ in &loops {
+                    let Some(file) = loop_.get("file").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    // How it sounds: its share times the gain of its level at the ear.
+                    let bus = bus_of(
+                        loop_
+                            .get("bus")
+                            .and_then(Value::as_str)
+                            .unwrap_or("effects"),
+                    );
+                    let sound = Sound {
+                        gain: (number(loop_, "gain")
+                            * f64::from(gain_of(
+                                loop_
+                                    .get("level_db")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(f64::NAN),
+                            ))) as f32,
+                        pan: number(loop_, "pan") as f32,
+                        lowpass_hz: lowpass_of(loop_),
+                        rate: (number(loop_, "pitch") as f32).clamp(0.25, 4.0),
+                    };
+                    let known = self
+                        .voices
+                        .iter()
+                        .find(|v| v.source == source && v.entity == entity && v.file == file)
+                        .map(|v| v.voice);
+                    let voice = match known {
+                        Some(voice) => voice,
+                        None => {
+                            let Some(sample) = self.sample(file) else {
+                                continue;
+                            };
+                            let voice = self.next;
+                            self.next = self.next.wrapping_add(1);
+                            self.voices.push(EngineVoice {
+                                source,
+                                entity,
+                                file: file.to_owned(),
+                                voice,
+                            });
+                            backend.set_loop(LoopVoice {
+                                voice,
+                                sample: Some(sample),
+                                bus: &bus,
+                                gain: sound.gain,
+                                pan: sound.pan,
+                                lowpass_hz: sound.lowpass_hz,
+                                rate: sound.rate,
+                            });
+                            asked.push(voice);
                             continue;
-                        };
-                        let voice = self.next;
-                        self.next = self.next.wrapping_add(1);
-                        self.voices.push(EngineVoice {
-                            entity,
-                            file: file.to_owned(),
-                            voice,
-                        });
-                        backend.set_loop(LoopVoice {
-                            voice,
-                            sample: Some(sample),
-                            bus: &bus,
-                            gain: sound.gain,
-                            pan: sound.pan,
-                            lowpass_hz: sound.lowpass_hz,
-                            rate: sound.rate,
-                        });
-                        asked.push(voice);
+                        }
+                    };
+                    asked.push(voice);
+                    backend.set_loop(LoopVoice {
+                        voice,
+                        sample: None,
+                        bus: &bus,
+                        gain: sound.gain,
+                        pan: sound.pan,
+                        lowpass_hz: sound.lowpass_hz,
+                        rate: sound.rate,
+                    });
+                }
+                // The one-shots on their way, each once.
+                for cue in vehicle
+                    .get("cues")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(id) = cue.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if !self.played.insert(id.to_owned()) {
                         continue;
                     }
-                };
-                asked.push(voice);
-                backend.set_loop(LoopVoice {
-                    voice,
-                    sample: None,
-                    bus: &bus,
-                    gain: sound.gain,
-                    pan: sound.pan,
-                    lowpass_hz: sound.lowpass_hz,
-                    rate: sound.rate,
-                });
-            }
-            // The one-shots on their way, each once.
-            for cue in vehicle
-                .get("cues")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let Some(id) = cue.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                if !self.played.insert(id.to_owned()) {
-                    continue;
+                    let (Some(file), Some(at_s)) = (
+                        cue.get("file").and_then(Value::as_str),
+                        cue.get("at_s").and_then(Value::as_f64),
+                    ) else {
+                        continue;
+                    };
+                    let Some(sample) = self.sample(file) else {
+                        continue;
+                    };
+                    let bus = bus_of(cue.get("bus").and_then(Value::as_str).unwrap_or("effects"));
+                    backend.play(Cue {
+                        sample,
+                        when_s: when(at_s),
+                        gain: gain_of(
+                            cue.get("level_db")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(f64::NAN),
+                        ),
+                        pan: number(cue, "pan") as f32,
+                        lowpass_hz: lowpass_of(cue),
+                        rate: 1.0,
+                        bus,
+                    });
                 }
-                let (Some(file), Some(at_s)) = (
-                    cue.get("file").and_then(Value::as_str),
-                    cue.get("at_s").and_then(Value::as_f64),
-                ) else {
-                    continue;
-                };
-                let Some(sample) = self.sample(file) else {
-                    continue;
-                };
-                let bus = bus_of(cue.get("bus").and_then(Value::as_str).unwrap_or("effects"));
-                backend.play(Cue {
-                    sample,
-                    when_s: when(at_s),
-                    gain: gain_of(
-                        cue.get("level_db")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(f64::NAN),
-                    ),
-                    pan: number(cue, "pan") as f32,
-                    lowpass_hz: lowpass_of(cue),
-                    rate: 1.0,
-                    bus,
-                });
             }
         }
-        // A voice the state no longer lists is ended: the vehicle is gone, or sounds no more.
+        // A voice no state lists any more is ended: the source is gone, or sounds no more.
         let mut gone = Vec::new();
         self.voices.retain(|v| {
             let kept = asked.contains(&v.voice);
@@ -214,9 +228,10 @@ impl Engines {
         for voice in gone {
             backend.stop_loop(voice);
         }
-        // The one-shots the state no longer lists need no remembering.
-        let listed: HashSet<String> = vehicles
+        // The one-shots no state lists any more need no remembering.
+        let listed: HashSet<String> = listed_sources
             .iter()
+            .flatten()
             .filter_map(|v| v.get("cues").and_then(Value::as_array))
             .flatten()
             .filter_map(|c| c.get("id").and_then(Value::as_str))
@@ -346,7 +361,7 @@ mod tests {
                       "at_s": 0.02, "level_db": 85.0, "lowpass_hz": null, "pan": 0.5,
                       "bus": "effects"}]
         }]});
-        engines.follow(&state, &mut backend, &bus_of, |at_s| at_s);
+        engines.follow(&[("vehicles", &state)], &mut backend, &bus_of, |at_s| at_s);
         assert_eq!(
             started(&backend),
             vec![
@@ -397,7 +412,7 @@ mod tests {
                       "at_s": 0.02, "level_db": 85.0, "lowpass_hz": null, "pan": 0.5,
                       "bus": "effects"}]
         }]});
-        engines.follow(&state, &mut backend, &bus_of, |at_s| at_s);
+        engines.follow(&[("vehicles", &state)], &mut backend, &bus_of, |at_s| at_s);
         assert_eq!(
             started(&backend).len(),
             2,
@@ -431,7 +446,7 @@ mod tests {
             ],
             "cues": []
         }]});
-        engines.follow(&state, &mut backend, &bus_of, |at_s| at_s);
+        engines.follow(&[("vehicles", &state)], &mut backend, &bus_of, |at_s| at_s);
         assert_eq!(started(&backend).len(), 2);
         assert!(
             matches!(&backend.loops[backend.loops.len() - 2], LoopEvent::Set { voice, gain: 0.0, .. } if *voice == FIRST_LOOP_VOICE)
@@ -441,7 +456,7 @@ mod tests {
         );
         // No simulation: every voice ends.
         let state = json!({"time_s": 1.56, "vehicles": [], "why": "no simulation is running; start one with sim.start"});
-        engines.follow(&state, &mut backend, &bus_of, |at_s| at_s);
+        engines.follow(&[("vehicles", &state)], &mut backend, &bus_of, |at_s| at_s);
         assert!(
             matches!(backend.loops.last(), Some(LoopEvent::Stop { voice }) if *voice == FIRST_LOOP_VOICE)
         );
@@ -461,8 +476,8 @@ mod tests {
                       "at_s": 0.0, "level_db": 80.0, "lowpass_hz": null, "pan": 0.0,
                       "bus": "effects"}]
         }]});
-        engines.follow(&state, &mut backend, &bus_of, |at_s| at_s);
-        engines.follow(&state, &mut backend, &bus_of, |at_s| at_s);
+        engines.follow(&[("vehicles", &state)], &mut backend, &bus_of, |at_s| at_s);
+        engines.follow(&[("vehicles", &state)], &mut backend, &bus_of, |at_s| at_s);
         let problems = engines.take_problems();
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
@@ -487,12 +502,12 @@ mod tests {
             {"entity": 1, "loops": [loop_(0.5)], "cues": []},
             {"entity": 2, "loops": [loop_(0.25)], "cues": []}
         ]});
-        engines.follow(&state, &mut backend, &bus_of, |at_s| at_s);
+        engines.follow(&[("vehicles", &state)], &mut backend, &bus_of, |at_s| at_s);
         assert_eq!(started(&backend).len(), 2);
         // The first is gone: its voice ends, the other's stays.
         let state =
             json!({"time_s": 0.02, "vehicles": [{"entity": 2, "loops": [loop_(0.3)], "cues": []}]});
-        engines.follow(&state, &mut backend, &bus_of, |at_s| at_s);
+        engines.follow(&[("vehicles", &state)], &mut backend, &bus_of, |at_s| at_s);
         assert_eq!(
             backend.loops.last(),
             Some(&LoopEvent::Stop {
@@ -506,6 +521,93 @@ mod tests {
             Some(&LoopEvent::Stop {
                 voice: FIRST_LOOP_VOICE + 1
             })
+        );
+    }
+
+    #[test]
+    fn the_loops_of_tools_and_actuators_are_followed_beside_the_vehicles() {
+        let mut engines = Engines::new();
+        engines.set_loader(loader(&["assets/s/cut.wav", "assets/s/drive.wav"]));
+        let mut backend = NullBackend::new();
+        let loop_ = |file: &str, gain: f64| {
+            json!({"kind": "cut", "file": file, "gain": gain, "pitch": 0.7, "level_db": 70.0,
+                   "pan": -0.25, "bus": "effects"})
+        };
+        // A bucket that is a tool and hangs from a driven joint: its cut loop and the loop
+        // of its actuator are two voices, one file each; a cue is on its way.
+        let tools = json!({"time_s": 0.0, "tools": [
+            {"entity": 5, "loops": [loop_("assets/s/cut.wav", 0.4)], "cues": [
+                {"id": "5:dump:120", "kind": "dump", "file": "assets/s/cut.wav", "at_s": 2.0,
+                 "level_db": 80.0, "pan": 0.0, "bus": "effects"}]}
+        ]});
+        let actuators = json!({"time_s": 0.0, "actuators": [
+            {"entity": 5, "loops": [loop_("assets/s/drive.wav", 1.0)], "cues": []}
+        ]});
+        let none = json!({"time_s": 0.0, "vehicles": []});
+        engines.follow(
+            &[
+                ("vehicles", &none),
+                ("tools", &tools),
+                ("actuators", &actuators),
+            ],
+            &mut backend,
+            &bus_of,
+            |at_s| at_s,
+        );
+        let begun = started(&backend);
+        assert_eq!(begun.len(), 2, "{begun:?}");
+        assert!(
+            begun
+                .iter()
+                .any(|(_, sample)| *sample == "assets/s/cut.wav")
+        );
+        assert!(
+            begun
+                .iter()
+                .any(|(_, sample)| *sample == "assets/s/drive.wav")
+        );
+        assert_eq!(engines.voices.len(), 2);
+        assert_eq!(backend.played.len(), 1, "the dump is played once");
+        // The same file in two states is two voices: a tool's loop and its actuator's.
+        let same = json!({"time_s": 0.02, "actuators": [
+            {"entity": 5, "loops": [loop_("assets/s/cut.wav", 0.9)], "cues": []}
+        ]});
+        engines.follow(
+            &[("vehicles", &none), ("tools", &tools), ("actuators", &same)],
+            &mut backend,
+            &bus_of,
+            |at_s| at_s,
+        );
+        // The actuator's loop of `drive.wav` is gone with its listing; the one of `cut.wav`
+        // stands beside the tool's, the same file in two states: two voices.
+        assert_eq!(engines.voices.len(), 2, "one file, two voices");
+        assert_eq!(
+            backend.played.len(),
+            1,
+            "a cue plays once while it is listed"
+        );
+        // The run ends: every state is empty and every voice ends.
+        let empty = json!({"time_s": 0.04, "tools": []});
+        let empty_too = json!({"time_s": 0.04, "actuators": []});
+        engines.follow(
+            &[
+                ("vehicles", &none),
+                ("tools", &empty),
+                ("actuators", &empty_too),
+            ],
+            &mut backend,
+            &bus_of,
+            |at_s| at_s,
+        );
+        assert!(engines.voices.is_empty());
+        assert_eq!(
+            backend
+                .loops
+                .iter()
+                .filter(|e| matches!(e, LoopEvent::Stop { .. }))
+                .count(),
+            3,
+            "the actuator's first loop, then both"
         );
     }
 }
