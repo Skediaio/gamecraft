@@ -264,26 +264,40 @@ and two numbers.
 The running world's side is `gamecraft-sim`'s `tools` (`design/physics.md`, *Tools on
 bodies*). Each tick, before the physics steps, for every tool in id order:
 
-- **Who moves the edge.** While a drive of the chain the body hangs from is asked to move, the
-  edge goes the way the drives send it together; else, when the body the chain ends at (a
-  machine driving, a falling body) carries the edge along, it goes as that body does; else,
-  in a chain drives hold, it stands still. A chain without a drive goes as it is carried or
-  as it falls.
-- **Cut.** The edge cuts the samples of its *way*: the band it moves through this tick, the
-  face one cell before it and the floor under the body's footprint a cell out (so the ground
-  is flat under the body's sides: the mesh rises from a sample to its neighbour, and a tool
-  whose sides stand where the rise begins is wedged into its trench). Loose soil on the way
-  goes first, then the firm ground, each sample down to the edge's own height, by
-  `soil_lower`. The volume of a tick is what stands above the edge on the way; whether it may
-  be cut at all is the rule below. A tool that stands still has the face before its *facing*
-  cut too, within what it can push with, so a bucket's box neither rides up the ground its
-  edge has not passed nor chafes against it while it stands in it.
+- **Who moves the edge.** While a drive of the chain the body hangs from goes somewhere (an
+  actuator with an axis, or with a target further than half a degree or 5 mm from where its
+  joint is; a motor), the edge goes the way the drives send it together; else, when the body
+  the chain ends at (a machine driving, a falling body) carries the edge along, it goes as
+  that body does; else, in a chain drives hold, it stands still. A chain without a drive goes
+  as it is carried or as it falls. (An axis alone did not do: a bucket sent with
+  `sim.input`'s `targets` cut nothing and jammed its stick in the ground it was not
+  cutting.)
+- **Cut.** The edge cuts the samples of its *way*, each down to the lowest of: the band from
+  where the edge was to where it ends the tick (to where it began, a descending edge pushed
+  into each tick's floor and threw the bucket out of its trench), the strip one cell before
+  it, the face before the body and the floor under the body, all at the edge's own height
+  where the body has no shape. Loose soil on the way goes first, then the firm ground, by
+  `soil_lower`. A tool that moves cuts 2 cm (`TOOL_CUT_CLEARANCE_M`) under what is in the
+  ground, and only there: an edge scraping the very floor it cut rang on its hinge and swung
+  2° past its target; a tool at rest cuts to its edge and its bottom. A tool that stands
+  still has the face before its *facing* cut too, within what it can push with, so a bucket's
+  box neither rides up the ground its edge has not passed nor chafes against it while it
+  stands in it.
+- **The floor under the body** is the body's own bottom: for a box, the lowest point of its
+  downward faces straight over each sample, less how far the face's corners descend in the
+  tick, and a cell beyond the sides of a face that lies near level (the mesh rises from a
+  sample to its neighbour, and a tool whose sides stand where the rise begins is wedged into
+  its trench). A face standing near upright is met by few samples: at the end of a curl a
+  bucket's bottom stands up from its teeth. (The edge's height under the whole footprint cut
+  a block as deep as its edge 3.2 m³ for one scoop; the highest of the faces' planes, a
+  bucket's curl short by 6°.)
 - **The ground pushes back.** What the edge meets is the soil's `cut_resistance_mpa` over
   the edge's length by the depth of its way below the ground (read at the edge and one cell
   beyond the face; loose soil counts for a sixth). What the tool can push with is read from
   the chain of joints it hangs from, kinematically: each actuated joint's torque (force)
   limit over the moment arm (axis share) with which it moves the edge's midpoint along the
-  way, and the least of them. Within it the way is cut. Above it nothing is cut, the
+  way, together: a drive going somewhere pushes along the way only when its own motion
+  is, and one holding its place with all it has. Within it the way is cut. Above it nothing is cut, the
   actuators are told to hold and the tool is **stalled** after a quarter of a second: a bucket
   pushed into rock stalls, one in sand goes through. The joint's impulse is not read instead:
   a cutting edge has no contact to read once the ground ahead of it is cut. A chain no drive
@@ -295,7 +309,9 @@ bodies*). Each tick, before the physics steps, for every tool in id order:
   ground's) and soil (the most taken, as a take's), kept in the document and hashed. Past its
   capacity, and for a blade, the cut is set down half a cell beyond the farthest the way
   reaches, as a ridge as wide as the way; the next settle stands it at the soil's angle of
-  repose, and the volume is conserved.
+  repose, and the volume is conserved. A full bucket digs no more: the face before it is
+  left, and what its edge and body still make room for (a curl that goes on, a lift out of
+  the trench) is set down beside its way, two cells out, a bank either side.
 - **Dumping.** A bucket tilted past its dump angle puts a thirtieth of its load down each
   tick for half a second, with `soil_put` under its opening; the volume set down is the volume
   carried, to the rounding of the layer (exact, in the tests).
@@ -316,15 +332,22 @@ bodies*). Each tick, before the physics steps, for every tool in id order:
 1 m tray on a slider at 0.2 m/s): sand passes (a 5 cm cut, 125 kN met, under a 500 kN slider)
 and rock stalls (15 times its capacity: nothing cut, the tray 9 nm from where it stood after
 five seconds); a drive of half the resistance's strength is held too, from its first tick; a
-bucket of 0.06 m³ fills in its first tick, keeps exactly that and pushes the rest on while it
-digs 0.25 m³ more; a blade pushes a ridge whose samples stand at the sand's angle (no two
+bucket of 0.06 m³ fills in its first tick, keeps exactly that and, full, makes room for
+itself beside its way while it digs 0.25 m³ more; a tray on teeth of 5 cm moving over sand
+cuts a trench 7 cm deep and one at rest 5; a blade pushes a ridge whose samples stand at the sand's angle (no two
 neighbours further apart than their distance times the tangent, plus half a percent) with an
 apex under half a metre; the ground a blade moved over 240 ticks is what a whole rebuild makes,
 sample for sample; a body weighs its load (a boom of 300 kg with a 100 kg bucket reads 4905
 N·m at its hinge at rest, and 1884 N·m more once the bucket holds 0.06 m³ of sand: within a
 tenth); a bucket tilted past its angle lets 0.3 m³ go at 0.01 m³ a tick and the heap is the
 load to a nanocubic metre, a cone at its foot; a bucket that digs, curls and dumps conserves
-volume at each of 200 ticks; the hash follows the tools and only them.
+volume at each of 200 ticks; the hash follows the tools and only them. An actuator sent
+with `sim.input`'s `targets` digs as one with an axis does. The excavator of
+`gamecraft-wasmcheck`'s `tool-dig` (loose sand of 0.3 MPa, a 1 m bucket of 0.6 m³ on a
+boom, a stick and a bucket hinge of 120 kN·m) digs a bucketful in a curl to -90 (the bucket
+full at -60, 0.8 m³ of banks beside the trench), lifts it with the boom alone, swings 90°
+and dumps it where it lets go: the layer's cut is its fill and what was carried, the heap
+0.2 m and more, and 50 hashes are pinned and compared with wasm.
 
 **Not here yet.** A bucket's load is one soil (a mix's main one, as a take's). Teeth, wear,
 a tool's own weight class. A tool's cut is decided by the drives' limits, not by the force
@@ -332,7 +355,9 @@ they happen to give this tick (an actuator near its stall is as strong as one at
 ground's push is not put on a chain its actuators drive: the actuators hold, and the joint's
 `load` does not show what the edge met. A boom's actuator that sinks under a load near its
 limit takes its bucket down with it, and the bucket digs deeper as it goes
-(`design/physics.md`, *Tools on bodies*). Cohesion, layers of ground, compaction and water
+(`design/physics.md`, *Tools on bodies*). A stick ordered in under a laden bucket overshoots
+its target by up to 25° and, with the boom, swings 7° short on its own: for the actuators'
+owner. Cohesion, layers of ground, compaction and water
 stay below.
 
 ## Oracles

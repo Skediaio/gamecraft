@@ -1053,10 +1053,12 @@ bodies are stepped.
 - **Who moves the edge.** The edge is a segment of the body, so it moves as the body does;
   what decides whether it digs is *who* moves it, and that is read from the chain of joints
   the body hangs from (`World::actuator_head`, at most 32 links), not from the solver's
-  velocities alone: (1) while a drive of the chain is asked to move (an actuator whose axis
-  is not zero, or a motor), the edge goes the way the drives send it together, each drive's
-  commanded speed through its joint's kinematics (a hinge's turn of the edge about its axis
-  through its anchor, a slider's axis); (2) else, when the body the chain ends at (the head:
+  velocities alone: (1) while a drive of the chain goes somewhere (an actuator with an axis,
+  or with a target further than half a degree or 5 mm from where its joint is, or a motor;
+  on the first tick of an order, when its speed is still zero, the sign of the way to its
+  target), the edge goes the way the drives send it together, each drive's commanded speed
+  through its joint's kinematics (a hinge's turn of the edge about its axis through its
+  anchor, a slider's axis); (2) else, when the body the chain ends at (the head:
   a machine driving, a falling body) accounts for more than a tenth of the edge's measured
   speed, it goes as that body does; (3) else, in a chain drives hold, it stands still: what
   the solver reads of such a chain's speed is its settling (a boom gives a few millimetres
@@ -1071,7 +1073,10 @@ bodies are stepped.
 - **The capacity** is what the chain can push with along the way, read from the drives'
   limits and the chain's kinematics: for every actuated joint, its torque (force) limit over
   the moment arm with which a unit of its own motion moves the edge's midpoint along the way,
-  and the least of them. Not the joint's impulse and not a contact impulse: a cutting edge
+  and together: a drive going somewhere pushes along the way only when its own motion is,
+  and one holding its place with all it has (the least of them held a bucket at the end of
+  its curl by 9 kN with a stick that could push with 140, and both, told to hold, stayed
+  stalled for good). Not the joint's impulse and not a contact impulse: a cutting edge
   has no contact once the ground ahead of it is cut, and a joint's impulse says what the
   load *was*, not what the drive *can* hold. So the cut is decided by the drive's limit,
   whatever it gives this tick.
@@ -1092,8 +1097,11 @@ bodies are stepped.
 - **The load's mass** is an additional mass on the body (`Physics::weigh`, the library's
   `set_additional_mass`, which scales the inertia with it): the assembly is heavier by it and
   a joint above carries it (a hinge reads a hanging bucket's load to the newton-metre while
-  it holds). It is set at every take-over for every dynamic body and every tick a tool's load
-  changes. A force at a point over one step is `Physics::push_at` (the push back above).
+  it holds). It is set at every take-over for a body whose document gives it a load, and
+  every tick a tool's load changes; a body that carries nothing is never touched (set to 0
+  on every body at a take-over, it moved the pins of `bodies-600-ticks`: the library makes
+  a body's mass properties whole again, and a world of bodies that roll is not bit for bit
+  the same after it). A force at a point over one step is `Physics::push_at` (the push back above).
 - **The hash.** What each tool keeps and the soil layer are hashed under a mark of the
   tool's own, only while there is one.
 - **Found on the way, and open** (for the actuators' owner; all with a boom of 300 kg hinged
@@ -1109,7 +1117,13 @@ bodies are stepped.
   bucket on a slider under a boom's end was 1.68 m away after one tick, the same with its box
   5 cm under the surface); the same box 5 cm up is (a world-anchored slider on the same box
   is, buried or not). The excavator's bucket hangs clear of the ground it cuts by the length
-  of its teeth.
+  of its teeth. A stick ordered in under a laden bucket swings up to 25 degrees past its
+  target and, with the boom, creeps 7 degrees short on its own (a motor counts only its own
+  joint's two bodies). At the end of a curl a bucket's hinge met the friction of its edge
+  scraping the floor it had just cut: the actuator's droop estimate grew and it swung 2
+  degrees past its target (hence the clearance a moving tool cuts under what is in the
+  ground). A boom told to lift a bucket that is held in the ground must not be told to hold
+  with it: a drive pulling back along the way is left going.
 
 ### Vehicles (2026-12-05; the wheel model of step 1, 2026-12-04)
 
