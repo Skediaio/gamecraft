@@ -9,7 +9,9 @@
 //!    whether the triangle is flat enough for the agent (`max_slope_deg`).
 //! 2. **Spans.** Every solid whose footprint holds the centre of a column gives a span from its
 //!    bottom to its top there; a door's panel, thinner than a voxel as a rule, every column
-//!    whose square it crosses.
+//!    whose square it crosses. A sloped triangle of a mesh that the agent walks (its slope
+//!    within `max_slope_deg`, the terrain's test) gives one up to the triangle's height at the
+//!    column's centre, a surface to stand on; one steeper, the block over its shadow.
 //! 3. **Surfaces.** The ground and the top of every box or cylinder is a surface to stand on
 //!    when the lowest span not buried under it leaves the agent's height from where it starts,
 //!    and the water over it is no deeper than it wades. A span that crosses a surface (a solid
@@ -30,7 +32,9 @@
 //!    differ by at most the climb.
 //! 6. **Drops.** At every kept column beside a drop of more than the climb and at most the
 //!    agent's `max_drop_m`, the first walkable column beyond it, in the same direction: a
-//!    jump down ([`DropCell`]), one way, for the agent that can drop.
+//!    jump down ([`DropCell`]), one way, for the agent that can drop. The columns out to the
+//!    edge are each a step from the one before, as a walk to it is: a slope rises column by
+//!    column and is no ledge, however far it has risen from where the search started.
 //!
 //! The raster is larger than the tile by a padding of a few voxels, so the erosion and the
 //! regions at the tile's border see the columns of the tiles beside it; only the columns of
@@ -345,7 +349,14 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
 
     // 2. The spans.
     let mut spans: Vec<Span> = Vec::new();
+    // How thick the span under a sloped triangle the agent walks on is, in millimetres: as a
+    // flat one's.
+    let slope_span = quantise_mm(crate::FLAT_SPAN_M).unwrap_or(20);
     for solid in solids {
+        // A slope the agent walks ([`crate::Agent::max_slope_deg`], the terrain's test) is
+        // stood on where its triangle is over each column; one it cannot walk is the block
+        // of the solid's own bottom and top, as a tipped box's.
+        let slope = solid.slope.as_ref().filter(|slope| slope.within(tan2));
         let (Some(bottom), Some(top)) = (quantise_mm(solid.bottom), quantise_mm(solid.top)) else {
             continue;
         };
@@ -375,11 +386,22 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
                 let Some(col) = u32::try_from(j as usize * size as usize + i as usize).ok() else {
                     continue;
                 };
+                let (bottom, top, standable) = match slope {
+                    // The triangle's height at the column's centre, and a span under it as
+                    // thick as a flat triangle's: nothing walks under a ramp that leaves the
+                    // agent no room, and the ground under one high enough is walked on.
+                    Some(slope) => {
+                        let top = quantise_mm(slope.height_at(x, z, solid.bottom, solid.top))
+                            .map_or(top, |h| h.clamp(bottom, top));
+                        (top.saturating_sub(slope_span), top, true)
+                    }
+                    None => (bottom, top, solid.standable),
+                };
                 spans.push(Span {
                     col,
                     bottom,
                     top,
-                    standable: solid.standable,
+                    standable,
                 });
             }
         }
@@ -487,8 +509,8 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
     };
     // The surfaces of the column a step away that this surface can step to.
     let compatibles = |a: usize, ncol: u32| compatibles(&cells, &col_start, a, ncol, climb, float);
-    // Whether any: a step from this surface to that column.
-    let steppable = |a: usize, ncol: u32| compatibles(a, ncol).next().is_some();
+    // The one it stands on after it steps there: the first of them.
+    let step_on = |a: usize, ncol: u32| compatibles(a, ncol).next();
 
     // 4. The distance field in half voxels: 1 next to a column the surface cannot step to,
     //    two more per step. A surface closer than the agent's radius is dropped.
@@ -654,7 +676,7 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
         &walkable,
         &coords,
         &step,
-        &steppable,
+        &step_on,
         &kept_of,
     );
     Ok(Raster {
@@ -677,7 +699,7 @@ fn find_drops(
     walkable: &[bool],
     coords: &dyn Fn(usize) -> Option<(i64, i64)>,
     step: &dyn Fn(i64, i64) -> Option<u32>,
-    compatibles: &dyn Fn(usize, u32) -> bool,
+    steps_to: &dyn Fn(usize, u32) -> Option<usize>,
     kept_of: &[Option<usize>],
 ) -> Vec<DropCell> {
     let mut out = Vec::new();
@@ -697,32 +719,46 @@ fn find_drops(
         let Some(&from) = kept.as_ref() else {
             continue;
         };
-        let Some(h) = cells.get(idx).map(|c| c.h) else {
+        if cells.get(idx).is_none() {
             continue;
-        };
+        }
         let Some((ci, cj)) = coords(idx) else {
             continue;
         };
         for &(di, dj) in CROSS.iter() {
-            // The edge of the ledge: the first column out that is not a step from here.
+            // The edge of the ledge: the first column out that is not a step from the
+            // surface the walk stands on after the columns before it. Each is a step from
+            // the one before, as a walk to the edge is: a slope rises column by column and
+            // is no ledge however far it has risen from `from`. Measured from `from` alone,
+            // four columns up a ramp of 20 degrees were more than a climb above it, and the
+            // ground under the ramp's top, where there is room, a landing through the ramp:
+            // a drop no character could take (2026-12-21).
             let mut k = 1;
+            let mut on = idx;
             let mut edge = None;
             while k <= reach {
                 let Some(col) = step(ci + k * di, cj + k * dj) else {
                     break;
                 };
-                if !compatibles(idx, col) {
-                    edge = Some(col);
-                    break;
+                match steps_to(on, col) {
+                    Some(next) => on = next,
+                    None => {
+                        edge = Some(col);
+                        break;
+                    }
                 }
                 k += 1;
             }
 
-            // No ledge within reach, or nothing to land on beside it.
+            // No ledge within reach, or nothing to land on beside it: the drop is measured
+            // from where the walk stands at the edge.
             let Some(ncol) = edge else {
                 continue;
             };
-            let lower = range(ncol).any(|b| cells.get(b).is_some_and(|c| band(h, c.h)));
+            let Some(at) = cells.get(on).map(|c| c.h) else {
+                continue;
+            };
+            let lower = range(ncol).any(|b| cells.get(b).is_some_and(|c| band(at, c.h)));
             if !lower {
                 continue;
             }
@@ -735,7 +771,7 @@ fn find_drops(
                 for b in range(col) {
                     if walkable.get(b).copied().unwrap_or(false)
                         && let Some(c) = cells.get(b)
-                        && band(h, c.h)
+                        && band(at, c.h)
                     {
                         landed = Some((b, c.h));
                     }

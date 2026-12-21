@@ -1454,14 +1454,25 @@ fn a_trimesh_collider_is_a_panel_a_surface_and_a_block_to_the_mesh() {
         (lo[0] + 8.0).abs() < 1e-9 && (hi[0] - 8.0).abs() < 1e-9,
         "{lo:?} {hi:?}"
     );
-    // The ramp: a block over its shadow, as a tipped box is.
+    // The ramp: a block over its shadow, as a tipped box is, to an agent that cannot walk its
+    // 27 degrees; its slope is read (since 2026-12-21), so the raster stands on it, column by
+    // column, for one that can (the default 45).
     for s in solids.iter().skip(4) {
         assert!(!s.standable && !s.panel, "{s:?}");
         assert!(
             (s.bottom - 0.0).abs() < 1e-9 && (s.top - 2.0).abs() < 1e-9,
             "{s:?}"
         );
+        assert!(
+            s.slope
+                .is_some_and(|slope| slope.within(1.0) && !slope.within(0.2)),
+            "{s:?}"
+        );
     }
+    assert!(
+        solids.iter().take(4).all(|s| s.slope.is_none()),
+        "a wall and a flat deck have no slope"
+    );
     // A way across the wall goes round its end; the mesh is cut where the wall stands.
     let agent = Agent::new();
     let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
@@ -1480,6 +1491,460 @@ fn a_trimesh_collider_is_a_panel_a_surface_and_a_block_to_the_mesh() {
     }
     let along = path(&mut set, agent, place(3.0, -4.0), place(3.0, -1.0));
     assert!(along.length_m < 3.5, "{}", along.length_m);
+}
+
+/// The triangles of a loading dock whose ramp is `deg` steep: the ramp, 2 m wide, rises from
+/// the ground at z = 0 to a deck 2 m up at z = `run` (2 m over tan `deg`); the deck is 6 m
+/// by 4 m; and a wall stands round the deck from the ground to its top, open only where the
+/// ramp lands, so the ramp is the only way up.
+fn dock_triangles(deg: f64) -> Vec<[[f64; 3]; 3]> {
+    let quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| vec![[a, b, c], [a, c, d]];
+    let run = dock_run(deg);
+    let (back, half, open) = (run + 4.0, 3.0, 1.0);
+    let mut out = quad(
+        [-open, 0.0, 0.0],
+        [open, 0.0, 0.0],
+        [open, 2.0, run],
+        [-open, 2.0, run],
+    );
+    out.extend(quad(
+        [-half, 2.0, run],
+        [half, 2.0, run],
+        [half, 2.0, back],
+        [-half, 2.0, back],
+    ));
+    // The wall round the deck: its south side on both sides of the ramp's width.
+    out.extend(quad(
+        [-half, 0.0, run],
+        [-open, 0.0, run],
+        [-open, 2.0, run],
+        [-half, 2.0, run],
+    ));
+    out.extend(quad(
+        [open, 0.0, run],
+        [half, 0.0, run],
+        [half, 2.0, run],
+        [open, 2.0, run],
+    ));
+    out.extend(quad(
+        [-half, 0.0, back],
+        [half, 0.0, back],
+        [half, 2.0, back],
+        [-half, 2.0, back],
+    ));
+    out.extend(quad(
+        [-half, 0.0, run],
+        [-half, 0.0, back],
+        [-half, 2.0, back],
+        [-half, 2.0, run],
+    ));
+    out.extend(quad(
+        [half, 0.0, run],
+        [half, 0.0, back],
+        [half, 2.0, back],
+        [half, 2.0, run],
+    ));
+    out
+}
+
+/// How far the ramp of [`dock_triangles`] runs along z to rise its 2 m.
+fn dock_run(deg: f64) -> f64 {
+    2.0 / gamecraft_math::deg_to_rad(deg).ptan()
+}
+
+/// The heights of every walkable surface in the column of (`x`, `z`) on the tiles of `set`,
+/// millimetres, from the lowest; a point on the line between two columns lies in its eastern
+/// (southern) one, as the mesh counts it.
+/// The off-mesh links of the meshes built so far: what crosses each, where it starts and
+/// where it lands (`[x, y, z]`, metres).
+fn offmesh(set: &TileSet) -> Vec<(LinkKind, [f64; 3], [f64; 3])> {
+    let at = |p: &Point| {
+        [
+            gamecraft_nav::from_fixed(p.x),
+            f64::from(p.h) / 1000.0,
+            gamecraft_nav::from_fixed(p.z),
+        ]
+    };
+    set.meshes
+        .values()
+        .flat_map(|m| m.offmesh.iter().map(move |l| (l.kind, at(&l.p), at(&l.q))))
+        .collect()
+}
+
+fn column_surfaces(set: &TileSet, x: f64, z: f64) -> Vec<i32> {
+    let (fx, fz) = (
+        gamecraft_nav::to_fixed(x).unwrap(),
+        gamecraft_nav::to_fixed(z).unwrap(),
+    );
+    let mut out: Vec<i32> = Vec::new();
+    for m in set.meshes.values() {
+        let Some((ci, cj)) = m.column_of(fx, fz) else {
+            continue;
+        };
+        let (Some(ci), Some(cj)) = (u32::try_from(ci).ok(), u32::try_from(cj).ok()) else {
+            continue;
+        };
+        for r in &m.rects {
+            if let Some(h) = r.height(ci, cj) {
+                out.push(h);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The centre of the voxel column or row `v` lies in, along an axis.
+fn centre(v: f64) -> f64 {
+    (v / 0.25).floor() * 0.25 + 0.125
+}
+
+/// The ramp's plane at the centre of the column `z` lies in: `k` (tan 20) of the column's
+/// centre, in millimetres.
+fn plane_mm(z: f64, k: f64) -> f64 {
+    centre(z) * k * 1000.0
+}
+
+#[test]
+fn a_ramp_of_a_trimesh_collider_is_walked_up_within_the_agent_s_slope() {
+    // A ramp of 20 degrees, within the default 45: the way from the ground to the deck goes
+    // over it, and nowhere else. Until 2026-12-21 the ramp was a block over its shadow, as a
+    // tipped box is, and the deck could not be reached.
+    let (mut world, field) = flat(64.0);
+    mesh_model(&mut world, "Dock", [0.0; 3], &dock_triangles(20.0));
+    let run = dock_run(20.0);
+    let agent = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    // From the ground east of the ramp's foot, so the way has to bend into the ramp.
+    let found = path(
+        &mut set,
+        agent,
+        place(2.5, -2.5),
+        place_at(0.0, 2.0, run + 2.0),
+    );
+    let pts = corners(&found);
+    // Walking all the way: no jump down in it.
+    assert!(
+        found.links.is_empty(),
+        "a drop on the way up: {:?} {pts:?}",
+        found.links
+    );
+    assert!(pts.len() >= 3, "a bent way: {pts:?}");
+    assert!(
+        pts.last()
+            .is_some_and(|p| near(p[1], 2.0) && at(p, 0.0, run + 2.0)),
+        "it ends on the deck: {pts:?}"
+    );
+    // It climbs along the ramp. Over its shadow the one walkable surface is the ramp's, at
+    // the plane's height over each column the way crosses (the ground under it has no room),
+    // and the way never leaves the ramp's width for it: sampled along every stretch of the
+    // way, 10 cm apart.
+    let k = gamecraft_math::deg_to_rad(20.0).ptan();
+    let mut sampled = 0;
+    for stretch in pts.windows(2) {
+        let (a, b) = (stretch[0], stretch[1]);
+        let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+        let steps = ((dx * dx + dz * dz).sqrt() / 0.1).ceil().max(1.0);
+        for s in 0..=steps as usize {
+            let t = s as f64 / steps;
+            let (x, z) = (a[0] + t * dx, a[2] + t * dz);
+            if z > 1.2 && z < run - 0.25 {
+                assert!(x.abs() <= 1.0 + 1e-6, "off the ramp's width: {x} {z}");
+                // The column the way is in, on the ramp's side of its edge.
+                let inside = if x >= 1.0 {
+                    1.0 - 1e-4
+                } else if x <= -1.0 {
+                    -1.0 + 1e-4
+                } else {
+                    x
+                };
+                let at = column_surfaces(&set, inside, z);
+                let want = plane_mm(z, k);
+                assert!(
+                    at.len() == 1 && (f64::from(at[0]) - want).abs() <= 1.0,
+                    "the surfaces over ({x}, {z}) are {at:?}, not the ramp's {want:.0}"
+                );
+                sampled += 1;
+            } else if z >= run + 0.25 {
+                // On the deck its surface is the highest in the column.
+                assert!(
+                    column_surfaces(&set, x, z).last() == Some(&2000),
+                    "off the deck at {x} {z}"
+                );
+            }
+        }
+    }
+    assert!(sampled > 35, "the way hardly touches the ramp: {pts:?}");
+    assert!(
+        found.length_m < run + 6.5,
+        "the way is the ramp's: {} {pts:?}",
+        found.length_m
+    );
+    // The ramp is a surface that rises with its triangles, 955 mm over the column centred
+    // 2.625 m along it, and the ground under it is not a surface there.
+    let at = column_surfaces(&set, 0.0, 2.6);
+    assert!(at.len() == 1 && at[0] == 955, "{at:?}");
+    // A ramp of 60 degrees, over the 45 the agent walks: still a block over its shadow, and
+    // the deck has no way onto it.
+    let (mut world, field) = flat(64.0);
+    mesh_model(&mut world, "Dock", [0.0; 3], &dock_triangles(60.0));
+    let run = dock_run(60.0);
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    let key = agent.key().unwrap();
+    match find_path(
+        &mut set,
+        key,
+        place(2.5, -2.5),
+        place_at(0.0, 2.0, run + 2.0),
+        1.0,
+    ) {
+        PathResult::Found(found) => panic!("a 60-degree ramp is walked: {:?}", corners(&found)),
+        PathResult::NotFound(miss) => {
+            assert!(miss.reason.contains("not connected"), "{miss:?}")
+        }
+    }
+    // Nothing of the steep ramp is a surface: the only heights walked on the tiles are the
+    // ground's and the deck's.
+    let mut heights: Vec<i32> = set
+        .meshes
+        .values()
+        .flat_map(|m| m.rects.iter())
+        .flat_map(|r| r.heights.iter().copied())
+        .collect();
+    heights.sort_unstable();
+    heights.dedup();
+    assert!(heights.iter().all(|h| *h == 0 || *h == 2000), "{heights:?}");
+}
+
+#[test]
+fn a_ramp_is_no_ledge_however_far_it_has_risen() {
+    // A ramp of 40 degrees, within the default 45, rises 21 cm a column: two columns up are
+    // more than a climb above where a search for a ledge starts. Measured from the start
+    // alone, the ramp's own continuation was a ledge, and the ground under its top, where a
+    // character fits, a landing through the ramp (2026-12-21): the way up had a drop in it
+    // that no character could take, and a walk ordered along it stopped on the ramp. A ledge
+    // is where the columns stop being a step from the one before.
+    let (mut world, field) = flat(64.0);
+    mesh_model(&mut world, "Dock", [0.0; 3], &dock_triangles(40.0));
+    let run = dock_run(40.0);
+    let agent = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    let found = path(
+        &mut set,
+        agent,
+        place(2.5, -2.5),
+        place_at(0.0, 2.0, run + 2.0),
+    );
+    let pts = corners(&found);
+    assert!(
+        found.links.is_empty(),
+        "a drop on the way up: {:?} {pts:?}",
+        found.links
+    );
+    assert!(
+        pts.last()
+            .is_some_and(|p| near(p[1], 2.0) && at(p, 0.0, run + 2.0)),
+        "it ends on the deck: {pts:?}"
+    );
+    // Every drop that starts on the ramp lands on the ground beside it, off the ramp's
+    // width: none goes up along the ramp or through it to the ground under it.
+    let links = offmesh(&set);
+    assert!(
+        !links.is_empty(),
+        "the ramp's side is a ledge: no drop at all"
+    );
+    for (kind, p, q) in &links {
+        let on_ramp = p[0].abs() < 1.0 && p[2] > 0.0 && p[2] < run;
+        if on_ramp {
+            assert_eq!(*kind, LinkKind::Drop, "{p:?} -> {q:?}");
+            assert!(
+                q[0].abs() > 1.0 && near(q[1], 0.0),
+                "a drop through the ramp: {p:?} -> {q:?}"
+            );
+        }
+    }
+    // That side is a way down: from up the ramp to the ground beside it the way jumps,
+    // as from any ledge, rather than back down the ramp and round its foot.
+    let up = 0.6 * run;
+    let jump = path(
+        &mut set,
+        agent,
+        place_at(0.0, up * gamecraft_math::deg_to_rad(40.0).ptan(), up),
+        place(3.0, up),
+    );
+    assert_eq!(jump.links.len(), 1, "{:?}", corners(&jump));
+    let link = &jump.links[0];
+    assert_eq!(link.kind, LinkKind::Drop);
+    let metres = |p: &gamecraft_nav::tile::Point| {
+        [
+            gamecraft_nav::from_fixed(p.x),
+            f64::from(p.h) / 1000.0,
+            gamecraft_nav::from_fixed(p.z),
+        ]
+    };
+    let (from, to) = (metres(&link.from), metres(&link.to));
+    assert!(
+        from[0].abs() < 1.0 && from[2] > 0.0 && from[2] < run,
+        "{from:?}"
+    );
+    assert!(
+        to[0] > 1.0 && near(to[1], 0.0) && (to[2] - from[2]).abs() < 0.3,
+        "it lands beside the ramp on the ground: {from:?} -> {to:?}"
+    );
+}
+
+#[test]
+fn a_ramp_is_walked_by_an_agent_whose_slope_takes_it_and_is_a_block_to_any_other() {
+    // A ramp of 30 degrees: within the default 45, over the 25 of another agent. The mesh is
+    // the agent's: the same dock is a way for the first and the ramp a block for the second,
+    // whose tiles are not the first's.
+    let (mut world, field) = flat(64.0);
+    mesh_model(&mut world, "Dock", [0.0; 3], &dock_triangles(30.0));
+    let run = dock_run(30.0);
+    let walker = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, walker);
+    let found = path(
+        &mut set,
+        walker,
+        place(2.5, -2.5),
+        place_at(0.0, 2.0, run + 2.0),
+    );
+    assert!(
+        corners(&found).last().is_some_and(|p| near(p[1], 2.0)),
+        "{:?}",
+        corners(&found)
+    );
+    let k = gamecraft_math::deg_to_rad(30.0).ptan();
+    let at = column_surfaces(&set, 0.0, run / 2.0);
+    assert!(
+        at.len() == 1 && (f64::from(at[0]) - plane_mm(run / 2.0, k)).abs() <= 1.0,
+        "{at:?}"
+    );
+    let sure_footed = Agent {
+        max_slope_deg: 25.0,
+        ..Agent::new()
+    };
+    assert_ne!(
+        walker.key().unwrap(),
+        sure_footed.key().unwrap(),
+        "another agent, other tiles"
+    );
+    let mut set = build(&world, &field, DEFAULT_TILE_M, sure_footed);
+    match find_path(
+        &mut set,
+        sure_footed.key().unwrap(),
+        place(2.5, -2.5),
+        place_at(0.0, 2.0, run + 2.0),
+        1.0,
+    ) {
+        PathResult::Found(found) => {
+            panic!("a 30-degree ramp is walked at 25: {:?}", corners(&found))
+        }
+        PathResult::NotFound(miss) => {
+            assert!(miss.reason.contains("not connected"), "{miss:?}")
+        }
+    }
+    // To that agent the ramp is what a slope always was: the only heights walked on the
+    // tiles are the ground's and the deck's.
+    let mut heights: Vec<i32> = set
+        .meshes
+        .values()
+        .flat_map(|m| m.rects.iter())
+        .flat_map(|r| r.heights.iter().copied())
+        .collect();
+    heights.sort_unstable();
+    heights.dedup();
+    assert!(heights.iter().all(|h| *h == 0 || *h == 2000), "{heights:?}");
+}
+
+#[test]
+fn the_ground_under_a_sloped_deck_is_walked_on_where_it_leaves_room_and_is_not_where_it_leaves_none()
+ {
+    // Two sloped slabs, 4 m long and 2 m wide. One rises 2 m along its length, from 2.5 m up
+    // to 4.5 m: a character 1.8 m tall walks under it on the ground, as the simulation lets
+    // it under a flat deck. The other rises 1 m, from 0.5 m up to 1.5 m: no room under it,
+    // and the ground there is no surface; its own top is one.
+    let (mut world, field) = flat(64.0);
+    let quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| vec![[a, b, c], [a, c, d]];
+    let mut triangles = quad(
+        [0.0, 2.5, 10.0],
+        [4.0, 4.5, 10.0],
+        [4.0, 4.5, 12.0],
+        [0.0, 2.5, 12.0],
+    );
+    triangles.extend(quad(
+        [0.0, 0.5, -12.0],
+        [4.0, 1.5, -12.0],
+        [4.0, 1.5, -10.0],
+        [0.0, 0.5, -10.0],
+    ));
+    mesh_model(&mut world, "Slabs", [0.0; 3], &triangles);
+    let agent = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    // Over x = 2 the high deck stands 2.5 m and half of the column's centre more up: the
+    // ground below it and its top, both surfaces.
+    let want = ((2.5 + 0.5 * centre(2.0)) * 1000.0).round() as i32;
+    let at = column_surfaces(&set, 2.0, 11.0);
+    assert!(
+        at.len() == 2 && at[0] == 0 && at[1] == want,
+        "{at:?} {want}"
+    );
+    // A way on the ground passes under it, on the ground all along.
+    let under = path(&mut set, agent, place(2.0, 13.0), place(2.0, 9.0));
+    let pts = corners(&under);
+    assert!(
+        under.length_m < 4.5
+            && pts.iter().all(|p| {
+                near(p[1], 0.0) && (1.5..=2.5).contains(&p[0]) && (9.0..=13.0).contains(&p[2])
+            }),
+        "{under:?}"
+    );
+    // The low slab, half a metre and a quarter of the column's centre more up: no room
+    // under it.
+    let want = ((0.5 + 0.25 * centre(2.0)) * 1000.0).round() as i32;
+    let at = column_surfaces(&set, 2.0, -11.0);
+    assert!(at.len() == 1 && at[0] == want, "{at:?} {want}");
+}
+
+#[test]
+fn a_nearly_upright_triangle_of_a_mesh_stays_a_block() {
+    // The world refuses a mesh with a triangle that has no area or a corner that is no
+    // number (`ModelMesh::is_valid`), so the model is its box; a triangle that stands
+    // nearly upright is read, as a slope no agent of 45 degrees walks: the block over its
+    // shadow it always was.
+    let (mut world, _field) = flat(64.0);
+    let triangles: Vec<[[f64; 3]; 3]> =
+        vec![[[0.0, 0.0, 4.0], [1.0, 0.0, 4.0], [0.0, 3.0, 4.00001]]];
+    let id = mesh_model(&mut world, "Sliver", [0.0; 3], &triangles);
+    let entity = world.entity(id).unwrap();
+    let mut solids = Vec::new();
+    solids_of(&world, entity, &mut solids);
+    assert_eq!(solids.len(), 1, "{solids:?}");
+    let solid = solids.first().unwrap();
+    assert!(!solid.standable && !solid.panel, "{solid:?}");
+    assert!(
+        (solid.bottom - 0.0).abs() < 1e-9 && (solid.top - 3.0).abs() < 1e-9,
+        "{solid:?}"
+    );
+    assert!(
+        solid.slope.is_some_and(|slope| !slope.within(1.0)),
+        "{solid:?}"
+    );
+    // Nothing stands on it in the mesh: no height between the ground's and the top's
+    // (3 m, more than a character steps) is walked anywhere on the tiles.
+    let agent = Agent::new();
+    let field = world.terrain.clone().unwrap().build().unwrap();
+    let set = build(&world, &field, DEFAULT_TILE_M, agent);
+    let mut heights: Vec<i32> = set
+        .meshes
+        .values()
+        .flat_map(|m| m.rects.iter())
+        .flat_map(|r| r.heights.iter().copied())
+        .collect();
+    heights.sort_unstable();
+    heights.dedup();
+    assert_eq!(heights, vec![0], "{heights:?}");
 }
 
 /// A solid prism `outline`, `height_m` high, its base at `at`, turned by `yaw`; on the terrain
