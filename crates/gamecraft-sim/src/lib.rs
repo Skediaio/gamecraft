@@ -2873,18 +2873,21 @@ impl Sim {
         wetness::apart_from_rain(&self.world.environment)
     }
 
-    /// Stores the input of a character; it holds until replaced. `forward` and `right` are
-    /// clamped to the unit disc, `yaw_deg` is wrapped and `pitch_deg` clamped to
-    /// [`MAX_PITCH_DEG`]; a non-finite field (or `face` point) or a `face` entity that does not
-    /// exist is an error. A held `face` turns the stored input at once, and again every tick. A
-    /// character with a behaviour is taken over: its behaviour stops deciding until
-    /// [`Sim::release`].
-    pub fn set_input(&mut self, id: EntityId, input: Input) -> Result<(), SimError> {
+    /// The record the simulation stores for `input` of the character `id`
+    /// ([`Sim::set_input`]): checked, and within its ranges as `set_input` brings it.
+    /// `forward` and `right` are brought onto the unit disc, `yaw_deg` is wrapped into 0 to
+    /// 360, the pitch, the lean, the stance's height, the head's yaw and pitch and the pace
+    /// are clamped to theirs, and an action that is 0 is off. Nothing is stored; what depends
+    /// on the character's state (the weapon a press names, its kit, the seat it sits in)
+    /// `set_input` checks when it stores. A host that keeps a record for a tick to come, as a
+    /// peer of a session does, keeps this one: given again, it is what the tick would have
+    /// anyway, not a change every time the simulation stored it otherwise than it was given
+    /// (2026-12-21: a held action of 0 made a new record every few ticks).
+    pub fn tidied_input(&self, id: EntityId, input: &Input) -> Result<Input, SimError> {
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         if entity.character().is_none() {
             return Err(SimError::NotACharacter(id));
         }
-        let behaves = entity.behaviour().is_some();
         for (field, value) in [
             ("forward", input.forward),
             ("right", input.right),
@@ -2949,12 +2952,6 @@ impl Sim {
             }
         }
         let actions = actions::clean(&input.actions).map_err(SimError::BadInput)?;
-        // A press of `weapon` names a slot the character carries, by name or by index; a
-        // character with a plain launcher carries nothing to switch.
-        if let Some(ask) = &input.weapon {
-            self.check_switch(id, ask)?;
-        }
-        self.check_kit_input(id, &input)?;
         for (field, value) in [
             ("stance_adjust", input.stance_adjust),
             ("lean_adjust", input.lean_adjust),
@@ -2967,10 +2964,6 @@ impl Sim {
                 )));
             }
         }
-        self.check_seat_input(id, &input)?;
-        // An input of a driver's own ends its order to drive ([`drive`]): the input drives.
-        self.drives.remove(&id);
-        let before = self.inputs.get(&id).map(Input::buttons);
         let (forward, right) = clamp_to_disc(input.forward, input.right);
         let record = Input {
             forward,
@@ -3005,8 +2998,33 @@ impl Sim {
                 pace::DEFAULT
             },
             actions,
-            ..input
+            ..input.clone()
         };
+        Ok(record)
+    }
+
+    /// Stores the input of a character; it holds until replaced. The record stored is
+    /// [`Sim::tidied_input`] of it: `forward` and `right` on the unit disc, `yaw_deg`
+    /// wrapped and `pitch_deg` clamped to [`MAX_PITCH_DEG`]; a non-finite field (or `face`
+    /// point) or a `face` entity that does not exist is an error. A held `face` turns the
+    /// stored input at once, and again every tick. A character with a behaviour is taken
+    /// over: its behaviour stops deciding until [`Sim::release`].
+    pub fn set_input(&mut self, id: EntityId, input: Input) -> Result<(), SimError> {
+        let behaves = self
+            .world
+            .entity(id)
+            .is_some_and(|entity| entity.behaviour().is_some());
+        let record = self.tidied_input(id, &input)?;
+        // A press of `weapon` names a slot the character carries, by name or by index; a
+        // character with a plain launcher carries nothing to switch.
+        if let Some(ask) = &input.weapon {
+            self.check_switch(id, ask)?;
+        }
+        self.check_kit_input(id, &input)?;
+        self.check_seat_input(id, &input)?;
+        // An input of a driver's own ends its order to drive ([`drive`]): the input drives.
+        self.drives.remove(&id);
+        let before = self.inputs.get(&id).map(Input::buttons);
         // A move for a turn-based world: the record's controls changed into ones that are
         // not all off. A host that sends a held button again for a new move says so with
         // [`Sim::note_move`].

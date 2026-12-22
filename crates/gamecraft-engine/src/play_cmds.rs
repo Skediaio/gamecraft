@@ -1921,7 +1921,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // record is kept for the tick it is for (the input delay), not stored on the simulation
     // (`docs/design/rollback.md`). What is refused is refused before anything is read.
     let in_rollback = session.rollback().is_some();
-    let (early_id, kept, tick_now) = if in_rollback {
+    let (early_id, kept, mut look_follows, tick_now) = if in_rollback {
         let Some(sim) = session.live() else {
             return Err(not_playing());
         };
@@ -1949,6 +1949,16 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         let Some(rollback) = session.rollback() else {
             return Err(not_playing());
         };
+        let stored = sim.input(id).cloned();
+        let kept = rollback.kept_input(id, tick_now);
+        // Whether the host has a look to patch: the record kept for a tick to come, else the
+        // one the simulation stores. Without either the character has no record, and the
+        // look the host does not give is its facing when the record's tick steps
+        // (`EntityInput::look_follows`), not the facing of now: a peer samples `1 + d` ticks
+        // early, and a seat turns the character as its machine turns.
+        let look_follows = kept
+            .as_ref()
+            .map_or(stored.is_none(), |kept| kept.look_follows);
         if entity.character().is_some() && !rollback.owns(id) {
             let who = rollback
                 .peer_of(id)
@@ -1971,11 +1981,12 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         (
             Some(id),
-            rollback.kept_input(id, tick_now).cloned(),
+            kept.map(|kept| kept.input).or(stored),
+            look_follows,
             tick_now,
         )
     } else {
-        (None, None, 0)
+        (None, None, false, 0)
     };
     let sim = running(session)?;
     let id = match early_id {
@@ -2054,6 +2065,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(v) = p.f64("yaw_deg")? {
         record.yaw_deg = v;
         record.face = None;
+        look_follows = false;
     }
     if p.is_null("face") || p.is_null("face_entity") {
         record.face = None;
@@ -2068,6 +2080,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         // The simulation turns the stored input towards it, now and every tick.
         record.face = Some(Face::Point([x, z]));
+        look_follows = false;
     }
     if let Some(target) = face_entity {
         record.face = Some(Face::Entity {
@@ -2075,6 +2088,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             pitch: (entity.launcher().is_some() || entity.weapons().is_some())
                 && !p.has("pitch_deg"),
         });
+        look_follows = false;
     } else if p.has("pitch_deg")
         && let Some(Face::Entity { id: target, .. }) = record.face
     {
@@ -2255,14 +2269,38 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let stored = if in_rollback {
         // Kept for the tick it is for (the tick the simulation is at, plus one and the
         // delay), and written into the simulation when that tick steps, here and on every
-        // peer (`crate::rollback`).
+        // peer (`crate::rollback`). Kept as the simulation stores it: a record the host
+        // gives again while it is held is then no change, whatever the simulation brings it
+        // to (an action of 0 off, a yaw wrapped), and not a new record on the wire each
+        // time the tick that stored it passed (2026-12-21).
+        let tidied = sim.tidied_input(id, &record).map_err(failed)?;
+        let facing = entity.rotation_y_deg;
+        let record = crate::rollback::EntityInput {
+            entity: id,
+            input: tidied,
+            look_follows,
+        };
+        let base = crate::rollback::EntityInput {
+            entity: id,
+            input: base,
+            look_follows,
+        };
         let Some(rollback) = session.rollback_mut() else {
             return Err(not_playing());
         };
         rollback
-            .queue_input(rollback.input_tick(tick_now), id, record.clone(), &base)
+            .queue_input(rollback.input_tick(tick_now), record.clone(), &base)
             .map_err(failed)?;
-        record
+        // Answered as kept: a look that follows the character's facing is shown as the
+        // facing of now; the one it steps with is the facing of its tick.
+        if look_follows {
+            Input {
+                yaw_deg: facing,
+                ..record.input
+            }
+        } else {
+            record.input
+        }
     } else {
         sim.set_input(id, record.clone()).map_err(failed)?;
         // A move for a turn-based world: the command names a control and the record it leaves is
