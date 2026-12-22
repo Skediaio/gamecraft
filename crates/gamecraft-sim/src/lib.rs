@@ -1439,6 +1439,14 @@ pub struct TickWork {
     /// for the first solid it was pushed out of. Nothing in a tick nobody stalled in
     /// (2026-12-22).
     pub held_solid_tests: u64,
+    /// How many rigid bodies' poses the tick wrote into their entities
+    /// ([`Sim::settle_rigids`]): a body whose pose is the one written before is not written
+    /// again, so a world whose bodies all rest or sleep writes none, and whoever draws the
+    /// running world has nothing to follow (`docs/design/physics.md`, *Bodies that rest*).
+    pub poses_written: u64,
+    /// How many actuators' motors the tick told a speed ([`Sim::drive_actuators`]): an
+    /// actuator that holds still is left alone, and one whose bodies sleep is not looked at.
+    pub actuator_commands: u64,
 }
 
 impl TickWork {
@@ -1454,6 +1462,8 @@ impl TickWork {
         runoff_visits: 0,
         held_looks: 0,
         held_solid_tests: 0,
+        poses_written: 0,
+        actuator_commands: 0,
     };
 }
 
@@ -1465,6 +1475,20 @@ fn has_parking_brake(world: &World, id: EntityId) -> bool {
         .and_then(Entity::vehicle)
         .and_then(|vehicle| vehicle.brakes.as_ref())
         .is_some_and(|brakes| brakes.has_parking_brake())
+}
+
+/// Whether the ground is another within [`physics::VEHICLE_WAKE_REACH_M`] of the point `at`
+/// in `now` than it was in `before`: the height at the point or at one of the eight points
+/// around it differs, or one of them left or entered the terrain. What wakes a vehicle that
+/// sleeps with a wheel there ([`physics::Physics::wake_vehicles_where`]).
+fn ground_moved_at(before: &HeightField, now: &HeightField, at: [f64; 3]) -> bool {
+    let reach = physics::VEHICLE_WAKE_REACH_M;
+    [-reach, 0.0, reach].into_iter().any(|dx| {
+        [-reach, 0.0, reach].into_iter().any(|dz| {
+            let (x, z) = (at[0] + dx, at[2] + dz);
+            before.height_at(x, z) != now.height_at(x, z)
+        })
+    })
 }
 
 /// A running world.
@@ -1577,6 +1601,12 @@ pub struct Sim {
     /// How many characters the substeps of projectiles have tested for a hit so far: the
     /// work of the flight ([`Sim::character_tests`]).
     character_tests: u64,
+    /// How many rigid bodies' poses the steps have written into their entities so far
+    /// ([`TickWork::poses_written`]).
+    poses_written: u64,
+    /// How many actuators' motors the steps have told a speed so far
+    /// ([`TickWork::actuator_commands`]).
+    actuator_commands: u64,
     /// The lines the cover queries of the behaviours have cast in the ticks so far: the work
     /// ([`Sim::cover_rays`]). A query of a caller's is a read and is not counted.
     cover_rays: u64,
@@ -2146,6 +2176,8 @@ impl Sim {
             team_entities: Derived::default(),
             solid_tests: 0,
             character_tests: 0,
+            poses_written: 0,
+            actuator_commands: 0,
             cover_rays: 0,
             cover_weighs: 0,
             held_looks: 0,
@@ -6008,6 +6040,8 @@ impl Sim {
             // stood at when it began.
             let (solids_before, characters_before) = (self.solid_tests, self.character_tests);
             let looks_before = self.task_looks;
+            let poses_before = self.poses_written;
+            let commands_before = self.actuator_commands;
             let (rays_before, weighs_before) = (self.cover_rays, self.cover_weighs);
             let (held_looks_before, held_tests_before) = (self.held_looks, self.held_solid_tests);
             // The tick being stepped. A clock that counts to it downs its character first,
@@ -6673,6 +6707,8 @@ impl Sim {
                 },
                 held_looks: self.held_looks.saturating_sub(held_looks_before),
                 held_solid_tests: self.held_solid_tests.saturating_sub(held_tests_before),
+                poses_written: self.poses_written.saturating_sub(poses_before),
+                actuator_commands: self.actuator_commands.saturating_sub(commands_before),
             };
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
             profile::mark("tick end");
@@ -7857,6 +7893,15 @@ impl Sim {
         }
         // The world before the take-over.
         let running = self.world.clone();
+        // What a vehicle stands on is the document's too: its surfaces, its soils and its
+        // materials. A change of any wakes every vehicle that sleeps, which reads them again
+        // (`docs/design/physics.md`, *Bodies that rest*).
+        if running.surfaces != world.surfaces
+            || running.soils != world.soils
+            || running.materials != world.materials
+        {
+            self.physics.wake_vehicles_where(|_| true);
+        }
         // Whether the water on the ground must read the ground under every cell again: a
         // whole take-over, or ground that moved all over or nobody knows where. Ground that
         // moved in places under a listed change is named below instead, and the layer reads
@@ -8987,6 +9032,7 @@ impl Sim {
                 Ok(pose) if in_the_world(&pose) => {
                     if self.written.get(&id) != Some(&pose) {
                         self.write_pose(id, pose);
+                        self.poses_written = self.poses_written.saturating_add(1);
                     }
                 }
                 _ => self.lose_body(id),
@@ -9691,13 +9737,25 @@ impl Sim {
                 // collider there was and the field it was made from, so the next change
                 // tries again; the sentence is said once.
                 match self.physics.set_terrain(&field) {
-                    Ok(()) => self.terrain_of = Some(field),
+                    Ok(()) => {
+                        // A vehicle that sleeps stands on its wheels' casts, which nothing
+                        // makes while it sleeps: the ground that moved under a wheel wakes it
+                        // (`docs/design/physics.md`, *Bodies that rest*). Without the field
+                        // the collider was made from, every one wakes.
+                        let before = self.terrain_of.take();
+                        self.physics.wake_vehicles_where(|at| match &before {
+                            Some(before) => ground_moved_at(before, &field, at),
+                            None => true,
+                        });
+                        self.terrain_of = Some(field);
+                    }
                     Err(why) => self.problem(why.to_string()),
                 }
             }
             None => {
                 if self.terrain_of.take().is_some() {
                     self.physics.remove_terrain();
+                    self.physics.wake_vehicles_where(|_| true);
                 }
             }
         }

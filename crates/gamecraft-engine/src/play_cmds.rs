@@ -2722,7 +2722,8 @@ fn state_spec() -> CommandSpec {
              trigger_errors: [{{trigger or script, tick, error}}], \
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              task_looks, cover_rays, cover_weighs, physics: {{awake_bodies, sleeping_bodies, \
-             contact_pairs, touching_pairs, joints, wheel_casts}}}}, ruts: {{cells, cap, \
+             contact_pairs, touching_pairs, joints, wheel_casts}}, poses_written?, \
+             actuator_commands?}}, ruts: {{cells, cap, \
              evicted}}, compaction?: {{pending, writes, samples, settled_m3}}, clock: {{date, \
              time_of_day_h, time_scale}}, wetness?, turns?, move_pending?}}"
         ),
@@ -2868,6 +2869,8 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
 pub(crate) fn work_json(sim: &Sim) -> Value {
     let work = sim.tick_work();
     let (work_runoff_cells, work_runoff_visits) = (work.runoff_cells, work.runoff_visits);
+    let work_poses_written = work.poses_written;
+    let work_actuator_commands = work.actuator_commands;
     let mut work = json!({
         "solid_tests": work.solid_tests,
         "character_tests": work.character_tests,
@@ -2891,6 +2894,14 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
         }
         if work_runoff_visits > 0 {
             map.insert("runoff_visits".into(), json!(work_runoff_visits));
+        }
+        // The poses of rigid bodies the tick wrote and the actuators it told, only in a tick
+        // that did: a world whose bodies all rest keeps the answer it always had.
+        if work_poses_written > 0 {
+            map.insert("poses_written".into(), json!(work_poses_written));
+        }
+        if work_actuator_commands > 0 {
+            map.insert("actuator_commands".into(), json!(work_actuator_commands));
         }
     }
     work

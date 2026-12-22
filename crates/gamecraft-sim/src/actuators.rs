@@ -64,6 +64,14 @@ pub const STALL_TICKS: u16 = 15;
 /// solver's own step-to-step jitter.
 pub const LAG_RATE: f64 = 0.5;
 
+/// How far from its target an actuator of a hinge may be, degrees, and still be holding its
+/// place and not going somewhere ([`Sim::drive_actuators`]): what it is told nearer than that
+/// wakes nothing. The same half a degree within which a tool takes its drive to have arrived
+/// ([`crate::tools::TOOL_DRIVE_ARRIVED_DEG`]).
+pub const ACTUATOR_ARRIVED_DEG: f64 = 0.5;
+/// [`ACTUATOR_ARRIVED_DEG`] for a slider, metres.
+pub const ACTUATOR_ARRIVED_M: f64 = 0.005;
+
 /// In how many ticks the speed asked of an actuator would close the way left to its target:
 /// a tenth of a second. One tick would stop it on its target at once, which under a load
 /// near its limit it cannot (it would swing past and back, a few times); in six it comes in
@@ -166,6 +174,12 @@ pub(crate) struct Kept {
     /// The force of the last substep along its axis (a reading, not hashed: the bodies'
     /// poses are the state).
     pub load: f64,
+    /// Where it was going when it was last looked at ([`Sim::drive_actuators`]): an actuator
+    /// whose bodies sleep is left alone, its joint untouched and nothing of it counted, until
+    /// its target is another or its axis is given, and then it is told and its bodies wake
+    /// (`docs/design/physics.md`, *Bodies that rest*). Not hashed: it is the target while
+    /// the actuator is looked at.
+    pub looked_target: Option<f64>,
 }
 
 impl Kept {
@@ -184,6 +198,7 @@ impl Kept {
             brake: f64::INFINITY,
             stall_ticks: 0,
             load: 0.0,
+            looked_target: None,
         }
     }
 }
@@ -326,12 +341,20 @@ impl Sim {
                 continue;
             };
             let axis = self.actuator_axis_of(id);
+            // An actuator whose bodies sleep is left alone while it is asked nothing new: no
+            // axis, and the target it had when it was last looked at. One asked something is
+            // told at once, which wakes its bodies and every body jointed to them.
+            let asleep = self.physics.is_sleeping(id) == Ok(true);
             let Some(kept) = self.actuators.get_mut(&id) else {
                 continue;
             };
+            if asleep && axis == 0.0 && kept.looked_target == Some(kept.target) {
+                continue;
+            }
             if axis != 0.0 {
                 kept.target = (kept.target + actuator.speed() * axis * DT).clamp(low, high);
             }
+            kept.looked_target = Some(kept.target);
             // A hinge's angle is read -180 to 180: the target goes the short way round.
             let error = if rotary {
                 wrap_deg_signed(kept.target - position)
@@ -378,9 +401,21 @@ impl Sim {
             } else {
                 physics::ACTUATOR_BAND_MPS
             };
-            if ramping || (asked - kept.commanded).abs() > band {
+            if ramping || (asked - kept.commanded).abs() > band || asleep {
                 kept.commanded = asked;
-                let _ = self.physics.drive_joint(id, asked, true);
+                // Going somewhere wakes the chain: an axis given, or a target further off
+                // than where an actuator has arrived. Holding its place, the motor is told
+                // what it holds with and nothing is woken: the corrections of an actuator
+                // that holds were a machine's whole reason to stay awake (2.8 a tick on four
+                // idle machines with seven actuators, measured 2026-12-22).
+                let arrived = if rotary {
+                    deg_to_rad(ACTUATOR_ARRIVED_DEG)
+                } else {
+                    ACTUATOR_ARRIVED_M
+                };
+                let going = axis != 0.0 || error.abs() > arrived;
+                self.actuator_commands = self.actuator_commands.saturating_add(1);
+                let _ = self.physics.drive_joint(id, asked, going || asleep);
             }
         }
     }
@@ -393,6 +428,11 @@ impl Sim {
         }
         let ids: Vec<EntityId> = self.actuators.keys().copied().collect();
         for id in ids {
+            // What sleeps was not stepped: there is nothing to read, and what the actuator
+            // keeps stays as it is.
+            if self.physics.is_sleeping(id) == Ok(true) {
+                continue;
+            }
             let Ok((load, saturated)) = self.physics.actuation(id) else {
                 continue;
             };

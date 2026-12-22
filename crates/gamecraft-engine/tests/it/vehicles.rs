@@ -605,7 +605,9 @@ fn a_car_drives_while_playing_and_the_state_reads_it() {
         resting["speed_mps"].as_f64().unwrap().abs() < 0.05,
         "{resting}"
     );
-    assert_eq!(resting["sleeping"], false, "{resting}");
+    // Left alone for two seconds it rests on its springs and sleeps (2026-12-22): what it
+    // reads is what its last step awake read.
+    assert_eq!(resting["sleeping"], true, "{resting}");
     for wheel in resting["wheels"].as_array().unwrap() {
         assert_eq!(wheel["contact"], true, "{wheel}");
         assert!(wheel["on"].is_null(), "the terrain: {wheel}");

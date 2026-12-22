@@ -8,6 +8,60 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-22: A vehicle that rests may sleep, and an actuator that holds wakes nothing
+
+Spoilbank's machines never rested (the entry below, open item 1): left alone, the poses of all
+eleven bodies differed at every tick, so every frame gave the renderer nine instance lists
+again and drew every shadow map again, and every tick stepped them all. Counted over 600 idle
+ticks (AGENTS.md rule 18; `crates/gamecraft-sim/tests/it/body_sleep.rs` keeps the measurement):
+three machines stood and shook within a millimetre or so, the excavator crept 9 mm a second,
+and none slept. The library's sleeping was never the obstacle (its defaults, untouched: 5 cm/s
+for half a second, by island). Two things of ours woke the machines at every tick: a vehicle
+was woken whenever a wheel touched the ground, because asleep its wheels are not stepped, and
+an actuator that holds its place woke its chain each time it corrected what it holds with
+(2.8 times a tick over seven actuators).
+
+- **A vehicle that rests is no longer kept awake.** Asked nothing new, on wheels that stand on
+  firm, still ground, slower than 2 cm/s for half a second, it is left to the library, which
+  lets it and everything jointed to it sleep as one island. Asleep it is not stepped at all:
+  no wheel casts, no wheel model, no actuator looked at, and all it keeps is the same to the
+  bit until something wakes it.
+- **Holding is not going.** An actuator within half a degree (5 mm) of its target with no
+  axis given tells its motor without waking anything; one that goes somewhere wakes its chain
+  as before.
+- **Everything that can move it wakes it**: an input, an actuator's axis or target, a push or
+  an impulse, a load, a hit, a touch, a change to its entity, a collider under a wheel that
+  goes, the terrain changed within half a metre of a wheel (and not a dig elsewhere), the
+  document's surfaces, soils or materials, rain and running water. The wheels stand on casts
+  and not on contacts, so the simulation tells a sleeping vehicle of the ground itself.
+- **Why a speed and a time, and not the bit.** The rest that was there (`REST_SPEED_MPS`,
+  a millionth of a metre a second) never held for a machine with parts on actuators: its
+  joints and springs answer each other for ever. Two centimetres a second is over what the
+  heaviest machine's shake reaches and far under any drive; a vehicle that rolls off down a
+  slope passes it in a tick or two and never sleeps. A push, a load, a set speed and any
+  waking start the half second anew, and an engine still spinning down is awaited. The price is a little static friction:
+  a vehicle that would gain less than 4 cm/s in a second from a standstill stops.
+- **Not on soft ground, in rain or with a leak**: a wheel in a rut, a ground that wets and a
+  tank that drains keep their vehicle awake, as each needs the tick.
+- **Before and after, idle Spoilbank, a tick:** 11 poses written, 16 wheel casts, 11 bodies
+  awake and 2.8 actuators told, for ever; after, the same for the four seconds the machines
+  take to settle and sleep (tick 240), then 0 of each. **A frame** (two of the machines on flat ground, a software adapter,
+  `crates/gamecraft-render/tests/body_rest.rs`): 5 instance lists given again before, 0 once
+  they sleep, and nothing built; Spoilbank's nine follow the poses, of which none is written.
+- **The shadow pass is not spared by it, and that is the renderer's.** The same scene drew
+  48 shadow draws a frame while the machines moved and 48 while they slept: VisionCraft draws
+  its near cascades at every frame and the middle ones on alternate frames whatever stands in
+  them, and keeps only the far one, which a list given again dropped. A sleeping world no
+  longer drops it; drawing no cascade in which nothing moved is a change in VisionCraft
+  (rule 13), open below.
+- **The hash moves where a vehicle comes to rest**, and only there: a body's sleep is in the
+  state hash. The pins that held a resting vehicle were pinned again once, in a commit of
+  their own.
+- **Open.** (1) The shadow maps of a scene in which nothing moved are still drawn (above):
+  for VisionCraft. (2) A tool on a sleeping body is still looked at every tick (it does
+  nothing, but it is not free). (3) A vehicle standing in a rut it made, or in the rain, never
+  sleeps.
+
 ### 2026-12-22: A seat's mount is the weapon of the one in it, whatever he holds; the ring turns about its own axis
 
 Salvo's requests 110 to 113 (the M1114's ring mount): a gunner with a weapon in his hands fired
@@ -312,9 +366,9 @@ plants, and the first 19.8 s (9.5 s more for the plan of the far levels).
   ground it moved (33 frames of 686, 3 ms and 33,500 triangles each); a driving frame the
   same (6 of 1,080). The playthrough's 11,000 frames run in half a minute where every frame
   before took ten seconds.
-- **Open.** (1) The bodies never rest: their poses differ at every tick while nothing moves, so
-  nine instance lists are given again each frame and every shadow map is drawn again; the
-  simulation should let a body sleep. (2) The first build of Spoilbank still takes 19.8 s: the
+- **Open.** (1) *Closed the same day (the entry above).* The bodies never rested: their poses
+  differed at every tick while nothing moved, so nine instance lists were given again each
+  frame and every shadow map was drawn again. (2) The first build of Spoilbank still takes 19.8 s: the
   560 plants generated twice, at the middle level for their own items and at the farthest for
   the far levels' plan. (3) A body with a model (a vehicle whose cab is a file) still builds
   the scene when it moves: its rows are built where it stood.

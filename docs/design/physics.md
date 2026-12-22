@@ -326,9 +326,75 @@ part in a cell's far level: its own item draws at every distance. A body with a 
 where it stood, and builds the scene again when it moves (`docs/decisions.md`, 2026-12-22,
 open).
 
-The poses of bodies that rest still differ from tick to tick while the physics keeps them
-awake, and the renderer, which cannot tell a jitter from a drive, gives their lists again and
-draws every shadow map again for each frame. A body that sleeps costs a frame nothing.
+A body that sleeps costs a frame nothing: its pose is not written, so no list is given again
+and the shadow maps are kept (*Bodies that rest*, below).
+
+### Bodies that rest (2026-12-22)
+
+A body at rest costs a tick and a frame nothing. Measured first, on Spoilbank left alone for
+600 ticks (four machines: eleven bodies on seven actuated joints and sixteen wheels): every
+body's pose changed in every tick and none ever slept. Three of the machines stood and shook
+(the heavy dumper's base went 0.3 mm in five seconds along a path of 1.4 mm, the dozer's
+1.3 mm along 12.7 mm), and the excavator crept, 45 mm in five seconds, all of it one way. Two
+things kept them awake, and neither was the ground or a tool:
+
+- **the wheels.** A vehicle was woken at every tick it had a wheel on the ground, because
+  asleep it is not stepped;
+- **the actuators that hold.** An actuator holding its place tells its motor what it holds
+  with whenever that moves by more than a band, and every telling woke its two bodies and
+  every body jointed to them: 837 tellings in 300 ticks, 2.8 a tick.
+
+What is built:
+
+- **A vehicle rests** in a tick in which it is asked nothing new (the same input as the tick
+  before, no throttle, no brake pedal, no gear), every wheel that stands on anything stands
+  on something that does not move, on firm ground (a wheel may hang in the air, as one of a
+  machine across a hollow does), nothing of it leaks, its engine holds its speed (it changes
+  by less than `ENGINE_REST_RAD_S_A_TICK`, so one that spins down to its idle is awaited), the ground is as wet as the tick before, and its
+  body is slower than `VEHICLE_REST_SPEED_MPS` (2 cm/s) and `VEHICLE_REST_TURN_RAD_S`. After
+  `VEHICLE_REST_TICKS` (30, half a second) of that in a row it is no longer kept awake; one
+  that anything woke, pushed or loaded rests anew.
+  A handbrake held is no reason to stay awake; a brake pedal is.
+- **An actuator that holds wakes nothing.** One that goes somewhere (an axis given, or a
+  target further off than `ACTUATOR_ARRIVED_DEG`, half a degree, or `ACTUATOR_ARRIVED_M`)
+  wakes its chain when its motor is told; one that holds its place is told without waking.
+- **The library decides the rest**, as for any body: a vehicle and everything jointed to it
+  are one island, which sleeps once each body has been under the library's own thresholds
+  (5 cm/s at its farthest point, half a second) and wakes as one. Nothing was tuned there.
+- **Asleep, nothing is stepped.** The vehicle's wheels are not cast and its wheel model does
+  not run; its actuators are not looked at, their joints not touched and nothing of what they
+  keep is counted on; what the wheels gave in the last tick awake stays on the body as a
+  force, so whatever wakes it within a step finds it held up and not falling a tick's worth.
+  What the simulation keeps of a sleeping machine is the same to the bit, tick after tick:
+  poses, velocities (none), the wheels' springs and slip, the actuators' targets and loads.
+- **What wakes it**: another input than the one it fell asleep with, or one that asks; an
+  actuator's axis or another target (told at once, however near); a push, an impulse, a load
+  that changes its weight, a hit on one of its zones; anything that touches it (the
+  library's own waking, across the island); a change to its entity (its body is made again);
+  a collider one of its wheels stood on that goes; the terrain made again with another height
+  within `VEHICLE_WAKE_REACH_M` (half a metre) of where a wheel stands, as a dig or a sculpt
+  under it does and one elsewhere does not; the document's surfaces, soils or materials;
+  the ground wetting or drying; water running where it stands. A vehicle stands on its
+  wheels' casts, not on contacts, so the ground is the simulation's to tell it of
+  (`Physics::wake_vehicles_where`).
+- **A slide is not a rest.** A vehicle that rolls off down a slope is over the rest speed in a
+  tick or two and never sleeps; one that its handbrake holds on the slope sleeps there, and
+  rolls off when the brake is let go. Below the rest speed for half a second a vehicle is
+  taken to stand: one that gains less than 4 cm/s in a second from a standstill (a slope a
+  quarter of a degree over what its rolling resistance holds) stops there, as under a little
+  static friction.
+- **Not on soft ground, and not in the rain.** A vehicle whose wheel stands in soft ground or
+  keeps a rut stays awake, as before: the rut under it is kept by the wheel that presses it at
+  every tick. So does one on a ground that wets or dries.
+- **Counted** (rule 18): `TickWork::poses_written` (the poses the tick wrote into entities)
+  and `TickWork::actuator_commands` (the motors it told), in `sim.state`'s `work` when not 0,
+  beside the bodies awake and asleep and the wheel casts. Idle Spoilbank: 11 poses, 16 casts
+  and 2.8 tellings a tick before; all of them 0 from tick 240 on (the machines settle for two
+  seconds, rest for half a second, and the library takes its half second).
+- **The hash.** The bodies' sleeping flags and velocities are in it, as ever, so a world with
+  a vehicle that comes to rest hashes otherwise from the tick it sleeps; a world whose
+  vehicles keep moving hashes as before. How long a vehicle has rested is not hashed, as the
+  library's own count of a body's stillness is not.
 
 ### Units, axes and orientation
 
@@ -1243,7 +1309,8 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   moved.
 - **Awake, and still at rest.** A body on its springs is held up by a force every tick; asleep,
   it would not be stepped until something touched it, so a vehicle is kept awake while a wheel
-  touches anything or its input asks something. What the wheels give never cancels gravity to
+  touches anything or its input asks something, until it has rested for half a second: then it
+  may sleep, and is woken by whatever would move it (*Bodies that rest*, 2026-12-22). What the wheels give never cancels gravity to
   the last bit, so a body stepped forever crept at under a nanometre a second and its state
   never held still. A vehicle that stands on all its wheels and is still before the step, after
   it and after what the step gave it (under a micrometre a second, 1e-5 rad/s) is put back where

@@ -186,7 +186,7 @@ impl Nearby {
         let mut entries = Vec::new();
         let mut everywhere = Vec::new();
         let mut looked = 0u64;
-        for &id in &sim.characters {
+        for &id in sim.characters.iter() {
             looked = looked.saturating_add(1);
             let Some(entity) = sim.world.entity(id) else {
                 continue;

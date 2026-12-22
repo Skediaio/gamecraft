@@ -12,6 +12,7 @@ mod behaviour_graph;
 mod bleed_out;
 mod bleed_walk;
 mod bodies;
+mod body_sleep;
 mod body_walk;
 mod breaking;
 mod carry;

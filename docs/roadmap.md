@@ -35,6 +35,15 @@ milestone below has a *Done when*. The order:
    them and the generated plants stay from one whole build to the next, so an idle, digging or
    driving frame builds nothing (`decisions.md`, 2026-12-22; `apps/gamecraft/tests/sbframe_bench.rs`
    measures it, `view.stats` and F3 say it in the window).
+   Its machines never rested, so every frame gave nine instance lists again and drew every
+   shadow map again; since 2026-12-22 a vehicle that rests may sleep and an actuator that
+   holds wakes nothing. Idle, a tick wrote 11 poses, cast 16 wheels and told 2.8 actuators;
+   from tick 240 on it does none of it, and a frame gives the renderer no list (5 before
+   and 0 after for two of the machines). The shadow pass is not spared yet: the renderer
+   draws its near cascades at every frame, 48 draws before and after in that scene, which is
+   VisionCraft's to change (`decisions.md`, 2026-12-22;
+   `crates/gamecraft-sim/tests/it/body_sleep.rs` and
+   `crates/gamecraft-render/tests/body_rest.rs` hold it).
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
 3. **M9, many players**: the model is decided and its first four steps built (2026-12-09);
    then the six other steps of `design/networking.md`, proven by the networked example. For

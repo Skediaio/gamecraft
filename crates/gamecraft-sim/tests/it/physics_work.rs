@@ -20,7 +20,7 @@
 use crate::common;
 use common::flat_world;
 use gamecraft_sim::physics::Work;
-use gamecraft_sim::{Sim, TICK_HZ, TickWork};
+use gamecraft_sim::{Sim, TICK_HZ, TickWork, VehicleInput};
 use gamecraft_world::joint::{Joint, JointKind, Revolute};
 use gamecraft_world::limits::{MAX_PHYSICS_JOINTS, MAX_RIGID_BODIES, MAX_VEHICLES};
 use gamecraft_world::{
@@ -263,6 +263,16 @@ fn a_joint_and_the_casts_of_a_vehicles_wheels_are_counted() {
         2,
         "{physics:?}"
     );
+    // A foot on the brake: a car that is asked something is kept awake on its wheels (one
+    // left alone rests and sleeps, and casts nothing: `body_sleep`).
+    sim.set_vehicle_input(
+        car,
+        VehicleInput {
+            brake: 1.0,
+            ..VehicleInput::ZERO
+        },
+    )
+    .unwrap();
     sim.step(120);
     let physics = sim.tick_work().physics;
     assert_eq!((physics.joints, physics.wheel_casts), (1, 4), "{physics:?}");

@@ -1745,6 +1745,12 @@ impl VehicleInput {
         self.throttle != 0.0 || self.brake > 0.0
     }
 
+    /// Whether a key was pressed since the tick before: a gear up or down, or any of the
+    /// presses made between two ticks.
+    pub fn presses(&self) -> bool {
+        self.gear_up || self.gear_down || self.pressed.iter().any(|pressed| *pressed)
+    }
+
     /// The input with each share brought back into its range (the fence trusts nothing it
     /// is handed, even though the simulation refused the rest).
     pub fn clamped(self) -> VehicleInput {
@@ -2040,6 +2046,17 @@ struct Vehicle {
     /// are where the tyres' aligning moment left them, and it goes on moving them in the
     /// step ([`VehicleModel::step_driven`] with a released [`SteeringAsk`]).
     released: bool,
+    /// For how many ticks in a row the vehicle has rested ([`VEHICLE_REST_TICKS`]): from
+    /// that many on it is not kept awake. Not hashed, as the library's own count of how long
+    /// a body has been still is not: the bodies' sleep is.
+    rest_ticks: u32,
+    /// What it was asked at the last step it was looked at: another input wakes it.
+    asked_before: Option<VehicleInput>,
+    /// How wet the ground was at the last step it took: a ground that wets or dries wakes it.
+    wetness_before: f64,
+    /// Whether it slept at the last step it was looked at: one that anything woke since (a
+    /// push, a touch, a joint) rests anew before it is left to sleep again.
+    slept: bool,
 }
 
 impl Vehicle {
@@ -3187,6 +3204,39 @@ const REST_TURN_RAD_S: f64 = 1e-5;
 /// on firm ground ([`REST_SPEED_MPS`]).
 pub const SOFT_SETTLE_TICKS: u64 = 120;
 
+/// How fast a vehicle may go, metres per second, and still be taken to rest
+/// ([`VEHICLE_REST_TICKS`]; `docs/design/physics.md`, *Bodies that rest*): two centimetres a
+/// second. What the solver leaves a machine that stands (its springs, its joints and the
+/// actuators that hold its parts answer each other tick after tick) was measured at under a
+/// centimetre and a half a second on the heaviest of them; a vehicle that rolls off down a
+/// slope is over this within a tick or two, and one that coasts to a stop goes through it
+/// in a fraction of the time the rest takes.
+pub const VEHICLE_REST_SPEED_MPS: f64 = 0.02;
+/// How fast a vehicle may turn, radians per second, and still be taken to rest
+/// ([`VEHICLE_REST_SPEED_MPS`]).
+pub const VEHICLE_REST_TURN_RAD_S: f64 = 0.02;
+/// For how many ticks in a row a vehicle must rest before it is no longer kept awake: half a
+/// second, the time the library asks of a body under its own thresholds before it lets it
+/// sleep. A vehicle rests in a tick in which nothing is asked of it that was not asked the
+/// tick before (no throttle, no brake pedal, no gear), every wheel that stands on anything
+/// stands on something that does not move, on firm ground (a wheel may hang in the air, as
+/// one of a machine across a hollow does), nothing of it leaks, its engine holds its speed
+/// ([`ENGINE_REST_RAD_S_A_TICK`]), and its body is slower than
+/// [`VEHICLE_REST_SPEED_MPS`] and [`VEHICLE_REST_TURN_RAD_S`]. From then on the library
+/// decides, as for any body: the vehicle and everything jointed to it sleep together once
+/// each has been under the library's thresholds for its time, and wake together.
+pub const VEHICLE_REST_TICKS: u32 = 30;
+/// By how much a vehicle's engine may change its speed in a tick, radians per second, and
+/// the vehicle still rest ([`VEHICLE_REST_TICKS`]): an engine that spins down to its idle
+/// after the throttle closed, or a gearbox in the middle of a shift, keeps its vehicle awake,
+/// for asleep its drivetrain is not stepped. 0.005 rad/s a tick is three revolutions a minute
+/// in a second: the engine is at its idle to the ear.
+pub const ENGINE_REST_RAD_S_A_TICK: f64 = 0.005;
+/// How far around the point a sleeping vehicle's wheel stands on a change of the terrain is
+/// looked for, metres ([`Physics::wake_vehicles_where`]): half a metre, a tyre's footprint
+/// and some.
+pub const VEHICLE_WAKE_REACH_M: f64 = 0.5;
+
 /// A vehicle at rest over a step: its chassis, where the library had it before the step,
 /// and what its wheels kept (how far each spring is compressed, how fast each spins and the
 /// slip each tyre has stored), with why it is held ([`Hold`]).
@@ -3438,6 +3488,13 @@ fn squared(v: Vector) -> f64 {
 /// `u64` is not a count anything had.
 fn counted(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// Whether a body is slow enough for its vehicle to rest ([`VEHICLE_REST_SPEED_MPS`],
+/// [`VEHICLE_REST_TURN_RAD_S`]).
+fn slow(body: &RigidBody) -> bool {
+    squared(body.linvel()) < VEHICLE_REST_SPEED_MPS * VEHICLE_REST_SPEED_MPS
+        && squared(body.angvel()) < VEHICLE_REST_TURN_RAD_S * VEHICLE_REST_TURN_RAD_S
 }
 
 /// Whether a body is at rest by [`REST_SPEED_MPS`] and [`REST_TURN_RAD_S`].
@@ -4608,6 +4665,14 @@ impl Physics {
                 .bodies
                 .get(handle)
                 .is_some_and(RigidBody::is_dynamic);
+            // A vehicle asleep on the body wakes: what it stood on goes.
+            let colliders: Vec<ColliderHandle> = self
+                .world
+                .bodies
+                .get(handle)
+                .map(|body| body.colliders().to_vec())
+                .unwrap_or_default();
+            self.wake_vehicles_on(&colliders);
             // The library takes the joints of the body along, this entity's own and those
             // that held another to it: their handles go from the map.
             self.world.remove_body(handle);
@@ -4628,6 +4693,7 @@ impl Physics {
             return true;
         }
         if let Some(handle) = self.grounds.remove(&id) {
+            self.wake_vehicles_on(&[handle]);
             self.world.remove_collider(handle);
             return true;
         }
@@ -4646,6 +4712,7 @@ impl Physics {
     /// same entity stays.
     pub fn remove_ground(&mut self, id: EntityId) -> bool {
         if let Some(handle) = self.grounds.remove(&id) {
+            self.wake_vehicles_on(&[handle]);
             self.world.remove_collider(handle);
             return true;
         }
@@ -4855,7 +4922,12 @@ impl Physics {
             .values()
             .filter(|vehicle| !vehicle.landing.is_none())
             .filter_map(|vehicle| {
-                let body = self.world.bodies.get(vehicle.chassis)?;
+                // Nothing is lent to a body that sleeps: it is not stepped.
+                let body = self
+                    .world
+                    .bodies
+                    .get(vehicle.chassis)
+                    .filter(|body| !body.is_sleeping())?;
                 // The body moves by the miss: an impulse. It turns by its miss: the inertia
                 // times the angular velocity lent.
                 if !vehicle.carried.jointed {
@@ -4925,8 +4997,16 @@ impl Physics {
             }
         }
         self.world.step();
+        // What the wheels gave was over this step. A vehicle that sleeps keeps it: whatever
+        // wakes it within a step (a touch, a joint) finds the body held up as its last step
+        // left it, and not falling a tick's worth before its wheels are stepped again.
         for vehicle in self.vehicles.values() {
-            let Some(body) = self.world.bodies.get_mut(vehicle.chassis) else {
+            let Some(body) = self
+                .world
+                .bodies
+                .get_mut(vehicle.chassis)
+                .filter(|body| !body.is_sleeping())
+            else {
                 continue;
             };
             body.reset_forces(false);
@@ -4942,8 +5022,15 @@ impl Physics {
             }
         }
         self.pushes.clear();
+        // What was lent is taken back, but not from a body the step put to sleep: it is
+        // still, and stays so.
         for (chassis, impulse, torque) in &lent {
-            if let Some(body) = self.world.bodies.get_mut(*chassis) {
+            if let Some(body) = self
+                .world
+                .bodies
+                .get_mut(*chassis)
+                .filter(|body| !body.is_sleeping())
+            {
                 body.apply_impulse(-*impulse, false);
                 body.apply_torque_impulse(-*torque, false);
             }
@@ -5098,6 +5185,58 @@ impl Physics {
                 .copied()
                 .unwrap_or(VehicleInput::ZERO)
                 .clamped();
+            // A vehicle that sleeps is not stepped: no cast, no wheel, nothing of it changes
+            // (`docs/design/physics.md`, *Bodies that rest*). What wakes it here: another
+            // input than the one it fell asleep with, an input that asks, and a ground that
+            // wets or dries or has water running over it. What touches it, a joint driven, a
+            // push, a load and a change to its entity wake its body, and the ground moved
+            // under a wheel wakes it by [`Physics::wake_vehicles_where`]; then it is stepped
+            // here as any vehicle.
+            let wetness_now = world.environment.ground_wetness();
+            let quiet = !input.asks()
+                && !input.presses()
+                && vehicle.asked_before == Some(input)
+                && vehicle.wetness_before == wetness_now;
+            let asleep = self
+                .world
+                .bodies
+                .get(chassis)
+                .is_some_and(RigidBody::is_sleeping);
+            if asleep {
+                let [x, _, z] = stood.position;
+                let flooded = runoff.depth_at(x, z) > 0.0;
+                if quiet && !flooded {
+                    if let Some(vehicle) = self.vehicles.get_mut(&id) {
+                        vehicle.slept = true;
+                    }
+                    continue;
+                }
+                // What its wheels gave when it fell asleep was kept on the body while it
+                // slept ([`Physics::step`]): this step gives it again.
+                if let Some(body) = self.world.bodies.get_mut(chassis) {
+                    body.reset_forces(false);
+                    body.reset_torques(false);
+                }
+                self.wake_vehicle(id);
+            }
+            // The engine as the step before left it: one that still spins up or down is not
+            // at rest ([`ENGINE_REST_RAD_S_A_TICK`]).
+            let mut engine_before = None;
+            if let Some(vehicle) = self.vehicles.get_mut(&id) {
+                vehicle.asked_before = Some(input);
+                vehicle.wetness_before = wetness_now;
+                // Awake where it slept at the last look: something woke it, and it rests
+                // anew.
+                if vehicle.slept {
+                    vehicle.slept = false;
+                    vehicle.rest_ticks = 0;
+                }
+                engine_before = vehicle
+                    .state
+                    .drivetrain
+                    .as_ref()
+                    .map(|drivetrain| drivetrain.engine_rad_s);
+            }
             if input.asks()
                 && let Some(body) = self.world.bodies.get_mut(chassis)
             {
@@ -5109,7 +5248,7 @@ impl Physics {
             // and a wheel at no health or with no air is flat. A tyre that had air before the
             // tick and none after it ran out in it: said once. Nothing of it where the vehicle
             // has no zones.
-            let (runs, power, flats, pressures) = {
+            let (runs, power, flats, pressures, leaked) = {
                 let Some(vehicle) = self.vehicles.get(&id) else {
                     continue;
                 };
@@ -5119,7 +5258,7 @@ impl Physics {
                         let with_air: Vec<usize> = (0..vehicle.spec.zones.len())
                             .filter(|&zone| damage.has_air(zone) == Some(true))
                             .collect();
-                        damage.step(&vehicle.spec.zones, dt);
+                        let leaked = damage.step(&vehicle.spec.zones, dt);
                         for zone in with_air {
                             if damage.has_air(zone) == Some(false)
                                 && let Some(card) = vehicle.spec.zones.get(zone)
@@ -5143,9 +5282,10 @@ impl Physics {
                             damage.engine_power(&vehicle.spec.zones),
                             flats,
                             pressures,
+                            leaked,
                         )
                     }
-                    _ => (true, 1.0, Vec::new(), Vec::new()),
+                    _ => (true, 1.0, Vec::new(), Vec::new(), false),
                 }
             };
             let asked_of = VehicleInput {
@@ -5437,9 +5577,6 @@ impl Physics {
                 resist(body, &vehicle.spec, rolls_kg, rolling, on_ground, moved, dt);
                 drag_flats(body, vehicle, rolls_kg, &flats, dt);
                 compact(body, rolls_kg, &stands, &mut tick, dt);
-                if on_ground {
-                    body.wake_up(true);
-                }
             }
             // The layer: each wheel presses the cell under it to the depth it stands in. A
             // press that sinks no further than the cell has changes nothing. Over loose soil
@@ -5566,12 +5703,133 @@ impl Physics {
                 }
                 vehicle.landing = Landing::NONE;
             }
+            // A body on its springs is kept awake while its wheels have anything to do:
+            // asleep, it is not stepped. One that rests ([`VEHICLE_REST_TICKS`]) is not kept
+            // awake any longer, and sleeps when the library finds it and what is jointed to
+            // it still.
+            let resting = quiet
+                && !leaked
+                && !settling
+                && grounds.iter().all(Option::is_none)
+                && vehicle
+                    .ticks
+                    .iter()
+                    .all(|wheel| wheel.soil_friction.is_none())
+                && !vehicle
+                    .state
+                    .wheels
+                    .iter()
+                    .any(|wheel| wheel.soft.is_kept())
+                && vehicle.state.drivetrain.as_ref().is_none_or(|drivetrain| {
+                    drivetrain.shift_left == 0
+                        && engine_before.is_some_and(|before| {
+                            (drivetrain.engine_rad_s - before).abs() < ENGINE_REST_RAD_S_A_TICK
+                        })
+                })
+                && self.world.bodies.get(chassis).is_some_and(slow);
+            vehicle.rest_ticks = if resting {
+                vehicle.rest_ticks.saturating_add(1)
+            } else {
+                0
+            };
+            if on_ground
+                && vehicle.rest_ticks < VEHICLE_REST_TICKS
+                && let Some(body) = self.world.bodies.get_mut(chassis)
+            {
+                body.wake_up(true);
+            }
         }
         self.held.clear();
         for id in gone {
             self.vehicles.remove(&id);
         }
         self.flat_tyres.extend(ran_out);
+    }
+
+    /// For how many ticks in a row the vehicle of entity `id` has rested, as its last step
+    /// counted them ([`VEHICLE_REST_TICKS`]): from that many on it is not kept awake, and
+    /// sleeps when the library finds it and what is jointed to it still. `None` for an entity
+    /// without a vehicle.
+    pub fn vehicle_rest_ticks(&self, id: EntityId) -> Option<u32> {
+        self.vehicles.get(&id).map(|vehicle| vehicle.rest_ticks)
+    }
+
+    /// Entity `id` is pushed, loaded or given a speed: if it is a vehicle it rests anew
+    /// before it is left to sleep ([`VEHICLE_REST_TICKS`]), however slowly it moves.
+    fn disturb(&mut self, id: EntityId) {
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            vehicle.rest_ticks = 0;
+        }
+    }
+
+    /// Wakes the vehicle of entity `id` if it sleeps, with everything jointed to it: its
+    /// wheels are stepped again from the next step of the vehicles on, and it rests anew
+    /// before it sleeps again ([`VEHICLE_REST_TICKS`]). What its wheels gave when it fell
+    /// asleep stays on the body ([`Physics::step`]): it holds it up over the step that comes
+    /// before its wheels are stepped again. Nothing for an entity without a vehicle, and
+    /// nothing changes for one that is awake but its count of rest.
+    pub fn wake_vehicle(&mut self, id: EntityId) {
+        let Some(vehicle) = self.vehicles.get_mut(&id) else {
+            return;
+        };
+        vehicle.rest_ticks = 0;
+        let Some(body) = self.world.bodies.get_mut(vehicle.chassis) else {
+            return;
+        };
+        if body.is_sleeping() {
+            body.wake_up(true);
+        }
+    }
+
+    /// Wakes every vehicle that sleeps and for which `moved` says so of a point one of its
+    /// wheels stands on (where its strut hangs from, for a wheel in the air): what the
+    /// simulation calls when the ground changed, with a look at the ground around the point
+    /// ([`VEHICLE_WAKE_REACH_M`]). A vehicle stands on its wheels' casts, not on contacts,
+    /// so the library does not know that the ground under it moved.
+    pub fn wake_vehicles_where(&mut self, moved: impl Fn([f64; 3]) -> bool) {
+        let woken: Vec<EntityId> = self
+            .vehicles
+            .iter()
+            .filter(|(_, vehicle)| {
+                self.world
+                    .bodies
+                    .get(vehicle.chassis)
+                    .is_some_and(RigidBody::is_sleeping)
+            })
+            .filter(|(_, vehicle)| {
+                vehicle
+                    .planes
+                    .iter()
+                    .zip(&vehicle.frames)
+                    .any(|(plane, frame)| {
+                        moved(plane.as_ref().map_or(frame.mount, |(plane, _)| plane.point))
+                    })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in woken {
+            self.wake_vehicle(id);
+        }
+    }
+
+    /// Wakes every vehicle that sleeps with a wheel on one of `colliders`: what it stood on
+    /// goes or is made again.
+    fn wake_vehicles_on(&mut self, colliders: &[ColliderHandle]) {
+        let woken: Vec<EntityId> = self
+            .vehicles
+            .iter()
+            .filter(|(_, vehicle)| {
+                vehicle
+                    .planes
+                    .iter()
+                    .flatten()
+                    .any(|(_, collider)| colliders.contains(collider))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in woken {
+            self.wake_vehicle(id);
+        }
     }
 
     /// The tyres that ran out of air in the last step of the vehicles, in the order the
@@ -5608,6 +5866,7 @@ impl Physics {
     /// in the ground (`crate::tools`). Wakes the body. A force that is not finite, or a point
     /// outside the world, is refused before anything changes.
     pub fn push_at(&mut self, id: EntityId, force: [f64; 3], at: [f64; 3]) -> Result<(), SimError> {
+        self.disturb(id);
         if !force.iter().all(|v| v.is_finite()) {
             return Err(SimError::BadInput(format!(
                 "the force on entity {id} is {force:?}; give a finite force"
@@ -5645,6 +5904,7 @@ impl Physics {
         if was == mass_kg {
             return Ok(());
         }
+        self.disturb(id);
         let handle = self.dynamic_handle(id)?;
         let Some(body) = self.world.bodies.get_mut(handle) else {
             return Err(SimError::NoBody(id));
@@ -5672,6 +5932,7 @@ impl Physics {
     /// Gives the dynamic body of entity `id` another velocity, waking it. A speed beyond what
     /// a body is given is refused before anything changes.
     pub fn set_velocity(&mut self, id: EntityId, velocity: Velocity) -> Result<(), SimError> {
+        self.disturb(id);
         let velocity = check_velocity(id, velocity)?;
         let handle = self.dynamic_handle(id)?;
         let Some(body) = self.world.bodies.get_mut(handle) else {
@@ -5704,6 +5965,7 @@ impl Physics {
     /// worked out first, and an impulse that would make the body faster or turn it quicker
     /// than a body is given is refused before anything changes.
     pub fn apply_impulse(&mut self, id: EntityId, impulse: Impulse) -> Result<(), SimError> {
+        self.disturb(id);
         let linear = within(
             id,
             "impulse",
@@ -7021,6 +7283,10 @@ impl Physics {
                 loose_seen: Vec::new(),
                 soft_changed_at: None,
                 released: false,
+                rest_ticks: 0,
+                asked_before: None,
+                wetness_before: 0.0,
+                slept: false,
                 problem: None,
                 drivetrain: None,
             },
@@ -8662,7 +8928,11 @@ fn wear_wheels(
 
 impl ZoneHealth for Physics {
     fn hurt_zone(&mut self, vehicle: EntityId, zone: usize, damage: f64) -> Option<(f64, f64)> {
-        self.damage.get_mut(&vehicle)?.hurt(zone, damage)
+        let hurt = self.damage.get_mut(&vehicle)?.hurt(zone, damage);
+        // A tank that leaks and a tyre that loses its air are the step's to count: a vehicle
+        // that sleeps is woken by what hurts it.
+        self.wake_vehicle(vehicle);
+        hurt
     }
 }
 

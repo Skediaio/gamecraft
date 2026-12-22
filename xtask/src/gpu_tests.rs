@@ -207,6 +207,9 @@ const GPU: &[Gpu] = &[
     // Four pictures of 320x180 and five whole builds of two boxes, a wall and a chimney, half
     // of them with cells streamed: 254 s measured the same way (2026-12-22).
     gpu("gamecraft-render", "body_shapes", 254),
+    // Two machines of Spoilbank on flat earth, 25 live frames of 320x180: moving, asleep and
+    // woken (2026-12-22).
+    gpu("gamecraft-render", "body_rest", 1046),
     // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
     // two tests at a time (2026-12-06).
     gpu("gamecraft-render", "ssao", 308),

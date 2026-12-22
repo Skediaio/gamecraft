@@ -1010,9 +1010,12 @@ fn a_parked_car_holds_on_its_handbrake_to_the_bit_on_the_flat_and_two_runs_agree
                 ..VehicleInput::ZERO
             },
         );
-        ticks(&mut sim, 120);
+        // Four seconds: it stops on its brake, rests and sleeps (the sleep of its body is
+        // in the hash, so the hash is taken once it does: `body_sleep`).
+        ticks(&mut sim, 240);
         let before = physics_hash(&sim);
         let state = sim.vehicle(car).unwrap();
+        assert!(state.sleeping, "{state:?}");
         assert!(state.speed_mps.abs() < 1.0e-3, "{state:?}");
         for wheel in &state.wheels {
             assert_eq!(wheel.skid, 1.0, "{wheel:?}");
@@ -1022,11 +1025,17 @@ fn a_parked_car_holds_on_its_handbrake_to_the_bit_on_the_flat_and_two_runs_agree
         // rest is the same ten seconds on, as step 2's is with its brakes on or off.
         ticks(&mut sim, 600);
         assert_eq!(physics_hash(&sim), before, "{:?}", sim.problems());
-        // Let go: on the flat it stays where it stood, to the bit.
+        // Let go: it wakes, and on the flat it stays where it stood, to the bit, awake and
+        // asleep again.
+        let stood = sim.physics().pose(car).unwrap();
         drive(&mut sim, car, VehicleInput::ZERO);
         ticks(&mut sim, 1);
-        let let_go = physics_hash(&sim);
+        assert!(!sim.vehicle(car).unwrap().sleeping, "let go, it wakes");
         assert!(sim.vehicle(car).unwrap().speed_mps.abs() < 1.0e-3);
+        assert_eq!(sim.physics().pose(car).unwrap(), stood);
+        ticks(&mut sim, 240);
+        let let_go = physics_hash(&sim);
+        assert_eq!(sim.physics().pose(car).unwrap(), stood);
         ticks(&mut sim, 120);
         assert_eq!(physics_hash(&sim), let_go);
     }
