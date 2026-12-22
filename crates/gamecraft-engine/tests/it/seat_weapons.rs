@@ -206,7 +206,7 @@ fn every_report_says_whether_the_seat_lets_its_own_weapon() {
     assert_eq!(
         block,
         json!({"vehicle": 1, "seat": "passenger", "role": "passenger", "weapons": false,
-               "throttle": 0.0, "steer": 0.0, "brake": 0.0})
+               "active_weapon": "none", "throttle": 0.0, "steer": 0.0, "brake": 0.0})
     );
     let block = seated(&mut s, "Driver");
     assert_eq!(block["weapons"], true);

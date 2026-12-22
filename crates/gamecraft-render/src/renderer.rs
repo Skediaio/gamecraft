@@ -11622,8 +11622,8 @@ impl Mover {
 /// How bright a muzzle flash's quad glows, cd/m2 per unit of its emissive colour: a fire's.
 const FLASH_EMISSIVE_STRENGTH: f32 = 50_000.0;
 /// How bright the flash's image glows at its brightest, cd/m2 per unit of its emissive colour:
-/// brighter than the plain quad, so that the core and the roots of the tongues, blended by
-/// their cover, still burn white, and only their tips show the orange of the image.
+/// brighter than the plain quad, so that the body burns white and only the rim shows the
+/// orange of the image.
 const FLASH_SPRITE_EMISSIVE_STRENGTH: f32 = 1_000_000.0;
 
 /// The triangles the view pass of a frame submitted, of the renderer's statistics.

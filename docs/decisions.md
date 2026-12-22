@@ -37,9 +37,10 @@ the mount's flash was a white square. Decided by the orchestrator (2026-12-22):
   the pintle, the ring's drive) were taken out of the row and drawn by nothing. They are now
   turned in the row with the ring's frame (or the cradle's, for a part under the cradle).
 - **The engine's muzzle flash is an image, not a square.** Every flash's quad shows a
-  generated image (a white-hot core cooling to orange, eight tongues of flame, clear corners)
-  blended over what is behind it, at a strength that keeps the core white. Its size, light and
-  life are as they were. Chosen over a flash effect per launcher: none of the launchers names
+  generated image (a white-hot body cooling to orange at its rim, eight tongues of flame, clear
+  corners) blended over what is behind it. The quad is 0.45 m wide where the square was 0.35 m,
+  so that the body covers about what the square did and only the tongues reach further; its
+  light and life are as they were. Chosen over a flash effect per launcher: none of the launchers names
   one, and a pack can still give its own as a later field.
 
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays

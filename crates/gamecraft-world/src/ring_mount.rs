@@ -33,8 +33,8 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct RingMount {
     /// The name of the ring's node in the vehicle's model: the part that turns with the
-    /// bearing about the ring's axis ([`Self::axis`]), with the triangles of every node under it that no other
-    /// part moves; its origin in the file may be anywhere. Required.
+    /// bearing about the ring's axis ([`Self::axis`]), with the triangles of every node under
+    /// it that no other part moves; its origin in the file may be anywhere. Required.
     pub ring: String,
     /// The name of the cradle's node in the vehicle's model: the part that turns with the
     /// elevation about the `trunnion`, the weapon among its nodes; its origin in the file may be
@@ -139,11 +139,8 @@ impl RingMount {
     /// frame), is at `bearing_deg`: turned about the vehicle's +y through the ring's axis.
     pub fn on_ring(&self, bearing_deg: f64, point: [f64; 3]) -> [f64; 3] {
         let [ax, _, az] = self.axis();
-        let turned = Self::orientation(bearing_deg, 0.0).turn([
-            point[0] - ax,
-            point[1],
-            point[2] - az,
-        ]);
+        let turned =
+            Self::orientation(bearing_deg, 0.0).turn([point[0] - ax, point[1], point[2] - az]);
         [ax + turned[0], turned[1], az + turned[2]]
     }
 
@@ -515,7 +512,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(m.axis(), axis);
-        let from_axis = |p: [f64; 3]| (p[0] - axis[0]).hypot(p[2] - axis[2]);
+        let from_axis = |p: [f64; 3]| (p[0] - axis[0]).phypot(p[2] - axis[2]);
         // A point of the collar, 0.43 m to the right of the axis on the hatch's ring.
         let collar = [0.43, 1.52, 0.1];
         for bearing in [0.0, 90.0, 113.0, 270.0] {
@@ -538,7 +535,10 @@ mod tests {
                     "{bearing}: {muzzle:?} vs {carried:?}"
                 );
             }
-            assert!((from_axis(muzzle) - 1.7).abs() < 1e-9, "{bearing}: {muzzle:?}");
+            assert!(
+                (from_axis(muzzle) - 1.7).abs() < 1e-9,
+                "{bearing}: {muzzle:?}"
+            );
         }
         // A quarter turn to the left: the gun, ahead of the axis, swings to the left of it.
         let left = m.muzzle_at(90.0, 0.0);

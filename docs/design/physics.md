@@ -1882,7 +1882,7 @@ sentence naming `vehicle.seats[i].mount.<field>` and the nearest valid value.
   the round leaves. Everything under the ring's node turns with it, also a part drawn apart from
   the node's own triangles (a shield whose levels of detail hang under a node without a mesh,
   beside a `ring_LOD0` that the file puts first: before 2026-12-22 such parts were left out).
-  The mount's shot shows the engine's muzzle flash (`animation.md`, *The flash*: a hot core
+  The mount's shot shows the engine's muzzle flash (`animation.md`, *The flash*: a hot body
   with tongues of flame, not a square). A
   vehicle without a mount is drawn as before; a mount on a vehicle without a model draws
   nothing (open: a plain ring and barrel for it). The gunner's first-person camera rides the

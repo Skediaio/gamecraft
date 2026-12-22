@@ -115,6 +115,7 @@ fn about(at: [f64; 3], turn: DQuat) -> DMat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_math::Portable;
 
     fn mount() -> RingMount {
         serde_json::from_value(serde_json::json!({
@@ -173,7 +174,7 @@ mod tests {
                     elevation_deg: elevation,
                 };
                 let drawn = at(ring_frame(&m, &pose), collar);
-                let off = (drawn[0] - 0.0).hypot(drawn[2] - 0.1);
+                let off = drawn[0].phypot(drawn[2] - 0.1);
                 assert!(
                     (off - 0.43).abs() < 1e-9 && (drawn[1] - 1.52).abs() < 1e-9,
                     "{bearing}: the collar drawn at {drawn:?}, {off} m from the axis"

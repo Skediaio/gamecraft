@@ -227,7 +227,7 @@ impl Flash {
     }
 
     /// The width of the flash's glowing quad in a picture: its own `size_m` (the engine's,
-    /// 0.35 m) for every flash but the held weapon's own ([`Self::held`], `own`), which the
+    /// 0.45 m) for every flash but the held weapon's own ([`Self::held`], `own`), which the
     /// eye sees from behind however many centimetres ahead its muzzle is: that one spans what
     /// the engine's quad spans at [`FLASH_HELD_DISTANCE_M`]. `distance_m` is how far that
     /// muzzle is from the eye; `None` when it is not known or not finite, and then no quad is
@@ -517,15 +517,14 @@ pub fn wanted(plays: &[NodePlay], i: usize, t: f64) -> bool {
 pub const FLASH_COLOR: [f32; 3] = [1.0, 0.72, 0.36];
 pub const FLASH_LUMENS: f32 = 6_000.0;
 pub const FLASH_RANGE_M: f32 = 12.0;
-pub const FLASH_SIZE_M: f32 = 0.35;
+pub const FLASH_SIZE_M: f32 = 0.45;
 /// The side of a muzzle flash's image, pixels ([`flash_image`]).
 pub const FLASH_IMAGE_PX: u32 = 64;
-/// The faintest glow a flash's image keeps: below it, clear.
-const FLASH_IMAGE_FLOOR: f64 = 0.02;
 
 /// The image a muzzle flash's quad shows (since 2026-12-22, request 113: before it, a plain
-/// square): a white-hot core that cools to orange, four long tongues of flame along the quad's
-/// sides and four short ones between them, clear towards the quad's edge and in its corners.
+/// square): a white-hot body that cools to orange at its rim, four long tongues of flame
+/// towards the quad's sides and four short ones between them, clear outside it and so in the
+/// quad's corners.
 /// RGBA8 in sRGB, rows top to bottom, [`FLASH_IMAGE_PX`] square; its colour is what the flash
 /// emits (times the flash's own colour and strength) and its alpha what it covers.
 pub fn flash_image() -> Vec<u8> {
@@ -551,34 +550,22 @@ pub fn flash_image() -> Vec<u8> {
             } else {
                 (1.0, 1.0)
             };
-            let reach = 0.32 + 0.6 * side + 0.22 * diagonal;
-            let tongue = (1.0 - r / reach).clamp(0.0, 1.0).ppowf(1.5);
-            // A flat-topped core, half the quad across, that ends sharply.
-            let t2 = (r / 0.5) * (r / 0.5);
-            let core = (-t2 * t2).pexp();
-            // Nothing faint is drawn: past the tongues and towards the edge the quad is clear.
-            let glow = core.max(0.85 * tongue);
-            let glow = if r >= 0.98 || glow < FLASH_IMAGE_FLOOR {
-                0.0
-            } else {
-                glow
-            };
-            // White at the core, the orange of burning powder towards the tips.
-            let rgb = [1.0, 0.6 + 0.4 * core, 0.25 + 0.75 * core]
-                .map(|c| (c * glow).ppowf(1.0 / 2.2));
-            pixels.extend_from_slice(&[
-                to_byte(rgb[0]),
-                to_byte(rgb[1]),
-                to_byte(rgb[2]),
-                to_byte(glow * 3.0),
-            ]);
+            // How far the flame reaches this way, and how deep inside its edge the pixel is, as
+            // a share of that: 0 at the edge and outside it.
+            let reach = 0.58 + 0.38 * side + 0.2 * diagonal;
+            let depth = (1.0 - r / reach).max(0.0);
+            // White inside, cooling to the orange of burning powder in the rim.
+            let heat = (depth / 0.3).min(1.0);
+            let rgb = [1.0, 0.4 + 0.6 * heat, 0.02 + 0.98 * heat * heat]
+                .map(|c: f64| to_byte(c.ppowf(1.0 / 2.2)));
+            pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], to_byte(depth / 0.1)]);
         }
     }
     pixels
 }
 
 /// How far away the flash of the held weapon looks, metres: seen from behind, its quad spans
-/// what [`FLASH_SIZE_M`] spans at this distance (5 degrees), so it is a small flash at the
+/// what [`FLASH_SIZE_M`] spans at this distance (6 degrees), so it is a small flash at the
 /// muzzle and not a square in the eye.
 pub const FLASH_HELD_DISTANCE_M: f32 = 4.0;
 
@@ -914,7 +901,7 @@ mod tests {
         );
     }
 
-    /// The quad of a flash is the engine's, 0.35 m, at any distance; the flash of the held
+    /// The quad of a flash is the engine's, 0.45 m, at any distance; the flash of the held
     /// weapon spans what that quad spans at `FLASH_HELD_DISTANCE_M`, however close its muzzle
     /// is: 54 mm at 0.62 m, twice as wide twice as far, never wider than the engine's. Without
     /// a distance (no muzzle known, or one that is not finite) there is no quad: the light
@@ -932,7 +919,7 @@ mod tests {
         assert!(middle.iter().all(|&c| c > 240), "white-hot core: {middle:?}");
         // A tongue along a side reaches far out; between it and the next, nothing at that
         // distance; and the corners are clear.
-        let tip = at(n / 2, n / 2 + n * 5 / 16);
+        let tip = at(n / 2, n / 2 + n * 7 / 16);
         // 0.83 of the way out, 23 degrees off a side: between a side's tongue and a
         // diagonal's.
         let between = at(n / 2 + n * 3 / 8, n / 2 + n * 5 / 32);

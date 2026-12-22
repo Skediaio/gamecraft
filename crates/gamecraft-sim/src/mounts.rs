@@ -612,8 +612,8 @@ impl Sim {
             };
             let live = self.world.entity(gunner).is_some_and(|entity| {
                 entity.character().is_some()
-                        && !entity.is_down()
-                        && !self.holding.contains_key(&gunner)
+                    && !entity.is_down()
+                    && !self.holding.contains_key(&gunner)
             }) && self.projectiles.len() < crate::combat::MAX_PROJECTILES;
             let Some(mut state) = self.mounts.get(&at).copied() else {
                 continue;

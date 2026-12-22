@@ -696,7 +696,7 @@ fn a_ring_on_its_own_axis_draws_its_shield_and_a_flash_that_is_no_square() {
     keep("flash-113", &flash);
     let calm = hatch_picture(&mut r, 3.0);
     let centre = hatch_pixel_of(&flash, muzzle);
-    // How wide the engine's quad is here, in pixels: its 0.35 m across the view.
+    // How wide the engine's quad is here, in pixels: its 0.45 m across the view.
     let forward = {
         let d = [
             HATCH_CAMERA.target[0] - HATCH_CAMERA.position[0],
@@ -748,5 +748,8 @@ fn a_ring_on_its_own_axis_draws_its_shield_and_a_flash_that_is_no_square() {
         inside * 10 > (2 * half + 1) * (2 * half + 1),
         "the flash shows at the muzzle: {inside} pixels"
     );
-    assert_eq!(corners, 0, "the flash is no square: {corners} pixels in its corners");
+    assert_eq!(
+        corners, 0,
+        "the flash is no square: {corners} pixels in its corners"
+    );
 }
