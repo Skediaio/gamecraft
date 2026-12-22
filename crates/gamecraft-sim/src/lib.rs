@@ -678,6 +678,9 @@ const HASH_MARK_VEHICLE_PEDALS: u64 = 0xFE11_1C1E_0000_0003;
 /// any zone is hurt or any tank is not full, so every world without a hurt vehicle hashes as
 /// it did before.
 const HASH_MARK_VEHICLE_DAMAGE: u64 = 0xFE11_1C1E_0DA4_A6E0;
+/// The mark of the vehicles on their parking brake, written only while any is, so every world
+/// where none is hashes as it did before.
+const HASH_MARK_PARKING_BRAKE: u64 = 0xFE11_1C1E_5A2D_B2A7;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
 const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
 /// Marks the wetness of the ground in the state hash, written only while it differs from the
@@ -1432,6 +1435,16 @@ impl TickWork {
     };
 }
 
+/// Whether the entity `id` of `world` is a vehicle whose `brakes` block gives it a parking
+/// brake ([`Brakes::parking_brake`]).
+fn has_parking_brake(world: &World, id: EntityId) -> bool {
+    world
+        .entity(id)
+        .and_then(Entity::vehicle)
+        .and_then(|vehicle| vehicle.brakes.as_ref())
+        .is_some_and(|brakes| brakes.has_parking_brake())
+}
+
 /// A running world.
 #[derive(Clone, Debug)]
 pub struct Sim {
@@ -1821,6 +1834,12 @@ pub struct Sim {
     /// read by every tick's step, kept from one take-over to the next while the entity is
     /// still a vehicle.
     vehicle_inputs: BTreeMap<EntityId, VehicleInput>,
+    /// The vehicles of the running world on their parking brake, by entity
+    /// (`docs/design/vehicle-dynamics.md`, *The parking brake*): on from the tick the last
+    /// driver got out of one that has a parking brake until its input asks throttle or works
+    /// the handbrake, and by `vehicle.park`. Read by every tick's step, kept from one
+    /// take-over to the next while the entity is still a vehicle with a parking brake.
+    parking_brakes: BTreeSet<EntityId>,
     /// What each actuator of the running world keeps ([`actuators`]'s module docs): where it is
     /// going and how long it has pushed at its limit, by entity, kept from one take-over to
     /// the next while the joint still has one.
@@ -2169,6 +2188,7 @@ impl Sim {
             joints: Vec::new(),
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
+            parking_brakes: BTreeSet::new(),
             actuators: BTreeMap::new(),
             actuator_axes: BTreeMap::new(),
             tool_ids: Vec::new(),
@@ -8236,6 +8256,98 @@ impl Sim {
         self.vehicle_inputs.get(&id)
     }
 
+    /// Whether the vehicle `id` is on its parking brake
+    /// (`docs/design/vehicle-dynamics.md`, *The parking brake*): it comes on when the last
+    /// driver gets out of a vehicle whose `brakes` block has one, and by
+    /// [`Sim::set_parking_brake`], and goes off when the vehicle's input asks throttle or
+    /// works the handbrake. While it is on the vehicle's brakes are at full and it is held
+    /// where it stands, under what its tyres' grip can hold. False for a vehicle without the
+    /// block or whose block says `parking_brake` false. [`SimError::NoVehicle`] when the
+    /// physics holds none for it. A read: asking changes no state.
+    pub fn parking_brake(&self, id: EntityId) -> Result<bool, SimError> {
+        if !self.physics.vehicle_ids().any(|vehicle| vehicle == id) {
+            return Err(SimError::NoVehicle(id));
+        }
+        Ok(self.parking_brakes.contains(&id))
+    }
+
+    /// Puts the parking brake of the vehicle `id` on, or lets it go with `on` false
+    /// (`vehicle.park`; `docs/design/vehicle-dynamics.md`, *The parking brake*): on, the
+    /// vehicle's brakes are at full from the next tick and it holds where it stands; let go,
+    /// the next tick steps it as its input asks. Refused, naming the block, for a vehicle
+    /// whose `brakes` block says `parking_brake` false or that has none, and for an entity
+    /// that is no vehicle. Letting one go that was on is a move for a turn-based world, as a
+    /// vehicle set in motion is.
+    pub fn set_parking_brake(&mut self, id: EntityId, on: bool) -> Result<(), SimError> {
+        let brakes = self
+            .world
+            .entity(id)
+            .ok_or(SimError::NoEntity(id))?
+            .vehicle()
+            .and_then(|vehicle| vehicle.brakes.as_ref());
+        let Some(brakes) = brakes else {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has no parking brake: it has no `brakes` block. Give it one with \
+                 vehicle.set {{brakes: {{}}}}, or park a vehicle that has one"
+            )));
+        };
+        if !brakes.has_parking_brake() {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has no parking brake: its `brakes` block says `parking_brake` \
+                 false. Give it one with vehicle.set {{brakes: {{parking_brake: true, ...}}}}, \
+                 or park a vehicle that has one"
+            )));
+        }
+        let was = self.parking_brakes.contains(&id);
+        if on {
+            self.parking_brakes.insert(id);
+        } else {
+            self.parking_brakes.remove(&id);
+        }
+        self.move_pending |= was && !on;
+        Ok(())
+    }
+
+    /// Whether the entity `id` is a vehicle whose `brakes` block gives it a parking brake.
+    fn has_parking_brake(&self, id: EntityId) -> bool {
+        has_parking_brake(&self.world, id)
+    }
+
+    /// The vehicles on their parking brake whose input of this tick lets it go
+    /// ([`Sim::parking_brake`]): one that asks throttle, either way, or works the handbrake,
+    /// whoever asks, a driver seated in it or its own input. In id order.
+    fn parking_brakes_released(&self, inputs: &BTreeMap<EntityId, VehicleInput>) -> Vec<EntityId> {
+        self.parking_brakes
+            .iter()
+            .filter(|id| {
+                inputs
+                    .get(*id)
+                    .is_some_and(|input| input.throttle != 0.0 || input.handbrake > 0.0)
+            })
+            .copied()
+            .collect()
+    }
+
+    /// The inputs of the tick as the vehicles take them with `parked` on their parking
+    /// brake: each of those with its brake and its handbrake at full, whatever its input
+    /// asks under that. `None` when none is, so the tick reads the inputs it was given.
+    fn with_parking_brakes(
+        &self,
+        inputs: &BTreeMap<EntityId, VehicleInput>,
+        parked: &BTreeSet<EntityId>,
+    ) -> Option<BTreeMap<EntityId, VehicleInput>> {
+        if parked.is_empty() {
+            return None;
+        }
+        let mut braked = inputs.clone();
+        for id in parked {
+            let input = braked.entry(*id).or_insert(VehicleInput::ZERO);
+            input.brake = input.brake.max(1.0);
+            input.handbrake = input.handbrake.max(1.0);
+        }
+        Some(braked)
+    }
+
     /// The rigid body of entity `id`, `None` when the physics holds none for it.
     pub fn rigid_body(&self, id: EntityId) -> Option<Rigid> {
         self.physics.is_dynamic(id)?;
@@ -8403,24 +8515,13 @@ impl Sim {
         self.carry_rigids();
         self.drive_actuators();
         self.step_tools();
-        self.physics.step();
-        self.read_actuators();
         // What a driver seated in a vehicle asks of it adds itself to the vehicle's own input.
         let drivers = self.driver_inputs();
-        let merged;
-        let inputs = if drivers.is_empty() {
-            &self.vehicle_inputs
-        } else {
-            merged = self.merged_vehicle_inputs(&drivers);
-            &merged
-        };
+        let merged = (!drivers.is_empty()).then(|| self.merged_vehicle_inputs(&drivers));
         // The presses made between two ticks reach this one, each sender's to its vehicle.
         let presses = std::mem::take(&mut self.presses);
-        let mut folded;
-        let inputs = if presses.is_empty() {
-            inputs
-        } else {
-            folded = inputs.clone();
+        let folded = (!presses.is_empty()).then(|| {
+            let mut folded = merged.as_ref().unwrap_or(&self.vehicle_inputs).clone();
             for (sender, pressed) in &presses {
                 if let Some(vehicle) = self.pressed_vehicle(*sender)
                     && let Some(input) = folded.get_mut(&vehicle)
@@ -8432,8 +8533,31 @@ impl Sim {
                         .for_each(|(to, made)| *to |= *made);
                 }
             }
-            &folded
+            folded
+        });
+        // The parking brakes of the tick (`docs/design/vehicle-dynamics.md`, *The parking
+        // brake*): one whose input of this tick asks throttle or works the handbrake is let
+        // go, from this tick; the others brake at full, and the step holds them where they
+        // stand.
+        let released = {
+            let inputs = folded
+                .as_ref()
+                .or(merged.as_ref())
+                .unwrap_or(&self.vehicle_inputs);
+            self.parking_brakes_released(inputs)
         };
+        for id in released {
+            self.parking_brakes.remove(&id);
+        }
+        let parked = self.parking_brakes.clone();
+        self.physics.step_parked(&parked);
+        self.read_actuators();
+        let inputs = folded
+            .as_ref()
+            .or(merged.as_ref())
+            .unwrap_or(&self.vehicle_inputs);
+        let braked = self.with_parking_brakes(inputs, &parked);
+        let inputs = braked.as_ref().unwrap_or(inputs);
         self.physics.step_vehicles(
             inputs,
             &self.world,
@@ -8725,6 +8849,7 @@ impl Sim {
         self.joints.retain(|joint| *joint != id);
         self.joint_frames.remove(&id);
         self.vehicle_inputs.remove(&id);
+        self.parking_brakes.remove(&id);
         self.unseat_riders_of(id);
         // A joint joins two bodies: its own joint, and those that held other bodies to it,
         // go with the body, so the running world stays one a document may hold.
@@ -9167,6 +9292,14 @@ impl Sim {
     fn sync_vehicles(&mut self, touched: Option<&[EntityId]>) {
         let world = &self.world;
         let is_vehicle = |id: EntityId| world.entity(id).is_some_and(|e| e.vehicle().is_some());
+        // A parking brake stays while the entity is a vehicle that has one: a `brakes` block
+        // that says so, whatever else changed in it.
+        self.parking_brakes = self
+            .parking_brakes
+            .iter()
+            .copied()
+            .filter(|id| is_vehicle(*id) && has_parking_brake(world, *id))
+            .collect();
         let mut seen: BTreeSet<EntityId> = self.physics.vehicle_ids().collect();
         match touched {
             Some(touched) => seen.extend(touched.iter().copied().filter(|&id| is_vehicle(id))),
@@ -9681,6 +9814,14 @@ impl Sim {
                     hasher.write_bool(input.gear_down);
                     hasher.write_bool(input.diff_lock);
                 }
+            }
+        }
+        // The vehicles on their parking brake, only while any is, so a world where none is
+        // hashes as before: the vehicle's body is in the bodies' mark.
+        if !self.parking_brakes.is_empty() {
+            hasher.write_u64(HASH_MARK_PARKING_BRAKE);
+            for id in &self.parking_brakes {
+                hasher.write_u64(id.0);
             }
         }
         // Written only while a zone of a vehicle is hurt or a tank is not full, so a world

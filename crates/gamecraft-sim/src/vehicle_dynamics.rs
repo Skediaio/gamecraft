@@ -2468,6 +2468,22 @@ struct WheelSums {
 }
 
 impl VehicleModel {
+    /// How far the wheel furthest from the centre of the chassis stands from it over the
+    /// ground, metres: the reach of the vehicle, for the parking brake
+    /// (`docs/design/vehicle-dynamics.md`, *The parking brake*), which lets it turn no
+    /// faster than that wheel's contact creeps. 0 without wheels.
+    pub fn reach_m(&self) -> f64 {
+        self.wheels
+            .iter()
+            .map(|wheel| {
+                (wheel.position[0] * wheel.position[0] + wheel.position[2] * wheel.position[2])
+                    .sqrt()
+            })
+            .fold(0.0_f64, f64::max)
+    }
+}
+
+impl VehicleModel {
     /// Steps the wheels, and with them a copy of the chassis, over `dt`: `ground` holds the
     /// plane each wheel's cast met, in the order of the model, `asks` what the engine and
     /// the brakes ask of each wheel's tyre, and `chassis` is the body as it stands at the
