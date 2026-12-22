@@ -317,6 +317,7 @@ mod still;
 pub mod sway;
 pub mod tasks;
 pub mod teams;
+pub mod thing_cells;
 pub mod throw;
 pub mod tools;
 mod transfer;
@@ -1492,6 +1493,12 @@ pub struct Sim {
     /// and no `character` component. Listed when the world is taken over, as the characters
     /// are, never by walking it.
     things: Vec<EntityId>,
+    /// The things by the cell their middle lies in ([`thing_cells`]): what
+    /// [`Sim::things_near`] reads, so that a question of who sees what looks at the things
+    /// around the eye. Derived from `things` and the world at every take-over, never part of
+    /// the state hash; shared between the copies of a simulation until a take-over changes
+    /// it.
+    thing_cells: Arc<thing_cells::ThingCells>,
     /// The characters of the running world that carry `weapons`, in id order: the ones whose
     /// slot in the hands acts ([`weapons`] docs), listed when the world is taken over as
     /// [`Sim::bodies`] names the characters.
@@ -2066,6 +2073,7 @@ impl Sim {
             water: water::Waters::default(),
             characters: Vec::new(),
             things: Vec::new(),
+            thing_cells: Arc::default(),
             character_cells: cells::CharacterCells::default(),
             character_lookup: CharacterLookup::default(),
             healths: Vec::new(),
@@ -5833,7 +5841,43 @@ impl Sim {
     /// container is among them: that it has no place in the world is asked of the world then
     /// ([`gamecraft_world::World::is_stowed`]).
     pub fn things(&self) -> impl Iterator<Item = &Entity> + '_ {
-        self.things.iter().filter_map(|id| self.world.entity(*id))
+        self.things
+            .iter()
+            .filter_map(|id| self.world.entity(*id))
+            .inspect(|_| perception::visited_thing())
+    }
+
+    /// The things that may have their middle ([`aim::aim_point`]) within `reach_m` metres of
+    /// the point `at`, in id order, each looked up: every thing of [`Sim::things`] that has,
+    /// and others near it (the things of the cells the reach covers and the things the ticks
+    /// changed since the last take-over, wherever they stand: [`thing_cells`]). What a
+    /// question of who sees what iterates instead of every thing: it measures each as it
+    /// would have measured them all and finds the same, having looked at the few around the
+    /// eye (AGENTS.md rule 18; [`perception::things_visited`] counts them). Where the cells
+    /// have no answer (an eye or a reach that is not finite, a reach that covers the world)
+    /// these are all the things, as [`Sim::things`] gives them.
+    pub fn things_near(&self, at: [f64; 3], reach_m: f64) -> impl Iterator<Item = &Entity> + '_ {
+        let [x, _, z] = at;
+        let ids: std::borrow::Cow<'_, [EntityId]> =
+            match self
+                .thing_cells
+                .near(&self.world, &self.things, [x, z], reach_m)
+            {
+                Some(near) => std::borrow::Cow::Owned(near),
+                None => std::borrow::Cow::Borrowed(self.things.as_slice()),
+            };
+        let world = &self.world;
+        (0..ids.len())
+            .filter_map(move |i| world.entity(*ids.get(i)?))
+            .inspect(|_| perception::visited_thing())
+    }
+
+    /// What the cells of the things hold ([`thing_cells`]): each cell `[x, z]` of the grid
+    /// with the things whose middle lay in it at the last take-over, in id order, the cells
+    /// in order, and last, under `None`, the things every question is given. The same after a
+    /// listed take-over as after a whole one, so two simulations are compared on it.
+    pub fn things_by_cell(&self) -> Vec<(Option<[i64; 2]>, Vec<EntityId>)> {
+        self.thing_cells.holds()
     }
 
     /// Advances `ticks` fixed steps (at most [`MAX_STEP_TICKS`]). Never fails and never writes
@@ -8139,6 +8183,18 @@ impl Sim {
             self.push_event(self.tick, kind);
         }
         self.sync_wear();
+        // The things by cell, last: as the world stands once everything is taken over. A
+        // listed take-over brings along what differs from the world the cells were as (the
+        // change, and what the ticks moved since) and what the change listed again.
+        match &touched {
+            Some(touched) => {
+                Arc::make_mut(&mut self.thing_cells).update(&self.world, &self.things, touched);
+            }
+            None => {
+                self.thing_cells =
+                    Arc::new(thing_cells::ThingCells::build(&self.world, &self.things));
+            }
+        }
         Ok(())
     }
 
