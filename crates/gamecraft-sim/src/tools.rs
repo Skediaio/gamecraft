@@ -1734,18 +1734,28 @@ impl Sim {
     }
 
     /// The ground after a tick of digging: rebuilt in place from the layer as it was, the
-    /// terrain collider made again.
+    /// terrain collider made again, and the water on the ground reading the ground the tool
+    /// moved again, in this tick: the cut, what a bucket set down, the ridge a blade pushes
+    /// and the slump all change the soil layer, so all come out here
+    /// ([`gamecraft_world::HeightField::moved_from`]; `run-water.md`, *The ground moves*).
     fn reground(&mut self, layer_before: Option<&gamecraft_world::SoilLayer>) {
         let Some(heights) = self.heights.clone() else {
             return;
         };
-        let before = Ground::shared(heights, self.natural.clone(), self.firm.clone());
+        let before = Ground::shared(heights.clone(), self.natural.clone(), self.firm.clone());
         match self.world.reground_soil(layer_before, &before) {
             Ok(Some(ground)) => {
+                let moved = ground.field.moved_from(&heights, &ground.tiles);
                 self.heights = Some(ground.field);
                 self.natural = ground.natural;
                 self.firm = ground.firm;
                 self.sync_terrain();
+                self.runoff.ground_moved(
+                    &self.world,
+                    self.heights.as_deref(),
+                    self.water.areas(),
+                    &moved,
+                );
             }
             Ok(None) => {}
             Err(why) => self.problem(format!(

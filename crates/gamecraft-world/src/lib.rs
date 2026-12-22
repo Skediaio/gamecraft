@@ -371,7 +371,7 @@ pub use sway::Sway;
 pub use swim::{SWIM_BREATH_DEFAULT_S, SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};
 pub use team::{Formation, ReportRule, Team};
-pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
+pub use terrain::{HeightField, MovedRect, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use throw::Throw;
 pub use tilemap::{EMPTY_TILE, TileMap, TilePlane};

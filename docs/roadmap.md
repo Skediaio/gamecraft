@@ -3003,10 +3003,15 @@ Later examples, each for what the first five do not test (the order follows the 
        cells'; the soaked rim's bands end where the soak crosses their bounds. Since 2026-12-21
        how much a soaked soft ground gives way is the ground's own (`soft.softening`: sand 0.1,
        a ploughed field 0.4, mud 0.5, a snow road 0.6, a world's per surface; no longer one
-       constant for all; `design/run-water.md`, *How much a soaked ground gives way*). Not yet:
-       the picture of it where a host draws no water layer, a current in a puddle, water in a moved
-       terrain's new hollows following a deformation at once (it reads the ground again on a
-       change).
+       constant for all; `design/run-water.md`, *How much a soaked ground gives way*). Since
+       2026-12-21 the water follows the ground a dig moves in the tick it lands
+       (`design/run-water.md`, *The ground moves*): a command's dig or fill in play and a
+       tool's cut, dump, ridge and slump name the rectangles the ground moved in
+       (`HeightField::moved_from`), the layer reads its cells over them again and no others
+       (`Runoff::ground_rereads` counts them), and water over a dug hollow runs into it, over
+       a filled one rides up and runs off, never buried; the `wet-dig` scene is bit-equal
+       natively and in wasm. Not yet: the picture of it where a host draws no water layer, a
+       current in a puddle.
     4. ~~**Felling and breaking**~~: done 2026-12-20 (`design/physics.md`, *Felling and
        breaking*): `plant.fell` cuts a tree and its trunk falls about its stump's edge as a
        body, in the time its equation gives, and lies; `entity.break` breaks a `breakable` into

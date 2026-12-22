@@ -165,6 +165,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "centre-of-mass",
             "surface-dries",
             "run-water",
+            "wet-dig",
             "ai-low-wall",
             "ai-relief-bound",
             "ai-report",
@@ -4628,6 +4629,88 @@ fn the_run_water_scene_hashes_are_pinned_and_the_ledger_balances() {
         ["256", "10000 | 15638", "15151", "0", "256 | 15151"],
         "{got:?}"
     );
+}
+
+/// The wet-dig scene's hashes (`scenarios::wet_dig`): tick 0, every second to tick 600, the
+/// pit dug, every second to tick 1200.
+const WET_DIG_HASHES: usize = 22;
+const WET_DIG_PINS: [&str; WET_DIG_HASHES] = [
+    "d03f2345edfcbf80",
+    "465b8218ef9cbdb7",
+    "1ebbc589ede2edbd",
+    "8d2a66aa638f0846",
+    "f67bc9ba79fbd5a4",
+    "c807d72ad8d2625b",
+    "6d3fa90469a2f4fe",
+    "fbe6576e406637ea",
+    "de55638cbd0fc085",
+    "438982135745a085",
+    "cab32569062eb4ef",
+    "4e9b0d99d95d53a5",
+    "907c152bcd60fd02",
+    "b33a98bed53e2684",
+    "7b59b1d27474c4bf",
+    "a2574cc8e57dde9f",
+    "0e2643ca6ee48c24",
+    "ce5ef2eeced77fa2",
+    "1aadc634e8acf233",
+    "67063fad9a82deeb",
+    "e05a7f11c62d49d3",
+    "afe51d6ba3f0191b",
+];
+/// What the wet-dig scene read at the end, pinned natively on 2026-12-21: the pit's west cell
+/// 10 mm deep with its surface at 10 mm before the dig and the same 10 mm with its surface at
+/// -0.990 right after it (the same water, a metre lower); 2.625 m³ in the pit ten seconds on,
+/// its level flat to a millimetre, its surface 45 mm higher (the rain alone gives 20 mm: the
+/// rest ran in from round about); all 1 024 cells of the terrain under water, 309.348 m³ on
+/// the ground (what ran off the east and south edges is spilt, and counted); the ledger's
+/// remainder 0; the ground read again under no cell before the dig and under the three the
+/// rain stood on for it. `cargo xtask wasm-hash` compares the hashes with wasm's.
+const WET_DIG_READINGS: [&str; 7] = [
+    "10 | 10",
+    "10 | -990",
+    "2625 | 0",
+    "45",
+    "1024 | 309348",
+    "0",
+    "0 | 3",
+];
+
+#[test]
+fn the_wet_dig_scene_hashes_are_pinned_the_rain_stood_on_the_new_floor_and_the_pit_fills() {
+    let o = outcome("wet-dig");
+    let labels = labels(&o);
+    let mut expected: Vec<String> = vec!["tick 0".to_owned()];
+    expected.extend((1..=10).map(|i| format!("tick {}", i * 60)));
+    expected.push("pit dug".to_owned());
+    expected.extend((11..=20).map(|i| format!("tick {}", i * 60)));
+    assert_eq!(&labels[..WET_DIG_HASHES], &expected[..], "{labels:?}");
+    let readings: Vec<String> = labels[WET_DIG_HASHES..]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        readings,
+        [
+            "the pit's west cell before the dig, thousandths of a metre deep and its surface at, thousandths of a metre",
+            "the same cell right after the dig, thousandths of a metre deep and its surface at, thousandths of a metre",
+            "cubic metres in the pit at tick 1200, thousandths, and the spread of its level, thousandths of a metre",
+            "how far the pit's surface rose from right after the dig to tick 1200, thousandths of a metre",
+            "cells with water on the ground at tick 1200, and the cubic metres on it, thousandths",
+            "the ledger's remainder at tick 1200 (given less all it became), thousandths of a cubic metre",
+            "times the ground was read again under the water by tick 600, and by tick 1200",
+        ],
+        "{readings:?}"
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    if got[..WET_DIG_HASHES] != WET_DIG_PINS || WET_DIG_PINS[0].is_empty() {
+        let mut pins = String::new();
+        for h in &got[..WET_DIG_HASHES] {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+    assert_eq!(&got[WET_DIG_HASHES..], WET_DIG_READINGS, "{got:?}");
 }
 
 /// The felling and breaking scene's events, each `tick event`, in order (since 2026-12-20):

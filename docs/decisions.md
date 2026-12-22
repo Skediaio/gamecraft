@@ -40,6 +40,44 @@ without it):
 Why: rule 3 (the pin moves once, with the reason: the driver changed, not the plant), rule 11
 (the race is won, not the test weakened).
 
+### 2026-12-21: The water on the ground reads the ground a dig moved again, under the cells over it and no others
+
+Spoilbank's step 3 left one thing open: water in a moved terrain's new hollows did not follow
+a deformation. The layer of `design/run-water.md` keeps the ground under each of its cells,
+and read it again only all over, on a take-over that rebuilt the ground. So a command's dig
+(`soil.take`, `soil.put`) was followed the same tick, at the price of a read under every held
+cell; and a tool's tick, which moves the soil layer in place (`World::reground_soil`) and
+never takes the world over, told the layer nothing: a bucket's cut and a blade's ridge went
+unseen until something else refreshed the layer, and the water stood in the air or was
+walled in on paper. Decided by the orchestrator (2026-12-21):
+
+- **`gamecraft-world` names where the ground moved.** `HeightField::moved_from` compares the
+  field before with the one after, tile by tile over the tiles computed again
+  (`Ground::tiles`), and gives the bounding rectangle of the samples whose height or weights
+  differ, grown by one cell: a sample carries the four facets round it. The same two fields
+  both paths already hold; nothing is kept from one tick to the next.
+- **The layer reads its cells over those rectangles, by their index.** `Runoff::ground_moved`
+  looks up the cells whose centres lie in each rectangle and reads only those: the work is
+  the cells over the moved ground, not the cells the layer holds. A whole read stays for a
+  whole take-over, a changed terrain, respaved surfaces and a `water` that came, moved or
+  left, where nothing can say where to look.
+- **A cell that is read again keeps its water**, as deep as it was, on the ground as it is
+  now: dug under, the water runs on from the new floor; filled under, it rides up and runs
+  off. Spilt is only what left the terrain or came under a water, as before.
+- **The count is the proof.** `Runoff::ground_rereads` says how many cells were read again
+  since the layer was made: one for a dig under one of sixteen puddles, none for a dig under
+  dry ground, three for the pit a cloudburst stood on (`wet-dig`). It is in no hash and in the
+  state of nothing, so no pinned hash moved; the `wet-dig` scene pins the new path natively
+  and in wasm.
+- **Chosen over** reading every held cell each time a tool digs (the cap's work, 32 768
+  cells, sixty times a second for one bite), dirty flags on the height field (the field is
+  shared between a session and its simulation, and a flag per sample is a second field to
+  keep in step), and a take-over per tool tick (it would make and unmake every body).
+
+Why: rule 2 (the ground is derived from the document and the layer follows it, never the
+other way round), rule 18 (work counted: the reads are the cells over the moved ground),
+rule 3 (nothing in the state changed, so every pin stayed).
+
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
 
 The merge of feat/run-water (batch25) left two tests of `apps/gamecraft-cli/tests/prototypes.rs`

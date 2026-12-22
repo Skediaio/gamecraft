@@ -3,7 +3,9 @@
 Where water goes that is put on the ground: by a source, by the rain or by a command. It runs
 downhill over the height field, gathers in puddles and ponds, soaks into the ground and dries,
 and wets the ground, which changes what a tyre finds there (`surfaces`) and how soft ground
-gives way. Status: built 2026-12-20 (roadmap item 12, Spoilbank, step 3). Decisions in
+gives way, and it follows the ground a dig moves (*The ground moves*). Status: built
+2026-12-20 (roadmap item 12, Spoilbank, step 3); the moved ground read again in place since
+2026-12-21. Decisions in
 `decisions.md` (*Water that runs is a layer of cells over the height field, stepped as storage
 cells*, *Rain ponds where the ground cannot take it, and a running world's document keeps no
 puddle*).
@@ -171,6 +173,37 @@ with `on_grid_m3` the sum of the cells' volumes and `in_soil_m3` the sum of
 `wetness * soil_store_m * area`, to within the rounding of the sums (`tests`: one part in
 10^9). The ledger is not hashed: it is the past, and two runs that end on the same water are the
 same state.
+
+## The ground moves
+
+A cell keeps the ground under its centre (`ground_m`) and what that ground's material does to
+water (`soak_mps`, `manning_n`), read when the cell was made; the flow compares the cells'
+grounds without reading the height field again. Ground that moves must be read again, and is,
+on the tick the change lands, before the layer's next step:
+
+- **All of it** on a whole take-over; when the terrain, the painted layers, the surfaces or
+  the waters changed (a respaved ground, a `water` that came, moved or left); and when the
+  cells are re-gridded (`runoff.set`).
+- **The moved ground alone** when ground is all that moved: a command that moves it while the
+  world plays (`soil.take`, `soil.put`, `soil.settle`), and a tool's tick (its cut, what a
+  bucket sets down, the ridge a blade pushes, the slump: all change the soil layer, and the
+  ground is rebuilt in place once a tick). `gamecraft-world` names where it moved
+  ([`HeightField::moved_from`]): for each tile computed again ([`Ground::tiles`]) the bounding
+  rectangle of the samples whose height or weights differ between the field before and the
+  one after, grown by one cell, for a sample carries the four facets round it. The layer
+  ([`Runoff::ground_moved`]) looks its cells up by their index over those rectangles and
+  reads only those: the work is the cells over the moved ground, not the cells the layer
+  holds (a rectangle over more cells than the layer holds is gone through in the layer's own
+  order instead). Such a rectangle never misses a cell whose ground is another; round one
+  sample it may name three cells more than changed (the other half of a facet's square).
+  [`Runoff::ground_rereads`] counts every cell read again since the layer was made: the
+  proof, in the tests, that a dig reads the cells it moved and no other.
+
+What a cell reads again it keeps: its water stays, as deep as it was, and stands on the ground
+as it is now. Water over a hollow just dug is a metre lower and runs on from there; water
+over a hollow just filled rides up on the fill and, standing above the ground round it, runs
+off to the neighbours: moved, never buried and never spilt. Spilt is only a cell that left
+the terrain or came under a water, as on a take-over.
 
 ## The grid and its caps
 
@@ -473,14 +506,30 @@ runs: a cell wholly under the surface is still one quad.
   A cell is at most 8 x 8 sub-cells of four triangles, a dry cell beside a wet one the same.
 - **Work counted:** a step at the cap is at most `RUNOFF_CELLS_MAX * 2` edges and
   `RAIN_VISITS_PER_STEP` visits; a step over ground that holds nothing does no flow work.
+- **The ground moves** (`gamecraft-sim`, `it/wet_dig`; `gamecraft-engine`, `it/runoff`;
+  `gamecraft-world`, `terrain`). A puddle beside a pit a dig cuts between two ticks runs
+  into it within the steps the flow law allows (named from the cell and the law: the inverse
+  square root of its depth grows by `C * sqrt(drop * cell) * dt / (2 * sqrt(8) * area)` a step
+  at the slowest) and settles in the pit to a millimetre; a dig under part of a puddle is
+  found by the rest of it; a put that fills a pond's hollow pushes its water out and buries
+  none, the ledger closing at every step; a bucket's cut and a blade's ridge are read in the
+  tick they land, the water on the ridge is carried up with it and runs off when the blade
+  stops; a dig reads the ground again under the cells it moved only (`ground_rereads`: one
+  of sixteen puddles, none for a dig under dry ground); `moved_from` names a moved sample by
+  the rectangle round it, a weight alone, tile by tile, and nothing outside it. The same two
+  scenes through the commands (`soil.take`, `soil.put`, `query.water_depth`,
+  `query.ground_height`). The `wet-dig` scene of the wasm scenarios (a cloudburst on
+  asphalt, ten seconds of rain, a pit of three cells dug by `soil.take` while the world plays,
+  ten seconds more) is pinned natively and equal as wasm: the rain's puddles stand on the new
+  floor at once, as deep as they were; the pit fills with more than the rain alone gives it
+  and lies at one level; the ledger closes to a thousandth; and the dig reads the ground again
+  under its three cells and no other. No other pin moved.
 
 ## Open
 
 - A splash, a round through it, a line of sight shortened and a swimmer's pose in runoff water:
   the rules of `water.md` read the `water` components only.
 - A rut holds no water: the layer reads the height field, not the ruts.
-- Water in a trench the soil card digs arrives with that card's height field; nothing here
-  depends on how the ground was moved.
 - Roughness and soaking per painted layer of the terrain rather than per material, and a
   roughness that follows the plants.
 - Erosion: the water does not carry soil (`roadmap.md`, Spoilbank, step 1, is where ground
