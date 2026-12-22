@@ -30,6 +30,7 @@ mod cover_edit_cost;
 mod debug_draw;
 mod decals;
 mod dive;
+mod door_queries;
 mod doors;
 mod down_after;
 mod drivetrain;

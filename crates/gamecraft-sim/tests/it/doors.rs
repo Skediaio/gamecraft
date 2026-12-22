@@ -1236,3 +1236,166 @@ fn the_countdown_is_in_the_state_hash() {
     }
     assert!(near(a.door(door).unwrap().angle_deg, 0.0), "closed by now");
 }
+
+/// A door `door` in `world`: a panel 0.9 m wide, 2 m high and 4 cm thick, its entity at the
+/// closed pose `[x, y, z, yaw_deg]` as a document puts it, scaled by `scale`.
+fn door_at(
+    world: &mut gamecraft_world::World,
+    name: &str,
+    door: Door,
+    closed: [f64; 4],
+    scale: gamecraft_world::Scale,
+) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: [closed[0], closed[1], closed[2]],
+            rotation_y_deg: closed[3],
+            scale,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [0.9, 2.0, 0.04],
+                    solid: true,
+                    ..Shape::default()
+                }),
+                Component::Door(door),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// `(name, door, closed pose, scale)`: doors standing open every way a door can, and one
+/// that stands closed.
+fn doors() -> [(&'static str, Door, [f64; 4], gamecraft_world::Scale); 5] {
+    [
+        (
+            "Left hinge, a quarter turn",
+            Door {
+                open: true,
+                ..Door::default()
+            },
+            [0.0, 0.0, 0.0, 0.0],
+            gamecraft_world::Scale::ONE,
+        ),
+        (
+            "Right hinge, a quarter turn",
+            Door {
+                open: true,
+                hinge: gamecraft_world::Hinge::Right,
+                ..Door::default()
+            },
+            [10.0, 0.0, 0.0, 0.0],
+            gamecraft_world::Scale::ONE,
+        ),
+        (
+            "Half way, turned 37 degrees",
+            Door {
+                open: true,
+                swing_deg: 45.0,
+                ..Door::default()
+            },
+            [4.0, 0.0, -8.0, 37.0],
+            gamecraft_world::Scale::ONE,
+        ),
+        (
+            "Wide, turned and scaled",
+            Door {
+                open: true,
+                swing_deg: -135.0,
+                ..Door::default()
+            },
+            [-6.0, 0.0, 5.0, -120.0],
+            gamecraft_world::Scale {
+                x: 1.2,
+                y: 1.0,
+                z: 2.5,
+            },
+        ),
+        (
+            "Closed",
+            Door::default(),
+            [20.0, 0.0, 0.0, 90.0],
+            gamecraft_world::Scale::ONE,
+        ),
+    ]
+}
+
+#[test]
+fn a_world_that_is_not_running_poses_its_open_doors_as_a_simulation_does() {
+    let doors = doors();
+    let mut world = flat_world(0.0);
+    let ids: Vec<EntityId> = doors
+        .iter()
+        .map(|(name, door, closed, scale)| door_at(&mut world, name, *door, *closed, *scale))
+        .collect();
+    // The doors that stand open, in id order: the closed one is not among them.
+    let open = gamecraft_sim::doors_standing_open(&world);
+    assert_eq!(open, ids[..4]);
+    for (i, &id) in ids.iter().enumerate() {
+        assert_eq!(
+            gamecraft_sim::door_stands_open(&world, id),
+            i < 4,
+            "{}",
+            doors[i].0
+        );
+    }
+    // Posed as a simulation started from the document poses them: the take-over's pose, to
+    // the bit, for each.
+    let standing = gamecraft_sim::world_with_doors_standing(&world, &open).unwrap();
+    let sim = Sim::new(world.clone()).unwrap();
+    for (i, &id) in ids.iter().enumerate() {
+        let document = world.entity(id).unwrap();
+        let read = standing.entity(id).unwrap();
+        let running = sim.world().entity(id).unwrap();
+        assert_eq!(read.position, running.position, "{}", doors[i].0);
+        assert_eq!(
+            read.rotation_y_deg, running.rotation_y_deg,
+            "{}",
+            doors[i].0
+        );
+        // An open door is not where the document puts it.
+        if i < 4 {
+            assert_ne!(read.position, document.position, "{}", doors[i].0);
+        }
+        // The document itself is as it was: every entity at its closed pose, `open` saying
+        // where the panel stands.
+        let [x, y, z, yaw] = doors[i].2;
+        assert_eq!(document.position, [x, y, z], "{}", doors[i].0);
+        assert_eq!(document.rotation_y_deg, yaw, "{}", doors[i].0);
+        assert_eq!(document.door().unwrap().open, doors[i].1.open);
+    }
+    // Everything else is the very same entity.
+    assert_eq!(standing.entities().count(), world.entity_count());
+    // A world where no door stands open has nothing to pose: None, and the world itself is
+    // read.
+    let mut closed = flat_world(0.0);
+    let id = door_at(
+        &mut closed,
+        "Closed",
+        Door::default(),
+        [0.0, 0.0, 0.0, 0.0],
+        gamecraft_world::Scale::ONE,
+    );
+    assert!(gamecraft_sim::doors_standing_open(&closed).is_empty());
+    assert!(gamecraft_sim::world_with_doors_standing(&closed, &[id]).is_none());
+    // A door whose panel is not a panel (the shape made round) is no door that stands open
+    // with a panel: nothing to swing, so nothing is posed.
+    let mut round = flat_world(0.0);
+    let id = door_at(
+        &mut round,
+        "Open, no panel",
+        Door {
+            open: true,
+            ..Door::default()
+        },
+        [0.0, 0.0, 0.0, 0.0],
+        gamecraft_world::Scale::ONE,
+    );
+    if let Some(shape) = round.entity_mut(id).unwrap().shape_mut() {
+        shape.kind = ShapeKind::Sphere;
+    }
+    assert!(!gamecraft_sim::door_stands_open(&round, id));
+    assert!(gamecraft_sim::world_with_doors_standing(&round, &[id]).is_none());
+}

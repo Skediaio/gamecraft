@@ -363,7 +363,7 @@ pub use dive::{
     BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, DROWNED_FLOAT_DEPTH_M,
     Diving,
 };
-pub use doors::DoorState;
+pub use doors::{DoorState, door_stands_open, doors_standing_open, world_with_doors_standing};
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
 };

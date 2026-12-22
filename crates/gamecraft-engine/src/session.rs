@@ -27,7 +27,7 @@ use gamecraft_world::{
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 /// Most undo steps kept.
@@ -384,6 +384,82 @@ impl HeightCache {
     }
 }
 
+/// What the session keeps of the document for its queries while nothing plays
+/// ([`Session::with_query_world`]): the document as its queries read it and its spatial
+/// index, made for the document `base` and brought up to date for the entities a change
+/// touched. Derived data (AGENTS.md rule 2): never written into the document, never in a
+/// hash.
+#[derive(Clone)]
+struct DocumentQueries {
+    /// The document both were made for (a copy: it shares the document's entities).
+    base: World,
+    /// The document as its queries read it: a copy in which every door that stands open is
+    /// where its panel stands open ([`gamecraft_sim::world_with_doors_standing`]), as a
+    /// simulation started from the document shows it at its first tick. `None` while no door
+    /// stands open: the document itself is read, and nothing is copied.
+    standing: Option<World>,
+    /// The doors of the document that stand open, in id order: what `standing` poses.
+    open: Vec<EntityId>,
+    /// The spatial index of the world the queries read.
+    index: SpatialIndex,
+}
+
+impl DocumentQueries {
+    /// Made for `document`: its doors that stand open, the document as its queries read it
+    /// and the index of that (one walk each).
+    fn build(document: &World, plants: Arc<BTreeMap<String, PlantSpecies>>) -> DocumentQueries {
+        let open = gamecraft_sim::doors_standing_open(document);
+        let standing = gamecraft_sim::world_with_doors_standing(document, &open);
+        let index = SpatialIndex::build_with_plants(
+            standing.as_ref().unwrap_or(document),
+            Arc::clone(&plants),
+        );
+        DocumentQueries {
+            base: document.clone(),
+            standing,
+            open,
+            index,
+        }
+    }
+
+    /// The world the queries read, the document `document` itself while no door of it
+    /// stands open.
+    fn read<'a>(&'a self, document: &'a World) -> &'a World {
+        self.standing.as_ref().unwrap_or(document)
+    }
+
+    /// Brings it from the document it was made for to `document`: the doors that stand open
+    /// are followed through the entities the change touched (looked at one by one when they
+    /// can be, [`World::changes_since`]), the standing document is made again only while one
+    /// stands open, and the index is brought up to date as it was ([`SpatialIndex::update`]),
+    /// or built again when every entity must be looked at.
+    fn follow(&mut self, document: &World, plants: Arc<BTreeMap<String, PlantSpecies>>) {
+        let Some(changes) = document.changes_since(&self.base) else {
+            *self = DocumentQueries::build(document, plants);
+            return;
+        };
+        let touched: BTreeSet<EntityId> = changes.touched().into_iter().collect();
+        if !touched.is_empty() {
+            self.open.retain(|id| !touched.contains(id));
+            self.open.extend(
+                touched
+                    .iter()
+                    .copied()
+                    .filter(|&id| gamecraft_sim::door_stands_open(document, id)),
+            );
+            self.open.sort_unstable();
+        }
+        let before = self.standing.take();
+        self.standing = gamecraft_sim::world_with_doors_standing(document, &self.open);
+        let after = self.standing.as_ref().unwrap_or(document);
+        match &before {
+            Some(before) => self.index.update(before, after),
+            None => self.index.update(&self.base, after),
+        }
+        self.base = document.clone();
+    }
+}
+
 /// The document as the simulation sees it while nothing plays
 /// ([`Session::perception_world`]): a simulation of the document, built for an answer that
 /// reads the simulation's own perception (`gm.sight`), with the revision of the document it
@@ -498,11 +574,11 @@ pub struct Session {
     /// Derived data: never in the document, never hashed. Shared, so a copy of the session
     /// does not copy them.
     cover: RefCell<Option<Cover>>,
-    /// The spatial index of the document for the queries, built the first time one needs
-    /// it and brought up to date for the entities a change touched (the world it was made
-    /// for is kept beside it: a copy shares its entities). `None` until then. While playing
-    /// the simulation's own index is used.
-    document_index: RefCell<Option<(World, SpatialIndex)>>,
+    /// The document as its queries read it and its spatial index while nothing plays
+    /// ([`DocumentQueries`]), made the first time a query needs them and brought up to date
+    /// for the entities a change touched. `None` until then. While playing the simulation's
+    /// own world and index are used.
+    document_queries: RefCell<Option<DocumentQueries>>,
     /// The document as the simulation sees it while nothing plays
     /// ([`Session::perception_world`]): a simulation of the document for the answers that
     /// read the simulation's own perception (`gm.sight`), built by the first question that
@@ -598,7 +674,7 @@ impl Session {
             perception_builds: Cell::new(0),
             cover_builds: Cell::new(0),
             cover: RefCell::new(None),
-            document_index: RefCell::new(None),
+            document_queries: RefCell::new(None),
             perception: RefCell::new(None),
             plants: Arc::new(crate::plants::species_table()),
             nav: RefCell::new(None),
@@ -691,30 +767,47 @@ impl Session {
 
     /// Runs `f` with the spatial index of the current world: the simulation's while playing,
     /// else the document's, made the first time a query needs it and brought up to date for
-    /// the entities a change touched since. The index is never written into the document.
+    /// the entities a change touched since ([`Session::with_query_world`]). The index is
+    /// never written into the document.
     pub(crate) fn with_index<R>(&self, f: impl FnOnce(&SpatialIndex) -> R) -> R {
-        if let Some(sim) = &self.live {
-            return f(sim.index());
+        self.with_query_world(|_, index| f(index))
+    }
+
+    /// Runs `f` with the world the queries of the current world read and that world's
+    /// spatial index: the running world and its index while playing; while nothing plays,
+    /// **the document as its queries read it** and the index of that. The document poses the
+    /// panel of a door at its closed pose, always, and says with `open` where it stands; a
+    /// simulation swings it there, and the queries of the document meet it there too, or the
+    /// answers of a document and of a running world would not be the same around such a door
+    /// (AGENTS.md rule 6; `docs/decisions.md`, 2026-12-22). So while a door of the document
+    /// stands open the world handed to `f` is a copy in which every door that stands open is
+    /// where its panel stands open, by the pose a simulation gives it at its take-over
+    /// ([`gamecraft_sim::world_with_doors_standing`]); while none does it is the document
+    /// itself. The copy and the index are made the first time a query needs them and brought
+    /// up to date for the entities a change touched. Nothing of it is written into the
+    /// document: `entity.get` and `world.inspect` answer the document's own pose, the closed
+    /// one, as the door component says they do.
+    pub(crate) fn with_query_world<R>(&self, f: impl FnOnce(&World, &SpatialIndex) -> R) -> R {
+        match &self.live {
+            Some(sim) => f(sim.world(), sim.index()),
+            None => self.with_document_queries(|world, index| f(world, index)),
         }
-        let mut slot = self.document_index.borrow_mut();
-        if !slot
-            .as_ref()
-            .is_some_and(|(base, _)| *base == self.document)
-        {
-            let index = match slot.take() {
-                Some((base, mut index)) => {
-                    index.update(&base, &self.document);
-                    index
-                }
-                None => SpatialIndex::build_with_plants(&self.document, Arc::clone(&self.plants)),
-            };
-            *slot = Some((self.document.clone(), index));
+    }
+
+    /// [`Session::with_query_world`] for the document alone, whether a world plays or not:
+    /// what the session keeps for the document's queries, brought up to date with the
+    /// document when a change touched it.
+    fn with_document_queries<R>(&self, f: impl FnOnce(&World, &SpatialIndex) -> R) -> R {
+        let plants = Arc::clone(&self.plants);
+        let mut kept = self.document_queries.borrow_mut();
+        let kept = kept.get_or_insert_with(|| {
+            let plants = Arc::clone(&plants);
+            DocumentQueries::build(&self.document, plants)
+        });
+        if kept.base != self.document {
+            kept.follow(&self.document, plants);
         }
-        match slot.as_ref() {
-            Some((_, index)) => f(index),
-            // Just set above: an empty index for an empty session.
-            None => f(&SpatialIndex::new()),
-        }
+        f(kept.read(&self.document), &kept.index)
     }
 
     /// The document as the simulation sees it, for an answer while nothing plays that reads
@@ -776,7 +869,11 @@ impl Session {
         }
         self.cover_builds
             .set(self.cover_builds.get().saturating_add(1));
-        let world = Arc::new(gamecraft_sim::cover::CoverWorld::of(&self.document));
+        // Gathered from the document as its queries read it, as the index it is asked with
+        // is ([`Session::with_query_world`]).
+        let world = Arc::new(
+            self.with_document_queries(|read, _| gamecraft_sim::cover::CoverWorld::of(read)),
+        );
         *self.cover.borrow_mut() = Some(Cover {
             revision: self.revision,
             world: Arc::clone(&world),
