@@ -166,6 +166,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "limb-ischaemia",
             "limb-reperfusion",
             "dump-body",
+            "tracked-turn",
         ]
     );
 }
@@ -3254,6 +3255,88 @@ fn the_vehicles_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
     assert_eq!(o.hashes[23].1, "", "{:?}", o.hashes[23]);
 }
 
+/// The tracked scene's checkpoints: tick 0, tick 60, and every 60 of the ten seconds with
+/// each command between. They move only when the Rapier version moves (the root `Cargo.toml`)
+/// or when vehicles, the tick or the commands change on purpose: re-pin them then, natively
+/// and in CI's `wasm-hash` job. Pinned 2026-12-22, when the scene came with the tracks of
+/// `docs/design/vehicle-dynamics.md`, *Tracks*.
+const TRACKED_HASHES: [&str; 16] = [
+    "3ac94900bccdcbdf",
+    "a5c027fc94fe7bc1",
+    "973b7a49f0cb720c",
+    "72a9f519b0d93d1d",
+    "f83249cce792ede6",
+    "e39955d54f6abf38",
+    "c855ece06551b5aa",
+    "ddad789628fbcf3e",
+    "34dcd07ec4a673e4",
+    "c128987a59289acc",
+    "589ff67cd84dfb6b",
+    "21d8dac899c7e404",
+    "e29d510f12512f09",
+    "5c56c4906a462c1b",
+    "b37ae49fe57b71fe",
+    "1166aff03c2a66ce",
+];
+
+#[test]
+fn the_tracked_scene_hashes_are_pinned_and_the_machine_did_what_it_says() {
+    let o = outcome("tracked-turn");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(16),
+        [
+            "heading after the pivot, thousandths of a degree",
+            "speed after two seconds straight, thousandths of a metre per second",
+            "left band's sprocket after two seconds, thousandths of a metre per second",
+            "right band's sprocket after two seconds, thousandths of a metre per second",
+            "heading turned at half a steer, thousandths of a degree",
+            "speed at the end of the braking, thousandths of a metre per second",
+            "problems"
+        ],
+        "{labels:?}"
+    );
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "tick 60",
+            "pivot",
+            "tick 120",
+            "braking",
+            "tick 180",
+            "full throttle",
+            "tick 240",
+            "tick 300",
+            "half steer",
+            "tick 360",
+            "tick 420",
+            "braking",
+            "tick 480",
+            "tick 540",
+            "tick 600",
+        ],
+        "{labels:?}"
+    );
+    let got: Vec<&str> = o.hashes[..16].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, TRACKED_HASHES, "golden hash changed");
+    // A pivot of 33.5 degrees, 10.7 m/s with both bands laying 10.9, a turn towards the
+    // slowed band, a standstill, and nothing gone wrong.
+    let pivoted: i64 = o.hashes[16].1.parse().unwrap();
+    assert!((15_000..=60_000).contains(&pivoted), "{pivoted}");
+    let straight: i64 = o.hashes[17].1.parse().unwrap();
+    assert!((10_500..=12_500).contains(&straight), "{straight}");
+    let left: i64 = o.hashes[18].1.parse().unwrap();
+    assert!((left - straight).abs() <= straight / 10, "{left}");
+    let right: i64 = o.hashes[19].1.parse().unwrap();
+    assert!((right - straight).abs() <= straight / 10, "{right}");
+    let turned: i64 = o.hashes[20].1.parse().unwrap();
+    assert!((1_000..=40_000).contains(&turned), "{turned}");
+    let stopped: i64 = o.hashes[21].1.parse().unwrap();
+    assert!(stopped.abs() <= 50, "{stopped}");
+    assert_eq!(o.hashes[22].1, "", "{:?}", o.hashes[22]);
+}
+
 /// The slope scene's checkpoints: each car's tick 0, tick 60, the throttle, and every 60 of
 /// the twelve seconds it drives (the climb, then the fail). They move only when the Rapier
 /// version moves (the root `Cargo.toml`) or when vehicles, the terrain's height field, the
@@ -4572,6 +4655,11 @@ const DUMP_BODY_LABELS: &[&str] = &[
 /// jointed bodies*), here the excavator's arm and the truck's bed with its load. 143 of the
 /// 146 moved, from the first tick the arm moves; `tick 0`, `stick in` and the numbers of
 /// `the truck laden` stand.
+///
+/// Re-pinned 2026-12-22, one of the 146, with cause: `the truck stopped` is the hash of a
+/// note over `vehicle.inspect`'s whole answer, and that answer gained `bands` with the
+/// tracks block (`design/vehicle-dynamics.md`, *Tracks*). It is no state hash: the other
+/// 145 stand, so the truck's step is as it was, to the bit.
 const DUMP_BODY_PINS: &[&str] = &[
     "d1fc198aa8823e9c",
     "6ccf0f21b1ae9a42",
@@ -4707,7 +4795,7 @@ const DUMP_BODY_PINS: &[&str] = &[
     "ad93907ad094ea14",
     "17e750ae924791e8",
     "b5b397e8606058af",
-    "65e7b1897701e124",
+    "e5b181f2bd882d65",
     "20a40633eb1bc887",
     "02e2db996bddf8b2",
     "a34594f76806d0fd",
