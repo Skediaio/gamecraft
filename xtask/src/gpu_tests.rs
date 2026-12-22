@@ -208,6 +208,9 @@ const GPU: &[Gpu] = &[
     // shed, each on a renderer of its own: 951 s measured on a software adapter that other
     // work loaded heavily, with the far-level and plant tests beside it (2026-12-22).
     gpu("gamecraft-render", "plant_files", 480),
+    // Four pictures of 320x180 and 640x360 and two whole builds of eighteen plants, one of
+    // them prepared in slices: an estimate at `plant_cache`'s (2026-12-22).
+    gpu("gamecraft-render", "loading_screen", 120),
     // Four pictures of 320x180 and five whole builds of two boxes, a wall and a chimney, half
     // of them with cells streamed: 254 s measured the same way (2026-12-22).
     gpu("gamecraft-render", "body_shapes", 254),
@@ -261,6 +264,9 @@ const GPU: &[Gpu] = &[
     // (2026-12-08); its first gate in CI replaces it with what it reports.
     gpu("gamecraft", "effect_pictures", 110),
     gpu("gamecraft", "far_levels", 78),
+    // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
+    // no picture (2026-12-22, an estimate).
+    gpu("gamecraft", "loading_window", 90),
     gpu("gamecraft", "frame_bench", 0),
     // Three pictures of 960x540 of the game master's badges (near, far, and the same frame
     // without them) in one test, each drawn twice with 125 frames of the world between: 48 to

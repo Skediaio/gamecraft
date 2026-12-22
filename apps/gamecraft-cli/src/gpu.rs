@@ -804,6 +804,61 @@ impl GpuPictures {
     }
 }
 
+impl GpuPictures {
+    /// `view.render {loading}`: the loading screen alone at the progress the request gives,
+    /// drawn as the window draws it (`docs/design/hud.md`, *Loading screens*); nothing of the
+    /// world is synced or drawn.
+    fn loading_picture(
+        &mut self,
+        request: &RenderRequest,
+        loading: &gamecraft_automation::LoadingRequest,
+    ) -> Result<Rendered, String> {
+        let gpu = match self.gpu.get_or_insert_with(open_gpu) {
+            Ok(gpu) => gpu,
+            Err(why) => return Err(why.clone()),
+        };
+        for (path, bytes) in self.pending.drain(..) {
+            gpu.renderer.provide_asset(&path, bytes);
+            gpu.assets_given = true;
+        }
+        if let Some((body, title)) = self.fonts.take() {
+            gpu.renderer.set_fonts(body.as_deref(), title.as_deref());
+        }
+        let texts: std::sync::Arc<gamecraft_project::locale::CatalogTexts> = match &request.look {
+            Some(look) => {
+                gpu.renderer.set_ui(
+                    gamecraft_render::theme::Theme::new(
+                        look.settings.palette,
+                        look.settings.ui_scale,
+                    ),
+                    look.texts.clone(),
+                );
+                look.texts.clone()
+            }
+            None => return Err("view.render: `loading` was asked without its language".into()),
+        };
+        gpu.renderer
+            .set_loading(Some(gamecraft_render::loading::LoadingFrame::of(
+                loading.screen.clone(),
+                &loading.progress,
+                &loading.title,
+                texts.as_ref(),
+            )));
+        let picture = gpu.renderer.loading_still(request.width, request.height);
+        gpu.renderer.set_loading(None);
+        let picture = picture.map_err(|e| e.to_string())?;
+        let png =
+            encode_png(&picture.rgba, picture.width, picture.height).map_err(|e| e.to_string())?;
+        Ok(Rendered {
+            png,
+            info: json!({
+                "renderer": "gpu",
+                "problems": picture.problems,
+            }),
+        })
+    }
+}
+
 impl Pictures for GpuPictures {
     fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         match &mut self.gpu {
@@ -866,6 +921,9 @@ impl Pictures for GpuPictures {
         view_revision: u64,
         request: &RenderRequest,
     ) -> Result<Rendered, String> {
+        if let Some(loading) = &request.loading {
+            return self.loading_picture(request, loading);
+        }
         self.scene(world, heights, view_revision, request, true)?
             .ok_or_else(|| "view.render: the picture was not drawn".to_owned())
     }

@@ -201,7 +201,8 @@ pub fn binding_kind(name: &str) -> Option<BindKind> {
     if is_var_binding(name).is_some() || is_record_binding(name).is_some() {
         return Some(BindKind::Any);
     }
-    None
+    // A loading screen's values (`crate::loading`): `null` on the HUD, so never drawn there.
+    crate::loading::binding_kind(name)
 }
 
 /// The names of the bindings, as an error lists them: those of the kinds `of` (every one
@@ -214,11 +215,16 @@ fn binding_names(of: Option<&[BindKind]>) -> String {
         .collect();
     names.push(VAR_BINDING_FORM);
     names.push(RECORD_BINDING_FORM);
+    names.push(LOADING_BINDING_FORM);
     names.join(", ")
 }
 
 /// How an error writes a binding to a world variable.
 const VAR_BINDING_FORM: &str = "var.<name> for a world variable (var.score)";
+
+/// How an error writes the bindings of a loading screen.
+const LOADING_BINDING_FORM: &str = "loading.<value> on a loading screen (loading.fraction, \
+     loading.stage, loading.count, loading.title, loading.tip; docs/design/hud.md)";
 
 /// How an error writes a binding to a record of the player's runs.
 const RECORD_BINDING_FORM: &str = "record.<name> for a record of the player (record.best_s)";

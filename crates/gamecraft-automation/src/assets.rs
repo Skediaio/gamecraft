@@ -1419,6 +1419,8 @@ impl Host {
         }
         // The images of the HUD profiles, once.
         wanted.extend(self.session.hud_images());
+        // And of the loading screens: their backgrounds and their widgets'.
+        wanted.extend(self.session.loading_images());
         // And the inventory screen's: its layout's backgrounds and the items' icons.
         wanted.extend(self.session.ui_images());
         // The reticle images of the telescopic sights among the models that were wanted: the

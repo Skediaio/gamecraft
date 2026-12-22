@@ -223,6 +223,11 @@ impl Gpu {
     /// frame, [`App::frame`]): when it is presented the view is told how it went, stage by
     /// stage ([`GameView::frame_over`]).
     fn draw(&mut self, game: &mut Game, started: Instant) -> bool {
+        // The world's loading, a slice of it, before the frame ([`crate::loading`]): the
+        // loading screen is drawn in the frame's place while it shows.
+        let joining = game.joining();
+        let files = game.assets_progress();
+        let step = self.view.load_step(game, joining, files);
         let wait_clock = Instant::now();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -248,7 +253,16 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("gamecraft frame"),
             });
-        match self.view.draw(game, &target, &mut encoder) {
+        let drawn = match step {
+            crate::loading::LoadStep::Screen => self
+                .view
+                .draw_loading(game, &target, &mut encoder)
+                .map(|()| Vec::new()),
+            crate::loading::LoadStep::Idle | crate::loading::LoadStep::Hold => {
+                self.view.draw(game, &target, &mut encoder)
+            }
+        };
+        match drawn {
             Ok(problems) => problems.iter().for_each(|p| tell(p)),
             Err(e) => tell(&e.to_string()),
         }
@@ -595,6 +609,9 @@ struct App {
     pending: Pending,
     /// The session the page joins once its frames run steady (`?net=`, `?relay=`).
     late_join: LateJoin,
+    /// Where the cursor is, in the surface's pixels: a click on a failed loading's Back
+    /// button ([`crate::loading`]).
+    cursor_px: Option<[f32; 2]>,
 }
 
 impl App {
@@ -629,7 +646,23 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             pending: Pending::default(),
             late_join: LateJoin::default(),
+            cursor_px: None,
         }
+    }
+
+    /// Back on a failed loading ([`crate::loading`]): true when the window left one.
+    fn loading_back(&mut self) -> bool {
+        let (Some(game), Some(gpu)) = (&mut self.game, self.screen.gpu()) else {
+            return false;
+        };
+        gpu.view.loading_back(game)
+    }
+
+    /// Whether a failed loading shows its Back button now.
+    fn loading_failed(&mut self) -> bool {
+        self.screen
+            .gpu()
+            .is_some_and(|gpu| gpu.view.loading_failed())
     }
 
     fn capture(&mut self) {
@@ -783,11 +816,9 @@ impl App {
         // A live frame takes the files that are in and never reads one: the reader's threads
         // do (`asset_reader`). The first frame alone waits for them, so that a window opens
         // on the whole picture (its `model files` time below is that wait).
-        let files = if self.first_frame_told {
-            game.poll_assets()
-        } else {
-            game.take_assets()
-        };
+        // The first frame does not wait for them either: the loading screen shows the files
+        // coming in, and the scene is built when they are all in ([`crate::loading`]).
+        let files = game.poll_assets();
         let files_ms = clock.elapsed().as_secs_f64() * 1000.0;
         // The surface draws at the window's size before the frame, also when the resize came
         // before the GPU existed, or when no event told it (`Screen`).
@@ -800,7 +831,7 @@ impl App {
             gpu.view.provide_models_ahead(game.take_models_ahead());
             gpu.view.ticked(ticks, tick_ms);
             let drew = gpu.draw(game, now);
-            if drew && !self.first_frame_told {
+            if drew && !self.first_frame_told && !gpu.view.loading() {
                 self.first_frame_told = true;
                 let (scene_ms, draw_ms) = gpu.view.last_timings();
                 let since = self
@@ -1181,6 +1212,17 @@ impl ApplicationHandler for App {
                     self.show_stats = !self.show_stats;
                     return;
                 }
+                // Escape or Enter is Back on a failed loading.
+                if event.state == ElementState::Pressed
+                    && matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::Escape | KeyCode::Enter)
+                    )
+                    && self.loading_failed()
+                {
+                    self.loading_back();
+                    return;
+                }
                 let Some(game) = &mut self.game else {
                     return;
                 };
@@ -1227,6 +1269,19 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                // A failed loading's Back button takes the click.
+                if pressed && button == MouseButton::Left && self.loading_failed() {
+                    let size = self.screen.gpu().map(|gpu| {
+                        let (w, h) = gpu.view.size();
+                        ([w as f32, h as f32], gpu.view.theme())
+                    });
+                    if let (Some(at), Some((size, theme))) = (self.cursor_px, size)
+                        && gamecraft_render::loading::on_back(at, size, &theme)
+                    {
+                        self.loading_back();
+                    }
+                    return;
+                }
                 let free = self.game.as_ref().is_some_and(Game::pointer_is_free);
                 if pressed && !self.captured && !free {
                     // The click that locks the pointer does nothing else.
@@ -1242,6 +1297,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_px = Some([position.x as f32, position.y as f32]);
                 // The cursor and the window in the same pixels (logical): the game wants their
                 // ratio, to send a ray through what the person points at.
                 if let (Some(game), Some(window)) = (&mut self.game, &self.window) {
@@ -1451,6 +1507,17 @@ impl crate::control::Window for Frames<'_> {
             self.gpu.view.reset_stats();
         }
         Ok(out)
+    }
+
+    fn loading(&mut self, game: &mut Game, back: bool) -> Result<serde_json::Value, String> {
+        if back && !self.gpu.view.loading_back(game) {
+            return Err(
+                "`back`: nothing failed to load, so there is nothing to leave; view.loading \
+                 says what loads"
+                    .to_string(),
+            );
+        }
+        Ok(self.gpu.view.loading_state(game))
     }
 }
 

@@ -186,6 +186,15 @@ pub trait Frame {
         Err("this host's window keeps no frame statistics".to_string())
     }
 
+    /// What the window's loading is, for `view.loading` (`docs/design/hud.md`, *Loading
+    /// screens*): `{loading, stage, done, total, fraction, elapsed_ms, error, ...}`, taken
+    /// before the command runs; with `back` true the window left a failed loading first, as
+    /// its Back button does. The default is a host whose window does not load.
+    fn loading(&mut self, back: bool) -> Result<Value, String> {
+        let _ = back;
+        Err("this host's window keeps no loading".to_string())
+    }
+
     /// Streaming cells near the viewer for `view.streaming`, as the window's renderer keeps
     /// them once the command's [`StreamingAsk`] is applied ([`Pictures::set_streaming`]):
     /// `None` when the ask stopped streaming. The control asks the window right before the
@@ -948,11 +957,27 @@ pub struct RenderRequest {
     /// controls, [`crate::Host::menu_view_of`]); `None` for a picture without one. A renderer
     /// applies it as `gamecraft_render::WorldRenderer::set_menu`.
     pub menu: Option<MenuRequest>,
+    /// `view.render`'s `loading`: a loading screen drawn alone in the picture's place, at the
+    /// progress the request gives (`docs/design/hud.md`, *Loading screens*); `None` for a
+    /// picture of the world. A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_loading` and draws `loading_still`.
+    pub loading: Option<LoadingRequest>,
     /// How the interface looks and speaks beyond the packs when a HUD, a screen or the menu
     /// is drawn: the player's settings (the palette, the text size) and the engine's own words
     /// in the language in use (`docs/design/locale.md`); `None` for a picture without
     /// interface. A renderer applies it as `gamecraft_render::WorldRenderer::set_ui`.
     pub look: Option<UiLook>,
+}
+
+/// A loading screen in a picture's place ([`RenderRequest::loading`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadingRequest {
+    /// The screen: the project's of the id asked for, else its default.
+    pub screen: std::sync::Arc<gamecraft_project::loading::LoadingScreen>,
+    /// Where loading is.
+    pub progress: gamecraft_project::loading::Progress,
+    /// The title the screen shows.
+    pub title: String,
 }
 
 /// The interface's look and language for a picture ([`RenderRequest::look`]).
@@ -1254,6 +1279,7 @@ fn prefab_request(shot: &PrefabShot) -> RenderRequest {
         debug_shapes: Default::default(),
         ui: None,
         menu: None,
+        loading: None,
         look: None,
     }
 }

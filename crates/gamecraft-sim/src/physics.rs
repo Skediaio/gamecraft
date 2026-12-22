@@ -3451,10 +3451,7 @@ fn tyres_hold(physics: &Physics, id: EntityId, vehicle: &Vehicle) -> bool {
                     let share = asked.grip_friction;
                     match wheel.band.and_then(|band| vehicle.model.bands.get(band)) {
                         Some(band) => band.grip.on_surface(share).peak_friction,
-                        None => wheel
-                            .grip
-                            .on_surface(share)
-                            .friction(tick.normal_force_n),
+                        None => wheel.grip.on_surface(share).friction(tick.normal_force_n),
                     }
                 });
             Footing {

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const HOST_COMMANDS: [&str; 51] = [
+const HOST_COMMANDS: [&str; 52] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -67,6 +67,7 @@ const HOST_COMMANDS: [&str; 51] = [
     "project.save",
     "sim.saves",
     "terrain.import",
+    "view.loading",
     "view.render",
     "view.screenshot",
     "view.stats",
@@ -1622,6 +1623,7 @@ fn command_docs_matches_the_listing() {
             "shadow_filter",
             "shadow_radius_m",
             "hud",
+            "loading",
             "ui",
             "screen",
             "for",

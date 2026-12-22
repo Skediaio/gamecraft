@@ -59,6 +59,13 @@ pub trait Window {
     fn stats(&mut self, _game: &mut Game, _reset: bool) -> Result<Value, String> {
         Err("the window drew no frame, so there is nothing to measure".to_string())
     }
+
+    /// What the window is loading, for `view.loading` ([`crate::loading`]), after leaving a
+    /// failed loading for `back`; the default is a window without a renderer, which loads
+    /// nothing.
+    fn loading(&mut self, _game: &mut Game, _back: bool) -> Result<Value, String> {
+        Err("the window has no renderer, so it loads nothing".to_string())
+    }
 }
 
 /// What [`LatestFrame`] keeps for the host: the window's latest frame, what it played, how
@@ -69,6 +76,7 @@ struct Kept {
     played: Option<BTreeMap<EntityId, LocomotionReport>>,
     streaming: Option<Result<Option<StreamingReport>, String>>,
     stats: Option<Result<Value, String>>,
+    loading: Option<Result<Value, String>>,
 }
 
 /// The window's latest frame for `view.screenshot`, what it played for `graph.state` and what
@@ -107,6 +115,12 @@ impl LatestFrame {
     /// about to run.
     pub fn keep_stats(&self, stats: Result<Value, String>) {
         self.0.borrow_mut().stats = Some(stats);
+    }
+
+    /// Keeps what the window is loading: the answer of the `view.loading` that is about to
+    /// run.
+    pub fn keep_loading(&self, loading: Result<Value, String>) {
+        self.0.borrow_mut().loading = Some(loading);
     }
 }
 
@@ -149,6 +163,18 @@ impl gamecraft_automation::Frame for LatestFrame {
             Some(result) => result.clone(),
             None => Err(
                 "the window was not asked for its frames before this request (a bug): report \
+                 it with the line that asked for it"
+                    .to_string(),
+            ),
+        }
+    }
+
+    fn loading(&mut self, _back: bool) -> Result<Value, String> {
+        let kept = self.0.borrow();
+        match kept.loading.as_ref() {
+            Some(result) => result.clone(),
+            None => Err(
+                "the window was not asked what it loads before this request (a bug): report \
                  it with the line that asked for it"
                     .to_string(),
             ),
@@ -299,6 +325,10 @@ impl Control {
                     let asked = stats_reset(&line).and_then(|reset| window.stats(game, reset));
                     self.frame.keep_stats(asked);
                 }
+                if asks_for(&line, "view.loading") {
+                    let asked = loading_back(&line).and_then(|back| window.loading(game, back));
+                    self.frame.keep_loading(asked);
+                }
                 game.control(&line)
             }
             Err(why) => Some(control_request_error_line(&why)),
@@ -384,6 +414,22 @@ fn stats_reset(line: &str) -> Result<bool, String> {
                 Value::Array(_) => "an array",
                 _ => "an object",
             }
+        )),
+    }
+}
+
+/// Whether the `view.loading` of a control line asks the window to leave a failed loading:
+/// an error for a line that is not JSON, that runs no such command, or whose `back` is wrong.
+fn loading_back(line: &str) -> Result<bool, String> {
+    let request: Value =
+        serde_json::from_str(line).map_err(|e| format!("the line is not JSON: {e}"))?;
+    // A step without parameters leaves nothing.
+    let params = first_step(&request, "view.loading").unwrap_or(&Value::Null);
+    match params.get("back") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(back)) => Ok(*back),
+        Some(other) => Err(format!(
+            "view.loading: `back` must be true or false, got {other}"
         )),
     }
 }

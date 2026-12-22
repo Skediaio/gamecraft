@@ -80,6 +80,7 @@ mod inventory_cmds;
 mod joint_cmds;
 pub mod journal;
 mod journal_cmds;
+pub mod loading;
 mod locale_cmds;
 pub mod marking_cmds;
 mod marks;

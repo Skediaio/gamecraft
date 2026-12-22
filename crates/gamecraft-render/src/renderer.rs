@@ -48,7 +48,9 @@ use crate::{
     ModelStats, Quality, RenderError, WaterStats,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{Picture, PictureRequest, PictureStats};
+use crate::{
+    PICTURE_MAX_HEIGHT, PICTURE_MAX_WIDTH, PICTURE_MIN_SIDE, Picture, PictureRequest, PictureStats,
+};
 use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::ViewLook;
 use gamecraft_project::locale::Translate;
@@ -74,6 +76,7 @@ use web_time::Instant;
 pub(crate) mod far_cache;
 mod ground;
 pub(crate) mod plant_files;
+pub(crate) mod prepare;
 mod stream_parts;
 use ground::GroundDrawn;
 use stream_parts::{RoadKey, StreamParts, cell_cost_of};
@@ -3056,6 +3059,8 @@ pub struct WorldRenderer {
     held_view: Option<HeldViewFrame>,
     /// What the HUD shows, drawn over the world and the held view ([`WorldRenderer::set_hud`]).
     hud: Option<crate::hud::HudFrame>,
+    /// The loading screen, drawn over everything while loading ([`WorldRenderer::set_loading`]).
+    loading: Option<crate::loading::LoadingFrame>,
     /// The inventory screen, drawn over everything in the HUD's place while it is open
     /// ([`WorldRenderer::set_inventory`]).
     inventory: Option<crate::inventory::InventoryFrame>,
@@ -3429,6 +3434,8 @@ pub struct WorldRenderer {
     timings: FrameTimings,
     /// Where the time of the last whole build went ([`Self::last_build_timings`]).
     build_timings: BuildTimings,
+    /// A whole build being prepared in slices ([`prepare`]): the plants still to make.
+    preparation: Option<prepare::Preparation>,
     /// The materials of plain colours (a shape's, near or far; a character's body; the
     /// stand-in of a model that cannot be drawn), by the colour's bits: one per colour for
     /// the whole world, made the first time a build asks for it and kept while anything shows
@@ -4070,6 +4077,7 @@ impl WorldRenderer {
             map_symbol_headers: BTreeMap::new(),
             held_view: None,
             hud: None,
+            loading: None,
             ui: crate::ui::Ui::new(),
             inventory: None,
             menu: None,
@@ -4183,6 +4191,7 @@ impl WorldRenderer {
             adapted: None,
             timings: FrameTimings::default(),
             build_timings: BuildTimings::default(),
+            preparation: None,
             asset_files: BTreeMap::new(),
             fonts: None,
             fonts_installed: None,
@@ -4625,6 +4634,7 @@ impl WorldRenderer {
     /// next [`WorldRenderer::sync`] looks at everything again and rebuilds the scene.
     pub fn release_world(&mut self) {
         self.last_world = None;
+        self.preparation = None;
         self.foretold = None;
         self.foretold_shape = None;
         self.light_spots = None;
@@ -4972,6 +4982,148 @@ impl WorldRenderer {
         self.hud = frame;
     }
 
+    /// The loading screen to draw over every live frame and picture from now on, or `None`
+    /// for none (`docs/design/hud.md`, *Loading screens*): its background, its widgets and,
+    /// when loading failed, the sentence and the Back button ([`crate::loading`]), over
+    /// everything else. A window draws it alone ([`WorldRenderer::draw_loading`]) while the
+    /// scene is prepared; a picture of it alone is [`WorldRenderer::loading_still`].
+    pub fn set_loading(&mut self, frame: Option<crate::loading::LoadingFrame>) {
+        self.loading = frame;
+    }
+
+    /// Draws the loading screen ([`WorldRenderer::set_loading`]) alone into `target` (a view in
+    /// its texture's own format): no world, no held view, nothing but the screen. Without a
+    /// loading screen set, the background is a plain dark one. Errors name what is wrong.
+    pub fn draw_loading(
+        &mut self,
+        target: &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), RenderError> {
+        let format = Blit::check_target(&self.device, target)?;
+        let (width, height) = self.size;
+        let built = self.loading_ui(width, height);
+        // The screen's own background covers the target; without a screen it is cleared.
+        if built.is_none() {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gamecraft loading clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            return Ok(());
+        }
+        if let Some((frame, problems)) = built {
+            self.ui_problems = problems;
+            self.ui
+                .paint(&self.device, &self.queue, encoder, target, format, frame)
+                .map_err(|why| RenderError::Failed(format!("the loading screen: {why}")))?;
+        }
+        Ok(())
+    }
+
+    /// A picture of the loading screen alone, `width` x `height` pixels: what
+    /// [`WorldRenderer::draw_loading`] draws, read back, for `view.render {loading}` and a
+    /// test. No world is synced or drawn. Native only.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn loading_still(&mut self, width: u32, height: u32) -> Result<Picture, RenderError> {
+        for (name, value, max) in [
+            ("width", width, PICTURE_MAX_WIDTH),
+            ("height", height, PICTURE_MAX_HEIGHT),
+        ] {
+            if !(PICTURE_MIN_SIDE..=max).contains(&value) {
+                return Err(RenderError::BadRequest(format!(
+                    "{name} {value} is outside {PICTURE_MIN_SIDE} to {max} pixels; use a value \
+                     in that range"
+                )));
+            }
+        }
+        let background = self
+            .loading
+            .as_ref()
+            .map_or([0.0, 0.0, 0.0, 1.0], |f| f.screen.background.color);
+        let byte = |c: f64| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let pixel = [
+            byte(background[0]),
+            byte(background[1]),
+            byte(background[2]),
+            255,
+        ];
+        let count = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| RenderError::BadRequest("the picture is too large".into()))?;
+        let mut rgba: Vec<u8> = Vec::with_capacity(count.saturating_mul(4));
+        for _ in 0..count {
+            rgba.extend_from_slice(&pixel);
+        }
+        let mut problems = Vec::new();
+        if let Some((frame, ui_problems)) = self.loading_ui(width, height) {
+            problems = ui_problems;
+            let mut built = Some(frame);
+            let mut paint_error: Option<String> = None;
+            let (device, queue) = (&self.device, &self.queue);
+            let ui = &mut self.ui;
+            let mut over = |encoder: &mut wgpu::CommandEncoder,
+                            view: &wgpu::TextureView,
+                            format: wgpu::TextureFormat| {
+                if let Some(frame) = built.take()
+                    && let Err(why) = ui.paint(device, queue, encoder, view, format, frame)
+                {
+                    paint_error = Some(why);
+                }
+            };
+            sprites::composite_still(
+                &sprites::Gpu {
+                    device: &self.device,
+                    queue: &self.queue,
+                    files: &self.asset_files,
+                },
+                &mut self.sprites,
+                &mut self.sprite_textures,
+                (width, height),
+                &mut rgba,
+                &[],
+                Some(&mut over),
+            )
+            .map_err(|e| RenderError::Failed(format!("the loading screen: {e}")))?;
+            if let Some(why) = paint_error {
+                return Err(RenderError::Failed(format!("the loading screen: {why}")));
+            }
+        }
+        Ok(Picture {
+            width,
+            height,
+            rgba,
+            stats: PictureStats::default(),
+            problems,
+        })
+    }
+
+    /// The loading screen built as a frame of interface for `width` x `height` pixels, with
+    /// the sentences of what it could not draw; `None` without a loading screen.
+    fn loading_ui(&mut self, width: u32, height: u32) -> Option<(crate::ui::UiFrame, Vec<String>)> {
+        let frame = self.loading.clone()?;
+        let theme = self.theme;
+        let found = self.ui_images(frame.images());
+        let mut problems = Vec::new();
+        let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
+            problems = crate::loading::paint(
+                painter,
+                &frame,
+                [width.max(1) as f32, height.max(1) as f32],
+                &mut |path| found.get(path).copied(),
+                &theme,
+            );
+        });
+        Some((built, problems))
+    }
+
     /// The inventory screen to draw over every live frame and picture from now on, or `None`
     /// for none (`docs/design/ui.md`): its panes, laid out by the pack's layout
     /// ([`crate::inventory`]), in the place of the HUD's widgets (its screen effects stay
@@ -5153,6 +5305,9 @@ impl WorldRenderer {
         width: u32,
         height: u32,
     ) -> Option<(crate::ui::UiFrame, Vec<String>)> {
+        if self.loading.is_some() {
+            return self.loading_ui(width, height);
+        }
         if self.map.is_some() {
             return None;
         }

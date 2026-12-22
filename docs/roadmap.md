@@ -2498,6 +2498,14 @@ through commands. The first-person view of a held weapon: a view model of its ow
 that goes to the optic when the player aims, so that the dot an optic declares (roadmap item 19)
 is what is aimed with; a world that draws its optics needs no screen crosshair.
 
+**Loading screen with stages and progress, asked for on 2026-12-22**: done 2026-12-22. The
+window keeps pumping its events while a world opens, a session is joined or the scene is built
+whole: the dear part of the build (the plants' levels) is made in slices of a frame, and the
+window draws a loading screen with a bar that only moves forward, the stage in words (en and
+nl-BE), a count and tips. A loading screen is a pack file `loading/<id>.json` in the HUD's
+vocabulary (the engine's `default` is one); `view.loading` reads it, `view.render {loading}`
+previews one (`design/hud.md`, *Loading screens*).
+
 **The HUD and the inventory screen as data, asked for on 2026-12-03** (slices 4 and 5 of the
 inventories in M5): HUD profiles as pack files with widgets (text, icon, bar, compass tape,
 prompt, marker, screen effect) on anchors, bound by name to the player character's state, a

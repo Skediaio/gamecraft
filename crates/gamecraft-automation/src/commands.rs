@@ -228,6 +228,21 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      the two are not asked together. Left out: no HUD (design/hud.md).",
                 ),
                 param(
+                    "loading",
+                    T::Object,
+                    "A loading screen in the picture's place, without loading anything: \
+                     {screen?, stage?, done?, total?, fraction?, error?, title?, elapsed_s?}. \
+                     `screen` is a loading screen's id (the project's `default` unless given: a \
+                     pack's loading/default.json, else the engine's); `stage` one of connect, \
+                     snapshot, files, models, ground, plan, plants, scene, done (plants unless \
+                     given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
+                     opening a world shows at that stage); `error` a sentence, drawn with the \
+                     Back button; `title` the game's name (the world's unless given); \
+                     `elapsed_s` picks the tip. Nothing of the world is drawn, and the \
+                     answer's `loading` says {screen, stage, fraction, error, drawn}. Not with \
+                     `hud` or `ui` (design/hud.md, Loading screens).",
+                ),
+                param(
                     "ui",
                     T::String,
                     "A screen of the window to draw over the picture: \"inventory\", the \
@@ -719,6 +734,36 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "{frames, since_reset, fps, frame_ms: {last, avg, max}, stages_ms: {tick, world, sync, \
              build, frame, pose, encode, wait, present}, work, work_max, size, scene, passes: \
              [{pass, calls, draws}], gpu_ms: [{pass, ms}]}",
+            json!({}),
+        ),
+        host_spec(
+            "view.loading",
+            "Loading",
+            "What the window is loading (docs/design/hud.md, Loading screens): while a world \
+             opens, a session is joined or the scene is built whole again, the window draws \
+             its loading screen and keeps pumping its events, and this says `loading` true \
+             with the `stage` (connect, snapshot, files, plan, plants, scene), `done` of \
+             `total` of the stage, `fraction` of the whole (0 to 1, never moving back), \
+             `elapsed_ms`, `error` (a sentence when it failed; the screen then has a Back \
+             button), `cause` (open, rebuild or join), `shown` (whether the screen is drawn: a \
+             rebuild keeps the old picture its first 250 ms), `slices` and `longest_slice_ms` \
+             (the frames' work while it loaded), `screen` (the loading screen's id) and \
+             `problems` (loading screen files that could not be read: the engine's is shown). \
+             After a loading it says the last one's end with `loading` false. With `back` true \
+             it first leaves a failed loading, as the Back button does. A host without a \
+             window loads nothing and says so with `window` false. view.render's `loading` \
+             draws a screen at any progress. The document does not change.",
+            vec![
+                param(
+                    "back",
+                    T::Boolean,
+                    "Leave a failed loading first, as its Back button does: a join is left, a \
+                     build is made at once.",
+                )
+                .default(json!(false)),
+            ],
+            "{loading, stage, done, total, fraction, elapsed_ms, error, cause, shown, slices, \
+             longest_slice_ms, screen, problems}",
             json!({}),
         ),
         host_spec(
@@ -1571,7 +1616,7 @@ impl Host {
         #[cfg(not(target_arch = "wasm32"))]
         match command {
             "view.render" | "view.screenshot" | "view.streaming" | "view.stats"
-            | "prefab.picture" => {}
+            | "view.loading" | "prefab.picture" => {}
             // One that replaces what is open drops the rest when it succeeds; when it fails,
             // what was open stays as it was, rest included.
             "project.open" | "project.new" | "file.open" | "file.new" => {}
@@ -1675,6 +1720,7 @@ impl Host {
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
             "view.stats" => self.view_stats(p),
+            "view.loading" => self.view_loading(p),
             "view.streaming" => self.view_streaming(p),
             "net.role" | "net.kick" => {
                 let seat = p
@@ -2156,6 +2202,7 @@ impl Host {
             ui: None,
             menu: None,
             // Nothing of the interface is drawn here.
+            loading: None,
             look: None,
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -2835,10 +2882,30 @@ impl Host {
                 "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
             })
         });
-        let look = (hud.is_some() || ui.is_some() || menu.is_some()).then(|| crate::host::UiLook {
-            settings: self.session().settings().clone(),
-            texts: std::sync::Arc::new(self.session().catalog_texts()),
-        });
+        // A loading screen in the picture's place (`docs/design/hud.md`, *Loading screens*).
+        let loading = match p.get("loading").filter(|v| !v.is_null()) {
+            Some(value) => {
+                if hud.is_some() || ui.is_some() || menu.is_some() {
+                    return Err(
+                        "`loading` draws a loading screen in the picture's place: not with \
+                         `hud` or `ui`"
+                            .into(),
+                    );
+                }
+                Some(crate::loading::request(&self.session, value)?)
+            }
+            None => None,
+        };
+        let loading_info = loading
+            .as_ref()
+            .map(|l| crate::loading::info(l, &self.session));
+        let look =
+            (hud.is_some() || ui.is_some() || menu.is_some() || loading.is_some()).then(|| {
+                crate::host::UiLook {
+                    settings: self.session().settings().clone(),
+                    texts: std::sync::Arc::new(self.session().catalog_texts()),
+                }
+            });
         let request = RenderRequest {
             width,
             height,
@@ -2894,6 +2961,7 @@ impl Host {
             hud,
             debug_shapes: self.session.debug_shapes(),
             ui,
+            loading,
             look,
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -2963,6 +3031,9 @@ impl Host {
         }
         if let Some(info) = ui_info {
             out.insert("ui".into(), info);
+        }
+        if let Some(info) = loading_info {
+            out.insert("loading".into(), info);
         }
         Ok(Value::Object(out))
     }
@@ -3116,6 +3187,22 @@ impl Host {
                 "this host has no window, so there are no frames to measure".to_string()
             })?
             .stats(reset)
+    }
+
+    /// `view.loading`: what the window is loading, as the window said right before this line
+    /// ran ([`Frame::loading`]), after leaving a failed loading for `back` true; a host without
+    /// a window loads nothing.
+    fn view_loading(&mut self, p: &Fields) -> Result<Value, String> {
+        let back = p.bool("back")?.unwrap_or(false);
+        match self.frame.as_mut() {
+            Some(frame) => frame.loading(back),
+            None if back => Err(
+                "`back`: this host has no window, so no loading to leave; over the bridge to a \
+                 window (gamecraft-cli mcp --bridge) it is the window's"
+                    .into(),
+            ),
+            None => Ok(crate::loading::headless(&self.session)),
+        }
     }
 
     /// Whether the host's pictures stream cells: a renderer that draws a world on request
@@ -3456,6 +3543,8 @@ impl Host {
             .set_hud_catalog(gamecraft_project::hud::HudCatalog::default());
         self.session
             .set_menus(gamecraft_project::menu::Catalog::engine());
+        self.session
+            .set_loading_screens(gamecraft_project::loading::Catalog::engine());
         self.saved_revision = self.session.revision();
         Ok(json!({"name": name, "seed": seed}))
     }
@@ -3520,7 +3609,7 @@ impl Host {
         // the session. Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
-        let (pack_json, assets, pack_dir, sounds, locale, hud, menus) = match pack {
+        let (pack_json, assets, pack_dir, sounds, locale, hud, menus, loading) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
                     // The assets an export wrote beside the file stand for a pack.
@@ -3542,6 +3631,7 @@ impl Host {
                     locale,
                     hud,
                     menus,
+                    loading,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
@@ -3579,7 +3669,16 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                (described, catalog, Some(dir), sounds, locale, hud, menus)
+                (
+                    described,
+                    catalog,
+                    Some(dir),
+                    sounds,
+                    locale,
+                    hud,
+                    menus,
+                    loading,
+                )
             }
             None => (
                 Value::Null,
@@ -3589,6 +3688,7 @@ impl Host {
                 Vec::new(),
                 gamecraft_project::hud::HudCatalog::default(),
                 gamecraft_project::menu::Catalog::engine(),
+                gamecraft_project::loading::Catalog::engine(),
             ),
         };
         // The ground: a world file never keeps the samples of its heightmap. The tiles an
@@ -3618,6 +3718,7 @@ impl Host {
         // of the pack the file found, as a project's; a file without a pack has the engine's.
         self.session.set_hud_catalog(hud);
         self.session.set_menus(menus);
+        self.session.set_loading_screens(loading);
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);
         self.provided.clear();

@@ -63,6 +63,7 @@ pub mod heightmap;
 pub mod hud;
 pub mod inventory_ui;
 mod layer;
+pub mod loading;
 pub mod locale;
 pub mod lod;
 mod manifest;

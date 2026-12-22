@@ -1,0 +1,454 @@
+//! The window's loading screen (`docs/design/hud.md`, *Loading screens*): what the window
+//! shows while a world opens, a session is joined or the scene is built whole again, and how
+//! it keeps pumping its events meanwhile.
+//!
+//! Opening a world used to build its whole scene in the first frame: Spoilbank's 560 plants
+//! and the plan of its far levels held the window for about twenty seconds, and it showed
+//! nothing. Now a frame that would build the scene whole begins a preparation instead
+//! ([`gamecraft_render::WorldRenderer::begin_preparation`]): each frame makes plants for at
+//! most [`SLICE_MS`] ([`GameView::load_step`]), draws the loading screen and goes back to the
+//! event loop, while the machine's threads generate; when every plant is made, the next
+//! frame's sync builds the scene from what was made, which is what a whole build at once
+//! draws. The window is never held longer than a slice (and one plant, where there are no
+//! threads), and the build after the preparation.
+//!
+//! The stages ([`Stage`]): `connect` and `snapshot` while a session is joined, `files` while
+//! the world's model files are read, `plan` and `plants` while the plants' levels are made,
+//! `scene` while the scene is built. A first open shows the screen at once; a whole rebuild of
+//! a world that is shown already keeps the old picture for [`SHOW_AFTER_MS`] and shows the
+//! screen only when it takes longer. What loading is, is the window's: `view.loading` reads
+//! it ([`GameView::loading_state`]), never the world's.
+//!
+//! A failure shows its sentence on the screen with a Back button (a click on it, Escape or
+//! Enter, or `view.loading {back: true}`): a join that failed is left, a build that failed is
+//! built whole at once as before.
+
+use crate::game::Game;
+use crate::view::GameView;
+use gamecraft_project::loading::{Progress, Stage, Tracker};
+use gamecraft_render::loading::LoadingFrame;
+use gamecraft_render::{Build, PrepareStage, Preparing, RenderError};
+use serde_json::{Value, json};
+use web_time::Instant;
+
+/// How long a frame makes plants before it draws: the window pumps its events at least this
+/// often, and one plant's generation more, while a world loads.
+pub const SLICE_MS: f64 = 12.0;
+/// A whole rebuild of a world that is shown already keeps the old picture this long before
+/// the loading screen comes.
+pub const SHOW_AFTER_MS: f64 = 250.0;
+
+/// Why the window loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// A world opens: nothing was drawn of it yet.
+    Open,
+    /// A world that is shown is built whole again.
+    Rebuild,
+    /// A session is joined.
+    Join,
+}
+
+impl Cause {
+    fn id(self) -> &'static str {
+        match self {
+            Cause::Open => "open",
+            Cause::Rebuild => "rebuild",
+            Cause::Join => "join",
+        }
+    }
+}
+
+/// A loading going on: its stages, its clock and why it began.
+#[derive(Clone, Debug)]
+pub struct Loader {
+    tracker: Tracker,
+    started: Instant,
+    cause: Cause,
+    /// Whether a preparation of the scene was begun.
+    preparing: bool,
+    /// Whether the preparation is over: the next frame builds the scene.
+    ready: bool,
+    /// The most milliseconds one frame's slice took, and how many slices there were.
+    longest_slice_ms: f64,
+    slices: u64,
+}
+
+impl Loader {
+    /// A loading for `cause`, beginning now.
+    pub fn new(cause: Cause) -> Loader {
+        let stages: &[Stage] = match cause {
+            Cause::Join => &[
+                Stage::Connect,
+                Stage::Snapshot,
+                Stage::Plan,
+                Stage::Plants,
+                Stage::Scene,
+            ],
+            Cause::Open => &[Stage::Files, Stage::Plan, Stage::Plants, Stage::Scene],
+            Cause::Rebuild => &[Stage::Plan, Stage::Plants, Stage::Scene],
+        };
+        Loader {
+            tracker: Tracker::new(stages),
+            started: Instant::now(),
+            cause,
+            preparing: false,
+            ready: false,
+            longest_slice_ms: 0.0,
+            slices: 0,
+        }
+    }
+
+    /// Milliseconds since it began.
+    pub fn elapsed_ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Why it loads.
+    pub fn cause(&self) -> Cause {
+        self.cause
+    }
+
+    /// Whether the loading screen is drawn: at once for an open or a join, after
+    /// [`SHOW_AFTER_MS`] for a rebuild, and always once it failed.
+    pub fn shows(&self) -> bool {
+        self.cause != Cause::Rebuild || self.failed() || self.elapsed_ms() >= SHOW_AFTER_MS
+    }
+
+    /// Loading is at `stage`, `done` of `total`.
+    pub fn report(&mut self, stage: Stage, done: u64, total: u64) {
+        let elapsed = self.elapsed_ms();
+        self.tracker.report(stage, done, total, elapsed);
+    }
+
+    /// The renderer's preparation is where `p` says.
+    pub fn prepared(&mut self, p: Preparing) {
+        match p.stage {
+            PrepareStage::Plan => self.report(Stage::Plan, p.done, p.total),
+            PrepareStage::Plants => self.report(Stage::Plants, p.done, p.total),
+            PrepareStage::Ready => {
+                self.report(Stage::Scene, 0, 0);
+                self.ready = true;
+            }
+        }
+    }
+
+    /// Loading failed, for the reason `why`.
+    pub fn fail(&mut self, why: &str) {
+        let elapsed = self.elapsed_ms();
+        self.tracker.fail(why, elapsed);
+    }
+
+    /// Whether it failed.
+    pub fn failed(&self) -> bool {
+        self.tracker.progress().error.is_some()
+    }
+
+    /// Where it is.
+    pub fn progress(&self) -> Progress {
+        let mut p = self.tracker.progress().clone();
+        p.elapsed_ms = self.elapsed_ms();
+        p
+    }
+
+    /// A slice of `ms` milliseconds was made.
+    fn sliced(&mut self, ms: f64) {
+        self.slices = self.slices.saturating_add(1);
+        if ms.is_finite() {
+            self.longest_slice_ms = self.longest_slice_ms.max(ms);
+        }
+    }
+}
+
+/// What a frame does while the window loads ([`GameView::load_step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadStep {
+    /// Nothing loads: the frame is drawn as ever.
+    Idle,
+    /// Loading, but the old picture stays a little longer (a short rebuild): the frame is
+    /// drawn without bringing the scene level with the world.
+    Hold,
+    /// The loading screen is drawn in the frame's place.
+    Screen,
+}
+
+/// What the window's game says of a join in progress.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Joining {
+    /// The connection is being made.
+    Connecting,
+    /// Seated, the world not received yet.
+    Receiving,
+    /// Refused or lost, with why.
+    Failed(String),
+}
+
+impl GameView {
+    /// One frame's work of loading, before the frame is drawn: whether the window is joining
+    /// a session (`joining`), how many of the world's model files are in out of how many
+    /// (`files`), and else whether the next sync would build the scene whole; then the
+    /// plants of the preparation, for at most [`SLICE_MS`]. Says what the frame draws.
+    pub fn load_step(
+        &mut self,
+        game: &Game,
+        joining: Option<Joining>,
+        files: (u64, u64),
+    ) -> LoadStep {
+        // A join: its stages until the world is received, then the build as for an open.
+        match joining {
+            Some(Joining::Connecting) => {
+                let loader = self.loader.get_or_insert_with(|| Loader::new(Cause::Join));
+                loader.report(Stage::Connect, 0, 0);
+                return LoadStep::Screen;
+            }
+            Some(Joining::Receiving) => {
+                let loader = self.loader.get_or_insert_with(|| Loader::new(Cause::Join));
+                loader.report(Stage::Snapshot, 0, 0);
+                return LoadStep::Screen;
+            }
+            Some(Joining::Failed(why)) => {
+                if let Some(loader) = self.loader.as_mut()
+                    && loader.cause() == Cause::Join
+                {
+                    loader.fail(&why);
+                }
+            }
+            None => {}
+        }
+        if self.loader.as_ref().is_some_and(Loader::failed) {
+            return LoadStep::Screen;
+        }
+        // The world's files, before anything of it is built: a first open waits for them,
+        // so it opens on the whole picture.
+        let (files_in, files_out) = files;
+        if files_out > 0 && (self.rebuild_count() == 0 || self.loader.is_some()) {
+            let loader = self.loader.get_or_insert_with(|| Loader::new(Cause::Open));
+            let total = files_in.saturating_add(files_out);
+            loader.report(Stage::Files, files_in, total);
+            return if loader.shows() {
+                LoadStep::Screen
+            } else {
+                LoadStep::Hold
+            };
+        }
+        // The preparation is over: this frame's sync builds the scene from what it made.
+        if self.loader.as_ref().is_some_and(|l| l.ready) {
+            self.finish_loading();
+            return LoadStep::Idle;
+        }
+        // The kept plants are in the folder of the project's far levels: the preparation
+        // reads them.
+        self.take_far_cache(game);
+        let world = game.display_world();
+        let preparing = self.loader.as_ref().is_some_and(|l| l.preparing);
+        if !preparing {
+            let (build, _) = self.foretell(game);
+            if build != Build::Scene || self.given_up_on(game) {
+                // A loader that waited for files or a join and finds nothing dear to build.
+                if self.loader.is_some() {
+                    self.finish_loading();
+                }
+                return LoadStep::Idle;
+            }
+            let begun = self.renderer_mut().begin_preparation(&world);
+            if begun.stage == PrepareStage::Ready {
+                if self.loader.is_some() {
+                    self.finish_loading();
+                }
+                return LoadStep::Idle;
+            }
+            let cause = if self.rebuild_count() == 0 {
+                Cause::Open
+            } else {
+                Cause::Rebuild
+            };
+            let loader = self.loader.get_or_insert_with(|| Loader::new(cause));
+            loader.preparing = true;
+            // A stage with no plant to make is not gone through.
+            for (stage, plants) in [
+                (Stage::Plan, begun.plan_total),
+                (Stage::Plants, begun.plants_total),
+            ] {
+                if plants == 0 {
+                    loader.tracker.leave_out(stage);
+                }
+            }
+            loader.prepared(begun);
+        }
+        let clock = Instant::now();
+        let renderer = self.renderer_mut();
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            renderer.prepare_some(&mut || clock.elapsed().as_secs_f64() * 1000.0 < SLICE_MS)
+        }));
+        let ms = clock.elapsed().as_secs_f64() * 1000.0;
+        let Some(loader) = self.loader.as_mut() else {
+            return LoadStep::Idle;
+        };
+        loader.sliced(ms);
+        match made {
+            Ok(p) => loader.prepared(p),
+            Err(_) => {
+                loader.fail(
+                    "The scene could not be prepared: an internal error (a bug) while the \
+                     plants were made. Back builds it at once, as before.",
+                );
+            }
+        }
+        if loader.shows() {
+            LoadStep::Screen
+        } else {
+            LoadStep::Hold
+        }
+    }
+
+    /// Loading is over: what it was is kept for `view.loading` ([`Self::loading_state`]).
+    fn finish_loading(&mut self) {
+        if let Some(mut loader) = self.loader.take() {
+            let elapsed = loader.elapsed_ms();
+            loader.tracker.finish(elapsed);
+            self.last_loading = Some(loader);
+        }
+    }
+
+    /// Whether loading this world was given up (Back on a failed build): it is built at once.
+    fn given_up_on(&self, game: &Game) -> bool {
+        self.given_up == Some(game.session().revision())
+    }
+
+    /// Back on a failed loading: a join is left, a build is given up and built at once as
+    /// before. False when nothing failed.
+    pub fn loading_back(&mut self, game: &mut Game) -> bool {
+        let Some(loader) = self.loader.as_ref() else {
+            return false;
+        };
+        if !loader.failed() {
+            return false;
+        }
+        if loader.cause() == Cause::Join {
+            if let Err(e) = game.leave() {
+                crate::app::tell(&format!("Leaving the session after a failed join: {e}"));
+            }
+        } else {
+            self.given_up = Some(game.session().revision());
+        }
+        self.renderer_mut().cancel_preparation();
+        self.loader = None;
+        true
+    }
+
+    /// Whether a failed loading shows its Back button.
+    pub fn loading_failed(&self) -> bool {
+        self.loader.as_ref().is_some_and(Loader::failed)
+    }
+
+    /// Whether the window is loading.
+    pub fn loading(&self) -> bool {
+        self.loader.is_some()
+    }
+
+    /// What `view.loading` answers: `{loading, stage, done, total, fraction, elapsed_ms,
+    /// error, cause, shown, slices, longest_slice_ms, screen, problems}`; after a loading,
+    /// the last one's end with `loading` false.
+    pub fn loading_state(&self, game: &Game) -> Value {
+        let catalog = game.session().loading_screens();
+        let (mut out, loader) = match (&self.loader, &self.last_loading) {
+            (Some(l), _) => (l.progress().to_json(true), Some(l)),
+            (None, Some(l)) => (l.progress().to_json(false), Some(l)),
+            (None, None) => (Progress::default().to_json(false), None),
+        };
+        if let Value::Object(map) = &mut out {
+            map.insert(
+                "cause".into(),
+                loader.map_or(Value::Null, |l| json!(l.cause().id())),
+            );
+            map.insert(
+                "shown".into(),
+                json!(self.loader.as_ref().is_some_and(Loader::shows)),
+            );
+            map.insert("slices".into(), json!(loader.map_or(0, |l| l.slices)));
+            map.insert(
+                "longest_slice_ms".into(),
+                json!(loader.map_or(0.0, |l| l.longest_slice_ms)),
+            );
+            map.insert("screen".into(), json!(catalog.chosen(None).id));
+            map.insert("problems".into(), json!(catalog.problems));
+        }
+        out
+    }
+
+    /// The loading screen of `game` for the loading going on, as it is drawn now.
+    pub fn loading_frame(&self, game: &Game) -> Option<LoadingFrame> {
+        let loader = self.loader.as_ref()?;
+        Some(frame_of(game, &loader.progress()))
+    }
+
+    /// Draws the loading screen into `target` instead of the frame.
+    pub fn draw_loading(
+        &mut self,
+        game: &mut Game,
+        target: &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), RenderError> {
+        let frame = self.loading_frame(game);
+        let renderer = self.renderer_mut();
+        game.apply_ui(renderer);
+        game.apply_fonts(renderer);
+        renderer.set_loading(frame);
+        let drawn = renderer.draw_loading(target, encoder);
+        renderer.set_loading(None);
+        drawn
+    }
+}
+
+/// The loading screen of `game`'s project for `progress`: its pack's `default`, else the
+/// engine's, in the language in use, under the game's name.
+pub fn frame_of(game: &Game, progress: &Progress) -> LoadingFrame {
+    let screen = game.session().loading_screen(None);
+    let texts = game.session().catalog_texts();
+    LoadingFrame::of(screen, progress, &game.game_name(), &texts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rebuild_keeps_the_old_picture_until_the_threshold_and_an_open_shows_at_once() {
+        let open = Loader::new(Cause::Open);
+        assert!(open.shows());
+        let mut rebuild = Loader::new(Cause::Rebuild);
+        assert!(
+            !rebuild.shows(),
+            "a rebuild shows only after {SHOW_AFTER_MS} ms"
+        );
+        rebuild.fail("The scene could not be prepared.");
+        assert!(rebuild.shows(), "a failure always shows");
+    }
+
+    #[test]
+    fn the_preparation_moves_the_stages_and_ends_ready() {
+        let mut l = Loader::new(Cause::Open);
+        l.report(Stage::Files, 3, 3);
+        let mut last = l.progress().fraction;
+        for (stage, done, total) in [
+            (PrepareStage::Plan, 0, 10),
+            (PrepareStage::Plan, 9, 10),
+            (PrepareStage::Plants, 0, 10),
+            (PrepareStage::Plants, 10, 10),
+            (PrepareStage::Ready, 0, 0),
+        ] {
+            l.prepared(Preparing {
+                stage,
+                done,
+                total,
+                plan_total: 10,
+                plants_total: 10,
+            });
+            let f = l.progress().fraction;
+            assert!(f >= last, "{f} after {last}");
+            last = f;
+        }
+        assert!(l.ready);
+        assert_eq!(l.progress().stage, Stage::Scene);
+    }
+}

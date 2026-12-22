@@ -34,7 +34,7 @@
 
 use super::far_cache::{FarLevelFiles, Reader, Writer};
 use crate::plants::{
-    self, Coarsest, GENERATOR_VERSION, GeneratedPlant, Level, PartKind, PlantPart, Wanted,
+    self, Coarsest, GENERATOR_VERSION, GeneratedPlant, Level, Levels, PartKind, PlantPart, Wanted,
 };
 use crate::stream_scene::{PlantMeshes, PlantRecipe};
 use gamecraft_math::StateHasher;
@@ -218,11 +218,67 @@ fn decode(bytes: &[u8], recipe: &PlantRecipe, level: Level) -> Result<GeneratedP
 }
 
 /// What a build wants of one recipe, and whether any of its plants stands.
-#[derive(Clone, Copy, Default)]
-struct Want {
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Want {
     standing: bool,
+    pub(super) middle: bool,
+    pub(super) farthest: bool,
+}
+
+impl Want {
+    /// Whether a level of the recipe is still to be made.
+    fn any(self) -> bool {
+        self.middle || self.farthest
+    }
+
+    /// What is still to be made of `recipe`, as the generator is asked for it; `None` when
+    /// nothing is.
+    pub(super) fn of(self, recipe: &PlantRecipe) -> Option<Wanted> {
+        self.any().then(|| Wanted {
+            species: recipe.species.clone(),
+            seed: recipe.seed,
+            growth: recipe.growth,
+            middle: self.middle,
+            farthest: self.farthest,
+        })
+    }
+}
+
+/// The recipe the generator was asked for.
+pub(super) fn recipe_of(asked: &Wanted) -> PlantRecipe {
+    PlantRecipe {
+        species: asked.species.clone(),
+        seed: asked.seed,
+        growth: asked.growth,
+    }
+}
+
+/// The levels a build of `world` will ask for and no cache holds, by recipe: the farthest one
+/// of every plant the library knows, and with `middle` (a build of the whole world, which
+/// draws every plant that stands) the middle one of those that stand.
+pub(super) fn wanted(
+    world: &World,
     middle: bool,
-    farthest: bool,
+    coarsest: &Coarsest,
+    meshes: &PlantMeshes,
+) -> BTreeMap<PlantRecipe, Want> {
+    let mut wanted: BTreeMap<PlantRecipe, Want> = BTreeMap::new();
+    for e in world.entities() {
+        let Some(p) = e.plant() else {
+            continue;
+        };
+        let want = wanted.entry(PlantRecipe::of(p)).or_default();
+        want.standing |= e.standing_plant().is_some();
+    }
+    wanted.retain(|recipe, want| {
+        if !plants::known(&recipe.species) {
+            return false;
+        }
+        want.farthest = !coarsest.holds(&recipe.species, recipe.seed, recipe.growth);
+        want.middle = middle && want.standing && meshes.lacks(recipe);
+        want.any()
+    });
+    wanted
 }
 
 /// The renderer's side of the kept plants: what became of them, and the damaged files to say
@@ -231,6 +287,8 @@ struct Want {
 pub(crate) struct PlantFiles {
     /// What was done since the host named its folder ([`PlantCacheStats`]).
     pub(super) stats: PlantCacheStats,
+    /// How many threads made plants of the last preparation ([`super::prepare`]).
+    pub(super) preparation_threads: usize,
     /// The damaged files of this run, by file name, to say of among the problems until one
     /// loads as it should; the first [`MAX_NOTES`] one by one, the others counted.
     notes: BTreeMap<String, String>,
@@ -269,113 +327,106 @@ impl PlantFiles {
         meshes: &mut PlantMeshes,
         mut folder: Option<&mut (dyn FarLevelFiles + 'static)>,
     ) {
-        let mut wanted: BTreeMap<PlantRecipe, Want> = BTreeMap::new();
-        for e in world.entities() {
-            let Some(p) = e.plant() else {
-                continue;
-            };
-            let standing = e.standing_plant().is_some();
-            let recipe = PlantRecipe::of(p);
-            let want = wanted.entry(recipe).or_default();
-            want.standing |= standing;
-        }
-        wanted.retain(|recipe, want| {
-            if !plants::known(&recipe.species) {
-                return false;
-            }
-            want.farthest = !coarsest.holds(&recipe.species, recipe.seed, recipe.growth);
-            want.middle = middle && want.standing && meshes.lacks(recipe);
-            want.middle || want.farthest
-        });
-        if wanted.is_empty() {
-            return;
-        }
+        let mut wanted = wanted(world, middle, coarsest, meshes);
         // From the host's files.
         if let Some(files) = folder.as_deref_mut() {
             for (recipe, want) in &mut wanted {
-                for level in Level::ALL {
-                    let asked = match level {
-                        Level::Middle => &mut want.middle,
-                        Level::Farthest => &mut want.farthest,
-                    };
-                    if !*asked {
-                        continue;
-                    }
-                    let name = file_name(recipe, level);
-                    let Some(bytes) = files.load(&name) else {
-                        continue;
-                    };
-                    match decode(&bytes, recipe, level) {
-                        Ok(plant) => {
-                            *asked = false;
-                            self.stats.loaded += 1;
-                            self.notes.remove(&name);
-                            put(coarsest, meshes, recipe, level, Some(plant), false);
-                        }
-                        Err(Unused::Stale) => {}
-                        Err(Unused::Damaged(why)) => {
-                            self.stats.damaged += 1;
-                            let kept = if files.writable() {
-                                " and is kept again"
-                            } else {
-                                "; delete it to stop this warning"
-                            };
-                            self.note(
-                                name.clone(),
-                                format!(
-                                    "The kept plant \"{}\" with seed {} (`{name}`) is damaged \
-                                     ({why}) and was generated again{kept}",
-                                    recipe.species, recipe.seed
-                                ),
-                            );
-                        }
-                    }
-                }
+                self.load(recipe, want, coarsest, meshes, files);
             }
         }
         // The rest from the generator, side by side.
         let list: Vec<Wanted> = wanted
             .iter()
-            .filter(|(_, want)| want.middle || want.farthest)
-            .map(|(recipe, want)| Wanted {
-                species: recipe.species.clone(),
-                seed: recipe.seed,
-                growth: recipe.growth,
-                middle: want.middle,
-                farthest: want.farthest,
-            })
+            .filter_map(|(recipe, want)| want.of(recipe))
             .collect();
         let made = plants::generate_many(&list);
-        let writable = folder.as_deref().is_some_and(|files| files.writable());
         for (asked, levels) in list.iter().zip(made) {
             // One that was not made is generated by the build, as before.
-            let Some(levels) = levels else {
+            if let Some(levels) = levels {
+                self.keep(asked, levels, coarsest, meshes, folder.as_deref_mut());
+            }
+        }
+    }
+
+    /// Reads the levels `want` asks of `recipe` from the host's files, into the caches: what
+    /// was read is no longer wanted.
+    pub(super) fn load(
+        &mut self,
+        recipe: &PlantRecipe,
+        want: &mut Want,
+        coarsest: &mut Coarsest,
+        meshes: &mut PlantMeshes,
+        files: &mut dyn FarLevelFiles,
+    ) {
+        for level in Level::ALL {
+            let asked = match level {
+                Level::Middle => &mut want.middle,
+                Level::Farthest => &mut want.farthest,
+            };
+            if !*asked {
+                continue;
+            }
+            let name = file_name(recipe, level);
+            let Some(bytes) = files.load(&name) else {
                 continue;
             };
-            let recipe = PlantRecipe {
-                species: asked.species.clone(),
-                seed: asked.seed,
-                growth: asked.growth,
-            };
-            for (level, want, plant) in [
-                (Level::Middle, asked.middle, levels.middle),
-                (Level::Farthest, asked.farthest, levels.farthest),
-            ] {
-                if !want {
-                    continue;
+            match decode(&bytes, recipe, level) {
+                Ok(plant) => {
+                    *asked = false;
+                    self.stats.loaded += 1;
+                    self.notes.remove(&name);
+                    put(coarsest, meshes, recipe, level, Some(plant), false);
                 }
-                if let Some(plant) = &plant {
-                    self.stats.generated += 1;
-                    if writable
-                        && let Some(files) = folder.as_deref_mut()
-                        && let Some(bytes) = encode(&recipe, level, plant)
-                    {
-                        files.store(&file_name(&recipe, level), &bytes);
-                        self.stats.written += 1;
-                    }
+                Err(Unused::Stale) => {}
+                Err(Unused::Damaged(why)) => {
+                    self.stats.damaged += 1;
+                    let kept = if files.writable() {
+                        " and is kept again"
+                    } else {
+                        "; delete it to stop this warning"
+                    };
+                    self.note(
+                        name.clone(),
+                        format!(
+                            "The kept plant \"{}\" with seed {} (`{name}`) is damaged \
+                             ({why}) and was generated again{kept}",
+                            recipe.species, recipe.seed
+                        ),
+                    );
                 }
-                put(coarsest, meshes, &recipe, level, plant, true);
             }
+        }
+    }
+
+    /// Takes the levels generated of a recipe into the caches, and hands them to the host to
+    /// keep where it may write.
+    pub(super) fn keep(
+        &mut self,
+        asked: &Wanted,
+        levels: Levels,
+        coarsest: &mut Coarsest,
+        meshes: &mut PlantMeshes,
+        mut folder: Option<&mut (dyn FarLevelFiles + 'static)>,
+    ) {
+        let recipe = recipe_of(asked);
+        for (level, want, plant) in [
+            (Level::Middle, asked.middle, levels.middle),
+            (Level::Farthest, asked.farthest, levels.farthest),
+        ] {
+            if !want {
+                continue;
+            }
+            if let Some(plant) = &plant {
+                self.stats.generated += 1;
+                if let Some(files) = folder.as_deref_mut()
+                    && files.writable()
+                    && let Some(bytes) = encode(&recipe, level, plant)
+                {
+                    files.store(&file_name(&recipe, level), &bytes);
+                    self.stats.written += 1;
+                }
+            }
+            put(coarsest, meshes, &recipe, level, plant, true);
         }
     }
 

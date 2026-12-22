@@ -296,9 +296,142 @@ pub(crate) fn generate_wanted(wanted: &Wanted) -> Levels {
 /// a tree's generation, so the three levels off one cost less than two grown apart.
 const SHARE_THE_SKELETON: bool = true;
 
-/// Most threads that generate plants at once ([`generate_many`]).
+/// Most threads that generate plants at once ([`generate_many`], [`Generators`]).
 #[cfg(not(target_arch = "wasm32"))]
 const GENERATOR_THREADS: usize = 32;
+
+/// How many threads generate plants side by side: the machine's, at most
+/// [`GENERATOR_THREADS`].
+#[cfg(not(target_arch = "wasm32"))]
+fn generator_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(GENERATOR_THREADS)
+}
+
+/// One recipe a [`Generators`] thread made: what was asked, its levels, and which thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Made {
+    pub wanted: Wanted,
+    pub levels: Levels,
+    /// Which of the threads made it, counted from 0.
+    pub thread: usize,
+}
+
+/// What [`Generators::next`] found.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum Next {
+    /// A recipe is made.
+    Made(Made),
+    /// None yet: they are at work.
+    Wait,
+    /// Every recipe that will come has come.
+    Over,
+}
+
+/// Threads that generate recipes while their caller goes on with its frames: recipes are
+/// handed over ([`Generators::ask`]) and what is made is taken as it comes
+/// ([`Generators::next`]). A plant follows from its recipe alone, so what is made does not
+/// depend on the threads; the order in which it comes does. Dropping it ends the threads: each
+/// is joined after at most the one recipe it is at.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub(crate) struct Generators {
+    /// Where recipes are handed over; `None` once every one was ([`Generators::asked_all`]).
+    asks: Option<std::sync::mpsc::Sender<Wanted>>,
+    made: std::sync::mpsc::Receiver<Made>,
+    /// Set when it is dropped: the threads leave what is not begun.
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Generators {
+    /// Threads for `recipes` recipes, a thread a core and no more than there are recipes; `None` where the machine
+    /// has one core or no thread could be started: the caller generates itself.
+    pub(crate) fn start(recipes: usize) -> Option<Generators> {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Mutex, PoisonError, mpsc};
+        let count = generator_threads().min(recipes);
+        if count <= 1 {
+            return None;
+        }
+        let (asks, asked) = mpsc::channel::<Wanted>();
+        let asked = Arc::new(Mutex::new(asked));
+        let (send, made) = mpsc::channel();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let threads: Vec<_> = (0..count)
+            .filter_map(|thread| {
+                let (asked, send, stop) = (asked.clone(), send.clone(), stop.clone());
+                std::thread::Builder::new()
+                    .name("gamecraft-plants".to_string())
+                    .spawn(move || {
+                        loop {
+                            // The lock is held for the taking only, not while it generates.
+                            let next = asked.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                            let Ok(wanted) = next else {
+                                break;
+                            };
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let levels = generate_wanted(&wanted);
+                            let done = Made {
+                                wanted,
+                                levels,
+                                thread,
+                            };
+                            if send.send(done).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .ok()
+            })
+            .collect();
+        (!threads.is_empty()).then_some(Generators {
+            asks: Some(asks),
+            made,
+            stop,
+            threads,
+        })
+    }
+
+    /// Hands a recipe to the threads. One they cannot take (each of them ended) is left to
+    /// whoever needs it.
+    pub(crate) fn ask(&self, wanted: Wanted) {
+        if let Some(asks) = &self.asks {
+            let _ = asks.send(wanted);
+        }
+    }
+
+    /// Every recipe was handed over: the threads end after the last, so [`Self::next`] can
+    /// say when all are made, also where one of them ended early.
+    pub(crate) fn asked_all(&mut self) {
+        self.asks = None;
+    }
+
+    /// The next recipe made, waited for at most `patience`.
+    pub(crate) fn next(&self, patience: std::time::Duration) -> Next {
+        use std::sync::mpsc::RecvTimeoutError;
+        match self.made.recv_timeout(patience) {
+            Ok(made) => Next::Made(made),
+            Err(RecvTimeoutError::Timeout) => Next::Wait,
+            Err(RecvTimeoutError::Disconnected) => Next::Over,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Generators {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.asks = None;
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
 
 /// [`generate_wanted`] of every recipe, in the order asked: `None` for one that was not
 /// generated (a thread that could not finish), which its user then generates itself. On a
@@ -308,10 +441,7 @@ const GENERATOR_THREADS: usize = 32;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn generate_many(wanted: &[Wanted]) -> Vec<Option<Levels>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(GENERATOR_THREADS)
-        .min(wanted.len());
+    let threads = generator_threads().min(wanted.len());
     if threads <= 1 {
         return wanted.iter().map(|w| Some(generate_wanted(w))).collect();
     }

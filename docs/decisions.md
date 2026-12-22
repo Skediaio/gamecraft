@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-22: A whole build is prepared in slices behind a loading screen; a loading screen is a pack file in the HUD's vocabulary
+
+The developer asked for loading screens that give feedback (2026-12-22), and that a game can
+make its own easily. Opening Spoilbank held the window about 20 s with nothing shown: the
+renderer's first whole build made 560 plants' farthest levels for the plan of the far levels
+and their near meshes in one call.
+
+- **Slices, not a thread.** wasm cannot block and has no threads for the renderer, and a
+  worker thread would need the renderer's state behind locks. A whole build is *prepared* on
+  the main thread instead: the plants it would generate are made one at a time into the caches
+  the build takes them from (`WorldRenderer::begin_preparation`, `prepare_some`), a frame's
+  budget at a time (12 ms and one plant), and the build after it generates none. The result is
+  a whole build's by construction (same recipes, same caches, the build's own order of asking),
+  checked by the bytes of a picture. Models and the ground are not sliced: they are a small
+  part of the build, and preparing them would change which problems a build reports.
+- **And threads for the generator alone** (2026-12-23, joined with the entry below on the kept
+  plants). The generator needs a recipe and nothing of the renderer, so the slices do not
+  generate where the machine has threads: they read the kept files, hand recipes to the threads
+  and put what comes back into the caches. The bar moves and every core works. The browser
+  generates in the slices as above.
+- **The screen is data in the HUD's vocabulary.** A loading screen is `loading/<id>.json`:
+  a background, tips and HUD widgets bound to `loading.*` values by name. The menus' panel
+  layout fits a list of rows; a loading screen is placed elements, which is what the HUD's
+  anchored widgets are, so their reader, painter and words by key are reused and nothing
+  parallel is made. The engine's `default` is one such file. The failure's sentence and Back
+  button are the engine's panel, so a broken file can never hide a failure.
+- **A bad file falls back.** A loading screen that cannot be read is a sentence naming the file
+  and the field, and the engine's screen is shown: unlike a menu, which a game cannot run
+  without, a loading screen is never a reason to refuse a project.
+- **When it shows.** A first open and a join at once; a rebuild of a world on screen after
+  250 ms (`SHOW_AFTER_MS`), keeping the old picture until then.
+
 ### 2026-12-22: The plants of a world are made ahead of a build, side by side, and kept in the project's cache
 
 Opening Spoilbank took 19.8 s before its first frame on a fast desktop, 19.7 s of it the plants

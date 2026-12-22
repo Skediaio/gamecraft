@@ -662,6 +662,9 @@ pub struct Session {
     /// The menus of the open project, the engine's own under the packs': a host's, outside
     /// the world, the hash and the journal (`menu`).
     pub(crate) menus: gamecraft_project::menu::Catalog,
+    /// The loading screens of the open project, the engine's own `default` under the packs':
+    /// a host's, outside the world, the hash and the journal (`loading`).
+    pub(crate) loading: gamecraft_project::loading::Catalog,
     /// The state machines the packs give, beside the engine's own locomotion and behaviour
     /// graphs: a host's, outside the world, the hash and the journal (`graph_cmds`).
     pub(crate) graphs: crate::graph_cmds::Setup,
@@ -739,6 +742,7 @@ impl Session {
             clock: None,
             hud: crate::hud_cmds::Setup::default(),
             menus: gamecraft_project::menu::Catalog::engine(),
+            loading: gamecraft_project::loading::Catalog::engine(),
             graphs: crate::graph_cmds::Setup::default(),
             debug: RefCell::default(),
             mixer: RefCell::default(),

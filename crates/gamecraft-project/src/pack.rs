@@ -122,6 +122,10 @@ pub(crate) struct Pack {
     pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
     /// The text of each menu file, as it was read, in the order of `menus`.
     pub menu_texts: Vec<String>,
+    /// The loading screen files the pack gives (`loading/<id>.json`, `docs/design/hud.md`,
+    /// *Loading screens*), `(path, text)` as read: parsed by the catalog
+    /// ([`crate::loading::Catalog::add_pack`]), which falls back on one that cannot be read.
+    pub loading: Vec<(String, String)>,
     /// The fonts its manifest names for its interface, resolved to their files and checked;
     /// `None` when it names none (the engine's fonts).
     pub fonts: Option<Fonts>,
@@ -299,6 +303,13 @@ pub(crate) fn parse_pack(
         graphs: BTreeMap::new(),
         menus: Vec::new(),
         menu_texts: Vec::new(),
+        loading: source
+            .files
+            .iter()
+            .filter(|(path, _)| path.starts_with(&format!("{}/", crate::loading::LOADING_DIR)))
+            .filter(|(path, _)| path.ends_with(".json"))
+            .map(|(path, text)| (path.clone(), text.clone()))
+            .collect(),
         fonts,
     };
     if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {

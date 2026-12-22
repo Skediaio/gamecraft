@@ -690,6 +690,7 @@ fn read_pack(
     }
     // The menus the pack gives (`docs/design/ui.md`): `menus/<id>.json`, the same way.
     read_menus(dir, &mut source, budget, cap)?;
+    read_loading(dir, &mut source, budget, cap)?;
     read_pack_rest(dir, &mut source, budget, cap, worlds, list)?;
     Ok((source, manifest))
 }
@@ -710,6 +711,38 @@ fn read_menus(
             dir,
             cap.min(gamecraft_project::menu::MAX_MENU_BYTES as u64),
             &gamecraft_project::menu::menu_path(id),
+            source,
+            budget,
+        )?;
+    }
+    Ok(())
+}
+
+/// The `loading/<id>.json` files of the pack (or of the folder an export wrote beside a world
+/// file) in `dir`: small text files, read with the rest. The catalog parses them, and one that
+/// cannot be read falls back to the engine's screen with a sentence
+/// (`gamecraft_project::loading::Catalog::add_pack`).
+fn read_loading(
+    dir: &Path,
+    source: &mut PackSource,
+    budget: &mut u64,
+    cap: u64,
+) -> Result<(), String> {
+    let folder = dir.join(gamecraft_project::loading::LOADING_DIR);
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    for name in json_files(&folder)?
+        .into_iter()
+        .take(gamecraft_project::loading::MAX_SCREENS.saturating_add(1))
+    {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        read_pack_text(
+            dir,
+            cap.min(gamecraft_project::loading::MAX_LOADING_BYTES as u64),
+            &gamecraft_project::loading::loading_path(id),
             source,
             budget,
         )?;
@@ -1167,6 +1200,9 @@ pub(crate) struct PackAssets {
     /// The menus of the packs under the engine's own
     /// ([`gamecraft_engine::Session::set_menus`]).
     pub menus: gamecraft_project::menu::Catalog,
+    /// The loading screens of the packs under the engine's own
+    /// ([`gamecraft_engine::Session::set_loading_screens`]).
+    pub loading: gamecraft_project::loading::Catalog,
 }
 
 /// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
@@ -1217,6 +1253,7 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
         locale: layered.locale,
         hud: layered.hud,
         menus: layered.menus,
+        loading: layered.loading,
     })
 }
 
@@ -1252,6 +1289,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
     read_pack_rest(folder, &mut source, &mut budget, cap, false, None)?;
     read_languages(folder, &mut source, &mut budget, cap)?;
     read_menus(folder, &mut source, &mut budget, cap)?;
+    read_loading(folder, &mut source, &mut budget, cap)?;
     let packs = BTreeMap::from([(EXPORT_PACK_ID.to_string(), source)]);
     let layered =
         gamecraft_project::pack_layer(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
@@ -1270,6 +1308,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
         locale: layered.locale,
         hud: layered.hud,
         menus: layered.menus,
+        loading: layered.loading,
     })
 }
 
@@ -1934,6 +1973,9 @@ impl Host {
             .set_inventory_layout(project.inventory_layout());
         self.session.set_locale_tables(&project.locale_tables());
         self.session.set_menus(project.menu_catalog());
+        // A loading screen that cannot be read is kept as a sentence of the catalog, and
+        // the engine's is shown: `view.loading` says it.
+        self.session.set_loading_screens(project.loading_catalog());
         let mut world = world;
         world.set_ammo_catalog(ammo);
         world.set_marking_catalog(markings);

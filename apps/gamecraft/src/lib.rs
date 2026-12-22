@@ -59,6 +59,7 @@ pub mod heightmap;
 pub mod input;
 pub mod keys;
 pub mod limited;
+pub mod loading;
 pub mod notices;
 pub mod pad;
 pub mod pose;

@@ -4015,6 +4015,30 @@ impl Game {
         }
     }
 
+    /// The game's name as the loading screen shows it: the bundled game's, else the world's.
+    pub fn game_name(&self) -> String {
+        self.title
+            .clone()
+            .unwrap_or_else(|| self.session().current_world().name.clone())
+    }
+
+    /// The world's files for the view given so far and still being read, counted in the
+    /// reader's jobs: the loading screen's `files` stage ([`crate::loading`]). The browser
+    /// is handed its files and reads none: `(0, 0)`.
+    pub fn assets_progress(&self) -> (u64, u64) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            (self.reader.given(), self.reader.outstanding())
+        }
+        #[cfg(target_arch = "wasm32")]
+        (0, 0)
+    }
+
+    /// Where a join of a session stands, for the loading screen ([`crate::loading`]).
+    pub fn joining(&self) -> Option<crate::loading::Joining> {
+        self.net.joining()
+    }
+
     /// What the page shows of the network session (`window.__gcNet`, for a test or a tool
     /// that reads the page): the window's role, the character it plays and where, and the
     /// tick. `Null` in no session.

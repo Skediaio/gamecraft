@@ -552,6 +552,7 @@ impl Host {
             debug_shapes: Default::default(),
             ui: None,
             menu: None,
+            loading: None,
             look: None,
         };
         // A revision of its own per file: the renderer syncs this world, not the open one.

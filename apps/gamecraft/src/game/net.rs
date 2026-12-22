@@ -271,6 +271,27 @@ impl Net {
         }
     }
 
+    /// Where a join stands for the loading screen ([`crate::loading`]): connecting, seated
+    /// without the server's first state yet, or refused with why; `None` when the window is
+    /// not joining (joined and playing, or no session).
+    pub(crate) fn joining(&self) -> Option<crate::loading::Joining> {
+        match &*self.state.borrow() {
+            State::Joined(joined) => match joined.client.state() {
+                ClientState::Connecting => Some(crate::loading::Joining::Connecting),
+                ClientState::Seated if joined.clock_seen.is_none() => {
+                    Some(crate::loading::Joining::Receiving)
+                }
+                ClientState::Seated => None,
+                ClientState::Refused => Some(crate::loading::Joining::Failed(format!(
+                    "The session at {} refused this window: {}.",
+                    joined.url,
+                    joined.client.refusal().unwrap_or("it gave no reason")
+                ))),
+            },
+            _ => None,
+        }
+    }
+
     /// The client's state, once the window joined.
     fn client(&self) -> Option<ClientState> {
         match &*self.state.borrow() {

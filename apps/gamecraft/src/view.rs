@@ -127,6 +127,14 @@ pub struct GameView {
     /// What the page was last told of the streamer (`window.__gcStream`).
     #[cfg(target_arch = "wasm32")]
     stream_told: Option<StreamKey>,
+    /// The loading going on ([`crate::loading`]): while it is, the frame does not bring the
+    /// scene level with the world.
+    pub(crate) loader: Option<crate::loading::Loader>,
+    /// The last loading, as it ended: what `view.loading` says after it.
+    pub(crate) last_loading: Option<crate::loading::Loader>,
+    /// The revision of the document whose failed loading was given up (Back): it is built
+    /// at once, as before.
+    pub(crate) given_up: Option<u64>,
 }
 
 impl GameView {
@@ -168,7 +176,26 @@ impl GameView {
             waited_ms: 0.0,
             #[cfg(target_arch = "wasm32")]
             stream_told: None,
+            loader: None,
+            last_loading: None,
+            given_up: None,
         }
+    }
+
+    /// The renderer, for what a frame of loading asks of it ([`crate::loading`]).
+    pub(crate) fn renderer_mut(&mut self) -> &mut WorldRenderer {
+        &mut self.renderer
+    }
+
+    /// The size the frames are drawn at, pixels.
+    pub fn size(&self) -> (u32, u32) {
+        self.renderer.size()
+    }
+
+    /// The interface's palette and text size in use: what a hit test of the loading screen's
+    /// Back button lays it out with.
+    pub fn theme(&self) -> gamecraft_render::theme::Theme {
+        *self.renderer.theme()
     }
 
     /// The game's frame ran `ticks` ticks and took `ms` milliseconds ([`Game::frame`]): the
@@ -559,6 +586,18 @@ impl GameView {
         Ok(self.told(fresh, scene_ms, clock))
     }
 
+    /// The cooked far levels and the kept plants of the open project: another folder (a
+    /// project opened through the control channel) is given to the renderer before the scene
+    /// is prepared or built.
+    pub(crate) fn take_far_cache(&mut self, game: &Game) {
+        let far_cache = far_level_cache(game);
+        if far_cache != self.far_cache {
+            self.far_cache = far_cache.clone();
+            self.renderer
+                .set_far_level_cache(far_level_files(far_cache));
+        }
+    }
+
     /// What a frame asks of `game` and hands the renderer before it is drawn or run: the
     /// camera the frame is seen through, the renderer's problems that are new since the
     /// frame before, and the clock of its two halves (the sync's milliseconds, when the rest
@@ -572,14 +611,7 @@ impl GameView {
         let frame_clock = Instant::now();
         *self.profile.stages() = Stages::default();
         let world = game.display_world();
-        // The cooked far levels of the open project: another folder (a project opened
-        // through the control channel) is given to the renderer before the scene is built.
-        let far_cache = far_level_cache(game);
-        if far_cache != self.far_cache {
-            self.far_cache = far_cache.clone();
-            self.renderer
-                .set_far_level_cache(far_level_files(far_cache));
-        }
+        self.take_far_cache(game);
         self.profile.stages().world = ms_since(frame_clock);
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
@@ -680,7 +712,13 @@ impl GameView {
             let eye = game.camera(f64::from(width) / f64::from(height)).position;
             self.renderer.set_view_point(eye);
         }
-        let problems = self.renderer.sync(&world, game.heights());
+        // While the window loads ([`crate::loading`]) the scene stays as it was: the
+        // preparation makes its plants in slices, and the frame after it builds.
+        let problems = if self.loader.is_some() {
+            self.problems.clone()
+        } else {
+            self.renderer.sync(&world, game.heights())
+        };
         {
             // The sync as the renderer timed it, and the part that built.
             let timings = self.renderer.last_timings();

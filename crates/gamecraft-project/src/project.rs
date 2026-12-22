@@ -100,6 +100,8 @@ pub struct PackInfo {
     pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
     /// The text of each menu file, as it was read, in the order of `menus`.
     pub menu_texts: Vec<String>,
+    /// The pack's loading screen files (`loading/<id>.json`), `(path, text)` as read.
+    pub loading: Vec<(String, String)>,
     /// The fonts its manifest names for its interface, checked ([`crate::fonts`]).
     pub fonts: Option<crate::fonts::Fonts>,
 }
@@ -351,6 +353,10 @@ pub struct PacksLayered {
     /// The menus of the packs under the engine's own, layered by id
     /// ([`Project::menu_catalog`] gives an open project's).
     pub menus: crate::menu::Catalog,
+    /// The loading screens of the packs under the engine's own, layered by id, with the
+    /// sentences of the files that could not be read ([`Project::loading_catalog`] gives an
+    /// open project's).
+    pub loading: crate::loading::Catalog,
 }
 
 /// The assets of the project whose root pack is `root`, without loading any world
@@ -389,6 +395,7 @@ pub fn pack_layer(
     // a menu and a screen there is).
     let mut hud = crate::hud::HudCatalog::default();
     let mut menus = crate::menu::Catalog::engine();
+    let mut loading = crate::loading::Catalog::engine();
     for id in &order {
         let (Some(source), Some(manifest)) = (packs.get(id), manifests.get(id)) else {
             continue;
@@ -404,6 +411,13 @@ pub fn pack_layer(
             .map(|(menu, _)| menu)
             .collect();
         menus.add_pack(id, &given);
+        let screens: Vec<(String, String)> = source
+            .files
+            .iter()
+            .filter(|(path, _)| path.starts_with(&format!("{}/", crate::loading::LOADING_DIR)))
+            .map(|(path, text)| (path.clone(), text.clone()))
+            .collect();
+        loading.add_pack(id, &screens);
     }
     hud.check_default("pack.json")?;
     menus.check_links()?;
@@ -433,6 +447,7 @@ pub fn pack_layer(
         locale,
         hud,
         menus,
+        loading,
     })
 }
 
@@ -626,6 +641,7 @@ impl Project {
                     graphs: p.graphs.clone(),
                     menus: p.menus.clone(),
                     menu_texts: p.menu_texts.clone(),
+                    loading: p.loading.clone(),
                     fonts: p.fonts.clone(),
                 })
                 .collect(),
@@ -751,6 +767,7 @@ impl Project {
                 graphs: BTreeMap::new(),
                 menus: Vec::new(),
                 menu_texts: Vec::new(),
+                loading: Vec::new(),
                 fonts: None,
             }],
             worlds: vec![world_name.to_string()],
@@ -998,6 +1015,18 @@ impl Project {
         }
         out.default = self.hud_catalog().default;
         out
+    }
+
+    /// The loading screens of every pack of the project under the engine's own `default`, in
+    /// load order: a later pack's screen of the same id replaces an earlier one's
+    /// (`docs/design/hud.md`, *Loading screens*). A file that cannot be read is a sentence of
+    /// the catalog's `problems`, and the screen before it stays.
+    pub fn loading_catalog(&self) -> crate::loading::Catalog {
+        let mut catalog = crate::loading::Catalog::engine();
+        for pack in &self.packs {
+            catalog.add_pack(&pack.manifest.id, &pack.loading);
+        }
+        catalog
     }
 
     /// The menus of every pack of the project under the engine's own (`start`, `pause`,
