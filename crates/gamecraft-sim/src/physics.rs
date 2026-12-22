@@ -1397,12 +1397,13 @@ pub struct Drive {
     pub max_torque_nm: f64,
 }
 
-/// How far an actuator's speed may sag below what the simulation asks of it before it counts
-/// as carrying a load, radians per second, and how far it must gain on its target in a tick
-/// to be gaining at all: half a degree a second. A servo's own sag under a load is that load
-/// over its damping ([`ACTUATOR_GAIN_PER_S`] times the chain's inertia), a few degrees a
-/// second for a laden arm, which the simulation estimates and asks on top
-/// (`actuators.rs`, `lag`); this is the floor under which nothing is asked.
+/// How far an actuator's speed sags below what the simulation asks of it under its whole
+/// limit, radians per second, by the spring's own numbers: it reaches its commanded speed to
+/// within this under no load, and this much short of it under its full torque. Half a degree
+/// a second. The solver's own step leaves the spring about eight times softer than that
+/// (measured 2026-12-21: a boom asking 6000 N·m to hold 4414 rests with 2.9 degrees a second
+/// asked, 4 under the whole limit), which is why the simulation keeps its own estimate of the
+/// droop (`actuators.rs`).
 pub const ACTUATOR_CREEP_RADPS: f64 = std::f64::consts::PI / 360.0;
 /// The same of a slider, metres per second: a millimetre a second.
 pub const ACTUATOR_CREEP_MPS: f64 = 0.001;
@@ -1425,9 +1426,8 @@ pub struct Actuator {
     pub limit: f64,
     /// How hard it holds the speed it is asked for against what it drives, newton-metres per
     /// radian per second (newtons per metre per second): the limit over
-    /// [`ACTUATOR_CREEP_RADPS`] ([`ACTUATOR_CREEP_MPS`]) until the simulation weighs the
-    /// chain and sets it so the row's impulse stays at `own * error`
-    /// ([`JointInertia::row_damping`], [`Physics::set_actuator_damping`]).
+    /// [`ACTUATOR_CREEP_RADPS`] ([`ACTUATOR_CREEP_MPS`]), so it gives its whole torque at
+    /// [`ACTUATOR_CREEP_RADPS`] of speed error and holds still to within a fraction of it.
     pub damping: f64,
 }
 
@@ -6338,69 +6338,14 @@ impl Physics {
         Ok(())
     }
 
-    /// How hard entity `id`'s actuator holds the speed it is asked for, newton-metres per
-    /// radian per second (newtons per metre per second): the damping of its motor, as it was
-    /// made ([`Actuator::damping`]) or as the simulation last set it
-    /// ([`Physics::set_actuator_damping`]). [`SimError::NoJoint`] without a joint in the
-    /// world.
-    pub fn actuator_damping(&self, id: EntityId) -> Result<f64, SimError> {
-        let handle = self.joints.get(&id).copied().ok_or(SimError::NoJoint(id))?;
-        let Some(joint) = self.world.impulse_joints.get(handle) else {
-            return Err(SimError::NoJoint(id));
-        };
-        let axis = self
-            .actuated
-            .get(&id)
-            .copied()
-            .ok_or(SimError::NoJoint(id))?;
-        joint
-            .data
-            .motor(axis)
-            .map(|motor| motor.damping)
-            .ok_or(SimError::NoJoint(id))
-    }
-
-    /// Sets how hard entity `id`'s actuator's row holds the speed it is asked for: `damping`
-    /// newton-metres per radian per second (newtons per metre per second), what the library
-    /// counts of the joint over a substep ([`JointInertia::row_damping`], from
-    /// [`Physics::joint_inertias`]), so the row's impulse stays at `own * error`. The joint
-    /// keeps its speed target and its limit; nothing is woken (a body asleep stays so until
-    /// its actuator is driven). Refused for an entity without an actuator and for a damping that
-    /// is not finite or is negative: nothing changes then.
-    pub fn set_actuator_damping(&mut self, id: EntityId, damping: f64) -> Result<(), SimError> {
-        if !damping.is_finite() || damping < 0.0 {
-            return Err(SimError::BadInput(format!(
-                "the damping asked of entity {id}'s actuator is {damping}; give a finite number from 0 up"
-            )));
-        }
-        let Some(axis) = self.actuated.get(&id).copied() else {
-            return if self.has_joint(id) {
-                Err(SimError::BadInput(format!(
-                    "entity {id}'s joint has no actuator to tune; give it one with joint.set"
-                )))
-            } else {
-                Err(SimError::NoJoint(id))
-            };
-        };
-        let handle = self.joints.get(&id).copied().ok_or(SimError::NoJoint(id))?;
-        let Some(joint) = self.world.impulse_joints.get_mut(handle, false) else {
-            return Err(SimError::NoJoint(id));
-        };
-        let speed = joint.data.motor(axis).map_or(0.0, |motor| motor.target_vel);
-        joint.data.set_motor_velocity(axis, speed, damping);
-        Ok(())
-    }
-
     /// Commands the speed of entity `id`'s actuator for the next step: `speed` radians per
     /// second about a hinge's axis, metres per second along a slider's, the joint entity's
-    /// relative to what holds it. The motor is a damper toward it with the damping it was
-    /// given ([`Physics::set_actuator_damping`]): it reaches the speed while what it drives
-    /// takes less than its limit ([`JointSpec`]'s `actuator`), sags below it by its load
-    /// over the damping while it carries one, and holds still at 0 under less. With `wake` the two bodies are
-    /// woken. The joint counts as modified: its staging is made again, so the simulation
-    /// asks only when the speed moved by more than [`ACTUATOR_BAND_RADPS`]. Refused for an
-    /// entity without a joint, for a joint without an actuator, and for a speed that is not
-    /// finite: nothing changes then.
+    /// relative to what holds it. The motor reaches it while what it drives takes less than
+    /// its limit ([`JointSpec`]'s `actuator`), and holds still at 0 under less. With `wake`
+    /// the two bodies are woken. The joint counts as modified: its staging is made again, so
+    /// the simulation asks only when the speed moved by more than [`ACTUATOR_BAND_RADPS`].
+    /// Refused for an entity without a joint, for a joint without an actuator, and for a
+    /// speed that is not finite: nothing changes then.
     pub fn drive_joint(&mut self, id: EntityId, speed: f64, wake: bool) -> Result<(), SimError> {
         let Some(axis) = self.actuated.get(&id).copied() else {
             return if self.has_joint(id) {
@@ -6487,194 +6432,6 @@ impl Physics {
             -motor.impulse / dt,
             motor.impulse.abs() >= most * (1.0 - 1.0e-9),
         ))
-    }
-
-    /// What the motor of entity `id`'s joint moves, about the joint's axis through its
-    /// anchor, as the last step left the bodies, on the two time scales of
-    /// [`JointInertia`]: the chain beyond the joint (`below` names its bodies, `id` among
-    /// them) and the bodies above it (`above`, from the joint's other body up to the top).
-    /// A hinge's in kilograms square metres, a slider's in kilograms. A body that cannot
-    /// move (the world's anchor) counts for nothing; a body the physics holds none for is
-    /// [`SimError::NoBody`], and a joint it holds none for [`SimError::NoJoint`].
-    pub fn joint_inertias(
-        &self,
-        id: EntityId,
-        below: &[EntityId],
-        above: &[EntityId],
-    ) -> Result<JointInertia, SimError> {
-        let handle = self.joints.get(&id).copied().ok_or(SimError::NoJoint(id))?;
-        let Some(joint) = self.world.impulse_joints.get(handle) else {
-            return Err(SimError::NoJoint(id));
-        };
-        let rotary = self
-            .actuated
-            .get(&id)
-            .is_some_and(|axis| *axis == JointAxis::AngX);
-        let (Some(first), Some(second)) = (
-            self.world.bodies.get(joint.body1()),
-            self.world.bodies.get(joint.body2()),
-        ) else {
-            return Err(SimError::NoJoint(id));
-        };
-        let world1 = library_pose(pose_of(first)) * joint.data.local_frame1;
-        let axis = world1.rotation.mul_vec3(Vector::X);
-        let point = world1.translation;
-        let mut inverse = inverse_about(first, axis, rotary) + inverse_about(second, axis, rotary);
-        if !inverse.is_finite() || inverse < 0.0 {
-            inverse = 0.0;
-        }
-        let own = if inverse > 0.0 {
-            1.0 / inverse
-        } else {
-            f64::INFINITY
-        };
-        let mut chain = 0.0;
-        for &part in below {
-            let body = self.body(part)?;
-            chain += inertia_about(body, axis, point, rotary);
-        }
-        if !chain.is_finite() || chain < 0.0 {
-            chain = 0.0;
-        }
-        let counter = self.series_above(above, axis, rotary)?;
-        let yields = self.pivots_above(above, axis, rotary)?;
-        Ok(JointInertia {
-            own,
-            yields,
-            effective: series(chain, yields),
-            chain,
-            counter,
-            long: series(chain, counter),
-        })
-    }
-
-    /// What the bodies `above` give way with about the world `axis` within a tick, each
-    /// about the anchor of its own joint whatever that joint's free axis (the top about its
-    /// centre), in series: infinite when none does. The solver runs one iteration a substep,
-    /// so the locked axes of a joint above give within the substep like a free pivot: a
-    /// boom's motor, turning its chain, back-drives the upper it is hinged to about the
-    /// ring under it before the ring's locked axes catch up. That is what the chain below
-    /// moves against from the first substep, with the chain itself taken as one piece.
-    fn pivots_above(
-        &self,
-        above: &[EntityId],
-        axis: Vector,
-        rotary: bool,
-    ) -> Result<f64, SimError> {
-        let mut yields = 0.0;
-        for (index, &part) in above.iter().enumerate() {
-            let body = self.body(part)?;
-            let pivot = match self.joints.get(&part).copied() {
-                Some(handle) => match self.world.impulse_joints.get(handle) {
-                    Some(joint) => match self.world.bodies.get(joint.body1()) {
-                        Some(owner) => {
-                            (library_pose(pose_of(owner)) * joint.data.local_frame1).translation
-                        }
-                        None => break,
-                    },
-                    None => break,
-                },
-                None if index + 1 == above.len() => body.center_of_mass(),
-                None => break,
-            };
-            let inertia = inertia_about(body, axis, pivot, rotary);
-            if inertia.is_finite() && inertia > 0.0 {
-                yields += 1.0 / inertia;
-            }
-        }
-        Ok(if yields > 0.0 && yields.is_finite() {
-            1.0 / yields
-        } else {
-            f64::INFINITY
-        })
-    }
-
-    /// What the bodies `above` give way with about the world `axis` (`rotary`: turns; else
-    /// slides), each about the anchor of its own joint, in series: infinite when nothing
-    /// does. A body gives only about a free axis of its joint parallel to this one
-    /// ([`gives_way`]); a joint with an actuator holds instead (the servo
-    /// keeps its angle over many ticks), and nothing above it gives either.
-    fn series_above(
-        &self,
-        above: &[EntityId],
-        axis: Vector,
-        rotary: bool,
-    ) -> Result<f64, SimError> {
-        let mut yields = 0.0;
-        for (index, &part) in above.iter().enumerate() {
-            let body = self.body(part)?;
-            let pivot = match self.joints.get(&part).copied() {
-                Some(handle) => {
-                    if self.actuated.contains_key(&part) {
-                        break;
-                    }
-                    match self.world.impulse_joints.get(handle) {
-                        Some(joint) => match self.world.bodies.get(joint.body1()) {
-                            Some(owner) => {
-                                let frame = library_pose(pose_of(owner)) * joint.data.local_frame1;
-                                if !gives_way(&joint.data, &frame, axis, rotary) {
-                                    break;
-                                }
-                                frame.translation
-                            }
-                            None => break,
-                        },
-                        None => break,
-                    }
-                }
-                // The top of the chain has no joint and turns about its centre, as a free
-                // body does.
-                None if index + 1 == above.len() => body.center_of_mass(),
-                None => break,
-            };
-            let inertia = inertia_about(body, axis, pivot, rotary);
-            if inertia.is_finite() && inertia > 0.0 {
-                yields += 1.0 / inertia;
-            }
-        }
-        Ok(if yields > 0.0 && yields.is_finite() {
-            1.0 / yields
-        } else {
-            f64::INFINITY
-        })
-    }
-
-    /// What the motor of entity `id`'s joint must push with to hold the chain beyond it,
-    /// the bodies `below` names, against gravity as the last step left the bodies,
-    /// newton-metres (newtons), in the way the entity is pushed with ([`Physics::actuation`]):
-    /// positive when the weight turns the joint the negative way, as a level boom's does.
-    /// Nothing of the chain can move: zero. A body the physics holds none for is
-    /// [`SimError::NoBody`], a joint it holds none for [`SimError::NoJoint`].
-    pub fn joint_gravity(&self, id: EntityId, below: &[EntityId]) -> Result<f64, SimError> {
-        let handle = self.joints.get(&id).copied().ok_or(SimError::NoJoint(id))?;
-        let Some(joint) = self.world.impulse_joints.get(handle) else {
-            return Err(SimError::NoJoint(id));
-        };
-        let Some(first) = self.world.bodies.get(joint.body1()) else {
-            return Err(SimError::NoJoint(id));
-        };
-        let world1 = library_pose(pose_of(first)) * joint.data.local_frame1;
-        let axis = world1.rotation.mul_vec3(Vector::X);
-        let point = world1.translation;
-        let rotary = self
-            .actuated
-            .get(&id)
-            .is_some_and(|axis| *axis == JointAxis::AngX);
-        let mut push = 0.0;
-        for &part in below {
-            let body = self.body(part)?;
-            let mass = body.mass();
-            if mass <= 0.0 || !body.is_dynamic() {
-                continue;
-            }
-            let weight = self.world.gravity * mass;
-            push += if rotary {
-                -(body.center_of_mass() - point).cross(weight).dot(axis)
-            } else {
-                -weight.dot(axis)
-            };
-        }
-        Ok(if push.is_finite() { push } else { 0.0 })
     }
 
     /// The joint of entity `id` as the last substep left it: what it measures and what it
@@ -7718,186 +7475,7 @@ fn unsupported_cast() -> SimError {
     )
 }
 
-/// How much of what is left of the speed a joint's chain closes on in a substep, by the
-/// servo's design: half. The motor's row gives `own * error` an iteration and the solver
-/// runs one iteration a substep, so the speed asked of the row is scaled by what makes the
-/// chain, counted as [`JointInertia::effective`] counts it, close this much of the way;
-/// over a tick's substeps that is seven tenths, and the servo settles in a tick or two.
-/// Never more than half (the row would overshoot a chain that follows less than its count)
-/// and not so little that a load's droop, which the servo's gain sets, grows beyond what
-/// the integral of the lack can follow.
-pub const SUBSTEP_GAIN: f64 = 0.5;
-
-/// The most the speed asked of an actuator's motor is scaled by ([`JointInertia::target_scale`]):
-/// a guard against a chain miscounted (a body the physics holds none for, a load the document
-/// does not weigh), for which the uncapped scale of a stick under a loaded bucket is about
-/// four (measured 2026-12-21 on the tool-dig excavator, where the cap also kept the arm
-/// calm while every joint was still counted whole).
-pub const TARGET_SCALE_MAX: f64 = 8.0;
-
-/// What a joint's motor moves, about the joint's own axis through its anchor, as the last
-/// step left the bodies ([`Physics::joint_inertias`]), on two time scales. Within a tick
-/// the chain below the joint turns with it as one piece against what gives way above it
-/// ([`JointInertia::effective`]), and the speed asked of the row is scaled by it
-/// ([`JointInertia::target_scale`]): more would overshoot what the row moves in a tick.
-/// Over many ticks the servos of the chain hold and nothing above gives but a free joint
-/// ([`JointInertia::long`]), often many times heavier, and the joint is brought in on a
-/// curve softer in proportion.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct JointInertia {
-    /// What the library counts of the joint: its two bodies, each about its own centre of
-    /// mass, as the solver weighs a motor's row (a turn of each about that centre, or a
-    /// slide of each). Kilograms square metres of a hinge, kilograms of a slider. Infinite
-    /// when neither body can move.
-    pub own: f64,
-    /// What gives way above the joint within a tick: the other body and every body above
-    /// it, each about the anchor of its own joint whatever its free axis ([`Physics::
-    /// joint_inertias`]'s `above`; the top one about its centre, as a free body), in
-    /// series. Infinite when nothing above gives.
-    pub yields: f64,
-    /// The chain below and what gives way above it within a tick, in series: what the
-    /// motor's row moves within a tick.
-    pub effective: f64,
-    /// What turns or slides with the joint over many ticks, taken as one piece about the
-    /// axis through the anchor: the body itself and every body jointed below it
-    /// ([`Physics::joint_inertias`]'s `below`), each where it stands. The same units.
-    pub chain: f64,
-    /// What gives way on the other side over many ticks: the other body and every body
-    /// above it that is on a free joint with a parallel axis (a joint with an actuator
-    /// holds), each about its own joint's anchor, in series. Infinite when nothing above
-    /// gives.
-    pub counter: f64,
-    /// The two in series: what the joint moves over many ticks.
-    pub long: f64,
-}
-
-impl JointInertia {
-    /// The damping that keeps the motor's row's impulse at `own * error`, newton-metres per
-    /// radian per second (newtons per metre per second): `own` over a substep. The library
-    /// solves a row by adding `own * (error - impulse / (substep * damping))` to its impulse,
-    /// so with this damping each iteration moves the impulse half of what is left of `own *
-    /// error`, whatever it started from, and a tick's substeps give three quarters of it
-    /// ([`ROW_REACH`]); with more damping (the limit over the creep, as an [`Actuator`] is
-    /// made) each iteration adds the same and the impulse keeps growing from one substep to
-    /// the next, by the warm start, until the chain it drives overshoots and the sign of the
-    /// error turns. Infinite when neither body can move.
-    pub fn row_damping(&self) -> f64 {
-        self.own * SUBSTEPS as f64 / DT
-    }
-
-    /// How much of the speed error the chain closes in a substep for each unit the row is
-    /// asked over its own count: `own / effective`. Zero when nothing can move.
-    pub fn share(&self) -> f64 {
-        let share = self.own / self.effective;
-        if share.is_finite() && share > 0.0 {
-            share.clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    }
-
-    /// How much the speed asked of the motor is scaled by so that the chain closes on
-    /// [`SUBSTEP_GAIN`] of what is left in a substep: the gain over the share. One for a
-    /// chain the library counts whole, more for one it undercounts, never more than
-    /// [`TARGET_SCALE_MAX`]; zero when nothing can move.
-    pub fn target_scale(&self) -> f64 {
-        let share = self.share();
-        if share <= 0.0 {
-            return 0.0;
-        }
-        (SUBSTEP_GAIN / share).min(TARGET_SCALE_MAX)
-    }
-}
-
-/// Two inertias in series, as a joint's chain and what yields above it are: what answers a
-/// torque with the sum of their yields. Zero when either is zero, the other when one is
-/// infinite.
-fn series(first: f64, second: f64) -> f64 {
-    if !first.is_finite() || first <= 0.0 {
-        return second;
-    }
-    if !second.is_finite() || second <= 0.0 {
-        return first;
-    }
-    1.0 / (1.0 / first + 1.0 / second)
-}
-
-/// How much of the speed it is asked an actuator's row gives over a tick, for a lack that
-/// stays: the row is solved one iteration a substep, each moving it half of what is left
-/// of its fixed point (`own * error`, the damping being `own` over a substep), and the
-/// library keeps the motor's impulse from one substep to the next only over the first two:
-/// three quarters (measured 2026-12-21 on the boom-on-a-slew rig: told 6.84 degrees a
-/// second, the row pushed with what 0.75 of that asks). What the motor is asked beyond the
-/// speed (the chain's weight, what it pushes against) is scaled by its inverse, so that
-/// carries exactly.
-pub const ROW_REACH: f64 = 0.75;
-
-/// Whether a body on the joint `joint` gives way, from `owner`'s pose, about the world
-/// `axis` that another joint's actuator turns things by (`rotary`: turns; else slides
-/// along): only about a free angular axis of its own that is parallel to that one. A body
-/// that slides, is fixed, or turns about another axis holds for it.
-fn gives_way(joint: &GenericJoint, frame: &LibraryPose, axis: Vector, rotary: bool) -> bool {
-    if !rotary {
-        // A push along the axis is met by every locked linear axis of the joint above;
-        // only a slider along the same line gives.
-        let free = JointAxesMask::LIN_AXES & !joint.locked_axes;
-        return [
-            (JointAxesMask::LIN_X, Vector::X),
-            (JointAxesMask::LIN_Y, Vector::Y),
-        ]
-        .into_iter()
-        .chain([(JointAxesMask::LIN_Z, Vector::Z)])
-        .any(|(flag, dir)| {
-            free.contains(flag) && frame.rotation.mul_vec3(dir).dot(axis).abs() > 0.99
-        });
-    }
-    let free = JointAxesMask::ANG_AXES & !joint.locked_axes;
-    if free == JointAxesMask::ANG_AXES {
-        return true;
-    }
-    [
-        (JointAxesMask::ANG_X, Vector::X),
-        (JointAxesMask::ANG_Y, Vector::Y),
-    ]
-    .into_iter()
-    .chain([(JointAxesMask::ANG_Z, Vector::Z)])
-    .any(|(flag, dir)| free.contains(flag) && frame.rotation.mul_vec3(dir).dot(axis).abs() > 0.99)
-}
-
-/// The share of `body` in the library's count of a joint about the world `axis`: the inverse
-/// of its inertia about the axis through its centre of mass (of its mass along the axis, for
-/// a slide), as the solver scales a motor's impulse. Nothing for a body that cannot move.
-fn inverse_about(body: &RigidBody, axis: Vector, rotary: bool) -> f64 {
-    if !body.is_dynamic() {
-        return 0.0;
-    }
-    let mprops = body.mass_properties();
-    if rotary {
-        axis.dot(mprops.effective_world_inv_inertia.mul_vec(axis))
-    } else {
-        let inverse = mprops.effective_inv_mass;
-        axis.x * axis.x * inverse.x + axis.y * axis.y * inverse.y + axis.z * axis.z * inverse.z
-    }
-}
-
-/// The inertia of `body` about the world `axis` through `point`: its mass times the square
-/// of its centre's distance from the axis plus its own inertia about its centre along the
-/// axis, for a turn; its mass, for a slide.
-fn inertia_about(body: &RigidBody, axis: Vector, point: Vector, rotary: bool) -> f64 {
-    let mass = body.mass();
-    if !rotary {
-        return mass;
-    }
-    let offset = body.center_of_mass() - point;
-    let aside = offset - axis * axis.dot(offset);
-    mass * aside.dot(aside)
-        + axis.dot(
-            body.mass_properties()
-                .effective_angular_inertia()
-                .mul_vec(axis),
-        )
-}
-
+/// The pose of a body, in the engine's terms.
 fn pose_of(body: &RigidBody) -> Pose {
     let position = body.translation();
     let rotation = body.rotation();
@@ -10240,9 +9818,8 @@ mod tests {
     #[test]
     fn an_actuator_holds_its_target_under_its_load() {
         // About z, 2000 N·m over a load of 981 N·m at the start: it raises the boom and holds
-        // it. The adapter alone: the simulation scales the motor's speed by the chain and
-        // asks the chain's weight on top (see `gamecraft_sim::actuators`), this loop does
-        // not, so the boom rests a little short.
+        // it. The adapter alone: the simulation adds its estimate of the droop (see
+        // `gamecraft_sim::actuators`), this loop does not, so the boom rests a little short.
         let mut physics = Physics::new();
         boom(
             &mut physics,

@@ -317,63 +317,6 @@ are named constants), rule 11 (the oracles: the closed-form arrival, the bucket'
 tick), rule 16 (the mechanism is general and on any joint; the machines are data), rule 17 (the
 picture from beside the arm was looked at).
 
-### 2026-12-21: An actuator holds under its load: the chain is counted, the motor's row is bounded, and the load is asked on top of the speed
-
-Two defects of the day before (the tool-dig excavator, `tests/it/actuator_hold.rs`): a stick
-ordered on under a laden bucket swung up to 25 degrees past its order, and with the boom
-moving alone crept 16 degrees short. Both came from the library's motor row counting the two
-bodies of its own joint only, each about its centre, and from how the servo was built on it:
-a stiff damper (the limit over the creep) whose impulse grew from one substep to the next by
-the warm start, and a running estimate of the speed lacked that was added to the speed asked.
-The brief offered two ways (`briefs/2026-12-11/actuators.md`): count the chain's effective
-inertia, or drive a position target with a speed limit and a deceleration ramp. The
-orchestrator took the first, with the load fed forward; the ramp and the curve of 2026-12-21
-stay.
-
-- **The row's damping** is `own / substep` (`JointInertia::row_damping`): the impulse's fixed
-  point is `own × error` and each of a tick's four substeps moves half of what is left, so the
-  row gives three quarters of it over a tick (`ROW_REACH`) and nothing accumulates. With the
-  limit over the creep it rang on every chain lighter than 1250 kg·m² for 150 kN·m.
-- **The chain** is weighed every tick (`Physics::joint_inertias`): the bodies below the joint
-  as one piece, what gives way above within a tick (every body about its own joint's anchor: at
-  one iteration a substep a locked axis gives like a pivot), in series (`effective`); and the
-  same over many ticks (`long`, nothing above giving but a free joint). The speed asked of the
-  row is scaled by `0.5 × effective / own`, at most 8 (`SUBSTEP_GAIN`, `TARGET_SCALE_MAX`), so
-  the chain closes three quarters of what it lacks in a tick, laden or empty.
-- **The load** is asked on top of the speed, each as the speed the motor sags by under it:
-  the chain's weight (`Physics::joint_gravity`) and the integral of the speed lacked
-  (`Kept::push`: a tenth of what the row gives for the lack a tick in, four times that out
-  when the joint goes faster than asked, kept at the limit). The integral is in the state hash
-  in the place of the droop estimate.
-- **The curve** closes on the target in `APPROACH_TICKS × sqrt(long / effective)` ticks
-  (`Kept::approach`): the row's gain is bounded by what it moves in a tick, so the loop is
-  damped in proportion; 6 ticks for a boom on a slew, 36 for the tool-dig boom.
-- **Way round.** A hinge more than half a turn from its order goes the way that reaches it:
-  inside its limits when they are narrower than a turn, the shorter way when it has none, and
-  the positive way within a hundredth of a degree of half a turn (`WAY_TIE_DEG`: the solver
-  rests a hinge at -90.0004).
-- **Measured** (2026-12-21). The stick holds within 0.5 degrees while the boom lifts under
-  the laden bucket and for two seconds after; within 0.5 through the dig; within 1 degree as
-  the boom tears the bucket out of its ridge, the boom within a degree of its order; a stick
-  ordered 60 to 100 under the load ends within 0.5 and never passes by more than one. Every
-  actuator test of 2026-12-20 and 2026-12-21 stands unchanged. Rejected the same day, each
-  measured: a flat scale for every joint (the bucket's row shakes the arm from 4), the chain
-  counted whole with nothing above giving (the tool-dig boom at scale 8: its speed reads
-  ±150 degrees a second while it moves 30), the integral at half the row's give (half a degree
-  every 45 ticks), an estimate of the load fed from the motor's own output (settles where the
-  output equals the load and the joint never picks up its curve), and a lower integral gain
-  with the curve unsoftened (the lift's overshoot of 1.9 degrees becomes a swing of 3, then 5,
-  every 80 ticks). The hydraulics and tool-dig pins moved and were re-pinned in one commit.
-- **The cost.** A heavy chain comes in more slowly (36 ticks of time constant for the
-  tool-dig boom against 6 for a boom on a slew), and the motor is told again when the load's
-  estimate moves its target by more than the band, not only when the order does.
-
-Why: rule 3 (the integral is state and hashed; the rest follows from the bodies), rule 11 (the
-oracles: the stick's angle read every tick through a lift, a dig and a release), rule 18 (the
-chain is weighed from the bodies the solver already holds; no extra iteration), rule 19 (all of
-it in the adapter's `joint_inertias` and the simulation's `actuators`; the library is
-unchanged).
-
 ### 2026-12-20: A round meets the trunk of a plant that has a `health` component; every other plant stays as it was
 
 The felling events left it open whether a round should meet a standing tree's trunk: the

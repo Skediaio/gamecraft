@@ -4838,58 +4838,53 @@ const HYDRAULICS_HASHES: usize = 45;
 /// The native hashes of the hydraulics scene (`hydraulics`), pinned 2026-12-21 with the
 /// scene: an excavator's slewing ring, boom, stick and bucket, a dumper's bed, a loader's
 /// arms and shovel, a dozer's blade arm and a crane's jib, driven by `sim.input`'s `targets`
-/// on joints whose actuators ramp their speed (half a second to it). Re-pinned the same day
-/// for the actuator hold (`docs/design/physics.md`, *Actuators*, the motor): every joint now
-/// scales its motor's speed by the chain it drives and asks the chain's weight and what it
-/// lacks on top, so every pose after the first order is another by a fraction of a degree;
-/// the scene's oracles (the crate tipped, lifted, raised, the blade lifted, the jib stalled)
-/// all stand.
+/// on joints whose actuators ramp their speed (half a second to it).
 const HYDRAULICS_PINS: [&str; HYDRAULICS_HASHES] = [
     "69bc48b374f96927",
-    "b95883afc91ec09d",
-    "f57b94a73adb90b0",
-    "059e8aac99378f29",
-    "bf9fb9d782b63038",
-    "7236d86075ab1a0c",
-    "9b629e709b4aa8b1",
-    "9b310ac4dfa56ae1",
-    "f80e97a446dd50b9",
-    "20d7454d83b18e2d",
-    "b029a67c2143d63a",
-    "00835494ce430300",
-    "ab4bf6f1b4b42aaa",
-    "45f3e1cbb569c9fb",
-    "f1bcbe57739a7b10",
-    "f08bcb89db3beddf",
-    "f08bcb89db3beddf",
-    "7908fef73221515b",
-    "fc4129e4098ee4db",
-    "fc4129e4098ee4db",
-    "585ffe9e3c5c29df",
-    "332ecebb18fa7ec7",
-    "83b1c2fc15f03766",
-    "9c9c261e44b4ad7b",
-    "9c9c261e44b4ad7b",
-    "b8f4819477f6bbab",
-    "17ffa1bed85d4da4",
-    "eb2b2da74ba2efbe",
-    "3c94bef7b5958680",
-    "bffeb52096e92720",
-    "bffeb52096e92720",
-    "bd445faeefcdf928",
-    "5631cad79aa2e6de",
-    "19421eb6e3a545c5",
-    "5fd010dfaabc4e16",
-    "5fd010dfaabc4e16",
-    "659694166ad08a13",
-    "af9d5484607db42e",
-    "33348f478185e3ab",
-    "42cd35f8c5fc9c70",
-    "42cd35f8c5fc9c70",
-    "76df1fae837a87e4",
-    "d24b6dee3b5941c6",
-    "d24b6dee3b5941c6",
-    "ef6b9c9a5d7a9f7d",
+    "f2d297a1f5c90e6e",
+    "13fe8deeddc282b3",
+    "a5ba42e7ed19df34",
+    "6fc43e07593db3a3",
+    "78f529b5b71acb0a",
+    "796aafc30c7ccc81",
+    "0ee7aa3fcb6aa02d",
+    "f5cc9763296a735d",
+    "49a7e513b7958d36",
+    "e5539f9ea752bc89",
+    "2ddebfcf765b6203",
+    "e6d931112e6736e1",
+    "ee028084451ef38a",
+    "949f3d605cbc0b57",
+    "0d98872eb1770347",
+    "0d98872eb1770347",
+    "018b620580127893",
+    "f7b769dff5d7c1d4",
+    "f7b769dff5d7c1d4",
+    "7a0ea416e165bf78",
+    "3d9a5687606faffe",
+    "0ecb6321ee7f8e2f",
+    "68bb9c72a53f6b35",
+    "68bb9c72a53f6b35",
+    "4da9e8d0c8a04105",
+    "7e3ea2e9a4f06774",
+    "adc6b7ce219d088c",
+    "1e42a8b2b3cf7e9a",
+    "bad1f143d4c027a8",
+    "bad1f143d4c027a8",
+    "ca84011c5b0c5d90",
+    "d8d018231bfd4ef1",
+    "505cd04d6b8d5abc",
+    "4aa3883936e321b6",
+    "4aa3883936e321b6",
+    "abe5d7581f2f5bdf",
+    "6621de72f008869a",
+    "758874593f96d7b3",
+    "3d7ac43be7c182a9",
+    "3d7ac43be7c182a9",
+    "bfc5c5f0fdca5d65",
+    "22d1045e38f0af4f",
+    "22d1045e38f0af4f",
+    "9741e173ab3cda3d",
 ];
 
 /// The hydraulics scene (`hydraulics`, `docs/design/physics.md`, *Actuators*). The scenario
@@ -4958,10 +4953,7 @@ fn the_hydraulics_scene_hashes_are_pinned() {
 /// that nothing is cut on the way down, that the dig fills the bucket without a stall, that
 /// the boom's hinge reads the load, that the lift and the swing keep it and that the dump
 /// sets down what was carried, with the layer in balance and a heap where the bucket let go
-/// (a failure there is `outcome`'s); here the bits are pinned. Re-pinned 2026-12-21 for the
-/// actuator hold (`docs/design/physics.md`, *Actuators*, the motor): the stick now holds its
-/// angle under the laden bucket within half a degree where it crept short, so every pose
-/// after the dig is another by a fraction of a degree; the outcome's oracles all stand.
+/// (a failure there is `outcome`'s); here the bits are pinned.
 #[test]
 fn the_tool_dig_scene_hashes_are_pinned() {
     let o = outcome("tool-dig");

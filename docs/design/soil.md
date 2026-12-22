@@ -603,8 +603,7 @@ for every body in id order (*Bodies that carry*):
     capacity as a ridge (`TOOL_FULL_PUSH_SHARE`); a way that asks more is cut by that share
     of its depth. A full bucket whose way goes on into the ground and would push more is
     held: it cannot carry the ridge, and cuts nothing. Its drives are not told to hold, as
-    they are against rock: the ground is not what stops it, and an actuator told to hold
-    against what it carries sprang back 11° in ten ticks. One that rises out of the ground is cut to
+    they are against rock: the ground is not what stops it. One that rises out of the ground is cut to
     the tenth and never held in its trench.
   - *Ground kept off other bodies.* A body that stands on its own (a dynamic body with a
     shape no joint holds: a chassis, an undercarriage, a vehicle on its wheels, a crate)
@@ -630,8 +629,7 @@ for every body in id order (*Bodies that carry*):
   creeps the undercarriage about a centimetre a bucket), no joint travels faster than twice
   its drive in ten ticks, and the layer's cut less its fill is what the bucket and the truck
   hold. Its bucket meets nothing: on cells twice its width its cut is its contact with the
-  ground. Before this, the scene threw the undercarriage 11 cm up in the first curl, with
-  the actuator's hold (`design/physics.md`, *Actuators*) or without it.
+  ground. Before this, the scene threw the undercarriage 11 cm up in the first curl.
 - **Dumping.** A bucket tilted past its dump angle puts a thirtieth of its load down each
   tick for half a second, under its opening, as that tick's share of the cone of the whole
   dump at the soil's angle of repose (`World::soil_pour_heap`, *Bodies that carry*, since

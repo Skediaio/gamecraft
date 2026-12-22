@@ -932,58 +932,18 @@ speed of the document or an actuator that goes where input sends it.
   a 100 kg bucket was at full speed in a tick and a crate on it was thrown when the arm's
   joints were ordered together (the `hydraulics` scene, 2026-12-20); two joints with the same
   speed and acceleration ordered together now move alike from the first tick, and a bucket
-  counter-rotating against its boom stays level.
-  **The motor** (2026-12-21). The library's motor is force-based on the joint's axis, a damper
-  toward the speed asked with the actuator's limit as its maximum; its row counts the joint's
-  two bodies only, each about its own centre, and is solved once a substep. Four things follow.
-  (1) *Damping.* Made with the limit over the creep speed (half a degree a second), as it was
-  until 2026-12-21, each iteration adds the same `own × error` to its impulse and the warm
-  start carries that from one substep to the next, so the impulse grows until the chain
-  overshoots and the error turns: on every chain lighter than `limit × substep / (2 × creep)`
-  (1250 kg·m² for 150 kN·m) the row rang, ±200 degrees a second on the tool-dig stick and
-  bucket while they held still. The simulation now sets the damping to `own / substep`
-  (`JointInertia::row_damping`): the impulse's fixed point is `own × error`, each iteration
-  moves half of what is left, and a tick's substeps give three quarters of it (`ROW_REACH`).
-  (2) *The chain.* `own` is a thirtieth of what a laden stick answers with, so asked its speed
-  unscaled the joint got a thirtieth of it a tick: the stick of the tool-dig scene crept 16
-  degrees short of its order while only the boom moved. Each tick the simulation weighs the
-  chain (`Physics::joint_inertias`): the bodies below the joint as one piece about the anchor
-  (`chain`), what gives way above it within a tick (`yields`: every body above about its own
-  joint's anchor, whatever that joint's free axis, because at one iteration a substep a locked
-  axis gives like a pivot does), the two in series (`effective`); and the same over many ticks
-  (`long`: nothing above gives but a free joint, since a joint with an actuator holds). The
-  speed asked of the row is scaled by `0.5 × effective / own` (`SUBSTEP_GAIN`, at most 8:
-  `JointInertia::target_scale`), so the chain closes half of what is left in a substep and
-  three quarters in a tick, laden or empty. A flat scale for every joint rang (the bucket's
-  row, asked four times its lack, shook the arm), and so did the chain counted whole, with
-  nothing above giving (19 700 kg·m² for the tool-dig boom, scale 8): the boom's speed read
-  ±150 degrees a second while it moved 30, its motor saturating each way. What the row moves
-  in a tick is bounded by what follows it in a tick, and the stick below a boom follows only
-  as fast as its own servo makes it. (3) *What it carries.* A damper sags under a load by the
-  load over its damping, tens of degrees a second here, so the load is asked on top of the
-  speed instead of left to the speed to sag for: the chain's weight (`Physics::joint_gravity`,
-  from the bodies as the step left them) and the integral of the speed it lacked (`Kept::push`:
-  a tenth of what the row gives for that lack each tick, four times that out again when the
-  joint goes faster than asked, kept while the motor is at its limit and the lack pushes on),
-  each as the speed the motor sags by under it, over `ROW_REACH`. So a stick holds its angle
-  under a laden bucket from the first tick while the boom lifts (within 0.5 degrees, the
-  tool-dig excavator, `tests/it/actuator_hold.rs`), a joint the soil slows pushes harder until
-  it moves or reaches its limit (and is then stalled, after 15 ticks without gaining), and
-  when the soil lets go the integral comes out four times faster than it went in: the boom
-  that tears its bucket out of the ridge it pushed ends within a degree of its order and the
-  stick within one of its angle. Two other forms were tried the same day: an integral at half
-  the row's give rang with the chain's own answer (half a degree every 45 ticks on the stick),
-  and an estimate fed from the motor's own output settled where that output equalled the load,
-  whatever the speed lacked, so the joint never picked up its curve. (4) *The curve.* The
-  row's gain is set by what it moves within a tick and cannot be raised, so the loop that
-  closes on the target is damped in proportion: a boom whose chain over many ticks is 36 times
-  what its row moves in a tick (`long / effective`) rings on it, overshooting by 37 % of the
-  last stretch of its approach (measured: 1.9 degrees), and with the integral feeding it swings
-  3 degrees, then 5, every 80 ticks. Its curve's time constant is therefore
-  `APPROACH_TICKS × sqrt(long / effective)` (`Kept::approach`: 6 ticks for a boom on a slew,
-  36 for the tool-dig boom), and it arrives within 0.2 degrees. At the target the motor carries
-  the load without saturating (the drift oracle: less than 0.1 degree in 3 s under 43 % of the
-  limit); above the limit the motor
+  counter-rotating against its boom stays level. The library's motor is force-based on the joint's axis
+  with that speed as its target and the actuator's limit as its maximum; its damping is the
+  limit over a *creep speed* (half a degree a second for a hinge, a millimetre a second for a
+  slider), so it gives its whole torque at that much speed error. The motor is a spring on the
+  speed error with a finite gain (about a hundred times the inertia it drives, in newton-metres
+  per radian per second), so under a load the joint trails the speed it is asked by the load
+  over that gain: about 4 degrees a second of 30 under half the limit. The simulation measures
+  that droop each tick (what was asked, less what moved) and adds its running estimate to
+  every speed it asks from then on, so the actuator moves at its speed and rests at its target
+  whatever it carries; stalled, nothing can be told and the estimate drains. At the target the
+  speed asked is the droop alone, and the motor carries the load without saturating (the drift
+  oracle: less than 0.1 degree in 3 s under 43 % of the limit); above the limit the motor
   saturates and the load has its way. `stalled` is read once it has pushed at its limit for 15
   ticks in a row (a quarter of a second) without gaining a creep's worth on its target: a
   heavy swing that is still coming up to speed under all it has comes closer every tick and
@@ -1016,8 +976,8 @@ speed of the document or an actuator that goes where input sends it.
   one take-over to the next while the joint keeps its actuator, going where it was going; a
   joint that loses it forgets its target and its axes; `joint.set` that keeps the actuator
   keeps the target. The axes of a body are kept while their actuators are.
-- **The hash.** What an actuator keeps (its target, the speed last asked, what it pushes with
-  beyond the chain's weight, its stall count, what it showed of its braking) is in the state hash under a mark of its
+- **The hash.** What an actuator keeps (its target, the speed last asked, its droop estimate,
+  its stall count, what it showed of its braking) is in the state hash under a mark of its
   own, written only while there is one, and the axes only
   while any is on: every pinned hash of a world without actuators stayed. The load it pushes
   with is not hashed: it follows from the poses and the targets, which are.
@@ -1058,17 +1018,7 @@ speed of the document or an actuator that goes where input sends it.
   an axis moves the target at the speed and it is kept where it is let go; a chain hangs from
   its top; a take-over keeps and forgets; the hash, the refusals by name, a seat's controls
   through its occupant's actions, and the assembly's weights. `gamecraft-engine`'s
-  `tests/it/actuators.rs`: the same through the commands. `gamecraft-sim`'s
-  `tests/it/actuator_hold.rs` (2026-12-21): the tool-dig excavator's stick, holding its angle
-  under a laden bucket, stays within 0.5 degrees of it while the boom alone lifts and for two
-  seconds after (before: it crept 16 degrees short), within 0.5 while it is ordered in under
-  the laden bucket through the dig, and within 1 degree while the boom lifts the bucket out
-  through the ridge it pushed, the boom ending within a degree of its order (before: the stick
-  swung 25 degrees past); a stick ordered on from 60 to 100 under the load ends within 0.5
-  degrees and never passes it by more than one; a slider at nine tenths of its limit reaches
-  its target and holds it; a hinge 180 degrees from its order goes the way that reaches it,
-  inside its limits when it has them and the shorter way when it has none (before: it took the
-  wrong way to its limit). The dumper of
+  `tests/it/actuators.rs`: the same through the commands. The dumper of
   `gamecraft-wasmcheck`'s `hydraulics` scene tips a crate out at `tan phi = mu`, and states
   the slope that would tip the dumper backwards from its centre of mass before the bed rises
   and with it up: the raised, loaded bed brings it down by more than half a degree. The
@@ -1089,15 +1039,9 @@ speed of the document or an actuator that goes where input sends it.
   (fixed) joint does not come up to speed: a 150 kg arm with a 400 kg blade bolted to its
   end stands still under 20 000 N·m, the motor unsaturated (measured 2026-12-20,
   `gamecraft-sim`'s physics tests, the dozer of the `hydraulics` scene before its blade was
-  welded into its arm). The chain count of 2026-12-21 does not lift it: the pair is weighed
-  as one piece, so the arm's speed is scaled for both, and at one iteration a substep the
-  fixed joint's locked rows give within the substep like a pivot, so the blade does not
-  follow the arm within a tick and the arm, over-driven, rings against it (measured
-  2026-12-21: a 150 kg arm with a 400 kg blade bolted to its end, 20 000 N·m under 15 000,
-  at its limit from the third tick and 5 degrees up after thirty, then sinking). Weld the
-  pair into one body, or hang the load on a hinge, as a real bucket or shovel hangs; whether
-  the solver can count what is bolted behind a joint is the library's question
-  (`docs/decisions.md`).
+  welded into its arm). Weld the pair into one body, or hang the load on a hinge, as a real
+  bucket or shovel hangs; whether the solver can count what is bolted behind a joint is the
+  library's question (`docs/decisions.md`).
 
 ### Tools on bodies (2026-12-21)
 
@@ -1173,17 +1117,13 @@ bodies are stepped.
   bucket on a slider under a boom's end was 1.68 m away after one tick, the same with its box
   5 cm under the surface); the same box 5 cm up is (a world-anchored slider on the same box
   is, buried or not). The excavator's bucket hangs clear of the ground it cuts by the length
-  of its teeth. Until 2026-12-21 a stick ordered in under a laden bucket swung up to 25
-  degrees past its target and, with the boom moving alone, crept 16 degrees short (the motor
-  counted only its own joint's two bodies); with the chain counted and the load asked on top
-  of the speed (*Actuators*, the motor) it stays within half a degree, and within one as the
-  boom tears the bucket out of its ridge (`actuator_hold.rs`). At the end of a curl a bucket's
-  hinge met the friction of its edge scraping the floor it had just cut, and its actuator,
-  pushing harder against it, swung 2 degrees past its target (hence the clearance a moving
-  tool cuts under what is in the ground; with the hold the push comes out four times faster
-  than it went in once the friction lets go). A boom told to lift a bucket that is held in
-  the ground must not be told to hold with it: a drive pulling back along the way is left
-  going.
+  of its teeth. A stick ordered in under a laden bucket swings up to 25 degrees past its
+  target and, with the boom, creeps 7 degrees short on its own (a motor counts only its own
+  joint's two bodies). At the end of a curl a bucket's hinge met the friction of its edge
+  scraping the floor it had just cut: the actuator's droop estimate grew and it swung 2
+  degrees past its target (hence the clearance a moving tool cuts under what is in the
+  ground). A boom told to lift a bucket that is held in the ground must not be told to hold
+  with it: a drive pulling back along the way is left going.
 
 ### Vehicles (2026-12-05; the wheel model of step 1, 2026-12-04)
 
