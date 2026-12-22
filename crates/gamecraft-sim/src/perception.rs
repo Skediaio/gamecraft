@@ -79,6 +79,14 @@
 //! What a behaviour knows of the enemy it sees builds up from this ([`crate::ai`]):
 //! [`sight_of`] says with how much visibility (the share the leaves and the water leave of the
 //! line it is seen by) an enemy is seen, which is how fast it is known.
+//!
+//! # Things
+//!
+//! Besides the characters there are the things a looker sees by their middle: the shapes, the
+//! zones, the interactables and the lights, and nothing else ([`thing_kind`]). Which entities
+//! they are is a list of the simulation ([`crate::Sim::things`]), made when the world is taken
+//! over as its characters are; whether a looker sees one is asked of the world when the
+//! question is put.
 
 use std::collections::BTreeMap;
 
@@ -361,6 +369,28 @@ pub(crate) fn best_line(s: &Sight, a: &Entity, b: &Entity) -> Option<SightLine> 
         visibility,
         under_water_m: best.under_water_m,
     })
+}
+
+/// The kind of a thing a looker sees by its middle besides the characters, `None` for what is
+/// left out: a shape, a zone, an interactable or a light, in that order when it is several,
+/// and no character: a character is seen as one, whatever else it has. What the simulation
+/// lists as its things ([`crate::Sim::things`]) and what the answer of who sees what calls
+/// them. A plant is not a thing of this list: what the leaves along a line leave of it is
+/// read where the line crosses them ([`crate::vegetation`]).
+pub fn thing_kind(e: &Entity) -> Option<&'static str> {
+    if e.character().is_some() {
+        None
+    } else if e.shape().is_some() {
+        Some("shape")
+    } else if e.zone().is_some() {
+        Some("zone")
+    } else if e.interactable().is_some() {
+        Some("interactable")
+    } else if e.light().is_some() {
+        Some("light")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

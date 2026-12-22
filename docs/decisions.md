@@ -6837,9 +6837,10 @@ it sixteen times, 1.59 s.
   it. The four walks of the hash are one.
 - **The game master's overview takes the characters from the bodies**, as step P's answers, messages
   and window do, and who each of them sees likewise: one private helper, no second list beside
-  `Sim::bodies`. `gm.sight`'s characters too; its "things" still walk the world once per call, and
-  while editing it still builds a simulation for one answer (until 2026-12-21, when the
-  session began to keep one between two changes of the document: see below).
+  `Sim::bodies`. `gm.sight`'s characters too; its "things" still walk the world once per call (until
+  2026-12-22, when they became a list of the simulation: see below), and while editing it still
+  builds a simulation for one answer (until 2026-12-21, when the session began to keep one between
+  two changes of the document: see below).
 - **The work is counted with step P's counter**: `a_tick_does_not_walk_the_world` and
   `gm_overview_does_not_walk_the_world` assert no walk for a hashed tick, a `sim.state` and an
   overview; `SpatialIndex::near_counted` says how many members a lookup looked at, and
@@ -12375,7 +12376,7 @@ once, and a world without a joint makes no walk at all).
   ten simulations and walked the world 390 times; now one build and 57 walks. In an optimized
   build on the build server, one sitting: 2.5 s a question to 52 ms, the first keeping its
   build. What is left of a question is its own two walks of the document (its characters and
-  its things).
+  its things), until 2026-12-22 (see below).
 - **Derived data**: never in the document, in a hash or in the journal, and whether anybody
   asks changes nothing. Kept in an `Arc`, so a copy of the session (a client's predictor,
   every tick) does not copy it; one at most, and never while a world plays.
@@ -12461,3 +12462,42 @@ thread).
 Why: rule 2 (what follows from the document is derived and rebuilt at will), rule 3 (nothing
 of it is hashed: no pinned hash moves), rule 4 (the answers are the sentences of before),
 rule 18 (the work is counted), rule 9 (kept in the session: no file, clock or thread).
+
+### 2026-12-22: `gm.sight` walks the world never: its characters are the bodies and its things a list of the simulation
+
+- **While editing a question still walked the world twice.** With one simulation of the
+  document kept between two changes, each question searched the document for its characters
+  (`characters_of`) and walked the kept simulation's world for its things: two walks, 52 ms a
+  question on the town. While playing the characters came from the bodies, but the things were
+  a walk of the running world per question too (the entry of 2026-11-27 left it so).
+- **The characters are the simulation's bodies in both modes** (`gm_cmds::bodies_of`, the
+  overview's helper while playing). A take-over gives every entity with a `character`
+  component a body (`gather`), in id order: the same entities, field for field, as a search of
+  the document gives. Proven through the session's kept simulation on a document with every
+  kind of character, on the example valley, after edits, undo and redo, and on the town
+  (`gm_cmds.rs`, `gm_sight_cost.rs`). One difference, which the answer does not read: a
+  character a kept run left seated has `character.seated` in the document, and the simulation
+  takes it off before it seats the body again; where the character stands and where it faces
+  are the seat's in both.
+- **The things are a list of the simulation** (`Sim::things`): the entities with a shape, a
+  zone, an interactable or a light and no `character` component (`perception::thing_kind`,
+  the rule the answer already used, now in the simulation beside the list). Gathered at every
+  take-over as the characters, the entities with health, the zones and the interactables are,
+  in id order, and the same after a change taken over for what it touched as after a whole
+  one. An item in a slot stays listed: that it has no place in the world is asked of the
+  world when the question is put. Never in the state hash, so no pinned hash moves.
+- **Counted, not timed.** On the town of `tick_walks.rs` (300 337 entities) ten questions
+  between two edits walked the world 57 times around one build (2 a question after the first);
+  now 39, the build alone. A question while playing walked the world once; now never
+  (`gm_sight_does_not_walk_the_world`). The pinned answers of `gm_sight_cost.rs` and the
+  hashes of the wasm scenarios do not move. Timed, in a release build on the build server on
+  a day other work ran there: 83 ms a question before (three other jobs of the pool running)
+  to 37 ms after (a one-minute load of 8 before and 23 after, on 32 cores); the first keeps
+  its build (2.5 s).
+- **What is left of a question** is its own work on the list: on the town it looks at 260 028
+  things for their distance. An index of the things by cell, as the spatial index is for what
+  a ray can meet, would leave it the few around the eye.
+
+Why: rule 18 (the work is counted), rule 4 (the answers are the sentences of before), rule 3
+(the list is derived and never hashed), rule 9 (kept in the simulation: no file, clock or
+thread).

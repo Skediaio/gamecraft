@@ -1,11 +1,12 @@
 //! The start of a simulation and the tick of the window's loop on a town of about 300 000
 //! entities: what each costs, and where the time goes.
 //!
-//! [`a_tick_does_not_walk_the_world`], [`gm_overview_does_not_walk_the_world`] and
+//! [`a_tick_does_not_walk_the_world`], [`gm_overview_does_not_walk_the_world`],
+//! [`gm_sight_does_not_walk_the_world`] and
 //! [`a_world_command_on_a_running_world_costs_what_it_changed`] are the work oracles (AGENTS.md
-//! rule 18), on a small town: they run with every test. The first two count walks of the world
+//! rule 18), on a small town: they run with every test. The first three count walks of the world
 //! with `gamecraft_world::entity_walks()` (a walk per tick cost 27 ms of each tick on the big
-//! town); the third counts the entities a take-over and a check look at, and the pieces of the
+//! town); the last counts the entities a take-over and a check look at, and the pieces of the
 //! static hash's text written again. [`timings_on_three_hundred_thousand_entities`] prints what
 //! the big town costs, part by part; the numbers are for the report and asserted nowhere (a
 //! shared build server's clock is not stable), so it is ignored, and they mean something in a
@@ -349,6 +350,69 @@ fn gm_overview_does_not_walk_the_world() {
     assert_eq!(characters[WALKERS]["id"], json!(mate));
     // The mate faces north and has the runner at its west: out of its view.
     assert_eq!(characters[WALKERS]["sees"], json!([]), "{overview}");
+}
+
+/// The work oracle for the game master's sight: `gm.sight` while playing takes the characters
+/// from the simulation's bodies, as the overview does, and the things it lists (the shapes,
+/// zones, interactables and lights) from a list of the simulation, so it walks the world never.
+/// A sight that searched the running world for its things walked it once per question.
+#[test]
+fn gm_sight_does_not_walk_the_world() {
+    let (world, walkers) = town(50, 10, 2);
+    let mut s = Session::new(world);
+    s.run("sim.start", &json!({})).unwrap();
+    run(&mut s, &walkers);
+    s.run("sim.step", &json!({"ticks": 10})).unwrap();
+    // The first runner runs east: its two gates are things it sees, by their kind; the switch
+    // it has passed is behind it, and the other runners are 700 m away, out of sight.
+    let before = gamecraft_world::entity_walks();
+    let sight = s.run("gm.sight", &json!({"from": walkers[0].0})).unwrap();
+    let walked = gamecraft_world::entity_walks() - before;
+    assert_eq!(
+        walked, 0,
+        "gm.sight while playing walked the world {walked} times"
+    );
+    assert_eq!(sight["from"], json!(walkers[0].0), "{sight}");
+    assert_eq!(sight["facing_deg"], json!(270.0), "{sight}");
+    let kind = |name: &str| {
+        sight["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .map(|e| e["kind"].clone())
+    };
+    assert_eq!(kind("Gate 0 at 4"), Some(json!("zone")), "{sight}");
+    assert_eq!(kind("Gate 0 at 14"), Some(json!("zone")), "{sight}");
+    assert_eq!(kind("Switch 0"), None, "{sight}");
+    assert_eq!(sight["characters"], json!([]), "{sight}");
+    // A character 3 m ahead of the runner is seen by it: from the bodies, and still no walk.
+    let at = sight["eye"].as_array().unwrap().clone();
+    let mate = s
+        .run(
+            "entity.add",
+            &json!({
+                "name": "Mate",
+                "position": [at[0].as_f64().unwrap() + 3.0, 0.0, at[2]],
+                "components": [{"type": "character"}],
+            }),
+        )
+        .unwrap();
+    let mate = mate["id"].as_u64().unwrap();
+    let before = gamecraft_world::entity_walks();
+    let sight = s.run("gm.sight", &json!({"from": walkers[0].0})).unwrap();
+    let walked = gamecraft_world::entity_walks() - before;
+    assert_eq!(
+        walked, 0,
+        "gm.sight with a character ahead walked the world {walked} times"
+    );
+    let seen: Vec<u64> = sight["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seen, vec![mate], "{sight}");
 }
 
 /// The work oracle for the game master: a World command on a running world is taken over for

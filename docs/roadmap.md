@@ -863,6 +863,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    where a door stands open, and it costs a simulation of the document after every change
    (1.2 to 2 s on that town). Found on the way: while editing, the document's queries meet a
    door that stands open where its closed pose is (`decisions.md`).
+   **A question walks the world never** (done 2026-12-22, `decisions.md`): the two walks a
+   question still made while editing (its characters from a search of the document, its
+   things from a walk of the kept simulation's world) and the one it made while playing (its
+   things) are gone: the characters are the simulation's bodies and the things a list of the
+   simulation (`Sim::things`), the same answers. Counted on the town: 57 walks for ten
+   questions (2 a question after the first) to 39, the build alone. In a release build on the
+   build server, with other work running there: 83 ms a question to 37 ms. What is left is
+   the list itself: 260 028 things looked at for their distance. Open: an index of the
+   things by cell.
 9. ~~**Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.~~
    Done 2026-11-26: VisionCraft's shadow filter (`Quality::shadow_filter`, pinned rev
    `41e92ca`): low and medium filter with 4 taps as before, high with 16 taps over 3 cm in the

@@ -18,7 +18,8 @@ use gamecraft_math::{Portable, yaw_forward, yaw_of};
 use gamecraft_sim::aim::aim_point;
 use gamecraft_sim::behaviour::{STANCE_TAG_PREFIX, team_of};
 use gamecraft_sim::perception::{
-    DEFAULT_FOV_DEG, DEFAULT_VIEW_RANGE_M, effective_range_m, light_factor, visibility_m,
+    DEFAULT_FOV_DEG, DEFAULT_VIEW_RANGE_M, effective_range_m, light_factor, thing_kind,
+    visibility_m,
 };
 use gamecraft_sim::stance::look_yaw_deg;
 use gamecraft_sim::{BrainState, Sim, Stretch, Walk, ray};
@@ -207,18 +208,25 @@ fn area(p: &Params<'_>) -> Result<Option<([f64; 2], f64)>, CommandError> {
     Ok(Some((near, radius)))
 }
 
+/// The characters of a simulation's world, in id order: its bodies ([`Sim::bodies`]), each
+/// entity looked up. The same entities a search of the world for its `character` components
+/// gives, in the same order, without walking a large world (AGENTS.md rule 18): what
+/// `gm.sight` iterates while playing and while editing (the session's kept simulation of the
+/// document, [`Session::perception_world`]).
+pub(crate) fn bodies_of(sim: &Sim) -> impl Iterator<Item = &Entity> + '_ {
+    sim.bodies()
+        .map(|(id, _)| id)
+        .filter_map(|id| sim.world().entity(id))
+}
+
 /// The characters of the world a session shows ([`Session::current_world`]), in id order:
-/// while playing the simulation's bodies ([`Sim::bodies`]), each entity looked up; a search
-/// of the document while editing. The same entities a search of the world gives, in the
-/// same order, without walking a large world for every answer of the game master (AGENTS.md
-/// rule 18).
+/// while playing the simulation's bodies ([`bodies_of`]); a search of the document while
+/// editing, for the answers that build no simulation (`gm.overview`). The same entities a
+/// search of the world gives, in the same order, without walking a large world for every
+/// answer of the game master while it plays (AGENTS.md rule 18).
 pub(crate) fn characters_of(session: &Session) -> Box<dyn Iterator<Item = &Entity> + '_> {
     match session.live() {
-        Some(sim) => Box::new(
-            sim.bodies()
-                .map(|(id, _)| id)
-                .filter_map(|id| sim.world().entity(id)),
-        ),
+        Some(sim) => Box::new(bodies_of(sim)),
         None => Box::new(
             session
                 .document()
@@ -543,27 +551,13 @@ fn sight_spec() -> CommandSpec {
     .query()
 }
 
-/// The kind of a thing `gm.sight` lists, `None` for what it leaves out.
-fn thing_kind(e: &Entity) -> Option<&'static str> {
-    if e.character().is_some() {
-        None
-    } else if e.shape().is_some() {
-        Some("shape")
-    } else if e.zone().is_some() {
-        Some("zone")
-    } else if e.interactable().is_some() {
-        Some("interactable")
-    } else if e.light().is_some() {
-        Some("light")
-    } else {
-        None
-    }
-}
-
 fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     // While nothing plays, the document as the simulation sees it, with its plants hiding as
     // they do while playing: the session keeps one simulation of the document from question to
-    // question, built again when the document changed (`Session::perception_world`).
+    // question, built again when the document changed (`Session::perception_world`). The
+    // question then reads what a running one reads: the simulation's bodies for the
+    // characters ([`bodies_of`]) and its list of things for the shapes, zones, interactables
+    // and lights ([`Sim::things`]), so it walks the world never.
     let kept;
     let sim = match session.live() {
         Some(sim) => sim,
@@ -598,7 +592,7 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     // does of one seated in a seat that says so (`Sim::eye`; `design/physics.md`, *Seats*).
     let eye = sim.eye(id).unwrap_or(me.position);
     let looking_deg = look_yaw_deg(me.rotation_y_deg, &posture);
-    let characters: Vec<Value> = characters_of(session)
+    let characters: Vec<Value> = bodies_of(sim)
         .filter(|o| o.id != id && sim.sees(id, o.id))
         .map(|o| {
             let theirs = team_of(o);
@@ -628,8 +622,9 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let forward = yaw_forward(looking_deg);
     let half = (fov / 2.0).to_radians().pcos();
     let mut things: Vec<(f64, &Entity, &str)> = Vec::new();
-    for o in world.entities() {
-        // An item in a slot has no place in the world: nobody sees it.
+    for o in sim.things() {
+        // An item in a slot has no place in the world: nobody sees it. The list keeps it; the
+        // world says so here.
         if world.is_stowed(o.id) {
             continue;
         }
@@ -1475,4 +1470,416 @@ pub(crate) fn no_walk_reason(session: &Session, entity: &Entity) -> Option<Strin
              in a straight line: {e}"
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_world::entity_walks;
+    use serde_json::{Value, json};
+
+    fn ok(s: &mut Session, c: &str, p: Value) -> Value {
+        s.run(c, &p).unwrap_or_else(|e| panic!("{c} {p}: {e}"))
+    }
+
+    /// A flat field of 256 m by day.
+    fn field(name: &str) -> Session {
+        let mut s = Session::new(World::new(name, 3));
+        ok(
+            &mut s,
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+        );
+        ok(
+            &mut s,
+            "environment.set",
+            json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+        );
+        s
+    }
+
+    fn add(s: &mut Session, name: &str, at: [f64; 2], components: Value) -> Value {
+        ok(
+            s,
+            "entity.add",
+            json!({"name": name, "at": at, "components": components}),
+        )
+    }
+
+    /// A document with every kind of character `gm.sight` reads a field of (health, down, a
+    /// launcher, tags with a team, a behaviour with a team and a stance, a character that is a
+    /// shape too, a prefab's character child), every kind of thing it lists (a solid shape, one
+    /// that blocks nothing, a zone, an interactable, a light, a prefab's shape child, an item in
+    /// a slot) and what it leaves out (a plant, a road, water, tags only, an entity without a
+    /// component, a container).
+    fn mixed() -> Session {
+        let mut s = field("mixed");
+        add(&mut s, "Plain", [0.0, 0.0], json!([{"type": "character"}]));
+        add(
+            &mut s,
+            "Hurt",
+            [1.0, 0.0],
+            json!([
+                {"type": "character"},
+                {"type": "health", "max": 100, "current": 0},
+            ]),
+        );
+        add(
+            &mut s,
+            "Armed",
+            [0.0, 10.0],
+            json!([
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "launcher"},
+                {"type": "tags", "tags": ["player", "team:blue"]},
+            ]),
+        );
+        ok(
+            &mut s,
+            "entity.add",
+            json!({"name": "Guard", "at": [0.0, -10.0], "rotation_y_deg": 180.0, "components": [
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "behaviour", "mode": "guard", "team": "red"},
+                {"type": "tags", "tags": ["team:red", "stance:crouch"]},
+            ]}),
+        );
+        add(
+            &mut s,
+            "Statue",
+            [2.0, 0.0],
+            json!([
+                {"type": "character"},
+                {"type": "shape", "kind": "box", "size": [1, 2, 1]},
+            ]),
+        );
+        ok(
+            &mut s,
+            "prefab.add",
+            json!({"id": "squad", "name": "Squad", "children": [
+                {"name": "Trooper", "offset": [1.0, 0.0, 0.0], "components": [
+                    {"type": "character"}]},
+            ]}),
+        );
+        ok(
+            &mut s,
+            "prefab.spawn",
+            json!({"prefab": "squad", "at": [10.0, 0.0]}),
+        );
+        add(
+            &mut s,
+            "Wall",
+            [3.0, 0.0],
+            json!([{"type": "shape", "kind": "box", "size": [1, 0.5, 1], "solid": true}]),
+        );
+        add(
+            &mut s,
+            "Mark",
+            [-3.0, 0.0],
+            json!([{"type": "shape", "kind": "sphere", "size": [0.5, 0.5, 0.5], "solid": false}]),
+        );
+        add(
+            &mut s,
+            "Yard",
+            [20.0, 0.0],
+            json!([{"type": "zone", "radius_m": 3.0}]),
+        );
+        add(
+            &mut s,
+            "Switch",
+            [0.0, 0.5],
+            json!([{"type": "interactable"}]),
+        );
+        add(&mut s, "Lamp", [0.0, 3.0], json!([{"type": "light"}]));
+        add(
+            &mut s,
+            "Oak",
+            [5.0, 5.0],
+            json!([{"type": "plant", "species": "quercus-robur"}]),
+        );
+        add(
+            &mut s,
+            "Road",
+            [0.0, 15.0],
+            json!([{"type": "road", "points": [[-5.0, 0.0], [5.0, 0.0]]}]),
+        );
+        add(
+            &mut s,
+            "Pond",
+            [-20.0, 0.0],
+            json!([{"type": "water", "level_m": 0.3, "outline": [
+                [-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]}]),
+        );
+        add(
+            &mut s,
+            "Sign",
+            [30.0, 0.0],
+            json!([{"type": "tags", "tags": ["sign"]}]),
+        );
+        add(&mut s, "Bare", [40.0, 0.0], json!([]));
+        add(
+            &mut s,
+            "Chest",
+            [-30.0, 0.0],
+            json!([{"type": "container", "slots": [{"name": "in"}]}]),
+        );
+        ok(
+            &mut s,
+            "prefab.add",
+            json!({"id": "torch", "name": "Torch", "components": [
+                {"type": "item"},
+                {"type": "shape", "kind": "cylinder", "size": [0.1, 0.4, 0.1]},
+            ]}),
+        );
+        ok(
+            &mut s,
+            "inventory.spawn",
+            json!({"prefab": "torch", "into": {"container": "Chest", "slot": "in"}}),
+        );
+        s
+    }
+
+    /// The car of `tests/it/seat_eye.rs`, with one seat: Low beside it and an enemy to the
+    /// north.
+    fn car() -> Session {
+        let mut s = field("seat");
+        ok(
+            &mut s,
+            "entity.add",
+            json!({"name": "Car", "at": [0, 20], "offset_m": 0.65, "components": [
+                {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+                {"type": "body"},
+                {"type": "vehicle", "wheels": [
+                    {"position": [-0.8, 0.0, -1.3], "steer": true},
+                    {"position": [0.8, 0.0, -1.3], "steer": true},
+                    {"position": [-0.8, 0.0, 1.3], "drive": true},
+                    {"position": [0.8, 0.0, 1.3], "drive": true}],
+                 "seats": [{"id": "low", "position": [-1.3, 0.1, -0.5],
+                            "exit": [-2.6, 0.0, -0.5], "cushion": [-1.3, 0.15, -0.4]}],
+                 "engine_force_n": 4000, "drag": 40},
+            ]}),
+        );
+        add(
+            &mut s,
+            "Low",
+            [-2.6, 19.5],
+            json!([{"type": "character"}, {"type": "tags", "tags": ["team:blue"]}]),
+        );
+        add(
+            &mut s,
+            "Enemy",
+            [0.0, 5.0],
+            json!([{"type": "character"}, {"type": "tags", "tags": ["team:red"]}]),
+        );
+        s
+    }
+
+    /// The paths of the leaves where `a` and `b` differ, under `path`.
+    fn leaves(a: &Value, b: &Value, path: &str, out: &mut Vec<String>) {
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) => {
+                for (key, value) in x {
+                    match y.get(key) {
+                        Some(other) => leaves(value, other, &format!("{path}{key}."), out),
+                        None => out.push(format!("{path}{key}")),
+                    }
+                }
+                for key in y.keys() {
+                    if !x.contains_key(key) {
+                        out.push(format!("{path}{key}"));
+                    }
+                }
+            }
+            (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+                for (i, (one, other)) in x.iter().zip(y).enumerate() {
+                    leaves(one, other, &format!("{path}{i}."), out);
+                }
+            }
+            _ if a == b => {}
+            _ => out.push(path.trim_end_matches('.').to_owned()),
+        }
+    }
+
+    /// The characters of the kept simulation of the document ([`Session::perception_world`])
+    /// are those [`characters_of`] finds in the document: the same ids in the same order. What
+    /// is given back is where the entities differ, field by field, each as `name (id): path`.
+    fn characters_differ(session: &Session, what: &str) -> Vec<String> {
+        let sim = session.perception_world().unwrap();
+        let searched: Vec<&Entity> = characters_of(session).collect();
+        let bodies: Vec<&Entity> = bodies_of(&sim).collect();
+        assert!(!searched.is_empty(), "{what}: no character to compare");
+        let ids = |list: &[&Entity]| list.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&bodies),
+            ids(&searched),
+            "{what}: the bodies of the simulation and a search of the document name other \
+             characters, or in another order"
+        );
+        let mut differences = Vec::new();
+        for (from_document, from_simulation) in searched.iter().zip(&bodies) {
+            let mut paths = Vec::new();
+            leaves(
+                &json!(from_document),
+                &json!(from_simulation),
+                "",
+                &mut paths,
+            );
+            for path in paths {
+                differences.push(format!(
+                    "{} ({}): {path}",
+                    from_document.name, from_document.id.0
+                ));
+            }
+        }
+        differences
+    }
+
+    /// `id` and kind of everything a looker sees in `entities`, in their order.
+    fn kinded<'a>(entities: impl Iterator<Item = &'a Entity>) -> Vec<(EntityId, &'static str)> {
+        entities
+            .filter_map(|e| thing_kind(e).map(|kind| (e.id, kind)))
+            .collect()
+    }
+
+    /// The things of the kept simulation of the document ([`Session::perception_world`]) are
+    /// what a search of the document gives, in id order and with the same kinds, and what a
+    /// search of the simulation's own world gives; reading the characters and the things walks
+    /// the world never; and the simulation is the one a host builds of the document and its
+    /// ground. How many things there are.
+    fn things_are_the_document_s(session: &Session, what: &str) -> usize {
+        let sim = session.perception_world().unwrap();
+        let listed = kinded(sim.things());
+        assert!(!listed.is_empty(), "{what}: no thing to compare");
+        assert_eq!(
+            listed,
+            kinded(session.document().entities()),
+            "{what}: the things of the document and those the simulation lists differ"
+        );
+        assert_eq!(
+            listed,
+            kinded(sim.world().entities()),
+            "{what}: what the simulation lists is not what a search of its world gives"
+        );
+        let characters = session
+            .document()
+            .entities()
+            .filter(|e| e.character().is_some())
+            .count();
+        let before = entity_walks();
+        let read = (bodies_of(&sim).count(), sim.things().count());
+        assert_eq!(
+            entity_walks() - before,
+            0,
+            "{what}: reading the characters and the things walked the world"
+        );
+        assert_eq!(read, (characters, listed.len()), "{what}: what was read");
+        let fresh = Sim::with_ground(session.document().clone(), session.current_ground()).unwrap();
+        assert_eq!(
+            *fresh.world(),
+            *sim.world(),
+            "{what}: a host's build of the document is not the simulation the session keeps"
+        );
+        listed.len()
+    }
+
+    /// While editing, `gm.sight` reads the session's kept simulation of the document: its
+    /// characters are what a search of the document gives, the same entities in the same order
+    /// and field for field, and its things likewise with their kinds. So the answer is the one
+    /// the search gave, on a document with every kind of each and on the example valley.
+    #[test]
+    fn the_kept_simulation_s_characters_and_things_are_the_document_s() {
+        let differences = characters_differ(&mixed(), "the mixed document");
+        assert!(differences.is_empty(), "{differences:#?}");
+        things_are_the_document_s(&mixed(), "the mixed document");
+        let valley = Session::new(crate::example_world());
+        let differences = characters_differ(&valley, "the example valley");
+        assert!(differences.is_empty(), "{differences:#?}");
+        things_are_the_document_s(&valley, "the example valley");
+        // An empty world: nothing of either.
+        let empty = Session::new(World::new("empty", 1));
+        let sim = empty.perception_world().unwrap();
+        assert_eq!(bodies_of(&sim).count(), 0);
+        assert_eq!(sim.things().count(), 0);
+    }
+
+    /// The kept simulation follows the document: after edits, after undo and after redo it is
+    /// again what a search of the document gives.
+    #[test]
+    fn the_kept_simulation_follows_the_document() {
+        let mut s = mixed();
+        let first = things_are_the_document_s(&s, "before the edits");
+        // A character moved, one that is a shape now, one gone and one added; a thing added
+        // and one gone.
+        ok(
+            &mut s,
+            "entity.set",
+            json!({"id": "Plain", "position": [4.0, 0.0, 4.0]}),
+        );
+        ok(
+            &mut s,
+            "entity.set_component",
+            json!({"id": "Plain", "component": {
+                "type": "shape", "kind": "box", "size": [0.5, 1.8, 0.5]}}),
+        );
+        ok(&mut s, "entity.remove", json!({"id": "Hurt"}));
+        add(
+            &mut s,
+            "Late",
+            [0.0, 30.0],
+            json!([{"type": "character"}, {"type": "health"}]),
+        );
+        add(&mut s, "Beacon", [0.0, -30.0], json!([{"type": "light"}]));
+        ok(&mut s, "entity.remove", json!({"id": "Yard"}));
+        let differences = characters_differ(&s, "after the edits");
+        assert!(differences.is_empty(), "{differences:#?}");
+        // A character that is a shape is a character still, so no thing came of it: the
+        // beacon came and the yard went.
+        let after = things_are_the_document_s(&s, "after the edits");
+        assert_eq!(after, first);
+        for _ in 0..6 {
+            s.undo().unwrap();
+        }
+        let differences = characters_differ(&s, "after undo");
+        assert!(differences.is_empty(), "{differences:#?}");
+        assert_eq!(things_are_the_document_s(&s, "after undo"), first);
+        for _ in 0..6 {
+            s.redo().unwrap();
+        }
+        let differences = characters_differ(&s, "after redo");
+        assert!(differences.is_empty(), "{differences:#?}");
+        assert_eq!(things_are_the_document_s(&s, "after redo"), after);
+    }
+
+    /// A kept run leaves a character in a seat, and the document says so. The simulation built
+    /// of that document takes the seat off the component (it is the run's, and the body is
+    /// seated again from it) and is otherwise the document, field for field: where it stands
+    /// and where it faces are the seat's in both.
+    #[test]
+    fn a_character_a_kept_run_left_seated_differs_in_the_seat_alone() {
+        let mut s = car();
+        ok(&mut s, "sim.start", json!({}));
+        ok(&mut s, "sim.step", json!({"ticks": 30}));
+        ok(
+            &mut s,
+            "vehicle.enter",
+            json!({"entity": "Low", "vehicle": "Car", "seat": "low"}),
+        );
+        ok(&mut s, "sim.step", json!({"ticks": 30}));
+        ok(&mut s, "sim.stop", json!({"keep": true}));
+        let low = s.document().entities().find(|e| e.name == "Low").unwrap();
+        assert!(
+            low.character().unwrap().seated.is_some(),
+            "seated in the document"
+        );
+        let differences = characters_differ(&s, "after a kept run");
+        for difference in &differences {
+            assert!(
+                difference.ends_with(".seated"),
+                "more differs than the seat the simulation takes: {differences:#?}"
+            );
+        }
+        assert_eq!(differences.len(), 1, "{differences:#?}");
+        things_are_the_document_s(&s, "after a kept run");
+    }
 }
