@@ -12031,8 +12031,68 @@ thread).
   its build (2.5 s).
 - **What is left of a question** is its own work on the list: on the town it looks at 260 028
   things for their distance. An index of the things by cell, as the spatial index is for what
-  a ray can meet, would leave it the few around the eye.
+  a ray can meet, would leave it the few around the eye (done the same day: see below).
 
 Why: rule 18 (the work is counted), rule 4 (the answers are the sentences of before), rule 3
 (the list is derived and never hashed), rule 9 (kept in the simulation: no file, clock or
 thread).
+
+### 2026-12-22: `gm.sight` looks at the things around the eye: the simulation keeps its things by cell
+
+- **A question looked at every thing.** With the things a list of the simulation, a question
+  measured each of them against the eye: 260 028 on the town of `tick_walks.rs`, to find the
+  16 within the guard's 300 m.
+- **The things by cell** (`gamecraft_sim::thing_cells`, read through `Sim::things_near`): each
+  thing of `Sim::things` in the cell of a uniform grid over the ground plane that holds its
+  middle (`aim_point`, the point the question measures to), with the spatial index's cell
+  side (32 m). A question visits the cells the square of its range around the eye touches,
+  grown by a centimetre for the rounding, and measures what it finds there as it measured
+  every thing: the same code on a superset of the things within the range, sorted by the
+  question as before, so the answer is the same JSON. The spatial index cannot stand in: it
+  holds footprints of what a ray or a character can meet, and a zone, an interactable or a
+  light without a shape has none.
+- **Exact without knowing who moves.** Many parts of the simulation write an entity's place
+  between two take-overs (rigid bodies, doors, the children a mover carries, a thrown
+  magazine), and the next one added should not have to know of this index. The cells keep the
+  world they were made for; a copy of a world shares its entities, so it costs a reference.
+  A thing that is the very entity of that world stands where the cells have it. What the
+  ticks changed since is not the same entity any more, and the world lists those in
+  proportion to their number (`World::changes_since`): the question takes the things among
+  them as they are, next to the things of its cells. A take-over brings the cells to the world
+  it takes over: built again by a whole one, and by a listed one corrected for the entities
+  that differ from the world the cells were as (the change and what the ticks moved since) and
+  for those the change listed again. Both give the same cells (`take_over.rs`).
+- **As slow as before where the cells have no answer, and as exact:** an eye or a range that
+  is not finite or beyond 10^9 m, a range whose square touches more cells than four times the
+  things, a world that cannot be compared with the cells' entity by entity. Then the question
+  reads the whole list. A thing whose middle is not finite or beyond 10^9 m is given to every
+  question.
+- **Derived data**: made from the world and the list at a take-over, never in the document or
+  in a hash, so no pinned hash moves. Behind an `Arc`: a copy of a running simulation (a
+  client's predictor, every tick) shares it, and a listed take-over copies it once when
+  another copy still holds it.
+- **What a question costs now** is the cells of its range (400 for 300 m), the things in them,
+  and the entities the ticks changed since the last take-over, each looked up in the list of
+  things: the characters that moved, which the question already visits one by one for who
+  sees whom, and the bodies that moved. `World::changes_since` also compares the two worlds'
+  prefabs, which are the same between two take-overs.
+- **Counted** (`perception::things_visited`, next to `entity_walks` and
+  `perception_builds`): on the town of 8 028 things a question looked at all 8 028; now at 59,
+  under the bound that follows from the range (twice the share of the things a square of the
+  range grown by two cells holds, and 64: 191). On the town of 260 028 things: 260 028 to
+  1 597 (the bound: 4 172), of which 1 084 stand within the guard's 300 m. Timed, in a release
+  build on the build server on a day much other work ran there: 65.6 ms a question before (a
+  one-minute load of 108 on 32 cores) to 12.9 ms after (a load of 151); in one sitting,
+  finding the things within the range took 37.9 ms over every thing and 0.26 ms over the
+  things of the cells. What a question costs now is the sight lines to the things in range.
+  The first question keeps its build, which now makes the cells too (4.4 s before, 5.1 s
+  after, under the heavier load; not timed apart). Equal answers: the pinned answers of `gm_sight_cost.rs`,
+  and on generated worlds `gm.sight` against the answer that measures every thing, for
+  lookers with ranges from 3 m to 3 km, while editing, while cubes thrown across the field
+  fall, and after commands on the running world that move, add and remove things and make an
+  entity a thing or stop it being one (`gm_cmds.rs`); in the simulation the same for a few
+  hundred eyes and reaches, hostile ones among them (`thing_cells.rs`).
+
+Why: rule 18 (the work is counted), rule 4 (the answers are the sentences of before), rule 2
+and rule 3 (derived, rebuilt at will, never hashed; a `BTreeMap` of cells, each in id order),
+rule 9 (kept in the simulation: no file, clock or thread).
