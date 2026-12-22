@@ -1,0 +1,129 @@
+//! One ground through the session (`docs/decisions.md`, 2026-12-22, *One ground*): on
+//! Spoilbank's document, which opens with moved ground and has roads that level it, the ground
+//! a host is handed to draw (`Session::current_ground`) is bit for bit a whole build of the
+//! world it shows, heights and painted weights: at open, after a paint edit of next to nothing
+//! and moved ground in edit mode, while the world plays and its ground is moved, after the
+//! running world is saved and loaded back in the same session, after it is loaded in a fresh
+//! session that opened the document, and after a paint edit on top of that.
+
+// Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
+// integration test crate.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use gamecraft_engine::Session;
+use gamecraft_world::{HeightField, World};
+use serde_json::{Value, json};
+
+fn spoilbank() -> World {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/spoilbank/world.gamecraft"
+    );
+    World::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Where two fields part: how many samples differ in height and in weights, and the first;
+/// `None` when they are the same to the bit.
+fn parted(a: &HeightField, b: &HeightField) -> Option<String> {
+    let (mut heights, mut weights, mut first) = (0usize, 0usize, None);
+    for r in 0..a.rows() {
+        for c in 0..a.cols() {
+            let h = a.sample(c, r).map(f32::to_bits) != b.sample(c, r).map(f32::to_bits);
+            let w = a.weight(c, r) != b.weight(c, r);
+            heights += usize::from(h);
+            weights += usize::from(w);
+            if (h || w) && first.is_none() {
+                first = Some(format!(
+                    "({c}, {r}): {:?} against {:?}",
+                    a.sample(c, r),
+                    b.sample(c, r)
+                ));
+            }
+        }
+    }
+    first.map(|f| format!("{heights} heights and {weights} weights differ, first at {f}"))
+}
+
+/// The ground `s` hands a host is a whole build of the world it shows.
+fn assert_whole(s: &Session, step: &str) {
+    let got = s.current_ground().unwrap();
+    let want = s.current_world().build_ground().unwrap().unwrap();
+    if let Some(why) = parted(&got.field, &want.field) {
+        panic!("{step}: the ground is not a whole build's: {why}");
+    }
+}
+
+fn run(s: &mut Session, c: &str, p: Value) -> Value {
+    s.run(c, &p).unwrap_or_else(|e| panic!("{c}: {e}"))
+}
+
+/// A paint edit of next to nothing at Spoilbank's building pad.
+fn paint(s: &mut Session) {
+    run(
+        s,
+        "terrain.paint",
+        json!({"layer": "dirt", "center": [74.34, 25.66], "radius_m": 3, "strength": 0.001}),
+    );
+}
+
+/// Ground moved at the pad and beside it.
+fn move_ground(s: &mut Session) {
+    run(
+        s,
+        "soil.take",
+        json!({"at": [74, 26], "radius_m": 4, "depth_m": 0.5}),
+    );
+    run(
+        s,
+        "soil.put",
+        json!({"at": [70, 22], "volume_m3": 30, "soil": "spoil"}),
+    );
+}
+
+#[test]
+fn spoilbank_s_ground_is_a_whole_build_s_at_open_after_edits_and_after_save_and_load() {
+    let doc = spoilbank();
+    assert!(
+        doc.soil.as_ref().is_some_and(|s| !s.is_empty()),
+        "Spoilbank opens with moved ground"
+    );
+    let mut s = Session::new(doc.clone());
+    assert_whole(&s, "at open");
+    paint(&mut s);
+    assert_whole(&s, "a paint edit");
+    move_ground(&mut s);
+    assert_whole(&s, "moved ground in edit mode");
+
+    let mut s = Session::new(doc.clone());
+    run(&mut s, "sim.start", Value::Null);
+    run(&mut s, "sim.step", json!({"ticks": 10}));
+    assert_whole(&s, "playing");
+    move_ground(&mut s);
+    run(&mut s, "sim.step", json!({"ticks": 30}));
+    assert_whole(&s, "moved ground while playing");
+    let save = run(&mut s, "sim.save", json!({}));
+    let live = s.current_ground().unwrap();
+    run(&mut s, "sim.load", json!({"save": save.clone()}));
+    assert_whole(&s, "saved and loaded in the same session");
+    assert_eq!(
+        parted(&s.current_ground().unwrap().field, &live.field),
+        None,
+        "the load gives the ground the running world had"
+    );
+
+    let mut fresh = Session::new(doc);
+    run(&mut fresh, "sim.load", json!({"save": save}));
+    assert_whole(&fresh, "loaded in a fresh session");
+    assert_eq!(
+        parted(&fresh.current_ground().unwrap().field, &live.field),
+        None,
+        "a fresh load gives the ground the running world had"
+    );
+    paint(&mut fresh);
+    assert_whole(&fresh, "a paint edit after the load");
+}

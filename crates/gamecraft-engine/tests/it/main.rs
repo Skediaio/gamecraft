@@ -52,6 +52,7 @@ mod glow;
 mod gm_sight_cost;
 mod graph_cmds;
 mod ground;
+mod ground_flavour;
 mod healing;
 mod heightmap;
 mod held;

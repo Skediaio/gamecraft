@@ -22,6 +22,7 @@ mod flatten;
 mod format;
 mod fuzz;
 mod glow;
+mod ground_flavour;
 mod held_view;
 mod hierarchy;
 mod hit_zones;
