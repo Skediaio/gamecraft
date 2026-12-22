@@ -335,7 +335,7 @@ pub(crate) fn generate_many(wanted: &[Wanted]) -> Vec<Option<Levels>> {
             .filter_map(|_| {
                 std::thread::Builder::new()
                     .name("gamecraft-plants".to_string())
-                    .spawn_scoped(scope, &work)
+                    .spawn_scoped(scope, work)
                     .ok()
             })
             .collect();
