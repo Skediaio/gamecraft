@@ -256,6 +256,7 @@ All headless, all a pure function of the seeds (so they are pinned), native and 
 | a packet that lies about the hash of a confirmed tick: a desync at that tick, naming the peer and both hashes, kept over the frames that follow | `gamecraft-net` `tests/rollback.rs` |
 | a peer beyond the window: the step is refused, naming the peer and both ticks; `waiting_for` says it; a peer that left is not waited for | `gamecraft-net` `tests/rollback.rs` |
 | a record sampled again comes in the frame the barrier holds: the step is refused and the rollback is kept for the next step, which rolls back to the record's tick before it steps; the world is the one of the second sample, not of the first | `gamecraft-engine` `rollback` unit (2026-12-22) |
+| a peer that samples nothing and falls behind gives no empty record for a tick it called final: neither peer calls the session parted, and both end on one hash | `gamecraft-engine` `rollback` unit (2026-12-22) |
 | a record that comes the window or more past its tick, another one than the tick stepped with: `beyond_window` keeps the first, `records_beyond_window` counts, `warning` says it at once and the tick is never stepped again; the same record is nothing; a host is told once | `gamecraft-engine` `rollback` unit, `gamecraft-net` `rollback` unit (2026-12-22) |
 | two peers over a loopback of 120 ms (7 ticks) with a tick of jitter and 5 % loss, and over 200 ms (12 ticks) with 10 % loss, 330 ticks, seeds 1 to 8: both end on the hash of a session alone replaying one peer's log, and neither desyncs (seed 1 of the first parted at tick 300 until 2026-12-22) | `gamecraft-net` `tests/rollback.rs` |
 | bytes that are not a packet (empty, not JSON, a field too many, an acknowledgement of nothing, a record of a character the sender does not play, a tick far ahead, too long): counted `bad_packets`, never a panic, and the run goes on to the same hash | `gamecraft-net` `tests/rollback.rs`, unit |
@@ -857,6 +858,14 @@ aims at is final only once it steps, and the others confirm and compare the tick
 An empty record is given for what the tick would step on otherwise, the newest record kept for
 a tick up to it, not for what the simulation stores before the catch-up: a peer that was
 refused two ticks in a row still walked on the second.
+
+**No empty record goes for a tick already called final (2026-12-22).** A host whose player
+changes nothing samples nothing (a script gives a record only where it changes), and its packets
+vouch for its tick and the input delay all the same. When such a peer fell behind, its first
+empty records went for ticks it had vouched for: the other had confirmed, hashed and told them,
+rolled them back, and the peer that was behind read the first hash as a desync of a session that
+was whole and ended on one hash. A peer now keeps the newest tick its packets called final and
+gives its empty records from the tick after it.
 
 **Proof.** In `gamecraft-engine`'s `rollback` tests: a slow peer beside a fast one gives every
 record and both end on the hash of one session given them (`ungiven_ticks` 0); a late joiner

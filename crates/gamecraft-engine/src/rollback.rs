@@ -631,6 +631,10 @@ pub struct Rollback {
     /// The newest tick this peer sampled its input for (`sim.input`), changed or not: what
     /// its packets vouch for ([`PeerPacket::final_tick`]).
     sampled_through: Option<u64>,
+    /// The newest tick a packet of this peer said its input final for
+    /// ([`PeerPacket::final_tick`]): no record of its own changes a tick up to it any more
+    /// ([`Rollback::give_empty`]), since the others confirm, hash and tell those ticks.
+    vouched_through: u64,
     /// The rollback a late record asked for and that did not run yet ([`Asked`]).
     asked: Option<Asked>,
     /// The first record that came beyond the window ([`BeyondWindow`]), kept as [`Rollback::desync`]
@@ -712,6 +716,7 @@ impl Rollback {
             last_rollback: None,
             joined_late: false,
             sampled_through: None,
+            vouched_through: 0,
             asked: None,
             beyond_window: None,
         })
@@ -1137,7 +1142,11 @@ impl Rollback {
     /// for, `tick` plus the input delay, as a host samples a record ahead: so what the peer
     /// says final is what it gave, and the others never stand further from its records than
     /// the window allows them to roll back. A tick the host sampled for, changed or not, is
-    /// left alone. `stored` is what each of this peer's characters has in the simulation, the
+    /// left alone, and so is one this peer's packets called final already: a host whose player
+    /// changes nothing samples nothing, and its packets vouch for its tick and the delay all
+    /// the same. An empty record for such a tick would change a tick the others confirmed and
+    /// told the hash of, and the session would call itself parted (2026-12-22). `stored` is
+    /// what each of this peer's characters has in the simulation, the
     /// record the tick would step on (a character without one: the way it faces when the tick
     /// steps, `look_follows`).
     pub(crate) fn give_empty(&mut self, tick: u64, stored: &[EntityInput]) {
@@ -1148,8 +1157,12 @@ impl Rollback {
         let first = self
             .sampled_through
             .map_or(0, |kept| kept.saturating_add(1))
+            .max(self.vouched_through.saturating_add(1))
             .max(tick);
         self.sampled_through = Some(through);
+        if first > through {
+            return;
+        }
         self.stats.ungiven_ticks = self
             .stats
             .ungiven_ticks
@@ -2367,6 +2380,18 @@ impl Rollback {
     /// Builds a packet for every joined peer, of the state now: the tick `tick` completed,
     /// the records kept for the ticks not acknowledged and the newest confirmed hash.
     fn send_packets(&mut self, tick: u64) {
+        let horizon = tick.saturating_add(u64::from(self.settings.input_delay_ticks));
+        let paced = !self.pacing_for(tick.saturating_add(1)).is_empty();
+        let held = paced || !self.waiting_for(tick.saturating_add(1)).is_empty();
+        // A peer that waits this frame samples the tick its host aims at again before
+        // it steps (the tick after `tick`, less the input delay): that record is final
+        // only once it steps, so a frame that waits vouches for one tick less than it
+        // sampled through.
+        let final_tick = if held {
+            horizon
+        } else {
+            self.sampled_through.unwrap_or(0).max(horizon)
+        };
         for peer in 0..self.links.len() {
             if peer == self.seat {
                 continue;
@@ -2399,22 +2424,12 @@ impl Rollback {
                 }
                 inputs.reverse();
             }
-            // A peer that waits this frame samples the tick its host aims at again before
-            // it steps (the tick after `tick`, less the input delay): that record is final
-            // only once it steps, so a frame that waits vouches for one tick less than it
-            // sampled through.
-            let horizon = tick.saturating_add(u64::from(self.settings.input_delay_ticks));
-            let paced = !self.pacing_for(tick.saturating_add(1)).is_empty();
-            let held = paced || !self.waiting_for(tick.saturating_add(1)).is_empty();
+            self.vouched_through = self.vouched_through.max(final_tick);
             self.outbox.push((
                 peer,
                 PeerPacket {
                     tick,
-                    final_tick: if held {
-                        horizon
-                    } else {
-                        self.sampled_through.unwrap_or(0).max(horizon)
-                    },
+                    final_tick,
                     held,
                     paced,
                     frame: self.frames,
@@ -5261,6 +5276,56 @@ mod tests {
         assert_eq!(stands(&one, p.scout), scout);
     }
 
+    /// A peer whose player changes nothing samples nothing (its host gives a record only
+    /// when it changes, as a script does), and its packets say its input final through its
+    /// tick and the delay all the same. When it falls behind, its empty record goes for the
+    /// ticks it did not say that of yet: one for a tick it called final would change a tick
+    /// the other peer confirmed, hashed and told, and a session that is whole would call
+    /// itself parted.
+    #[test]
+    fn a_silent_peer_that_falls_behind_changes_no_tick_it_called_final() {
+        let mut p = peers(unpaced(2));
+        frame(
+            &mut p,
+            Some(json!({"forward": 1})),
+            Some(json!({"forward": 1})),
+        )
+        .unwrap();
+        for _ in 2..=10 {
+            frame(&mut p, None, None).unwrap();
+        }
+        for at in 11..=80_u64 {
+            let next = p.a.rollback().unwrap().tick().saturating_add(1);
+            let ticks = u64::from(p.a.rollback().unwrap().waiting_for(next).is_empty());
+            p.a.run("sim.step", &json!({"ticks": ticks})).unwrap();
+            to_b(&mut p);
+            if at.is_multiple_of(10) {
+                let catch_up = p.b.rollback().unwrap().catch_up_ticks();
+                p.b.run(
+                    "sim.step",
+                    &json!({"ticks": 1 + catch_up, "frame_ticks": 10}),
+                )
+                .unwrap();
+            }
+            to_a(&mut p);
+        }
+        catch_up_to_a(&mut p);
+        assert!(
+            counted(&p.b, "ungiven_ticks") > 0,
+            "the peer never fell behind: the test tries nothing"
+        );
+        for (who, s) in [("a", &p.a), ("b", &p.b)] {
+            let rollback = s.rollback().unwrap();
+            assert!(
+                rollback.desync().is_none(),
+                "{who} calls the session parted: {:?}",
+                rollback.desync()
+            );
+            assert!(counted(s, "hash_checks") > 0, "{who} compared nothing");
+        }
+        assert_eq!(hash_of(&mut p.a), hash_of(&mut p.b));
+    }
+
     /// What a peer that was behind gave and what the other saw of it, after [`stall`] and
     /// [`catch_up_to_a`]: the peer counts every tick it stepped without input, the other the
     /// ticks it stepped on a repeat of the peer's last record that the empty records then
@@ -5288,9 +5353,11 @@ mod tests {
         // delay). It plays again within two of where `a` is taken to stand (its tick and
         // half the round trip in ticks, rounded: a peer steps whole ticks), tick
         // `end - 3` here; the steps before it still gave the empty record through the
-        // horizon of their last tick, `end + 2`. So every tick from 13 to `end + 2`:
-        // `end - 10`.
-        assert_eq!(counted(&p.b, "ungiven_ticks"), end - 10);
+        // horizon of their last tick, `end + 2`. In between it once stood close enough to
+        // play and its host gave nothing: its packet called the tick `end + 1` final, so no
+        // empty record goes for that one. So every tick from 13 to `end + 2` but one:
+        // `end - 11`.
+        assert_eq!(counted(&p.b, "ungiven_ticks"), end - 11);
         assert_eq!(
             counted(&p.b, "rollbacks"),
             0,
