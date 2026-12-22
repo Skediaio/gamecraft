@@ -186,7 +186,8 @@ fn tail_hinge(limits_deg: [f64; 2], speed_dps: f64, torque_nm: f64, anchor: [f64
 
 /// The cut and the fill of the running world's soil layer, cubic metres.
 fn ground(sim: &Sim) -> (f64, f64) {
-    sim.world().soil_volumes().unwrap()
+    let (cut, fill, _) = sim.world().soil_volumes().unwrap();
+    (cut, fill)
 }
 
 /// The load of `id`, cubic metres; 0 without one.

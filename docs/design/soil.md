@@ -583,6 +583,49 @@ for every body in id order (*Bodies that carry*):
   left, and what its edge and body still make room for (a curl that goes on, a lift out of
   the trench) is a ridge before it, as a blade's: taken and set down again as the edge
   advances, so the counters run past the layer's own sums by what was taken back.
+- **Coarse cells, and the bodies round a tool** (since 2026-12-21). On Spoilbank's 2 m cells a
+  sample stands for a 2 by 2 m column, and a 1 m bucket's way took such columns whole: 9 to
+  57 m³ in ten ticks, set down as a ridge under its own undercarriage, which was thrown (once
+  to 15 km below the ground). So:
+  - *A sample's share.* A tool whose largest face is smaller than a cell takes, of a sample
+    beside its box, only the face's area over the cell's of what its way asks in a tick;
+    under its box the sample is cut whole to the box's floor. Such a tool has no ring of a
+    cell round its footprint: no hole the mesh can make fits it. Where the tool is as wide as
+    a cell or wider, nothing changes (the 25 cm scenes kept their hashes).
+  - *What a tick may take.* On such cells a bucket takes in a tick at most its fill rate (its capacity
+    over `TOOL_DUMP_TICKS`, as fast as it lets go) where it has room, and a tenth of its
+    capacity as a ridge (`TOOL_FULL_PUSH_SHARE`); a way that asks more is cut by that share
+    of its depth. A full bucket whose way goes on into the ground and would push more is
+    held: it cannot carry the ridge, and cuts nothing. Its drives are not told to hold, as
+    they are against rock: the ground is not what stops it, and an actuator told to hold
+    against what it carries sprang back 11° in ten ticks. One that rises out of the ground is cut to
+    the tenth and never held in its trench.
+  - *Ground kept off other bodies.* A body that stands on its own (a dynamic body with a
+    shape no joint holds: a chassis, an undercarriage, a vehicle on its wheels, a crate)
+    keeps the samples within a cell of its footprint (the mesh rises from a sample to its
+    neighbours). A ridge, a heap a bucket lets go and the slump pass may not raise them
+    faster than `TOOL_GROUND_RISE_MPS` (5 cm a second): a ridge that would goes beside the
+    edge instead, either side, as a heap at the soil's angle clear of the edge by the
+    dump's gap, foot and skirt (`World::soil_pour_heap`, *Bodies that carry*); with no room
+    there either nothing is cut and the tool is held. A dump that would is not let go that
+    tick: the load stays in the bucket. The slump pass sends nothing onto those samples
+    (`settle_soil_keeping_off`); they still give.
+  - *The capacity's moment arm* is at least `TOOL_ARM_FLOOR_M` (0.2 m): an edge passing near
+    a hinge's axis read a capacity swinging between 0.3 and 180 MN from tick to tick, and was
+    almost never held. `tool.inspect` reports the floored capacity.
+  - *A tick that sets nothing down* gives the bucket back what it held: before 2026-12-21
+    the ground was restored and the load kept what it had taken.
+
+  The `dig-coarse` scene (`gamecraft-wasmcheck`) is the oracle: the tool dig's excavator,
+  on an undercarriage of 14 t (the tool dig's 4 t tips over its front under a full bucket at
+  this reach), digs five buckets on 2 m cells, each four degrees deeper, swings and loads
+  them into the dump body's truck parked beside it. Every tick neither the undercarriage nor
+  the truck moves 8 cm across the ground or 10 cm up or down (the ring's swing with a load
+  creeps the undercarriage about a centimetre a bucket), no joint travels faster than twice
+  its drive in ten ticks, and the layer's cut less its fill is what the bucket and the truck
+  hold. Its bucket meets nothing: on cells twice its width its cut is its contact with the
+  ground. Before this, the scene threw the undercarriage 11 cm up in the first curl, with
+  the actuator's hold (`design/physics.md`, *Actuators*) or without it.
 - **Dumping.** A bucket tilted past its dump angle puts a thirtieth of its load down each
   tick for half a second, under its opening, as that tick's share of the cone of the whole
   dump at the soil's angle of repose (`World::soil_pour_heap`, *Bodies that carry*, since

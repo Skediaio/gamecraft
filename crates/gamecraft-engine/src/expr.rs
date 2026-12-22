@@ -180,6 +180,16 @@ pub(crate) const FUNCTIONS: &[(&str, &str)] = &[
         180 upside down",
     ),
     (
+        "load",
+        "load(entity): the cubic metres of soil its `load` holds (a bucket's, a truck's body, \
+         a barrow's); 0 when it holds none",
+    ),
+    (
+        "loose_soil",
+        "loose_soil(x, z, radius_m): the cubic metres of loose soil lying on the ground within \
+         radius_m of [x, z], as the soil layer has it (a heap tipped there)",
+    ),
+    (
         "facing",
         "facing(entity): the way its front points as [x, y, z], a vector of length 1 (its \
         [0, 0, -1] turned to the world: [0, 0, -1] points north, [1, 0, 0] east)",
@@ -1096,6 +1106,49 @@ fn with_host(mut engine: Engine, host: &Arc<Mutex<Host>>) -> Engine {
                     )));
                 }
                 Ok(gamecraft_math::rad_to_deg(up[1].clamp(-1.0, 1.0).pacos()))
+            },
+        );
+    }
+    {
+        // What a bucket, a truck's body or a barrow holds (`design/soil.md`, *The load*), so
+        // a rule reads a machine's load as the HUD and the jobs of a game need it.
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "load",
+            move |value: Dynamic| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                let Some(entity) = host.world.entity(id) else {
+                    return Err(runtime(format!("no entity has the id {}", id.0)));
+                };
+                Ok(entity.load().map_or(0.0, |load| load.volume_m3))
+            },
+        );
+    }
+    {
+        // The loose soil of the ground's soil layer in a disc (`design/soil.md`, *Tools*): a
+        // heap tipped at a place, read as the ground holds it.
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "loose_soil",
+            move |x: Dynamic, z: Dynamic, radius: Dynamic| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let number = |what: &str, value: &Dynamic| {
+                    number_of(value).ok_or_else(|| {
+                        runtime(format!(
+                            "loose_soil(x, z, radius_m): `{what}` is a number, got {}",
+                            describe(value)
+                        ))
+                    })
+                };
+                let (x, z, radius) = (
+                    number("x", &x)?,
+                    number("z", &z)?,
+                    number("radius_m", &radius)?,
+                );
+                host.world
+                    .loose_soil_within(x, z, radius)
+                    .map_err(|e| runtime(format!("loose_soil(x, z, radius_m): {e}")))
             },
         );
     }

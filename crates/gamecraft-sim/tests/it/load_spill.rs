@@ -80,6 +80,7 @@ fn sand_world(repose_deg: f64) -> World {
             repose_deg: Some(repose_deg),
             cut_resistance_mpa: None,
             layer: Some("sand".into()),
+            soft: Default::default(),
         },
     );
     world
@@ -192,7 +193,8 @@ fn slider(axis: [f64; 3], speed_mps: f64, accel_mps2: f64) -> Joint {
 
 /// The cut and the fill of the running world's soil layer, cubic metres.
 fn ground(sim: &Sim) -> (f64, f64) {
-    sim.world().soil_volumes().unwrap()
+    let (cut, fill, _) = sim.world().soil_volumes().unwrap();
+    (cut, fill)
 }
 
 /// The load of `id`, cubic metres; 0 without one.

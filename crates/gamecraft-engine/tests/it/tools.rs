@@ -424,7 +424,7 @@ fn the_catalog_documents_the_tool() {
     assert!(
         same(
             &examples[1],
-            &json!({"type": "tool", "kind": "body", "edge": [[-1.2, 0.1, 2.8], [1.2, 0.1, 2.8]], "capacity_m3": 4})
+            &json!({"type": "tool", "kind": "body", "edge": [[-1.2, 0.1, 2.8], [1.2, 0.1, 2.8]], "capacity_m3": 4, "wall_m": 1.2})
         ),
         "{}",
         examples[1]

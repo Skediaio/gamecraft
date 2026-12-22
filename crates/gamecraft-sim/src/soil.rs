@@ -116,6 +116,9 @@ struct Bed {
     /// Per pass: the soil that came to a sample, and how much of it, cubic metres.
     incoming_soil: Vec<u16>,
     incoming_m3: Vec<f64>,
+    /// Whether the sample takes nothing: it lies under a body the soil is kept off
+    /// ([`settle_keeping_off`]). It may still give.
+    closed: Vec<bool>,
 }
 
 impl Bed {
@@ -176,6 +179,20 @@ pub fn settle(
     firm: &HeightField,
     soil_of: impl Fn(&str) -> Soil,
     region: Option<([f64; 2], f64)>,
+) -> Result<Settled, WorldError> {
+    settle_keeping_off(layer, firm, soil_of, region, &|_| false)
+}
+
+/// [`settle`], with the samples `closed` names taking nothing: loose soil flows off them as
+/// it would, and never onto them. A running world keeps what slumps from under its resting
+/// bodies so (`docs/design/soil.md`, *Tools*): ground that rises under a chassis or a wheel
+/// throws it.
+pub fn settle_keeping_off(
+    layer: &mut SoilLayer,
+    firm: &HeightField,
+    soil_of: impl Fn(&str) -> Soil,
+    region: Option<([f64; 2], f64)>,
+    closed: &dyn Fn([u32; 2]) -> bool,
 ) -> Result<Settled, WorldError> {
     let (cols, rows, cell) = (firm.cols(), firm.rows(), firm.cell_m());
     if cols == 0 || rows == 0 || cell <= 0.0 || !cell.is_finite() {
@@ -252,6 +269,9 @@ pub fn settle(
         let Some(mut bed) = Bed::of(&work, rect, firm, cols, rows, cell, &soil_index) else {
             return Err(invalid_sample([rect.c0 as u32, rect.r0 as u32]));
         };
+        bed.closed = (rect.r0..=rect.r1)
+            .flat_map(|r| (rect.c0..=rect.c1).map(move |c| closed([c as u32, r as u32])))
+            .collect();
         let done = settle_bed(&mut bed, &tangents, cell, &mut total);
         if !total.at_rest {
             break;
@@ -353,6 +373,7 @@ impl Bed {
             out: vec![0.0; n],
             incoming_soil: vec![NONE; n],
             incoming_m3: vec![0.0; n],
+            closed: vec![false; n],
         };
         for r in rect.r0..=rect.r1 {
             for c in rect.c0..=rect.c1 {
@@ -438,6 +459,9 @@ fn settle_bed(bed: &mut Bed, tangents: &[f64], cell: f64, done: &mut Settled) ->
                     }
                     done.visits += 1;
                     let j = rr as usize * w + cc as usize;
+                    if bed.closed.get(j).copied().unwrap_or(false) {
+                        continue;
+                    }
                     let threshold = distance * cell * tangent;
                     let excess = surface - (at(&bed.firm, j) + at(&bed.fill, j)) - threshold;
                     if excess > threshold * MOVE_EPSILON {
