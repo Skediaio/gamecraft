@@ -12384,3 +12384,80 @@ Why: rule 2 (what follows from the document is derived and rebuilt at will), rul
 of it is stepped or hashed: no pinned hash moves), rule 4 (the answers are the sentences of
 before), rule 18 (the work is counted), rule 9 (kept in the session: no file, clock or
 thread).
+
+### 2026-12-22: While nothing plays, `query.cover` gathers the shapes and models of the document once between two changes, and reads the session's index
+
+- **`query.cover` while editing asked the document for every question.** While a world plays
+  the query is the running simulation's (`Sim::cover`). While editing it called
+  `cover::evaluate_world`, which walked every entity for its shapes and models and built a
+  spatial index of the whole document each time: with the character's friends three walks of
+  the world a question, 344 ms on the town of `tick_walks.rs` (300 337 entities).
+- **One gather is kept, by the session** (`Session::cover_world`, `cover::CoverWorld`): the
+  shapes and models of the document, gathered as `evaluate_world` gathers them, by the first
+  question that asks for them; handed out for the next ones as long as the document keeps its
+  revision; let go by `perception_stale()`, the same call and the same places that let the
+  simulation of `gm.sight` go (every edit, undo, redo, replaced document, failed transaction,
+  the host's hand-overs of the samples and the models' colliders, the start of a run, and the
+  two ways a host shows another session's run, `swap_running` and `take_running_from`). The
+  question reads them with the document's spatial index the session already keeps for its
+  queries (`with_index`, built once and brought up to date for what a change touched)
+  through `cover::evaluate_kept`.
+- **The answer is `evaluate_world`'s by construction**: the same picker over the same shapes
+  and the same kind of index. `cover_edit_cost.rs` holds every answer against the first
+  answer of a session that sees the document for the first time: by entity and by position,
+  with a wall, a low crate, a bush, a hedge and a fallen trunk, after edits, `edit.undo`,
+  `edit.redo`, the editor's own undo and redo, a run, a kept run, the heightmap's samples,
+  a model's parts, twelve hand-overs, a failed transaction, a run shown through the session
+  and a copy of the session. `evaluate_world` is now the same function with a gather and an
+  index of its own, so nothing changed for the tests that call it.
+- **Chosen over reading the kept simulation** (`Session::perception_world`, `Sim::cover`).
+  That was possible: a simulation started from a document answers as the document does on
+  every other scene tried (`it/cover_fresh_simulation.rs`: walls with and without plants, a
+  low wall, a tipped box, a post, a fallen trunk, hedges and shrubs, a rigid body, a closed
+  door, rolling ground with prisms on it, models with their parts, a hull and a box; from
+  fourteen places each, against one, two and four threats, standing and with its body down),
+  **but not where a door stands open**: the document poses the panel of a door at its closed
+  pose, always, and says with `open` that it stands open; a simulation swings the panel to
+  where it stands open, so its lines of sight meet it elsewhere, and 35 of the 112 answers
+  of the doorway scene differ (the document's best place for a character at the origin is
+  one the panel hides where the document poses it; the simulation's is one the wall beside
+  the doorway hides). The answers while editing had to stay what they were, so that settled
+  it. It would also have cost a whole simulation of the document after every change, which
+  is what `gm.sight` pays: 1.2 to 2 s and 39 walks on the town, against one walk and about
+  0.1 s for the gather, so an agent that asks once per edit would have paid four to six
+  times what the question cost before; the simulation refuses documents the query answers
+  (its take-over builds physics the query does not need); and the answer while editing would
+  follow every later change of the take-over, where the document's own gather follows only
+  the document.
+- **Found on the way, not changed here:** for the same reason `query.cover` while editing
+  meets a door that stands open where its closed pose is, and so does every ray of the
+  document's queries: the answers of a running world and of the document are not the same
+  around such a door (rule 6). Whether the document's queries put the panel where `open`
+  says, as a simulation does, is open.
+- **Chosen over reading the kept simulation** (`Session::perception_world`, `Sim::cover`),
+  which was possible: a simulation started from a document answers as the document does on
+  every scene tried (`it/cover_fresh_simulation.rs`: walls, plants, hedges and a trunk, a
+  closed door, a door standing open, rolling ground with prisms on it, models with their
+  parts, a hull and a box; from fourteen places each, against one, two and four threats,
+  standing and with its body down). Not taken because it needs a whole simulation of the
+  document after every change, which is what `gm.sight` pays: 1.2 to 2 s and 39 walks on the
+  town, against one walk and about 0.1 s for the gather, so an agent that asks once per edit
+  would pay four to six times what the question cost before; because the simulation refuses documents the query
+  answers (its take-over builds physics the query does not need); and because the answer while
+  editing would follow every later change of the take-over, where the document's own gather
+  follows only the document.
+- **Counted, not timed**: `Session::cover_builds` says how often the session gathered them.
+  Ten `query.cover` between two edits on the town gathered ten times and walked the world 30
+  times; now once and 12 walks (3 for the first question, which also builds the index, 1 for
+  each of the nine: its friends). In a release build on the build server, one sitting: 272 ms
+  a question to 61 ms; the first question after an edit 265 ms to 107 ms. What is left of a
+  question is one walk of the document: the friends of the character.
+- **Derived data**: never in the document, in a hash or in the journal, and whether anybody
+  asks changes nothing. Kept in an `Arc`, so a copy of the session (a client's predictor,
+  every tick) copies a pointer; one at most, and never while a world plays. The spatial
+  index is not kept a second time for it.
+- No answer changes: `control-protocol.md` is as it was, and no pinned hash moves.
+
+Why: rule 2 (what follows from the document is derived and rebuilt at will), rule 3 (nothing
+of it is hashed: no pinned hash moves), rule 4 (the answers are the sentences of before),
+rule 18 (the work is counted), rule 9 (kept in the session: no file, clock or thread).

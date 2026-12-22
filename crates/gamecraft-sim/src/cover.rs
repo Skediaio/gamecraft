@@ -470,6 +470,32 @@ impl CoverWork {
     }
 }
 
+/// The shapes and models of a world that is not running, gathered as [`evaluate_world`]
+/// gathers them, for the cover questions asked of that world while nothing of it changes
+/// ([`evaluate_kept`]). Gathering them walks every entity once; a host that answers many
+/// questions between two edits of a document keeps this and lets it go when the document
+/// changes under it or a host hands over what it reads (the models' colliders). Shared, so a
+/// copy of the one keeping it (an engine session's, every tick) copies a pointer. Derived
+/// data (AGENTS.md rule 2): never written into the document, never in a hash, and whether
+/// anybody asks changes nothing.
+#[derive(Clone)]
+pub struct CoverWorld {
+    solids: std::sync::Arc<Solids>,
+}
+
+impl CoverWorld {
+    /// Gathers the shapes and models of every entity of `world`, in id order.
+    pub fn of(world: &World) -> CoverWorld {
+        let mut solids = Solids::default();
+        for entity in world.entities() {
+            solids.add(world, entity);
+        }
+        CoverWorld {
+            solids: std::sync::Arc::new(solids),
+        }
+    }
+}
+
 /// The whole query (see the module docs) on a world that is not running: the shapes and
 /// models of `world`, an index built for it with the plants of `plants` (a session's table of
 /// species: what a simulation is handed), and the concealment they give.
@@ -479,17 +505,30 @@ pub fn evaluate_world(
     plants: &BTreeMap<String, PlantSpecies>,
     ask: &CoverAsk<'_>,
 ) -> Vec<CoverPoint> {
-    let mut solids = Solids::default();
-    for entity in world.entities() {
-        solids.add(world, entity);
-    }
+    let kept = CoverWorld::of(world);
     let index = SpatialIndex::build_with_plants(world, std::sync::Arc::new(plants.clone()));
+    evaluate_kept(&kept, world, heights, &index, plants, ask)
+}
+
+/// [`evaluate_world`] asked of the same world again: with its shapes and models `kept`
+/// ([`CoverWorld::of`]) and its spatial index `index`, built for that world with the same
+/// `plants` ([`SpatialIndex::build_with_plants`]) or brought up to date for its changes
+/// ([`SpatialIndex::update`]). The answer is [`evaluate_world`]'s: the same picker over the
+/// same shapes and the same index, without walking the world again.
+pub fn evaluate_kept(
+    kept: &CoverWorld,
+    world: &World,
+    heights: Option<&HeightField>,
+    index: &SpatialIndex,
+    plants: &BTreeMap<String, PlantSpecies>,
+    ask: &CoverAsk<'_>,
+) -> Vec<CoverPoint> {
     let mut work = CoverWork::ZERO;
     evaluate(
         world,
         heights,
-        Some(&index),
-        &solids,
+        Some(index),
+        &kept.solids,
         plants,
         ask,
         &mut work,

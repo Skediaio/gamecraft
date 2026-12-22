@@ -847,6 +847,22 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    simulations and walked the world 390 times (39 a question); now one build and 57 walks
    (2 a question after the first). In an optimized build on the build server, one sitting:
    2.5 s a question to 52 ms, the first keeping its build (2.6 s).
+   **`query.cover` while editing gathers the shapes of the document once between two changes**
+   (done 2026-12-22, `decisions.md`): while nothing plays the query walked every entity for
+   its shapes and models and built a spatial index of the whole document for every question.
+   The session now gathers them once (`Session::cover_world`) and the question reads them with
+   the document's index the session already keeps for its queries; let go by every edit, undo,
+   redo, hand-over of the host and the start of a run, as the simulation of `gm.sight` is,
+   and the answer is the one of a gather for the question alone (`cover_edit_cost.rs` holds
+   every answer against a session that sees the document for the first time). Counted on the
+   same town: ten questions gathered ten times and walked the world 30 times (3 a question);
+   now once and 12 walks (1 a question after the first: its friends). In a release build on
+   the build server, one sitting: 272 ms a question to 61 ms, the first question after an edit
+   265 ms to 107 ms. Reading the simulation `gm.sight` keeps was not taken
+   (`cover_fresh_simulation.rs`): it answers the same on every other scene tried but not
+   where a door stands open, and it costs a simulation of the document after every change
+   (1.2 to 2 s on that town). Found on the way: while editing, the document's queries meet a
+   door that stands open where its closed pose is (`decisions.md`).
 9. ~~**Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.~~
    Done 2026-11-26: VisionCraft's shadow filter (`Quality::shadow_filter`, pinned rev
    `41e92ca`): low and medium filter with 4 taps as before, high with 16 taps over 3 cm in the

@@ -143,7 +143,9 @@ nearest name), runs the handler on the world, validates the result and pushes th
 world on the undo stack. A failed command leaves the world as it was. A question that needs
 the simulation's own perception while nothing plays (`gm.sight`) reads one simulation of the
 document, which the session keeps from question to question and lets go at every change of
-the document: derived data, never stepped and never hashed.
+the document, and `query.cover` reads the shapes and models of the document, gathered once
+the same way and let go at every change too, with the document's spatial index: derived
+data, never stepped and never hashed.
 
 **Open.** `project.open` reads a folder of packs. Each layer file is read once: a pass finds the
 lines by skipping their JSON text, and each line that is a plain entity is deserialised straight

@@ -994,12 +994,22 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     };
     let found = match session.live() {
         Some(sim) => sim.cover(&ask),
-        None => cover::evaluate_world(
-            world,
-            session.current_heights(),
-            &session.plant_species(),
-            &ask,
-        ),
+        // The document's shapes and models, gathered once between two changes
+        // (`Session::cover_world`), and its spatial index: what a gather for this question
+        // alone answers (`cover::evaluate_world`), without walking the world for each.
+        None => {
+            let kept = session.cover_world();
+            session.with_index(|index| {
+                cover::evaluate_kept(
+                    &kept,
+                    world,
+                    session.current_heights(),
+                    index,
+                    &session.plant_species(),
+                    &ask,
+                )
+            })
+        }
     };
     let count = found.len();
     let candidates: Vec<Value> = found

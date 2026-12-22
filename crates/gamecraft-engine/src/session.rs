@@ -396,6 +396,17 @@ struct Perception {
     sim: Arc<Sim>,
 }
 
+/// The shapes and models of the document, gathered as a cover question while nothing plays
+/// gathers them ([`Session::cover_world`]), with the revision of the document they were
+/// gathered from. Shared, so a copy of the session (a client's, every tick) does not copy
+/// them.
+#[derive(Clone)]
+struct Cover {
+    /// The revision of the document they were gathered from ([`Session::revision`]).
+    revision: u64,
+    world: Arc<gamecraft_sim::cover::CoverWorld>,
+}
+
 /// What a World handler asks to run once the session took its change ([`Edit::after`]): it
 /// completes the answer with what only the session knows then, and may tell the simulation
 /// something of the change (who asked for a door's swing, for the event when it arrives).
@@ -478,6 +489,16 @@ pub struct Session {
     checked_entities: usize,
     /// How many times this session built that simulation ([`Session::perception_builds`]).
     perception_builds: Cell<u64>,
+    /// How many times this session gathered the shapes and models of the document for a
+    /// cover question while nothing plays ([`Session::cover_builds`]).
+    cover_builds: Cell<u64>,
+    /// The shapes and models of the document for `query.cover` while nothing plays
+    /// ([`Session::cover_world`]), gathered by the first question that asks for them and let
+    /// go when the document changes under them or a host hands over what they read, as the
+    /// simulation of the document is ([`Session::perception_stale`]). `None` until one asks.
+    /// Derived data: never in the document, never hashed. Shared, so a copy of the session
+    /// does not copy them.
+    cover: RefCell<Option<Cover>>,
     /// The spatial index of the document for the queries, built the first time one needs
     /// it and brought up to date for the entities a change touched (the world it was made
     /// for is kept beside it: a copy shares its entities). `None` until then. While playing
@@ -576,6 +597,8 @@ impl Session {
             validated: None,
             checked_entities: 0,
             perception_builds: Cell::new(0),
+            cover_builds: Cell::new(0),
+            cover: RefCell::new(None),
             document_index: RefCell::new(None),
             perception: RefCell::new(None),
             plants: Arc::new(crate::plants::species_table()),
@@ -730,13 +753,54 @@ impl Session {
         Ok(sim)
     }
 
+    /// The shapes and models of the document for the cover query while nothing plays
+    /// ([`gamecraft_sim::cover::evaluate_world`] gathers them the same way for every
+    /// question): gathered by the first question that asks for them
+    /// ([`Session::cover_builds`] counts it) and kept for the next ones until the document
+    /// changes under them or a host hands over what they or a simulation of the document
+    /// read ([`Session::perception_stale`]), as the simulation of the document is
+    /// ([`Session::perception_world`]). Asked with the document's spatial index
+    /// ([`Session::with_index`]), the answer is the one of a gather for that question alone:
+    /// nothing of them changes between two questions, and both are made the same way. A game
+    /// master or an agent that asks ten times between two edits pays one walk of the world
+    /// for them, not ten. Let go when a run starts: at most one is kept, and only while
+    /// nothing plays. Derived data (AGENTS.md rule 2): never written into the document,
+    /// never in a hash, and whether anybody asks changes nothing.
+    pub(crate) fn cover_world(&self) -> Arc<gamecraft_sim::cover::CoverWorld> {
+        {
+            let kept = self.cover.borrow();
+            if let Some(kept) = kept.as_ref()
+                && kept.revision == self.revision
+            {
+                return Arc::clone(&kept.world);
+            }
+        }
+        self.cover_builds
+            .set(self.cover_builds.get().saturating_add(1));
+        let world = Arc::new(gamecraft_sim::cover::CoverWorld::of(&self.document));
+        *self.cover.borrow_mut() = Some(Cover {
+            revision: self.revision,
+            world: Arc::clone(&world),
+        });
+        world
+    }
+
     /// The document changed, a host handed over something of the document a simulation
     /// reads (its samples and the models' colliders, without a change of its text), a
     /// transaction failed or a run starts: the simulation kept of the document
-    /// ([`Session::perception_world`]) is let go, and the next question that needs one
+    /// ([`Session::perception_world`]) and the shapes and models gathered for the cover
+    /// query ([`Session::cover_world`]) are let go, and the next question that needs one
     /// builds it again from the document as it is then.
     fn perception_stale(&mut self) {
         self.perception.get_mut().take();
+        self.cover.get_mut().take();
+    }
+
+    /// How many times this session gathered the shapes and models of the document for a
+    /// cover question while nothing plays ([`Session::cover_world`]): a measure of the work
+    /// questions cost (AGENTS.md rule 18).
+    pub fn cover_builds(&self) -> u64 {
+        self.cover_builds.get()
     }
 
     /// How many times this session built a simulation of the document for an answer while

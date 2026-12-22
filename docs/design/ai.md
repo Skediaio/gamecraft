@@ -1062,6 +1062,29 @@ last press of `fire`. A world without rules keeps every hash.
   document, and 20 s of the cycle hashed every half second with the guard's stance at each,
   fifteen half-seconds down and out of sight behind the wall and fifteen up at its peek and
   seen, the wall taken within the first half second, and the cover queries' work of the run.
+- `gamecraft-sim/tests/it/cover_fresh_simulation.rs` (2026-12-22): a simulation started from
+  a document answers the cover query as the document does (`cover::evaluate_world`),
+  candidate for candidate: on walls, a low wall, a tipped box, a post, a fallen trunk, hedges
+  and shrubs, a rigid body, a closed door, rolling ground with prisms on it (a flat bottom
+  and one that follows the ground), and models with their parts, a hull and a box; from
+  fourteen places each, against one, two and four threats, standing and with its body down,
+  and asked for a bound. Not where a door stands open (its own test there): the document
+  poses the panel at its closed pose and a simulation where it stands open, so 35 of the 112
+  answers of the doorway scene differ; the best place of the document is one the panel hides
+  where the document poses it, the simulation's one the wall beside the doorway hides. Both
+  are the proof behind the decision of that day not to answer `query.cover` while editing
+  from the kept simulation.
+- `gamecraft-engine/tests/it/cover_edit_cost.rs` (2026-12-22): while nothing plays,
+  `query.cover` gathers the shapes and models of the document once between two changes
+  (`Session::cover_builds`): ten questions gather once, and the nine after the first walk the
+  world once each (its friends), never as a gather does. Every answer is held against the
+  first answer of a session that sees the document for the first time: by entity and by
+  position, with a wall, a low crate and a bush, with a hedge and a fallen trunk, after an
+  edit, `edit.undo`, `edit.redo`, the editor's undo and redo, a kept run, a failed
+  transaction and a copy of the session; and what was gathered goes with an edit, a run, the
+  heightmap's samples (a ridge then hides the slope), a model's parts (the facade then
+  protects and its doorway lets the threat see), twelve hand-overs, and a run shown through
+  the session (`swap_running`, `take_running_from`).
 - The wasmcheck scenario `ai-skill`: a skilled and an unskilled team under the same seed,
   hashed every 10 ticks; it stops unless the skilled team knows more at tick 30, has chosen
   cover by then, and hits first.
