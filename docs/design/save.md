@@ -131,8 +131,8 @@ surplus over a wall. It is saved at a tick in the middle of all of that, by both
   tick, with the bodies' velocities, each actuator's way to its target, what the tools keep
   of a spill half done, the ruts with how fast each springs back, and the ground's wetness.
   The copy and the run play on to the same state hash at every tick under the same orders;
-  `sim.state`, `tool.inspect`, `soil.inspect`, `query.soil` and `query.ground_height` read
-  the same at the end; and a save of the copy is the save, byte for byte. A slot's file is
+  `sim.state`, `tool.inspect`, `soil.inspect`, `query.soil`, `query.ground_height` and
+  `query.water_depth` with its ledger read the same at the end; and a save of the copy is the save, byte for byte. A slot's file is
   that checkpoint, so a host that never saw the site loads the slot or the path and plays on
   to the same hashes.
 - **A kept document** (`sim.stop` with `keep`; `project.save` or a host that writes the text

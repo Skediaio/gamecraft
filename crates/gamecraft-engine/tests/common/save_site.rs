@@ -10,8 +10,8 @@
 //!   the firm ground, and sand under everything (the tool dig's sand: a repose of 32
 //!   degrees, loose enough for a bucket to cut);
 //! - water: a pond in the hollow, its surface below the ground round it, so
-//!   `query.ground_height` reads water and its depth there (the runoff of rain is not on
-//!   this branch: `query.water_depth` does not exist here);
+//!   `query.ground_height` reads water and its depth there, and the rain's water on the
+//!   ground is read by `query.water_depth` with its ledger (`design/run-water.md`);
 //! - an excavator, a bucket on a hinge chain (the tool dig's digger, its arm raised so a
 //!   bucket that opens clears the ground), its bucket holding half a cubic metre; the ring
 //!   is ordered to swing while the site plays;
@@ -635,9 +635,10 @@ pub fn step(session: &mut Session, ticks: u64, each: bool) -> Result<(), String>
 
 /// What the site reads of a running session, as one JSON object: `sim.state`, every tool's
 /// `tool.inspect`, `soil.inspect`, the soil under the heap, the hollow, the spilling body
-/// and the bucket, the ground under the dumper's rear-left wheel (its rut) and the pond in
-/// the hollow (its depth). `sim.state` carries the tick and the hash, so this reads the same
-/// only of runs at the same tick.
+/// and the bucket, the ground under the dumper's rear-left wheel (its rut), the pond in
+/// the hollow (its depth) and the water on the ground at the hollow, the heap and the
+/// dumper with the layer's ledger (`query.water_depth`). `sim.state` carries the tick and
+/// the hash, so this reads the same only of runs at the same tick.
 pub fn reads(session: &mut Session, site: &Site) -> Result<Value, String> {
     let mut out = serde_json::Map::new();
     let mut put = |name: &str, command: &str, params: Value| -> Result<(), String> {
@@ -680,6 +681,11 @@ pub fn reads(session: &mut Session, site: &Site) -> Result<Value, String> {
         "the pond",
         "query.ground_height",
         json!({"x": HOLLOW_AT[0], "z": HOLLOW_AT[1]}),
+    )?;
+    put(
+        "the water on the ground",
+        "query.water_depth",
+        json!({"points": [HOLLOW_AT, HEAP_AT, [TRUCK_AT[0], TRUCK_AT[2]]], "ledger": true}),
     )?;
     Ok(Value::Object(out))
 }
