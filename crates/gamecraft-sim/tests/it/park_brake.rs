@@ -164,9 +164,12 @@ fn slope_scene(brakes: Option<Brakes>) -> (Sim, EntityId, EntityId) {
         .map(|entity| entity.id)
         .unwrap();
     let turned = world.entity(hill).unwrap().orientation();
-    // The hill's own up, through the middle of its top face.
+    // The hill's own up, through the middle of its top face: a box stands on its base, so
+    // its top is the box's height above where the entity stands. (Until 2026-12-22 this took
+    // half of it, and the car was set 0.2 m inside the hill: its wheels' first step threw it
+    // out at 15 m/s, and the oracles held it wherever it came down.)
     let up = turned.turn([0.0, 1.0, 0.0]);
-    let top = turned.turn([0.0, 0.5 * HILL[1], 0.0]);
+    let top = turned.turn([0.0, HILL[1], 0.0]);
     let through = [
         HILL_CENTRE[0] + top[0],
         HILL_CENTRE[1] + top[1],
@@ -581,6 +584,9 @@ fn a_vehicle_without_a_parking_brake_goes_as_it_did() {
     assert!(!sim.parking_brake(vehicle).unwrap());
     ticks(&mut sim, PARKED_TICKS);
     let (moved, _) = between(stood, pose(&sim, vehicle));
+    eprintln!(
+        "with the flag off the car rolled {moved} m in ten seconds on the slope of ten degrees"
+    );
     assert!(
         moved > PARKED_MOVE_M,
         "without a parking brake the car rolled {moved} m, as it did"
@@ -601,6 +607,9 @@ fn a_vehicle_without_a_parking_brake_goes_as_it_did() {
     assert!(!sim.parking_brake(vehicle).unwrap());
     ticks(&mut sim, PARKED_TICKS);
     let (moved, _) = between(stood, pose(&sim, vehicle));
+    eprintln!(
+        "without a `brakes` block the car rolled {moved} m in ten seconds on the slope of ten degrees"
+    );
     assert!(
         moved > PARKED_MOVE_M,
         "without a `brakes` block the car rolled {moved} m, as it did"
