@@ -36,7 +36,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 /// The side of the town, metres.
-const SIZE_M: f64 = 8192.0;
+pub const SIZE_M: f64 = 8192.0;
 /// Characters that run east while the town is stepped.
 const WALKERS: usize = 8;
 /// Where the walkers start, in a row along x.
