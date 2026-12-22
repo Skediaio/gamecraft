@@ -422,7 +422,13 @@ between two ticks, as `terrain.sculpt` does.
   firm ground the old ground kept, so the trench closes exactly. The same tiles say where
   the ground moved (`HeightField::moved_from`: the rectangle of the samples that differ, per
   tile), and what is derived from the ground and kept in place follows them, as the water on
-  the ground does (`run-water.md`, *The ground moves*).
+  the ground does (`run-water.md`, *The ground moves*). The rebuild always starts from
+  the firm ground (`Ground::firm`), never from the final ground: the tiles it does not compute
+  again keep the final ground they had, soil and all, and the others get the layer laid over
+  the new firm ground, as a tool's tick does (`World::reground_soil`). So the field and the
+  firm ground are bit for bit a whole build's after any chain of changes (*One ground*,
+  `decisions.md` 2026-12-22; before it, a rebuild under a levelling road kept the soil of the
+  other tiles in the firm ground, and the next tick there laid it on twice).
 - **The firm ground is kept** beside the final one (`Ground::firm`) while the world has a
   layer: the slump pass reads it, the painted soil is found on it, and a road's retaining
   walls are the step between the terrain's own ground and the levelled one, as they were (a

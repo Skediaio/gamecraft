@@ -8,6 +8,44 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-22: One ground: a ground rebuilt in place is the whole build's, under the soil too
+
+Spoilbank's ground had two flavours. The ground a running world reached through its tools'
+ticks (and a save loaded, which replays them) was not the ground a whole build of the same
+document gives, nor the one any rebuild of the terrain gives (a paint edit, a save loaded and
+then edited): a few per cent of light and the poles' shadows off their feet in the chunks of the
+building pad, so a chunk replaced in place after a change stood out against its untouched
+neighbours. The pictures showed it; the numbers said where.
+
+- **Where they parted.** Not the renderer, not `f32` against `f64`, not the normals, the skirts or
+  the splat: the renderer's ground mesh is a pure function of the height field it is handed,
+  and every command path gave the whole build's field bit for bit. They parted in
+  `World::rebuild_ground` (the rebuild after a change of the document: a soil command, the
+  wheels' compaction written every half second, a terrain edit), which rebuilt from the
+  *final* ground of the change before and laid the soil only over the tiles it computed again.
+  Under a levelling road (Spoilbank's haul roads) that kept the moved soil of every other tile
+  in `Ground::firm`, the ground before the soil layer; the next tool's tick there
+  (`World::reground_soil`) took that as the firm ground and laid the soil on again, so a heap
+  stood twice. Without a road it dropped the moved soil of the other tiles from the field
+  itself. The take, the tools' digging and the slump pass read the same wrong firm ground.
+- **Which is right.** The whole build of the document as it is: the world document is the
+  source of truth (AGENTS.md rule 2), so whatever is derived from it in place equals what a
+  whole build derives. The rebuilt flavour (after a terrain edit, after save and load) was that
+  one; the flavour the running world reached was not.
+- **One flavour everywhere.** `rebuild_ground` rebuilds the ground before the soil from the
+  ground before the soil it had (`Ground::firm`, or the ground itself while nothing was moved),
+  never from the final ground; the tiles it did not compute again keep the final ground they
+  had, soil and all, and the others get the layer laid over the new firm ground, as
+  `reground_soil` does. A terrain edit also rebuilds the tiles of samples that went with it.
+  The oracles: `gamecraft-world`'s `tests/ground_flavour.rs` (a chain of moved ground in one
+  tile and then in another, a tool's tick, a paint edit, a heap removed, with and without a
+  levelling road: every step's field and firm ground bit for bit the whole build's) and
+  `gamecraft-render`'s `soil_chunks` (a heap of the opened document, a dig in another tile and
+  a tool's tick on the heap, each replaced in place: the picture is a fresh whole build's).
+- **What moves.** The ground of a world whose moved soil lies in more than one tile, after its
+  first rebuild in place: Spoilbank's pad after the first job. Its stills after the first
+  ground change are now those of a whole build of the document.
+
 ### 2026-12-22: Menus answer every press, and their look is a style file of the menus folder
 
 Asked for on 2026-12-22: menus and loading screens must give feedback, and a game's developer
