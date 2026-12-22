@@ -1704,10 +1704,10 @@ pub struct Sim {
     steering: BTreeMap<EntityId, Option<EntityId>>,
     /// The characters held back by something the navigation mesh does not know, since when
     /// and by what ([`held_back`]): runtime state, in the state hash under its own mark and
-    /// only while there are any.
+    /// only while there are any. One that walks straight or as its input says is among them.
     held_back: BTreeMap<EntityId, held_back::HeldBack>,
-    /// The ticks without progress of every character that walks the mesh and is not held yet
-    /// ([`held_back`]): runtime state, not in the state hash (the holds are).
+    /// The ticks without progress of every character that set out to walk and is not held
+    /// yet ([`held_back`]): runtime state, not in the state hash (the holds are).
     stalls: BTreeMap<EntityId, held_back::Stall>,
     /// The characters whose behaviour asks for a ladder this tick, with the landing of the
     /// link they reached ([`climb`]). Decided every tick; not in the state hash (the climb
@@ -5935,7 +5935,7 @@ impl Sim {
             );
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;
-            // Who set out to walk the mesh and what came of it ([`held_back`]).
+            // Who set out to walk and what came of it ([`held_back`]).
             let mut walked: Vec<crate::held_back::Walked> = Vec::new();
             let mut progresses: BTreeMap<EntityId, f64> = BTreeMap::new();
             let tests = Cell::new(0u64);
@@ -6172,6 +6172,7 @@ impl Sim {
                     landing_mps,
                     push,
                     jumped,
+                    wanted,
                 } = around.step(
                     state,
                     &self.loaded(id, character),
@@ -6186,32 +6187,11 @@ impl Sim {
                         down: entity.is_down(),
                     },
                 );
-                // What it set out to do and what came of it, for who is held back
-                // ([`held_back`]): read before its place moves, after every character did.
-                let set_out = crowd.as_ref().map(|crowd| {
-                    let intent = crowd.intent(id);
-                    let own = match (input.as_ref(), intent) {
-                        (Some(input), None) => {
-                            let (vx, vz) = motion::wanted_velocity(
-                                input,
-                                character,
-                                &state.body.posture,
-                                state.body.limbs.speed_share(),
-                                None,
-                            );
-                            let speed = (vx * vx + vz * vz).sqrt();
-                            (speed.is_finite() && speed > 0.0)
-                                .then(|| (speed, (vx / speed, vz / speed)))
-                        }
-                        _ => None,
-                    };
-                    // On its feet, not on a vault or a ladder before the step: a body in
-                    // the air, or carried over a link, makes no progress to count.
-                    let on_foot = state.body.grounded
-                        && state.body.vaulting.is_none()
-                        && state.body.climbing.is_none();
-                    (intent, own, on_foot)
-                });
+                // On its feet, not on a vault or a ladder before the step: a body in
+                // the air, or carried over a link, makes no progress to count.
+                let on_foot = state.body.grounded
+                    && state.body.vaulting.is_none()
+                    && state.body.climbing.is_none();
                 let stood = [state.position[0], state.position[1], state.position[2]];
                 let height = state.body.posture.collider_height(character);
                 let radius_m = character.radius_m;
@@ -6220,32 +6200,43 @@ impl Sim {
                     entity.rotation_y_deg = next.rotation_y_deg;
                 }
                 self.bodies.insert(id, next.body);
-                if let Some((intent, own, on_foot)) = set_out {
-                    let (speed, dir) = match (intent, own) {
-                        (Some(intent), _) => (intent.speed, intent.dir),
-                        (None, Some(own)) => own,
-                        (None, None) => (0.0, (0.0, 0.0)),
-                    };
-                    let (dx, dz) = (next.position[0] - stood[0], next.position[2] - stood[2]);
-                    let progress = if speed >= crate::held_back::HELD_MIN_SPEED_MPS {
-                        dx * dir.0 + dz * dir.1
-                    } else {
-                        0.0
-                    };
-                    progresses.insert(id, progress);
-                    let landed = next.body.grounded
-                        && next.body.vaulting.is_none()
-                        && next.body.climbing.is_none();
-                    if let (Some(intent), true, true) = (intent, on_foot, landed) {
-                        walked.push(crate::held_back::Walked {
-                            id,
-                            from: [stood[0], stood[2]],
-                            intent,
-                            feet: stood[1],
-                            height,
-                            radius: radius_m,
-                        });
-                    }
+                // What it set out to do and what came of it, for who is held back
+                // ([`held_back`]): read after its place moved and after every character did.
+                // A character that walks the mesh this tick set out along the course
+                // avoidance chose for it; every other (one that walks straight, or as its
+                // input says: a player's, an agent's) set out along the step its input asks
+                // for, or did not set out at all.
+                let on_the_mesh = crowd.as_ref().and_then(|crowd| crowd.intent(id));
+                let own = if on_the_mesh.is_some() {
+                    None
+                } else {
+                    avoid::Intent::set_out(wanted)
+                };
+                let set_out = on_the_mesh.or(own);
+                let (speed, dir) = match set_out {
+                    Some(set_out) => (set_out.speed, set_out.dir),
+                    None => (0.0, (0.0, 0.0)),
+                };
+                let (dx, dz) = (next.position[0] - stood[0], next.position[2] - stood[2]);
+                let progress = if speed >= crate::held_back::HELD_MIN_SPEED_MPS {
+                    dx * dir.0 + dz * dir.1
+                } else {
+                    0.0
+                };
+                progresses.insert(id, progress);
+                let landed = next.body.grounded
+                    && next.body.vaulting.is_none()
+                    && next.body.climbing.is_none();
+                if let (Some(intent), true, true) = (set_out, on_foot, landed) {
+                    walked.push(crate::held_back::Walked {
+                        id,
+                        from: [stood[0], stood[2]],
+                        intent,
+                        walks_the_mesh: on_the_mesh.is_some(),
+                        feet: stood[1],
+                        height,
+                        radius: radius_m,
+                    });
                 }
                 // With a body in its hands, the primary action charges a throw and letting it
                 // go throws the body along the look ([`throw`] docs).
@@ -7980,22 +7971,16 @@ impl Sim {
             .retain(|id, _| world.entity(*id).and_then(Entity::task).is_some());
         self.steering
             .retain(|id, _| self.brains.contains_key(id) || self.workers.contains(id));
-        // Who is held back goes with the character, its behaviour and its `path`: one that
-        // no longer walks the mesh is not held, and its count of ticks without progress goes
-        // with it.
-        let mesh_walkers: BTreeSet<EntityId> = self
+        // Who is held back goes with the character: a character the new world no longer
+        // has is not held, and its count of ticks without progress goes with it.
+        let still_characters: BTreeSet<EntityId> = self
             .characters
             .iter()
             .copied()
-            .filter(|id| {
-                world
-                    .entity(*id)
-                    .and_then(crate::held_back::rule_of)
-                    .is_some()
-            })
+            .filter(|id| world.entity(*id).is_some_and(|e| e.character().is_some()))
             .collect();
-        self.held_back.retain(|id, _| mesh_walkers.contains(id));
-        self.stalls.retain(|id, _| mesh_walkers.contains(id));
+        self.held_back.retain(|id, _| still_characters.contains(id));
+        self.stalls.retain(|id, _| still_characters.contains(id));
         self.climb_asks.retain(|id, _| self.brains.contains_key(id));
         // A way towards what moves belongs to a behaviour that asks for the mesh: it goes
         // with the character, its behaviour or its `path`.

@@ -12862,7 +12862,10 @@ fn arch_triangles() -> Vec<[[f64; 3]; 3]> {
 /// pier. The hash every second for ten seconds; where each
 /// one stopped, the ball, the rounds and four rays, each checked against what the triangles
 /// say, and hashed. So the way a platform's physics and its own maths meet a mesh is the
-/// same on every target.
+/// same on every target. Since 2026-12-21 the two that stand against the walls, still walking
+/// on their input, say they are held back by the Ruin a second after they reached it
+/// (`nav.held`; `design/navigation.md`, *Held back by what the mesh does not know*), and the
+/// one that walked on does not: checked here, so the finding is the same on every target too.
 pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
     let mut session = Session::new(World::new("trimesh", 48));
     run(
@@ -13128,6 +13131,41 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
             ));
         }
         stopped.push(json!([name, at]));
+    }
+    // The two that went on walking into the walls are held back by the Ruin, and nothing was
+    // tried for them; the one that walked on through the arch is not held.
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    for (name, _, _) in walkers {
+        let said = state
+            .get("characters")
+            .and_then(Value::as_array)
+            .and_then(|characters| {
+                characters
+                    .iter()
+                    .find(|c| c.get("name").and_then(Value::as_str) == Some(name))
+            })
+            .and_then(|c| c.get("nav.held"))
+            .cloned();
+        let by = said
+            .as_ref()
+            .and_then(|held| held.get("by"))
+            .and_then(|by| by.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let tries = said
+            .as_ref()
+            .and_then(|held| held.get("tries"))
+            .and_then(Value::as_u64);
+        let good = match name {
+            "Corner" | "Outside" => by.as_deref() == Some("Ruin") && tries == Some(0),
+            _ => said.is_none(),
+        };
+        if !good {
+            return Err(format!(
+                "{name} says {said:?}: the two against the walls are held by the Ruin with \
+                 nothing tried, and the one that walked on is not held"
+            ));
+        }
     }
     // Let go eight seconds ago, the ball is where the wall held it: its middle a radius
     // over the ground and a radius from the wall, on its north side.

@@ -136,6 +136,62 @@ Why: rule 2 (the ground is derived from the document and the layer follows it, n
 other way round), rule 18 (work counted: the reads are the cells over the moved ground),
 rule 3 (nothing in the state changed, so every pin stayed).
 
+### 2026-12-21: A character that walks straight or is driven by input is held back too, and the engine only says so
+
+M7's open point of *Held back by what the mesh does not know* (`design/navigation.md`;
+2026-12-06): the finding was made only in a character that avoidance gives its course, so one
+that walks straight (an order without `path: "nav"`, a guard going back to its post), a
+player's character and an agent's stood against a wall or a parked machine for ever without a
+word: rule 4. In `gamecraft-sim` the finding (`held_back.rs`, with one measure more); in the
+engine nothing new: `held.rs` leaves them alone.
+
+- **One measure serves every way of walking.** What a character that does not walk the mesh
+  set out to do is the velocity its input asks for, as the posture it reached in the tick, its
+  load and the water it stands in leave it (`motion::Stepped::wanted`), without the flow that
+  carries it along: a body that only stands in a stream set out to do nothing. The progress it
+  made along it is held against a quarter of it, tick by tick, as for the mesh. For a straight
+  walk that velocity points at the goal (`Mind::go` turns the input towards it), so it is the
+  progress along the line to the goal; for input it is what the stick asks for. Chosen over a
+  second measure along the line to the goal: it is the same number.
+- **The rule is the behaviour's `held` block, else the engine's second**: a character without
+  a behaviour is held at the sixtieth tick without progress. `tries` counts for a character
+  that walks the mesh only.
+- **By what**, as for the mesh: the character with the right of way whose disc touches its
+  own, else the first solid its step was pushed out of, else nothing (`unknown`: deep water it
+  cannot swim in, a slope too steep, the edge of the terrain).
+- **The engine only says so, for a straight order as for a player's input.** `nav.held` is
+  raised and `sim.state`, `entity.get` and `gm.overview` say it, with `tries` 0; nothing is
+  sidestepped, replanned or failed. The brief left two choices for a straight order: to follow
+  the tries rule, or to say so and fail per `tries`. Neither was taken. A straight order
+  promises no way (a straight line, pushed out of solids) and has no plan in hand to plan
+  again, over a mesh it did not ask for. Failing would stop patrols and guards that get round
+  by themselves today: a straight walker often slides along what it touches for longer than a
+  second before it is past it, which the finding cannot tell from standing for good. A player
+  decides for a player's character. The event and the reports give a script or the game master
+  what it needs to order again with `path: "nav"`, or somewhere else; the reason of a failed
+  order would also belong in `gm.order`.
+- **`walks_the_mesh` is not hashed.** The hold says whether it was found in a character that
+  walks the mesh, and the engine reads it. It follows from the behaviour's `path` and from what
+  the character set out to do in the tick, so it is not in the state hash, and the four pins
+  of the engine's `held.rs` stand. A world where nobody is held back hashes as it did.
+- **One list of pins moved, on purpose**: `trimesh-walls` of `gamecraft-wasmcheck`, from its
+  third second (9 of its 11 native pins), because two of its three walkers, driven by input,
+  walk into the walls of an L and go on walking: held by the Ruin from a second after they
+  reached it. The scenario now checks that, natively and in the browser. Nothing else moved:
+  the simulation's suite, the engine's (`hash_pins` and `held.rs` among them), the rest of
+  `gamecraft-wasmcheck` (its playthroughs included) and the CLI's `prototypes`, `projects`
+  and `tumble`.
+- **Proven by** `held_back.rs` of the simulation's `it` suite (on open ground and standing by
+  choice never held; held by the wall after the engine's second, at the sixtieth tick without
+  progress; a straight walk held after its rule's seconds, 0.5 and 1; a hold over after as
+  many good ticks as it took to begin) and three tests of the engine's `held.rs` (a straight
+  order and a player's character held by a wall, a `nav.held` trigger hearing of it; no plan
+  handed, no order failed; two hashes pinned).
+
+Why: rule 4 (nothing is hidden: an agent playing a character learns from the state that it is
+stuck), rule 6 (a running world takes the same commands: a game master reads it in
+`gm.overview` and orders again), rule 3 (nothing moves where nobody is held).
+
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
 
 The merge of feat/run-water (batch25) left two tests of `apps/gamecraft-cli/tests/prototypes.rs`

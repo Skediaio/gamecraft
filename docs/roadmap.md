@@ -786,7 +786,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    ground on both sides of a tile line had no way between them; the edges are listed by
    place. A character held back by something the mesh does not know (a character, a vehicle,
    a crate dropped on its way after the tile was built) says so since 2026-12-06 and is got
-   round it: M7, *Held back by what the mesh does not know*. Open: merging rectangles into
+   round it; one that walks straight, or is driven by input, says so since 2026-12-21: M7,
+   *Held back by what the mesh does not know*. Open: merging rectangles into
    larger polygons; a region counted over the tiles it crosses; a copy of the mesh in a
    project; jumping down and ladders (off-mesh links).
 5. ~~**A generic geodata importer** (optional): a DEM and an OpenStreetMap extract to a pack
@@ -2184,9 +2185,13 @@ character still on its way is held by it and nothing is planned against it (a qu
 through a doorway); the first try is a sidestep with the footprints of what holds it kept out
 of the tiles the detour meets, every later try a new way to the same goal, and after `tries`
 (2 by default) the order fails and says by what; `tries: 0` only says so, for a script on the
-`nav.held` trigger. A world where nobody is held back hashes as it did. Open: a hold in a
-character that does not walk the mesh (a player's, one that walks straight), a rejoin of the
-sidestep chosen on the way itself rather than at fixed distances beside it.
+`nav.held` trigger. A world where nobody is held back hashes as it did. Since 2026-12-21 a
+character that does not walk the mesh is held too: one that walks straight (an order without
+`path: "nav"`, a guard going back to its post) and one driven by input (a player's character,
+an agent's) says so after the seconds of its behaviour's `held` block (the engine's without a
+behaviour), by what the collision names; the engine only says so, nothing is sidestepped,
+replanned or failed (`decisions.md` of that date). Open: a rejoin of the sidestep chosen on
+the way itself rather than at fixed distances beside it.
 
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an

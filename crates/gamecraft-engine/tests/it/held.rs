@@ -4,7 +4,10 @@
 //! arrives; a guard or a crate in the only gate holds it and its order fails, saying by what;
 //! a standing character where there is room is walked round and nobody is held; one that
 //! waits for a character on its way is held by it and nothing is tried against it; `tries:
-//! 0` only says so; a `held` block with bad numbers is refused naming the field.
+//! 0` only says so; a `held` block with bad numbers is refused naming the field. One that
+//! does not walk the mesh says so too (2026-12-21): an order that walks straight to a point
+//! behind a wall, and a player's character driven by input, are held by the wall and nothing
+//! is tried for them; walking freely or standing by choice is never held.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -31,6 +34,14 @@ const PINNED_CRATE: &str = "3ea618d7ffe42797";
 const PINNED_QUEUE: &str = "cbacba764f24212b";
 /// The state hash at the end of `a_guard_in_the_only_gate_holds_the_scout_and_its_order_fails_naming_the_guard`.
 const PINNED_GUARD: &str = "f0638e85ba1327d5";
+/// The state hash at the end of `a_straight_order_to_a_point_behind_a_wall_says_so_and_nothing_is_tried`
+/// (its first half: the scout held by the wall for a second more), pinned from the native run
+/// on the build server on 2026-12-21.
+const PINNED_STRAIGHT: &str = "ed1f1b281db86ba9";
+/// The state hash at the end of `a_players_character_pushing_into_a_wall_is_held_by_it_and_a_trigger_hears_of_it`
+/// (its first half: the player's character held by the wall for two seconds more), pinned
+/// from the native run on the build server on 2026-12-21.
+const PINNED_PLAYER: &str = "a9aedcb9eb005d63";
 
 /// A session on flat ground of `size_m`, 2 m cells.
 fn flat(size_m: f64) -> Session {
@@ -779,6 +790,235 @@ fn a_held_block_only_says_so_when_tries_is_zero() {
     let state = s.run("sim.state", &json!({})).unwrap();
     assert!(
         character(&state, "Scout").get("nav.held").is_none(),
+        "{state}"
+    );
+}
+
+/// A wall across the north of a flat world, its south face 2.5 m from the origin: one at the
+/// origin that walks north (yaw 0) stands against it.
+fn north_wall(s: &mut Session) -> EntityId {
+    wall(s, "Wall", 0.0, -3.0, [6.0, 3.0, 1.0]);
+    id(s, "Wall")
+}
+
+/// The first `nav.held` event of `who` among `events`.
+fn held_event(events: &[Value], who: EntityId) -> Option<&Value> {
+    events
+        .iter()
+        .find(|e| e["event"] == "nav.held" && e["who"] == json!(who.0))
+}
+
+#[test]
+fn a_straight_order_to_a_point_behind_a_wall_says_so_and_nothing_is_tried() {
+    // The order without `path: "nav"`: the scout walks straight, as it always did, and the
+    // wall stops it. From here it says so, by the wall, and the order stands: there is no
+    // way to plan for a straight walk, and nothing fails.
+    let mut s = flat(64.0);
+    soldier(&mut s, "Scout", [0.0, 0.0]);
+    let wall = north_wall(&mut s);
+    s.run("sim.start", &json!({})).unwrap();
+    let answer = s
+        .run(
+            "gm.order",
+            &json!({"entity": "Scout", "order": "move", "point": [0, -10]}),
+        )
+        .unwrap();
+    assert_eq!(answer["ordered"][0]["path"], "straight", "{answer}");
+    let scout = id(&s, "Scout");
+    let mut events: Vec<Value> = Vec::new();
+    let mut held_at_s = None;
+    for tenth in 0..150 {
+        let r = tick(&mut s);
+        events.extend(r["events"].as_array().cloned().unwrap_or_default());
+        if s.live().unwrap().held_back(scout).is_some() {
+            held_at_s = Some(f64::from(tenth) / 10.0);
+            break;
+        }
+    }
+    let held_at_s = held_at_s.expect("the scout was never held by the wall");
+    assert!(
+        (2.3..=3.0).contains(&held_at_s),
+        "held about a second after it reached the wall, at {held_at_s} s"
+    );
+    let raised = held_event(&events, scout).expect("no `nav.held` event");
+    assert_eq!(raised["target"], json!(wall.0), "{raised}");
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let held = &character(&state, "Scout")["nav.held"];
+    assert_eq!(held["by"], json!({"id": wall.0, "name": "Wall"}), "{held}");
+    assert_eq!(
+        held["tries"], 0,
+        "nothing is tried for a straight walk: {held}"
+    );
+    assert_eq!(held["blocker_on_its_way"], false, "{held}");
+    let e = s.run("entity.get", &json!({"id": "Scout"})).unwrap();
+    let o = s.run("gm.overview", &json!({})).unwrap();
+    let scout_report = overview_character(&o, "Scout");
+    assert!(
+        same_hold(&e["nav.held"], held),
+        "{} and {held}",
+        e["nav.held"]
+    );
+    assert!(
+        same_hold(&scout_report["nav.held"], held),
+        "{}",
+        scout_report["nav.held"]
+    );
+    // It goes on trying, standing against the wall: no plan was handed it, nothing failed,
+    // and the hold stays while it pushes.
+    for _ in 0..60 {
+        tick(&mut s);
+    }
+    let sim = s.live().unwrap();
+    assert!(sim.walk(scout).is_none(), "no route over the mesh");
+    assert!(sim.steer(scout).is_none(), "no way over the mesh");
+    assert!(sim.held_back(scout).is_some(), "held while it pushes");
+    let p = position(&s, "Scout");
+    assert!(p[2] <= -2.19 && p[2] > -2.3, "{p:?}");
+    let o = s.run("gm.overview", &json!({})).unwrap();
+    assert_eq!(overview_character(&o, "Scout")["order"], "move", "{o}");
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert_eq!(state["hash"], PINNED_STRAIGHT);
+    // The `held` block of its behaviour is its rule: half a second says so in half the time.
+    let mut s = flat(64.0);
+    soldier(&mut s, "Scout", [0.0, 0.0]);
+    north_wall(&mut s);
+    s.run(
+        "ai.set",
+        &json!({"entity": "Scout", "held_after_s": 0.5, "held_tries": 0}),
+    )
+    .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    s.run(
+        "gm.order",
+        &json!({"entity": "Scout", "order": "move", "point": [0, -10]}),
+    )
+    .unwrap();
+    let mut held_at_s = None;
+    for tenth in 0..150 {
+        tick(&mut s);
+        if s.live().unwrap().held_back(scout).is_some() {
+            held_at_s = Some(f64::from(tenth) / 10.0);
+            break;
+        }
+    }
+    let held_at_s = held_at_s.expect("never held");
+    assert!(
+        (1.8..=2.5).contains(&held_at_s),
+        "held half a second after it reached the wall, at {held_at_s} s"
+    );
+}
+
+#[test]
+fn a_players_character_pushing_into_a_wall_is_held_by_it_and_a_trigger_hears_of_it() {
+    // A character without a behaviour, driven as a window or an agent drives one: two
+    // seconds against the wall and it says so, by the wall, after the engine's second.
+    let mut s = flat(64.0);
+    bystander(&mut s, "Player", [0.0, 0.0]);
+    let wall = north_wall(&mut s);
+    s.run("sim.start", &json!({})).unwrap();
+    s.run(
+        "trigger.add",
+        &json!({"id": "stuck", "when": {"event": "nav.held", "who": "Player", "target": "Wall"},
+                "do": [{"command": "var.set", "params": {"name": "stuck", "value": 1}}]}),
+    )
+    .unwrap();
+    let player = id(&s, "Player");
+    s.run("sim.input", &json!({"entity": "Player", "forward": 1}))
+        .unwrap();
+    let mut events: Vec<Value> = Vec::new();
+    let mut held_at_s = None;
+    for tenth in 0..120 {
+        let r = tick(&mut s);
+        events.extend(r["events"].as_array().cloned().unwrap_or_default());
+        if s.live().unwrap().held_back(player).is_some() {
+            held_at_s = Some(f64::from(tenth) / 10.0);
+            break;
+        }
+    }
+    let held_at_s = held_at_s.expect("the player's character was never held by the wall");
+    assert!(
+        (2.3..=3.0).contains(&held_at_s),
+        "held about a second after it reached the wall, at {held_at_s} s"
+    );
+    let raised = held_event(&events, player).expect("no `nav.held` event");
+    assert_eq!(raised["target"], json!(wall.0), "{raised}");
+    // Two seconds on it is still held, by the wall's entity, and nobody plans anything.
+    step(&mut s, 2);
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let held = &character(&state, "Player")["nav.held"];
+    assert_eq!(held["by"], json!({"id": wall.0, "name": "Wall"}), "{held}");
+    assert_eq!(held["tries"], 0, "{held}");
+    let e = s.run("entity.get", &json!({"id": "Player"})).unwrap();
+    let o = s.run("gm.overview", &json!({})).unwrap();
+    assert!(same_hold(&e["nav.held"], held), "{}", e["nav.held"]);
+    assert!(
+        same_hold(&overview_character(&o, "Player")["nav.held"], held),
+        "{}",
+        overview_character(&o, "Player")
+    );
+    assert!(
+        s.current_world().vars.contains_key("stuck"),
+        "the trigger heard of it: {:?}",
+        s.current_world().vars
+    );
+    assert_eq!(state["hash"], PINNED_PLAYER);
+    // It steps back and the hold is over by progress; the reports say nothing of a hold.
+    s.run("sim.input", &json!({"entity": "Player", "yaw_deg": 180}))
+        .unwrap();
+    let mut over = false;
+    for _ in 0..30 {
+        tick(&mut s);
+        if s.live().unwrap().held_back(player).is_none() {
+            over = true;
+            break;
+        }
+    }
+    assert!(over, "the hold never ended");
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert!(
+        character(&state, "Player").get("nav.held").is_none(),
+        "{state}"
+    );
+}
+
+#[test]
+fn a_players_character_walking_freely_or_standing_by_choice_is_never_held() {
+    let mut s = flat(64.0);
+    bystander(&mut s, "Player", [0.0, 0.0]);
+    north_wall(&mut s);
+    s.run("sim.start", &json!({})).unwrap();
+    // Open ground, south: nothing in its way.
+    s.run(
+        "sim.input",
+        &json!({"entity": "Player", "forward": 1, "yaw_deg": 180}),
+    )
+    .unwrap();
+    for _ in 0..60 {
+        tick(&mut s);
+        assert!(
+            s.live().unwrap().held_backs().next().is_none(),
+            "walking freely is not held"
+        );
+    }
+    // Six seconds at 1.6 m/s is 9.6 m.
+    assert!(
+        position(&s, "Player")[2] > 9.5,
+        "{:?}",
+        position(&s, "Player")
+    );
+    // Standing still where it is, with the stick at 0: never held.
+    s.run("sim.input", &json!({"entity": "Player", "forward": 0}))
+        .unwrap();
+    for _ in 0..60 {
+        tick(&mut s);
+        assert!(
+            s.live().unwrap().held_backs().next().is_none(),
+            "standing by choice is not held"
+        );
+    }
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert!(
+        character(&state, "Player").get("nav.held").is_none(),
         "{state}"
     );
 }
