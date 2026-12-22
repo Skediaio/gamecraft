@@ -1985,6 +1985,11 @@ mod tests {
         (s, lookers, listed, cubes)
     }
 
+    /// The id of the entity a command just added.
+    fn id_of_new(added: Value) -> u64 {
+        added["id"].as_u64().unwrap()
+    }
+
     /// For every looker still there: `gm.sight` is, as JSON, the answer that measures every
     /// thing of the simulation against the eye. How many things the answers list in all.
     fn the_answers_are_those_of_every_thing(s: &mut Session, lookers: &[u64], what: &str) -> usize {
@@ -2160,6 +2165,48 @@ mod tests {
                 moved >= 5,
                 "{moved} of the cubes crossed a cell while they fell"
             );
+            // A thing the simulation moves with no take-over, from far outside the cells a
+            // looker's range covers to right beside it: the watcher stands alone in a corner
+            // of the field and sees 25 m all around. The cube put 4 m from it is the one thing
+            // it sees, and gone again when the cube is put back.
+            let watcher = id_of_new(ok(
+                &mut s,
+                "entity.add",
+                json!({"name": "Watcher", "position": [980.0, 0.0, 980.0], "components": [
+                    {"type": "character"},
+                    {"type": "behaviour", "mode": "guard", "team": "red",
+                     "view_range_m": 25.0, "fov_deg": 360.0}]}),
+            ));
+            let cube = cubes[0];
+            let was = s.current_world().entity(EntityId(cube)).unwrap().position;
+            assert!(horizontal(was, [980.0, 0.0, 980.0]) > 100.0, "{was:?}");
+            let alone = the_answers_are_those_of_every_thing(&mut s, &[watcher], "alone");
+            assert_eq!(alone, 0, "the watcher sees nothing in its corner");
+            ok(
+                &mut s,
+                "body.teleport",
+                json!({"entity": cube, "position": [984.0, 0.0, 980.0], "still": true}),
+            );
+            for (ticks, what) in [(0, "the cube put beside it"), (3, "and after ticks")] {
+                if ticks > 0 {
+                    ok(&mut s, "sim.step", json!({"ticks": ticks}));
+                }
+                let answer = ok(&mut s, "gm.sight", json!({"from": watcher}));
+                assert_eq!(
+                    answer["entities"].as_array().unwrap().len(),
+                    1,
+                    "{what}: {answer}"
+                );
+                assert_eq!(answer["entities"][0]["id"], json!(cube), "{what}: {answer}");
+                the_answers_are_those_of_every_thing(&mut s, &[watcher], what);
+            }
+            ok(
+                &mut s,
+                "body.teleport",
+                json!({"entity": cube, "position": was, "still": true}),
+            );
+            let back = the_answers_are_those_of_every_thing(&mut s, &[watcher], "put back");
+            assert_eq!(back, 0, "the cube is back where it lay");
             // Commands on the running world, ticks in between.
             for round in 0..6 {
                 seen += changed_at_random(&mut s, &mut rng, &lookers, &mut things, 1, "play");
