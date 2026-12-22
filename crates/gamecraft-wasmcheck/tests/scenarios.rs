@@ -4571,7 +4571,10 @@ const DUMP_BODY_LABELS: &[&str] = &[
 /// now carries the bodies jointed to its chassis (`design/vehicle-dynamics.md`, *A vehicle's
 /// jointed bodies*), here the excavator's arm and the truck's bed with its load. 143 of the
 /// 146 moved, from the first tick the arm moves; `tick 0`, `stick in` and the numbers of
-/// `the truck laden` stand.
+/// `the truck laden` stand. Re-pinned 2026-12-22, one of 146: `the truck stopped` hashes
+/// the answer of `vehicle.inspect`, which now has `load_n` (what rests on a vehicle without
+/// a joint, `design/vehicle-dynamics.md`, *A resting load*); every hash of the state
+/// stands.
 const DUMP_BODY_PINS: &[&str] = &[
     "d1fc198aa8823e9c",
     "6ccf0f21b1ae9a42",
@@ -4707,7 +4710,7 @@ const DUMP_BODY_PINS: &[&str] = &[
     "ad93907ad094ea14",
     "17e750ae924791e8",
     "b5b397e8606058af",
-    "65e7b1897701e124",
+    "f8113c4e01e624fc",
     "20a40633eb1bc887",
     "02e2db996bddf8b2",
     "a34594f76806d0fd",
