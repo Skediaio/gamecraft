@@ -3,8 +3,8 @@
 //! `ring` and `cradle` nodes are drawn with, from the document (the nodes' names, the
 //! `trunnion`) and from what the simulation says of the mount ([`MountPose`]: the ring's
 //! bearing and the cradle's elevation, `gamecraft_sim::MountState`). The ring turns about the
-//! vehicle's own up through the trunnion and the cradle about the ring's own forward-lateral
-//! axis through it, with the same turns the simulation gives the bore
+//! vehicle's own up through its axis (`ring_axis`, else the trunnion) and the cradle about the
+//! ring's own lateral axis through the trunnion it carries, with the same turns the simulation gives the bore
 //! ([`gamecraft_world::RingMount::orientation`]), so the muzzle the picture draws is the
 //! muzzle the round leaves. The GPU-free half, as [`crate::wheels`]: the frames are worked out
 //! here and in unit tests, and `renderer.rs` hands them to the renderer.
@@ -87,22 +87,23 @@ pub fn vehicles_of(world: &World) -> Vec<VehicleMounts> {
 }
 
 /// The frame of the mount's `ring` node in the entity's own frame: the ring's turn about the
-/// entity's up through the `trunnion`.
+/// entity's up through the ring's own axis ([`RingMount::axis`]). Everything the ring's node
+/// carries beside the cradle turns with it.
 pub fn ring_frame(mount: &RingMount, pose: &MountPose) -> DMat4 {
     about(
-        mount.trunnion,
+        mount.axis(),
         DQuat::from_rotation_y(deg_to_rad(pose.bearing_deg)),
     )
 }
 
-/// The frame of the mount's `cradle` node in the entity's own frame: with the ring's turn,
-/// and raised by the elevation about the ring's own axis through the `trunnion`.
+/// The frame of the mount's `cradle` node in the entity's own frame: raised by the elevation
+/// about the ring's lateral axis through the `trunnion`, then carried with the ring's turn.
 pub fn cradle_frame(mount: &RingMount, pose: &MountPose) -> DMat4 {
-    about(
-        mount.trunnion,
-        DQuat::from_rotation_y(deg_to_rad(pose.bearing_deg))
-            * DQuat::from_rotation_x(deg_to_rad(pose.elevation_deg)),
-    )
+    ring_frame(mount, pose)
+        * about(
+            mount.trunnion,
+            DQuat::from_rotation_x(deg_to_rad(pose.elevation_deg)),
+        )
 }
 
 /// A turn about `at` in the entity's own frame, in metres.

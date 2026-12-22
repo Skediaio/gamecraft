@@ -518,6 +518,65 @@ pub const FLASH_COLOR: [f32; 3] = [1.0, 0.72, 0.36];
 pub const FLASH_LUMENS: f32 = 6_000.0;
 pub const FLASH_RANGE_M: f32 = 12.0;
 pub const FLASH_SIZE_M: f32 = 0.35;
+/// The side of a muzzle flash's image, pixels ([`flash_image`]).
+pub const FLASH_IMAGE_PX: u32 = 64;
+/// The faintest glow a flash's image keeps: below it, clear.
+const FLASH_IMAGE_FLOOR: f64 = 0.02;
+
+/// The image a muzzle flash's quad shows (since 2026-12-22, request 113: before it, a plain
+/// square): a white-hot core that cools to orange, four long tongues of flame along the quad's
+/// sides and four short ones between them, clear towards the quad's edge and in its corners.
+/// RGBA8 in sRGB, rows top to bottom, [`FLASH_IMAGE_PX`] square; its colour is what the flash
+/// emits (times the flash's own colour and strength) and its alpha what it covers.
+pub fn flash_image() -> Vec<u8> {
+    use gamecraft_math::Portable;
+    let n = FLASH_IMAGE_PX as usize;
+    let to_byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut pixels = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (
+                (x as f64 + 0.5) / n as f64 * 2.0 - 1.0,
+                (y as f64 + 0.5) / n as f64 * 2.0 - 1.0,
+            );
+            let r2 = u * u + v * v;
+            let r = r2.sqrt();
+            // How near the direction is to the quad's sides (|cos 2θ|) and to its diagonals
+            // (|sin 2θ|), sharpened into tongues.
+            let (side, diagonal) = if r2 > 0.0 {
+                (
+                    ((u * u - v * v) / r2).abs().ppowf(12.0),
+                    ((2.0 * u * v) / r2).abs().ppowf(12.0),
+                )
+            } else {
+                (1.0, 1.0)
+            };
+            let reach = 0.32 + 0.6 * side + 0.22 * diagonal;
+            let tongue = (1.0 - r / reach).clamp(0.0, 1.0).ppowf(1.5);
+            // A flat-topped core, half the quad across, that ends sharply.
+            let t2 = (r / 0.5) * (r / 0.5);
+            let core = (-t2 * t2).pexp();
+            // Nothing faint is drawn: past the tongues and towards the edge the quad is clear.
+            let glow = core.max(0.85 * tongue);
+            let glow = if r >= 0.98 || glow < FLASH_IMAGE_FLOOR {
+                0.0
+            } else {
+                glow
+            };
+            // White at the core, the orange of burning powder towards the tips.
+            let rgb = [1.0, 0.6 + 0.4 * core, 0.25 + 0.75 * core]
+                .map(|c| (c * glow).ppowf(1.0 / 2.2));
+            pixels.extend_from_slice(&[
+                to_byte(rgb[0]),
+                to_byte(rgb[1]),
+                to_byte(rgb[2]),
+                to_byte(glow * 3.0),
+            ]);
+        }
+    }
+    pixels
+}
+
 /// How far away the flash of the held weapon looks, metres: seen from behind, its quad spans
 /// what [`FLASH_SIZE_M`] spans at this distance (5 degrees), so it is a small flash at the
 /// muzzle and not a square in the eye.
@@ -860,6 +919,30 @@ mod tests {
     /// is: 54 mm at 0.62 m, twice as wide twice as far, never wider than the engine's. Without
     /// a distance (no muzzle known, or one that is not finite) there is no quad: the light
     /// stays.
+    #[test]
+    fn a_flash_s_image_is_a_hot_core_with_tongues_and_clear_corners() {
+        let image = flash_image();
+        let n = FLASH_IMAGE_PX as usize;
+        assert_eq!(image.len(), n * n * 4);
+        let at = |x: usize, y: usize| {
+            let i = (y * n + x) * 4;
+            [image[i], image[i + 1], image[i + 2], image[i + 3]]
+        };
+        let middle = at(n / 2, n / 2);
+        assert!(middle.iter().all(|&c| c > 240), "white-hot core: {middle:?}");
+        // A tongue along a side reaches far out; between it and the next, nothing at that
+        // distance; and the corners are clear.
+        let tip = at(n / 2, n / 2 + n * 5 / 16);
+        // 0.83 of the way out, 23 degrees off a side: between a side's tongue and a
+        // diagonal's.
+        let between = at(n / 2 + n * 3 / 8, n / 2 + n * 5 / 32);
+        assert!(tip[3] > 20 && tip[0] > tip[2], "an orange tongue: {tip:?}");
+        assert_eq!(between[3], 0, "clear between the tongues: {between:?}");
+        for (x, y) in [(0, 0), (n - 1, 0), (0, n - 1), (n - 1, n - 1), (n / 8, n / 8)] {
+            assert_eq!(at(x, y)[3], 0, "a clear corner at {x}, {y}");
+        }
+    }
+
     #[test]
     fn the_quad_of_the_held_weapon_s_flash_is_small_and_needs_its_muzzle() {
         let f = Flash::muzzle(0.0, [0.0; 3]);

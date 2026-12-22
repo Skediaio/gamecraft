@@ -8,6 +8,40 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-22: A seat's mount is the weapon of the one in it, whatever he holds; the ring turns about its own axis
+
+Salvo's requests 110 to 113 (the M1114's ring mount): a gunner with a weapon in his hands fired
+nothing from a seat with a mount, the ring turned about the trunnion of a gun that stands on a
+pintle ahead of the ring's centre, the shield the ring carries was not drawn with a mount, and
+the mount's flash was a white square. Decided by the orchestrator (2026-12-22):
+
+- **The mount is the active weapon of its seat.** As engines with mounted guns do, the one
+  seated at a mount serves it whatever he holds: `fire`, `reload`, `fire_mode` and
+  `zero_adjust` act on the mount, the weapon in his hands is lowered while he sits there
+  (`weapon_down.by` `"seat"`, a read, nothing kept) and stays in its slot, and it is up again
+  the moment he leaves the seat. Nothing new is stowed or moved, so a kept world and a replay
+  are what they were. `sim.state` says it: `seated.active_weapon` is `"mount"`, `"own"` or
+  `"none"`. Chosen over an input that puts the held weapon away (one more step for every
+  player and agent who sits down at a gun) and over keeping the rule "a weapon in the hands
+  fires that": a seat at a mount has nothing to fire it from.
+- **`ring_axis`, a field of the mount.** The simulation reads no model, so the ring's axis is
+  data, as the trunnion is: a point whose x and z the ring turns about; left out, the
+  trunnion's, so every world without it fires and hashes as before, bit for bit (the old
+  single turn is kept on that path). The cradle turns about the trunnion the ring carries round.
+  Chosen over moving the trunnion onto the ring's axis (the elevation's pivot would be 0.465 m
+  behind the real one) and over reading the `ring` node's origin (the simulation and the
+  picture would no longer share one muzzle).
+- **What the ring's node carries turns with it.** The renderer draws a mount node with the
+  first node of its name, which for a file that puts the level `ring_LOD0` before the `ring`
+  node is that level alone; the parts under the `ring` node that are drawn apart (the shield,
+  the pintle, the ring's drive) were taken out of the row and drawn by nothing. They are now
+  turned in the row with the ring's frame (or the cradle's, for a part under the cradle).
+- **The engine's muzzle flash is an image, not a square.** Every flash's quad shows a
+  generated image (a white-hot core cooling to orange, eight tongues of flame, clear corners)
+  blended over what is behind it, at a strength that keeps the core white. Its size, light and
+  life are as they were. Chosen over a flash effect per launcher: none of the launchers names
+  one, and a pack can still give its own as a later field.
+
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
 
 The merge of feat/run-water (batch25) left two tests of `apps/gamecraft-cli/tests/prototypes.rs`

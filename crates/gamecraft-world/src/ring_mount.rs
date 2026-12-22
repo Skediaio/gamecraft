@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 /// A ring mount: a weapon on a ring a gunner traverses and a cradle that raises and lowers
 /// it, on a seat of a vehicle (`docs/design/physics.md`, *A ring mount*).
 ///
-/// The ring turns about the vehicle's own +y through the `trunnion`; the cradle turns about
-/// the ring's own +x through it. The `bearing` is the ring's turn in the entity's own frame
+/// The ring turns about the vehicle's own +y through its `ring_axis` (left out: through the
+/// `trunnion`); the cradle turns about the ring's own +x through the `trunnion`, which the ring
+/// carries round with it. The `bearing` is the ring's turn in the entity's own frame
 /// (0: the weapon points the vehicle's way, -z; positive to the left, as a yaw) and the
 /// `elevation` the cradle's, up from level. `muzzle` is where a round leaves at a bearing of
 /// 0 and an elevation of 0, in the entity's own frame as the model rests; it turns with the
@@ -32,16 +33,17 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct RingMount {
     /// The name of the ring's node in the vehicle's model: the part that turns with the
-    /// bearing about the `trunnion`, with the triangles of every node under it that no other
+    /// bearing about the ring's axis ([`Self::axis`]), with the triangles of every node under it that no other
     /// part moves; its origin in the file may be anywhere. Required.
     pub ring: String,
     /// The name of the cradle's node in the vehicle's model: the part that turns with the
     /// elevation about the `trunnion`, the weapon among its nodes; its origin in the file may be
     /// anywhere. Required.
     pub cradle: String,
-    /// Where the cradle's axis meets the ring's: the ring turns about the vehicle's +y
-    /// through it and the cradle about the ring's +x through it, in the entity's own frame
-    /// (metres from its base along its own axes). Required.
+    /// The cradle's pivot: the cradle turns about the ring's +x through it, in the entity's
+    /// own frame (metres from its base along its own axes), and the ring turns about the
+    /// vehicle's +y through it too unless `ring_axis` says where the ring's own axis is.
+    /// Required.
     pub trunnion: [f64; 3],
     /// Where a round leaves the weapon at a bearing of 0 and an elevation of 0, in the
     /// entity's own frame: the muzzle node of the cradle as the model rests. Required.
@@ -108,17 +110,24 @@ impl RingMount {
         Self::orientation(bearing_deg, elevation_deg).turn([0.0, 0.0, -1.0])
     }
 
-    /// Where a round leaves at `bearing_deg` and `elevation_deg`: the `muzzle` turned with
-    /// the cradle about the `trunnion` and with the ring, in the entity's own frame.
+    /// Where a round leaves at `bearing_deg` and `elevation_deg`: the `muzzle` raised with
+    /// the cradle about the `trunnion`, then carried with the ring about its axis, in the
+    /// entity's own frame.
     pub fn muzzle_at(&self, bearing_deg: f64, elevation_deg: f64) -> [f64; 3] {
         let [tx, ty, tz] = self.trunnion;
-        let [dx, dy, dz] = [
+        let ahead = [
             self.muzzle[0] - tx,
             self.muzzle[1] - ty,
             self.muzzle[2] - tz,
         ];
-        let [x, y, z] = Self::orientation(bearing_deg, elevation_deg).turn([dx, dy, dz]);
-        [tx + x, ty + y, tz + z]
+        if self.ring_axis.is_none() {
+            // The ring's axis through the trunnion: one turn, bit for bit as before
+            // `ring_axis` was read, so a world without it keeps its hashes.
+            let [x, y, z] = Self::orientation(bearing_deg, elevation_deg).turn(ahead);
+            return [tx + x, ty + y, tz + z];
+        }
+        let [x, y, z] = Self::orientation(0.0, elevation_deg).turn(ahead);
+        self.on_ring(bearing_deg, [tx + x, ty + y, tz + z])
     }
 
     /// A point on the axis the ring turns about: the `ring_axis`, else the `trunnion`.
@@ -129,7 +138,7 @@ impl RingMount {
     /// Where `point`, a point the ring carries given as the model rests (the entity's own
     /// frame), is at `bearing_deg`: turned about the vehicle's +y through the ring's axis.
     pub fn on_ring(&self, bearing_deg: f64, point: [f64; 3]) -> [f64; 3] {
-        let [ax, _, az] = self.trunnion;
+        let [ax, _, az] = self.axis();
         let turned = Self::orientation(bearing_deg, 0.0).turn([
             point[0] - ax,
             point[1],

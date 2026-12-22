@@ -65,7 +65,10 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   same angle to its pitch ([`WorldRenderer::recoil_deg`]). In the model's own frame the
   barrel points along -Z, as an entity faces.
 - **The flash**: a point light of 6 000 lm, warm, reaching 12 m, and a quad of 0.35 m that
-  glows and faces the camera, at the muzzle. It shows for two frames at 60 a second (one at a
+  glows and faces the camera, at the muzzle. Since 2026-12-22 the quad shows the flash's image
+  (`playback::flash_image`): a white-hot core that cools to orange, four long tongues of flame
+  and four short ones, blended over what is behind it, its corners clear; before, a plain
+  glowing square (Salvo's request 113, seen at a vehicle's mount). It shows for two frames at 60 a second (one at a
   slower frame rate), casts no shadow, and 16 show at once; 256 are kept. The weapon held in
   the first person is the one exception for the quad: seen from a few tens of centimetres
   behind its muzzle, it spans what 0.35 m spans at 4 m (5 degrees), so it is a small flash at

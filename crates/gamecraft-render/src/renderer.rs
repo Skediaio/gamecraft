@@ -3850,15 +3850,39 @@ impl WorldRenderer {
             MarkItems { hole, scuff, dust }
         });
         // A muzzle flash's glowing quad: one in the model's own XY plane, turned to the camera
-        // by its instance; it casts no shadow.
-        let flash_quad = upload_mesh(&mut renderer, &flash_quad_mesh())
+        // by its instance; it casts no shadow. It shows the flash's image
+        // ([`playback::flash_image`]: a hot core and tongues of flame, its corners clear),
+        // blended over what is behind it; without the image, the plain glowing quad.
+        let flash_image = renderer
+            .add_texture(&vc::TextureDesc {
+                width: playback::FLASH_IMAGE_PX,
+                height: playback::FLASH_IMAGE_PX,
+                rgba8: &playback::flash_image(),
+                color_space: vc::ColorSpace::Srgb,
+                repeat: false,
+            })
+            .ok();
+        let flash_quad = upload_mesh(&mut renderer, &mesh::decal_quad())
             .ok()
             .map(|mesh| {
-                let material = renderer.add_material(&vc::Material {
-                    emissive: playback::FLASH_COLOR,
-                    emissive_strength: FLASH_EMISSIVE_STRENGTH,
-                    double_sided: true,
-                    ..Default::default()
+                let material = renderer.add_material(&match flash_image {
+                    Some(image) => vc::Material {
+                        base_color: [0.0, 0.0, 0.0, 1.0],
+                        base_color_map: Some(image),
+                        emissive: playback::FLASH_COLOR,
+                        emissive_strength: FLASH_SPRITE_EMISSIVE_STRENGTH,
+                        emissive_map: Some(image),
+                        projection: vc::Projection::Uv,
+                        alpha_mode: vc::AlphaMode::Blend,
+                        double_sided: true,
+                        ..Default::default()
+                    },
+                    None => vc::Material {
+                        emissive: playback::FLASH_COLOR,
+                        emissive_strength: FLASH_EMISSIVE_STRENGTH,
+                        double_sided: true,
+                        ..Default::default()
+                    },
                 });
                 let item = renderer.add_lod_item(&[(mesh, material, f32::INFINITY)], &[]);
                 renderer.set_item_shadow_cascades(item, u8::MAX);
@@ -8186,6 +8210,9 @@ impl WorldRenderer {
         let mut cylinders: Vec<Mat4> = Vec::new();
         let mut groups: BTreeMap<(String, String), Vec<Mat4>> = BTreeMap::new();
         let mut left_out: Vec<(EntityId, Vec<String>)> = Vec::new();
+        // Per vehicle with a drawn mount: its frame in the world and the turn of each mount node
+        // in its own frame, for the parts under such a node that its item does not draw.
+        let mut carried: BTreeMap<EntityId, (DMat4, Vec<(String, DMat4)>)> = BTreeMap::new();
         for vehicle in crate::wheels::vehicles_of(&world) {
             let Some(e) = world.entity(vehicle.entity) else {
                 continue;
@@ -8268,6 +8295,7 @@ impl WorldRenderer {
                 continue;
             };
             let mut hidden = Vec::new();
+            let mut turns = Vec::new();
             for (index, mount) in vehicle.mounts.iter().enumerate() {
                 let pose = mounts
                     .get(&vehicle.entity)
@@ -8306,14 +8334,18 @@ impl WorldRenderer {
                                 .as_mat4(),
                             );
                         hidden.push(node.to_owned());
+                        turns.push((node.to_owned(), turn));
                     }
                 }
             }
             if !hidden.is_empty() {
                 left_out.push((vehicle.entity, hidden));
+                carried.insert(vehicle.entity, (crate::wheels::entity_frame(e), turns));
             }
         }
-        // The wheels' nodes out of the entities' own rows.
+        // The wheels' nodes out of the entities' own rows. A part under a mount's node that
+        // the node's item does not draw (what the ring's node carries beside a level of its
+        // own: a shield, a pintle, the ring's drive) turns with the node instead, in the row.
         for (entity, nodes) in &left_out {
             for row in built.rows_of(
                 *entity,
@@ -8336,11 +8368,14 @@ impl WorldRenderer {
                     else {
                         continue;
                     };
-                    renderer.set_instance(
-                        item.item,
-                        index as usize,
-                        rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)),
-                    );
+                    let turned = carried.get(entity).and_then(|(frame, turns)| {
+                        carried_turn(m, mover, nodes, turns)
+                            .map(|turn| (*frame * turn * frame.inverse()).as_mat4() * rest)
+                    });
+                    let now = turned
+                        .filter(|t| t.is_finite())
+                        .unwrap_or_else(|| rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)));
+                    renderer.set_instance(item.item, index as usize, now);
                     posed.push((item.item, index, rest));
                 }
             }
@@ -11476,6 +11511,35 @@ fn mover_of<'a>(m: &'a ResidentModel, item: &RowItem) -> Option<&'a Mover> {
     m.movers.iter().find(|mover| mover.node == node)
 }
 
+/// The turn, in the entity's own frame, of a mover under a mount's node that the node's own
+/// item does not draw ([`WorldRenderer::node_item`] takes the first node of the name): the
+/// turn of the nearest node of `turns` it hangs under, itself first. `None` for the mover a
+/// node's item draws, and for one under no node of `turns` (it is left out, as before).
+fn carried_turn(
+    m: &ResidentModel,
+    mover: &Mover,
+    nodes: &[String],
+    turns: &[(String, DMat4)],
+) -> Option<DMat4> {
+    let animation = m.animation.as_ref()?;
+    if nodes
+        .iter()
+        .any(|name| node_of(animation, name) == Some(mover.node))
+    {
+        return None;
+    }
+    std::iter::once(mover.node)
+        .chain(mover.chain.iter().rev().copied())
+        .find_map(|i| {
+            let name = animation.names.get(i)?;
+            let base = parts::base_name(name);
+            turns
+                .iter()
+                .find(|(node, _)| node == base)
+                .map(|(_, turn)| *turn)
+        })
+}
+
 /// Whether a mover draws a node among `nodes` (by base name): its own node, or a node under
 /// one of them (the mover's chain ends with that node).
 fn mover_is(m: &ResidentModel, mover: &Mover, nodes: &[String]) -> bool {
@@ -11557,21 +11621,10 @@ impl Mover {
 
 /// How bright a muzzle flash's quad glows, cd/m2 per unit of its emissive colour: a fire's.
 const FLASH_EMISSIVE_STRENGTH: f32 = 50_000.0;
-
-/// A unit quad in the XY plane, facing +Z: a flash's glowing quad, turned by its instance.
-fn flash_quad_mesh() -> MeshData {
-    MeshData {
-        positions: vec![
-            [-0.5, -0.5, 0.0],
-            [0.5, -0.5, 0.0],
-            [0.5, 0.5, 0.0],
-            [-0.5, 0.5, 0.0],
-        ],
-        normals: vec![[0.0, 0.0, 1.0]; 4],
-        indices: vec![0, 1, 2, 0, 2, 3],
-        uvs: None,
-    }
-}
+/// How bright the flash's image glows at its brightest, cd/m2 per unit of its emissive colour:
+/// brighter than the plain quad, so that the core and the roots of the tongues, blended by
+/// their cover, still burn white, and only their tips show the orange of the image.
+const FLASH_SPRITE_EMISSIVE_STRENGTH: f32 = 1_000_000.0;
 
 /// The triangles the view pass of a frame submitted, of the renderer's statistics.
 fn forward_triangles(stats: &vc::RenderStats) -> u64 {

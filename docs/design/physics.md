@@ -1820,11 +1820,14 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
 A ring mount is the weapon a gunner traverses and fires from a seat: a ring that turns about
 the vehicle's own up and a cradle on it that raises and lowers the weapon. It is data of the
 seat it belongs to, `mount` (`control-protocol.md`, `vehicle.add`): `{ring, cradle, trunnion,
-muzzle, launcher, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}`. `ring` and `cradle`
-name the nodes of the vehicle's model that turn, each with the triangles of its own and of every
-node under it that no other part moves; `trunnion` is
-where the cradle's axis meets the ring's and `muzzle` where a round leaves at rest, both in the
-entity's own frame; `launcher` is a launcher as every other is (`ballistics.md`), so its rate,
+muzzle, launcher, ring_axis?, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}`. `ring`
+and `cradle` name the nodes of the vehicle's model that turn, each with the triangles of its own
+and of every node under it (what the ring's node carries beside the cradle, a shield or a
+pintle, turns with the ring); `trunnion` is the cradle's pivot and `muzzle` where a round leaves
+at rest, both in the entity's own frame; `ring_axis` (since 2026-12-22) is a point on the axis
+the ring turns about, its x and z counting: a roof ring whose weapon stands on a pintle ahead of
+the ring's centre turns about that centre, and carries the trunnion round it. Left out, the ring
+turns about the vertical through the trunnion, a weapon on the ring's own axis; `launcher` is a launcher as every other is (`ballistics.md`), so its rate,
 magazine, reloads, zero, dispersion and fire modes are the ones already built. `traverse` is the
 sector the ring moves in, degrees `[from, to]` in the vehicle's own frame (0 forward, positive
 to the left; the front arc `[-120, 120]`, the rear arc `[100, 260]`); left out, the ring goes
@@ -1858,8 +1861,12 @@ sentence naming `vehicle.seats[i].mount.<field>` and the nearest valid value.
   narrows it further), and its zero raising the bore over the look. **The vehicle's velocity is
   added to the round**, as it is to everything on the vehicle; `query.aim` solves with it. The
   gunner's own launcher stays quiet while it serves the mount (`sim.fire` on the gunner is
-  refused, naming the mount), and a gunner with a body or a weapon in its hands fires that, not
-  the mount.
+  refused, naming the mount). **A weapon in its hands is down while it sits there** (since
+  2026-12-22): the mount is the weapon the seat's `fire` acts on, whatever the gunner holds, as
+  in most engines with mounted guns; its own weapon is lowered (`weapon_down.by` `"seat"`) and
+  stays in its slot, and is up again the moment it leaves the seat. `sim.state` says which
+  weapon acts (`seated.active_weapon`: `"mount"`). A gunner with a body in its hands fires
+  nothing. (Before 2026-12-22 a gunner with a weapon in its hands fired neither.)
 - **The recoil.** The cradle takes the kick: a mount's aim is never kicked, nothing sways, and
   **nothing of a shot moves the vehicle**: no impulse is given to its body. A mount's
   `launcher` has no `recoil`, `parts`, `ejects` or `drops` read for it: nothing is thrown.
@@ -1869,9 +1876,14 @@ sentence naming `vehicle.seats[i].mount.<field>` and the nearest valid value.
   as it did before mounts existed. The scene `ring-mount` of `gamecraft-wasmcheck` (natively
   and as wasm, its hashes pinned) turns the ring by the look, refuses what is outside by name
   and hits a character 100 m ahead with a burst fired as `query.aim` says.
-- **Drawn.** The picture turns the `ring` node by the bearing and the `cradle` node by the
-  elevation about the `trunnion`, as the simulation has them, as it turns the `wheel_<i>` nodes:
-  whatever the nodes' origins, the muzzle the picture draws is the muzzle the round leaves. A
+- **Drawn.** The picture turns the `ring` node by the bearing about the ring's axis and the
+  `cradle` node by the elevation about the `trunnion`, as the simulation has them, as it turns
+  the `wheel_<i>` nodes: whatever the nodes' origins, the muzzle the picture draws is the muzzle
+  the round leaves. Everything under the ring's node turns with it, also a part drawn apart from
+  the node's own triangles (a shield whose levels of detail hang under a node without a mesh,
+  beside a `ring_LOD0` that the file puts first: before 2026-12-22 such parts were left out).
+  The mount's shot shows the engine's muzzle flash (`animation.md`, *The flash*: a hot core
+  with tongues of flame, not a square). A
   vehicle without a mount is drawn as before; a mount on a vehicle without a model draws
   nothing (open: a plain ring and barrel for it). The gunner's first-person camera rides the
   cradle (`camera.md`, *A gunner's camera*).
