@@ -143,7 +143,7 @@ pub const TOOL_DRIVEN_MIN_SHARE: f64 = 0.1;
 
 /// How far from its target an actuator of a hinge may be, degrees, for the tool it moves to
 /// count as holding still: nearer than that it arrives along its braking curve, and what is
-/// asked of it from then on is its droop alone.
+/// asked of its speed from then on is what holds it there alone.
 pub const TOOL_DRIVE_ARRIVED_DEG: f64 = 0.5;
 
 /// [`TOOL_DRIVE_ARRIVED_DEG`] for a slider, metres.
@@ -151,8 +151,8 @@ pub const TOOL_DRIVE_ARRIVED_M: f64 = 0.005;
 
 /// How much lower than the edge a moving tool cuts the ground before it, metres: soil fails
 /// a little under a cutting edge, and an edge that scrapes the very floor it cut drags on
-/// it (a bucket at the end of its curl rang on its hinge, its actuator's droop estimate
-/// growing under the friction until it swung 2 degrees past its target; 2026-12-21). Enough
+/// it (a bucket at the end of its curl rang on its hinge, its actuator pushing harder and
+/// harder against the friction until it swung 2 degrees past its target; 2026-12-21). Enough
 /// for a tick of a tool that descends 2 cm a tick. A tool at rest cuts to its edge and its
 /// body's own bottom: it settles into the ground by this much once, not tick after tick.
 pub const TOOL_CUT_CLEARANCE_M: f64 = 0.02;
@@ -1777,7 +1777,7 @@ fn drive_of(sim: &Sim, link: &Link) -> Option<(f64, f64)> {
 /// Whether the actuator of `link` is going somewhere: its target is further from where its
 /// joint is than [`TOOL_DRIVE_ARRIVED_DEG`] ([`TOOL_DRIVE_ARRIVED_M`] for a slider). An
 /// axis moves the target every tick, and so does a target the actuator has not reached; one
-/// at its target holds, whatever it is asked to correct its droop with. Read from the axis
+/// at its target holds, whatever it is asked to carry its load with. Read from the axis
 /// alone (until 2026-12-21), a bucket sent by `sim.input`'s `targets` cut nothing and
 /// curled into the ground uncut.
 fn driving(sim: &Sim, link: &Link, rotary: bool) -> bool {
@@ -1796,38 +1796,36 @@ fn driving(sim: &Sim, link: &Link, rotary: bool) -> bool {
 
 /// The speed a link's drive is asked to go at this tick, in the joint's own units (radians
 /// or metres a second): an actuator's while it is going somewhere ([`driving`]), and a
-/// motor's target. An actuator at its target holds its place, correcting its droop by small
-/// speeds: it is not driving. On the first tick of an order the actuator's speed is still
+/// motor's target. An actuator at its target holds its place, asked small speeds to carry
+/// its load: it is not driving. On the first tick of an order the actuator's speed is still
 /// zero (it ramps): then the sign of the way to its target is given, so that a drive told
 /// to pull back along a way is known to before it moves.
 fn asked_of(sim: &Sim, link: &Link) -> f64 {
-    let towards = |rotary: bool| -> Option<f64> {
+    let towards = || -> Option<f64> {
         let drive = sim.actuators.get(&link.entity)?;
         if drive.commanded != 0.0 {
             return Some(drive.commanded);
         }
-        let now = sim.physics.joint(link.entity).ok()?;
-        let gap = if rotary {
-            wrap_deg_signed(drive.target - now.angle_deg)
-        } else {
-            drive.target - now.offset_m
-        };
-        Some(if gap > 0.0 {
-            1.0
-        } else if gap < 0.0 {
-            -1.0
-        } else {
-            0.0
+        // The way the controller goes to its target: the way that stays inside the joint's
+        // limits, else the shorter way round.
+        sim.actuator_way(link.entity).map(|gap| {
+            if gap > 0.0 {
+                1.0
+            } else if gap < 0.0 {
+                -1.0
+            } else {
+                0.0
+            }
         })
     };
     match &link.joint.kind {
         JointKind::Revolute(revolute) => match (&revolute.actuator, &revolute.motor) {
-            (Some(_), _) if driving(sim, link, true) => towards(true).unwrap_or(0.0),
+            (Some(_), _) if driving(sim, link, true) => towards().unwrap_or(0.0),
             (None, Some(motor)) => deg_to_rad(motor.target_dps),
             _ => 0.0,
         },
         JointKind::Prismatic(prismatic) if driving(sim, link, false) => match &prismatic.actuator {
-            Some(_) => towards(false).unwrap_or(0.0),
+            Some(_) => towards().unwrap_or(0.0),
             None => 0.0,
         },
         _ => 0.0,
@@ -1878,12 +1876,7 @@ fn hold_link(sim: &mut Sim, link: &Link, middle: [f64; 3], u: [f64; 3]) {
         return;
     }
     if link.joint.actuator().is_some() {
-        if let Err(why) = sim.physics.drive_joint(link.entity, 0.0, true) {
-            sim.problem(why.to_string());
-        }
-        if let Some(kept) = sim.actuators.get_mut(&link.entity) {
-            kept.commanded = 0.0;
-        }
+        sim.hold_actuator(link.entity);
     }
 }
 

@@ -1,3 +1,4 @@
+mod actuator_hold;
 mod actuators;
 mod ai;
 mod aim;

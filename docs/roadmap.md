@@ -2974,8 +2974,13 @@ Later examples, each for what the first five do not test (the order follows the 
        `dump_deg`; a blade and a full bucket push a ridge before them; a body weighs its load, so
        the boom feels it. Taken from the ground equals carried plus set down at every tick, and
        the `tool-dig` scene (the excavator digs a bucket of sand, swings and dumps it) hashes
-       alike natively and as wasm. Not yet: a load of more than one soil, teeth and wear, and
-       the stick's overshoot under a laden bucket (the actuators' owner).
+       alike natively and as wasm. **The actuator's hold done 2026-12-21** (`design/physics.md`,
+       *Actuators*, the motor): the chain beyond a joint is weighed and the motor's speed scaled
+       by it, the chain's weight and the speed it lacked asked on top, so a stick ordered in
+       under a laden bucket stays within half a degree while the boom lifts and within one as
+       the bucket is torn out of its ridge (before: 25 past, 16 short), and a hinge half a turn
+       from its order goes the way that reaches it. Not yet: a load of more than one soil, teeth
+       and wear, and a load bolted behind a fixed joint, which the chain count does not carry.
        **Part c done 2026-12-21** (`design/soil.md`, *Bodies that carry*): the third kind of
        tool, a body, holds what a bucket dumps over it and tips it out through its tail past
        its angle, and weighs it, so a laden truck sits lower and accelerates less; the
