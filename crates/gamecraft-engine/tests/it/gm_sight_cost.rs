@@ -1,9 +1,11 @@
 //! What `gm.sight` costs while editing: one simulation of the document for the game master's
 //! questions between two changes, not one per question (`docs/roadmap.md`, the cost of a
-//! command on a running world). The work is counted with `Session::perception_builds` and
-//! `gamecraft_world::entity_walks`, never by the clock. The answers are those a simulation
-//! built for each question gave (pinned here before the session kept one), and follow every
-//! edit, undo, redo, a run and what the host hands over.
+//! command on a running world), and no walk of the world per question: its characters are the
+//! simulation's bodies and its things a list of the simulation, as while playing. The work is
+//! counted with `Session::perception_builds` and `gamecraft_world::entity_walks`, never by
+//! the clock. The answers are those a simulation built for each question gave (pinned here
+//! before the session kept one), and follow every edit, undo, redo, a run and what the host
+//! hands over.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -15,7 +17,9 @@
 )]
 
 use gamecraft_engine::Session;
-use gamecraft_world::{EntityId, Heightmap, World, entity_walks};
+use gamecraft_sim::Sim;
+use gamecraft_sim::perception::thing_kind;
+use gamecraft_world::{Entity, EntityId, Heightmap, World, entity_walks};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -90,6 +94,45 @@ fn town_with_guard(boxes: usize, lots: usize, roads: usize) -> (Session, EntityI
     (s, EntityId(guard["id"].as_u64().unwrap()))
 }
 
+/// `id` and kind of everything a looker sees in `entities`, in their order.
+fn kinded<'a>(entities: impl Iterator<Item = &'a Entity>) -> Vec<(EntityId, &'static str)> {
+    entities
+        .filter_map(|e| thing_kind(e).map(|kind| (e.id, kind)))
+        .collect()
+}
+
+/// On the town, through the build the session makes of a document (`Sim::with_ground` of it
+/// and its ground: the same simulation the session keeps while editing, as the engine's own
+/// test of `gm_cmds.rs` says): the characters of the document are the simulation's bodies, the
+/// same entities field for field, and the simulation's things are what a search of the
+/// document gives, in id order and with the same kinds. So a question that reads the
+/// simulation answers what a search of the document answered.
+#[test]
+fn the_town_s_characters_and_things_are_the_simulation_s() {
+    let (s, _guard) = town_with_guard(3_000, 1_000, 50);
+    let sim = Sim::with_ground(s.document().clone(), s.current_ground()).unwrap();
+    let searched: Vec<&Entity> = s
+        .document()
+        .entities()
+        .filter(|e| e.character().is_some())
+        .collect();
+    let bodies: Vec<EntityId> = sim.bodies().map(|(id, _)| id).collect();
+    assert_eq!(bodies, searched.iter().map(|e| e.id).collect::<Vec<_>>());
+    // The eight runners and the guard.
+    assert_eq!(bodies.len(), 9);
+    for id in &bodies {
+        assert_eq!(
+            sim.world().entity(*id),
+            s.document().entity(*id),
+            "entity {id}: the simulation's world and the document differ"
+        );
+    }
+    let listed = kinded(sim.things());
+    assert_eq!(listed, kinded(s.document().entities()));
+    // The blocks, the five houses of every lot, two gates and a switch a runner, four yards.
+    assert_eq!(listed.len(), 3_000 + 5 * 1_000 + 8 * 3 + 4);
+}
+
 /// What a host hands over of a document's derived data, as a session's setter.
 type HandOver = Box<dyn Fn(&mut Session)>;
 
@@ -132,8 +175,9 @@ fn ids(list: &Value) -> Vec<u64> {
 
 /// The work oracle (AGENTS.md rule 18): a game master hovering over characters while editing
 /// asks `gm.sight` many times between two edits. Ten questions build one simulation of the
-/// document, and the nine after the first walk the world as a question does (its characters
-/// and its things: twice), never as a build does.
+/// document, and the nine after the first walk the world never: their characters are the
+/// simulation's bodies and their things a list of the simulation, as while playing
+/// ([`crate::tick_walks::gm_sight_does_not_walk_the_world`]).
 #[test]
 fn ten_questions_while_editing_build_one_simulation() {
     let (mut s, guard) = town_with_guard(3_000, 1_000, 50);
@@ -149,10 +193,10 @@ fn ten_questions_while_editing_build_one_simulation() {
          the first walked the world {walked} times",
         s.perception_builds()
     );
-    assert!(
-        walked <= 18,
-        "the nine questions after the first walked the world {walked} times: at most twice \
-         each"
+    assert_eq!(
+        walked, 0,
+        "the nine questions after the first walked the world {walked} times: none, the \
+         characters come from the bodies and the things from a list of the simulation"
     );
     // The guard sees the runner ten metres east of it, and the gate and the switch by it.
     assert_eq!(first["characters"].as_array().unwrap().len(), 1, "{first}");
