@@ -26,6 +26,7 @@ mod concealment;
 mod contact;
 mod convex;
 mod cover;
+mod cover_fresh_simulation;
 mod cover_lines;
 mod cover_plants;
 mod cover_work;
