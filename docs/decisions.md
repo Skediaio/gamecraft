@@ -450,7 +450,8 @@ and nothing of the server's changes.
 - **What the mode asks, the engine has:** a deterministic simulation whose state hash is its
   oracle (`cargo xtask wasm-hash`), input as data, and a snapshot of the running simulation that
   goes back exactly (`design/turns.md`). The rollback reuses that snapshot: the simulation
-  whole, physics solver included, in a ring of ten.
+  whole, physics solver included, in a ring of ten; what a copy of it copies is shared since
+  2026-12-22 (the entry of that day on copies).
 - **The transport is the host's.** The engine (L3) holds the session of peers and the packets;
   no socket is below L4. As built the host commands carry the packets (`net.send`,
   `net.receive`) and `gamecraft-net` has the `Peer` over a `Link` (the loopback of the tests);
@@ -12036,3 +12037,54 @@ thread).
 Why: rule 18 (the work is counted), rule 4 (the answers are the sentences of before), rule 3
 (the list is derived and never hashed), rule 9 (kept in the simulation: no file, clock or
 thread).
+
+### 2026-12-22: What a simulation derives from the world is shared by its copies
+
+- **Every copy of a simulation copied every list it derives.** A copy is made often: a peer
+  of the rollback mode keeps two of every tick it steps (the snapshot its `sim.step` takes
+  and the one the ring keeps, `rollback.rs`), a client's predictor keeps one after every tick
+  (`gamecraft-net`'s `Predictor`), the transaction the automation host runs a request in
+  keeps one until the request ends, and a turn-based world keeps the ends of its turns. The
+  lists derived at a take-over (the things, the characters, the solids made once, the spatial
+  index, the children, the entities with health, a team, a task or a slot, the zones and the
+  interactables) were plain, and `Clone` copied them whole: on the town 1 280 309 elements a
+  copy, 47 ms.
+- **They are shared, copy-on-write** (`gamecraft-sim`'s `derived.rs`): each is a
+  `Derived<T>` around an `Arc`, read as the list itself and changed only through `own()`,
+  which makes the list the simulation's own the first time it is changed while a copy shares
+  it. There is no other way to change one, so a copy never sees a change of the original's.
+  A listed take-over makes a list its own only where something changes in it, and what waits
+  for a fixed collider comes back as it was unless something was refused. The solids made
+  once (`Fixed`) are kept apart from the panels of the doors and the solids of the moving
+  bodies, which the ticks write.
+- **The same answers, to the bit.** The lists are derived and in no state hash (rule 2), and
+  a list made a simulation's own keeps the order of before. The hashes of the wasm scenarios
+  and of the long runs of `gamecraft-net` do not move.
+- **What is not shared, and why.** The world is cheap to copy already (its entities share
+  their nodes). The physics is cloned collider by collider: in a world with a dynamic body
+  the town is 65 534 fixed colliders, and that is what a copy costs there. The spatial index
+  is shared like the rest, but a tick that moves a body or a carried child changes it, so it
+  is copied once by such a tick while a copy exists.
+- **Counted, not timed** (`gamecraft-sim`'s `copies.rs`, the engine's `tick_walks.rs`, the
+  net crate's `rollback.rs`; `sim_copies()` and `copied_elements()`): a copy of a running
+  simulation copies no element (38 055 before, on a town of 8 008 entities); sixty ticks with
+  a copy kept copy none; a box moved by hand with a copy kept copies the things, the solids
+  with their owners and the index, no more (on the town 1 105 837 elements: with the 65 534
+  fixed colliders its collider is among, and the list of the bodies, an entry a body); a
+  runner moved the characters and the index, no more (260 310); sixty requests inside a
+  transaction copy no element (2 287 140 before); a
+  frame of two peers makes two copies a peer that steps and none of them copies a list (36
+  before), a whole run `2 x ticks + rollbacks + 2 x ticks stepped again` a peer. Timed, in a
+  release build on one machine in one sitting: a copy of the town 47 ms to 0.01 ms; with a
+  dynamic body in the world 59 ms to 29 ms. A change pays for what it makes its own, once
+  while a copy exists: a box moved by hand 108 ms to 159 ms with a copy kept, a runner moved
+  104 ms to 146 ms, and nothing more with no copy kept.
+- **What is left.** The physics of a copy in a world with a dynamic body (the library's
+  world: its broad phase, its narrow phase and every collider); the two copies a peer makes
+  of a tick where one would do (the ring's takes the snapshot the command already made); the
+  index copied whole by the first change or tick that moves what it holds, which a layer of
+  the index for what moves would spare.
+
+Why: rule 18 (the work is counted), rule 3 (the state hash is the oracle and does not
+move), rule 2 (the lists are derived: sharing them changes nothing the document says), rule
+11 (a test a machine can check, red before green).
