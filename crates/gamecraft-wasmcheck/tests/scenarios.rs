@@ -4539,41 +4539,43 @@ fn the_soil_scenario_hashes_the_moved_ground_the_answers_the_document_and_the_cr
 
 /// The run-water scene's hashes (`scenarios::run_water`): tick 0, the spring placed, every
 /// second to tick 600, the pour, every second to tick 1200, the re-grid, tick 1260, the rain
-/// on and every second to tick 1560.
+/// on and every second to tick 1560. Re-pinned 2026-12-21 for the flow over every face
+/// (`design/run-water.md`, *The flow*; `decisions.md`): from tick 60 on, the first checkpoint
+/// after a step of the layer; tick 0 and the spring placed are before any.
 const RUN_WATER_HASHES: usize = 32;
 const RUN_WATER_PINS: [&str; RUN_WATER_HASHES] = [
     "fc6935767842792c",
     "934ed2ace336a875",
-    "d91b5ef169fc2008",
-    "12db4818da1ad706",
-    "fc64c8dc0f3931bf",
-    "414798799e842d12",
-    "7762f6d47c0dd57b",
-    "0527020514f35ea5",
-    "7d4b5c2b8271e88e",
-    "607c84fd33e1f114",
-    "ca675e966bdda0a9",
-    "e94d7142cc1949a0",
-    "89f4dd17424fda9d",
-    "0005a7f3b9fd4ac9",
-    "9f080363989aa261",
-    "27900c9108bac2b0",
-    "c5d718fc31c916fc",
-    "e4b952b4412db0ed",
-    "0143af7e97772bc0",
-    "a73b7c812c4c9ef5",
-    "6daa875bfee66c11",
-    "f44711ea2e44d9e6",
-    "53b302ed0194d876",
-    "08df6c3fe15c5068",
-    "75b9b1d7c1eb82ff",
-    "b0cc844443a03fb3",
-    "4cdf2843dd13b8a6",
-    "542d7985aaf665e9",
-    "8eabeafaedc7df40",
-    "88d1be9e6b20293a",
-    "e3c90df8b16c1c22",
-    "e04ae74cf269f7fe",
+    "30602c7c5fef14d0",
+    "7626f8c00fdb254e",
+    "d10380cb0000ccd5",
+    "9a796f5f62e553e2",
+    "51d9b9e40aed4efc",
+    "3d17fe0e5d632394",
+    "b2b86423a9e4b870",
+    "e8c0b7b1bbf7b041",
+    "8cbffd53e3178633",
+    "e723a655d9061c4e",
+    "078dce957ade9913",
+    "d8588e332c6c3f63",
+    "de25da6e303b7e12",
+    "dfaac877aea85a8e",
+    "d88d5f1a5fd6e88a",
+    "12a7df19188b68a8",
+    "e60ec6a2eccc0852",
+    "897b876579325f59",
+    "bbaa1168cdc7ba65",
+    "9c62bd43aad8e72f",
+    "f1b0b05e0cfd5c23",
+    "bf6f0d96087a5cb3",
+    "3b39c2c782b76fc7",
+    "d68800dc99030bc3",
+    "2f216d8e2c531212",
+    "de780e8fed25d7b7",
+    "2dd7b83e6e4ee5ac",
+    "e8fb4d48357967ae",
+    "9d64ca3d2aefdb85",
+    "06a84e1e4bc82a1d",
 ];
 
 #[test]
@@ -4623,55 +4625,65 @@ fn the_run_water_scene_hashes_are_pinned_and_the_ledger_balances() {
     // square), 15.151 m³ on the ground (half a cubic metre dried in the twenty-one seconds
     // without rain), the ledger's remainder 0, and the kept document handing its 256 cells
     // and the next run taking over the same 15.151 m³. `cargo xtask wasm-hash` compares
-    // the hashes with wasm's.
+    // the hashes with wasm's. Re-pinned 2026-12-21 for the flow over every face
+    // (`design/run-water.md`, *The flow*): the spring's water and the pour spread west and
+    // north too and run off every edge of the terrain, so 14.676 m³ stands on the ground at
+    // tick 1560 where 15.151 stood, and the kept document hands on the same 14.676; the rain
+    // lies at one depth over all 256 cells and does not flow, so what was given is as before.
     assert_eq!(
         &got[RUN_WATER_HASHES..],
-        ["256", "10000 | 15638", "15151", "0", "256 | 15151"],
+        ["256", "10000 | 15638", "14676", "0", "256 | 14676"],
         "{got:?}"
     );
 }
 
 /// The wet-dig scene's hashes (`scenarios::wet_dig`): tick 0, every second to tick 600, the
-/// pit dug, every second to tick 1200.
+/// pit dug, every second to tick 1200. Re-pinned 2026-12-21 for the flow over every face
+/// (`design/run-water.md`, *The flow*; `decisions.md`): from tick 120 on, when the rain's
+/// water is over the film and first flows between cells the sweep visited one visit apart;
+/// tick 0 and tick 60 are as before.
 const WET_DIG_HASHES: usize = 22;
 const WET_DIG_PINS: [&str; WET_DIG_HASHES] = [
     "d03f2345edfcbf80",
     "465b8218ef9cbdb7",
-    "1ebbc589ede2edbd",
-    "8d2a66aa638f0846",
-    "f67bc9ba79fbd5a4",
-    "c807d72ad8d2625b",
-    "6d3fa90469a2f4fe",
-    "fbe6576e406637ea",
-    "de55638cbd0fc085",
-    "438982135745a085",
-    "cab32569062eb4ef",
-    "4e9b0d99d95d53a5",
-    "907c152bcd60fd02",
-    "b33a98bed53e2684",
-    "7b59b1d27474c4bf",
-    "a2574cc8e57dde9f",
-    "0e2643ca6ee48c24",
-    "ce5ef2eeced77fa2",
-    "1aadc634e8acf233",
-    "67063fad9a82deeb",
-    "e05a7f11c62d49d3",
-    "afe51d6ba3f0191b",
+    "c913b24b85e6b111",
+    "d165bbb03380cd28",
+    "9c5aafd91294719f",
+    "a3745e8692360e23",
+    "d6c9de51b8abf036",
+    "1ead356d33b66ee3",
+    "308e041a0ddf781f",
+    "4cbbed4e2b952017",
+    "27143b6c70ebe273",
+    "30b38f57f190f0ed",
+    "090ab5f92339cd50",
+    "82b69479535a7b31",
+    "47f5f5707741db77",
+    "06d31dcb939c22ad",
+    "93a69a997320d3d5",
+    "be4d0952fc1810ef",
+    "9822a59d4cc1e597",
+    "ec6f086ec6e5dd8d",
+    "96bca8844b2de3d8",
+    "39d4b3e8cd78a70d",
 ];
 /// What the wet-dig scene read at the end, pinned natively on 2026-12-21: the pit's west cell
 /// 10 mm deep with its surface at 10 mm before the dig and the same 10 mm with its surface at
-/// -0.990 right after it (the same water, a metre lower); 2.625 m³ in the pit ten seconds on,
-/// its level flat to a millimetre, its surface 45 mm higher (the rain alone gives 20 mm: the
-/// rest ran in from round about); all 1 024 cells of the terrain under water, 309.348 m³ on
-/// the ground (what ran off the east and south edges is spilt, and counted); the ledger's
-/// remainder 0; the ground read again under no cell before the dig and under the three the
-/// rain stood on for it. `cargo xtask wasm-hash` compares the hashes with wasm's.
+/// -0.990 right after it (the same water, a metre lower); 4.676 m³ in the pit ten seconds on,
+/// its level within a millimetre, its surface 87 mm higher (the rain alone gives 20 mm: the
+/// rest ran in from round about, from the west and the north as from the east and the south
+/// since the flow goes over every face; 2.625 m³, flat to the bit, and 45 mm until that, when
+/// the pit was fed from two sides); all 1 024 cells of the terrain under water, 291.826 m³ on
+/// the ground (what ran off the edges is spilt, and counted: 17.522 m³ more than before, for
+/// the west and the north edge spill too); the ledger's remainder 0; the ground read again
+/// under no cell before the dig and under the three the rain stood on for it.
+/// `cargo xtask wasm-hash` compares the hashes with wasm's.
 const WET_DIG_READINGS: [&str; 7] = [
     "10 | 10",
     "10 | -990",
-    "2625 | 0",
-    "45",
-    "1024 | 309348",
+    "4676 | 1",
+    "87",
+    "1024 | 291826",
     "0",
     "0 | 3",
 ];

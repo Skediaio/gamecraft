@@ -5,9 +5,12 @@
 //! cell holds a **volume** of water standing on the ground at its centre and a **wetness**:
 //! how full the store of the soil under it is. Water moves between neighbours because the
 //! water surface of one cell (ground plus water) is higher than its neighbour's: the
-//! storage-cell model of Bates and De Roo (2000), with Manning's uniform-flow law. Every
-//! transfer is computed once and taken from one cell and given to the other, so water is
-//! conserved by construction, and no cell gives more than half of what would level it with its
+//! storage-cell model of Bates and De Roo (2000), with Manning's uniform-flow law. Over every
+//! face the water goes from the higher surface to the lower, whichever side of the face it is
+//! on: water runs downhill in every direction, and a world and its mirror image behave alike.
+//! Every transfer is computed from the state at the start of the step, no cell gives more
+//! than it holds, and each transfer is taken from one cell and given to the other, so water
+//! is conserved by construction; no cell gives more than half of what would level it with its
 //! neighbour, so the scheme is stable at any step. The design says the rest: the step, the
 //! rain's sweep, the caps, how a cell's wetness picks a surface.
 //!
@@ -167,9 +170,11 @@ pub struct Ledger {
 pub struct Work {
     /// The cells the layer held.
     pub cells: usize,
-    /// The edges looked at: at most two per cell.
+    /// The faces looked at: each face between two held cells once, by the cell with the lower
+    /// index, and each face to ground the layer holds no cell of, by the cell beside it: at
+    /// most four per cell.
     pub edges: usize,
-    /// The edges that carried water.
+    /// The faces that carried water.
     pub fluxes: usize,
     /// The cells the rain's sweep visited.
     pub visits: usize,
@@ -262,6 +267,12 @@ pub struct Runoff {
     /// The cells of the step, in the order of their index: reused from step to step so the
     /// step allocates nothing.
     order: Vec<[i64; 2]>,
+    /// The flow's transfers of the step, in the order they were found, and what each cell of
+    /// `order` would give over its faces and then has left to give: empty between steps, and
+    /// reused from step to step so the step allocates nothing.
+    fluxes: Vec<Flux>,
+    demand: Vec<f64>,
+    left: Vec<f64>,
     /// The water the layer was given and where it went.
     ledger: Ledger,
     /// How many steps it stepped.
@@ -312,6 +323,9 @@ impl Runoff {
             cells: BTreeMap::new(),
             sources: Vec::new(),
             order: Vec::new(),
+            fluxes: Vec::new(),
+            demand: Vec::new(),
+            left: Vec::new(),
             ledger: Ledger::default(),
             steps: 0,
             rereads: 0,
@@ -781,91 +795,230 @@ impl Runoff {
             }
         }
 
-        // 3. The flow: every cell in the order of its index gives to the cell east of it and
-        //    to the cell south of it, in place.
+        // 3. The flow, over every face: from the state at the start of the step water goes
+        //    from the higher water surface to the lower, whichever side of the face it is on;
+        //    no cell gives more than it holds; then every transfer is made. Nothing a cell
+        //    receives in the step is given on in it, and the order the cells are gone through
+        //    changes no number: a face between two held cells is looked at once, by the cell
+        //    with the lower index, a face to ground the layer holds no cell of by the cell
+        //    beside it.
+        let mut fluxes = std::mem::take(&mut self.fluxes);
+        let mut demand = std::mem::take(&mut self.demand);
+        let mut left = std::mem::take(&mut self.left);
+        fluxes.clear();
+        demand.clear();
+        left.clear();
         self.order.clear();
         self.order.extend(self.cells.keys().copied());
         self.work.cells = self.order.len();
-        let mut i = 0;
-        while let Some(cell) = self.order.get(i).copied() {
-            i += 1;
+        demand.resize(self.order.len(), 0.0);
+        // The cells the step will add, for the cap.
+        let mut new_cells = 0usize;
+        for (i, cell) in self.order.iter().copied().enumerate() {
             let Some(a) = self.cells.get(&cell) else {
                 continue;
             };
-            let (ground_a, manning_n) = (a.ground_m, a.manning_n);
-            let mut left = a.volume_m3;
-            if left / area < FILM_M || !manning_n.is_finite() || manning_n <= 0.0 {
-                continue;
-            }
-            for (dx, dz) in [(1_i64, 0_i64), (0, 1)] {
+            let (ground_a, manning_a) = (a.ground_m, a.manning_n);
+            let depth_a = a.volume_m3 / area;
+            let head_a = ground_a + depth_a;
+            for (dx, dz) in [(-1_i64, 0_i64), (1, 0), (0, -1), (0, 1)] {
                 let other = [cell[0].saturating_add(dx), cell[1].saturating_add(dz)];
-                self.work.edges += 1;
-                let depth_a = left / area;
-                if depth_a < FILM_M {
-                    break;
+                let b = self.cells.get(&other);
+                // A face between two held cells is the business of the cell with the lower
+                // index: of this cell when the other is east or south of it.
+                if b.is_some() && (dx < 0 || dz < 0) {
+                    continue;
                 }
-                // The neighbour: held, dry ground on the terrain, or a drop (off the terrain
-                // or under a water: the water runs over it and is gone).
-                let mut lip = false;
-                let (head_b, depth_b) = match self.cells.get(&other) {
-                    Some(b) => (b.ground_m + b.volume_m3 / area, b.volume_m3 / area),
-                    None => {
-                        let [cx, cz] = Kept::centre_of(other, cell_m);
-                        match heights
-                            .and_then(|h| h.height_at(cx, cz))
-                            .filter(|_| self.on_square(cx, cz))
-                        {
-                            Some(ground_b) if !under_water(areas, cx, cz, ground_b) => {
-                                if self.cells.len() >= RUNOFF_CELLS_MAX {
-                                    continue;
-                                }
-                                (ground_b, 0.0)
-                            }
-                            _ => {
-                                lip = true;
-                                (ground_a - LIP_DROP_M, 0.0)
-                            }
+                self.work.edges += 1;
+                if let Some(b) = b {
+                    let depth_b = b.volume_m3 / area;
+                    let head_b = b.ground_m + depth_b;
+                    // The higher surface gives.
+                    let (from, volume, to, held) = if head_a > head_b {
+                        (
+                            i,
+                            face_volume(
+                                depth_a, ground_a, manning_a, head_b, depth_b, area, cell_m,
+                            ),
+                            other,
+                            Live {
+                                volume_m3: 0.0,
+                                ..*b
+                            },
+                        )
+                    } else if head_b > head_a {
+                        // The other gives: its place in the order is after this cell's, its
+                        // index being the higher.
+                        let Some(at) = self
+                            .order
+                            .get(i + 1..)
+                            .and_then(|rest| rest.binary_search(&other).ok())
+                        else {
+                            continue;
+                        };
+                        (
+                            i + 1 + at,
+                            face_volume(
+                                depth_b,
+                                b.ground_m,
+                                b.manning_n,
+                                head_a,
+                                depth_a,
+                                area,
+                                cell_m,
+                            ),
+                            cell,
+                            Live {
+                                volume_m3: 0.0,
+                                ..*a
+                            },
+                        )
+                    } else {
+                        continue;
+                    };
+                    if volume > 0.0 {
+                        fluxes.push(Flux {
+                            from,
+                            volume_m3: volume,
+                            to: FlowTo::Cell(to, held),
+                        });
+                        if let Some(wants) = demand.get_mut(from) {
+                            *wants += volume;
                         }
                     }
+                    continue;
+                }
+                // The ground beside is not held: on the terrain and under no water it takes
+                // a new cell; off the terrain or under a water it is a drop, and what runs
+                // over it is spilt.
+                let [cx, cz] = Kept::centre_of(other, cell_m);
+                let dry = heights
+                    .and_then(|h| h.height_at(cx, cz))
+                    .filter(|_| self.on_square(cx, cz))
+                    .filter(|ground_b| !under_water(areas, cx, cz, *ground_b));
+                let Some(ground_b) = dry else {
+                    let volume = face_volume(
+                        depth_a,
+                        ground_a,
+                        manning_a,
+                        ground_a - LIP_DROP_M,
+                        0.0,
+                        area,
+                        cell_m,
+                    );
+                    if volume > 0.0 {
+                        fluxes.push(Flux {
+                            from: i,
+                            volume_m3: volume,
+                            to: FlowTo::Spill,
+                        });
+                        if let Some(wants) = demand.get_mut(i) {
+                            *wants += volume;
+                        }
+                    }
+                    continue;
                 };
-                let dh = ground_a + depth_a - head_b;
-                if !dh.is_finite() || dh <= 0.0 {
+                if self.cells.len().saturating_add(new_cells) >= RUNOFF_CELLS_MAX {
                     continue;
                 }
-                let h = 0.5 * (depth_a + depth_b);
-                let q = cell_m * (CHEZY_PER_MANNING / manning_n) * h * (h * dh / cell_m).sqrt();
-                let volume = (q * dt).min(0.5 * dh * area).min(left);
-                if !volume.is_finite() || volume <= 0.0 {
+                let volume = face_volume(depth_a, ground_a, manning_a, ground_b, 0.0, area, cell_m);
+                if volume <= 0.0 {
                     continue;
                 }
-                left -= volume;
-                self.work.fluxes += 1;
-                changed = true;
-                if lip {
-                    self.ledger.spilled_m3 += volume;
-                } else if let Some(b) = self.cells.get_mut(&other) {
-                    b.volume_m3 += volume;
-                } else {
-                    // A new cell, with the ground the neighbour was found on.
-                    let [cx, cz] = Kept::centre_of(other, cell_m);
-                    let (soak_mps, manning_n) = ground_of(world, heights, cx, cz);
-                    self.cells.insert(
+                let (soak_mps, manning_n) = ground_of(world, heights, cx, cz);
+                new_cells += 1;
+                fluxes.push(Flux {
+                    from: i,
+                    volume_m3: volume,
+                    to: FlowTo::Cell(
                         other,
                         Live {
-                            volume_m3: volume,
+                            volume_m3: 0.0,
                             wetness: 0.0,
-                            ground_m: head_b,
+                            ground_m: ground_b,
                             soak_mps,
                             manning_n,
                         },
-                    );
-                    self.revision = self.revision.wrapping_add(1);
+                    ),
+                });
+                if let Some(wants) = demand.get_mut(i) {
+                    *wants += volume;
                 }
             }
-            if let Some(a) = self.cells.get_mut(&cell) {
-                a.volume_m3 = left;
+        }
+        // No cell gives more than it holds: where what it would give over its faces is more
+        // than that, each face carries its share of what it holds, alike, and the last of
+        // them no more than what is left.
+        left.extend(
+            self.order
+                .iter()
+                .map(|cell| self.cells.get(cell).map_or(0.0, |live| live.volume_m3)),
+        );
+        for flux in &mut fluxes {
+            let (Some(hold), Some(wants)) =
+                (left.get(flux.from).copied(), demand.get(flux.from).copied())
+            else {
+                continue;
+            };
+            if wants > hold && wants > 0.0 {
+                flux.volume_m3 *= hold / wants;
             }
         }
+        for flux in &mut fluxes {
+            let Some(still) = left.get_mut(flux.from) else {
+                continue;
+            };
+            let volume = flux.volume_m3.min(*still);
+            *still -= volume;
+            flux.volume_m3 = volume;
+            if volume > 0.0 {
+                self.work.fluxes += 1;
+                changed = true;
+            }
+        }
+        for (i, cell) in self.order.iter().enumerate() {
+            if let Some(live) = self.cells.get_mut(cell)
+                && let Some(still) = left.get(i).copied()
+                && still != live.volume_m3
+            {
+                live.volume_m3 = still;
+            }
+        }
+        // Then every transfer is made: what was taken is given, or spilt.
+        let mut spilled = 0.0;
+        let mut made = false;
+        for flux in &fluxes {
+            let volume = flux.volume_m3;
+            if volume <= 0.0 {
+                continue;
+            }
+            match flux.to {
+                FlowTo::Spill => spilled += volume,
+                FlowTo::Cell(to, fresh) => match self.cells.get_mut(&to) {
+                    Some(live) => live.volume_m3 += volume,
+                    None => {
+                        self.cells.insert(
+                            to,
+                            Live {
+                                volume_m3: volume,
+                                ..fresh
+                            },
+                        );
+                        made = true;
+                    }
+                },
+            }
+        }
+        self.ledger.spilled_m3 += spilled;
+        if made {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        fluxes.clear();
+        demand.clear();
+        left.clear();
+        self.fluxes = fluxes;
+        self.demand = demand;
+        self.left = left;
 
         // 4. Soak and dry, in the same order.
         let drying = env.drying_rate() * dt;
@@ -1107,6 +1260,62 @@ impl Runoff {
     }
 }
 
+/// A transfer the flow of a step found over one face ([`Runoff::step`]): every one of them
+/// is found from the state at the start of the step before any is made, and each is taken
+/// from one cell and given to the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Flux {
+    /// The cell that gives, by its place in the step's order of cells.
+    from: usize,
+    /// What it gives over the face, cubic metres: its share of what it holds.
+    volume_m3: f64,
+    /// Where the water goes.
+    to: FlowTo,
+}
+
+/// Where the water of a face goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FlowTo {
+    /// Off the terrain or under a water: spilt, and the ledger counts it.
+    Spill,
+    /// The cell, which the layer holds; and when it holds none there yet, the cell as the
+    /// layer will make it, without water.
+    Cell([i64; 2], Live),
+}
+
+/// What a cell gives over one face in a step ([`RUNOFF_STEP_DT`] seconds; `run-water.md`,
+/// *The flow*): it stands `depth_a` deep over ground `ground_a`, of a roughness `manning_n`
+/// to a sheet of water, and the water surface beside it is `head_b`, `depth_b` deep. Nothing
+/// when it is less deep than the film ([`FILM_M`]), when its roughness is not above 0, or
+/// when the surface beside is not lower; else what the uniform-flow law carries, never more
+/// than half of what would level the two. A cell's own limit of what it holds is not here:
+/// the step shares it out over its faces.
+fn face_volume(
+    depth_a: f64,
+    ground_a: f64,
+    manning_n: f64,
+    head_b: f64,
+    depth_b: f64,
+    area: f64,
+    cell_m: f64,
+) -> f64 {
+    if depth_a < FILM_M || !manning_n.is_finite() || manning_n <= 0.0 {
+        return 0.0;
+    }
+    let dh = ground_a + depth_a - head_b;
+    if !dh.is_finite() || dh <= 0.0 {
+        return 0.0;
+    }
+    let h = 0.5 * (depth_a + depth_b);
+    let q = cell_m * (CHEZY_PER_MANNING / manning_n) * h * (h * dh / cell_m).sqrt();
+    let volume = (q * RUNOFF_STEP_DT).min(0.5 * dh * area);
+    if volume.is_finite() && volume > 0.0 {
+        volume
+    } else {
+        0.0
+    }
+}
+
 /// Half the side of the world's terrain, metres: 0 without one.
 fn terrain_half(world: &World) -> f64 {
     world
@@ -1234,6 +1443,22 @@ mod tests {
         })
     }
 
+    /// The bowl of the levelling oracles: the floor 2 m down inside 8 m of the origin, the
+    /// ground level outside it. 16 m3 poured into one corner cell of it stand a metre deep, a
+    /// metre under the rim, and stay in. The bowl was the half-metre [`pit`] until 2026-12-21:
+    /// that pour stood half a metre over its rim, and once the flow looked west and north too
+    /// it slopped over it on those sides as well, so the oracles keep their one pour over a
+    /// deeper bowl rather than pour a cubic metre at a time.
+    fn bowl(material: Option<&str>) -> (World, HeightField) {
+        site(64.0, 2.0, material, |x, z| {
+            if x.abs() <= 8.0 && z.abs() <= 8.0 {
+                -2.0
+            } else {
+                0.0
+            }
+        })
+    }
+
     /// A 5 % slope, downhill towards +x, of asphalt.
     fn slope() -> (World, HeightField) {
         site(64.0, 2.0, Some("asphalt"), |x, _| 0.05 * (32.0 - x))
@@ -1340,7 +1565,7 @@ mod tests {
 
     #[test]
     fn a_bowl_fills_to_a_flat_level() {
-        let (mut world, _heights) = pit(Some("asphalt"), 8.0, None);
+        let (mut world, _heights) = bowl(Some("asphalt"));
         // No drying, so that only the flow is seen.
         world.runoff = Some(Kept {
             evaporation_mps: Some(f64::MIN_POSITIVE),
@@ -1377,16 +1602,16 @@ mod tests {
 
     #[test]
     fn the_level_of_a_bowl_is_the_closed_form() {
-        let (mut world, _heights) = pit(Some("asphalt"), 8.0, None);
+        let (mut world, _heights) = bowl(Some("asphalt"));
         world.runoff = Some(Kept {
             evaporation_mps: Some(f64::MIN_POSITIVE),
             ..Kept::default()
         });
         let (mut layer, heights) = layer_of(&mut world);
-        // 16 m3 over 16 cells of 16 m2: 6.25 cm deep, a level of -0.4375.
+        // 16 m3 over 16 cells of 16 m2: 6.25 cm deep, a level of -1.9375.
         pour(&mut layer, &world, &heights, [-6.0, -6.0], 16.0);
         run(&mut layer, &world, &heights, 1200);
-        let closed_form = -0.5 + 16.0 / (16.0 * 16.0);
+        let closed_form = -2.0 + 16.0 / (16.0 * 16.0);
         for read in layer.read() {
             assert!(
                 (read.level_m - closed_form).abs() < 2e-3,
@@ -1561,8 +1786,8 @@ mod tests {
                 read.cell
             );
         }
-        // The work of a step is the cells and their two edges, never more.
-        assert!(layer.work().edges <= 2 * layer.work().cells + 2 * layer.len());
+        // The work of a step is the cells and their four faces, never more.
+        assert!(layer.work().edges <= 4 * layer.work().cells);
         assert!(layer.work().visits <= RAIN_VISITS_PER_STEP);
     }
 
@@ -1827,5 +2052,89 @@ mod tests {
         assert!((layer.depth_at(6.0, 0.0) - 0.1).abs() < 1e-12);
         assert_eq!(layer.wetness_at(6.0, 0.0), 0.2);
         assert!((layer.ledger().given_m3 - 0.32 - 0.1 * 16.0).abs() < 1e-9);
+    }
+
+    /// The four cells round the cell `[0, 0]`, west, east, north and south.
+    const SIDES: [[f64; 2]; 4] = [[-2.0, 2.0], [6.0, 2.0], [2.0, -2.0], [2.0, 6.0]];
+
+    #[test]
+    fn a_cell_on_level_ground_gives_alike_to_its_four_sides() {
+        let (mut world, _heights) = flat(Some("asphalt"));
+        never_drying(&mut world);
+        let (mut layer, heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [2.0, 2.0], 1.0);
+        run(&mut layer, &world, &heights, 1);
+        // The same water over the same ground on every side: the same transfer, to the bit.
+        let got: Vec<f64> = SIDES.iter().map(|[x, z]| layer.depth_at(*x, *z)).collect();
+        assert!(got[0] > 0.0, "{got:?}");
+        for d in &got[1..] {
+            assert_eq!(d.to_bits(), got[0].to_bits(), "alike: {got:?}");
+        }
+        assert_eq!(layer.len(), 5, "the cell and its four sides");
+        assert!((layer.on_grid_m3() - 1.0).abs() < 1e-12);
+        assert!(leak(&layer) < 1e-12);
+        assert_eq!(layer.work().edges, 4);
+        assert_eq!(layer.work().fluxes, 4);
+    }
+
+    #[test]
+    fn a_deep_puddle_on_a_pillar_gives_no_more_than_it_holds_alike_on_every_side() {
+        // The sample under the centre of the cell `[0, 0]` stands a metre over level ground:
+        // a pillar of one cell.
+        let (mut world, _heights) = site(64.0, 2.0, Some("asphalt"), |x, z| {
+            if x == 2.0 && z == 2.0 { 1.0 } else { 0.0 }
+        });
+        never_drying(&mut world);
+        let (mut layer, heights) = layer_of(&mut world);
+        // 3 m of water on the pillar, over ground a metre lower on every side: the law would
+        // carry more over its four faces, uncapped, than the cell holds.
+        pour(&mut layer, &world, &heights, [2.0, 2.0], 48.0);
+        assert_eq!(layer.depth_at(2.0, 2.0), 3.0);
+        run(&mut layer, &world, &heights, 1);
+        // It gives what it holds, and no more: its share to each side, alike.
+        assert!(
+            layer.depth_at(2.0, 2.0) <= 1e-12,
+            "the pillar still holds {}",
+            layer.depth_at(2.0, 2.0)
+        );
+        let got: Vec<f64> = SIDES
+            .iter()
+            .map(|[x, z]| layer.depth_at(*x, *z) * layer.area)
+            .collect();
+        for v in &got {
+            assert!(
+                (v - 12.0).abs() < 1e-9,
+                "a fourth of 48 m3 to a side: {got:?}"
+            );
+        }
+        // The pillar's cell is left with nothing but the rounding of the shares, and a cell
+        // left with nothing leaves the layer.
+        assert!(layer.len() == 4 || layer.len() == 5, "{}", layer.len());
+        assert!((layer.on_grid_m3() - 48.0).abs() < 1e-9);
+        assert!(leak(&layer) < 1e-12);
+    }
+
+    #[test]
+    fn a_step_moves_the_water_one_cell() {
+        let (mut world, _heights) = slope();
+        never_drying(&mut world);
+        let (mut layer, heights) = layer_of(&mut world);
+        // 2 m of water on the cell `[-7, -1]`, a cell in from the high edge: deep enough to
+        // give on in its first step, with its four neighbours on the terrain.
+        pour(&mut layer, &world, &heights, [-26.0, -2.0], 32.0);
+        run(&mut layer, &world, &heights, 1);
+        // What a cell receives in a step is not given on in that step: the water stands on
+        // the cell and on the four round it, on all of them (it stands above the higher
+        // ground west of it too), and on nothing further down the slope.
+        let wet: Vec<[i64; 2]> = layer.read().map(|read| read.cell).collect();
+        assert_eq!(
+            wet,
+            vec![[-8, -1], [-7, -2], [-7, -1], [-7, 0], [-6, -1]],
+            "one step, one cell"
+        );
+        assert_eq!(layer.depth_at(-18.0, -2.0), 0.0, "two cells east");
+        assert!((layer.on_grid_m3() - 32.0).abs() < 1e-9);
+        assert_eq!(layer.ledger().spilled_m3, 0.0);
+        assert!(leak(&layer) < 1e-12);
     }
 }

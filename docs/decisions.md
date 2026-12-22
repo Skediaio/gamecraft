@@ -40,6 +40,64 @@ without it):
 Why: rule 3 (the pin moves once, with the reason: the driver changed, not the plant), rule 11
 (the race is won, not the test weakened).
 
+### 2026-12-21: The water on the ground runs downhill in every direction, and a step is found before it is made
+
+The flow of `design/run-water.md` (*The flow*) went, in a step, from every held cell to its
+east neighbour and then to its south neighbour, in place, and only from the cell's own higher
+surface. No cell looked west or north. So water whose way downhill lay west or north never
+moved, a puddle spread east and south only, and a pit shaped like an L, or any hollow whose low
+cell lay north or west of a wet one, never levelled: the result depended on how the map was
+turned. Wet dig found it on the way (`briefs/2026-12-11/wetdig-report.md`, *Remember*: an
+L-shaped pit stays uneven, and a "settles flat" oracle needs a west-to-east row). The card
+`runoffdirs` (branch `fix/runoff-dirs`) fixes it. Decided by the orchestrator (2026-12-21):
+
+- **The exchange over a face is the same both ways.** For every face between two neighbouring
+  cells the water goes from the higher water surface to the lower, whichever side of the face
+  it is on. The law is as it was: Chézy of the giver's ground, the mean depth to the power
+  three halves, the half-that-levels cap, the film, the lip and spill and `RUNOFF_CELLS_MAX`.
+- **A step is found before it is made.** Every face's transfer is computed from the state at
+  the start of the step; what a cell would give over its faces is limited to what it holds,
+  each face carrying its share; then every transfer is made. Nothing a cell receives in a step
+  is given on in it, so water moves at most one cell a step (before, what a cell had received
+  from the west and the north was given on east and south in the same step). A face between
+  two held cells is looked at once, by the cell with the lower index, and each transfer depends
+  on the start-of-step state alone, so the order of the cells changes no number: the sums are
+  made in one order on every run.
+- **The work doubles at most.** A step is at most `RUNOFF_CELLS_MAX` cells with their four
+  faces (two a cell between held cells), and its lists are kept from step to step.
+- **Chosen over** a second and a third sweep (west and north after east and south), whose
+  result depends on the order of the sweeps and of the cells in each; over Gauss-Seidel in four
+  directions, which is the same fault; and over a flux state per face (virtual pipes: a second
+  state in the hash and a relaxation factor the scene sets).
+- **Pins moved once, with their reason, in a commit of their own.** `run-water`: 30 of its 32
+  hashes, from tick 60 on, and its reading of the water on the ground at tick 1560 (15.151 m³
+  before, 14.676 m³ now: the spring's water and the pour spread west and north too and run off
+  every edge of the terrain). `wet-dig`: 20 of its 22 hashes, from tick 120 on (the first
+  checkpoint after the rain's water is over the film and flows between cells the sweep visited
+  one visit apart), and its readings: 4.676 m³ in the pit (2.625 before), its surface 87 mm
+  up (45), 291.826 m³ on the ground (309.348: 17.5 m³ more ran off the west and the north
+  edges too). No other pin moved: `surface-dries` lies at one depth over its 256 cells (one
+  sweep a step), and in the rain lap of Ridgeback Run no cell reaches the film (mud takes
+  5e-6 m/s once soaked and grass 1.5e-5, so two minutes of the heaviest rain leave under
+  2 mm), so nothing flows there: `RIDGEBACK_WET_HASH`, the test of the rules, the dry laps and
+  the wasm scenarios of the example are as they were, and the lap was not driven again.
+- **One oracle of before measured the one-way flow, and one scene of before is deeper.** The
+  pond's oracle counted 1.7 of 2 m³ in the pond in thirty seconds, which the cell poured on
+  sent half of at once by giving east and south only: it says more than half (1.40 m³
+  measured), as its comment always did. The bowl of the two levelling oracles is two metres
+  deep instead of half a metre: sixteen cubic metres at once stand a metre deep in the cell
+  poured on, half a metre over the old rim, and once the flow looked west and north too they
+  slopped over it. The oracles keep their one pour and all they said, rather than pour a
+  cubic metre at a time. Nothing else was weakened: the flatness, the closed form, the dam,
+  the slope, conservation, the bounds of the wet-dig oracles and the scenes through the
+  commands are as they were and pass.
+
+Why: rule 3 (the step's result follows from the state alone, in the same bits on every run,
+natively and as wasm: nothing in it depends on an order of cells or of sweeps), rule 11 (the
+oracle is the physics: a mirrored world gives the same water; the oracles that measured the
+one-way flow are restated with their reason, not deleted), rule 18 (the work is counted: four
+faces a cell at most, and no allocation in a step).
+
 ### 2026-12-21: The water on the ground reads the ground a dig moved again, under the cells over it and no others
 
 Spoilbank's step 3 left one thing open: water in a moved terrain's new hollows did not follow

@@ -212,10 +212,24 @@ fn water_poured_where_a_water_component_stands_is_spilled_not_held() {
     assert!(sim.runoff_depth_at(30.0, 40.0) > 0.0);
     sim.step(ticks(30));
     let ledger = sim.runoff().ledger();
-    assert!(ledger.spilled_m3 > 1.7, "{ledger:?}");
-    // What is left is a thin film that runs off a flat edge slowly.
-    assert!(sim.runoff_depth_at(30.0, 40.0) <= 0.01, "{ledger:?}");
-    assert!(sim.runoff().on_grid_m3() < 0.2, "{ledger:?}");
+    // In thirty seconds more than half of it has run into the pond and is spilt. (Until
+    // 2026-12-21 this said 1.7 m3: the flow went east and south only, so the cell poured on
+    // sent half of its water the pond's way at once. The flow goes over every face now, and
+    // the sheet spreads west and north as well: measured, 1.40 m3 of the 2 m3 in the pond,
+    // 0.11 m3 soaked, 0.18 m3 dried and 0.30 m3 a thin sheet on the ground.)
+    assert!(ledger.spilled_m3 > 1.0, "{ledger:?}");
+    assert!(
+        ledger.spilled_m3 < 2.0,
+        "some of it is still on the ground: {ledger:?}"
+    );
+    // What is left is a thin sheet that soaks and dries and runs on slowly.
+    let on_grid = sim.runoff().on_grid_m3();
+    assert!(
+        sim.runoff_depth_at(30.0, 40.0) <= 0.01,
+        "{ledger:?} {:?}",
+        sim.runoff_depth_at(30.0, 40.0)
+    );
+    assert!(on_grid < 0.4, "{ledger:?} {on_grid}");
 }
 
 const MASS_KG: f64 = 1200.0;
