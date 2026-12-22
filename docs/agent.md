@@ -239,7 +239,13 @@ built, saved and changed with commands like everything else.
   `seat` names; from then it rides with the vehicle, and in the driver's seat
   `sim.input {entity: "Scout", throttle: 1}` drives it (added to the vehicle's own input; a
   passenger's is refused). `vehicle.exit {entity: "Scout"}` puts it on the seat's `exit` point or
-  the nearest free ground beside it. `entered` and `exited` are events for triggers, and a seated
+  the nearest free ground beside it. A vehicle with a `brakes` block has a parking brake: it
+  comes on when the last driver gets out of one that stands still, and the vehicle stays
+  where it was left, on a slope and under a swinging arm, until a driver gives throttle or
+  works the handbrake, or `vehicle.park {entity: "Car", on: false}` lets it go;
+  `vehicle.park {entity: "Car"}` puts it on (`parking_brake` in `vehicle.inspect`; a block
+  with `parking_brake: false`, a trailer's, has none).
+  `entered` and `exited` are events for triggers, and a seated
   character is `seated` in `sim.state`, whose `weapons` says whether the seat lets it use the
   weapon it carries of its own: `weapons: false` on a seat (true unless set) keeps that weapon
   quiet while the character sits there, its `fire`, `aiming` and `reload` doing nothing to it,

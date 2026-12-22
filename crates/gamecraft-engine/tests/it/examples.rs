@@ -291,12 +291,16 @@ fn session_with_vehicle(playing: bool) -> Session {
         ..gamecraft_world::Wheel::at([x, 0.0, z])
     };
     crate_.set_component(gamecraft_world::Component::Vehicle(
-        gamecraft_world::Vehicle::on(vec![
-            wheel(-0.8, -1.3),
-            wheel(0.8, -1.3),
-            wheel(-0.8, 1.3),
-            wheel(0.8, 1.3),
-        ]),
+        gamecraft_world::Vehicle {
+            // With brakes, and so a parking brake (`vehicle.park`).
+            brakes: Some(gamecraft_world::Brakes::default()),
+            ..gamecraft_world::Vehicle::on(vec![
+                wheel(-0.8, -1.3),
+                wheel(0.8, -1.3),
+                wheel(-0.8, 1.3),
+                wheel(0.8, 1.3),
+            ])
+        },
     ));
     let mut s = Session::new(world);
     if playing {

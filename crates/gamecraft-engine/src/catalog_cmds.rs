@@ -1991,7 +1991,8 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "brakes",
-        "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?}",
+        "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?, \
+         parking_brake?}",
         None,
         "The brakes as a torque on each wheel (design/vehicle-dynamics.md, *Step 3*); then \
          `brake_force_n` is not read. `torque_nm` 1 to 1e5, a front wheel's at a full brake \
@@ -2000,8 +2001,11 @@ const VEHICLE_FIELDS: &[Field] = &[
          the wheels that steer where none are named; \
          `handbrake_wheels`, the places of the wheels the handbrake holds (left out, the wheels \
          furthest back), each with \
-         `handbrake_torque_nm` 0 to 1e5 at a full handbrake (twice the brake's torque). Left \
-         out: the brake is `brake_force_n`. Written only when given.",
+         `handbrake_torque_nm` 0 to 1e5 at a full handbrake (twice the brake's torque). \
+         `parking_brake` (left out, true): the vehicle has a parking brake, which comes on \
+         when the last driver gets out and holds it where it was left \
+         (design/vehicle-dynamics.md, *The parking brake*); false for a trailer. Left out: \
+         the brake is `brake_force_n`. Written only when given.",
     ),
     field(
         "steering",
@@ -2691,7 +2695,7 @@ const KINDS: &[Kind] = &[
                     "mode": "manual", "shift_time_s": 0.35},
                 "axles": [{"wheels": [2, 3], "differential": {"kind": "limited_slip", "bias_ratio": 2.5, "lockable": true}}]
             }, "brakes": {"torque_nm": 1500.0, "bias": 0.55, "handbrake_wheels": [2, 3],
-                "handbrake_torque_nm": 2500.0}, "steering": {"rate_dps": 50.0}, "zones": [
+                "handbrake_torque_nm": 2500.0, "parking_brake": true}, "steering": {"rate_dps": 50.0}, "zones": [
                 {"name": "front_left", "wheel": 0, "puncture_below": 0.8, "leak_kpa_per_s": 20.0},
                 {"name": "engine", "box": {"at": [0.0, 0.9, -1.6], "size": [1.4, 0.8, 1.0]},
                  "part": "engine", "armour_mm": 6.0, "health": 800.0,

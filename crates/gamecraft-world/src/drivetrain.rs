@@ -8,7 +8,8 @@
 //! that slips while it closes; a gearbox of ratios and a final drive, automatic or manual,
 //! with a reverse gear; and per axle a differential, open, locked or limited-slip, with a
 //! transfer case between the axles. A `brakes` block sizes the brakes as a torque on each
-//! wheel, split front to rear by a bias, with a handbrake on the wheels it names. Each
+//! wheel, split front to rear by a bias, with a handbrake on the wheels it names, and says
+//! whether the vehicle has a parking brake. Each
 //! number left out takes a named default, so `"drivetrain": {}` is a small car's.
 
 use crate::error::Ctx;
@@ -739,7 +740,7 @@ impl Drivetrain {
 /// The brakes as a torque on each wheel: sized by a torque and split by a bias, with a
 /// handbrake on the wheels it names. Without this block the brakes are `brake_force_n`,
 /// a force split evenly over the wheels.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Brakes {
     /// The brake torque of a front wheel at `brake` 1, newton-metres, 1 to
@@ -765,9 +766,47 @@ pub struct Brakes {
     /// rear tyres on dry ground. Written only when given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handbrake_torque_nm: Option<f64>,
+    /// Whether the vehicle has a parking brake (since 2026-12-22;
+    /// `docs/design/vehicle-dynamics.md`, *The parking brake*): it comes on when the last
+    /// driver gets out and stays on until a driver gives throttle or works the handbrake, or
+    /// a command lets it go (`vehicle.park`), so the vehicle stays where it was left. `false`
+    /// for a trailer, or a vehicle a game wants to roll: nothing comes on by itself, and
+    /// `vehicle.park` is refused for it. Left out: true. Written only when false.
+    #[serde(default = "yes")]
+    #[serde(skip_serializing_if = "is_true")]
+    pub parking_brake: bool,
+}
+
+impl Default for Brakes {
+    /// Every number left out, and a parking brake.
+    fn default() -> Self {
+        Self {
+            torque_nm: None,
+            bias: None,
+            front_wheels: Vec::new(),
+            handbrake_wheels: Vec::new(),
+            handbrake_torque_nm: None,
+            parking_brake: true,
+        }
+    }
+}
+
+/// Whether a flag is on: a flag that is on by default is written only when off.
+fn is_true(set: &bool) -> bool {
+    *set
+}
+
+/// The default of a flag that is on.
+fn yes() -> bool {
+    true
 }
 
 impl Brakes {
+    /// Whether the vehicle has a parking brake ([`Brakes::parking_brake`]).
+    pub fn has_parking_brake(&self) -> bool {
+        self.parking_brake
+    }
+
     /// The brake torque of a front wheel at full brake, newton-metres.
     pub fn torque_nm_or_default(&self) -> f64 {
         self.torque_nm.unwrap_or(BRAKE_TORQUE_DEFAULT_NM)
@@ -927,4 +966,4 @@ pub const DRIVETRAIN_DOC: &str = "{engine: {torque_curve: [{rpm, torque_nm}], id
      [{wheels, differential?}], transfer?}";
 /// The notation of the brakes in the parameters' documentation.
 pub const BRAKES_DOC: &str = "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, \
-     handbrake_torque_nm?}";
+     handbrake_torque_nm?, parking_brake?}";

@@ -43,7 +43,7 @@ pub(crate) const DRIVETRAIN_PARAM_DOC: &str = "The drivetrain, when the engine i
 /// The `brakes` parameter of the vehicle commands.
 pub(crate) const BRAKES_PARAM_DOC: &str = "The brakes as a torque on each wheel \
     (design/vehicle-dynamics.md, Step 3): {torque_nm?, bias?, front_wheels?, \
-    handbrake_wheels?, handbrake_torque_nm?}. `torque_nm` 1 to 1e5, the brake torque of a \
+    handbrake_wheels?, handbrake_torque_nm?, parking_brake?}. `torque_nm` 1 to 1e5, the brake torque of a \
     front wheel at full `brake` (left out, 900: a small car stops in 0.7 g). `bias` 0.1 to \
     0.9, the front's share of the whole (left out, 0.65; 0.5 splits evenly, as \
     `brake_force_n` does, which locks the rear first under a stop): the other wheels share \
@@ -53,7 +53,11 @@ pub(crate) const BRAKES_PARAM_DOC: &str = "The brakes as a torque on each wheel 
     places of the wheels the handbrake holds (left out, the wheels furthest back), and \
     `handbrake_torque_nm` 0 \
     to 1e5 what it holds each with at full `handbrake` (left out, twice the brake's \
-    `torque_nm`). null takes the block away: the brake is `brake_force_n` again.";
+    `torque_nm`). `parking_brake` (left out, true) says whether the vehicle has one: it comes \
+    on when the last driver gets out and holds the vehicle where it was left until a driver \
+    gives throttle or works the handbrake (design/vehicle-dynamics.md, *The parking brake*); \
+    false for a trailer, and nothing comes on by itself. null takes the block away: the brake \
+    is `brake_force_n` again.";
 
 /// The `steering` parameter of the vehicle commands.
 pub(crate) const STEERING_PARAM_DOC: &str = "The steering of the vehicle \
@@ -90,7 +94,8 @@ pub(crate) fn brakes_of(value: &Value) -> Result<Brakes, CommandError> {
     block(
         value,
         "brakes",
-        "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?}",
+        "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?, \
+         parking_brake?}",
     )
 }
 

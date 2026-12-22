@@ -635,7 +635,8 @@ picture. `wss://` is not spoken: TLS ends in a proxy in front.
   `host` (`sim.start`, `sim.stop`, `sim.step`, `sim.undo`, `sim.save`, `sim.load`), `own` (acts
   for a character: `sim.input`, `sim.fire`, `sim.release`, `vehicle.enter`, `vehicle.exit`,
   `body.pick_up`, `body.put_down`, `body.throw` by their `entity`, `vehicle.aim` by the
-  `vehicle` one of the player's characters sits in), `anyone` when it only reads
+  `vehicle` one of the player's characters sits in, and since 2026-12-22 `vehicle.park` by
+  the `entity`, a vehicle one of them sits in), `anyone` when it only reads
   (`sim.state`, the inspections, the physics queries) and `game_master` otherwise; what is the
   player's own (`hud.*`, `ui.*`, `music.*`, `audio.player.set`, `record.*`) is `local`.
   `engine.commands` gives `right` with every command; the host's own commands are `host`'s.

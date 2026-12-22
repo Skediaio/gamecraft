@@ -70,6 +70,7 @@ mod mounts;
 mod movement;
 mod orientation;
 mod pace;
+mod park_brake;
 mod parts;
 mod patrol;
 mod penetration;

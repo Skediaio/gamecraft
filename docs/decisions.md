@@ -192,6 +192,19 @@ Why: rule 4 (nothing is hidden: an agent playing a character learns from the sta
 stuck), rule 6 (a running world takes the same commands: a game master reads it in
 `gm.overview` and orders again), rule 3 (nothing moves where nobody is held).
 
+### A world cannot say of a vehicle that it starts parked
+
+The parking brake (*2026-12-22: a vehicle with a `brakes` block has a parking brake*, below)
+is state of the running world, not of the document: it comes on when the last driver gets out,
+and a world that starts with vehicles nobody drove has none on. A vehicle saved on a slope
+rolls at the start until a driver gets in and out, or a start script parks it with
+`vehicle.park`. **Proposed:** (a) leave it: a script parks what a game wants parked, and a
+world without the brake hashes as before; (b) a flag of the vehicle in the document, read at
+`sim.start`, for a vehicle the world says is parked; (c) on from the start for every vehicle
+with a parking brake and no driver in it, which also holds every stunt car and every trailer
+with the block until something drives it, and moves the pins of scenes that have none of it.
+The developer decides whether a game needs (b).
+
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
 
 The merge of feat/run-water (batch25) left two tests of `apps/gamecraft-cli/tests/prototypes.rs`
@@ -12598,3 +12611,45 @@ rule 18 (the work is counted), rule 9 (kept in the session: no file, clock or th
 Why: rule 18 (the work is counted), rule 4 (the answers are the sentences of before), rule 3
 (the list is derived and never hashed), rule 9 (kept in the simulation: no file, clock or
 thread).
+
+### 2026-12-22: A vehicle with a `brakes` block has a parking brake: it comes on when the last driver leaves one that stands still, the step holds the vehicle where it is, and a world without it hashes as before
+
+Spoilbank's excavator turned 13 to 20 degrees under its own swings: when the driver got out
+the brake and the handbrake were let go, and a vehicle nobody brakes creeps under a load that
+lasts (a slope, a house swinging on a joint above it), because a tyre near a standstill
+answers a small slip with less than its peak.
+
+- **It is data.** `parking_brake` is a flag of the `brakes` block, true unless written off,
+  written only when false. A vehicle without a block has none and goes as it did.
+- **The rule.** The brake comes on when the last driver leaves a driver's seat of a vehicle
+  that stands still (creeps no faster than `LOCKED_SLIDE_MIN_MPS`): gets out, takes another
+  seat of the same vehicle, or is put out because its seat was changed under it. It stays on
+  while a driver holds only the brake pedal. It goes when the vehicle's input asks throttle,
+  either way, or works the handbrake, whoever asks; and `vehicle.park` sets it either way.
+- **The hold is by speed, and only without a touch.** While it is on the brakes are at full
+  and the step puts the body back where it found it as long as it creeps under
+  `LOCKED_SLIDE_MIN_MPS`, turns no faster than that at its furthest wheel, stands on all its
+  wheels, nothing that moves touches it (but its own jointed parts), and no wheel stands on a
+  body that moves.
+- **Chosen over** (a) only keeping the brake and the handbrake on when the driver leaves:
+  measured, that holds on a slope but not under a sideways push (0.13 m, 5.7 degrees in ten
+  seconds) nor under a swinging house (3 to 20 cm a cycle): a braked vehicle still creeps;
+  (b) a per-tick rule that every vehicle without a driver is parked: it would hold every
+  driverless vehicle from the first tick, stunt cars and trailers alike, and move the pins of
+  scenes that have none of it; (c) a hold bound to the tyres' grip over one step (0.08 m/s on
+  the test car): a car set down on the slope crept at 0.09 m/s and was never held. A driver
+  who gets out at speed leaves the vehicle rolling as before: the brake is for a vehicle that
+  was parked, not a way to stop one.
+- **Not in the document.** A world that starts with vehicles nobody drove has none on
+  (*A world cannot say of a vehicle that it starts parked*, above).
+- **Proven by** `tests/it/park_brake.rs` of `gamecraft-sim` (the slope, the push, the swing,
+  the boulder, the push over the creep, the command, the rule, the seat changed under the
+  driver and the seat changed by the driver, the roll at speed, the vehicles without it, the
+  state hash) and of `gamecraft-engine` (the block through the commands, `vehicle.park`, the
+  rule through `vehicle.enter`, `vehicle.exit` and `sim.input`); no pinned hash moves.
+
+Why: rule 1 (a command: `vehicle.park`), rule 2 (the flag is data; the brake follows from who
+left, so it is derived state and not of the document), rule 3 (it is in the state hash under
+its own mark, and a world where none is on hashes as it did), rule 4 (`parking_brake` in
+`vehicle.inspect` and `sim.state`), rule 11 (the oracles: closed scenes, before and after),
+rule 16 (a mechanism: any pack's machine), rule 17 (the numbers above are measured).
