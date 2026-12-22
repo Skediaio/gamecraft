@@ -636,6 +636,27 @@ pinned, and so are (2026-12-21) a straight order and a player's character held b
 nothing tried; the finding of each way of walking is in `held_back.rs` of the simulation's
 `it` suite.
 
+**What it costs is counted** (2026-12-22; AGENTS.md rule 18). A character that made no progress
+is asked who touches it: the character with the right of way whose disc touches its own, else
+the first solid its step was pushed out of. Until that day every stalled character was answered
+by a walk over every character of the running world, so a hundred players each pushing into a
+wall cost ten thousand looks a tick. From that day the characters are **listed by cell once a
+tick**, the first time the question is asked (`gamecraft_sim::held_back::Nearby`): a tick where
+nobody stalls pays nothing, a tick where somebody does pays one look at every character, and
+each stalled character looks only at those in the 2 m cells around its reach. The answer is the
+same to the bit: the walk is kept as the reference (`gamecraft_sim::held_back::HeldLookup`,
+`Sim::set_held_lookup`), and `held_cells.rs` of the simulation's `it` suite plays a crowd
+through both. The work is `TickWork::held_looks` and `TickWork::held_solid_tests` of a tick,
+and the sums of the run are `Sim::held_looks` and `Sim::held_solid_tests`: in no hash, and not
+in `sim.state`, whose `work` keeps its shape. What a held character costs a tick, with 1, 10 and
+100 pushing into the walls of a lattice of 100 rooms for 600 ticks (`held_cost.rs`): the held
+check 2 looks a character a tick, whatever their number (1, 10 and 100 by the walk); its step
+24 to 136 solid tests, over the walls the index finds in the 32 m cells around it, which is
+what any blocked step costs there; the members of the index and the solids the check tries 17
+to 68; no walk of the entity store, and no pair in the physics (a character's capsule is
+kinematic and a wall is fixed). The last 60 ticks cost exactly what the first 60 did, and
+`nav.held` is raised once a hold, however long it lasts.
+
 ## What is not here yet
 
 - The pose of a swimming character on the mesh's ways (M6), and a stroke under water: diving,
