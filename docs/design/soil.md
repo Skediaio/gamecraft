@@ -51,8 +51,9 @@ neither is not in the list. The height of the ground at a sample is the firm gro
 
 The world's `soils` is a table by name; the engine knows six, and a world's entry replaces
 the engine's field by field (`gamecraft_world::Soil`, `World::soil`). An entry is
-`{density_kg_m3, repose_deg, cut_resistance_mpa, layer, soft}` (`soft` since 2026-12-21:
-below, *Loose soil under a wheel*). The numbers are the
+`{density_kg_m3, repose_deg, cut_resistance_mpa, layer, soft, packed_volume_share}` (`soft`
+since 2026-12-21: below, *Loose soil under a wheel*; `packed_volume_share` since 2026-12-21:
+*The share*, under *Compaction by wheels*). The numbers are the
 public tables', rounded: angles of repose as Wikipedia's *Angle of repose* lists them for dry
 sand, crushed stone, dry clay, soil and snow; dry bulk densities as Wikipedia's *Bulk density*
 gives the range of a mineral soil (1.0 to 1.6 g/cm³) and of one rich in organic matter (below
@@ -60,14 +61,14 @@ gives the range of a mineral soil (1.0 to 1.6 g/cm³) and of one rich in organic
 estimate in the range the agricultural literature gives for loose to compacted ground; a
 tool's edge meets it as the ground's resistance to being cut (*Tools*).
 
-| Soil | `density_kg_m3` | `repose_deg` | `cut_resistance_mpa` | `layer` |
-|---|---|---|---|---|
-| `earth` (the soil of ground no other soil names) | 1500 | 35 | 2 | none |
-| `topsoil` | 1200 | 40 | 1 | `topsoil` |
-| `sand` | 1600 | 34 | 2.5 | `sand` |
-| `gravel` | 1700 | 45 | 5 | `gravel` |
-| `clay` | 1500 | 32 | 4 | `clay` |
-| `snow` | 300 | 38 | 0.3 | `snow` |
+| Soil | `density_kg_m3` | `repose_deg` | `cut_resistance_mpa` | `layer` | `packed_volume_share` |
+|---|---|---|---|---|---|
+| `earth` (the soil of ground no other soil names) | 1500 | 35 | 2 | none | 0.8 |
+| `topsoil` | 1200 | 40 | 1 | `topsoil` | 0.8 |
+| `sand` | 1600 | 34 | 2.5 | `sand` | 0.8 |
+| `gravel` | 1700 | 45 | 5 | `gravel` | 0.8 |
+| `clay` | 1500 | 32 | 4 | `clay` | 0.8 |
+| `snow` | 300 | 38 | 0.3 | `snow` | 0.8 |
 
 - **A soil names the terrain layer it wears** (`layer`, a name of `terrain.layers`): the
   direction is the soil's, so a layer's file text and every layer built in code stay as they
@@ -289,13 +290,27 @@ the share, and every sum the layer makes (a take, a put, the slump) stays a sum 
 density per sample would make each of those a product and would need a second number to say
 how deep the denser part goes, which is the number the wheel's rut asks for.
 
-**The share.** `SOIL_PACKED_VOLUME_SHARE` (0.8): loose soil keeps that share of its volume
-where a wheel packed it, and the rest is the settlement, so a packed sample lies lower by a
-fifth of the depth it lost and is denser by a quarter. It is a middle estimate for fill under
-a loaded wheel: a loose earth or spoil heap put down at 70 to 80 percent of its compacted
-density settles 15 to 25 percent under the first passes of heavy traffic (the earthwork
-handbooks' compaction of tipped earth by rubber-tyred plant). One number for every soil
-until a soil says its own.
+**The share is the soil's own** (`packed_volume_share`, since 2026-12-21, the brief
+`packshare`; before, `SOIL_PACKED_VOLUME_SHARE` was one number for every soil). Loose soil
+keeps that share of its volume where a wheel packed it, and the rest is the settlement, so a
+packed sample lies lower by a fifth of the depth it lost and is denser by a quarter at 0.8.
+A world says it per soil (`soils.<name>.packed_volume_share`, `soil.define`'s parameter of
+that name; `soil.inspect`'s `soils` says every soil's): above `SOIL_PACKED_SHARE_MIN` (0.5)
+and at most `SOIL_PACKED_SHARE_MAX` (1). A loose soil does not grow where a wheel packs it,
+and it keeps more than half its volume: a settlement of at most half. An error names the
+field and the value to use (`soils.snow.packed_volume_share` 1.2: use 1). Left out, an
+entry keeps the engine soil's own, and a soil the engine does not know keeps the engine's
+soils' own, 0.8 (`earth`'s): a world written before the field existed reads, writes and
+hashes as it did, and every pinned hash stayed. The built-ins all keep 0.8, each checked
+against the public literature as the soil's loose bulk density over the density a vehicle
+compacts it to:
+
+| Soils | `packed_volume_share` | Why |
+|---|---|---|
+| `earth`, `topsoil`, `clay` | 0.8 | a middle estimate for fill under a loaded wheel: a loose earth or spoil heap put down at 70 to 80 percent of its compacted density settles 15 to 25 percent under the first passes of heavy traffic (the earthwork handbooks' compaction of tipped earth by rubber-tyred plant); `earth` so packs to 1875 kg/m³, a compacted fill's density. The same for `clay`: tipped clay lumps under rubber-tyred plant settle in the same band, and nothing in the literature gives one wheel's pass a figure of its own |
+| `sand` | 0.8 | a loose dry sand is 1440 to 1600 kg/m³ and a compacted one about 1700 to 1900, a share of 0.84 to 0.94 where a roller finishes it; no source for what one wheel's pass leaves says a figure that clearly contradicts 0.8, and a wheel in loose sand shears and displaces as much as it packs, which the layer counts as settlement |
+| `gravel` | 0.8 | an estimate, as its softness is: crushed stone is compacted by vibration and its own weight, not by a tyre |
+| `snow` | 0.8 | the compacted snow a vehicle meets is 370 to 560 kg/m³ (Shoop et al. 2010, as the *Review of compressed snow mechanics: Testing methods*, 2021, cites it). The soil's 300 at 0.8 packs to 375, the range's bottom, which is one pass of a light vehicle; the range's middle, 500, is traffic's and a roller's, which would be 0.6. Not clearly wrong, so not moved: a pack whose snow is driven all day says `soils.snow.packed_volume_share` 0.6 |
 
 **The rule** (`compact_soil`, closed form). A wheel's rut reaches `d` below the ground at a
 sample whose bed is `P` thick under `C` of cover. The rut goes through the cover first (it is
@@ -379,6 +394,14 @@ what was packed; ten passes leave the metre well above the firm ground, and a dr
 rest adds nothing; two runs agree to the bit and the notes are in the hash; a dig through
 compacted soil takes the compacted mass (`soil.take`); a document with a bed and a cover
 reads back as it was written and refuses a bed deeper than its fill or a cover over nothing.
+A soil that keeps less of its volume packs more per pass than one that keeps more: two
+heaps of `earth`, one redefined to 0.6 and one to 0.9, the same car over each: the second
+pass goes through two fifths of the depth the first did in the first soil and a tenth in
+the second, and packs 0.24 of it against 0.09, more than 1.5 times the mass, while every
+sample keeps its mass to 1e-9; a share out of range
+or not a number is refused naming `soils.<name>.packed_volume_share` and the value to use;
+the field is read back and said by `soil.inspect`, and `query.soil`'s `packed_m` is the
+packed depth whatever the share.
 
 ## In a running world
 
@@ -445,6 +468,24 @@ between two ticks, as `terrain.sculpt` does.
   document uploads nothing. The dug picture is a whole rebuild's within two levels a channel
   (`tests/soil_chunks.rs`), and the one beside the building is a whole rebuild's to the
   pixel (`tests/prism_dig.rs`).
+- **The picture shows the track** (since 2026-12-21, `gamecraft-render`'s `tracks.rs`). A
+  sample of the soil layer with a compacted part (`packed_m` above 0) is drawn as a quad
+  half a cell round it, lying 12 mm over the height field: under the ruts of the run
+  (`ruts.rs`, 15 mm, the wet troughs a wheel broke open) and over the film of water
+  (`runoff.rs`, 4 mm). The quad is black at 0.22 over the ground, the ground's own colour a
+  fifth darker whatever the terrain is painted there (pressed soil is darker because it is
+  denser, not because it is another colour), and smoother than a terrain layer (roughness 0.7
+  against 0.9): a soft sheen that gives back part of the darkening, as pressed dry soil does.
+  So a track is a little darker and catches the light, as a wheel track in dry loose soil is,
+  where a rut that is wet is the run's own and goes when it springs back. The adapter reads
+  the soil layer and nothing else: a track a session kept is the document's and is drawn as
+  long as it lies there; the item is made again where the ruts are (a whole build, a change
+  of the ground, the end of a change in parts), counted by `WorldRenderer::track_items` and
+  `track_samples_drawn`. Seen from above over the heap of `vehicle-compaction` after its ten
+  passes, the track is darker than the loose soil beside it by more than 12 levels of 255
+  summed over the colours (four a colour; 21 measured), and the same ground with its
+  compacted parts unmarked is the same picture away from the track to two levels a colour,
+  bar the renderer's noise at single pixels on the heap's slopes (`tests/compacted_track.rs`).
 
 ## Tools
 
@@ -671,6 +712,7 @@ cannot hold falls in one disc, not where it overflowed.
 - **Layers of ground.** Topsoil over clay over rock: a sample of the firm ground is one soil,
   whatever was cut away above it.
 - **Compaction and wetting.** A wheel packs the loose soil it goes through (*Compaction by
-  wheels*); nothing settles under its own weight or under rain, the share is one number for
-  every soil, and a soil does not wet (step 3 wets the ground).
+  wheels*); nothing settles under its own weight or under rain, a soil has the one share for
+  every wheel and rut whatever its depth (the literature's is a range, not a number), and a
+  soil does not wet (step 3 wets the ground).
 - **Water.** Step 3.

@@ -506,10 +506,12 @@ impl WorldRenderer {
             Some(Cow::Owned(built)) if heights.is_none() => Some(Arc::new(built.clone())),
             _ => None,
         };
-        // The ruts on the ground of this change.
+        // The ruts and the tracks on the ground of this change.
         self.clear_ruts();
         let own = self.own_field.clone();
-        self.place_ruts(heights.or(own.as_deref()), &mut problems);
+        let field = heights.or(own.as_deref());
+        self.place_ruts(field, &mut problems);
+        self.place_tracks(world, field, &mut problems);
         for problem in problems {
             if !self.problems.contains(&problem) {
                 self.problems.push(problem);
@@ -721,6 +723,8 @@ impl WorldRenderer {
             scene_bytes,
             budgeted,
         });
+        // The track on the ground of this change, as the whole world's is.
+        self.place_tracks(view, Some(h), &mut problems);
         self.end_of_change(heights, build, &mut problems);
         true
     }

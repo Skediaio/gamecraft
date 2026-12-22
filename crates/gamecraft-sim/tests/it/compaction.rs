@@ -104,12 +104,25 @@ fn car_on(soil: &str, fill_m: f64) -> (Sim, EntityId) {
     (sim, car)
 }
 
+/// The share of its volume the soil of the sample at `at` keeps where a wheel packed it.
+fn keeps(sim: &Sim, at: [u32; 2]) -> f64 {
+    let name = sim
+        .world()
+        .soil
+        .as_ref()
+        .and_then(|s| s.get(at))
+        .and_then(|s| s.soil.as_deref())
+        .unwrap_or("earth");
+    sim.world().packed_volume_share(name)
+}
+
 /// How deep the ruts went in all at `at`, metres of loose soil: what the document says with
 /// what is not written yet counted as written, over the share of its volume the packed soil
 /// kept.
 fn compacted_m(sim: &Sim, at: [u32; 2]) -> f64 {
     let sample = sim.world().soil.as_ref().and_then(|s| s.get(at)).unwrap();
-    sample.after_rut(sim.unwritten_at(at)).packed_m / SOIL_PACKED_VOLUME_SHARE
+    let share = keeps(sim, at);
+    sample.after_rut(sim.unwritten_at(at), share).packed_m / share
 }
 
 /// The mass of the loose soil at `at`, kilograms: a sample owns 16 m2 here (4 m cells,
@@ -125,7 +138,7 @@ fn mass_kg(sim: &Sim, at: [u32; 2]) -> f64 {
         .soil(sample.soil.as_deref().unwrap_or("earth"))
         .unwrap_or(Soil::EARTH)
         .density_kg_m3;
-    let packed = sample.packed_m / SOIL_PACKED_VOLUME_SHARE;
+    let packed = sample.packed_m / keeps(sim, at);
     16.0 * density * (sample.fill_m - sample.packed_m + packed)
 }
 
@@ -310,7 +323,10 @@ fn the_second_pass_sinks_less_than_the_first_and_the_tenth_less_still() {
     }
     // What a wheel finds now: a little less of the metre is left to pack at the track.
     let sample = sim.world().soil.as_ref().unwrap().get(TRACK).unwrap();
-    let left = sample.after_rut(sim.unwritten_at(TRACK)).fill_m - sample.packed_m;
+    let left = sample
+        .after_rut(sim.unwritten_at(TRACK), keeps(&sim, TRACK))
+        .fill_m
+        - sample.packed_m;
     assert!(left < 0.96 && left > 0.9, "{left}");
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
@@ -339,6 +355,7 @@ fn mass_is_conserved_per_sample_over_the_passes() {
     // less (105 samples of 16 m2), and what it weighs is what 1680 m3 of loose earth did.
     let (_, fill, packed) = sim.world().soil_volumes().unwrap();
     let weighed = fill + packed * (1.0 / SOIL_PACKED_VOLUME_SHARE - 1.0);
+    assert_eq!(keeps(&sim, TRACK), SOIL_PACKED_VOLUME_SHARE);
     assert!((weighed - 1680.0).abs() < 1.0e-6, "{weighed}");
     assert!(fill < 1680.0 - 1.0 && fill > 1600.0, "{fill}");
 }
@@ -454,4 +471,103 @@ fn the_notes_are_in_the_state_hash_and_two_runs_agree() {
             settled_m3: 0.0
         }
     );
+}
+
+/// A soil says how much of its volume it keeps where a wheel packed it (`packed_volume_share`,
+/// `docs/design/soil.md`, *Compaction by wheels*). Two heaps of earth as soft as each other,
+/// one of a soil that keeps 0.6 of what a rut goes through and one that keeps 0.9: the same
+/// car sinks into both, but the first lies lower after every pass and its bed is thinner, so
+/// the pass after packs more of it than of the second, and in all all the more; the mass is
+/// kept in both.
+#[test]
+fn a_soil_that_keeps_less_of_its_volume_packs_more_per_pass_than_one_that_keeps_more() {
+    let heap_that_keeps = |share: f64| {
+        let mut world = heaped("earth", 1.0);
+        world.soils.insert(
+            "earth".to_owned(),
+            gamecraft_world::SoilEntry {
+                packed_volume_share: Some(share),
+                ..Default::default()
+            },
+        );
+        assert!(world.validate().is_ok());
+        let car = car(&mut world, car_rest_y() + 1.0);
+        let mut sim = Sim::new(world).unwrap();
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        sim.step(120);
+        (sim, car)
+    };
+    let fill_at = |sim: &Sim| {
+        sim.world()
+            .soil
+            .as_ref()
+            .unwrap()
+            .fill_at(TRACK[0], TRACK[1])
+    };
+    let (mut low, low_car) = heap_that_keeps(0.6);
+    let (mut high, high_car) = heap_that_keeps(0.9);
+    assert_eq!(keeps(&low, TRACK), 0.6);
+    assert_eq!(keeps(&high, TRACK), 0.9);
+    // The first pass: the same car, as soft a heap, so a rut of the same order in both; the
+    // ground of the soil that keeps less gives way further under it.
+    let low_first = pass(&mut low, low_car).0;
+    let high_first = pass(&mut high, high_car).0;
+    assert!(low_first > 0.03 && low_first < 0.3, "packed {low_first}");
+    assert!(high_first > 0.03 && high_first < 0.3, "packed {high_first}");
+    assert!(
+        low_fill_check(&low, &high),
+        "after a pass the ground lies at {} and {}",
+        fill_at(&low),
+        fill_at(&high)
+    );
+    // The second pass: several times as much of what is left in the soil that keeps less.
+    let low_second = pass(&mut low, low_car).0;
+    let high_second = pass(&mut high, high_car).0;
+    assert!(
+        low_second > 1.5 * high_second,
+        "the second pass packed {low_second} and {high_second}"
+    );
+    // In all: the two passes of the rule's closed form are 1.4 of a rut's depth against 1.1
+    // (a fifth more at the least), and the measure says more, for the second rut in the lower
+    // soil is the deeper.
+    let low_total = compacted_m(&low, TRACK);
+    let high_total = compacted_m(&high, TRACK);
+    assert!(
+        low_total > 1.2 * high_total,
+        "in all {low_total} against {high_total}"
+    );
+    assert!(
+        low_fill_check(&low, &high),
+        "the ground lies at {} and {}",
+        fill_at(&low),
+        fill_at(&high)
+    );
+    // The mass at the track is what was tipped, in both, to the bit's tolerance.
+    for (sim, at) in [
+        (&low, TRACK),
+        (&high, TRACK),
+        (&low, [32, 50]),
+        (&high, [32, 50]),
+    ] {
+        let mass = mass_kg(sim, at);
+        assert!(
+            (mass - 1500.0 * 16.0).abs() < 1.0e-9 * 1500.0 * 16.0,
+            "{at:?}: {mass} kg"
+        );
+    }
+    assert!(low.problems().is_empty(), "{:?}", low.problems());
+    assert!(high.problems().is_empty(), "{:?}", high.problems());
+}
+
+/// Whether the track of the heap whose soil keeps 0.6 lies more than a centimetre lower than
+/// the one whose soil keeps 0.9.
+fn low_fill_check(low: &Sim, high: &Sim) -> bool {
+    let fill = |sim: &Sim| {
+        sim.world()
+            .soil
+            .as_ref()
+            .unwrap()
+            .fill_at(TRACK[0], TRACK[1])
+    };
+    fill(low) < fill(high) - 0.01
 }

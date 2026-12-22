@@ -442,8 +442,18 @@ pub const SOIL_LOOSE_DEPTH_M: f64 = 0.3;
 /// mass does not change. 0.8 is a middle estimate for fill packed under a loaded wheel: a
 /// loose earth or spoil heap put down at 70 to 80 percent of its compacted density settles
 /// 15 to 25 percent under the first passes of heavy traffic (`docs/design/soil.md`,
-/// *Compaction by wheels*). One number for every soil until a soil says its own.
+/// *Compaction by wheels*). It is what every soil the engine knows keeps, and what a world's
+/// soil keeps where its entry does not say (`Soil::packed_volume_share`,
+/// `soils.<name>.packed_volume_share`, `soil.define`).
 pub const SOIL_PACKED_VOLUME_SHARE: f64 = 0.8;
+/// The least share of its volume a soil may keep where a wheel compacted it: above this, so a
+/// soil never loses more than half of what a rut goes through. Below it a compacted sample
+/// would weigh more than twice what its thickness says, and a rut would go on packing the
+/// same ground for many passes (`docs/design/soil.md`, *Compaction by wheels*).
+pub const SOIL_PACKED_SHARE_MIN: f64 = 0.5;
+/// The most share of its volume a soil may keep where a wheel compacted it: 1, a soil that
+/// does not settle under a wheel.
+pub const SOIL_PACKED_SHARE_MAX: f64 = 1.0;
 /// Least settling of the ground, metres, for which the simulation writes a wheel's compaction
 /// into the soil layer at a sample: a rut that would settle it less is kept unwritten until
 /// it grows past this. One millimetre: a fortieth of what a loaded truck's wheels settle in

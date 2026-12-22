@@ -73,14 +73,16 @@ fn car_world(material: Option<&str>) -> Session {
     s
 }
 
-/// [`car_world`] on a heap of `volume_m3` of loose `soil` tipped in a 16 m square under
-/// where the car stands, the sand of the heap being as `soft` says it is when given. Not
-/// started.
-fn car_on_heap(volume_m3: f64, soft: Option<Value>) -> Session {
+/// [`car_world`] on a heap of `volume_m3` of loose sand tipped in a 16 m square under
+/// where the car stands, the sand being as the `soil.define` parameters `define` say when
+/// given. Not started.
+fn car_on_heap(volume_m3: f64, define: Option<Value>) -> Session {
     let mut s = car_world(None);
     run(&mut s, "entity.remove", json!({"id": "Car"}));
-    if let Some(soft) = soft {
-        run(&mut s, "soil.define", json!({"name": "sand", "soft": soft}));
+    if let Some(define) = define {
+        let mut define = define;
+        define["name"] = json!("sand");
+        run(&mut s, "soil.define", define);
     }
     run(
         &mut s,
@@ -320,7 +322,7 @@ fn a_wheel_on_a_heap_of_loose_soil_finds_the_soil_s_own_softness() {
         json!(4)
     );
     // A world that says its sand is firmer loose: the wheels sink far less into the same heap.
-    let mut firm = heaped(Some(json!({"n": 1.3, "k_phi_pa": 1.0e8})));
+    let mut firm = heaped(Some(json!({"soft": {"n": 1.3, "k_phi_pa": 1.0e8}})));
     for wheel in wheels(&mut firm) {
         let sinkage = wheel["sinkage_m"].as_f64().unwrap();
         assert!(sinkage < 0.02, "{wheel}");
@@ -422,5 +424,72 @@ fn a_wheel_packs_the_loose_soil_under_it_and_the_commands_say_so() {
             .unwrap(),
         packed_m,
         "the document read again",
+    );
+}
+
+/// A soil keeps the share of its volume it says where a wheel packed it (`soil.define`'s
+/// `packed_volume_share`, `docs/design/soil.md`, *Compaction by wheels*): the same heap of
+/// sand, said to keep 0.6 of it, settles further under the parked car than the engine's sand
+/// (0.8) while its wheels sink about as deep, `query.soil`'s `compacted_m` is the bed over
+/// the share its soil keeps, `soil.inspect` and the file say the share.
+#[test]
+fn a_soil_that_keeps_less_of_its_volume_settles_further_under_a_wheel() {
+    let keeps = 0.6;
+    let mut low = car_on_heap(256.0, Some(json!({"packed_volume_share": keeps})));
+    let mut plain = car_on_heap(256.0, None);
+    let read = |s: &mut Session| run(s, "query.soil", json!({"x": 0.8, "z": 18.7}));
+    let tipped = read(&mut low)["fill_m"].as_f64().unwrap();
+    assert!((read(&mut plain)["fill_m"].as_f64().unwrap() - tipped).abs() < 1e-9);
+    // The command, the query and the file say the share.
+    let soils = run(&mut low, "soil.inspect", json!({}));
+    assert_eq!(soils["soils"]["sand"]["packed_volume_share"], json!(keeps));
+    for name in ["earth", "clay", "snow", "gravel"] {
+        assert_eq!(
+            soils["soils"][name]["packed_volume_share"],
+            json!(gamecraft_world::limits::SOIL_PACKED_VOLUME_SHARE),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        low.document().soil("sand").unwrap().packed_volume_share,
+        keeps
+    );
+    for s in [&mut low, &mut plain] {
+        run(s, "sim.start", json!({}));
+        seconds(s, 2);
+    }
+    let (a, b) = (read(&mut low), read(&mut plain));
+    let (packed_a, packed_b) = (
+        a["packed_m"].as_f64().unwrap(),
+        b["packed_m"].as_f64().unwrap(),
+    );
+    assert!(packed_a > 0.03 && packed_a < 0.12, "{a}");
+    assert!(packed_b > 0.03 && packed_b < 0.12, "{b}");
+    near(
+        a["compacted_m"].as_f64().unwrap(),
+        packed_a / keeps,
+        "compacted_m over the soil's share",
+    );
+    near(
+        b["compacted_m"].as_f64().unwrap(),
+        packed_b / gamecraft_world::limits::SOIL_PACKED_VOLUME_SHARE,
+        "compacted_m over the engine's share",
+    );
+    // Each lies lower by what its soil did not keep of what the ruts packed.
+    near(
+        a["fill_m"].as_f64().unwrap(),
+        tipped - packed_a * (1.0 / keeps - 1.0),
+        "the fill over the soil's share",
+    );
+    near(
+        b["fill_m"].as_f64().unwrap(),
+        tipped - packed_b * (1.0 / gamecraft_world::limits::SOIL_PACKED_VOLUME_SHARE - 1.0),
+        "the fill over the engine's share",
+    );
+    assert!(
+        b["fill_m"].as_f64().unwrap() - a["fill_m"].as_f64().unwrap() > 0.015,
+        "the sand that keeps less lies {} against {}",
+        a["fill_m"],
+        b["fill_m"]
     );
 }

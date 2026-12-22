@@ -2289,7 +2289,11 @@ impl Sim {
     fn compacted_world(&mut self, min_settle_m: f64) -> Option<World> {
         let field = self.heights.as_deref()?;
         let layer = self.world.soil.as_ref().filter(|s| !s.is_empty())?;
-        let (after, _) = self.compaction.write(layer, min_settle_m, field)?;
+        // Each sample keeps the share of its volume its own soil keeps.
+        let world = &self.world;
+        let (after, _) = self.compaction.write(layer, min_settle_m, field, &|name| {
+            world.packed_volume_share(name)
+        })?;
         let mut world = self.world.clone();
         world.soil = (!after.is_empty()).then_some(after);
         Some(world)

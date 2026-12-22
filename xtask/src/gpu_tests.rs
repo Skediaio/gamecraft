@@ -114,6 +114,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "carry_picture", 215),
     gpu("gamecraft-render", "clips", 60),
     gpu("gamecraft-render", "colliders", 105),
+    // An estimate until its first gate reports: the compaction scene's ten passes through the
+    // engine, headless, two whole builds of a 128 m road and three pictures of 640x480 from
+    // above.
+    gpu("gamecraft-render", "compacted_track", 150),
     gpu("gamecraft-render", "decals", 195),
     gpu("gamecraft-render", "depth", 155),
     // Counted until its first gate reports: two renderers made for stills (40 s), two syncs with

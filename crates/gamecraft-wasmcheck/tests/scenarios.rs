@@ -4433,6 +4433,10 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
 /// crates lie are what they were.
 /// The eighth, `query.ground_height`'s answer, was re-pinned the same day (batch25):
 /// run-water's `runoff_depth_m` and `runoff_wetness` joined every point of that answer.
+/// The ninth, `soil.inspect`'s answer, was re-pinned the same day for a soil's
+/// `packed_volume_share` (`docs/design/soil.md`, *The share is the soil's own*): every soil
+/// of `soils` says the share it keeps. The other pins, the state hashes among them, are what
+/// they were: every soil keeps the engine's 0.8 unless a world says another.
 const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "b0a232df6e302635",
     "ca6a8b16c4f699df",
@@ -4442,7 +4446,7 @@ const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "d67372222ce6e91d",
     "6f27820e11ee90a8",
     "3902dcc78b220656",
-    "ad3da2fe1266680f",
+    "bf516c58357766fa",
     "f885dc6454841b94",
     "4781d95430bf5e65",
     "4781d95430bf5e65",

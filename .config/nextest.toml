@@ -16,6 +16,7 @@ binary_id(=gamecraft-render::cameras) |
 binary_id(=gamecraft-render::carry_picture) |
 binary_id(=gamecraft-render::clips) |
 binary_id(=gamecraft-render::colliders) |
+binary_id(=gamecraft-render::compacted_track) |
 binary_id(=gamecraft-render::decals) |
 binary_id(=gamecraft-render::depth) |
 binary_id(=gamecraft-render::down_pose) |

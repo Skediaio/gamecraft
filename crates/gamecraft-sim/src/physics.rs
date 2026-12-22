@@ -4507,6 +4507,7 @@ impl Physics {
                         frame.mount[2],
                         wheel.rut_depth_m,
                         soil,
+                        &|name| world.packed_volume_share(name),
                     );
                 }
             }

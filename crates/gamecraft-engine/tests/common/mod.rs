@@ -173,6 +173,7 @@ pub fn with_soil(playing: bool) -> Session {
             cut_resistance_mpa: Some(5.0),
             layer: None,
             soft: Default::default(),
+            packed_volume_share: None,
         },
     );
     let ground = world.build_ground().unwrap().unwrap();
