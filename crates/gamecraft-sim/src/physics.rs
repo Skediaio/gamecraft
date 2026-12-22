@@ -1944,6 +1944,10 @@ pub struct VehicleState {
     /// of each seat that has one, `None` for each seat without one. Filled by
     /// [`crate::Sim::vehicle`].
     pub mounts: Vec<Option<crate::MountState>>,
+    /// What rests on it without a joint pushed it with in the last step, newtons in the
+    /// world: the force of the contacts between its bodies and the dynamic bodies that touch
+    /// them (a crate in its bed pushes down with its weight), which its wheels carry.
+    pub load_n: [f64; 3],
 }
 
 /// A vehicle of the physics world: the wheel model over the entity's body, with what it
@@ -1955,6 +1959,9 @@ struct Vehicle {
     /// What the chassis carries, as the wheel model takes it ([`Physics::carried_of`]): read
     /// again at every tick.
     carried: Carried,
+    /// What rests on it without a joint ([`Physics::resting_on`]), as the wheel model took it
+    /// at the last tick.
+    resting: Resting,
     /// What it was made from: the same spec keeps its wheels' state, another makes it again.
     spec: VehicleSpec,
     /// The wheels, resolved from the spec, counted from the centre of mass.
@@ -2169,6 +2176,8 @@ fn stood_of(body: &RigidBody) -> Option<(Chassis, [f64; 3])> {
             [inertia.m13, inertia.m23, inertia.m33],
         ],
         offset: [0.0; 3],
+        load: [0.0; 3],
+        load_torque: [0.0; 3],
     };
     let com = [com.x, com.y, com.z];
     let finite = chassis
@@ -2201,6 +2210,44 @@ struct Carried {
     /// Whether a joint holds a dynamic body to the chassis: only then is this more than the
     /// chassis body itself.
     jointed: bool,
+}
+
+/// The most contact manifolds between a vehicle's bodies and the bodies resting on them that
+/// its wheel model counts in a tick ([`Physics::resting_on`]): a bed full of loose crates is
+/// a few dozen; past this the rest are left out, the same ones on every run.
+pub const RESTING_MANIFOLDS_MAX: usize = 256;
+
+/// A contact manifold of a vehicle's body with a body resting on it, as
+/// [`Physics::resting_on`] orders them: the handles of the vehicle's collider and of the other
+/// one, and its place among the pair's manifolds.
+type ManifoldKey = ((u32, u32), (u32, u32), usize);
+
+/// What rests on a vehicle without a joint, as the wheel model takes it
+/// ([`Physics::resting_on`]): the force of the contacts on its bodies and its moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Resting {
+    /// The force, newtons in the world.
+    force: [f64; 3],
+    /// Its moment about the centre of mass of the copy, newton-metres in the world.
+    torque: [f64; 3],
+}
+
+impl Resting {
+    /// Nothing rests on it.
+    const NONE: Resting = Resting {
+        force: [0.0; 3],
+        torque: [0.0; 3],
+    };
+
+    /// The mass its weight would be, kilograms: the force along `gravity` over the length of
+    /// `gravity`, squared; 0 for a force that lifts, or under no gravity.
+    fn weighs_kg(&self, gravity: [f64; 3]) -> f64 {
+        let g2 = gravity[0] * gravity[0] + gravity[1] * gravity[1] + gravity[2] * gravity[2];
+        let along =
+            self.force[0] * gravity[0] + self.force[1] * gravity[1] + self.force[2] * gravity[2];
+        let kg = along / g2;
+        if kg.is_finite() && kg > 0.0 { kg } else { 0.0 }
+    }
 }
 
 /// The chassis as the wheel model takes it, with all it carries: [`stood_of`] of the body
@@ -3709,6 +3756,134 @@ impl Physics {
         Some(carried)
     }
 
+    /// What rests on the vehicle whose chassis is `chassis` without a joint
+    /// ([`Resting`]): the force the library's last step gave its bodies (the chassis and
+    /// every body it carries, [`Physics::carried_bodies`]) through their contacts with
+    /// dynamic bodies that are not among them (a crate in the bed, a loose body on a
+    /// flatbed, the machine it is pushed by), and the moment of that force about `centre`,
+    /// the copy's centre of mass. The ground, fixed bodies and characters (whose bodies the
+    /// engine moves itself) are not loads; what a joint holds is carried as mass instead.
+    ///
+    /// The library keeps, for each contact point, the normal impulse of the whole step
+    /// (over its substeps) and, for each manifold, the friction impulse of its last substep
+    /// in the world (the simplified friction the engine's world solves with): the friction
+    /// of the step is that one scaled as the normal impulse of the step is to that of its
+    /// last substep, at most [`SUBSTEPS`] times it. Both act at the point the normal impulses
+    /// weigh to. The manifolds are summed in the order of their colliders' handles, at most
+    /// [`RESTING_MANIFOLDS_MAX`] of them; a manifold whose numbers are not finite is left out.
+    fn resting_on(&self, chassis: RigidBodyHandle, centre: [f64; 3]) -> Resting {
+        let dt = self.world.integration_parameters.dt;
+        if !(dt.is_finite() && dt > 0.0) || self.world.narrow_phase.contact_pairs().next().is_none()
+        {
+            return Resting::NONE;
+        }
+        let members = self.carried_bodies(chassis);
+        // Per manifold: the colliders' handles (the vehicle's first), its order in the pair,
+        // the force on the vehicle's body and where it acts.
+        let mut found: Vec<(ManifoldKey, [f64; 3], [f64; 3])> = Vec::new();
+        'members: for member in &members {
+            let Some(body) = self.world.bodies.get(*member) else {
+                continue;
+            };
+            for own in body.colliders() {
+                for pair in self.world.narrow_phase.contact_pairs_with(*own) {
+                    let (first, other) = if pair.collider1 == *own {
+                        (true, pair.collider2)
+                    } else {
+                        (false, pair.collider1)
+                    };
+                    let Some(parent) = self.world.colliders.get(other).and_then(Collider::parent)
+                    else {
+                        continue;
+                    };
+                    if members.contains(&parent)
+                        || !self
+                            .world
+                            .bodies
+                            .get(parent)
+                            .is_some_and(RigidBody::is_dynamic)
+                    {
+                        continue;
+                    }
+                    let (Some(rigid), Some(placed)) =
+                        (pair.rigid(), self.world.colliders.get(pair.collider1))
+                    else {
+                        continue;
+                    };
+                    let placed = placed.position();
+                    for (index, manifold) in rigid.solver_manifolds().iter().enumerate() {
+                        let mut total = 0.0;
+                        let mut last = 0.0;
+                        let mut weighed = [0.0; 3];
+                        let mut friction: Option<Vector> = None;
+                        for contact in &manifold.points {
+                            let impulse = contact.data.impulse;
+                            if !(impulse.is_finite() && impulse > 0.0) {
+                                continue;
+                            }
+                            let at = placed.transform_point(contact.local_p1);
+                            total += impulse;
+                            if contact.data.warmstart_impulse.is_finite()
+                                && contact.data.warmstart_impulse > 0.0
+                            {
+                                last += contact.data.warmstart_impulse;
+                            }
+                            weighed = add(weighed, scale([at.x, at.y, at.z], impulse));
+                            if friction.is_none() {
+                                friction = Some(contact.data.warmstart_tangent_world);
+                            }
+                        }
+                        if !(total.is_finite() && total > 0.0) {
+                            continue;
+                        }
+                        let at = scale(weighed, 1.0 / total);
+                        // The library's normal points from the first collider to the second;
+                        // the first body is pushed against it.
+                        let n = manifold.data.normal;
+                        let mut on_first = scale([n.x, n.y, n.z], -total);
+                        let share = if last > 0.0 {
+                            (total / last).min(SUBSTEPS as f64)
+                        } else {
+                            0.0
+                        };
+                        if let Some(t) = friction
+                            && share > 0.0
+                        {
+                            on_first = add(on_first, scale([t.x, t.y, t.z], share));
+                        }
+                        let force = scale(on_first, if first { 1.0 / dt } else { -1.0 / dt });
+                        if !(force.into_iter().chain(at).all(f64::is_finite)) {
+                            continue;
+                        }
+                        let key = |handle: ColliderHandle| handle.0.into_raw_parts();
+                        found.push(((key(*own), key(other), index), force, at));
+                        if found.len() >= RESTING_MANIFOLDS_MAX {
+                            break 'members;
+                        }
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            return Resting::NONE;
+        }
+        found.sort_unstable_by_key(|(key, _, _)| *key);
+        let mut resting = Resting::NONE;
+        for (_, force, at) in found {
+            resting.force = add(resting.force, force);
+            resting.torque = add(resting.torque, cross(sub(at, centre), force));
+        }
+        if !(resting
+            .force
+            .into_iter()
+            .chain(resting.torque)
+            .all(f64::is_finite))
+        {
+            return Resting::NONE;
+        }
+        resting
+    }
+
     /// The mass the brakes of the body `chassis` stop, kilograms: its own with all it
     /// carries, and that of every dynamic body a joint holds to it, along the joints, as far
     /// as [`gamecraft_world::limits::ACTUATOR_CHAIN_MAX`] joints away (a bed that hinges on a
@@ -4397,7 +4572,7 @@ impl Physics {
                 continue;
             };
             // The chassis with all it carries, as the wheel model takes it.
-            let Some(stood) = self
+            let Some(mut stood) = self
                 .world
                 .bodies
                 .get(chassis)
@@ -4408,6 +4583,10 @@ impl Physics {
                 }
                 continue;
             };
+            // And what rests on it without a joint: the copy is pushed as the body is.
+            let resting = self.resting_on(chassis, stood.position);
+            stood.load = resting.force;
+            stood.load_torque = resting.torque;
             let input = inputs
                 .get(&id)
                 .copied()
@@ -4554,6 +4733,7 @@ impl Physics {
                 continue;
             };
             vehicle.carried = carried;
+            vehicle.resting = resting;
             let count = vehicle.model.wheels.len();
             // The grip is relative to a body a wheel stands on, when it moves, and it is
             // what the surface under the wheel leaves of it.
@@ -4695,17 +4875,17 @@ impl Physics {
                     })
                     .filter(|moved: &Vector| moved.is_finite())
                     .unwrap_or(Vector::ZERO);
-                resist(
-                    body,
-                    &vehicle.spec,
-                    carried.mass_kg,
-                    rolling,
-                    on_ground,
-                    moved,
-                    dt,
-                );
-                drag_flats(body, vehicle, carried.mass_kg, &flats, dt);
-                compact(body, carried.mass_kg, &stands, &mut tick, dt);
+                // The tyres roll under what rests on it too: its weight is that much more mass
+                // on them.
+                let rested_kg = resting.weighs_kg(gravity_xyz);
+                let rolls_kg = if rested_kg > 0.0 {
+                    carried.mass_kg + rested_kg
+                } else {
+                    carried.mass_kg
+                };
+                resist(body, &vehicle.spec, rolls_kg, rolling, on_ground, moved, dt);
+                drag_flats(body, vehicle, rolls_kg, &flats, dt);
+                compact(body, rolls_kg, &stands, &mut tick, dt);
                 if on_ground {
                     body.wake_up(true);
                 }
@@ -6154,6 +6334,7 @@ impl Physics {
             Vehicle {
                 chassis,
                 carried,
+                resting: Resting::NONE,
                 spec,
                 model,
                 state: Dynamics {
@@ -6464,6 +6645,7 @@ impl Physics {
             wheels,
             drivetrain,
             mounts: Vec::new(),
+            load_n: vehicle.resting.force,
         };
         let finite = state.speed_mps.is_finite()
             && state.yaw_rate_dps.is_finite()
@@ -10131,6 +10313,83 @@ mod tests {
     /// Whether two numbers agree to nine significant digits.
     fn near(got: f64, want: f64) -> bool {
         (got - want).abs() <= 1e-9 * want.abs().max(1.0)
+    }
+
+    #[test]
+    fn what_rests_on_a_body_pushes_it_with_its_weight_where_it_rests() {
+        // A cube of 20 kg rests on `BOX` 0.3 m off its middle; `BOX` rests on the floor. What
+        // rests on `BOX` is the cube's weight, down, at the cube's place: the floor holds it
+        // up, but the floor is not a load. The cube itself is pushed up by `BOX`, which
+        // weighs nothing.
+        const ON_TOP: EntityId = EntityId(7);
+        const TOP_KG: f64 = 20.0;
+        // The box under it is ten times heavier, as a vehicle is than its load: a stack whose
+        // bottom is the lighter is not what is measured here.
+        let mut physics = Physics::new();
+        physics
+            .add_fixed_cuboid(FLOOR, upright([0.0, -0.5, 0.0]), FLOOR_HALF, material())
+            .expect("the floor");
+        cube(
+            &mut physics,
+            BOX,
+            [0.0, 0.5, 0.0],
+            10.0 * TOP_KG,
+            Velocity::ZERO,
+        );
+        cube(
+            &mut physics,
+            ON_TOP,
+            [0.3, 1.5, 0.0],
+            TOP_KG,
+            Velocity::ZERO,
+        );
+        let quiet = Resting::NONE;
+        let (under, top) = (handle_of(&physics, BOX), handle_of(&physics, ON_TOP));
+        assert_eq!(physics.resting_on(under, [0.0; 3]), quiet, "before a step");
+        for _ in 0..120 {
+            physics.step();
+        }
+        let centre = physics
+            .world
+            .bodies
+            .get(under)
+            .map(|body| body.center_of_mass())
+            .expect("the box");
+        let centre = [centre.x, centre.y, centre.z];
+        let resting = physics.resting_on(under, centre);
+        let weight = TOP_KG * GRAVITY_MPS2;
+        assert!(
+            (resting.force[1] + weight).abs() < 0.01 * weight,
+            "{resting:?}"
+        );
+        assert!(
+            resting.force[0].abs() < 0.01 * weight && resting.force[2].abs() < 0.01 * weight,
+            "{resting:?}"
+        );
+        // Its moment about the box's centre: the arm of 0.3 m along x under the weight.
+        let moment = -0.3 * weight;
+        assert!(
+            (resting.torque[2] - moment).abs() < 0.02 * moment.abs(),
+            "{resting:?}"
+        );
+        let gravity = [0.0, -GRAVITY_MPS2, 0.0];
+        assert!((resting.weighs_kg(gravity) - TOP_KG).abs() < 0.01 * TOP_KG);
+        // The same on every run, to the bit.
+        assert_eq!(physics.resting_on(under, centre), resting);
+        // The cube on top is held up by the box: a force that lifts weighs nothing.
+        let lifted = physics.resting_on(top, [0.3, 1.5, 0.0]);
+        assert!(lifted.force[1] > 0.99 * weight, "{lifted:?}");
+        assert_eq!(lifted.weighs_kg(gravity), 0.0);
+        assert_eq!(lifted.weighs_kg([0.0; 3]), 0.0, "no gravity, no weight");
+        // Bolted on, the cube is carried as mass, not as a load.
+        bolted(
+            &mut physics,
+            ON_TOP,
+            Some(BOX),
+            [-0.3, -0.5, 0.0],
+            Some([0.0, 0.5, 0.0]),
+        );
+        assert_eq!(physics.resting_on(under, centre), quiet);
     }
 
     #[test]
