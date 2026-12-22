@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const HOST_COMMANDS: [&str; 50] = [
+const HOST_COMMANDS: [&str; 51] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -69,6 +69,7 @@ const HOST_COMMANDS: [&str; 50] = [
     "terrain.import",
     "view.render",
     "view.screenshot",
+    "view.stats",
     "view.streaming",
 ];
 
@@ -1535,7 +1536,7 @@ fn every_listed_example_runs() {
             fresh.set_net(Some(Box::new(StubNet)));
         }
         // The window's frame is the window's to give (the bridge tests give one too).
-        if id == "view.screenshot" {
+        if id == "view.screenshot" || id == "view.stats" {
             fresh = common::host_with_frame(fresh, json!({"view": "third_person"}));
         }
         ok(&mut fresh, id, c["example"].clone());

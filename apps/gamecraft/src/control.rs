@@ -8,11 +8,12 @@
 //! tick boundary and the journal records it. A reply goes where its line came from: stdout for
 //! stdin (so stdout carries nothing else), the connection for the socket.
 //!
-//! `view.screenshot` is answered from the window's latest frame and `graph.state` from what
-//! that frame played for a character's locomotion: [`Control::serve`] asks the window
-//! ([`Window`]) for them right before a line that runs the command, which keeps them in
-//! [`LatestFrame`] for the host the command runs on. One frame per line: every
-//! `view.screenshot` of a batch shows the world as it was when the batch began.
+//! `view.screenshot` is answered from the window's latest frame, `graph.state` from what that
+//! frame played for a character's locomotion and `view.stats` from what the last frames cost:
+//! [`Control::serve`] asks the window ([`Window`]) for them right before a line that runs the
+//! command, which keeps them in [`LatestFrame`] for the host the command runs on. One frame
+//! per line: every `view.screenshot` of a batch shows the world as it was when the batch
+//! began.
 
 use crate::game::Game;
 use gamecraft_automation::{MAX_REQUEST_BYTES, Rendered, StreamingAsk};
@@ -51,19 +52,28 @@ pub trait Window {
     ) -> Result<Option<StreamingReport>, String> {
         Err("the window has no renderer to stream cells with".to_string())
     }
+
+    /// What the window's last frames cost and did, for `view.stats`
+    /// ([`gamecraft_render::WorldRenderer`], kept by the view), forgetting them for `reset`
+    /// after taking them; the default is a window that drew no frame.
+    fn stats(&mut self, _game: &mut Game, _reset: bool) -> Result<Value, String> {
+        Err("the window drew no frame, so there is nothing to measure".to_string())
+    }
 }
 
-/// What [`LatestFrame`] keeps for the host: the window's latest frame, what it played and how
-/// it was last asked to stream.
+/// What [`LatestFrame`] keeps for the host: the window's latest frame, what it played, how
+/// it was last asked to stream and what its last frames cost.
 #[derive(Default)]
 struct Kept {
     frame: Option<Result<Rendered, String>>,
     played: Option<BTreeMap<EntityId, LocomotionReport>>,
     streaming: Option<Result<Option<StreamingReport>, String>>,
+    stats: Option<Result<Value, String>>,
 }
 
-/// The window's latest frame for `view.screenshot` and what it played for `graph.state`: a
-/// handle shared by the control ([`Control::new`]) and by the game's host ([`Game::set_frame`]).
+/// The window's latest frame for `view.screenshot`, what it played for `graph.state` and what
+/// its last frames cost for `view.stats`: a handle shared by the control ([`Control::new`])
+/// and by the game's host ([`Game::set_frame`]).
 /// What [`Control::serve`] asked the window for right before a line that runs either command
 /// is what the host's `Frame` answers.
 #[derive(Clone, Default)]
@@ -91,6 +101,12 @@ impl LatestFrame {
     /// the answer of that command.
     pub fn keep_streaming(&self, streaming: Result<Option<StreamingReport>, String>) {
         self.0.borrow_mut().streaming = Some(streaming);
+    }
+
+    /// Keeps what the window's last frames cost: the answer of the `view.stats` that is
+    /// about to run.
+    pub fn keep_stats(&self, stats: Result<Value, String>) {
+        self.0.borrow_mut().stats = Some(stats);
     }
 }
 
@@ -122,6 +138,18 @@ impl gamecraft_automation::Frame for LatestFrame {
             None => Err(
                 "the window was not asked for its streamer before this request (a bug): \
                  report it with the line that asked for it"
+                    .to_string(),
+            ),
+        }
+    }
+
+    fn stats(&mut self, _reset: bool) -> Result<Value, String> {
+        let kept = self.0.borrow();
+        match kept.stats.as_ref() {
+            Some(result) => result.clone(),
+            None => Err(
+                "the window was not asked for its frames before this request (a bug): report \
+                 it with the line that asked for it"
                     .to_string(),
             ),
         }
@@ -200,8 +228,8 @@ impl Control {
     /// session between two frames, and answers each where it came from (`out` for stdin, the
     /// connection for the socket). A line that runs `view.screenshot` gets the window's frame
     /// first: `window`'s picture of it, or why it cannot; one that runs `graph.state` gets what
-    /// the latest frame played. Returns how many lines were answered (a blank line counts: it
-    /// gets no reply).
+    /// the latest frame played, and one that runs `view.stats` what the last frames cost.
+    /// Returns how many lines were answered (a blank line counts: it gets no reply).
     pub fn serve(
         &mut self,
         game: &mut Game,
@@ -244,9 +272,11 @@ impl Control {
 
     /// One line on the session: the frame first when the line runs `view.screenshot`, what
     /// the latest frame played when it runs `graph.state` (after the frame, so a batch that
-    /// takes both tells of the picture it took), and the streamer when it runs
-    /// `view.streaming` (after both, so the picture is the one before the command). A line is
-    /// asked once: the steps of a batch all get the answer of its first `view.streaming`.
+    /// takes both tells of the picture it took), the streamer when it runs `view.streaming`
+    /// (after both, so the picture is the one before the command), and what the last frames
+    /// cost when it runs `view.stats` (after all: the command's `reset` reaches the window
+    /// with the asking). A line is asked once: the steps of a batch all get the answer of its
+    /// first `view.streaming` and its first `view.stats`.
     fn run(
         &self,
         game: &mut Game,
@@ -264,6 +294,10 @@ impl Control {
                 if asks_for(&line, "view.streaming") {
                     let asked = streaming_ask(&line).and_then(|ask| window.streaming(game, ask));
                     self.frame.keep_streaming(asked);
+                }
+                if asks_for(&line, "view.stats") {
+                    let asked = stats_reset(&line).and_then(|reset| window.stats(game, reset));
+                    self.frame.keep_stats(asked);
                 }
                 game.control(&line)
             }
@@ -330,6 +364,28 @@ fn streaming_ask(line: &str) -> Result<StreamingAsk, String> {
             .unwrap_or(&why)
             .to_string()
     })
+}
+
+/// Whether the `view.stats` of a control line asks the window to forget its frames: an error
+/// for a line that is not JSON, that runs no such command, or whose `reset` is wrong.
+fn stats_reset(line: &str) -> Result<bool, String> {
+    let request: Value =
+        serde_json::from_str(line).map_err(|e| format!("the line is not JSON: {e}"))?;
+    let params = first_step(&request, "view.stats")
+        .ok_or_else(|| "no step of the line runs view.stats".to_string())?;
+    match params.get("reset") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(reset)) => Ok(*reset),
+        Some(other) => Err(format!(
+            "view.stats: `reset` must be true or false, got {}",
+            match other {
+                Value::Number(_) => "a number",
+                Value::String(_) => "a string",
+                Value::Array(_) => "an array",
+                _ => "an object",
+            }
+        )),
+    }
 }
 
 /// The reply to a line that could not be read.

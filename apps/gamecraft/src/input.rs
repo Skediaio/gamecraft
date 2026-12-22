@@ -716,6 +716,11 @@ impl Controls {
     }
 
     /// Holds `map` from now on: a key held stays held, and nothing fires.
+    /// The controls' map: the actions, their bindings and their rules.
+    pub fn map(&self) -> &ActionMap {
+        &self.map
+    }
+
     pub fn set_map(&mut self, map: Arc<ActionMap>) {
         self.resolver.rebind(map.as_ref());
         self.declared = declared_of(&map);

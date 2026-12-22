@@ -430,6 +430,104 @@ impl gamecraft_automation::Frame for BrokenPng {
     }
 }
 
+/// A window's frame that counts the `view.stats` asked of it, with their `reset`.
+struct StatsFrame {
+    asked: Vec<bool>,
+}
+
+impl gamecraft_automation::Frame for StatsFrame {
+    fn frame(&mut self) -> Result<Rendered, String> {
+        Err("the window has not drawn a frame yet".into())
+    }
+
+    fn stats(&mut self, reset: bool) -> Result<Value, String> {
+        self.asked.push(reset);
+        Ok(json!({"asked": self.asked.len()}))
+    }
+}
+
+#[test]
+fn view_stats_is_the_window_s_and_only_a_window_has_it() {
+    let mut h = host();
+    let error = err(&mut h, "view.stats", json!({}));
+    assert!(
+        error.contains("view.stats") && error.contains("no window"),
+        "{error}"
+    );
+    let reply = ask(
+        &mut h,
+        json!({"id": 1, "method": "engine.commands", "params": {"id": "view.stats"}}),
+    );
+    let entry = &reply["result"]["commands"][0];
+    assert_eq!(entry["enabled"], false, "{entry}");
+    assert!(
+        entry["disabledReason"]
+            .as_str()
+            .unwrap()
+            .contains("no window"),
+        "{entry}"
+    );
+    // The command is listed with its one parameter, and told apart from its neighbours.
+    let list = ask(
+        &mut h,
+        json!({"id": 2, "method": "engine.commands", "params": {"id": "view.stats"}}),
+    );
+    let entry = &list["result"]["commands"][0];
+    assert_eq!(entry["parameters"][0]["name"], "reset", "{entry}");
+    assert_eq!(entry["parameters"][0]["default"], "false", "{entry}");
+    assert_eq!(entry["example"], json!({}), "{entry}");
+
+    // The window is asked for each `view.stats` with the line's `reset`; its answer is the
+    // command's.
+    let mut h = host().with_frame(Box::new(StatsFrame { asked: Vec::new() }));
+    let r = ok(&mut h, "view.stats", json!({}));
+    assert_eq!(r["asked"], 1, "{r}");
+    let r = ok(&mut h, "view.stats", json!({"reset": true}));
+    assert_eq!(r["asked"], 2, "{r}");
+    let r = ok(&mut h, "view.stats", json!({"reset": false}));
+    assert_eq!(r["asked"], 3, "{r}");
+    // A bad parameter names the parameter; an unknown one is refused before the window is
+    // asked.
+    let error = err(&mut h, "view.stats", json!({"reset": "later"}));
+    assert!(
+        error.contains("view.stats") && error.contains("`reset`"),
+        "{error}"
+    );
+    let error = err(&mut h, "view.stats", json!({"frames": 240}));
+    assert!(error.contains("unknown parameter `frames`"), "{error}");
+    let r = ok(&mut h, "view.stats", json!({}));
+    assert_eq!(r["asked"], 4, "{r}");
+
+    // The fake window's answer has every part of the command's.
+    let mut h = host_with_frame(host(), Value::Null);
+    let r = ok(&mut h, "view.stats", json!({}));
+    for key in [
+        "frames",
+        "since_reset",
+        "fps",
+        "frame_ms",
+        "stages_ms",
+        "work",
+        "work_max",
+        "size",
+        "scene",
+        "passes",
+        "gpu_ms",
+    ] {
+        assert!(r.get(key).is_some(), "{key}: {r}");
+    }
+    for stage in [
+        "tick", "world", "sync", "build", "frame", "pose", "encode", "wait", "present",
+    ] {
+        assert!(r["stages_ms"][stage]["avg"].is_number(), "{stage}: {r}");
+    }
+
+    // A window whose frame keeps no statistics says so: an error, not a crash.
+    let mut h = host().with_frame(Box::new(NoFrame));
+    let error = err(&mut h, "view.stats", json!({}));
+    assert!(error.contains("keeps no frame statistics"), "{error}");
+}
+
 #[test]
 fn view_screenshot_is_the_window_s_frame() {
     let mut h = host();

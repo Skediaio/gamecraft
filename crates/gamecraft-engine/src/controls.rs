@@ -2932,6 +2932,17 @@ impl ActionMap {
         self.action(id).map(|a| a.kind)
     }
 
+    /// Whether `input` is bound to any known action, in any layer and any state: for a
+    /// window that keeps a key to its own use (GameCraft's F3) and stays out of the game's
+    /// way where a controls file binds that key.
+    pub fn binds(&self, input: Input) -> bool {
+        let bound = |id: &str| {
+            self.bindings(id)
+                .is_some_and(|(bindings, _)| bindings.iter().any(|b| b.input == input))
+        };
+        ACTIONS.iter().any(|a| bound(&a.id)) || self.declared().iter().any(|a| bound(&a.id))
+    }
+
     /// Every action the layers' files declare, each once by name: the user's declaration
     /// wins over a pack's of the same name. In the order the listing shows them: by group,
     /// then by name.
@@ -3880,6 +3891,39 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    /// A key a window keeps to itself is free until a layer binds it: F3 is by default (the
+    /// built-ins do not use it), and a user file that binds it makes it the game's.
+    #[test]
+    fn binds_says_whether_any_layer_uses_a_key() {
+        let map = ActionMap::defaults();
+        assert!(map.binds(Input::F1));
+        assert!(map.binds(Input::KeyW));
+        assert!(!map.binds(Input::F3));
+        let map = user(r#"{"gamecraft_controls": 1, "bindings": {"reload": ["F3"]}}"#);
+        assert!(map.binds(Input::F3));
+        assert!(map.binds(Input::F1), "the other defaults stay");
+        assert!(!map.binds(Input::F4));
+        // An action a pack's file declares and binds counts too.
+        let mut map = ActionMap::defaults();
+        map.set_pack(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "actions": [
+                    {"name": "salute", "label": "Salute", "kind": "button",
+                     "bindings": ["F4"]}]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(map.binds(Input::F4));
+        assert!(!map.binds(Input::F8));
+        // A mode's layer, while it is on: R is the next seat only once it is.
+        let mut map = ActionMap::defaults();
+        assert!(!map.binds(Input::KeyR));
+        map.set_mode("march", Some(driving_layer()));
+        assert!(map.binds(Input::KeyR));
+        map.set_mode("march", None);
+        assert!(!map.binds(Input::KeyR));
     }
 
     #[test]

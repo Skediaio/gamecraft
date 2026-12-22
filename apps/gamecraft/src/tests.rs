@@ -3913,10 +3913,12 @@ fn an_adapter_without_the_indirect_feature_still_gives_a_device() {
         return;
     };
     let has = adapter.features();
-    let both = Features::TEXTURE_COMPRESSION_BC | Features::INDIRECT_FIRST_INSTANCE;
+    let all = Features::TEXTURE_COMPRESSION_BC
+        | Features::INDIRECT_FIRST_INSTANCE
+        | Features::TIMESTAMP_QUERY;
     // Only what the adapter has is asked for, never more.
-    assert_eq!(wanted_features(has), has & both);
-    assert_eq!(wanted_features(both), both);
+    assert_eq!(wanted_features(has), has & all);
+    assert_eq!(wanted_features(all), all);
     assert_eq!(
         wanted_features(wgpu::Features::empty()),
         wgpu::Features::empty()
@@ -3925,7 +3927,10 @@ fn an_adapter_without_the_indirect_feature_still_gives_a_device() {
     // asked for nothing it lacks, and gives a device.
     let without = wanted_features(has - Features::INDIRECT_FIRST_INSTANCE);
     assert!(!without.contains(Features::INDIRECT_FIRST_INSTANCE));
-    assert_eq!(without, has & Features::TEXTURE_COMPRESSION_BC);
+    assert_eq!(
+        without,
+        has & (Features::TEXTURE_COMPRESSION_BC | Features::TIMESTAMP_QUERY)
+    );
     let (device, _queue) = pollster::block_on(device_of(
         &adapter,
         without,
@@ -3954,6 +3959,12 @@ fn an_adapter_without_the_indirect_feature_still_gives_a_device() {
     assert_eq!(
         device.features().contains(Features::TEXTURE_COMPRESSION_BC),
         has.contains(Features::TEXTURE_COMPRESSION_BC)
+    );
+    // The GPU's own time by pass (`view.stats`' `gpu_ms`) needs timestamp queries: on when
+    // the adapter has them.
+    assert_eq!(
+        device.features().contains(Features::TIMESTAMP_QUERY),
+        has.contains(Features::TIMESTAMP_QUERY)
     );
     // The device's limits are the ones asked of the adapter: its three buffer limits, the
     // defaults for the rest. A device of wgpu's bare defaults refuses a buffer binding over

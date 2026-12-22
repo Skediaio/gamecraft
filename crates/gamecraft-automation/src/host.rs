@@ -154,9 +154,9 @@ impl PictureShadowFilter {
 }
 
 /// The frame a window shows: for `view.screenshot` the window gives its host the picture of
-/// its latest frame, drawn as the person at the window sees it, and for `graph.state` what
-/// that frame played for a character's locomotion. A host without one (the command line, the
-/// browser) cannot take one, and says so.
+/// its latest frame, drawn as the person at the window sees it, for `graph.state` what that
+/// frame played for a character's locomotion, and for `view.stats` what its last frames cost
+/// and did. A host without one (the command line, the browser) cannot take one, and says so.
 pub trait Frame {
     /// The window's latest frame: the PNG in [`Rendered::png`], and in
     /// [`Rendered::info`] what the window says of it (its `view`, whom it `follows`,
@@ -175,6 +175,15 @@ pub trait Frame {
     fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
         let _ = entity;
         None
+    }
+
+    /// What the window's last frames cost and did, for `view.stats`: the window's JSON of
+    /// them, taken before the command runs; with `reset` true the window forgets its frames
+    /// then, so the next `view.stats` tells of the frames since. The error says why there is
+    /// nothing to tell (no frame yet). The default is a host that keeps no frames.
+    fn stats(&mut self, reset: bool) -> Result<Value, String> {
+        let _ = reset;
+        Err("this host's window keeps no frame statistics".to_string())
     }
 
     /// Streaming cells near the viewer for `view.streaming`, as the window's renderer keeps
@@ -1467,8 +1476,8 @@ pub struct Host {
     pub(crate) saved_revision: u64,
     pub(crate) access: Access,
     pub(crate) pictures: Option<Box<dyn Pictures>>,
-    /// The frame of the window this host is in, for `view.screenshot`; `None` without a
-    /// window.
+    /// The frame of the window this host is in, for `view.screenshot`, `graph.state` and
+    /// `view.stats`; `None` without a window.
     pub(crate) frame: Option<Box<dyn Frame>>,
     /// The network session this host takes part in; without one the `net.*` commands say
     /// that none runs.

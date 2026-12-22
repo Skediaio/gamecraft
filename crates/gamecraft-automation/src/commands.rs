@@ -684,6 +684,44 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "view.stats",
+            "Frame Stats",
+            "What the window's last frames cost and did, measured and not guessed (AGENTS.md \
+             rule 18): the last 240 frames before this line ran, each a stage at a time. \
+             `frame_ms` is the whole of a frame (last, average, worst) and `fps` the frames a \
+             second over those kept (0 before two); `stages_ms` the average and worst of each \
+             stage: `tick` (the simulation's steps of the frame), `world` (the game's frame \
+             around them: rules, display, HUD), `sync` (the scene brought level with the \
+             world: meshes, instances, vegetation; `build` the part that built geometry), \
+             `frame` (what the frame asks of the renderer before drawing), `pose` (animation \
+             and skinning), `encode` (recording the frame's commands), `wait` (the surface's \
+             next image, where vsync waits) and `present`. `work` is what a frame of those did \
+             on average and `work_max` the most any did, by the renderer's counters: \
+             {ticks, rebuilds (scene builds), ground_rebuilds, chunks (terrain chunks \
+             uploaded), triangles_uploaded, instance_lists (an item's instances given whole: \
+             bounds made again and shadow caches dropped), instances, triangles (every pass), \
+             shadow_draws, calls}. `size` is the frame's `[width, height]`, `scene` the \
+             renderer's counters since it was made, `passes` the last frame's draw calls by \
+             pass group with their draws, and `gpu_ms` the GPU's own time by pass when the \
+             device can time it (empty otherwise). With `reset` true the window forgets its \
+             frames after answering, so the next view.stats tells of the frames since. Only a \
+             window has frames (`gamecraft --stdin` or `--control`, and the MCP bridge to it); \
+             the window's F3 says the same in its title bar. The document does not change.",
+            vec![
+                param(
+                    "reset",
+                    T::Boolean,
+                    "Forget the frames kept after answering: the next view.stats averages the \
+                 frames since.",
+                )
+                .default(json!(false)),
+            ],
+            "{frames, since_reset, fps, frame_ms: {last, avg, max}, stages_ms: {tick, world, sync, \
+             build, frame, pose, encode, wait, present}, work, work_max, size, scene, passes: \
+             [{pass, calls, draws}], gpu_ms: [{pass, ms}]}",
+            json!({}),
+        ),
+        host_spec(
             "view.streaming",
             "Stream cells",
             "Streams the cells of the ground near the viewer, or says how they are streamed \
@@ -1243,6 +1281,12 @@ impl Host {
                  window (gamecraft-cli mcp --bridge) it is the window's"
                     .into(),
             ),
+            "view.stats" if self.frame.is_none() => Err(
+                "this host has no window, so there are no frames to measure; view.render's \
+                 stats count a picture's work, and over the bridge to a window \
+                 (gamecraft-cli mcp --bridge) it is the window's frames"
+                    .into(),
+            ),
             "view.streaming" if !self.pictures_stream() && self.frame.is_none() => Err(
                 "this host has no renderer, and streaming cells needs one: the command line's \
                  pictures, or a window"
@@ -1526,7 +1570,8 @@ impl Host {
         // cells' files*). A command that replaces what is open has no use for the rest.
         #[cfg(not(target_arch = "wasm32"))]
         match command {
-            "view.render" | "view.screenshot" | "view.streaming" | "prefab.picture" => {}
+            "view.render" | "view.screenshot" | "view.streaming" | "view.stats"
+            | "prefab.picture" => {}
             // One that replaces what is open drops the rest when it succeeds; when it fails,
             // what was open stays as it was, rest included.
             "project.open" | "project.new" | "file.open" | "file.new" => {}
@@ -1629,6 +1674,7 @@ impl Host {
             }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
+            "view.stats" => self.view_stats(p),
             "view.streaming" => self.view_streaming(p),
             "net.role" | "net.kick" => {
                 let seat = p
@@ -3058,6 +3104,18 @@ impl Host {
         out.insert("width".into(), json!(width));
         out.insert("height".into(), json!(height));
         Ok(Value::Object(out))
+    }
+
+    /// `view.stats`: what the window's last frames cost and did, as the window said right
+    /// before this line ran ([`Frame::stats`]) and after it forgot them for a `reset` true.
+    fn view_stats(&mut self, p: &Fields) -> Result<Value, String> {
+        let reset = p.bool("reset")?.unwrap_or(false);
+        self.frame
+            .as_mut()
+            .ok_or_else(|| {
+                "this host has no window, so there are no frames to measure".to_string()
+            })?
+            .stats(reset)
     }
 
     /// Whether the host's pictures stream cells: a renderer that draws a world on request
