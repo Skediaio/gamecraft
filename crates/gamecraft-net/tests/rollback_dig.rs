@@ -109,9 +109,9 @@ fn pair(world: &gamecraft_world::World, profile: Profile, seed: u64) -> Pair {
     }
 }
 
-/// The record the driver's peer holds at the frame `at` of a run, [`digger::START`] ticks
-/// in ([`digger::held_at`]), given every frame (a record that did not change is not sent).
-/// Given at the frame `START + x + 1` for the script's frame `x`, it is for
+/// The record the driver's peer holds at the frame `at` of a run nobody waits in (its tick
+/// before the frame and one), [`digger::START`] ticks in ([`digger::held_at`]), given every
+/// frame (a record that did not change is not sent). Given at the frame `START + x + 1` for the script's frame `x`, it is for
 /// the tick `START + x + 1 + DELAY`, the tick a session alone steps it on
 /// ([`digger::alone`]); a peer that waits a frame gives it a frame later, and every peer
 /// steps what it gave.
@@ -210,7 +210,11 @@ fn run(p: &mut Pair) {
         // A peer that stepped them all steps no further.
         let step_a = p.a.tick() < ticks;
         let step_b = p.b.tick() < ticks;
-        frame(p, held(at), step_a, step_b);
+        // The script goes by the driver's own tick, as a peer of the command line plays one:
+        // a peer that waits a frame gives the record of the tick it still aims at, and the
+        // strokes last as many ticks over a link that makes it wait as over one that does not.
+        let aimed = held(p.a.tick().saturating_add(1));
+        frame(p, aimed, step_a, step_b);
         assert!(at < ticks * 4, "the peers do not catch up");
     }
     settle(p, ticks);
