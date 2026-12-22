@@ -169,6 +169,9 @@ fn agree(listed: &Sim, whole: &Sim, what: impl std::fmt::Display) {
         characters(whole),
         "{what}: the characters"
     );
+    // The things a looker sees besides the characters, in id order.
+    let things = |sim: &Sim| sim.things().map(|e| e.id).collect::<Vec<_>>();
+    assert_eq!(things(listed), things(whole), "{what}: the things");
     for id in characters(listed) {
         assert_eq!(listed.body(id), whole.body(id), "{what}: the body of {id}");
         assert_eq!(

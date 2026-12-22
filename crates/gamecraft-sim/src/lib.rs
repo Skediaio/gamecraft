@@ -1487,6 +1487,11 @@ pub struct Sim {
     /// The characters of the running world, in id order: they move every tick. The same
     /// entities as [`Sim::bodies`] names, as a list.
     characters: Vec<EntityId>,
+    /// The things a looker sees besides the characters ([`Sim::things`]; `perception`,
+    /// *Things*), in id order: the entities with a shape, a zone, an interactable or a light
+    /// and no `character` component. Listed when the world is taken over, as the characters
+    /// are, never by walking it.
+    things: Vec<EntityId>,
     /// The characters of the running world that carry `weapons`, in id order: the ones whose
     /// slot in the hands acts ([`weapons`] docs), listed when the world is taken over as
     /// [`Sim::bodies`] names the characters.
@@ -2060,6 +2065,7 @@ impl Sim {
             plants,
             water: water::Waters::default(),
             characters: Vec::new(),
+            things: Vec::new(),
             character_cells: cells::CharacterCells::default(),
             character_lookup: CharacterLookup::default(),
             healths: Vec::new(),
@@ -5819,6 +5825,17 @@ impl Sim {
         self.bodies.iter().map(|(id, body)| (*id, body))
     }
 
+    /// The things a looker sees besides the characters, in id order: the entities with a
+    /// shape, a zone, an interactable or a light and no `character` component
+    /// ([`perception::thing_kind`]), each looked up. What whoever asks who sees what iterates
+    /// to find them, the same entities in the same order as a search of the world for those
+    /// components gives, without walking it (AGENTS.md rule 18). An item in a slot of a
+    /// container is among them: that it has no place in the world is asked of the world then
+    /// ([`gamecraft_world::World::is_stowed`]).
+    pub fn things(&self) -> impl Iterator<Item = &Entity> + '_ {
+        self.things.iter().filter_map(|id| self.world.entity(*id))
+    }
+
     /// Advances `ticks` fixed steps (at most [`MAX_STEP_TICKS`]). Never fails and never writes
     /// a non-finite number into the world.
     pub fn step(&mut self, ticks: u32) {
@@ -7751,6 +7768,7 @@ impl Sim {
                 );
                 let old_held = std::mem::take(&mut self.part_states);
                 self.characters.clear();
+                self.things.clear();
                 self.slotted.clear();
                 self.swimmers.clear();
                 self.rigids.clear();
@@ -7777,6 +7795,7 @@ impl Sim {
                         &mut self.magazines,
                         &mut self.brains,
                         &mut self.characters,
+                        &mut self.things,
                         &mut self.slotted,
                         &mut self.swimmers,
                         &mut self.rigids,
@@ -7826,6 +7845,7 @@ impl Sim {
                     );
                     for list in [
                         &mut self.characters,
+                        &mut self.things,
                         &mut self.slotted,
                         &mut self.swimmers,
                         &mut self.rigids,
@@ -7849,6 +7869,7 @@ impl Sim {
                             &mut self.magazines,
                             &mut self.brains,
                             &mut self.characters,
+                            &mut self.things,
                             &mut self.slotted,
                             &mut self.swimmers,
                             &mut self.rigids,
@@ -10956,7 +10977,8 @@ impl Sim {
 
 /// Gathers what the simulation keeps of `entity` of `world`, the world taken over, from what
 /// it kept of the entity before (`kept`: its body, input, magazine and brain; the entity as it
-/// was is in `old`): the lists in id order, a character's body and input, a launcher's
+/// was is in `old`): the lists in id order (the characters, the things a looker sees, the
+/// entities with health or a team, ...), a character's body and input, a launcher's
 /// magazine, a behaviour's brain, and the list of the rigid bodies. Called for the entities of
 /// `world` in id order, or for
 /// the entities a change touched in id order; the lists come out the same.
@@ -10967,6 +10989,7 @@ fn gather(
     magazines: &mut BTreeMap<EntityId, Magazine>,
     brains: &mut BTreeMap<EntityId, Brain>,
     characters: &mut Vec<EntityId>,
+    things: &mut Vec<EntityId>,
     slotted: &mut Vec<EntityId>,
     swimmers: &mut Vec<EntityId>,
     rigids: &mut Vec<EntityId>,
@@ -10993,6 +11016,9 @@ fn gather(
         if character.swim.is_some() {
             insert_sorted(swimmers, entity.id);
         }
+    }
+    if perception::thing_kind(entity).is_some() {
+        insert_sorted(things, entity.id);
     }
     if entity.body().is_some() {
         insert_sorted(rigids, entity.id);
