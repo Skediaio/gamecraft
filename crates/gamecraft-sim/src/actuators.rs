@@ -260,7 +260,7 @@ impl Sim {
     pub(crate) fn keep_actuators(&mut self) {
         let old = std::mem::take(&mut self.actuators);
         let mut kept = BTreeMap::new();
-        for &id in &self.joints {
+        for &id in self.joints.iter() {
             let Some(joint) = self.world.entity(id).and_then(Entity::joint) else {
                 continue;
             };
@@ -651,7 +651,7 @@ impl Sim {
         for (value, coordinate) in moment.iter_mut().zip(centre) {
             *value = coordinate * mass;
         }
-        for &id in &self.joints {
+        for &id in self.joints.iter() {
             if id == head || self.world.joint_head(id) != Some(head) {
                 continue;
             }

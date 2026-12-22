@@ -477,7 +477,7 @@ impl Sim {
     fn touching(&self, w: &Walked) -> Option<EntityId> {
         let (mine, top) = (w.radius, w.feet + w.height);
         let mut best: Option<(f64, EntityId)> = None;
-        for &other in &self.characters {
+        for &other in self.characters.iter() {
             if other == w.id {
                 continue;
             }

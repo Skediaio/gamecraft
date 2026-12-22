@@ -256,6 +256,7 @@ pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::bleed::Bleeding;
+use crate::derived::{Copies, Derived};
 use crate::physics::{MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, TERRAIN_FRICTION};
 use crate::treat::Treatment;
 pub mod actions;
@@ -278,6 +279,7 @@ pub mod combat;
 pub mod compaction;
 pub mod cover;
 mod decompose;
+mod derived;
 mod dive;
 mod doors;
 pub mod drive;
@@ -359,6 +361,7 @@ pub use compaction::{
     Compaction, CompactionWork, HASH_MARK_COMPACTION,
     WRITE_EVERY_TICKS as COMPACTION_WRITE_EVERY_TICKS,
 };
+pub use derived::{copied_elements, sim_copies};
 pub use dive::{
     BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, DROWNED_FLOAT_DEPTH_M,
     Diving,
@@ -1444,7 +1447,7 @@ pub struct Sim {
     /// ([`Sim::sync_walls`]): made again when either is another field.
     walls_of: Option<(Arc<HeightField>, Arc<HeightField>)>,
     /// The roads whose walls stand as a collider in the physics.
-    wall_roads: Vec<EntityId>,
+    wall_roads: Derived<Vec<EntityId>>,
     /// The ground the colliders of the prisms on the terrain were made from
     /// ([`Sim::sync_footing`]): made again when it is another field.
     feet_of: Option<Arc<HeightField>>,
@@ -1467,6 +1470,11 @@ pub struct Sim {
     /// running world, hashed with it; let go when the layer changes under it.
     compaction: Compaction,
     tick: u64,
+    /// Counts the copies of this simulation ([`crate::sim_copies`]): a field for the count
+    /// alone, so that the derived `Clone` counts every copy, of whatever else it is made.
+    /// It is never read, which the lint cannot see past for a field without a size.
+    #[allow(dead_code)]
+    copies: Copies,
     bodies: BTreeMap<EntityId, Body>,
     inputs: BTreeMap<EntityId, Input>,
     /// Whether an input record stored since the last tick has a control on
@@ -1475,7 +1483,7 @@ pub struct Sim {
     /// The solid shapes of `world`, derived by [`Sim::replace_world`], and the index of
     /// what a ray or a character can meet ([`Sim::index`]).
     solids: solid::Solids,
-    index: SpatialIndex,
+    index: Derived<SpatialIndex>,
     /// The plant species the engine handed over ([`Sim::set_plant_species`]): what the index
     /// holds the plants by, the crowns that hide a character ([`vegetation`]) and the trunk a
     /// round meets of a standing plant that has one, health or no health
@@ -1483,24 +1491,24 @@ pub struct Sim {
     /// every plant and shoots through it.
     plants: Arc<BTreeMap<String, PlantSpecies>>,
     /// The water areas of `world`, derived by [`Sim::replace_world`] ([`water`]).
-    water: water::Waters,
+    water: Derived<water::Waters>,
     /// The characters of the running world, in id order: they move every tick. The same
     /// entities as [`Sim::bodies`] names, as a list.
-    characters: Vec<EntityId>,
+    characters: Derived<Vec<EntityId>>,
     /// The things a looker sees besides the characters ([`Sim::things`]; `perception`,
     /// *Things*), in id order: the entities with a shape, a zone, an interactable or a light
     /// and no `character` component. Listed when the world is taken over, as the characters
     /// are, never by walking it.
-    things: Vec<EntityId>,
+    things: Derived<Vec<EntityId>>,
     /// The characters of the running world that carry `weapons`, in id order: the ones whose
     /// slot in the hands acts ([`weapons`] docs), listed when the world is taken over as
     /// [`Sim::bodies`] names the characters.
-    slotted: Vec<EntityId>,
+    slotted: Derived<Vec<EntityId>>,
     /// The characters of the running world whose `character` has a `swim` block, on or off,
     /// in id order: the ones [`Sim::state_hash`] writes the swimming of, so it never walks the
     /// world ([`water`], *Swimming*). Listed when the world is taken over, as [`Sim::bodies`]
     /// names the characters.
-    swimmers: Vec<EntityId>,
+    swimmers: Derived<Vec<EntityId>>,
     /// The characters by cell for the projectiles of a tick that flies any
     /// ([`cells`]): made again from the bodies after they moved, once per tick.
     character_cells: cells::CharacterCells,
@@ -1509,10 +1517,10 @@ pub struct Sim {
     /// The entities of the running world with a `health` component, in id order: what
     /// [`Sim::state_hash`] reads of the world besides the characters, so it never walks
     /// the world.
-    healths: Vec<EntityId>,
+    healths: Derived<Vec<EntityId>>,
     /// The entities of the running world with a `team` component, in id order: the teams the
     /// tick acts on ([`teams`]), found when the world is taken over, never by walking it.
-    team_entities: Vec<EntityId>,
+    team_entities: Derived<Vec<EntityId>>,
     /// How many solids the steps have tested so far: the work ([`Sim::solid_tests`]).
     solid_tests: u64,
     /// How many characters the substeps of projectiles have tested for a hit so far: the
@@ -1581,7 +1589,7 @@ pub struct Sim {
     clock: Option<clock::Clock>,
     /// The zones, interactables and trigger times of `world`, derived by
     /// [`Sim::replace_world`].
-    watch: events::Watch,
+    watch: Derived<events::Watch>,
     /// Which characters are inside which zones: (character, zone).
     inside: BTreeSet<(EntityId, EntityId)>,
     /// Characters whose input held `interact` at the end of the last tick.
@@ -1614,7 +1622,7 @@ pub struct Sim {
     slot_magazines: BTreeMap<weapons::SlotKey, Magazine>,
     /// The characters of the running world with weapon slots in their container, in id order
     /// ([`kit`] docs), listed when the world is taken over.
-    kit_ids: Vec<EntityId>,
+    kit_ids: Derived<Vec<EntityId>>,
     /// The switch and the reload under way of those characters, and the slot held before:
     /// only where any is.
     kits: BTreeMap<EntityId, kit::Kit>,
@@ -1678,9 +1686,9 @@ pub struct Sim {
     tasks_stalled: BTreeMap<EntityId, u64>,
     /// The characters of the running world with a `worker` component, in id order: who does
     /// tasks ([`tasks`]), found when the world is taken over, never by walking it.
-    workers: Vec<EntityId>,
+    workers: Derived<Vec<EntityId>>,
     /// The entities of the running world with a `task` component, in id order ([`tasks`]).
-    task_entities: Vec<EntityId>,
+    task_entities: Derived<Vec<EntityId>>,
     /// The tasks that may have a place as the tick stands ([`tasks::OpenTasks`]): kept
     /// between the looks of one tick, never hashed.
     tasks_open: tasks::OpenTasks,
@@ -1801,21 +1809,21 @@ pub struct Sim {
     /// document at every start, thrown away at every stop, never saved.
     physics: physics::Physics,
     /// The entities of the running world with a `body` component, in id order.
-    rigids: Vec<EntityId>,
+    rigids: Derived<Vec<EntityId>>,
     /// The entities of the running world that have a parent, by parent: the children of
     /// each, in id order ([`hierarchy`]). Brought up to date for the entities a take-over
     /// touched, made again by a whole one.
-    children: BTreeMap<EntityId, Vec<EntityId>>,
+    children: Derived<BTreeMap<EntityId, Vec<EntityId>>>,
     /// The children the ticks carry ([`hierarchy`]): the children of the movers first, then
     /// theirs, at most [`gamecraft_world::limits::MAX_HIERARCHY_DEPTH`] levels, each level
     /// in id order. Made again at every take-over, from the movers and `children`.
-    carried_levels: Vec<Vec<EntityId>>,
+    carried_levels: Derived<Vec<Vec<EntityId>>>,
     /// How each carried child stands in its parent's frame, and where it and its parent
     /// stood at the last pass ([`hierarchy`]): by entity. In the state hash under a mark,
     /// through where each child stands.
     carries: BTreeMap<EntityId, hierarchy::Carry>,
     /// The entities with a joint, in id order ([`Sim::sync_joints`]).
-    joints: Vec<EntityId>,
+    joints: Derived<Vec<EntityId>>,
     /// What each joint measures from: the frames it was made with, kept from one take-over
     /// to the next while the joint's anchors, axis and other stay the same.
     joint_frames: BTreeMap<EntityId, Frames>,
@@ -1832,7 +1840,7 @@ pub struct Sim {
     /// step, kept from one take-over to the next while the joint still has its actuator.
     actuator_axes: BTreeMap<EntityId, f64>,
     /// The entities with a tool on a body, in id order ([`Sim::sync_tools`]).
-    tool_ids: Vec<EntityId>,
+    tool_ids: Derived<Vec<EntityId>>,
     /// What each tool of the running world keeps ([`tools`]'s module docs): how long the
     /// ground held it, its way and what it lets go, by entity, kept from one take-over to
     /// the next while the entity still has its tool.
@@ -1874,7 +1882,7 @@ pub struct Sim {
     unheld: Vec<EntityId>,
     /// The collision layers of the running world by bit ([`gamecraft_world::LayerTable`]),
     /// made at every take-over.
-    layers: LayerTable,
+    layers: Derived<LayerTable>,
     /// The pairs (lower id, higher id) that touched after the tick before, among which a
     /// body asked for events: what the `contact` events of a tick are read against. `None`
     /// when nothing is known (the tick after bodies began asking for events): pairs are
@@ -1882,12 +1890,12 @@ pub struct Sim {
     touching_before: Option<BTreeSet<(EntityId, Option<EntityId>)>>,
     /// The entities with a fixed collider in the physics world, in id order: the solid
     /// shapes and models, from the moment the world has a dynamic body.
-    statics: Vec<EntityId>,
+    statics: Derived<Vec<EntityId>>,
     /// Whether the fixed colliders of the world were made.
     statics_made: bool,
     /// The entities that may be solids the physics had no room for ([`Waiting`]), in id
     /// order: tried again at every take-over ([`Sim::sync_statics`]).
-    waiting: Vec<Waiting>,
+    waiting: Derived<Vec<Waiting>>,
     /// The height field the terrain collider was made from.
     terrain_of: Option<Arc<HeightField>>,
     /// The terrain kept for the queries in a world the physics holds no collider for, with
@@ -2050,7 +2058,7 @@ impl Sim {
             natural: None,
             firm: None,
             walls_of: None,
-            wall_roads: Vec::new(),
+            wall_roads: Derived::default(),
             feet_of: None,
             ruts: Ruts::EMPTY,
             ruts_view: None,
@@ -2059,17 +2067,18 @@ impl Sim {
             tick: 0,
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            copies: Copies,
             move_pending: false,
             solids: solid::Solids::default(),
-            index,
+            index: Derived::new(index),
             plants,
-            water: water::Waters::default(),
-            characters: Vec::new(),
-            things: Vec::new(),
+            water: Derived::default(),
+            characters: Derived::default(),
+            things: Derived::default(),
             character_cells: cells::CharacterCells::default(),
             character_lookup: CharacterLookup::default(),
-            healths: Vec::new(),
-            team_entities: Vec::new(),
+            healths: Derived::default(),
+            team_entities: Derived::default(),
             solid_tests: 0,
             character_tests: 0,
             cover_rays: 0,
@@ -2081,7 +2090,7 @@ impl Sim {
             collider_reads: 0,
             still: None,
             clock: None,
-            watch: events::Watch::default(),
+            watch: Derived::default(),
             inside: BTreeSet::new(),
             held: BTreeSet::new(),
             seat_held: BTreeMap::new(),
@@ -2110,15 +2119,15 @@ impl Sim {
             slot_magazines: BTreeMap::new(),
             slot_settings: BTreeMap::new(),
             mounts: BTreeMap::new(),
-            kit_ids: Vec::new(),
+            kit_ids: Derived::default(),
             kits: BTreeMap::new(),
             item_magazines: BTreeMap::new(),
             item_settings: BTreeMap::new(),
             chambers: BTreeMap::new(),
             dropped: Vec::new(),
             kit_events: Vec::new(),
-            slotted: Vec::new(),
-            swimmers: Vec::new(),
+            slotted: Derived::default(),
+            swimmers: Derived::default(),
             brains: BTreeMap::new(),
             graphs: behaviour::Graphs::default(),
             graphs_handed: false,
@@ -2128,8 +2137,8 @@ impl Sim {
             task_minds: BTreeMap::new(),
             tasks_done: BTreeMap::new(),
             tasks_stalled: BTreeMap::new(),
-            workers: Vec::new(),
-            task_entities: Vec::new(),
+            workers: Derived::default(),
+            task_entities: Derived::default(),
             tasks_open: tasks::OpenTasks::default(),
             task_looks: 0,
             walks: BTreeMap::new(),
@@ -2165,16 +2174,16 @@ impl Sim {
             treatments: BTreeMap::new(),
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
-            rigids: Vec::new(),
-            children: BTreeMap::new(),
-            carried_levels: Vec::new(),
+            rigids: Derived::default(),
+            children: Derived::default(),
+            carried_levels: Derived::default(),
             carries: BTreeMap::new(),
-            joints: Vec::new(),
+            joints: Derived::default(),
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
             actuators: BTreeMap::new(),
             actuator_axes: BTreeMap::new(),
-            tool_ids: Vec::new(),
+            tool_ids: Derived::default(),
             tools: BTreeMap::new(),
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
@@ -2186,11 +2195,11 @@ impl Sim {
             at_stake: Vec::new(),
             at_stake_by: BTreeMap::new(),
             unheld: Vec::new(),
-            layers: LayerTable::default(),
+            layers: Derived::default(),
             touching_before: None,
-            statics: Vec::new(),
+            statics: Derived::default(),
             statics_made: false,
-            waiting: Vec::new(),
+            waiting: Derived::default(),
             terrain_of: None,
             spare_terrain: None,
             written: BTreeMap::new(),
@@ -4036,7 +4045,10 @@ impl Sim {
     /// change from its next decision; nothing of the seeing is written into the state hash.
     pub fn set_plant_species(&mut self, plants: Arc<BTreeMap<String, PlantSpecies>>) {
         self.plants = plants;
-        self.index = SpatialIndex::build_with_plants(&self.world, Arc::clone(&self.plants));
+        self.index = Derived::new(SpatialIndex::build_with_plants(
+            &self.world,
+            Arc::clone(&self.plants),
+        ));
     }
 
     /// Hands over the state machines a project's packs gave, by id (`graph.list`), that a
@@ -6818,7 +6830,7 @@ impl Sim {
         let field = self.field();
         // The ears: every character's (not down), then the host's.
         let mut ears: Vec<(Option<EntityId>, [f64; 3])> = Vec::new();
-        for &id in &self.characters {
+        for &id in self.characters.iter() {
             let Some(e) = self.world.entity(id) else {
                 continue;
             };
@@ -7767,17 +7779,18 @@ impl Sim {
                     std::mem::take(&mut self.brains),
                 );
                 let old_held = std::mem::take(&mut self.part_states);
-                self.characters.clear();
-                self.things.clear();
-                self.slotted.clear();
-                self.swimmers.clear();
-                self.rigids.clear();
-                self.joints.clear();
-                self.healths.clear();
-                self.team_entities.clear();
-                self.workers.clear();
-                self.task_entities.clear();
-                self.watch = events::Watch::default();
+                // Made again, every one: fresh lists, which copy nothing of the old.
+                self.characters = Derived::default();
+                self.things = Derived::default();
+                self.slotted = Derived::default();
+                self.swimmers = Derived::default();
+                self.rigids = Derived::default();
+                self.joints = Derived::default();
+                self.healths = Derived::default();
+                self.team_entities = Derived::default();
+                self.workers = Derived::default();
+                self.task_entities = Derived::default();
+                self.watch = Derived::default();
                 self.solids = solid::Solids::default();
                 let mut ids = Vec::with_capacity(world.entity_count());
                 for entity in world.entities() {
@@ -7811,7 +7824,7 @@ impl Sim {
                     );
                 }
                 self.solids.renew(&world, &ids);
-                self.water = water::Waters::of(&world);
+                self.water = Derived::new(water::Waters::of(&world));
                 ids.len()
             }
             // The entities the change touched or drove out, in id order: what was kept of
@@ -7843,6 +7856,8 @@ impl Sim {
                         self.magazines.remove(&id),
                         self.brains.remove(&id),
                     );
+                    // Out of every list it is in. A list it is not in is left as it is: a
+                    // copy's list is made this simulation's own only where something changes.
                     for list in [
                         &mut self.characters,
                         &mut self.things,
@@ -7853,12 +7868,26 @@ impl Sim {
                         &mut self.team_entities,
                         &mut self.workers,
                         &mut self.task_entities,
-                        &mut self.watch.zones,
-                        &mut self.watch.interactables,
                     ] {
                         let at = list.partition_point(|&there| there < id);
                         if list.get(at) == Some(&id) {
-                            list.remove(at);
+                            list.own().remove(at);
+                        }
+                    }
+                    let zone = self.watch.zones.partition_point(|&there| there < id);
+                    let switch = self
+                        .watch
+                        .interactables
+                        .partition_point(|&there| there < id);
+                    let in_zones = self.watch.zones.get(zone) == Some(&id);
+                    let in_interactables = self.watch.interactables.get(switch) == Some(&id);
+                    if in_zones || in_interactables {
+                        let watch = self.watch.own();
+                        if in_zones {
+                            watch.zones.remove(zone);
+                        }
+                        if in_interactables {
+                            watch.interactables.remove(switch);
                         }
                     }
                     if let Some(entity) = world.entity(id) {
@@ -7886,7 +7915,7 @@ impl Sim {
                     }
                 }
                 self.solids.renew(&world, &derived);
-                self.water.renew(&world, &derived);
+                self.water.own().renew(&world, &derived);
                 // Water that came, moved or left changes what the runoff holds under it; so
                 // does a respaved ground.
                 runoff_refresh |= world.surfaces != running.surfaces;
@@ -7979,7 +8008,10 @@ impl Sim {
                 .and_then(Entity::behaviour)
                 .is_some_and(|b| b.path == WalkStyle::Nav && steer.next <= steer.corners.len())
         });
-        self.watch.times = events::Watch::times_of_rules(&world);
+        let times = events::Watch::times_of_rules(&world);
+        if times != self.watch.times {
+            self.watch.own().times = times;
+        }
         // A timer the new world no longer has loses its countdown; one it keeps, runs on to
         // the end it was given, whatever its duration now.
         self.timers.retain(|id, _| world.timer(id).is_some());
@@ -8068,7 +8100,7 @@ impl Sim {
         // The index changes only for the entities the change touched, and is built again
         // when nothing can be kept.
         let mut index = std::mem::take(&mut self.index);
-        index.update(index_from, &world);
+        index.own().update(index_from, &world);
         self.sync_clock(&world.environment);
         // How the sides stand to each other changed (a `side.relation` while the world plays):
         // a behaviour forgets at once whom it knew who is no enemy of its side any more.
@@ -8095,7 +8127,7 @@ impl Sim {
         self.index = index;
         self.sync_kits();
         // The collision layers of the world just taken over, by bit.
-        self.layers = LayerTable::of(&self.world);
+        self.layers = Derived::new(LayerTable::of(&self.world));
         // Whether a body asks for contact events went from none to some: what touches then
         // is not known to have begun, so nothing is raised for it.
         let asks = |world: &World| world.entities().any(queries::asks_contacts);
@@ -8391,7 +8423,7 @@ impl Sim {
         if !self.water.has_flow() {
             return;
         }
-        for &id in &self.rigids {
+        for &id in self.rigids.iter() {
             let Ok(pose) = self.physics.pose(id) else {
                 continue;
             };
@@ -8654,7 +8686,7 @@ impl Sim {
     fn update_moving_body(&mut self, id: EntityId) {
         self.solids.update_body(&self.world, id);
         if let Some(entity) = self.world.entity(id) {
-            self.index.insert(&self.world, entity);
+            self.index.own().insert(&self.world, entity);
         }
     }
 
@@ -8709,9 +8741,9 @@ impl Sim {
         self.physics.retain_characters(|_| false);
         if self.statics_made {
             self.physics.remove_statics();
-            self.statics.clear();
+            self.statics = Derived::default();
             self.statics_made = false;
-            self.waiting.clear();
+            self.waiting = Derived::default();
             self.terrain_of = None;
             self.feet_of = None;
         }
@@ -8737,10 +8769,10 @@ impl Sim {
         self.physics.remove(id);
         self.solids.remove_body(id);
         self.written.remove(&id);
-        self.rigids.retain(|rigid| *rigid != id);
+        self.rigids.own().retain(|rigid| *rigid != id);
         // Its joints went with its body, its own and those of entities held to it, and its
         // vehicle: a vehicle is the body.
-        self.joints.retain(|joint| *joint != id);
+        self.joints.own().retain(|joint| *joint != id);
         self.joint_frames.remove(&id);
         self.vehicle_inputs.remove(&id);
         self.unseat_riders_of(id);
@@ -8848,11 +8880,13 @@ impl Sim {
         if !kept || !self.stands_on_the_ground() {
             return;
         }
-        for id in std::mem::take(&mut self.statics) {
+        for id in self.statics.iter().copied() {
             self.physics.remove(id);
         }
+        // Every collider is made again: fresh lists, which copy nothing of the old.
+        self.statics = Derived::default();
         let order: Vec<EntityId> = self.world.entities().map(|e| e.id).collect();
-        let waited = std::mem::take(&mut self.waiting);
+        let waited = std::mem::take(self.waiting.own());
         self.make_statics(&order, true, waited);
     }
 
@@ -8944,7 +8978,7 @@ impl Sim {
                     restitution: 0.0,
                 },
             ) {
-                Ok(()) => self.wall_roads.push(road),
+                Ok(()) => self.wall_roads.own().push(road),
                 Err(why) => self.problem(format!(
                     "the retaining walls of entity {road} are not solid: {why}"
                 )),
@@ -8955,7 +8989,7 @@ impl Sim {
 
     /// Takes every wall collider out of the physics.
     fn remove_walls(&mut self) {
-        for road in self.wall_roads.drain(..) {
+        for road in self.wall_roads.own().drain(..) {
             self.physics.remove_ground(road);
         }
         self.walls_of = None;
@@ -8966,7 +9000,7 @@ impl Sim {
     /// is tried again at every take-over, as what the change touched or whole; then out what
     /// is a body in the physics but no longer one of the world.
     fn sync_rigids(&mut self, before: &World, touched: Option<&[EntityId]>) {
-        let ids = std::mem::take(&mut self.rigids);
+        let ids = std::mem::take(self.rigids.own());
         let mut kept = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(entity) = self.world.entity(id) else {
@@ -9057,7 +9091,7 @@ impl Sim {
                 self.problem(trouble);
             }
         }
-        self.rigids = kept;
+        self.rigids = Derived::new(kept);
         let stray: Vec<EntityId> = self
             .physics
             .dynamic_ids()
@@ -9086,20 +9120,21 @@ impl Sim {
                         && let Some(entity) = self.world.entity(id)
                         && jointed(entity)
                     {
-                        insert_sorted(&mut self.joints, id);
+                        insert_sorted(self.joints.own(), id);
                     }
                 }
             }
             None => {
-                self.joints = self
-                    .world
-                    .entities()
-                    .filter(|entity| jointed(entity))
-                    .map(|entity| entity.id)
-                    .collect();
+                self.joints = Derived::new(
+                    self.world
+                        .entities()
+                        .filter(|entity| jointed(entity))
+                        .map(|entity| entity.id)
+                        .collect(),
+                );
             }
         }
-        let ids = std::mem::take(&mut self.joints);
+        let ids = std::mem::take(self.joints.own());
         let mut kept = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(entity) = self.world.entity(id) else {
@@ -9151,7 +9186,7 @@ impl Sim {
                 }
             }
         }
-        self.joints = kept;
+        self.joints = Derived::new(kept);
         self.joint_frames
             .retain(|id, _| sorted_has(&self.joints, *id));
         // Out what is a joint in the physics but no longer one of the world, but for the
@@ -9413,7 +9448,11 @@ impl Sim {
                 self.physics.remove(*id);
             }
         }
-        self.statics.retain(|id| !sorted_has(&renewed, *id));
+        // Only what renews leaves the list: a copy's list is made this simulation's own only
+        // when something does.
+        if !renewed.is_empty() {
+            self.statics.own().retain(|id| !sorted_has(&renewed, *id));
+        }
         self.collider_reads = 0;
         // Whether the fixed colliders are kept at all: a world without a dynamic body keeps
         // none ([`Sim::drop_statics`]), so the change that gives it its first one makes every
@@ -9423,7 +9462,7 @@ impl Sim {
             self.statics_made = true;
             // Every entity the first time and after a whole take-over; a change joins the
             // entities it touched and those that waited when the physics has room for one.
-            let waited = std::mem::take(&mut self.waiting);
+            let waited = std::mem::take(self.waiting.own());
             self.collider_reads = self.collider_reads.saturating_add(waited.len());
             let order = match touched {
                 None => self.world.entities().map(|e| e.id).collect(),
@@ -9438,7 +9477,7 @@ impl Sim {
             // waiting. They are not walked; the entities the change touched are, and a solid
             // among them refused now joins the waiting.
             let order: Vec<EntityId> = touched.unwrap_or_default().to_vec();
-            let waited = std::mem::take(&mut self.waiting);
+            let waited = std::mem::take(self.waiting.own());
             self.make_statics(&order, false, waited);
         }
     }
@@ -9477,7 +9516,7 @@ impl Sim {
                 // No room: this one and the rest wait, tried again at every take-over.
                 let rest = order.get(n..).unwrap_or(&[]);
                 self.collider_reads = self.collider_reads.saturating_add(rest.len());
-                self.waiting = waiting_from(waited, rest);
+                self.waiting = Derived::new(waiting_from(waited, rest));
                 if !refused_before {
                     self.problem(why);
                 }
@@ -9485,7 +9524,7 @@ impl Sim {
             }
         }
         if !joined {
-            self.waiting = waited;
+            self.waiting = Derived::new(waited);
         }
     }
 
@@ -9495,16 +9534,17 @@ impl Sim {
     fn static_now(&mut self, id: EntityId) {
         let refused_before = waited_tried(&self.waiting, id);
         match self.try_static(id) {
-            Ok(()) => self.waiting.retain(|waiting| waiting.id != id),
+            Ok(()) => self.waiting.own().retain(|waiting| waiting.id != id),
             Err(why) => {
                 let at = self.waiting.partition_point(|w| w.id < id);
-                let waiting = Waiting { id, tried: true };
-                if self.waiting.get(at).is_some_and(|w| w.id == id) {
-                    if let Some(slot) = self.waiting.get_mut(at) {
-                        *slot = waiting;
+                let entry = Waiting { id, tried: true };
+                let list = self.waiting.own();
+                if list.get(at).is_some_and(|w| w.id == id) {
+                    if let Some(slot) = list.get_mut(at) {
+                        *slot = entry;
                     }
                 } else {
-                    self.waiting.insert(at, waiting);
+                    list.insert(at, entry);
                 }
                 if !refused_before {
                     self.problem(why);
@@ -9583,7 +9623,7 @@ impl Sim {
         }
         .and_then(|()| self.physics.set_groups(id, groups));
         match made {
-            Ok(()) => insert_sorted(&mut self.statics, id),
+            Ok(()) => insert_sorted(self.statics.own(), id),
             Err(why) => self.problem(why.to_string()),
         }
         Ok(())
@@ -10216,7 +10256,7 @@ impl Sim {
         }
         hasher.write_u64(HASH_MARK_SWIM);
         hasher.write_u64(self.swimmers.len() as u64);
-        for id in &self.swimmers {
+        for id in self.swimmers.iter() {
             hasher.write_u64(id.0);
             hasher.write_bool(self.bodies.get(id).is_some_and(|b| b.swimming));
         }
@@ -10988,16 +11028,16 @@ fn gather(
     inputs: &mut BTreeMap<EntityId, Input>,
     magazines: &mut BTreeMap<EntityId, Magazine>,
     brains: &mut BTreeMap<EntityId, Brain>,
-    characters: &mut Vec<EntityId>,
-    things: &mut Vec<EntityId>,
-    slotted: &mut Vec<EntityId>,
-    swimmers: &mut Vec<EntityId>,
-    rigids: &mut Vec<EntityId>,
-    healths: &mut Vec<EntityId>,
-    team_entities: &mut Vec<EntityId>,
-    workers: &mut Vec<EntityId>,
-    task_entities: &mut Vec<EntityId>,
-    watch: &mut events::Watch,
+    characters: &mut Derived<Vec<EntityId>>,
+    things: &mut Derived<Vec<EntityId>>,
+    slotted: &mut Derived<Vec<EntityId>>,
+    swimmers: &mut Derived<Vec<EntityId>>,
+    rigids: &mut Derived<Vec<EntityId>>,
+    healths: &mut Derived<Vec<EntityId>>,
+    team_entities: &mut Derived<Vec<EntityId>>,
+    workers: &mut Derived<Vec<EntityId>>,
+    task_entities: &mut Derived<Vec<EntityId>>,
+    watch: &mut Derived<events::Watch>,
     old: &World,
     entity: &Entity,
     kept: (Option<Body>, Option<Input>, Option<Magazine>, Option<Brain>),
@@ -11005,41 +11045,41 @@ fn gather(
 ) {
     let (body, input, magazine, brain) = kept;
     if let Some(character) = entity.character() {
-        insert_sorted(characters, entity.id);
+        insert_sorted(characters.own(), entity.id);
         bodies.insert(entity.id, body.unwrap_or_default());
         if let Some(input) = input {
             inputs.insert(entity.id, input);
         }
         if entity.weapons().is_some() {
-            insert_sorted(slotted, entity.id);
+            insert_sorted(slotted.own(), entity.id);
         }
         if character.swim.is_some() {
-            insert_sorted(swimmers, entity.id);
+            insert_sorted(swimmers.own(), entity.id);
         }
     }
     if perception::thing_kind(entity).is_some() {
-        insert_sorted(things, entity.id);
+        insert_sorted(things.own(), entity.id);
     }
     if entity.body().is_some() {
-        insert_sorted(rigids, entity.id);
+        insert_sorted(rigids.own(), entity.id);
     }
     if entity.health().is_some() {
-        insert_sorted(healths, entity.id);
+        insert_sorted(healths.own(), entity.id);
     }
     if entity.team().is_some() {
-        insert_sorted(team_entities, entity.id);
+        insert_sorted(team_entities.own(), entity.id);
     }
     if entity.worker().is_some() && entity.character().is_some() {
-        insert_sorted(workers, entity.id);
+        insert_sorted(workers.own(), entity.id);
     }
     if entity.task().is_some() {
-        insert_sorted(task_entities, entity.id);
+        insert_sorted(task_entities.own(), entity.id);
     }
     if entity.zone().is_some() {
-        insert_sorted(&mut watch.zones, entity.id);
+        insert_sorted(&mut watch.own().zones, entity.id);
     }
     if entity.interactable().is_some() || events::may_interact_implicitly(entity) {
-        insert_sorted(&mut watch.interactables, entity.id);
+        insert_sorted(&mut watch.own().interactables, entity.id);
     }
     // A weapon item is no launcher of its own: the character that holds it fires it.
     if let Some(launcher) = entity.launcher().filter(|_| entity.item().is_none()) {

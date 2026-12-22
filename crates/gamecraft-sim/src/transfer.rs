@@ -79,7 +79,7 @@ impl Sim {
         match touched {
             None => {
                 self.loads.clear();
-                let ids: Vec<EntityId> = self.characters.clone();
+                let ids: Vec<EntityId> = self.characters.to_vec();
                 for id in ids {
                     self.refresh_load(id);
                 }
