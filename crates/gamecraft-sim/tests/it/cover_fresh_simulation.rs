@@ -897,7 +897,7 @@ fn scenes() -> Vec<Scene> {
             Arc::clone(&bare),
         ),
         scene(
-            "a closed door turned 37 degrees, hinged right, swinging into its back",
+            "a closed door turned 37 degrees, hinged right, swinging 120 degrees",
             doorway(
                 Door {
                     swing_deg: -120.0,
@@ -1034,16 +1034,12 @@ fn a_door_standing_open_is_answered_as_the_document_does() {
     assert_eq!(entity.position, [0.0, 0.0, -3.0]);
     assert_eq!(entity.rotation_y_deg, 0.0);
     assert!(entity.door().is_some_and(|d| d.open));
+
     // Standing at the world's origin, the first place every scene asks from, seen by four
-    // threats: the best place is one the wall west of the doorway hides, for the document
-    // as for the simulation. (Until 2026-12-22 the document's was one the panel hid, there
-    // where it posed the panel closed.)
+    // threats: the document and the simulation give the same places, and `open` makes a
+    // difference to them (the same doorway with its door closed answers otherwise), so the
+    // agreement is not a door that nothing meets.
     let (heights, sim) = started(&w, &bare).expect("the simulation takes the doorway");
-    let wall = w
-        .entities()
-        .find(|e| e.name == "Wall" && e.position[0] < 0.0)
-        .expect("the wall west of the doorway")
-        .id;
     let eye = |at: [f64; 3]| [at[0], at[1] + 1.6, at[2]];
     let threats = [
         threat_at(eye([0.0, 0.0, -40.0]), None),
@@ -1069,24 +1065,37 @@ fn a_door_standing_open_is_answered_as_the_document_does() {
     };
     let document = cover::evaluate_world(&w, heights.as_deref(), &bare, &ask);
     let running = sim.cover(&ask);
-    println!(
-        "the document's best place: {:?}\nthe simulation's best place: {:?}",
-        document.first(),
-        running.first()
-    );
     assert_eq!(
         document, running,
         "the document and the simulation do not answer the same where a door stands open"
     );
-    let best = document.first().expect("the document lists a place");
+    let (closed, _) = doorway(Door::default(), ACROSS_X, Scale::ONE);
+    let shut = cover::evaluate_world(&closed, heights.as_deref(), &bare, &ask);
     assert_ne!(
-        best.protected_by,
-        Some(door),
-        "the best place is hidden by the panel where the document poses it, closed"
+        document, shut,
+        "a door standing open and the same door closed answer the same"
+    );
+    let best = document.first().expect("the document lists a place");
+    let when_shut = shut
+        .iter()
+        .find(|c| c.point == best.point)
+        .expect("the closed door's document lists the same place");
+    println!(
+        "the best place, the door standing open: {best:?}; the same place with it closed: {when_shut:?}"
+    );
+    // The best place stands beside the doorway, north of its west wall's end. Where the
+    // panel stands open it hides the place from the threat in the north-west, and the
+    // doorway lets the threats north and south of the world see it; closed, the panel across
+    // the doorway hides it from the threat in the south, and the north-west threat sees it.
+    // Both times the place is half hidden, by different threats.
+    assert_eq!(best.protected_by, Some(door), "{best:?}");
+    assert!(best.protection > 0.0 && best.protection < 1.0, "{best:?}");
+    assert!(
+        (best.point[0] - 0.15).abs() < 1e-9 && (best.point[2] + 3.75).abs() < 1e-9,
+        "{best:?}"
     );
     assert!(
-        best.protected_by == Some(wall),
-        "the best place {:?} is not hidden by the wall west of the doorway",
-        best
+        when_shut.protection > 0.0 && when_shut.protection < 1.0,
+        "{when_shut:?}"
     );
 }
