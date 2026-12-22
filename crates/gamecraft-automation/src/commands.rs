@@ -436,7 +436,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             ],
             "{role: \"peer\", mode, seat, peers, tick, own, input_delay_ticks, pace_ticks, \
              window_ticks, confirmed_tick, waiting_for, pacing_for, warning, desync, \
-             last_rollback, frames, predicted_ticks, rollbacks, resimulated_ticks, \
+             beyond_window, records_beyond_window, asked, last_rollback, frames, \
+             predicted_ticks, rollbacks, resimulated_ticks, \
              late_inputs, ungiven_ticks, pace_waits, catch_up_ticks, hash_checks, \
              hash_matched, hash_unverified, packets_sent, packets_received, bad_packets, \
              stale_packets, links: [{seat, joined, left, known_tick, acked_tick, \

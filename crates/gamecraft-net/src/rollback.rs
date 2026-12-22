@@ -18,7 +18,7 @@
 //! step runs, [`PeerSession::after_tick`] sends. The connection is any [`Transport`]: a
 //! socket natively, the browser's WebSocket in the window's page.
 
-use gamecraft_engine::rollback::{PeerPacket, RollbackSettings};
+use gamecraft_engine::rollback::{BeyondWindow, Desync, PeerPacket, RollbackSettings};
 use gamecraft_engine::{CommandError, Session};
 use gamecraft_world::EntityId;
 use serde_json::Value;
@@ -305,6 +305,20 @@ mod session {
         Refused(String),
         /// The connection ended or the handshake got no answer; the session is over.
         Failed(String),
+        /// This peer's state hash of the confirmed tick `tick` is `mine` and peer `peer`'s is
+        /// `theirs`: the two simulations parted, and a session of equals cannot repair it
+        /// (`net.state`'s `desync`). Told once for each parting; the session goes on until
+        /// the host ends it.
+        Desync {
+            tick: u64,
+            peer: u8,
+            mine: u64,
+            theirs: u64,
+        },
+        /// A record of peer `peer` for tick `tick` came when this peer stood at `at_tick`,
+        /// past the rollback window: the tick is not stepped again, and the peers part at it
+        /// (`net.state`'s `beyond_window`). Told once for each.
+        BeyondWindow { tick: u64, peer: u8, at_tick: u64 },
     }
 
     impl PeerEvent {
@@ -330,6 +344,25 @@ mod session {
                 ),
                 PeerEvent::Refused(reason) => format!("The relay refused this window: {reason}"),
                 PeerEvent::Failed(reason) => reason.clone(),
+                PeerEvent::Desync {
+                    tick,
+                    peer,
+                    mine,
+                    theirs,
+                } => format!(
+                    "This peer parted from peer {peer} at tick {tick}: its state hash of the \
+                     tick is {mine:016x} and the peer's is {theirs:016x}. A session of peers \
+                     cannot repair that (its peers are equals); net.leave ends it"
+                ),
+                PeerEvent::BeyondWindow {
+                    tick,
+                    peer,
+                    at_tick,
+                } => format!(
+                    "A record of peer {peer} for tick {tick} came when this peer stood at tick \
+                     {at_tick}, past the rollback window: the tick is not stepped again, and \
+                     the peers part at it; net.leave ends the session"
+                ),
             }
         }
 
@@ -377,6 +410,11 @@ mod session {
         serving: Option<Serving>,
         start_tick: u64,
         bad_frames: u64,
+        /// The parting and the record beyond the window the host was told of
+        /// ([`PeerEvent::Desync`], [`PeerEvent::BeyondWindow`]): each is told once. The engine
+        /// keeps the first of each for the whole session.
+        told_desync: Option<Desync>,
+        told_beyond: Option<BeyondWindow>,
     }
 
     impl std::fmt::Debug for PeerSession {
@@ -475,7 +513,43 @@ mod session {
                 serving: None,
                 start_tick: 0,
                 bad_frames: 0,
+                told_desync: None,
+                told_beyond: None,
             })
+        }
+
+        /// Says what the engine found of the session in the step before, as an event for the
+        /// host, each once: a desync (two hashes of one confirmed tick that differ) and a
+        /// record that came beyond the rollback window. Both are the engine's, kept as the
+        /// first of their kind ([`Rollback::desync`], [`Rollback::beyond_window`]) and laid
+        /// open in `net.state` (`desync`, `beyond_window`) with a sentence (`warning`); the
+        /// event is the line a window or the command line shows. Nothing is said again on a
+        /// host's next frame for the same one.
+        fn tell_parting(&mut self, session: &Session, events: &mut Vec<PeerEvent>) {
+            let Some(rollback) = session.rollback() else {
+                return;
+            };
+            if let Some(desync) = rollback.desync()
+                && self.told_desync != Some(desync)
+            {
+                self.told_desync = Some(desync);
+                events.push(PeerEvent::Desync {
+                    tick: desync.tick,
+                    peer: u8::try_from(desync.peer).unwrap_or(u8::MAX),
+                    mine: desync.mine,
+                    theirs: desync.theirs,
+                });
+            }
+            if let Some(beyond) = rollback.beyond_window()
+                && self.told_beyond != Some(beyond)
+            {
+                self.told_beyond = Some(beyond);
+                events.push(PeerEvent::BeyondWindow {
+                    tick: beyond.tick,
+                    peer: u8::try_from(beyond.peer).unwrap_or(u8::MAX),
+                    at_tick: beyond.at_tick,
+                });
+            }
         }
 
         /// The relay's address.
@@ -529,6 +603,7 @@ mod session {
             if self.since.is_none() {
                 self.since = Some(now);
             }
+            self.tell_parting(session, &mut events);
             while self.ended().is_none() && self.phase != Phase::Left {
                 let Some(frame) = self.link.receive(now) else {
                     break;
@@ -998,9 +1073,10 @@ pub use session::{
 mod tests {
     use super::*;
     use crate::relay::Message;
-    use gamecraft_engine::rollback::{ConfirmedHash, EntityInput, TickInputs};
+    use gamecraft_engine::rollback::{ConfirmedHash, EntityInput, PeerPacket, TickInputs};
     use gamecraft_sim::Input;
     use gamecraft_world::{Character, Component, EntityDraft, World};
+    use serde_json::json;
 
     fn packet() -> PeerPacket {
         PeerPacket {
@@ -1233,6 +1309,225 @@ mod tests {
         );
         assert!(fake.borrow().closed, "the connection is closed");
     }
+    /// A peer's end over a link that says nothing, welcomed beside seat 0 in a session of
+    /// two (so it runs), on the host's session with seat 0 joined.
+    fn running_beside_seat_0() -> (
+        session::PeerSession,
+        Session,
+        std::rc::Rc<std::cell::RefCell<Fake>>,
+    ) {
+        let world = two_characters();
+        let settings = RollbackSettings::default();
+        let fingerprint = crate::identity::fingerprint(&world);
+        let mut host = Session::new(world.clone());
+        host.run("sim.start", &Value::Null).unwrap();
+        host.join_rollback(settings, 1, None).unwrap();
+        let (link, fake) = FakeLink::new(false);
+        let mut peer = session::PeerSession::over(
+            Box::new(link),
+            "ws://127.0.0.1:1/",
+            settings,
+            1,
+            None,
+            "page",
+            &world,
+        )
+        .expect("a peer's end");
+        fake.borrow_mut().card(fingerprint);
+        assert_eq!(peer.before_tick(1, &mut host), Vec::new());
+        let welcome = Message::Welcome {
+            seat: 1,
+            peers: 2,
+            input_delay_ticks: 2,
+            others: vec![crate::relay::Other {
+                seat: 0,
+                entities: None,
+            }],
+            late: false,
+        }
+        .encode()
+        .expect("the welcome is written");
+        fake.borrow_mut().inbox.push_back(welcome);
+        assert_eq!(
+            peer.before_tick(2, &mut host),
+            vec![session::PeerEvent::Welcomed {
+                seat: 1,
+                late: false
+            }]
+        );
+        // The relay says the session starts at the tick this peer stands at.
+        let start = Message::Start { tick: 0 }
+            .encode()
+            .expect("the start is written");
+        fake.borrow_mut().inbox.push_back(start);
+        assert_eq!(
+            peer.before_tick(3, &mut host),
+            vec![session::PeerEvent::Started { tick: 0 }]
+        );
+        assert!(peer.running(), "the session runs");
+        (peer, host, fake)
+    }
+
+    /// One frame: the packets seat 0 is said to send are delivered, the host's frame starts
+    /// (`before_tick`) and one tick steps. The tick the host stands at is returned.
+    fn stepped_on_packets(
+        peer: &mut session::PeerSession,
+        host: &mut Session,
+        packets: Vec<PeerPacket>,
+    ) -> u64 {
+        for packet in packets {
+            host.rollback_deliver(0, packet);
+        }
+        let _ = peer.before_tick(u64::MAX, host);
+        host.run("sim.step", &json!({"ticks": 1}))
+            .map_err(|e| e.to_string())
+            .expect("a step");
+        host.rollback().map_or(0, |rollback| rollback.tick())
+    }
+
+    /// A parting (two hashes of one confirmed tick that differ) and a record that came
+    /// beyond the rollback window are told to the host once each, as an event with a line,
+    /// and never on a frame that has nothing new.
+    #[test]
+    fn a_parting_and_a_record_beyond_the_window_are_told_once_each() {
+        let (mut peer, mut host, fake) = running_beside_seat_0();
+        assert!(fake.borrow().inbox.is_empty(), "nothing more comes");
+        let scout = host
+            .rollback_peer_plays(0)
+            .and_then(|ids| ids.first().copied())
+            .expect("the other seat's character");
+        let first = Input {
+            forward: 1.0,
+            ..Input::default()
+        };
+        let other = Input {
+            forward: 1.0,
+            run: true,
+            ..Input::default()
+        };
+        let straight = Input {
+            forward: 1.0,
+            right: 1.0,
+            ..Input::default()
+        };
+        let rec = |tick: u64, input: &Input| TickInputs {
+            tick,
+            records: vec![EntityInput {
+                entity: scout,
+                input: input.clone(),
+                look_follows: false,
+            }],
+        };
+        let said = |tick: u64, final_tick: u64, frame: u64, inputs: Vec<TickInputs>| PeerPacket {
+            tick,
+            final_tick,
+            frame,
+            clock: frame,
+            seen: None,
+            held: false,
+            paced: false,
+            waited: 0,
+            ack: 0,
+            inputs,
+            confirmed: None,
+        };
+        // Nothing is told while the session steps as it should: the scout walks from tick 3,
+        // runs from tick 5 (a record the packets carry two ticks ahead of the tick stepped).
+        let at = stepped_on_packets(
+            &mut peer,
+            &mut host,
+            vec![said(0, 3, 1, vec![rec(3, &first)])],
+        );
+        assert_eq!(at, 1);
+        let at = stepped_on_packets(
+            &mut peer,
+            &mut host,
+            vec![said(1, 5, 2, vec![rec(3, &first), rec(5, &other)])],
+        );
+        assert_eq!(at, 2);
+        let at = stepped_on_packets(
+            &mut peer,
+            &mut host,
+            vec![said(2, 8, 3, vec![rec(3, &first), rec(5, &other)])],
+        );
+        assert_eq!(at, 3);
+        for tick in 4..=15 {
+            let now = stepped_on_packets(&mut peer, &mut host, vec![]);
+            assert_eq!(now, tick);
+        }
+        assert_eq!(host.rollback().map_or(0, |rollback| rollback.tick()), 15);
+        assert!(host.rollback().unwrap().beyond_window().is_none());
+        assert_eq!(peer.before_tick(1, &mut host), Vec::new());
+        // Ten ticks past tick 5, the peer (still at tick 3, as its packet says) says another
+        // record for it: a record the tick cannot be stepped again with. Beyond the window.
+        stepped_on_packets(
+            &mut peer,
+            &mut host,
+            vec![said(3, 9, 4, vec![rec(3, &first), rec(5, &straight)])],
+        );
+        let beyond = host
+            .rollback()
+            .unwrap()
+            .beyond_window()
+            .expect("said by the engine at once");
+        assert_eq!(beyond.tick, 5);
+        assert_eq!(beyond.at_tick, 15);
+        let events = peer.before_tick(2, &mut host);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [session::PeerEvent::BeyondWindow {
+                    tick: 5,
+                    peer: 0,
+                    at_tick: 15
+                }]
+            ),
+            "{events:?}"
+        );
+        let line = events[0].line();
+        assert!(
+            line.contains("record of peer 0 for tick 5")
+                && line.contains("past the rollback window"),
+            "{line}"
+        );
+        assert!(!events[0].ends(), "the host decides when the session ends");
+        // Told once: the next frame, which has nothing new, says nothing.
+        assert_eq!(peer.before_tick(3, &mut host), Vec::new());
+        // A peer that lies about the hash of a confirmed tick: a parting, told once too.
+        let tick = host.rollback().map_or(0, |rollback| rollback.tick());
+        host.rollback_deliver(
+            0,
+            PeerPacket {
+                confirmed: Some(ConfirmedHash { tick, hash: 1 }),
+                ..said(tick, tick, tick + 2, vec![])
+            },
+        );
+        let _ = peer.before_tick(4, &mut host);
+        host.run("sim.step", &json!({"ticks": 1}))
+            .map_err(|e| e.to_string())
+            .expect("a step");
+        let desync = host.rollback().unwrap().desync().expect("a parting");
+        let events = peer.before_tick(5, &mut host);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [session::PeerEvent::Desync {
+                    tick,
+                    peer: 0,
+                    mine,
+                    theirs: 1
+                }] if *tick == desync.tick && *mine == desync.mine
+            ),
+            "{events:?}"
+        );
+        let line = events[0].line();
+        assert!(
+            line.contains("parted from peer 0") && line.contains(&format!("{:016x}", desync.mine)),
+            "{line}"
+        );
+        assert_eq!(peer.before_tick(6, &mut host), Vec::new(), "told once");
+    }
+
     /// `present_at_welcome` is what the welcome said, for the whole session: a peer that
     /// leaves later is an event and a `rollback_peer_left`, not a rewriting of the card.
     #[test]

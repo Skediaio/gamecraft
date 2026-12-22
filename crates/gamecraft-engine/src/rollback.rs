@@ -341,6 +341,40 @@ pub struct Desync {
     pub theirs: u64,
 }
 
+/// A record that came for a tick this peer cannot step again: it stood [`ROLLBACK_WINDOW_TICKS`]
+/// or more past the tick when the record came, and the record is not what the tick stepped
+/// with. The tick stays as this peer stepped it while the other stepped another record, so
+/// the peers part at it; the hash of the tick says so once it is confirmed ([`Desync`]).
+/// The barrier keeps every new record within the window on a link a session steps on (a
+/// record is new only for a tick beyond the one the sender stepped to, and a peer steps no
+/// further than the window past the tick a sender's inputs are final to:
+/// [`Rollback::waiting_for`]), whatever the link's latency and loss. So this means a peer
+/// that is not the same build, or a bug in the engine: it is said at once
+/// ([`Rollback::beyond_window`], [`Rollback::warning`]) and not only by the hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeyondWindow {
+    /// The tick the record is for.
+    pub tick: u64,
+    /// The peer whose record it is.
+    pub peer: usize,
+    /// The tick this peer stood at when the record came.
+    pub at_tick: u64,
+}
+
+/// The tick a late record asked a rollback to, and the peer whose record asked: the earliest
+/// such tick, kept from the packet that brought the record until the rollback ran. A step
+/// whose frame the barrier refuses, or one of no tick, keeps it for the step that runs
+/// ([`Rollback::before_step`]): the packets that follow repeat the record, which is no
+/// longer new, so a request dropped with a refusal was never made again, and the tick stayed
+/// as it was stepped (2026-12-22).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The tick to step again from.
+    pub tick: u64,
+    /// The peer whose record differs from what the tick stepped with.
+    pub peer: usize,
+}
+
 /// The rollback of one frame: the tick stepped again from, and how many ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resimulation {
@@ -387,6 +421,10 @@ pub struct RollbackStats {
     /// ahead of a peer ([`RollbackSettings::pace_ticks`]): it waits, and the session plays at
     /// that peer's pace.
     pub pace_waits: u64,
+    /// The records that came for a tick this peer stood the window past, and were not what
+    /// the tick stepped with ([`BeyondWindow`]): the tick cannot be stepped again, and the
+    /// peers part at it.
+    pub records_beyond_window: u64,
 }
 
 /// What this peer knows of one other peer.
@@ -593,6 +631,11 @@ pub struct Rollback {
     /// The newest tick this peer sampled its input for (`sim.input`), changed or not: what
     /// its packets vouch for ([`PeerPacket::final_tick`]).
     sampled_through: Option<u64>,
+    /// The rollback a late record asked for and that did not run yet ([`Asked`]).
+    asked: Option<Asked>,
+    /// The first record that came beyond the window ([`BeyondWindow`]), kept as [`Rollback::desync`]
+    /// is: for the whole session.
+    beyond_window: Option<BeyondWindow>,
 }
 
 /// Whether a packet was one a newer packet covered already.
@@ -669,6 +712,8 @@ impl Rollback {
             last_rollback: None,
             joined_late: false,
             sampled_through: None,
+            asked: None,
+            beyond_window: None,
         })
     }
 
@@ -726,6 +771,17 @@ impl Rollback {
     /// The first difference found between this peer's hash of a confirmed tick and another's.
     pub fn desync(&self) -> Option<Desync> {
         self.desync
+    }
+
+    /// The first record that came for a tick this peer cannot step again ([`BeyondWindow`]).
+    pub fn beyond_window(&self) -> Option<BeyondWindow> {
+        self.beyond_window
+    }
+
+    /// The rollback a late record asked for that did not run yet ([`Asked`]): the tick it is
+    /// asked to, and the peer whose record asked. `None` while nothing is waited for.
+    pub fn asked(&self) -> Option<Asked> {
+        self.asked
     }
 
     /// The tick this peer stepped to.
@@ -1212,6 +1268,19 @@ impl Rollback {
                 "mine": crate::journal::hash_text(desync.mine),
                 "theirs": crate::journal::hash_text(desync.theirs),
             })),
+            // A record that came beyond the rollback window, said at once (`warning` says
+            // it too): the tick is not stepped again, and the peers part at it.
+            "beyond_window": self.beyond_window.map(|beyond| json!({
+                "tick": beyond.tick,
+                "peer": beyond.peer,
+                "at_tick": beyond.at_tick,
+            })),
+            "records_beyond_window": self.stats.records_beyond_window,
+            // The rollback a late record asked for and that waits for the step that runs it.
+            "asked": self.asked.map(|asked| json!({
+                "tick": asked.tick,
+                "peer": asked.peer,
+            })),
             // What is wrong or worth acting on, in a sentence; `null` when nothing is.
             "warning": self.warning(),
             "frame": self.frames,
@@ -1224,12 +1293,41 @@ impl Rollback {
         })
     }
 
-    /// The sentence an agent can act on (AGENTS.md rule 4): this peer giving no input while
-    /// it is behind, a peer whose records were repeated because it gave none, a peer waited
-    /// for by the pace; `None` when the session steps as it should. A desync is its own
-    /// field.
+    /// The sentence an agent can act on (AGENTS.md rule 4): this peer parted from another
+    /// (a desync, or a record that came beyond the rollback window), this peer giving no
+    /// input while it is behind, a peer whose records were repeated because it gave none, a
+    /// peer waited for by the pace; `None` when the session steps as it should.
     pub fn warning(&self) -> Option<String> {
         let tick = self.tick();
+        if let Some(desync) = self.desync {
+            return Some(format!(
+                "this peer parted from peer {}: at tick {} its state hash is {} and the \
+                 peer's is {}. A session of peers cannot repair that (its peers are equals: no \
+                 one holds the truth), and every tick after it is another world on each; \
+                 net.state's `desync` keeps the first one. net.leave ends the session; a peer \
+                 of another build, or a bug in the engine's determinism, is the cause",
+                desync.peer,
+                desync.tick,
+                crate::journal::hash_text(desync.mine),
+                crate::journal::hash_text(desync.theirs)
+            ));
+        }
+        if let Some(beyond) = self.beyond_window {
+            return Some(format!(
+                "a record of peer {} for tick {} came when this peer stood at tick {}, {} \
+                 ticks past it: beyond the rollback window of {} ticks, so the tick is not \
+                 stepped again and the peers part there (the state hash of the tick says so \
+                 once it is confirmed; net.state's `beyond_window` keeps the first one). The \
+                 barrier keeps every record within the window on a link a session steps on, so \
+                 this peer is not the same build as the other, or the engine has a bug: \
+                 net.leave ends the session",
+                beyond.peer,
+                beyond.tick,
+                beyond.at_tick,
+                beyond.at_tick.saturating_sub(beyond.tick),
+                ROLLBACK_WINDOW_TICKS
+            ));
+        }
         if self.stats.ungiven_ticks > 0 {
             let behind = self.behind_present();
             let how = if behind == u64::MAX {
@@ -1301,44 +1399,42 @@ impl Rollback {
         None
     }
 
-    /// Reads the inbox and returns the first tick whose real input differs from what was
-    /// stepped, if any. A bad packet is counted and dropped: never a panic.
-    /// The first tick a packet asked a rollback to, and the seat that asked for it.
-    fn read_inbox(&mut self) -> Option<(u64, usize)> {
+    /// Reads the inbox: every packet is checked whole before anything of it is taken, and a
+    /// bad one is counted and dropped, never a panic. A late record that differs from what
+    /// its tick stepped with asks for a rollback ([`Rollback::asked`]), and the request
+    /// stands until the rollback runs: a step whose frame the barrier refuses keeps it
+    /// ([`Rollback::before_step`]), since the packets that follow repeat the record, which is
+    /// then no longer new, and nothing would ask again.
+    fn read_inbox(&mut self) {
         let inbox = std::mem::take(&mut self.inbox);
-        let mut first_bad: Option<(u64, usize)> = None;
         for (peer, packet) in inbox {
             self.stats.packets_received = self.stats.packets_received.saturating_add(1);
             match self.take_packet(peer, packet) {
-                Ok((stale, bad)) => {
-                    if let Stale::Yes = stale {
-                        self.stats.stale_packets = self.stats.stale_packets.saturating_add(1);
-                    }
-                    // A stale packet (a newer one came first) still carries records this
-                    // peer may lack: what it asked for a rollback for counts.
-                    if let Some(bad) = bad
-                        && first_bad.is_none_or(|(known, _)| bad < known)
-                    {
-                        first_bad = Some((bad, peer));
-                    }
+                Ok(Stale::Yes) => {
+                    self.stats.stale_packets = self.stats.stale_packets.saturating_add(1);
                 }
+                Ok(Stale::No) => {}
                 Err(_) => {
                     self.stats.bad_packets = self.stats.bad_packets.saturating_add(1);
                 }
             }
         }
-        first_bad
+    }
+
+    /// The inbox is read and nothing steps (`sim.step {ticks: 0}`): the rollback a late
+    /// record asked for, if one waits, for the step that steps again.
+    pub(crate) fn read(&mut self) -> Option<Asked> {
+        self.read_inbox();
+        self.asked
     }
 
     /// Reads one packet. Every check comes before anything is taken. `Ok` tells whether the
     /// packet was stale (a newer one came first: its tick, acknowledgement and confirmation
     /// are older than what this peer holds, and are not taken; its records are, those this
-    /// peer lacks) and the first tick it carries a differing late record for.
-    fn take_packet(
-        &mut self,
-        peer: usize,
-        packet: PeerPacket,
-    ) -> Result<(Stale, Option<u64>), String> {
+    /// peer lacks). A record for a tick already stepped, within the rollback window, that
+    /// differs from what the tick stepped with asks for a rollback ([`Rollback::asked`]);
+    /// one beyond the window is said ([`Rollback::beyond_window`]).
+    fn take_packet(&mut self, peer: usize, packet: PeerPacket) -> Result<Stale, String> {
         if peer == self.seat {
             return Err("a peer's own packet came back to it".into());
         }
@@ -1435,9 +1531,11 @@ impl Rollback {
         }
         // Every check passed: the packet is taken.
         let since = link.known_tick;
-        let mut first_bad: Option<u64> = None;
         let mut taken: Vec<(u64, Vec<EntityInput>)> = Vec::new();
         let mut repeats: u64 = 0;
+        // The ticks a record came for beyond the window, and not what the tick stepped
+        // with: said once the loop is done (`held` is read in its next turn).
+        let mut beyond: Vec<u64> = Vec::new();
         let oldest = self.oldest_tick();
         let hashes_from = tick.saturating_sub(HASH_KEEP_TICKS);
         let now = (
@@ -1477,60 +1575,102 @@ impl Rollback {
                 && (!held.changes.contains_key(&changes.tick) || resampled);
             // A record for a tick the ring no longer resimulates from is beyond the
             // budget: it is not a late input, whatever it says.
-            if new && changes.tick <= tick && tick - changes.tick < RESIM_BUDGET_TICKS {
-                self.stats.late_inputs = self
-                    .stats
-                    .late_inputs
-                    .saturating_add(u64::try_from(changes.records.len()).unwrap_or(u64::MAX));
-                // The world the tick stepped from: the snapshot of the tick before it, which
-                // the ring holds as long as the tick is within the budget.
-                let before = self.snapshot(changes.tick.saturating_sub(1));
-                if let Some(kept) = self.snapshot(changes.tick)
-                    && changes.records.iter().any(|record| {
-                        // As the tick stepped it: a look that follows the character's facing
-                        // is the one of that world.
-                        let stepped = before.map_or_else(
-                            || record.input.clone(),
-                            |before| stepped_in(before.sim.world(), record),
-                        );
-                        kept.sim
-                            .input(record.entity)
-                            .is_none_or(|input| *input != stepped)
-                    })
-                {
-                    first_bad =
-                        Some(first_bad.map_or(changes.tick, |bad: u64| bad.min(changes.tick)));
-                    // The record with every control let go came for a tick this peer
-                    // stepped on the peer's last record: the peer was behind and gave none
-                    // for it (it gives the empty record then), and this peer stepped the
-                    // repeat as the player's own.
-                    if changes.records.iter().any(|record| {
-                        record.input.is_idle()
-                            && kept
-                                .sim
+            if new && changes.tick <= tick {
+                if tick - changes.tick < RESIM_BUDGET_TICKS {
+                    // A late input within the window (counted; whether it differs from what
+                    // the tick stepped with is asked of the tick's held records once they
+                    // are taken, below).
+                    self.stats.late_inputs = self
+                        .stats
+                        .late_inputs
+                        .saturating_add(u64::try_from(changes.records.len()).unwrap_or(u64::MAX));
+                    // The world the tick stepped from: the snapshot of the tick before it,
+                    // which the ring holds as long as the tick is within the budget.
+                    let before = self.snapshot(changes.tick.saturating_sub(1));
+                    if let Some(kept) = self.snapshot(changes.tick) {
+                        let differs = changes.records.iter().any(|record| {
+                            // As the tick stepped it: a look that follows the character's
+                            // facing is the one of that world.
+                            let stepped = before.map_or_else(
+                                || record.input.clone(),
+                                |before| stepped_in(before.sim.world(), record),
+                            );
+                            kept.sim
                                 .input(record.entity)
-                                .is_some_and(|input| !input.is_idle())
-                    }) {
-                        // Every tick from the record's to this peer's was stepped on the
-                        // repeat, and is stepped again.
-                        repeats = repeats.saturating_add(tick - changes.tick + 1);
+                                .is_none_or(|input| *input != stepped)
+                        });
+                        // The record with every control let go came for a tick this peer
+                        // stepped on the peer's last record: the peer was behind and gave
+                        // none for it (it gives the empty record then), and this peer
+                        // stepped the repeat as the player's own. Every tick from the
+                        // record's to this peer's was stepped on the repeat, and is stepped
+                        // again.
+                        let released = changes.records.iter().any(|record| {
+                            record.input.is_idle()
+                                && kept
+                                    .sim
+                                    .input(record.entity)
+                                    .is_some_and(|input| !input.is_idle())
+                        });
+                        if differs && released {
+                            repeats = repeats.saturating_add(tick - changes.tick + 1);
+                        }
                     }
+                } else if self.differs_from_log(changes.tick, &changes.records) {
+                    // Beyond the window: the ring no longer resimulates from the tick, so
+                    // the record is not a late input. It is kept (the peer is acknowledged
+                    // for it), the tick is not stepped again, and the peers part at it: said
+                    // at once ([`Rollback::missed`]), and not only by the hash of the tick
+                    // once it is confirmed.
+                    beyond.push(changes.tick);
                 }
             }
             if new {
                 taken.push((changes.tick, changes.records));
             }
         }
+        for missed in beyond {
+            self.missed(missed, peer, tick);
+        }
         let confirmed = packet.confirmed;
+        let late: Vec<u64> = taken
+            .iter()
+            .map(|(kept, _)| *kept)
+            .filter(|kept| *kept <= tick && tick - *kept < RESIM_BUDGET_TICKS)
+            .collect();
+        {
+            let link = self
+                .links
+                .get_mut(peer)
+                .ok_or_else(|| format!("no seat {peer}"))?;
+            for (kept, records) in taken {
+                link.changes.insert(kept, records);
+                link.sampled_at.insert(kept, packet.frame);
+            }
+            link.repeats = link.repeats.saturating_add(repeats);
+        }
+        // What the tick holds now, this packet's records included, is what a rollback would
+        // step it with: if it differs from what the tick stepped with, the rollback is asked
+        // for until it runs; if a record sampled again is what the tick stepped with after
+        // all, the ask of that tick is withdrawn.
+        for at in late {
+            if self.held_differs(at) {
+                let asked = self.asked.map_or(Asked { tick: at, peer }, |kept| {
+                    if at < kept.tick {
+                        Asked { tick: at, peer }
+                    } else {
+                        kept
+                    }
+                });
+                self.asked = Some(asked);
+            } else if self.asked.is_some_and(|kept| kept.tick == at) {
+                self.asked = None;
+            }
+        }
         let link = self
             .links
             .get_mut(peer)
             .ok_or_else(|| format!("no seat {peer}"))?;
-        for (tick, records) in taken {
-            link.changes.insert(tick, records);
-            link.sampled_at.insert(tick, packet.frame);
-        }
-        link.repeats = link.repeats.saturating_add(repeats);
         // What the peer steps per tick of this one, from every well-formed packet (a peer
         // that stands still sends packets that say so too), over its last packets: a peer
         // that waited meanwhile stepped little, and one that keeps up a tick a tick. A
@@ -1596,7 +1736,75 @@ impl Rollback {
         link.changes.retain(|kept, _| *kept > oldest);
         link.sampled_at.retain(|kept, _| *kept > oldest);
         link.hashes.retain(|kept, _| *kept >= hashes_from);
-        Ok((stale, first_bad))
+        Ok(stale)
+    }
+
+    /// A record came for `tick` when this peer stood at `at_tick`, the window past it, and it
+    /// is not what the tick stepped with ([`BeyondWindow`]): the first one is kept, every
+    /// one is counted, and a rollback that waited for the tick is not asked for any more (it
+    /// could not run: `prepare` says the same when an ask outlives the window).
+    fn missed(&mut self, tick: u64, peer: usize, at_tick: u64) {
+        let beyond = BeyondWindow {
+            tick,
+            peer,
+            at_tick,
+        };
+        self.beyond_window = Some(self.beyond_window.unwrap_or(beyond));
+        self.stats.records_beyond_window = self.stats.records_beyond_window.saturating_add(1);
+        if self.asked.is_some_and(|kept| kept.tick == tick) {
+            self.asked = None;
+        }
+    }
+
+    /// Whether a record any peer holds for the tick `tick` (as its packets said it, those
+    /// this peer keeps in its links) differs from what the tick stepped with, as the ring
+    /// holds it. `false` for a tick the ring no longer holds.
+    fn held_differs(&self, tick: u64) -> bool {
+        let Some(kept) = self.snapshot(tick) else {
+            return false;
+        };
+        let before = self.snapshot(tick.saturating_sub(1));
+        for link in &self.links {
+            for record in link.changes.get(&tick).into_iter().flatten() {
+                let stepped = before.map_or_else(
+                    || record.input.clone(),
+                    |before| stepped_in(before.sim.world(), record),
+                );
+                if kept
+                    .sim
+                    .input(record.entity)
+                    .is_none_or(|input| *input != stepped)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether `records`, come for the tick `tick` the ring no longer holds, differ from
+    /// what the tick stepped with, as the log and what is kept of the last ticks say it
+    /// ([`Rollback::stepped_with`]).
+    fn differs_from_log(&self, tick: u64, records: &[EntityInput]) -> bool {
+        records.iter().any(|record| {
+            self.stepped_with(tick, record.entity)
+                .is_none_or(|stepped| !same_as_stepped(record, &stepped))
+        })
+    }
+
+    /// The record `entity` stepped the tick `tick` with: its own of that tick, else the
+    /// newest it stepped with at a tick before, within a packet's worth of ticks back (a
+    /// record left out of a tick means "the same as the tick before"). `None` when none is
+    /// kept: the character stepped idle, and any record differs from that.
+    fn stepped_with(&self, tick: u64, entity: EntityId) -> Option<EntityInput> {
+        let from = tick.saturating_sub(MAX_INPUT_TICKS_PER_PACKET);
+        (from..=tick).rev().find_map(|at| {
+            let records = self.log.get(&at).or_else(|| self.stepped.get(&at))?;
+            records
+                .iter()
+                .find(|record| record.entity == entity)
+                .cloned()
+        })
     }
 
     /// The newest tick every peer's input is final for ([`Rollback::final_tick`]), over the
@@ -1931,10 +2139,12 @@ impl Rollback {
     }
 
     /// Before tick `tick` steps: the inbox is read and the barrier is checked. `Err` names the
-    /// peers a step waits for; `Ok(Some(u))` asks for a rollback to `u` first (the snapshot of
-    /// `u − 1` is put back and `u..` stepped again).
-    pub(crate) fn before_step(&mut self, tick: u64) -> Result<Option<(u64, usize)>, CommandError> {
-        let first_bad = self.read_inbox();
+    /// peers a step waits for (the inbox was read all the same, and a rollback a late record
+    /// of it asked for waits for the step that runs: [`Rollback::asked`]); `Ok(Some(asked))`
+    /// asks for a rollback to its tick first (the snapshot of the tick before is put back and
+    /// the ticks since stepped again).
+    pub(crate) fn before_step(&mut self, tick: u64) -> Result<Option<Asked>, CommandError> {
+        self.read_inbox();
         let waiting = self.waiting_for(tick);
         if !waiting.is_empty() {
             let peers: Vec<String> = waiting
@@ -1963,7 +2173,7 @@ impl Rollback {
                 peers.join(", ")
             )));
         }
-        Ok(first_bad)
+        Ok(self.asked)
     }
 
     /// The records of `tick` to write before it steps: this peer's own and every peer's that
@@ -1994,6 +2204,9 @@ impl Rollback {
 
     /// A rollback to `from` was asked: the snapshots of `from` on go, and their hashes.
     pub(crate) fn begin_rollback(&mut self, from: u64) {
+        // The ticks from `from` on step again with every record held for them: the ask of
+        // one of them ran.
+        self.asked = None;
         self.ring.retain(|kept| kept.tick < from);
         self.stepped.retain(|kept, _| *kept < from);
         self.hashes.retain(|tick, _| *tick < from);
@@ -2069,7 +2282,16 @@ impl Rollback {
         // The newest tick every peer's input is known for: a peer that joined and sent
         // nothing yet is known to tick 0, the state every peer started from; one that sent
         // is known through its input delay ([`Rollback::final_tick`]).
-        let confirmed = self.final_to().min(tick);
+        let mut confirmed = self.final_to().min(tick);
+        // A rollback still asked for ([`Rollback::asked`]) makes every tick from its own on
+        // able to change: none of them is confirmed, hashed, told or compared before it ran,
+        // or a peer would be told a hash that the rollback is about to change.
+        if let Some(asked) = self.asked {
+            confirmed = confirmed.min(
+                self.confirmed
+                    .map_or(0, |kept| kept.tick.max(asked.tick.saturating_sub(1))),
+            );
+        }
         // Every tick the confirmed tick moved over is hashed: after a lost packet the tick
         // jumps, and a tick skipped would be a tick a parting peer is not found at.
         let from = self.confirmed.map_or(0, |kept| kept.tick.saturating_add(1));
@@ -2246,17 +2468,24 @@ pub(crate) fn prepare(
         .rollback
         .as_ref()
         .map_or(0, |rollback| rollback.tick());
-    let first_bad = match session.rollback.as_mut() {
+    // A frame of no tick reads what came and steps the ticks it is at again when a late
+    // record asked for it, as a frame that steps does: a host that holds at a tick (a page
+    // with `?ticks=`) corrects its world there too.
+    let asked = match session.rollback.as_mut() {
         Some(rollback) => {
             if ticks > 0 {
                 rollback.before_step(present.saturating_add(1))?
             } else {
-                rollback.read_inbox()
+                rollback.read()
             }
         }
         None => return Ok(()),
     };
-    let Some((from, seat)) = first_bad.filter(|(from, _)| *from > 0) else {
+    let Some(Asked {
+        tick: from,
+        peer: seat,
+    }) = asked.filter(|asked| asked.tick > 0)
+    else {
         // The packets of the frame go out before its tick steps: each says the tick completed
         // and carries the records kept for the ticks to come, so that a peer on a short link
         // knows them before it steps them (GGPO's `RunFrame` sends before it advances).
@@ -2266,12 +2495,24 @@ pub(crate) fn prepare(
         return Ok(());
     };
     if present.saturating_sub(from) >= RESIM_BUDGET_TICKS {
-        return Err(CommandError::Failed(format!(
+        // Said as a record beyond the window is ([`Rollback::missed`]): the tick is not
+        // stepped again, and the ask is not made again.
+        if let Some(rollback) = session.rollback.as_mut() {
+            rollback.missed(from, seat, present);
+        }
+        let why = CommandError::Failed(format!(
             "a late input of peer {seat} for tick {from} is {} ticks behind tick {present}, \
              beyond the resimulation budget of {RESIM_BUDGET_TICKS}: the rollback window was \
              passed (docs/design/rollback.md)",
             present.saturating_sub(from)
-        )));
+        ));
+        if ticks == 0 {
+            if let Some(rollback) = session.rollback.as_mut() {
+                rollback.send_packets(present);
+            }
+            return Ok(());
+        }
+        return Err(why);
     }
     let Some(snapshot) = session
         .rollback
@@ -2639,6 +2880,18 @@ fn stepped_in(world: &World, record: &EntityInput) -> Input {
         yaw_deg: facing,
         ..record.input.clone()
     }
+}
+
+/// Whether the record `come`, as a peer sent it, is the record `stepped` a tick stepped with
+/// (the form [`write_inputs`] keeps: its look taken from the world). A look that follows the
+/// character's facing ([`EntityInput::look_follows`]) carries no yaw of its own: the stepped
+/// record's is taken.
+fn same_as_stepped(come: &EntityInput, stepped: &EntityInput) -> bool {
+    let mut input = come.input.clone();
+    if come.look_follows {
+        input.yaw_deg = stepped.input.yaw_deg;
+    }
+    input == stepped.input
 }
 
 /// Writes the records of the tick about to step into the simulation, as `sim.input` stores a
@@ -3132,6 +3385,322 @@ mod tests {
         assert!(p.b.rollback().unwrap().desync().is_none());
     }
 
+    /// A packet of the scout's peer (seat 0) as its frame would send it to the walker's
+    /// peer: it stepped to `tick`, its inputs are final through `final_tick`, it is the
+    /// packet of its frame `frame`, it waits the frame out when `held`, and it carries
+    /// `inputs`.
+    fn said(
+        tick: u64,
+        final_tick: u64,
+        frame: u64,
+        held: bool,
+        inputs: Vec<TickInputs>,
+    ) -> PeerPacket {
+        PeerPacket {
+            tick,
+            final_tick,
+            frame,
+            clock: frame,
+            seen: None,
+            held,
+            paced: held,
+            waited: u64::from(held),
+            ack: 0,
+            inputs,
+            confirmed: None,
+        }
+    }
+
+    /// The scout's record for `tick`.
+    fn scout_at(tick: u64, scout: EntityId, input: Input) -> TickInputs {
+        TickInputs {
+            tick,
+            records: vec![EntityInput {
+                entity: scout,
+                input,
+                look_follows: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_record_that_came_in_a_frame_the_barrier_held_is_stepped_again_before_the_next_tick() {
+        // The scout's peer waits by the pace at tick 2 (its packets say it holds, its inputs
+        // final to tick 4) and its host samples the record of tick 5 again, as a waiting
+        // peer's host does. The walker's peer steps to tick 12 on what it holds, tick 5 on
+        // the first sample, and waits at the window (tick 13 needs the scout's inputs final
+        // to tick 5). The second sample comes in a frame that waits: the step is refused,
+        // and the rollback the record asked for stands over until a step runs. Until
+        // 2026-12-22 the refusal dropped it with its error, and the packets that follow
+        // repeat the record, which is no longer new: tick 5 was never stepped again (two
+        // peers parted at tick 300 over a link of 120 ms with loss, seed 1, in
+        // `gamecraft-net`'s tests/rollback.rs).
+        let mut p = peers(unpaced(2));
+        let scout = p.scout;
+        let first = Input {
+            forward: 1.0,
+            ..Input::default()
+        };
+        let x = Input {
+            forward: 1.0,
+            run: true,
+            ..Input::default()
+        };
+        // Sampled again, the scout walks slower from tick 5 (a strafe would do too, but a
+        // record of the packet says the look it is given, and a lone session's does not:
+        // the two differ in the facing a strafe leaves).
+        let y = Input {
+            forward: 0.5,
+            ..Input::default()
+        };
+        let z = Input {
+            forward: 1.0,
+            ..Input::default()
+        };
+        let step = |p: &mut Peers| {
+            p.b.run("sim.step", &json!({"ticks": 1}))
+                .map_err(|e| e.to_string())
+        };
+        // Three frames: tick 3's record comes in time; the scout's peer is held from the
+        // third on, and its walker's peer steps to the window on what it holds.
+        p.b.rollback_deliver(
+            0,
+            said(0, 3, 1, false, vec![scout_at(3, scout, first.clone())]),
+        );
+        step(&mut p).unwrap();
+        p.b.rollback_deliver(
+            0,
+            said(1, 4, 2, false, vec![scout_at(3, scout, first.clone())]),
+        );
+        step(&mut p).unwrap();
+        p.b.rollback_deliver(
+            0,
+            said(
+                2,
+                4,
+                3,
+                true,
+                vec![
+                    scout_at(3, scout, first.clone()),
+                    scout_at(5, scout, x.clone()),
+                ],
+            ),
+        );
+        for _ in 3..=12 {
+            step(&mut p).unwrap();
+        }
+        assert_eq!(p.b.rollback().unwrap().tick(), 12);
+        // The record of tick 5, sampled again, comes in the frame that waits at the window.
+        p.b.rollback_deliver(
+            0,
+            said(
+                2,
+                4,
+                4,
+                true,
+                vec![
+                    scout_at(3, scout, first.clone()),
+                    scout_at(5, scout, y.clone()),
+                ],
+            ),
+        );
+        let error = step(&mut p).unwrap_err();
+        assert!(error.contains("waits for peer 0"), "{error}");
+        assert_eq!(p.b.rollback().unwrap().tick(), 12);
+        assert_eq!(counted(&p.b, "rollbacks"), 0);
+        // The scout's peer steps: its packet of that frame says the tick it said while it
+        // waited (so it is stale), and the next one says where it stands. Both repeat the
+        // record of tick 5, which this peer holds already.
+        p.b.rollback_deliver(
+            0,
+            said(
+                2,
+                5,
+                5,
+                false,
+                vec![
+                    scout_at(3, scout, first.clone()),
+                    scout_at(5, scout, y.clone()),
+                ],
+            ),
+        );
+        p.b.rollback_deliver(
+            0,
+            said(
+                3,
+                6,
+                6,
+                false,
+                vec![
+                    scout_at(3, scout, first.clone()),
+                    scout_at(5, scout, y.clone()),
+                    scout_at(6, scout, z.clone()),
+                ],
+            ),
+        );
+        step(&mut p).unwrap();
+        assert_eq!(p.b.rollback().unwrap().tick(), 13);
+        // The rollback waited for is the one to tick 5, before tick 13 steps.
+        assert_eq!(counted(&p.b, "rollbacks"), 1);
+        assert_eq!(
+            p.b.rollback()
+                .unwrap()
+                .last_rollback
+                .map(|last| last.to_tick),
+            Some(5)
+        );
+        // The world is the one of the second sample: the scout walks slower from tick 5 (its
+        // input of tick 3, stepped two ticks later) and at its pace again from tick 6 (the
+        // record that came for tick 6). It is not the one of the first sample, which ticks 5
+        // to 12 were stepped on before.
+        let mut stepped_again = reference(
+            &[
+                (1, 'a', json!({"forward": 1})),
+                (3, 'a', json!({"forward": 0.5})),
+                (4, 'a', json!({"forward": 1})),
+            ],
+            13,
+            2,
+        );
+        assert_eq!(hash_of(&mut p.b), hash_of(&mut stepped_again));
+        let mut as_first_sampled = reference(
+            &[
+                (1, 'a', json!({"forward": 1})),
+                (3, 'a', json!({"forward": 1, "run": true})),
+                (4, 'a', json!({"forward": 1})),
+            ],
+            13,
+            2,
+        );
+        assert_ne!(hash_of(&mut p.b), hash_of(&mut as_first_sampled));
+        // Nothing waits any more.
+        assert!(p.b.rollback().unwrap().asked().is_none());
+        assert!(p.b.rollback().unwrap().desync().is_none());
+    }
+
+    #[test]
+    fn a_record_beyond_the_window_that_differs_is_said_at_once() {
+        // A peer says a record of tick 5 again, another one, after it said tick 5 final, and
+        // this peer stands nine ticks past the tick: the window is passed, the tick cannot
+        // be stepped again, and the peers part at it. That is said at once, in a counter, a
+        // field and a sentence (`warning`), and not only by the hash of the tick once the
+        // other peer confirms it. A record beyond the window that is what the tick stepped
+        // with says nothing: it is a repeat, not a parting.
+        let mut p = peers(unpaced(2));
+        let scout = p.scout;
+        let first = Input {
+            forward: 1.0,
+            ..Input::default()
+        };
+        let x = Input {
+            forward: 1.0,
+            run: true,
+            ..Input::default()
+        };
+        let y = Input {
+            forward: 1.0,
+            right: 1.0,
+            ..Input::default()
+        };
+        let step = |p: &mut Peers| {
+            p.b.run("sim.step", &json!({"ticks": 1}))
+                .map_err(|e| e.to_string())
+        };
+        p.b.rollback_deliver(
+            0,
+            said(0, 3, 1, false, vec![scout_at(3, scout, first.clone())]),
+        );
+        step(&mut p).unwrap();
+        p.b.rollback_deliver(
+            0,
+            said(
+                2,
+                4,
+                3,
+                true,
+                vec![
+                    scout_at(3, scout, first.clone()),
+                    scout_at(5, scout, x.clone()),
+                ],
+            ),
+        );
+        for _ in 2..=12 {
+            step(&mut p).unwrap();
+        }
+        assert_eq!(p.b.rollback().unwrap().tick(), 12);
+        // The scout's peer says tick 7 final: the walker's peer steps three more ticks, tick
+        // 6 and 7 on the record of tick 5 repeated (none came for them).
+        p.b.rollback_deliver(
+            0,
+            said(
+                3,
+                7,
+                5,
+                false,
+                vec![
+                    scout_at(3, scout, first.clone()),
+                    scout_at(5, scout, x.clone()),
+                ],
+            ),
+        );
+        for _ in 13..=15 {
+            step(&mut p).unwrap();
+        }
+        assert_eq!(p.b.rollback().unwrap().tick(), 15);
+        assert_eq!(p.b.rollback().unwrap().confirmed_tick(), Some(7));
+        assert!(p.b.rollback().unwrap().beyond_window().is_none());
+        assert!(p.b.rollback().unwrap().warning().is_none());
+        // Ten ticks past tick 5, its record comes another one; nine past tick 6, a record
+        // comes where the tick stepped on the repeat; eight past tick 7, a record comes
+        // that is the repeat. The first two are records the ticks cannot be stepped again
+        // with: said. The third is what the tick stepped with: not said.
+        p.b.rollback_deliver(
+            0,
+            said(
+                4,
+                8,
+                6,
+                false,
+                vec![
+                    scout_at(3, scout, first.clone()),
+                    scout_at(5, scout, y.clone()),
+                    scout_at(6, scout, first.clone()),
+                    scout_at(7, scout, x.clone()),
+                ],
+            ),
+        );
+        step(&mut p).unwrap();
+        let rollback = p.b.rollback().unwrap();
+        let beyond = rollback.beyond_window().expect("said at once");
+        assert_eq!(
+            beyond,
+            BeyondWindow {
+                tick: 5,
+                peer: 0,
+                at_tick: 15
+            }
+        );
+        assert_eq!(counted(&p.b, "records_beyond_window"), 2);
+        assert_eq!(counted(&p.b, "rollbacks"), 0);
+        assert!(rollback.asked().is_none());
+        let shown = rollback.json();
+        assert_eq!(shown["beyond_window"]["tick"], 5);
+        assert_eq!(shown["beyond_window"]["peer"], 0);
+        assert_eq!(shown["beyond_window"]["at_tick"], 15);
+        assert_eq!(shown["records_beyond_window"], 2);
+        assert!(shown["asked"].is_null());
+        let warning = rollback.warning().expect("a sentence").to_owned();
+        assert!(
+            warning.contains("record of peer 0 for tick 5")
+                && warning.contains("stood at tick 15")
+                && warning.contains("beyond the rollback window of 8 ticks"),
+            "{warning}"
+        );
+        // The peer goes on stepping: the ticks stay as they were stepped.
+        assert_eq!(p.b.rollback().unwrap().tick(), 16);
+        assert_eq!(counted(&p.b, "records_beyond_window"), 2);
+    }
+
     #[test]
     fn a_peer_far_ahead_keeps_the_records_the_other_may_still_ask_for() {
         // Not paced: `a` steps on regardless of `b`.
@@ -3308,6 +3877,17 @@ mod tests {
         assert_ne!(desync_a.mine, desync_a.theirs);
         // The first confirmed tick after the hand moved the scout.
         assert_eq!(desync_a.tick, 6);
+        // Said in a sentence too, not only as a field: the first thing `warning` says.
+        let warning =
+            p.a.rollback()
+                .unwrap()
+                .warning()
+                .expect("a sentence")
+                .to_owned();
+        assert!(
+            warning.contains("parted from peer 1") && warning.contains("at tick 6"),
+            "{warning}"
+        );
         let shown = p.a.rollback().unwrap().json();
         assert_eq!(shown["desync"]["peer"], 1);
         assert_eq!(shown["desync"]["tick"], 6);

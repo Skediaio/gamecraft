@@ -12152,3 +12152,54 @@ what a run left), rule 3 (the hash is the oracle, and nothing moves for a world 
 data), rule 4 (nothing is hidden: the torque left and the air left are in `vehicle.inspect`),
 rule 8 (shares and kilopascals, limits in `limits.rs`), rule 16 (a mechanism: any pack's
 engine, tyre and tank).
+
+### 2026-12-22: A rollback a late record asked for outlives a refused frame, the window stays 8 ticks, and a parting is said at once
+
+Two peers over a link of 120 ms (7 ticks), a tick of jitter and 5 % loss parted at tick 300
+in 330 ticks (seed 1; found by the sculptnet work, `design/rollback.md`, *As built*), and
+nothing said so until the hash of a confirmed tick differed. The cause was neither the window
+nor the re-send: the walker's record for tick 300, lost and sent again, reached the other peer
+in a frame that the barrier refused (it stood at the window, waiting for the walker's inputs),
+and the rollback the record asked for was dropped with the refusal's error. Every packet that
+followed repeated the record, which was then no longer new, so nothing asked again and tick
+300 was never stepped with it.
+
+- **The ask stands until the rollback runs.** A late record that differs from what its tick
+  stepped with asks for a rollback (`Rollback::asked`, the earliest tick asked for), and the
+  ask is kept over a frame the barrier refused: the inbox is read before the barrier, and the
+  next step that runs rolls back first. A frame of no tick (`sim.step {ticks: 0}`) runs it too.
+  While an ask waits, no tick from its own on is confirmed, hashed, told or compared. Chosen
+  over re-asking on every repeat of a record: a repeat that says the same as the tick stepped
+  with is no ask, so "new again" cannot be told from "the same as before" without the ask.
+- **The window stays 8 ticks, and no third scheme was added.** The two mechanisms rollback
+  netcode uses were built already and are kept as they are: (1) the barrier: a peer steps no
+  further than the window past the tick a peer's inputs are final to (`waiting_for`), so it
+  waits rather than predicts beyond what it can still correct, and never confirms a tick whose
+  input it has not seen; (2) the re-send: every packet carries the records the other did not
+  acknowledge (up to `MAX_INPUT_TICKS_PER_PACKET` ticks back), so one lost packet costs no
+  record. A record is sent first by the packet whose `final_tick` is its tick or more, and a
+  peer stands at most the window past that tick, so a record that comes back stands at most 7
+  ticks behind the present: inside the window (measured: tick 300 with the peer held at 307,
+  the worst case of the profile; seeds 1 to 8 at 120 ms with 5 % loss and at 200 ms with 10 %
+  loss end on the hash of a lone replay of the log, `gamecraft-net` `tests/rollback.rs`). A
+  wider window would only cost more ticks stepped again (rule 18), and the delay no gain.
+- **A record beyond the window is said at once** (`beyond_window`, `records_beyond_window`,
+  the first thing `warning` says, and `PeerEvent::BeyondWindow` to a host, once): the ring no
+  longer resimulates from that tick, the tick stays as it was stepped and the peers part at
+  it. On a link a session steps on the barrier keeps every new record within the window, so
+  this means a peer of another build or a bug, and it is not left to the hash of the tick to
+  say so later. A record beyond the window that is what the tick stepped with is nothing.
+- **A parting is said at once too.** `desync` was a field of `net.state` only; it is now the
+  first thing `warning` says (naming the peer, the tick and both hashes), and a host is told
+  of it once (`PeerEvent::Desync`, a line the window shows and the CLI prints). The session is
+  not ended by the engine: its peers are equals and the host decides (`net.leave`).
+- **What moved, and what did not.** No pinned hash moved (`gamecraft-engine` `tests/hash_pins`,
+  the wasm scenarios `rollback-seesaw` and `kindle-isle-round`): the change is a frame that was
+  refused with a late record in its inbox, which none of the pinned runs has.
+
+Why: rule 3 (the hash is the oracle: a replay that ends on another hash is a bug, and the fix
+is proved by runs that ended apart and end on one hash), rule 4 (nothing is hidden: a parting
+is an event, a field and a sentence, never a silent difference), rule 11 (the tests that were
+red are kept and green: `a_record_that_came_in_a_frame_the_barrier_held_...` and
+`long_runs_over_lossy_links_end_on_one_hash`), rule 18 (the window is not widened: the work
+of a frame is counted, not its wall-clock time).
