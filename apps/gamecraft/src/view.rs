@@ -257,6 +257,17 @@ impl GameView {
         self.renderer.last_build_timings()
     }
 
+    /// How many plants the renderer generated since it was made, at the middle level and at
+    /// the farthest, and what became of the plants kept in the project's cache folder
+    /// (`gamecraft_render::WorldRenderer::plant_cache_stats`): for a measurement.
+    pub fn plants_made(&self) -> (u64, u64, gamecraft_render::PlantCacheStats) {
+        (
+            self.renderer.plants_generated(),
+            self.renderer.far_plants_generated(),
+            self.renderer.plant_cache_stats(),
+        )
+    }
+
     /// The frames as they were kept, stage by stage ([`FrameProfile`]): for a measurement
     /// that reads them itself.
     pub fn profile(&self) -> &FrameProfile {

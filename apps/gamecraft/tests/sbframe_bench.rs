@@ -17,6 +17,11 @@
 //!
 //! `cargo test --release -p gamecraft --test sbframe_bench -- --ignored --nocapture`
 //!
+//! `GAMECRAFT_BENCH_PROJECT=1` opens the example as its project (the window's `gamecraft
+//! examples/spoilbank`), so the project's cache folder is used: the second run then reads the
+//! far levels and the plants the first one kept. `spoilbank_opens` measures the first frame
+//! alone and, with `GAMECRAFT_BENCH_STILL=<file.png>`, writes a still of the first scene.
+//!
 //! `GAMECRAFT_BENCH_QUALITY=low|medium|high` picks the quality of the live frames (the
 //! default: medium, the window's). Skips with one printed line when no GPU adapter exists (a
 //! software one will do).
@@ -32,7 +37,7 @@
 use gamecraft::game::{Game, Start};
 use gamecraft::profile::{Stages, Work};
 use gamecraft::view::GameView;
-use gamecraft_render::{Build, BuildTimings, Quality, headless_gpu};
+use gamecraft_render::{Build, BuildTimings, Quality, encode_png, headless_gpu};
 use gamecraft_sim::DT;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -354,6 +359,7 @@ struct Run {
     view: GameView,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    texture: wgpu::Texture,
     target: wgpu::TextureView,
     frame_s: f64,
     steps: Vec<(String, Value)>,
@@ -530,9 +536,8 @@ impl Run {
         }
     }
 
-    /// Plays the playthrough to its end.
-    fn play(&mut self) {
-        // The first frame builds the scene: said apart, not measured.
+    /// The first frame, which builds the scene: said apart, not measured with the stretches.
+    fn first(&mut self) {
         self.send();
         let (_, _, first, work, _, _) = real(
             &mut self.game,
@@ -572,6 +577,18 @@ impl Run {
             t.far_ms,
             t.other_ms,
         );
+        let (middle, farthest, kept) = self.view.plants_made();
+        println!(
+            "  its plants: {middle} generated at the middle level, {farthest} at the \
+             farthest; {}; {}",
+            kept.line(),
+            self.view.far_level_cache_stats().line(),
+        );
+    }
+
+    /// Plays the playthrough to its end.
+    fn play(&mut self) {
+        self.first();
         while self.k < self.steps.len() || self.waiting.is_some() {
             self.send();
             // The idle stretch, once the playthrough's clock stands at tick 60.
@@ -592,14 +609,14 @@ impl Run {
     }
 }
 
-#[test]
-#[ignore = "a measurement: run it in release with --ignored --nocapture"]
-fn spoilbank_frames_idle_digging_and_driving() {
+/// Spoilbank opened as the window opens it, before its first frame; `None` (said in one
+/// line) when no GPU adapter exists.
+fn opened() -> Option<Run> {
     let (device, queue) = match headless_gpu() {
         Ok(gpu) => gpu,
         Err(e) => {
             println!("skipping the Spoilbank frame bench: {e}");
-            return;
+            return None;
         }
     };
     let quality = match std::env::var("GAMECRAFT_BENCH_QUALITY") {
@@ -612,14 +629,17 @@ fn spoilbank_frames_idle_digging_and_driving() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let world: PathBuf = root.join("examples/spoilbank/world.gamecraft");
     let started = Instant::now();
-    let mut game = Game::from_world_file(
-        &world,
-        None,
-        &Start {
-            menu: false,
-            ..Start::default()
-        },
-    )
+    let start = Start {
+        menu: false,
+        ..Start::default()
+    };
+    // As a project (`gamecraft examples/spoilbank`) the window has the project's cache
+    // folder, where the far levels and the plants are kept from one open to the next.
+    let mut game = if std::env::var("GAMECRAFT_BENCH_PROJECT").as_deref() == Ok("1") {
+        Game::from_project(&root.join("examples/spoilbank"), &start)
+    } else {
+        Game::from_world_file(&world, None, &start)
+    }
     .unwrap();
     println!(
         "Spoilbank opened in {:.0} ms: {}",
@@ -645,13 +665,14 @@ fn spoilbank_frames_idle_digging_and_driving() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut run = Run {
+    Some(Run {
         game,
         view,
+        texture,
         target,
         device,
         queue,
@@ -668,6 +689,81 @@ fn spoilbank_frames_idle_digging_and_driving() {
             .iter()
             .map(|_| Measured::default())
             .collect(),
+    })
+}
+
+/// The first frame alone: what opening Spoilbank costs before anything is seen (the scene's
+/// first build, with where its time went and how many plants it generated).
+///
+/// `cargo test --release -p gamecraft --test sbframe_bench spoilbank_opens -- --ignored
+/// --nocapture`
+#[test]
+#[ignore = "a measurement: run it in release with --ignored --nocapture"]
+fn spoilbank_opens() {
+    let Some(mut run) = opened() else {
+        return;
+    };
+    let started = Instant::now();
+    run.first();
+    println!(
+        "the first frame took {:.1} s of wall time",
+        started.elapsed().as_secs_f64()
+    );
+    // The scene as it was built, drawn once: a still to compare two builds of the engine by
+    // (`GAMECRAFT_BENCH_STILL` names the PNG to write).
+    let Ok(path) = std::env::var("GAMECRAFT_BENCH_STILL") else {
+        return;
+    };
+    let mut encoder = run.device.create_command_encoder(&Default::default());
+    let problems = run
+        .view
+        .draw(&mut run.game, &run.target, &mut encoder)
+        .unwrap();
+    run.queue.submit([encoder.finish()]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let rgba = read_back(&run.device, &run.queue, &run.texture);
+    std::fs::write(&path, encode_png(&rgba, WIDTH, HEIGHT).unwrap()).unwrap();
+    println!("the still of the first scene: {path}");
+}
+
+/// The pixels of `texture` ([`WIDTH`] x [`HEIGHT`], RGBA8), rows top to bottom.
+fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
+    let row = WIDTH * 4;
+    assert_eq!(row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(row * HEIGHT),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    buffer.slice(..).get_mapped_range().unwrap().to_vec()
+}
+
+#[test]
+#[ignore = "a measurement: run it in release with --ignored --nocapture"]
+fn spoilbank_frames_idle_digging_and_driving() {
+    let Some(mut run) = opened() else {
+        return;
     };
     let started = Instant::now();
     run.play();

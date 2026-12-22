@@ -693,6 +693,13 @@ impl GpuPictures {
             "written": stats.written,
             "damaged": stats.damaged,
         });
+        let kept = gpu.renderer.plant_cache_stats();
+        let plants = json!({
+            "loaded": kept.loaded,
+            "generated": kept.generated,
+            "written": kept.written,
+            "damaged": kept.damaged,
+        });
         let mut camera_info = json!({
             "position": camera.position,
             "target": camera.target,
@@ -730,6 +737,7 @@ impl GpuPictures {
                     // their files, merged (no file, or one of another content or damaged),
                     // kept for the next open, and damaged.
                     "far_levels": far_levels,
+                    "plants": plants,
                     "water": picture.stats.water.iter().map(|w| {
                         json!({
                             "entity": w.entity.0,

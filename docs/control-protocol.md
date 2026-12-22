@@ -902,7 +902,13 @@ their order, `default` first (`physics.set`).
   `stats.far_levels` is `{loaded, merged, written, damaged}`: of the project's cooked far levels
   since the renderer was given their folder, how many levels were loaded from a file, merged
   (no file, or one of another content), kept for the next open, and damaged (merged again and
-  said of in `problems`). All zero without a project or a folder. `scene_ms` is how long the
+  said of in `problems`). All zero without a project or a folder.
+  `stats.plants` is `{loaded, generated, written, damaged}`: of the levels of the world's plants
+  (a recipe's middle level, which its own items draw, and its farthest, which the far levels
+  merge) made ahead of the renderer's builds since it was given that folder, how many were read
+  from a file of it (`plant_<hash>_<level>.plant`), generated (no file, or one of another plant
+  or generator), kept for the next open, and damaged (generated again and said of in
+  `problems`). Without a folder every level is generated and none is kept. `scene_ms` is how long the
   scene's sync took before the picture (the first scene of a world is the dear one), null when
   the scene stood as it was. A picture with `path`
   is a `.png` inside the write root and may replace an earlier one. A model whose files no pack
