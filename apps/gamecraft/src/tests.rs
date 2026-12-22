@@ -2538,6 +2538,99 @@ fn walking_forward_moves_the_player_north_through_the_session() {
     );
 }
 
+/// The doorway of the engine's door tests, as a document: a door 0.9 m wide across x at the
+/// origin, standing open from the start and hinged on its left edge, in a wall on each side.
+fn doorway_standing_open() -> World {
+    let mut s = gamecraft_engine::Session::new(World::new("Doorway", 3));
+    for (command, params) in [
+        (
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 64, "cell_m": 4}),
+        ),
+        (
+            "entity.add",
+            json!({"name": "Door", "at": [0, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [0.9, 2.0, 0.04], "solid": true},
+                {"type": "door", "open": true, "open_s": 0.5}]}),
+        ),
+        (
+            "entity.add",
+            json!({"name": "WallL", "at": [-3.45, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [6.0, 3.0, 0.3]}]}),
+        ),
+        (
+            "entity.add",
+            json!({"name": "WallR", "at": [3.45, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [6.0, 3.0, 0.3]}]}),
+        ),
+    ] {
+        s.run(command, &params).unwrap();
+    }
+    s.document().clone()
+}
+
+/// While nothing plays the window shows the world a picture shows: a door that stands open is
+/// where its panel stands, as the running world will show it at its first tick, while the
+/// document keeps the closed pose (`Game::display_world`,
+/// `gamecraft_engine::Session::picture_world`).
+#[test]
+fn the_window_shows_a_door_that_stands_open_where_it_stands_while_nothing_plays() {
+    let mut game = Game::new(doorway_standing_open());
+    let door = game.session().current_world().find("Door").unwrap();
+    let running = game
+        .session()
+        .current_world()
+        .entity(door)
+        .unwrap()
+        .position;
+    assert!(
+        close(running[0], -0.45, 1e-9) && close(running[2], -0.45, 1e-9),
+        "the running world's door: {running:?}"
+    );
+    game.session_mut().run("sim.stop", &json!({})).unwrap();
+    assert!(!game.session().is_playing());
+    // The document keeps the closed pose.
+    let document = game
+        .session()
+        .current_world()
+        .entity(door)
+        .unwrap()
+        .position;
+    assert_eq!(document, [0.0, 0.0, 0.0]);
+    // The window shows the panel where it stands open: hinged on its left edge at x = -0.45,
+    // turned a quarter turn into its front (the north).
+    let shown = game.display_world();
+    let e = shown.entity(door).unwrap();
+    assert!(
+        close(e.position[0], -0.45, 1e-9) && close(e.position[2], -0.45, 1e-9),
+        "{:?}",
+        e.position
+    );
+    assert!(
+        close(e.rotation_y_deg, 90.0, 1e-9),
+        "{:.6}",
+        e.rotation_y_deg
+    );
+    // Closed by an edit while nothing plays: the document's pose again, and the running
+    // world's pose once the document plays.
+    game.session_mut()
+        .run("door.close", &json!({"entity": "Door"}))
+        .unwrap();
+    assert_eq!(
+        game.display_world().entity(door).unwrap().position,
+        [0.0, 0.0, 0.0]
+    );
+    game.session_mut().run("sim.start", &json!({})).unwrap();
+    let running = game
+        .session()
+        .current_world()
+        .entity(door)
+        .unwrap()
+        .position;
+    assert_eq!(running, [0.0, 0.0, 0.0]);
+    assert_eq!(game.display_world().entity(door).unwrap().position, running);
+}
+
 /// The window hands the simulation's body of each character over for the picture, as the
 /// display has it: walking north is a velocity, the run and a crouch are handed over as the
 /// input and the interpolated posture have them, and a turn of the view is a turn rate over

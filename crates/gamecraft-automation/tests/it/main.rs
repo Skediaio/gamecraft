@@ -14,6 +14,7 @@ mod common;
 mod controls;
 mod decals;
 mod docs;
+mod door_picture;
 mod far_levels;
 mod files;
 #[path = "../geotiff/fixtures.rs"]
