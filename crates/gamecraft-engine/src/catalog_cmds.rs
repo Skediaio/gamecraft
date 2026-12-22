@@ -1995,6 +1995,26 @@ const VEHICLE_FIELDS: &[Field] = &[
          keep it. Written only when given.",
     ),
     field(
+        "tracks",
+        "{left: {wheels, length_m?, width_m?, sprocket_radius_m?, peak_friction?, shear_m?, \
+relaxation_length_m?}, right: {the same}}",
+        None,
+        "Two bands under its wheels, a tracked vehicle rather than one on tyres \
+(design/vehicle-dynamics.md, *Tracks*): `left` and `right`, each over `wheels`, the places of \
+its road wheels in `wheels`, 1 to 32 of them (a road wheel is on one band only and has no \
+tyre: it takes the grip of its band). `length_m` 0.2 to 20 (4) and `width_m` 0.05 to 2 (0.4), \
+the band on the ground, which puts the vehicle's weight over `2 x length x width` on the \
+ground, a third of what a tyre puts; `sprocket_radius_m` 0.02 to 2 (0.25): the sprocket's turn \
+lays the band over the ground; `peak_friction` 0.01 to 5 (0.8), the band's grip as a share of \
+what it carries; `shear_m` 0.0001 to 0.05 (0.002), how far the band slides before its grip is \
+whole; `relaxation_length_m` 0.01 to 5 (0.3), how far it rolls before its shear follows a new \
+slip. `steer` is then a skid steer, a speed difference between the bands: the inner band's \
+share of the engine falls as `1 - 2 x |steer|`, undriven at half a steer and driven backwards \
+from there, so that at full steer the vehicle pivots about its centre; the brakes act on the \
+sprockets. vehicle.inspect reads each band (`bands`). Left out: the wheels are on tyres. \
+Written only when given.",
+    ),
+    field(
         "zones",
         "[{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
 health?, capacity_l?, leak_l_per_s?}]",
@@ -2782,8 +2802,9 @@ type Example = fn() -> Value;
 
 /// More examples of a component, by kind: for one whose fields exclude one another, so
 /// that no single valid example shows them all (a treatment's effect belongs to its kind, a
-/// prism's outline and height to its kind), one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
-/// component that has none.
+/// prism's outline and height to its kind), one of each; and for a vehicle, whose `tracks`
+/// block makes another machine of it than the car on tyres its example shows. Listed by
+/// `component.list` as `examples`, after `example`; nothing for a component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
     // A bucket's capacity and dump angle are not a blade's, whose kind is written: one
     // example of each; and a body's tail is neither's.
@@ -2843,6 +2864,38 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
             || json!({"type": "joint", "kind": "revolute", "axis": [0.0, 0.0, 1.0], "actuator": {"speed_dps": 30, "max_torque_nm": 6000, "accel_dps2": 20}}),
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
         ],
+    ),
+    // A tracked machine rides two bands: its road wheels are wheels without tyres, each on one
+    // band, and it steers by a speed difference between the bands. The example is a car on
+    // tyres; this one thirty tonnes on two bands of 4.2 x 0.5 m.
+    (
+        "vehicle",
+        &[|| {
+            let wheel = |x: f64, z: f64| json!({"position": [x, 0.0, z], "drive": true});
+            json!({
+                "type": "vehicle",
+                "wheels": [
+                    wheel(-1.25, -1.68),
+                    wheel(-1.25, -0.84),
+                    wheel(-1.25, 0.0),
+                    wheel(-1.25, 0.84),
+                    wheel(-1.25, 1.68),
+                    wheel(1.25, -1.68),
+                    wheel(1.25, -0.84),
+                    wheel(1.25, 0.0),
+                    wheel(1.25, 0.84),
+                    wheel(1.25, 1.68)
+                ],
+                "engine_force_n": 176000,
+                "brake_force_n": 235000,
+                "tracks": {
+                    "left": {"wheels": [0, 1, 2, 3, 4], "length_m": 4.2, "width_m": 0.5,
+                             "sprocket_radius_m": 0.3},
+                    "right": {"wheels": [5, 6, 7, 8, 9], "length_m": 4.2, "width_m": 0.5,
+                              "sprocket_radius_m": 0.3}
+                }
+            })
+        }],
     ),
     // A water is an area or a river: the example shows an area, this one a river that cuts its
     // bed a metre deep into the ground.

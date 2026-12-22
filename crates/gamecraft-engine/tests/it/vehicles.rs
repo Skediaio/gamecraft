@@ -272,6 +272,7 @@ fn the_catalog_documents_the_vehicle() {
             "drivetrain",
             "brakes",
             "steering",
+            "tracks",
             "zones",
             "sound"
         ]
@@ -312,6 +313,39 @@ fn the_catalog_documents_the_vehicle() {
         &json!({"position": [0, 0, 0], "components": components}),
     )
     .unwrap_or_else(|e| panic!("{}: {e}", vehicle["example"]));
+    // The further example is a tracked machine, `tracks` being a field the example above
+    // leaves out: a component entity.add accepts too, on a body of its own weight, and one
+    // entity.set_component puts on an entity in place of the vehicle it had.
+    let tracked = vehicle["examples"][0].clone();
+    assert_eq!(tracked["tracks"]["left"]["wheels"][0], 0, "{tracked}");
+    let mut s = Session::new(gamecraft_engine::example_world());
+    let answer = s
+        .run(
+            "entity.add",
+            &json!({"name": "Tracked", "position": [0, 0, 0], "components": [
+                {"type": "shape", "kind": "box"},
+                {"type": "body", "mass_kg": 30000},
+                tracked
+            ]}),
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", vehicle["examples"][0]));
+    let id = answer["id"].as_u64().unwrap();
+    let mut with = tracked.clone();
+    with["tracks"]["left"]["shear_m"] = json!(0.003);
+    s.run(
+        "entity.set_component",
+        &json!({"id": id, "component": with}),
+    )
+    .unwrap();
+    let read = s.run("entity.get", &json!({"id": id})).unwrap();
+    let vehicle_read = read["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "vehicle")
+        .unwrap();
+    assert_eq!(vehicle_read["tracks"]["left"]["shear_m"], 0.003, "{read}");
+    assert_eq!(vehicle_read["tracks"]["right"]["wheels"][4], 9, "{read}");
 }
 
 #[test]
