@@ -15165,6 +15165,498 @@ pub fn tool_dig(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the dump-body scene.
+const DUMP_BODY_SEED: u64 = 0x4455_4D50_424F_4431;
+/// The dump-body scene's ground, metres, and its cell: room for the truck's 20 m and the
+/// two digs, at the cells of the tool dig.
+const DUMP_BODY_SIZE_M: f64 = 64.0;
+const DUMP_BODY_CELL_M: f64 = 0.25;
+/// Where the truck's chassis stands to be loaded: its body under the bucket's opening once
+/// the ring has swung to [`OVER_THE_TRUCK_DEG`] with the arm raised, its tail clear of the
+/// undercarriage; facing -z, away from the excavator.
+const TRUCK_AT: [f64; 3] = [0.0, 0.8, -6.1];
+/// The truck's bed, 2.4 by 5.6 m, and its tail: the line the load leaves through.
+const TRUCK_BED: [f64; 3] = [2.4, 0.2, 5.6];
+const TRUCK_TAIL: [[f64; 3]; 2] = [[-1.2, 0.1, 2.8], [1.2, 0.1, 2.8]];
+/// What the truck's body holds, cubic metres: two bucketfuls and more.
+const TRUCK_BODY_CAPACITY_M3: f64 = 4.0;
+/// The ring's angle over the ground the first dig left untouched, degrees, and over the truck.
+const SECOND_DIG_DEG: f64 = -30.0;
+const OVER_THE_TRUCK_DEG: f64 = 90.0;
+/// How far the truck drives off, metres, within what; four and a quarter seconds of full
+/// throttle first (19.6 m with the load, before the brakes).
+const DRIVE_M: f64 = 20.0;
+const DRIVE_WITHIN_M: f64 = 3.0;
+const DRIVE_THROTTLE_TICKS: u64 = 255;
+/// The body's tip, degrees: past the body's 35 the load leaves through the tail.
+const TIP_DEG: f64 = 50.0;
+
+/// The truck of the dump-body scene: a chassis of 6 t on four wheels, and a body that
+/// carries soil (`design/soil.md`, *Bodies that carry*), a plate hinged at its tail to the
+/// chassis and tipped by an actuator of hydraulics. The chassis at `at`, facing -z.
+fn truck(world: &mut World, at: [f64; 3]) -> Result<(EntityId, EntityId), String> {
+    let front = |x: f64| Wheel {
+        steer: true,
+        radius_m: 0.5,
+        ..Wheel::at([x, 0.0, -1.6])
+    };
+    let rear = |x: f64| Wheel {
+        drive: true,
+        radius_m: 0.5,
+        ..Wheel::at([x, 0.0, 1.6])
+    };
+    let mut vehicle = Vehicle::on(vec![front(-1.0), front(1.0), rear(-1.0), rear(1.0)]);
+    vehicle.engine_force_n = 15_000.0;
+    vehicle.brake_force_n = 40_000.0;
+    let chassis = machine_part(
+        world,
+        "TruckChassis",
+        [2.4, 0.8, 5.0],
+        at,
+        6000.0,
+        Vec::new(),
+    )?;
+    world
+        .entity_mut(chassis)
+        .ok_or_else(|| "the truck's chassis is not in the world".to_owned())?
+        .set_component(Component::Vehicle(vehicle));
+    let mut tool = Tool::body(TRUCK_TAIL);
+    tool.capacity_m3 = Some(TRUCK_BODY_CAPACITY_M3);
+    let bed = machine_part(
+        world,
+        "TruckBed",
+        TRUCK_BED,
+        [at[0], at[1] + 0.8, at[2] + 0.6],
+        800.0,
+        vec![Joint {
+            anchor: [0.0, 0.1, 2.75],
+            other_anchor: Some([0.0, 0.9, 3.35]),
+            ..Joint::to_entity(
+                JointKind::Revolute(Revolute {
+                    axis: [1.0, 0.0, 0.0],
+                    limits_deg: Some([0.0, 60.0]),
+                    motor: None,
+                    actuator: Some(RotaryActuator {
+                        speed_dps: 15.0,
+                        max_torque_nm: 200_000.0,
+                        accel_dps2: None,
+                    }),
+                }),
+                chassis,
+            )
+        }],
+    )?;
+    let bed_entity = world
+        .entity_mut(bed)
+        .ok_or_else(|| "the truck's bed is not in the world".to_owned())?;
+    bed_entity.set_component(Component::Tool(tool));
+    Ok((chassis, bed))
+}
+
+/// The dump body (`dump-body`, 2026-12-21; `docs/design/soil.md`, *Bodies that carry*): the
+/// tool dig's excavator loads a truck with two bucketfuls; the truck drives 20 m off and
+/// tips its load out behind itself, on ground of loose sand at cells of 25 cm.
+///
+/// - The first dig is the tool dig's, at the ring's 0; the arm lifts, the ring swings 90
+///   degrees over the truck and the bucket opens over the truck's body: what it lets go the
+///   body takes, whole, and nothing reaches the ground.
+/// - The ring swings back to -30, over ground the first dig left untouched, and the arm digs
+///   a second bucketful there the same way; it is dumped over the truck the same way. The
+///   truck's assembly weighs both loads.
+/// - The ring returns home, the truck drives off at full throttle for four and a quarter
+///   seconds and brakes: 19.6 m, with its load.
+/// - The body's hinge tips the body to 50 degrees: past 35 the load leaves through the tail
+///   over a second, and the ground gains what the body held: the heap's volume is what was
+///   loaded. The layer's cut and fill balance: nothing is held anywhere.
+///
+/// The hash at every second, after each order and at each end; the laden truck, the stop
+/// and the heap are hashed under names of their own. This is the oracle that a body's
+/// receiving and tipping give the same bits on every target.
+pub fn dump_body(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("dump-body", DUMP_BODY_SEED);
+    world.physics = Some(Layers {
+        layers: vec![MACHINE_LAYER.to_owned()],
+        ..Layers::default()
+    });
+    world.terrain = Some(Terrain {
+        size_m: DUMP_BODY_SIZE_M,
+        cell_m: DUMP_BODY_CELL_M,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        layers: vec![TerrainLayer {
+            name: "sand".into(),
+            color: [0.76, 0.68, 0.5],
+            roughness: 0.9,
+            material: None,
+            made_of: None,
+        }]
+        .into(),
+        paint_rules: Vec::new().into(),
+        edits: Vec::new().into(),
+        material: None,
+    });
+    world.soils.insert(
+        "sand".into(),
+        SoilEntry {
+            density_kg_m3: Some(1600.0),
+            repose_deg: Some(32.0),
+            cut_resistance_mpa: Some(LOOSE_SAND_MPA),
+            layer: Some("sand".into()),
+        },
+    );
+    let [slew, upper, boom, stick, bucket] = digger(&mut world)?;
+    let (truck, bed) = truck(&mut world, TRUCK_AT)?;
+    world
+        .validate()
+        .map_err(|e| format!("the dump-body scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let actuator = |play: &mut Play<'_>, part: EntityId| -> Result<Value, String> {
+        let answer = run(&mut play.session, "joint.inspect", &json!({"entity": part}))?;
+        answer
+            .get("actuator")
+            .cloned()
+            .ok_or_else(|| format!("`joint.inspect` shows no actuator: {answer}"))
+    };
+    let close = |got: f64, want: f64, within: f64, what: &str| {
+        if (got - want).abs() > within {
+            return Err(format!("{what}: {got}, not {want} within {within}"));
+        }
+        Ok(())
+    };
+    let stalled = |actuator: &Value| -> Result<bool, String> {
+        actuator
+            .get("stalled")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("no `stalled` in {actuator}"))
+    };
+    // Orders an actuator of the excavator to `deg`, steps `ticks`, and wants it there.
+    let swing = |play: &mut Play<'_>,
+                 part: EntityId,
+                 deg: f64,
+                 ticks: u64,
+                 what: &str|
+     -> Result<(), String> {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": slew, "targets": {part.to_string(): deg}}),
+        )?;
+        play.mark(what)?;
+        play.step(ticks)?;
+        let a = actuator(play, part)?;
+        close(number(&a, "position_deg")?, deg, 5.0, what)?;
+        if stalled(&a)? {
+            return Err(format!("{what} stalled: {a}"));
+        }
+        Ok(())
+    };
+    let tool = |play: &mut Play<'_>, entity: EntityId| -> Result<Value, String> {
+        run(
+            play.session_mut(),
+            "tool.inspect",
+            &json!({"entity": entity}),
+        )
+    };
+    let load_of = |play: &mut Play<'_>, entity: EntityId| -> Result<f64, String> {
+        number(&tool(play, entity)?, "load_m3")
+    };
+    let volumes = |play: &mut Play<'_>| -> Result<(f64, f64), String> {
+        let answer = run(play.session_mut(), "soil.inspect", &json!({}))?;
+        Ok((number(&answer, "cut_m3")?, number(&answer, "fill_m3")?))
+    };
+    // What the truck hangs together with weighs, its body and load with it.
+    let mass_of = |play: &mut Play<'_>| -> Result<f64, String> {
+        let read = run(
+            play.session_mut(),
+            "body.assembly",
+            &json!({"entity": truck.to_string()}),
+        )?;
+        let assembly = read
+            .get("assembly")
+            .ok_or_else(|| format!("no `assembly` in {read}"))?;
+        number(assembly, "mass_kg")
+    };
+    let empty_kg = mass_of(&mut play)?;
+
+    // One bucketful: the arm comes down over fresh ground where the ring stands, digs as the
+    // tool dig does, lifts, swings to the truck and opens over its body, which takes it.
+    let bucketful = |play: &mut Play<'_>, ring_deg: f64, again: bool| -> Result<(), String> {
+        let said = |what: &str| -> String {
+            if again {
+                format!("{what} again")
+            } else {
+                what.to_owned()
+            }
+        };
+        let ring_at = number(&actuator(play, upper)?, "position_deg")?;
+        if (ring_at - ring_deg).abs() > 0.5 {
+            swing(play, upper, ring_deg, 660, &said("ring to the dig"))?;
+        }
+        let (cut0, fill0) = volumes(play)?;
+        // After a dump the bucket hangs open: it closes before the arm comes down, with the
+        // stick where the dig left it.
+        let opened = number(&actuator(play, bucket)?, "position_deg")?;
+        if opened > 1.0 {
+            swing(play, bucket, 0.0, 300, &said("bucket closing"))?;
+        }
+        let stick_at = number(&actuator(play, stick)?, "position_deg")?;
+        if stick_at < 59.0 {
+            swing(play, stick, 60.0, 300, "stick in")?;
+        }
+        swing(play, boom, -30.0, 240, &said("boom down"))?;
+        let (cut, fill) = volumes(play)?;
+        if (cut - cut0).abs() > 1e-9 || (fill - fill0).abs() > 1e-9 {
+            return Err(format!(
+                "the arm's way down moved ground: {cut} cut and {fill} set down, from {cut0} and {fill0}"
+            ));
+        }
+        run(
+            play.session_mut(),
+            "sim.input",
+            &json!({"entity": slew, "targets": {bucket.to_string(): -90}}),
+        )?;
+        play.mark(&said("bucket curling"))?;
+        let mut cut = 0.0;
+        let mut carried = 0.0;
+        let mut pushed = 0.0;
+        let mut stalled_ticks = 0;
+        for _ in 0..360 {
+            play.step(1)?;
+            let read = tool(play, bucket)?;
+            let tick_cut = number(&read, "cut_m3")?;
+            let tick_carried = number(&read, "carried_m3")?;
+            let tick_pushed = number(&read, "pushed_m3")?;
+            if (tick_cut - tick_carried - tick_pushed).abs() > 1e-9 {
+                return Err(format!("a tick's cut is not kept: {read}"));
+            }
+            cut += tick_cut;
+            carried += tick_carried;
+            pushed += tick_pushed;
+            match read.get("stalled").and_then(Value::as_bool) {
+                Some(true) => stalled_ticks += 1,
+                Some(false) => {}
+                None => return Err(format!("no `stalled` in {read}")),
+            }
+        }
+        if stalled_ticks != 0 {
+            return Err(format!("the bucket was stalled on {stalled_ticks} ticks"));
+        }
+        let full = tool(play, bucket)?;
+        let load = number(&full, "load_m3")?;
+        if (load - DIG_BUCKET_CAPACITY_M3).abs() > 1e-9
+            || (load - carried).abs() > 1e-9
+            || pushed > 1.5
+        {
+            return Err(format!(
+                "the bucket holds {load} m³ after the dig, {carried} carried of {cut} cut and {pushed} pushed: {full}"
+            ));
+        }
+        play.mark(&said("bucket full"))?;
+        // (Under a load the boom comes to rest a few degrees past its target the second
+        // time: 34.5 for 30, where the tool dig's first lift is within a degree.)
+        swing(play, boom, 30.0, 360, &said("boom lifting"))?;
+        let lifted = load_of(play, bucket)?;
+        if (lifted - load).abs() > 1e-12 {
+            return Err(format!(
+                "the lift lost or found soil: {load} dug, {lifted} lifted"
+            ));
+        }
+        play.mark(&said("arm raised"))?;
+        swing(play, upper, OVER_THE_TRUCK_DEG, 600, &said("ring swinging"))?;
+        let swung = load_of(play, bucket)?;
+        if (swung - lifted).abs() > 1e-12 {
+            return Err(format!(
+                "the swing spilled soil: {lifted} lifted, {swung} swung"
+            ));
+        }
+        play.mark(&said("ring over the truck"))?;
+        run(
+            play.session_mut(),
+            "sim.input",
+            &json!({"entity": slew, "targets": {bucket.to_string(): 80}}),
+        )?;
+        play.mark(&said("bucket opening"))?;
+        let mut dumped = 0.0;
+        let mut received = 0.0;
+        let mut let_go: Option<(f64, f64)> = None;
+        let before = load_of(play, bed)?;
+        for _ in 0..480 {
+            play.step(1)?;
+            let read = tool(play, bucket)?;
+            let tick_dumped = number(&read, "dumped_m3")?;
+            if tick_dumped > 0.0 && let_go.is_none() {
+                let at = run(play.session_mut(), "entity.get", &json!({"id": bucket}))?;
+                let_go = at.get("position").and_then(Value::as_array).and_then(|at| {
+                    Some((
+                        at.first().and_then(Value::as_f64)?,
+                        at.get(2).and_then(Value::as_f64)?,
+                    ))
+                });
+            }
+            dumped += tick_dumped;
+            received += number(&tool(play, bed)?, "received_m3").unwrap_or(0.0);
+        }
+        let Some((x, z)) = let_go else {
+            return Err("the bucket never let its load go".to_owned());
+        };
+        let now = load_of(play, bed)?;
+        let left = load_of(play, bucket)?;
+        if (dumped - swung).abs() > 1e-12
+            || left != 0.0
+            || (received - swung).abs() > 1e-9
+            || (now - before - swung).abs() > 1e-9
+        {
+            return Err(format!(
+                "the bucket let {dumped} go of {swung} at [{x}, {z}] and holds {left}; the body \
+                 took {received}, from {before} to {now}"
+            ));
+        }
+        play.mark(&said("load received"))?;
+        Ok(())
+    };
+    bucketful(&mut play, 0.0, false)?;
+    bucketful(&mut play, SECOND_DIG_DEG, true)?;
+
+    let loaded = 2.0 * DIG_BUCKET_CAPACITY_M3;
+    let held = load_of(&mut play, bed)?;
+    if (held - loaded).abs() > 1e-9 {
+        return Err(format!(
+            "the body holds {held} after two bucketfuls, not {loaded}"
+        ));
+    }
+    let laden_kg = mass_of(&mut play)?;
+    // The loads' mass, less a tenth for what the assembly's reading rounds.
+    if laden_kg < empty_kg + 0.9 * loaded * 1_600.0 {
+        return Err(format!(
+            "the truck does not feel its load: {laden_kg} kg laden, {empty_kg} kg empty"
+        ));
+    }
+    let (cut_before, fill_before) = volumes(&mut play)?;
+    if (cut_before - fill_before - loaded).abs() > 1e-9 {
+        return Err(format!(
+            "the ground does not balance: {cut_before} cut, {fill_before} set down, {loaded} held"
+        ));
+    }
+    play.note(
+        "the truck laden",
+        &format!("{held}{laden_kg}{empty_kg}{cut_before}{fill_before}"),
+    );
+
+    // The ring returns home, clear of the truck, which drives off at full throttle for four
+    // seconds and brakes: about 20 m, with its load.
+    swing(&mut play, upper, 0.0, 600, "ring home")?;
+    let started = run(&mut play.session, "entity.get", &json!({"id": truck}))?;
+    let z0 = started
+        .get("position")
+        .and_then(Value::as_array)
+        .and_then(|at| at.get(2))
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("no `position` in {started}"))?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": truck, "throttle": 1.0, "brake": 0.0, "steer": 0.0}),
+    )?;
+    play.mark("driving")?;
+    play.step(DRIVE_THROTTLE_TICKS)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": truck, "throttle": 0.0, "brake": 1.0, "steer": 0.0}),
+    )?;
+    play.mark("braking")?;
+    play.step(300)?;
+    let stopped = run(
+        &mut play.session,
+        "vehicle.inspect",
+        &json!({"entity": truck}),
+    )?;
+    close(
+        number(&stopped, "speed_mps")?,
+        0.0,
+        0.05,
+        "the truck's speed after the brakes",
+    )?;
+    let ended = run(&mut play.session, "entity.get", &json!({"id": truck}))?;
+    let z1 = ended
+        .get("position")
+        .and_then(Value::as_array)
+        .and_then(|at| at.get(2))
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("no `position` in {ended}"))?;
+    let drove = (z1 - z0).abs();
+    if (drove - DRIVE_M).abs() > DRIVE_WITHIN_M {
+        return Err(format!("the truck drove {drove} m, not about {DRIVE_M}"));
+    }
+    let held = load_of(&mut play, bed)?;
+    if (held - loaded).abs() > 1e-9 {
+        return Err(format!(
+            "the drive spilled soil: {loaded} loaded, {held} held"
+        ));
+    }
+    play.note("the truck stopped", &format!("{drove}{stopped}"));
+
+    // The body tips to 50 degrees: past 35 the load leaves through the tail, over a second.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": truck, "targets": {bed.to_string(): TIP_DEG}}),
+    )?;
+    play.mark("tipping")?;
+    let mut tipped = 0.0;
+    let mut let_go: Option<f64> = None;
+    let mut ticks_letting = 0_u64;
+    for _ in 0..360 {
+        play.step(1)?;
+        let read = tool(&mut play, bed)?;
+        let tick = number(&read, "dumped_m3")?;
+        if tick > 0.0 {
+            let_go.get_or_insert_with(|| number(&read, "tilt_deg").unwrap_or(f64::NAN));
+            ticks_letting += 1;
+        }
+        tipped += tick;
+        if let_go.is_some() && tick == 0.0 {
+            break;
+        }
+    }
+    // (The bed comes to rest a degree and a half short of its order: for the actuators'
+    // owner, as the stick's 7 is.)
+    let tilted = actuator(&mut play, bed)?;
+    close(number(&tilted, "position_deg")?, TIP_DEG, 2.5, "the body")?;
+    let Some(at_deg) = let_go else {
+        return Err("the body never let its load go".to_owned());
+    };
+    let left = load_of(&mut play, bed)?;
+    if (tipped - loaded).abs() > 1e-9 || left != 0.0 || !(35.0..=37.0).contains(&at_deg) {
+        return Err(format!(
+            "the body tipped {tipped} of {loaded} at {at_deg} degrees over {ticks_letting} ticks, and holds {left}"
+        ));
+    }
+    play.mark("load tipped")?;
+    play.step(240)?;
+    let (cut_after, fill_after) = volumes(&mut play)?;
+    if (fill_after - fill_before - loaded).abs() > 1e-9 || (cut_after - fill_after).abs() > 1e-9 {
+        return Err(format!(
+            "the heap is {fill_after} less {fill_before} set down for {loaded} tipped; {cut_after} cut"
+        ));
+    }
+    // The heap: a strip from half a metre beyond the tail, which hung 3.4 m behind the
+    // chassis where it stopped.
+    let heap = run(
+        &mut play.session,
+        "query.soil",
+        &json!({"x": TRUCK_AT[0], "z": z1 + 3.4 + 1.0}),
+    )?;
+    if number(&heap, "fill_m")? < 0.1 {
+        return Err(format!("no heap behind the truck: {heap}"));
+    }
+    play.note(
+        "the heap behind the truck",
+        &format!("{heap}{tipped}{at_deg}"),
+    );
+    play.mark("heap settled")?;
+    Ok(())
+}
+
 /// The seed of the handbrake-turn scene.
 const HANDBRAKE_TURN_SEED: u64 = 0x4842_5455_524E_3031;
 /// Ticks of the handbrake-turn scene: fourteen seconds.

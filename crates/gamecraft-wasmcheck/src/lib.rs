@@ -668,6 +668,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "felling-and-breaking",
         run: scenarios::felling_and_breaking,
     },
+    Scenario {
+        name: "dump-body",
+        run: scenarios::dump_body,
+    },
 ];
 
 /// Plays one scenario.

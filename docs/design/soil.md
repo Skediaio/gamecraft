@@ -454,13 +454,15 @@ ends of a straight line in the entity's own frame (0.05 to 16 m apart; for a 1 m
 edge runs along the front of its bottom, `[[-0.5, 0, -0.5], [0.5, 0, -0.5]]`), and what it
 does with the ground it meets. A `bucket` keeps what it cuts as its `load`, up to
 `capacity_m3` (1 m³ left out, at most 1e4), and lets it go once it tilts past `dump_deg` (100
-left out: the angle between its own up and the world's); a `blade` keeps nothing. Every field
-has a default, a unit, bounds and an error that names it; a world holds at most `MAX_TOOLS`
-(1024) tools. The mechanism is general: any pack's bucket, blade or ripper is an edge, a kind
-and two numbers.
+left out: the angle between its own up and the world's); a `blade` keeps nothing; a `body`
+cuts nothing and carries what is dumped over it (*Bodies that carry*, below, since
+2026-12-21). Every field has a default, a unit, bounds and an error that names it; a world
+holds at most `MAX_TOOLS` (1024) tools. The mechanism is general: any pack's bucket, blade,
+ripper, dumper bed or wagon is an edge, a kind and two numbers.
 
 The running world's side is `gamecraft-sim`'s `tools` (`design/physics.md`, *Tools on
-bodies*). Each tick, before the physics steps, for every tool in id order:
+bodies*). Each tick, before the physics steps, for every bucket and blade in id order, then
+for every body in id order (*Bodies that carry*):
 
 - **Who moves the edge.** While a drive of the chain the body hangs from goes somewhere (an
   actuator with an axis, or with a target further than half a degree or 5 mm from where its
@@ -559,6 +561,65 @@ its target by up to 25° and, with the boom, swings 7° short on its own: for th
 owner. Cohesion, layers of ground, compaction and water
 stay below.
 
+## Bodies that carry
+
+*Decided 2026-12-21, step 2c.* A **body** is the third kind of a `tool` (`kind: body`): the
+same component, the same `load`, and it differs from a bucket only in that it cuts nothing.
+A bucket and a truck's bed both hold soil up to `capacity_m3` and let it go past `dump_deg`
+through their `edge`; the bucket's edge cuts the ground and is the lip of its opening, the
+body's edge is its **tail**, the line its load leaves through. A component of its own was not
+made: a body is weighed as a bucket is (`Physics::weigh`), written and read by the same
+commands (`tool.add`, `tool.set`, `tool.remove`, `tool.inspect`, `sim.state`), and a pack's
+dumper bed, wagon or hopper is an edge, a capacity and an angle. The body needs a `shape`: its
+box, on the ground's plane, is the footprint soil can land in.
+
+- **Receiving.** When a bucket lets its load go, the point under its opening (the bucket's own
+  place on the ground's plane) that lies in a body's footprint whose base is below the bucket
+  is a dump into that body: up to its room the volume goes into the body's `load` (the
+  bucket's soil, and the mass the bucket's load weighed for that share: what a cubic metre
+  weighed in the bucket weighs the same in the body), and what the body cannot hold falls to
+  the ground beyond its tail, a disc clear of the tailgate by `TOOL_DUMP_GAP_M` (0.5 m) and of
+  the body's footprint. Without a body under it the heap lies under the opening, as before.
+  The body's `received_m3`, in `tool.inspect` and `sim.state` only while it took any, is what
+  it took in the last tick.
+- **Tipping.** The load leaves when the body tilts past `dump_deg` (35 left out: about the
+  angle of repose, at which soil slides) **with the tail the low side**: the tail's midpoint
+  below the body's base, as a bed hinged at its tail stands once its front rises. Then
+  `load / 60` leaves every tick (`TOOL_BODY_DUMP_TICKS`: a full load in a second, and a dump
+  once begun goes on at the rate it began with), into a strip `TOOL_DUMP_STRIP_M` (1 m) deep
+  from `TOOL_DUMP_GAP_M` beyond the tail and as wide as the tail and a cell: not one point.
+  Tipped the other way round, the load stays. The hinge and the actuator are hydraulics'
+  (`design/physics.md`, *Actuators*): a `Revolute` about the tail with limits `[0, 60]` and an
+  actuator, ordered by `sim.input`'s `targets`.
+- **Weighing.** The body's rigid body weighs its load from the tick it takes it
+  (`Physics::weigh`): a truck of 6.8 t with 1.2 m³ of sand (1920 kg) sits more than 2 cm lower
+  on its springs and covers less than 0.9 of the empty truck's distance in the same four
+  seconds at the same throttle.
+- **Order.** The buckets and blades step in id order, then the bodies: what a bucket lets go
+  over a body is in the body's load, and in its reading, in the same tick. A world without a
+  body steps as it did.
+- **Conserved at every tick.** What the bucket let go is what the body took and what fell
+  beside it; what the body tipped is what the ground gained. The layer's cut less its fill is
+  what is held, in buckets and in bodies, at every tick of the `dump-body` scene.
+
+**Oracles** (`gamecraft-sim`'s `tests/it/dump_body.rs`, loose sand at cells of 25 cm): a
+bucket that dumps 0.3 m³ over a body fills it and nothing reaches the ground (the body's
+assembly of 800 kg weighs 480 more); beyond its capacity the rest falls behind the tail, and a
+dump beside the body stays on the ground; a bed hinged at its tail and ordered to 50 lets go
+between 35.0 and 36.5°, at most a sixtieth of its load a tick, for exactly 60 ticks, into a
+strip of eight samples and more with an apex under 1.5 m, and weighs 800 kg again; with the
+tail the high side the load stays. The `dump-body` scene of `gamecraft-wasmcheck`: the tool
+dig's excavator digs two bucketfuls at two places and dumps both over a truck's body, which
+takes them whole; the truck weighs 1920 kg more, drives 20 m off with its load and tips it out
+behind itself in a strip: the ground gains what was loaded, the body is empty, the layer
+balances, and the hashes are pinned and compared with wasm.
+
+**Not here yet.** A body's load is one soil. Nothing spills on a slope, in a turn or over a
+bump: a body's load leaves only past its tip angle. The heap behind a tipped body has the
+slump's shape, not the one a moving tailgate would make. A bed's walls are not modelled: a
+body is a plate with a capacity, and a dump anywhere over its footprint lands in it; what it
+cannot hold falls in one disc, not where it overflowed.
+
 ## Oracles
 
 - **Conservation.** A take's `volume_m3` is the volume the layer lost; the load's is the same
@@ -592,6 +653,9 @@ stay below.
   held to a quarter of the road by a metre of `earth` and stopped by a metre of `sand`. The
   wasmcheck scene `vehicle-loose-soil` (the heap made by `soil.put`) pins the same natively
   and in wasm.
+- **A body's load.** What a bucket dumps over a body is the body's and what fell beside it;
+  what a tipped body lets go is what the ground gained; the layer's cut less its fill is what
+  is held, at every tick (`gamecraft-sim`'s `dump_body`, `gamecraft-wasmcheck`'s `dump-body`).
 
 ## What is not here yet
 

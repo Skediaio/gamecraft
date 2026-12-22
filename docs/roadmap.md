@@ -2968,6 +2968,11 @@ Later examples, each for what the first five do not test (the order follows the 
        the `tool-dig` scene (the excavator digs a bucket of sand, swings and dumps it) hashes
        alike natively and as wasm. Not yet: a load of more than one soil, teeth and wear, and
        the stick's overshoot under a laden bucket (the actuators' owner).
+       **Part c done 2026-12-21** (`design/soil.md`, *Bodies that carry*): the third kind of
+       tool, a body, holds what a bucket dumps over it and tips it out through its tail past
+       its angle, and weighs it, so a laden truck sits lower and accelerates less; the
+       `dump-body` scene loads a truck with two bucketfuls, drives it 20 m off and tips a
+       heap, hashed alike natively and as wasm.
     3. ~~**Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil
        behaves.~~ Done 2026-12-20 (`design/run-water.md`): a layer of storage cells over the

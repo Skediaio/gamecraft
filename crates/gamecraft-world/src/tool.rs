@@ -1,20 +1,23 @@
-//! A tool: the cutting edge a rigid body digs ground with (`docs/design/soil.md`, *Tools*).
+//! A tool: the cutting edge a rigid body digs ground with, or the tail a body lets its load
+//! out through (`docs/design/soil.md`, *Tools* and *Bodies that carry*).
 //!
-//! A `tool` component says where the edge of a bucket or a blade is, in the entity's own
-//! frame, and what the tool does with the ground it meets. The simulation reads it every tick
-//! the tool moves (`gamecraft_sim`'s `tools`): the edge's way below the ground is cut, a
+//! A `tool` component says where the edge of a bucket, a blade or a body is, in the entity's
+//! own frame, and what the tool does with the ground it meets. The simulation reads it every
+//! tick the tool moves (`gamecraft_sim`'s `tools`): the edge's way below the ground is cut, a
 //! bucket keeps what it cuts as its `load` ([`crate::SoilLoad`]) up to its capacity and dumps
-//! it when it tilts past its dump angle, and a blade sets what it cuts down ahead of itself.
-//! Nothing else reads a tool in this step.
+//! it when it tilts past its dump angle, a blade sets what it cuts down ahead of itself, and a
+//! body cuts nothing: it holds what is set down over it, up to its capacity, and tips it out
+//! through its tail past its tip angle. Nothing else reads a tool in this step.
 
 use crate::error::{Ctx, WorldError};
 use crate::limits::{
-    MAX_COORDINATE_M, TOOL_CAPACITY_DEFAULT_M3, TOOL_CAPACITY_MAX_M3, TOOL_DUMP_DEG_DEFAULT,
-    TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M, TOOL_EDGE_MIN_M,
+    MAX_COORDINATE_M, TOOL_BODY_TIP_DEG_DEFAULT, TOOL_CAPACITY_DEFAULT_M3, TOOL_CAPACITY_MAX_M3,
+    TOOL_DUMP_DEG_DEFAULT, TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M, TOOL_EDGE_MIN_M,
 };
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// What a tool does with the ground it cuts.
+/// What a tool does with the ground it meets, or with what is set down over it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolKind {
@@ -23,50 +26,73 @@ pub enum ToolKind {
     Bucket,
     /// Holds nothing: what it cuts is set down ahead of it, as a ridge.
     Blade,
+    /// Cuts nothing: a truck body, a bed or a wagon. It holds what a bucket dumps over it, up
+    /// to `capacity_m3`, and tips it out through its `edge` (its tail) once it tilts past
+    /// `dump_deg` with the tail down.
+    Body,
 }
 
 impl ToolKind {
     /// The kinds, as the parameters name them.
-    pub const NAMES: [&'static str; 2] = ["bucket", "blade"];
+    pub const NAMES: [&'static str; 3] = ["bucket", "blade", "body"];
 
     /// The name as in JSON.
     pub fn name(self) -> &'static str {
         match self {
             ToolKind::Bucket => "bucket",
             ToolKind::Blade => "blade",
+            ToolKind::Body => "body",
         }
     }
 
-    /// Whether it keeps what it cuts.
+    /// The kind a parameter names, in [`ToolKind::NAMES`]'s spelling; `None` for any other word.
+    pub fn named(word: &str) -> Option<ToolKind> {
+        Self::NAMES
+            .iter()
+            .zip([ToolKind::Bucket, ToolKind::Blade, ToolKind::Body])
+            .find_map(|(name, kind)| (*name == word).then_some(kind))
+    }
+
+    /// Whether it keeps a load: a bucket what it cuts, a body what is set down over it.
     pub fn holds(self) -> bool {
-        matches!(self, ToolKind::Bucket)
+        matches!(self, ToolKind::Bucket | ToolKind::Body)
+    }
+
+    /// Whether it cuts the ground under its edge.
+    pub fn cuts(self) -> bool {
+        matches!(self, ToolKind::Bucket | ToolKind::Blade)
+    }
+
+    /// The tilt it lets its load go past when its `dump_deg` is left out, degrees from
+    /// upright: a bucket's dump angle, or a body's tip angle.
+    pub fn default_dump_deg(self) -> f64 {
+        match self {
+            ToolKind::Body => TOOL_BODY_TIP_DEG_DEFAULT,
+            _ => TOOL_DUMP_DEG_DEFAULT,
+        }
     }
 }
 
-/// A bucket or a blade on the entity's rigid body: the `edge` is its cutting edge, the two
-/// ends of the straight line that meets the ground, in metres from the entity's base along
-/// its own axes. The tool digs in whichever direction the simulation moves it: the ground
-/// under the edge's way is cut down to the edge.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A bucket, a blade or a body on the entity's rigid body: the `edge` is its cutting edge or
+/// its tail, the two ends of the straight line that meets the ground, in metres from the
+/// entity's base along its own axes. A bucket or a blade digs in whichever direction the
+/// simulation moves it: the ground under the edge's way is cut down to the edge. A body's edge
+/// is the line its load leaves through, the low side when it tips.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tool {
-    /// `bucket` (the default) or `blade`.
-    #[serde(default, skip_serializing_if = "is_bucket")]
+    /// `bucket` (the default), `blade` or `body`.
     pub kind: ToolKind,
-    /// The cutting edge: `[a, b]`, each `[x, y, z]` in the entity's own frame. The two ends
-    /// are [`TOOL_EDGE_MIN_M`] to [`TOOL_EDGE_MAX_M`] apart.
+    /// The edge: `[a, b]`, each `[x, y, z]` in the entity's own frame. The two ends are
+    /// [`TOOL_EDGE_MIN_M`] to [`TOOL_EDGE_MAX_M`] apart.
     pub edge: [[f64; 3]; 2],
-    /// What a bucket holds, cubic metres, above 0 and at most [`TOOL_CAPACITY_MAX_M3`]; left
-    /// out, [`crate::limits::TOOL_CAPACITY_DEFAULT_M3`]. A blade holds nothing: give it none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// What a bucket or a body holds, cubic metres, above 0 and at most
+    /// [`TOOL_CAPACITY_MAX_M3`]; left out, [`crate::limits::TOOL_CAPACITY_DEFAULT_M3`]. A
+    /// blade holds nothing: give it none.
     pub capacity_m3: Option<f64>,
     /// How far a bucket tilts, in degrees between its own up and the world's, before it lets
-    /// its load go: above 0 and at most [`TOOL_DUMP_DEG_MAX`]. Left out,
-    /// [`TOOL_DUMP_DEG_DEFAULT`]. A blade sets down without tilting: give it none.
-    #[serde(
-        default = "default_dump_deg",
-        skip_serializing_if = "is_default_dump_deg"
-    )]
+    /// its load go, or how far a body tips before its load slides out through its tail: above
+    /// 0 and at most [`TOOL_DUMP_DEG_MAX`]. Left out, the kind's default ([`ToolKind::default_dump_deg`]).
+    /// A blade sets down without tilting: give it none.
     pub dump_deg: f64,
 }
 
@@ -74,12 +100,48 @@ fn is_bucket(kind: &ToolKind) -> bool {
     *kind == ToolKind::Bucket
 }
 
-fn default_dump_deg() -> f64 {
-    TOOL_DUMP_DEG_DEFAULT
+/// The document's form of a tool: every field but the edge may be left out; the kind's own
+/// defaults are filled in after it is read ([`Tool`]'s `Deserialize`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolDoc {
+    #[serde(default)]
+    kind: ToolKind,
+    edge: [[f64; 3]; 2],
+    #[serde(default)]
+    capacity_m3: Option<f64>,
+    #[serde(default)]
+    dump_deg: Option<f64>,
 }
 
-fn is_default_dump_deg(dump_deg: &f64) -> bool {
-    *dump_deg == TOOL_DUMP_DEG_DEFAULT
+impl Serialize for Tool {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // A bucket's kind, a default capacity and the kind's default angle are not written.
+        let mut map = serializer.serialize_map(None)?;
+        if !is_bucket(&self.kind) {
+            map.serialize_entry("kind", &self.kind)?;
+        }
+        map.serialize_entry("edge", &self.edge)?;
+        if let Some(capacity) = &self.capacity_m3 {
+            map.serialize_entry("capacity_m3", capacity)?;
+        }
+        if self.dump_deg != self.kind.default_dump_deg() {
+            map.serialize_entry("dump_deg", &self.dump_deg)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Tool {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let doc = ToolDoc::deserialize(deserializer)?;
+        Ok(Tool {
+            kind: doc.kind,
+            edge: doc.edge,
+            capacity_m3: doc.capacity_m3,
+            dump_deg: doc.dump_deg.unwrap_or_else(|| doc.kind.default_dump_deg()),
+        })
+    }
 }
 
 impl Tool {
@@ -103,6 +165,17 @@ impl Tool {
         }
     }
 
+    /// A body whose tail is `edge`: it holds what is set down over it and tips it out through
+    /// the tail past its tip angle.
+    pub fn body(edge: [[f64; 3]; 2]) -> Self {
+        Tool {
+            kind: ToolKind::Body,
+            edge,
+            capacity_m3: None,
+            dump_deg: TOOL_BODY_TIP_DEG_DEFAULT,
+        }
+    }
+
     /// The cutting edge's length, metres.
     pub fn length_m(&self) -> f64 {
         let d = [
@@ -113,17 +186,24 @@ impl Tool {
         (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
     }
 
-    /// What the tool holds, cubic metres: the bucket's capacity, 0 for a blade.
+    /// What the tool holds, cubic metres: a bucket's or a body's capacity, 0 for a blade.
     pub fn capacity_m3(&self) -> f64 {
         match self.kind {
-            ToolKind::Bucket => self.capacity_m3.unwrap_or(TOOL_CAPACITY_DEFAULT_M3),
+            ToolKind::Bucket | ToolKind::Body => {
+                self.capacity_m3.unwrap_or(TOOL_CAPACITY_DEFAULT_M3)
+            }
             ToolKind::Blade => 0.0,
         }
     }
 
-    /// Whether the tool keeps what it cuts.
+    /// Whether the tool keeps a load.
     pub fn holds(&self) -> bool {
         self.kind.holds()
+    }
+
+    /// Whether the tool cuts the ground under its edge.
+    pub fn cuts(&self) -> bool {
+        self.kind.cuts()
     }
 
     /// The edge, the capacity and the dump angle in range, and a kind given only its own
@@ -158,7 +238,8 @@ impl Tool {
                     "tool.capacity_m3",
                     capacity,
                     "a blade holds nothing: it sets down what it cuts ahead of it; leave \
-                     `capacity_m3` out, or make the tool a bucket (kind \"bucket\")",
+                     `capacity_m3` out, or make the tool a bucket or a body (kind \"bucket\" or \
+                     \"body\")",
                 ));
             }
             if !(capacity.is_finite() && capacity > 0.0 && capacity <= TOOL_CAPACITY_MAX_M3) {
@@ -167,17 +248,18 @@ impl Tool {
                     capacity,
                     format!(
                         "it must be a finite number above 0 and at most {TOOL_CAPACITY_MAX_M3} \
-                         cubic metres; left out, a bucket holds {TOOL_CAPACITY_DEFAULT_M3}"
+                         cubic metres; left out, a bucket or a body holds \
+                         {TOOL_CAPACITY_DEFAULT_M3}"
                     ),
                 ));
             }
         }
-        if !self.kind.holds() && !is_default_dump_deg(&self.dump_deg) {
+        if !self.kind.holds() && self.dump_deg != self.kind.default_dump_deg() {
             return Err(ctx.invalid(
                 "tool.dump_deg",
                 self.dump_deg,
                 "a blade sets down what it cuts without tilting: leave `dump_deg` out, or make \
-                 the tool a bucket (kind \"bucket\")",
+                 the tool a bucket or a body (kind \"bucket\" or \"body\")",
             ));
         }
         if !(self.dump_deg.is_finite() && self.dump_deg > 0.0 && self.dump_deg <= TOOL_DUMP_DEG_MAX)
@@ -187,7 +269,9 @@ impl Tool {
                 self.dump_deg,
                 format!(
                     "it must be a finite number above 0 and at most {TOOL_DUMP_DEG_MAX} degrees \
-                     (the tilt between the bucket's own up and the world's)"
+                     (the tilt between the tool's own up and the world's); left out, a bucket \
+                     dumps past {TOOL_DUMP_DEG_DEFAULT} and a body tips its load out past \
+                     {TOOL_BODY_TIP_DEG_DEFAULT}"
                 ),
             ));
         }

@@ -3,7 +3,9 @@
 //!
 //! A **tool** is data of the entity ([`gamecraft_world::Tool`]: its cutting edge in the
 //! entity's own frame, a bucket or a blade, what it holds and when it lets it go); this
-//! module is the running world's side of it. Each tick, before the physics steps, in id order:
+//! module is the running world's side of it. Each tick, before the physics steps, for the
+//! buckets and blades in id order and then for the bodies (a body is read after every bucket
+//! of the tick has let go):
 //!
 //! - **Who moves the edge.** The edge is where the entity's body has it. While a drive of
 //!   the chain it hangs from is going somewhere (an actuator with an axis or with a target
@@ -65,9 +67,16 @@
 //! - **The ground follows.** What was set down is settled over the cells round it, so a
 //!   ridge and a heap stand at their angle of repose; the ground a tick moved is rebuilt in
 //!   place ([`gamecraft_world::World::reground_soil`]) and the terrain collider made again.
+//! - **A body carries** (`kind: body`, since 2026-12-21; *Bodies that carry*): it cuts
+//!   nothing. A bucket that dumps over its footprint fills its `load`, up to its capacity;
+//!   what it cannot hold falls to the ground beyond its tail. Tipped by an actuator past its
+//!   tip angle with the tail the low side, it lets its load out through the tail over a
+//!   second ([`TOOL_BODY_DUMP_TICKS`]), as a strip beyond it, not at a point. Its body weighs
+//!   its load, so a laden truck sits lower on its springs and accelerates less.
 //! - **Nothing is hidden**: [`Sim::tool`] and [`Sim::tools`] say of each tool where its edge
 //!   is, how deep its way lies below the ground, what it met, what it could push with,
-//!   whether it is stalled, and what it cut, carried, pushed and dumped in the last tick.
+//!   whether it is stalled, and what it cut, carried, pushed, received and dumped in the last
+//!   tick.
 //! - **The hash.** Under a mark of its own, only while there is a tool: what each keeps
 //!   (how long it stalled, its load) and the soil layer as it stands, which a world without
 //!   tools hashes as it did before they existed.
@@ -77,7 +86,7 @@ use gamecraft_math::{
 };
 use gamecraft_world::joint::JointKind;
 use gamecraft_world::limits::ACTUATOR_CHAIN_MAX;
-use gamecraft_world::{Component, Entity, EntityId, Footprint, Ground, Soil, SoilLoad};
+use gamecraft_world::{Component, Entity, EntityId, Footprint, Ground, Soil, SoilLoad, ToolKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::physics::{Pose, Velocity};
@@ -133,6 +142,18 @@ pub const TOOL_FREE_KICK_MPS: f64 = 1.0;
 /// Over how many ticks a bucket lets its load go once it tilts past its dump angle: half a
 /// second, so a heap forms as it falls.
 pub const TOOL_DUMP_TICKS: f64 = 30.0;
+
+/// Over how many ticks a body lets its load out once it tips past its tip angle: a second,
+/// so the heap forms as a windrow behind it.
+pub const TOOL_BODY_DUMP_TICKS: f64 = 60.0;
+
+/// How far beyond a body's tail its load, or what a body cannot hold, is set down, metres:
+/// clear of the tailgate and of the wheels behind a truck that overhangs it.
+pub const TOOL_DUMP_GAP_M: f64 = 0.5;
+
+/// How deep the strip a body's load leaves through its tail is, metres (a cell at coarser
+/// cells): a windrow as wide as the tail.
+pub const TOOL_DUMP_STRIP_M: f64 = 1.0;
 
 /// The share of its depth that loose soil lying on the way counts for in what the edge
 /// meets: it is broken already, and is pushed, not cut. A sixth.
@@ -190,6 +211,8 @@ pub struct ToolRead {
     /// What the bucket holds, cubic metres, and what it may hold.
     pub load_m3: f64,
     pub capacity_m3: f64,
+    /// What a body took in this tick, cubic metres, from a bucket that dumped over it.
+    pub received_m3: f64,
 }
 
 /// What the simulation keeps of a tool from one tick to the next: in the state hash under
@@ -203,6 +226,9 @@ pub(crate) struct Kept {
     /// What a bucket lets go each tick while it dumps, cubic metres; `None` while it dumps
     /// nothing.
     pub dumping: Option<f64>,
+    /// What a body took in since its last reading, cubic metres: a bucket's dump that landed
+    /// over it ([`Sim::receive`]). Not hashed: it follows from the loads.
+    pub received: f64,
     /// The last tick's readings.
     pub read: Option<ToolRead>,
 }
@@ -234,6 +260,7 @@ impl ToolRead {
             dumped_m3: 0.0,
             load_m3,
             capacity_m3: tool.capacity_m3(),
+            received_m3: 0.0,
         }
     }
 }
@@ -244,6 +271,7 @@ impl Kept {
             stall_ticks: 0,
             way: None,
             dumping: None,
+            received: 0.0,
             read: None,
         }
     }
@@ -407,8 +435,9 @@ impl Sim {
         }
     }
 
-    /// Before the step: every tool, in id order, dumps, cuts, carries, pushes or is held
-    /// (the module's docs); then what was set down is settled and the ground follows.
+    /// Before the step: every tool, the buckets and blades in id order and then the bodies,
+    /// dumps, cuts, carries, pushes, receives or is held (the module's docs); then what was
+    /// set down is settled and the ground follows.
     pub(crate) fn step_tools(&mut self) {
         if self.tool_ids.is_empty() {
             return;
@@ -427,7 +456,23 @@ impl Sim {
         let mut ground_moved = false;
         let mut settle_round: Vec<([f64; 2], f64)> = Vec::new();
         let mut weigh: Vec<EntityId> = Vec::new();
-        let ids = self.tool_ids.clone();
+        let mut ids: Vec<EntityId> = Vec::new();
+        let mut bodies: Vec<EntityId> = Vec::new();
+        for id in &self.tool_ids {
+            let body = self
+                .world
+                .entity(*id)
+                .and_then(Entity::tool)
+                .is_some_and(|tool| tool.kind == ToolKind::Body);
+            if body {
+                bodies.push(*id);
+            } else {
+                ids.push(*id);
+            }
+        }
+        // The buckets and blades in id order, then the bodies in id order: what a bucket lets
+        // go over a body is in the body's load, and in its reading, before the body is read.
+        ids.extend(bodies);
         for id in ids {
             let Some(tool) = self.world.entity(id).and_then(|e| e.tool().cloned()) else {
                 continue;
@@ -451,6 +496,88 @@ impl Sim {
             let middle = scale(add(a, b), 0.5);
             let mut kept = self.tools.get(&id).copied().unwrap_or_else(Kept::fresh);
             kept.read = None;
+
+            // A body cuts nothing: it takes what a bucket dumps over it, and tips its load
+            // out through its tail past its tip angle (`docs/design/soil.md`, *Bodies that
+            // carry*). It is read after every bucket of the tick has let go.
+            if tool.kind == ToolKind::Body {
+                let up = rotate(turn, [0.0, 1.0, 0.0]);
+                let tilt_deg = rad_to_deg(up[1].clamp(-1.0, 1.0).pacos());
+                let load_now = self
+                    .world
+                    .entity(id)
+                    .and_then(Entity::load)
+                    .map_or(0.0, |load| load.volume_m3);
+                let mut dumped = 0.0;
+                // The tail is the low side: it stands below the body's base, as a bed hinged
+                // at its tail does once its front rises. Tipped the other way, the load
+                // stays.
+                let facing = unit(xz_flat(sub(middle, pose.position)))
+                    .filter(|_| middle[1] < pose.position[1]);
+                if load_now > 0.0
+                    && up[1] < deg_to_rad(tool.dump_deg).pcos()
+                    && let Some(facing) = facing
+                {
+                    let rate = kept.dumping.unwrap_or(load_now / TOOL_BODY_DUMP_TICKS);
+                    let out = load_now.min(rate);
+                    let footprint = dump_strip(middle, facing, length, cell);
+                    let soil = self
+                        .world
+                        .entity(id)
+                        .and_then(Entity::load)
+                        .map_or_else(|| "earth".to_owned(), |load| load.soil.clone());
+                    match self.world.soil_put(&footprint, out, &soil) {
+                        Ok(_) => {
+                            dumped = out;
+                            kept.dumping = Some(rate);
+                            ground_moved = true;
+                            settle_round.push((
+                                footprint.center(),
+                                footprint.radius() + TOOL_SETTLE_RING_CELLS * cell,
+                            ));
+                            self.let_go_of_load(id, out, load_now);
+                            weigh.push(id);
+                        }
+                        Err(why) => {
+                            kept.dumping = None;
+                            self.problem(format!(
+                                "the load of entity {id}, tipped past {} degrees, could not be \
+                                 set down: {why}",
+                                tool.dump_deg
+                            ));
+                        }
+                    }
+                }
+                let (va, vb) = (at_point(&velocity, &pose, a), at_point(&velocity, &pose, b));
+                let received = kept.received;
+                kept.received = 0.0;
+                kept.read = Some(ToolRead {
+                    entity: id,
+                    kind: tool.kind.name(),
+                    edge: [a, b],
+                    motion_mps: length_of(scale(add(va, vb), 0.5)),
+                    tilt_deg,
+                    depth_m: 0.0,
+                    resistance_n: 0.0,
+                    capacity_n: None,
+                    held: false,
+                    stalled: false,
+                    stall_ticks: 0,
+                    cut_m3: 0.0,
+                    carried_m3: 0.0,
+                    pushed_m3: 0.0,
+                    dumped_m3: dumped,
+                    load_m3: self
+                        .world
+                        .entity(id)
+                        .and_then(Entity::load)
+                        .map_or(0.0, |load| load.volume_m3),
+                    capacity_m3: tool.capacity_m3(),
+                    received_m3: received,
+                });
+                self.tools.insert(id, kept);
+                continue;
+            }
 
             // What the chain's drives are asked to make of the edge this tick: each
             // actuated link's commanded speed, by how that link moves the edge.
@@ -525,40 +652,59 @@ impl Sim {
                     .max(cell)
                     .max(gamecraft_world::limits::SOIL_RADIUS_MIN_M);
                 let centre = [pose.position[0], pose.position[2]];
-                let footprint = Footprint::Disc {
-                    center: centre,
-                    radius_m: radius,
-                    falloff: 0.0,
-                };
                 let soil = self
                     .world
                     .entity(id)
                     .and_then(Entity::load)
                     .map_or_else(|| "earth".to_owned(), |load| load.soil.clone());
-                match self.world.soil_put(&footprint, out, &soil) {
-                    Ok(_) => {
+                // A body under the opening takes what it can hold of the load, and the rest
+                // falls beside it, beyond its tail (`docs/design/soil.md`, *Bodies that
+                // carry*). With no body there, the heap lies under the opening.
+                let aimed = self.body_under(centre, pose.position[1], id);
+                let under = Footprint::Disc {
+                    center: centre,
+                    radius_m: radius,
+                    falloff: 0.0,
+                };
+                let (footprint, into, body) = match aimed {
+                    Some((body, room)) => {
+                        let footprint = self.beside(body, radius).unwrap_or(under);
+                        (footprint, out.min(room), Some(body))
+                    }
+                    None => (under, 0.0, None),
+                };
+                // What a cubic metre of the load weighs, read while the load is whole.
+                let per_m3 = self
+                    .world
+                    .entity(id)
+                    .and_then(Entity::load)
+                    .map(|load| load.weighs_kg(self.density_of(&load.soil)))
+                    .unwrap_or(0.0)
+                    / load_now;
+                let rest = out - into;
+                let set_down = if rest > 0.0 {
+                    self.world.soil_put(&footprint, rest, &soil).map(|_| ())
+                } else {
+                    Ok(())
+                };
+                match set_down {
+                    Ok(()) => {
                         dumped = out;
                         kept.dumping = Some(rate);
-                        ground_moved = true;
-                        settle_round.push((centre, radius + TOOL_SETTLE_RING_CELLS * cell));
-                        let left = load_now - out;
-                        let was = self
-                            .world
-                            .entity(id)
-                            .and_then(Entity::load)
-                            .map(|load| load.weighs_kg(self.density_of(&load.soil)))
-                            .unwrap_or(0.0);
-                        if let Some(entity) = self.world.entity_mut(id) {
-                            if left > 1e-9
-                                && let Some(load) = entity.load_mut()
-                            {
-                                load.volume_m3 = left;
-                                load.mass_kg = Some(was * (left / load_now));
-                            } else {
-                                entity.remove_component("load");
-                            }
+                        if rest > 0.0 {
+                            ground_moved = true;
+                            settle_round.push((
+                                footprint.center(),
+                                footprint.radius() + TOOL_SETTLE_RING_CELLS * cell,
+                            ));
                         }
+                        self.let_go_of_load(id, out, load_now);
                         weigh.push(id);
+                        if let Some(body) = body
+                            && into > 0.0
+                        {
+                            self.receive(body, into, &soil, per_m3 * into, &mut weigh);
+                        }
                     }
                     Err(why) => {
                         kept.dumping = None;
@@ -664,16 +810,7 @@ impl Sim {
                 .world
                 .entity(id)
                 .and_then(Entity::shape)
-                .map(|shape| {
-                    let (hx, hz) = (shape.size[0] * 0.5 + spread, shape.size[2] * 0.5 + spread);
-                    [
-                        [-hx, 0.0, -hz],
-                        [hx, 0.0, -hz],
-                        [hx, 0.0, hz],
-                        [-hx, 0.0, hz],
-                    ]
-                    .map(|corner| add(pose.position, rotate(turn, corner)))
-                })
+                .map(|shape| box_corners(&pose, turn, shape.size, spread))
                 .or_else(|| {
                     flat.map(|flat| {
                         let back = scale(flat, -reach_behind(pose.position, middle, flat));
@@ -1080,6 +1217,7 @@ impl Sim {
                 dumped_m3: dumped,
                 load_m3: load_after,
                 capacity_m3: tool.capacity_m3(),
+                received_m3: 0.0,
             });
             self.tools.insert(id, kept);
         }
@@ -1198,6 +1336,119 @@ impl Sim {
         if let Err(why) = self.physics.push_at(id, force, at) {
             self.problem(why.to_string());
         }
+    }
+
+    /// Takes `out` cubic metres out of the load of `id`, which held `load_now`: the load keeps
+    /// what each of its cubic metres weighed; a load that holds nothing is removed.
+    fn let_go_of_load(&mut self, id: EntityId, out: f64, load_now: f64) {
+        let left = load_now - out;
+        let was = self
+            .world
+            .entity(id)
+            .and_then(Entity::load)
+            .map(|load| load.weighs_kg(self.density_of(&load.soil)))
+            .unwrap_or(0.0);
+        if let Some(entity) = self.world.entity_mut(id) {
+            if left > 1e-9
+                && let Some(load) = entity.load_mut()
+            {
+                load.volume_m3 = left;
+                load.mass_kg = Some(was * (left / load_now));
+            } else {
+                entity.remove_component("load");
+            }
+        }
+    }
+
+    /// Gives the body `body` `into` cubic metres of `soil`, which weighed `mass_kg`: added to
+    /// its load, or a load made for it; it weighs it from now on, and its next reading says
+    /// it took it.
+    fn receive(
+        &mut self,
+        body: EntityId,
+        into: f64,
+        soil: &str,
+        mass_kg: f64,
+        weigh: &mut Vec<EntityId>,
+    ) {
+        let density = self.density_of(soil);
+        if let Some(entity) = self.world.entity_mut(body) {
+            match entity.load_mut() {
+                Some(load) => {
+                    load.volume_m3 += into;
+                    load.mass_kg = Some(load.weighs_kg(density) + mass_kg);
+                }
+                None => {
+                    entity.set_component(Component::Load(SoilLoad::new(into, soil, Some(mass_kg))))
+                }
+            }
+        }
+        weigh.push(body);
+        // The body's own reading comes after every bucket's of the tick; until it is first
+        // made, what it took is kept for it.
+        self.tools.entry(body).or_insert_with(Kept::fresh).received += into;
+    }
+
+    /// The body a load set down at `over` (on the ground's plane), falling from `height` up,
+    /// lands in: the first body in id order, other than `from`, whose box's footprint holds
+    /// the point and whose base is below `height`; with its room, cubic metres. `None` without
+    /// one.
+    fn body_under(&self, over: [f64; 2], height: f64, from: EntityId) -> Option<(EntityId, f64)> {
+        self.tool_ids
+            .iter()
+            .copied()
+            .filter(|id| *id != from)
+            .find_map(|id| {
+                let entity = self.world.entity(id)?;
+                let tool = entity.tool()?;
+                if tool.kind != ToolKind::Body {
+                    return None;
+                }
+                let shape = entity.shape()?;
+                let pose = self.physics.pose(id).ok()?;
+                if pose.position[1] >= height {
+                    return None;
+                }
+                let corners = box_corners(&pose, turn_of(&pose), shape.size, 0.0);
+                in_patch(
+                    [over[0], 0.0, over[1]],
+                    corners[0],
+                    corners[1],
+                    corners[2],
+                    corners[3],
+                )
+                .then(|| {
+                    let load = entity.load().map_or(0.0, |load| load.volume_m3);
+                    (id, (tool.capacity_m3() - load).max(0.0))
+                })
+            })
+    }
+
+    /// Where what the body cannot hold falls: a disc of `radius_m` beyond its tail, clear of
+    /// the tail by [`TOOL_DUMP_GAP_M`] and of the body's footprint; `None` for a body without
+    /// a shape or whose tail is under its middle.
+    fn beside(&self, body: EntityId, radius_m: f64) -> Option<Footprint> {
+        let entity = self.world.entity(body)?;
+        let tool = entity.tool()?;
+        let shape = entity.shape()?;
+        let pose = self.physics.pose(body).ok()?;
+        let turn = turn_of(&pose);
+        let middle = scale(
+            add(to_world(&pose, tool.edge[0]), to_world(&pose, tool.edge[1])),
+            0.5,
+        );
+        let facing = unit(xz_flat(sub(middle, pose.position)))?;
+        let reach = box_corners(&pose, turn, shape.size, 0.0)
+            .iter()
+            .map(|corner| dot_xz(sub(*corner, middle), facing))
+            .fold(0.0, f64::max)
+            .max(0.0);
+        let at = TOOL_DUMP_GAP_M + radius_m + reach;
+        Some(Footprint::Disc {
+            center: [middle[0] + facing[0] * at, middle[2] + facing[2] * at],
+            radius_m,
+            falloff: 0.0,
+        })
     }
 
     /// The slump pass over the disc of `radius_m` round `centre`: what a tick set down
@@ -1450,13 +1701,45 @@ fn sample_of(min: f64, cell: f64, n: usize, x: f64) -> Option<usize> {
 
 /// A point in the entity's own frame, in the world.
 fn to_world(pose: &Pose, own: [f64; 3]) -> [f64; 3] {
-    let turn = DQuat::from_xyzw(
+    add(pose.position, rotate(turn_of(pose), own))
+}
+
+/// How the body is turned.
+fn turn_of(pose: &Pose) -> DQuat {
+    DQuat::from_xyzw(
         pose.rotation[0],
         pose.rotation[1],
         pose.rotation[2],
         pose.rotation[3],
-    );
-    add(pose.position, rotate(turn, own))
+    )
+}
+
+/// The corners of a box's footprint on the ground's plane, `out` beyond its sides: the box
+/// of `size` whose base is the pose's position, turned as the body is.
+fn box_corners(pose: &Pose, turn: DQuat, size: [f64; 3], out: f64) -> [[f64; 3]; 4] {
+    let (hx, hz) = (size[0] * 0.5 + out, size[2] * 0.5 + out);
+    [
+        [-hx, 0.0, -hz],
+        [hx, 0.0, -hz],
+        [hx, 0.0, hz],
+        [-hx, 0.0, hz],
+    ]
+    .map(|corner| add(pose.position, rotate(turn, corner)))
+}
+
+/// The strip a body's load leaves through: from [`TOOL_DUMP_GAP_M`] beyond the tail's
+/// midpoint `middle`, toward `facing`, [`TOOL_DUMP_STRIP_M`] deep (a cell at coarser cells)
+/// and as wide as the tail and a cell.
+fn dump_strip(middle: [f64; 3], facing: [f64; 3], length: f64, cell: f64) -> Footprint {
+    let depth = TOOL_DUMP_STRIP_M.max(cell);
+    let at = TOOL_DUMP_GAP_M + depth * 0.5;
+    let across = [-facing[2], 0.0, facing[0]];
+    Footprint::Box {
+        center: [middle[0] + facing[0] * at, middle[2] + facing[2] * at],
+        size_m: [length + cell, depth],
+        rotation_deg: rad_to_deg((-across[2]).patan2(across[0])),
+        falloff: 0.0,
+    }
 }
 
 /// How a point of a body moves with it.
