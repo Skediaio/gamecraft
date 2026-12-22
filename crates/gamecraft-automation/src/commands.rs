@@ -700,7 +700,10 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              host. With `frustum_far_m` the cells the camera's frustum meets are wanted first \
              and kept longer: of the round, those ahead of the camera come in before those \
              behind it, and after the round the cells the frustum meets beyond the radius, up \
-             to that distance, within the same budgets (`frustum`). A cell that enters adds its \
+             to that distance, within the same budgets (`frustum`). The frustum is a wedge on \
+             the ground for a camera whose picture takes the horizon, and for one that looks \
+             steeply down the footprint its picture lands on, over the lowest ground. A cell \
+             that enters adds its \
              items to the scene and a cell that leaves drops them; what the last change cost \
              is in `last_change`. The followed \
              character stays drawn wherever it stands, a cable only when both its ends are \
@@ -799,14 +802,21 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      frame and picture. The frustum is taken on the ground as a wedge from the \
                      view along the look, as wide as the picture's middle row (wider than the \
                      field of view when the camera is pitched, 74 degrees to each side at the \
-                     most). Cells of the round the wedge meets come in first, then the rest of \
-                     the round, then the cells the wedge meets beyond the radius, nearest \
-                     first: the round stays the floor, and under memory_bytes a cell kept for \
-                     the frustum alone makes room for it. A resident cell the frustum meets \
-                     stays until it is beyond frustum_far_m + band_m or out of a wedge 15 \
-                     degrees wider to each side. A camera that looks straight down or up, or \
-                     an orthographic one, keeps the round alone. The answer's `frustum` says \
-                     the heading and what is resident for it.",
+                     most), for a camera whose picture takes the horizon. A camera that looks \
+                     steeply down, by more than half its field of view up the picture, leaves \
+                     a footprint instead: what the four sides of its picture cut from the \
+                     plane of the lowest ground, round the point under the view and as far as \
+                     this distance on the ground (a rectangle round that point for a camera \
+                     straight down). Cells of the round the frustum meets come in \
+                     first, then the rest of the round, then the cells it meets beyond the \
+                     radius, nearest first: the round stays the floor, and under memory_bytes a \
+                     cell kept for the frustum alone makes room for it. A resident cell the \
+                     frustum meets stays until it is beyond frustum_far_m + band_m or out of a \
+                     wedge 15 degrees wider to each side (a footprint of a field of view 15 \
+                     degrees wider to each side). An orthographic camera keeps the round alone. \
+                     The answer's `frustum` says which form was taken (`form`: wedge or \
+                     footprint), the heading, the footprint's corners (`footprint`) and what is \
+                     resident for it.",
                 )
                 .unit("metres"),
                 param(
@@ -819,7 +829,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 ),
             ],
             "{on, radius_m?, band_m?, cells_per_frame?, budget_bytes?, memory_bytes?, cell_m?, frustum_far_m?, eye, \
-frustum: null | {far_m, heading: null | [x, z], half_deg, resident_met, resident_beyond}, \
+frustum: null | {far_m, form: null | \"wedge\" | \"footprint\", heading: null | [x, z], half_deg, \
+footprint: null | [[x, z], ...], resident_met, resident_beyond}, \
 radius_in_force_m, memory: null | {bytes, radius_m, round_cells, round_bytes, fits, largest_cell_bytes, \
 known_cells}, resident: [[x, z]], pending: [[x, z]], resident_bytes, entities: {kept, left_out}, \
 terrain_chunks: {kept, left_out}, last_change: null | {cells_added, cells_dropped, cells_bytes, \

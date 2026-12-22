@@ -13,6 +13,7 @@
 
 use crate::common;
 use common::*;
+use gamecraft_math::Portable;
 use gamecraft_project::DEFAULT_CELL_SIZE_M;
 use gamecraft_project::streaming::{
     DEFAULT_BAND_M, DEFAULT_BUDGET_BYTES, DEFAULT_CELL_BYTES, DEFAULT_CELLS_PER_FRAME,
@@ -217,8 +218,8 @@ fn the_frustum_is_set_and_reported() {
     assert_eq!(out["frustum_far_m"].as_f64(), Some(4000.0));
     assert_eq!(
         out["frustum"],
-        json!({"far_m": 4000.0, "heading": null, "half_deg": null,
-               "resident_met": 0, "resident_beyond": 0})
+        json!({"far_m": 4000.0, "form": null, "heading": null, "half_deg": null,
+               "footprint": null, "resident_met": 0, "resident_beyond": 0})
     );
     let mut resident = cells(&out["resident"]);
     resident.sort_unstable();
@@ -233,6 +234,60 @@ fn the_frustum_is_set_and_reported() {
     // And while nothing is streamed there is no frustum to report.
     let out = ok(&mut h, "view.streaming", json!({"on": false}));
     assert_eq!(out["frustum"], Value::Null);
+}
+
+/// What the answer says of a camera that looks steeply down: the streamer of the rule itself,
+/// given the ground and the look a renderer would say, answers through the host's own JSON
+/// which form was taken and the footprint's corners in metres of the world. This host's
+/// renderer is a fake without a camera, so the streamer is driven by hand.
+#[test]
+fn the_answer_says_the_form_and_the_footprints_corners() {
+    let mut streamer =
+        gamecraft_project::streaming::Streamer::new(gamecraft_project::StreamingSettings {
+            radius_m: 64.0,
+            band_m: 0.0,
+            cell_m: 64.0,
+            frustum_far_m: Some(2000.0),
+            ..gamecraft_project::StreamingSettings::default()
+        })
+        .unwrap();
+    streamer.ground(Some(0.0)).unwrap();
+    let (sin, cos) = gamecraft_math::deg_to_rad(75.0).psin_cos();
+    streamer
+        .look(Some(gamecraft_project::ViewLook {
+            forward: [cos, -sin, 0.0],
+            fov_deg: 90.0,
+            fov_y_deg: 60.0,
+        }))
+        .unwrap();
+    streamer.update([992.0, 300.0, 480.0], None);
+    let out = gamecraft_automation::streaming_json(&streamer.report());
+    let frustum = &out["frustum"];
+    assert_eq!(frustum["far_m"], 2000.0);
+    assert_eq!(frustum["form"], "footprint");
+    assert_eq!(frustum["heading"], json!([1.0, 0.0]));
+    assert_eq!(frustum["half_deg"], Value::Null);
+    let corners = frustum["footprint"].as_array().unwrap();
+    assert_eq!(corners.len(), 4, "{corners:?}");
+    for want in [
+        json!([1292.0, 112.58]),
+        json!([1292.0, 847.42]),
+        json!([911.62, 211.03]),
+        json!([911.62, 748.97]),
+    ] {
+        let near =
+            |c: &Value, i: usize| (c[i].as_f64().unwrap() - want[i].as_f64().unwrap()).abs() < 0.5;
+        assert!(
+            corners.iter().any(|c| near(c, 0) && near(c, 1)),
+            "{want} in {corners:?}"
+        );
+    }
+    assert!(frustum["resident_beyond"].as_u64().unwrap() > 0);
+    // The cells of the picture's ground, 300 m ahead of the point under the camera, are
+    // among the resident ones the answer lists.
+    let resident = cells(&out["resident"]);
+    assert!(resident.contains(&(20, 7)), "{resident:?}");
+    assert!(!resident.contains(&(40, 7)));
 }
 
 /// A memory budget chooses the radius in force at every view: the largest whose round of

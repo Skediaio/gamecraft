@@ -576,9 +576,9 @@ impl CameraView {
     }
 
     /// Where the camera looks, for a streamer's frustum
-    /// ([`gamecraft_project::Streamer::look`]): its direction and its field of view across a
-    /// picture of width / height `aspect`. `None` for an orthographic view, which has no
-    /// frustum that widens, and for numbers that are not whole.
+    /// ([`gamecraft_project::Streamer::look`]): its direction and its fields of view across
+    /// and up a picture of width / height `aspect`. `None` for an orthographic view, which has
+    /// no frustum that widens, and for numbers that are not whole.
     pub(crate) fn look(&self, aspect: f64) -> Option<gamecraft_project::ViewLook> {
         if self.height_m.is_some() || !aspect.is_finite() || aspect <= 0.0 {
             return None;
@@ -586,12 +586,16 @@ impl CameraView {
         let [px, py, pz] = self.camera.position;
         let [tx, ty, tz] = self.camera.target;
         let across = (deg_to_rad(self.camera.fov_y_deg / 2.0).tan() * aspect).atan();
-        let look = gamecraft_project::ViewLook {
-            forward: [tx - px, ty - py, tz - pz],
-            fov_deg: (rad_to_deg(across) * 2.0).clamp(
+        let within = |fov_deg: f64| {
+            fov_deg.clamp(
                 gamecraft_project::frustum::MIN_LOOK_FOV_DEG,
                 gamecraft_project::frustum::MAX_LOOK_FOV_DEG,
-            ),
+            )
+        };
+        let look = gamecraft_project::ViewLook {
+            forward: [tx - px, ty - py, tz - pz],
+            fov_deg: within(rad_to_deg(across) * 2.0),
+            fov_y_deg: within(self.camera.fov_y_deg),
         };
         look.check().ok().map(|()| look)
     }

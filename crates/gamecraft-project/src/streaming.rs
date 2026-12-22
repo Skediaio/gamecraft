@@ -30,13 +30,16 @@
 //!   [`StreamingSettings::frustum_far_m`] and a look ([`Streamer::look`]) the cells of the
 //!   round ahead of the camera come in before those behind it, the cells the frustum meets
 //!   beyond the radius come in after the round, within the same budgets, and a resident cell
-//!   the frustum meets stays longer ([`crate::frustum`]). The round stays the floor.
+//!   the frustum meets stays longer ([`crate::frustum`]). The round stays the floor. The
+//!   frustum is a wedge on the ground for a camera that takes the horizon in its picture, and
+//!   since 2026-12-21 the footprint of the picture for one that looks steeply down, over the
+//!   lowest ground the host said of ([`Streamer::ground`]).
 //! - **Before the first update** (no view yet) everything is resident: the whole world, as it
 //!   always was.
 
 use crate::ProjectError;
 use crate::cells::{CELL_SIZE_MAX_M, CELL_SIZE_MIN_M, Cell, DEFAULT_CELL_SIZE_M, MAX_AREA_CELLS};
-use crate::frustum::{ViewLook, Wedge};
+use crate::frustum::{Sight, ViewLook};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How far from the view a cell still enters, metres: twice the distance a model's own items
@@ -123,7 +126,8 @@ pub struct StreamingSettings {
     /// the host said where its camera looks ([`Streamer::look`]), the cells of the round that
     /// the frustum meets come in ahead of those behind the camera, the cells it meets beyond
     /// the radius, up to this distance, come in after the round, and a resident cell it meets
-    /// stays until it is beyond this distance and the band or out of the wider wedge. The
+    /// stays until it is beyond this distance and the band or out of the wider wedge (or of
+    /// the wider footprint, for a camera that looks steeply down). The
     /// round of the radius stays the floor: nothing of it waits for a cell beyond it. Not
     /// used by a server, which has no camera.
     pub frustum_far_m: Option<f64>,
@@ -267,6 +271,9 @@ pub struct Streamer {
     memory: Option<MemoryBudget>,
     /// Where the camera looks, as the host said last ([`Streamer::look`]).
     look: Option<ViewLook>,
+    /// The height of the lowest ground, metres, as the host said last ([`Streamer::ground`]):
+    /// what the footprint of a camera that looks steeply down is taken against.
+    ground: Option<f64>,
 }
 
 impl Streamer {
@@ -282,6 +289,7 @@ impl Streamer {
             pending: Vec::new(),
             memory,
             look: None,
+            ground: None,
         })
     }
 
@@ -308,30 +316,54 @@ impl Streamer {
         self.look
     }
 
-    /// The wedge of the ground the frustum covers and its far distance, when the settings
-    /// ask for the frustum and the look has a direction on the ground.
-    fn wedge(&self) -> Option<(Wedge, f64)> {
+    /// The height of the lowest ground from now on, metres: what the footprint of a camera
+    /// that looks steeply down is taken against ([`crate::frustum`]), as the scene's box says
+    /// it or the terrain's lowest sample. `None`: not known, and such a camera keeps its
+    /// wedge, or its round alone. A height that is not a number is refused, naming it, and
+    /// the one before stays. Used by the updates after, with
+    /// [`StreamingSettings::frustum_far_m`]; nothing changes before one.
+    pub fn ground(&mut self, lowest_y: Option<f64>) -> Result<(), ProjectError> {
+        if let Some(y) = lowest_y
+            && !y.is_finite()
+        {
+            return Err(ProjectError::new(format!(
+                "`ground` {y} is not a height; give the height of the lowest ground in metres, \
+                 for example 0, or leave it out"
+            )));
+        }
+        self.ground = lowest_y;
+        Ok(())
+    }
+
+    /// The height of the lowest ground, as the host said last.
+    pub fn lowest_ground(&self) -> Option<f64> {
+        self.ground
+    }
+
+    /// What the frustum covers of the ground and its far distance, when the settings ask for
+    /// the frustum and the host said where the camera looks: the wedge of a look that takes
+    /// the horizon, or the footprint of one that looks steeply down over the ground said.
+    fn sight(&self) -> Option<(Sight, f64)> {
         let far = self.settings.frustum_far_m?;
-        let wedge = Wedge::of(self.look.as_ref()?)?;
-        Some((wedge, far))
+        let look = self.look.as_ref()?;
+        let point = self.point.unwrap_or([0.0; 3]);
+        let sight = Sight::of(look, point, self.ground, far, self.settings.band_m)?;
+        Some((sight, far))
     }
 
     /// What the frustum adds to the round, for a report; `None` while the settings do not
     /// ask for it.
     pub fn frustum_report(&self) -> Option<FrustumReport> {
         let far_m = self.settings.frustum_far_m?;
-        let wedge = self.wedge().map(|(wedge, _)| wedge);
+        let sight = self.sight().map(|(sight, _)| sight);
         let (mut met, mut beyond) = (0_usize, 0_usize);
-        if let (Some(wedge), Some(point)) = (wedge.as_ref(), self.point) {
+        if let (Some(sight), Some(point)) = (sight.as_ref(), self.point) {
             let cell_m = self.settings.cell_m;
             let radius_m = self.radius_m();
             let leave = radius_m + self.settings.band_m;
             let keep = far_m + self.settings.band_m;
             for cell in &self.resident {
-                if wedge
-                    .keep_sq(*cell, cell_m, point)
-                    .is_some_and(|near| near <= keep * keep)
-                {
+                if sight.kept(*cell, cell_m, point, keep) {
                     met += 1;
                     if nearest_sq(*cell, cell_m, point) > leave * leave {
                         beyond += 1;
@@ -339,10 +371,22 @@ impl Streamer {
                 }
             }
         }
+        // The footprint's corners, from the view's point on the ground to metres of the world.
+        let footprint = match (sight.as_ref().and_then(Sight::corners), self.point) {
+            (Some(corners), Some([x, _, z])) => {
+                Some(corners.iter().map(|[cx, cz]| [cx + x, cz + z]).collect())
+            }
+            _ => None,
+        };
         Some(FrustumReport {
             far_m,
-            heading: wedge.map(|wedge| wedge.heading),
-            half_deg: wedge.map(|wedge| wedge.half_deg),
+            heading: self.look.as_ref().and_then(ViewLook::heading),
+            half_deg: match sight.as_ref() {
+                Some(Sight::Wedge(wedge)) => Some(wedge.half_deg),
+                _ => None,
+            },
+            form: sight.as_ref().map(Sight::form),
+            footprint,
             resident_met: met,
             resident_beyond: beyond,
         })
@@ -533,9 +577,10 @@ impl Streamer {
             None => most_m,
         };
         let leave_sq = (radius_m + band_m) * (radius_m + band_m);
-        // The wedge of the ground the camera's frustum covers, when the settings ask for it
-        // and the host said where the camera looks.
-        let frustum = self.wedge();
+        // What the camera's frustum covers of the ground, when the settings ask for it and
+        // the host said where the camera looks: the wedge of a look that takes the horizon,
+        // the footprint of one that looks steeply down.
+        let frustum = self.sight();
         // Leaving: beyond the band, whatever the budget; a cell the frustum meets only once
         // it is beyond the far distance and the band, or out of the wider wedge.
         let before: BTreeSet<Cell> = match frustum {
@@ -545,11 +590,9 @@ impl Streamer {
         let count_before = self.resident.len();
         self.resident.retain(|cell| {
             nearest_sq(*cell, cell_m, point) <= leave_sq
-                || frustum.as_ref().is_some_and(|(wedge, far)| {
-                    wedge
-                        .keep_sq(*cell, cell_m, point)
-                        .is_some_and(|near| near <= (far + band_m) * (far + band_m))
-                })
+                || frustum
+                    .as_ref()
+                    .is_some_and(|(sight, far)| sight.kept(*cell, cell_m, point, far + band_m))
         });
         let mut left = count_before - self.resident.len();
         // Entering: every cell within the radius that is not resident, nearest first
@@ -558,7 +601,7 @@ impl Streamer {
         // beyond the radius: the round is the floor, and nothing of it waits for them.
         let wanted: Vec<(Cell, f64)> = match frustum.as_ref() {
             None => within(point, radius_m, cell_m, band_m),
-            Some((wedge, far)) => within_frustum(point, radius_m, cell_m, band_m, wedge, *far),
+            Some((sight, far)) => within_frustum(point, radius_m, cell_m, band_m, sight, *far),
         };
         // The floor comes before the frustum under a memory budget: when the cells of the
         // round that are not resident would not fit, the cells kept for the frustum's sake
@@ -926,7 +969,7 @@ fn within(point: [f64; 3], radius_m: f64, cell_m: f64, band_m: f64) -> Vec<(Cell
     wanted
 }
 
-/// The cells wanted round the view at `point` with a camera's frustum (`wedge`, to `far_m`):
+/// The cells wanted round the view at `point` with a camera's frustum (`sight`, to `far_m`):
 /// the cells within `radius_m` that the frustum meets, nearest first; then the rest of the
 /// round, nearest first; then the cells the frustum meets beyond the radius, up to `far_m`,
 /// nearest first. As near as each other: by x, then z. Each with the square of the distance
@@ -936,16 +979,13 @@ fn within_frustum(
     radius_m: f64,
     cell_m: f64,
     band_m: f64,
-    wedge: &Wedge,
+    sight: &Sight,
     far_m: f64,
 ) -> Vec<(Cell, f64)> {
     let enter_sq = radius_m * radius_m;
-    let far_sq = far_m * far_m;
     let mut wanted: Vec<(u8, Cell, f64)> = Vec::new();
     each_within(point, radius_m.max(far_m), cell_m, band_m, |cell, near| {
-        let met = wedge
-            .enter_sq(cell, cell_m, point)
-            .is_some_and(|within| within <= far_sq);
+        let met = sight.met(cell, cell_m, point, far_m);
         let round = near <= enter_sq;
         let class = match (round, met) {
             (true, true) => 0_u8,
@@ -1298,16 +1338,24 @@ pub struct MemoryReport {
 
 /// What the camera's frustum adds to the round, for a host's report
 /// ([`StreamingReport::frustum`]): plain numbers, nothing of a document.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FrustumReport {
     /// How far the cells the frustum meets are wanted, metres.
     pub far_m: f64,
     /// The look's direction on the ground, `[x, z]` of length 1; `None` while the host said
-    /// no look, or one straight down or up: the round alone is kept then.
+    /// no look, or one straight down or up.
     pub heading: Option<[f64; 2]>,
     /// Half the angle of the wedge of the ground a cell enters in, degrees: wider than half
-    /// the field of view when the camera is pitched. `None` as `heading`.
+    /// the field of view when the camera is pitched. `None` as `heading`, and for a footprint.
     pub half_deg: Option<f64>,
+    /// Which form the frustum takes on the ground, as a host sees it: `"wedge"` for a look
+    /// whose picture takes the horizon, `"footprint"` for one that looks steeply down over
+    /// ground the host said of; `None` while the host said no look, or the look has no
+    /// direction on the ground and no footprint either: the round alone is kept then.
+    pub form: Option<&'static str>,
+    /// The corners of the footprint, `[x, z]` in metres, in order round it; `None` for a
+    /// wedge, and while nothing is taken.
+    pub footprint: Option<Vec<[f64; 2]>>,
     /// The resident cells the frustum meets (in the wider wedge a cell stays in, to the far
     /// distance and the band).
     pub resident_met: usize,
@@ -2721,6 +2769,7 @@ mod tests {
         Some(ViewLook {
             forward,
             fov_deg: 100.0,
+            fov_y_deg: 60.0,
         })
     }
 
@@ -2957,20 +3006,355 @@ mod tests {
         let report = streamer.report().frustum.unwrap();
         assert_eq!(report.far_m, 600.0);
         assert_eq!((report.heading, report.half_deg), (None, None));
+        assert_eq!((report.form, report.footprint), (None, None));
         streamer.look(look_along([2.0, 0.0, 0.0])).unwrap();
         streamer.update(EYE, None);
         let report = streamer.report().frustum.unwrap();
         assert_eq!(report.heading, Some([1.0, 0.0]));
         assert!((report.half_deg.unwrap() - 50.0).abs() < 1e-9);
+        assert_eq!(report.form, Some("wedge"));
+        assert_eq!(report.footprint, None);
         let beyond = streamer.resident().len() - 13;
         assert!(beyond > 0);
         assert_eq!(report.resident_beyond, beyond);
         assert!(report.resident_met > beyond);
-        // Straight down: no direction on the ground, the round alone.
+        // Straight down, and the host said nothing of the ground: no direction on the
+        // ground and no footprint, the round alone.
         streamer.look(look_along([0.0, -1.0, 0.0])).unwrap();
         streamer.update(EYE, None);
         assert_eq!(streamer.resident().len(), 13);
-        assert_eq!(streamer.report().frustum.unwrap().heading, None);
+        let report = streamer.report().frustum.unwrap();
+        assert_eq!(
+            (report.heading, report.form, report.footprint),
+            (None, None, None)
+        );
+    }
+
+    /// A camera pitched `deg` down towards +x, 90 degrees across and 60 up its picture.
+    fn steep_look(deg: f64) -> Option<ViewLook> {
+        let (sin, cos) = gamecraft_math::deg_to_rad(deg).psin_cos();
+        Some(ViewLook {
+            forward: [cos, -sin, 0.0],
+            fov_deg: 90.0,
+            fov_y_deg: 60.0,
+        })
+    }
+
+    /// The cells of 64 m, a round of one cell's reach (64 m) with no band, the frustum to
+    /// 2000 m: what a picture from high above needs.
+    fn steep_settings() -> StreamingSettings {
+        StreamingSettings {
+            frustum_far_m: Some(2_000.0),
+            ..settings(64.0, 0.0, 64.0)
+        }
+    }
+
+    /// The middle of the cell (15, 7) of 64 m: (992, 480).
+    const HIGH_EYE: [f64; 3] = [992.0, 300.0, 480.0];
+
+    /// The cell of 64 m holding `(x, z)`.
+    fn cell_at(x: f64, z: f64) -> Cell {
+        Cell::of(x, z, 64.0)
+    }
+
+    /// The round of the radius at `(x, z)`, by a streamer without a frustum.
+    fn round_at(x: f64, z: f64) -> BTreeSet<Cell> {
+        let mut round = Streamer::new(settings(64.0, 0.0, 64.0)).unwrap();
+        round.update([x, 300.0, z], None);
+        round.resident().clone()
+    }
+
+    /// A camera 300 m up, pitched 75 degrees down over flat ground: its picture lands from
+    /// 80 m behind the point under it (the bottom row, 15 degrees past the vertical) to 300 m
+    /// ahead of it (the top row, 45 degrees down), 367 m to each side at its top and 269 m
+    /// at its bottom. Every cell that trapezoid covers is resident, the round is the floor,
+    /// and nothing else is: not the ground far to the side, far ahead or far behind, which a
+    /// wedge from the point under the camera would want, and nothing beyond the far distance.
+    #[test]
+    fn a_camera_that_looks_steeply_down_holds_the_cells_its_picture_lands_on() {
+        let mut streamer = Streamer::new(steep_settings()).unwrap();
+        streamer.ground(Some(0.0)).unwrap();
+        streamer.look(steep_look(75.0)).unwrap();
+        assert!(streamer.update(HIGH_EYE, None));
+        let resident = streamer.resident().clone();
+        // The round is the floor.
+        let round = round_at(HIGH_EYE[0], HIGH_EYE[2]);
+        assert_eq!(round.len(), 9);
+        assert!(
+            round.iter().all(|c| resident.contains(c)),
+            "the round is the floor"
+        );
+        // The picture's ground footprint, by closed forms: the four corners of the picture
+        // on the ground. A corner ray is the look, turned 45 degrees to its side and 30
+        // degrees up or down its picture; it meets the ground where it has fallen 300 m.
+        let (sin, cos) = gamecraft_math::deg_to_rad(75.0).psin_cos();
+        let side = tan_of(45.0);
+        let row = tan_of(30.0);
+        let (top, bottom) = (300.0 / (sin - row * cos), 300.0 / (sin + row * cos));
+        let corners = [
+            [
+                HIGH_EYE[0] + top * (cos + row * sin),
+                HIGH_EYE[2] - top * side,
+            ],
+            [
+                HIGH_EYE[0] + bottom * (cos - row * sin),
+                HIGH_EYE[2] - bottom * side,
+            ],
+            [
+                HIGH_EYE[0] + bottom * (cos - row * sin),
+                HIGH_EYE[2] + bottom * side,
+            ],
+            [
+                HIGH_EYE[0] + top * (cos + row * sin),
+                HIGH_EYE[2] + top * side,
+            ],
+        ];
+        for row in 0..=20 {
+            for column in 0..=20 {
+                let (t, u) = (f64::from(row) / 20.0, f64::from(column) / 20.0);
+                let low = [
+                    corners[1][0] + t * (corners[0][0] - corners[1][0]),
+                    corners[1][1] + t * (corners[0][1] - corners[1][1]),
+                ];
+                let high = [
+                    corners[2][0] + t * (corners[3][0] - corners[2][0]),
+                    corners[2][1] + t * (corners[3][1] - corners[2][1]),
+                ];
+                let at = cell_at(
+                    low[0] + u * (high[0] - low[0]),
+                    low[1] + u * (high[1] - low[1]),
+                );
+                assert!(
+                    resident.contains(&at),
+                    "the picture's ground, {at} ({t}, {u})"
+                );
+            }
+        }
+        // 300 m ahead and 367 m to each side of the point under the camera: resident, though
+        // the round reaches 64 m.
+        assert!(resident.contains(&cell_at(1292.0, 112.0)));
+        assert!(resident.contains(&cell_at(1292.0, 848.0)));
+        // Far to the side, far ahead, far behind, and beyond the far distance: not.
+        for not in [
+            cell_at(992.0, -600.0),
+            cell_at(992.0, 1600.0),
+            cell_at(2600.0, 480.0),
+            cell_at(300.0, 480.0),
+            cell_at(3100.0, 480.0),
+        ] {
+            assert!(!resident.contains(&not), "{not}");
+        }
+        for c in &resident {
+            assert!(
+                near(
+                    f64::from(c.x),
+                    f64::from(c.z),
+                    64.0,
+                    HIGH_EYE[0],
+                    HIGH_EYE[2]
+                ) <= 2000.0,
+                "{c}"
+            );
+        }
+        assert!(streamer.pending().is_empty());
+        // The report says which form was taken, and the footprint's corners.
+        let report = streamer.report().frustum.unwrap();
+        assert_eq!(report.form, Some("footprint"));
+        assert_eq!(report.half_deg, None);
+        assert_eq!(report.heading, Some([1.0, 0.0]));
+        assert!(report.resident_beyond > 0);
+        assert_eq!(
+            report.resident_beyond,
+            resident.len() - round_at(HIGH_EYE[0], HIGH_EYE[2]).len()
+        );
+        let footprint = report.footprint.unwrap();
+        assert_eq!(footprint.len(), 4, "{footprint:?}");
+        for want in [
+            [1292.0, 112.6],
+            [1292.0, 847.4],
+            [911.6, 211.0],
+            [911.6, 749.0],
+        ] {
+            assert!(
+                footprint
+                    .iter()
+                    .any(|c| (c[0] - want[0]).abs() < 0.5 && (c[1] - want[1]).abs() < 0.5),
+                "{want:?} in {footprint:?}"
+            );
+        }
+        // By live frames: the view's own cell first, the cells ahead of the point under the
+        // camera before those behind it, and every cell of the footprint in the end.
+        let mut live = Streamer::new(steep_settings()).unwrap();
+        live.ground(Some(0.0)).unwrap();
+        live.look(steep_look(75.0)).unwrap();
+        let mut order = Vec::new();
+        let mut seen = BTreeSet::new();
+        for _ in 0..500 {
+            if !live.update(HIGH_EYE, Some(1)) {
+                break;
+            }
+            let new: Vec<Cell> = live.resident().difference(&seen).copied().collect();
+            assert_eq!(new.len(), 1, "one cell a frame");
+            order.extend(new.iter().copied());
+            seen.extend(new);
+        }
+        assert_eq!(live.resident(), &resident);
+        assert_eq!(order.first(), Some(&cell_at(HIGH_EYE[0], HIGH_EYE[2])));
+        // The whole round comes first, then the nearest cell beyond it that the footprint
+        // meets.
+        assert_eq!(
+            order.iter().take(9).copied().collect::<BTreeSet<Cell>>(),
+            round
+        );
+        assert_eq!(order.get(9), Some(&cell(15, 5)));
+        // Under a memory budget of twenty cells the round is kept and nothing more fits.
+        let with_memory = StreamingSettings {
+            memory_bytes: Some(20 * DEFAULT_CELL_BYTES),
+            ..steep_settings()
+        };
+        let mut budgeted = Streamer::new(with_memory).unwrap();
+        budgeted.ground(Some(0.0)).unwrap();
+        budgeted.look(steep_look(75.0)).unwrap();
+        budgeted.update(HIGH_EYE, None);
+        assert!(budgeted.resident().len() <= 20);
+        assert!(round.iter().all(|c| budgeted.resident().contains(c)));
+        assert!(!budgeted.pending().is_empty());
+    }
+
+    /// A camera straight down from 500 m, 90 degrees across and 60 up its picture, holds a
+    /// rectangle of 500 m to each side and 289 m before and behind the point under it: a look
+    /// that had no wedge at all.
+    #[test]
+    fn a_camera_straight_down_holds_the_rectangle_round_the_point_under_it() {
+        let mut streamer = Streamer::new(steep_settings()).unwrap();
+        streamer.ground(Some(0.0)).unwrap();
+        streamer.look(steep_look(90.0)).unwrap();
+        let eye = [992.0, 500.0, 480.0];
+        assert!(streamer.update(eye, None));
+        let resident = streamer.resident().clone();
+        assert!(
+            round_at(eye[0], eye[2])
+                .iter()
+                .all(|c| resident.contains(c)),
+            "the round is the floor"
+        );
+        let half = 500.0 * tan_of(30.0);
+        for row in 0..=20 {
+            for column in 0..=20 {
+                let x = 492.0 + f64::from(row) * 1000.0 / 20.0;
+                let z = 480.0 - half + f64::from(column) * 2.0 * half / 20.0;
+                assert!(resident.contains(&cell_at(x, z)), "({x}, {z})");
+            }
+        }
+        // Beyond the rectangle on every side: not.
+        for not in [
+            cell_at(416.0, 480.0),
+            cell_at(1568.0, 480.0),
+            cell_at(992.0, 96.0),
+            cell_at(992.0, 896.0),
+            cell_at(2400.0, 480.0),
+        ] {
+            assert!(!resident.contains(&not), "{not}");
+        }
+        let report = streamer.report().frustum.unwrap();
+        assert_eq!(report.form, Some("footprint"));
+        assert_eq!(report.heading, None);
+        assert_eq!(report.half_deg, None);
+        let footprint = report.footprint.unwrap();
+        assert_eq!(footprint.len(), 4, "{footprint:?}");
+        for want in [
+            [492.0, 480.0 - half],
+            [492.0, 480.0 + half],
+            [1492.0, 480.0 - half],
+            [1492.0, 480.0 + half],
+        ] {
+            assert!(
+                footprint
+                    .iter()
+                    .any(|c| (c[0] - want[0]).abs() < 1e-6 && (c[1] - want[1]).abs() < 1e-6),
+                "{want:?} in {footprint:?}"
+            );
+        }
+        assert!(report.resident_beyond > 0);
+    }
+
+    fn tan_of(deg: f64) -> f64 {
+        gamecraft_math::deg_to_rad(deg).ptan()
+    }
+
+    /// A steep camera keeps its cells over a small turn, as a level one does, and loses them
+    /// over a big one; and until the host says where the lowest ground lies, a steep camera
+    /// has its wedge, as before its footprint.
+    #[test]
+    fn a_steep_camera_keeps_its_cells_over_a_small_turn_and_keeps_its_wedge_without_ground() {
+        let mut streamer = Streamer::new(steep_settings()).unwrap();
+        streamer.ground(Some(0.0)).unwrap();
+        streamer.look(steep_look(75.0)).unwrap();
+        streamer.update(HIGH_EYE, None);
+        let before = streamer.resident().clone();
+        // Ten degrees towards +z: every cell stays (the footprint of a field of view 15
+        // degrees wider), and the cells the turn brings in come.
+        let (sin, cos) = gamecraft_math::deg_to_rad(10.0).psin_cos();
+        let turned = Some(ViewLook {
+            forward: [cos * 0.2588, -0.9659, sin * 0.2588],
+            fov_deg: 90.0,
+            fov_y_deg: 60.0,
+        });
+        streamer.look(turned).unwrap();
+        streamer.update(HIGH_EYE, None);
+        assert!(
+            before.iter().all(|c| streamer.resident().contains(c)),
+            "a small turn keeps its cells"
+        );
+        // Towards -z instead, 150 degrees, a turn about face: the cells that were far to the
+        // +z side of the picture leave (the keep reaches 112 degrees to each side).
+        let (sin, cos) = gamecraft_math::deg_to_rad(150.0).psin_cos();
+        streamer
+            .look(Some(ViewLook {
+                forward: [cos * 0.2588, -0.9659, -sin * 0.2588],
+                fov_deg: 90.0,
+                fov_y_deg: 60.0,
+            }))
+            .unwrap();
+        assert!(streamer.update(HIGH_EYE, None));
+        assert!(!streamer.resident().contains(&cell_at(1292.0, 848.0)));
+        // Pitched ten degrees further down: the cells the top row showed stay (the footprint
+        // of a field of view 15 degrees wider reaches farther than the top row did).
+        let mut down = Streamer::new(steep_settings()).unwrap();
+        down.ground(Some(0.0)).unwrap();
+        down.look(steep_look(75.0)).unwrap();
+        down.update(HIGH_EYE, None);
+        let ahead = down.resident().clone();
+        down.look(steep_look(85.0)).unwrap();
+        down.update(HIGH_EYE, None);
+        assert!(
+            ahead.iter().all(|c| down.resident().contains(c)),
+            "a small tilt keeps its cells"
+        );
+
+        // Without the ground said, a steep camera has its wedge: the cells ahead to the far
+        // distance within it, and the report says so.
+        let mut wedge = Streamer::new(steep_settings()).unwrap();
+        wedge.look(steep_look(75.0)).unwrap();
+        wedge.update(HIGH_EYE, None);
+        assert!(wedge.resident().contains(&cell_at(2240.0, 480.0)));
+        assert!(!wedge.resident().contains(&cell_at(928.0, 211.0)));
+        let report = wedge.report().frustum.unwrap();
+        assert_eq!(report.form, Some("wedge"));
+        assert_eq!(report.footprint, None);
+        // A height that is not a number is refused, and the ground before stays.
+        let err = wedge.ground(Some(f64::NAN)).unwrap_err().to_string();
+        assert!(err.contains("`ground`"), "{err}");
+        assert_eq!(wedge.lowest_ground(), None);
+        wedge.ground(Some(0.0)).unwrap();
+        assert_eq!(wedge.lowest_ground(), Some(0.0));
+        assert!(wedge.update(HIGH_EYE, None));
+        assert_eq!(wedge.report().frustum.unwrap().form, Some("footprint"));
+        assert!(!wedge.resident().contains(&cell_at(2240.0, 480.0)));
+        // A view at the ground's lowest height: no footprint, the wedge again.
+        wedge.ground(Some(300.0)).unwrap();
+        wedge.update(HIGH_EYE, None);
+        assert_eq!(wedge.report().frustum.unwrap().form, Some("wedge"));
     }
 
     #[test]

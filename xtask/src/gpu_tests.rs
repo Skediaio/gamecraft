@@ -214,7 +214,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "skinned_lod", 285),
     gpu("gamecraft-render", "slots", 345),
     gpu("gamecraft-render", "stowed_items", 55),
-    gpu("gamecraft-render", "streaming", 165),
+    // A renderer and four stills more since the footprint of a camera that looks steeply
+    // down (2026-12-21), counted as the rule above says.
+    gpu("gamecraft-render", "streaming", 190),
     // Five tests of a 256 m yard built in parts, 239 s with two test threads on a software
     // adapter of the build server (2026-12-21), where `streaming` takes 354 against its 165
     // and `soil_chunks` 139 against its 120: counted at 200 until its first gate reports.
