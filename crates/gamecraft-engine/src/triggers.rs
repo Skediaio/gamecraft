@@ -60,8 +60,10 @@ pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// command is); what offers a value to a record of the player's runs or takes one away
 /// (`record_cmds.rs`: outside the world, the hash and the journal, since 2026-12-07); and what
 /// puts a body somewhere else between two ticks, at rest or not: the reset of a car that
-/// rolled (`body.teleport`, since 2026-12-07).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 19] = [
+/// rolled (`body.teleport`, since 2026-12-07); and what puts a vehicle's parking brake on or
+/// lets it go (`vehicle.park`, since 2026-12-22: a machine that works standing is parked as
+/// its driver sits down).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 20] = [
     "message.show",
     "timer.start",
     "timer.stop",
@@ -77,6 +79,7 @@ pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 19] = [
     "vehicle.enter",
     "vehicle.exit",
     "vehicle.repair",
+    "vehicle.park",
     "ai.drive",
     "record.set",
     "record.remove",

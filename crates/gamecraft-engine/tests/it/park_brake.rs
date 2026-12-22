@@ -270,3 +270,51 @@ fn the_last_driver_out_puts_it_on_and_a_driver_s_throttle_lets_it_go() {
     s.run("sim.step", &json!({"ticks": 1})).unwrap();
     assert_eq!(inspect(&mut s, "Car")["parking_brake"], false);
 }
+
+/// A rule may park a vehicle: a machine that works standing (an excavator's arm swung over
+/// its tracks) is parked by its pack's rule as its driver sits down, and the driver's
+/// throttle lets it go as ever. The rule's park is not recorded; the run replays to its hash.
+#[test]
+fn a_rule_parks_the_vehicle_its_driver_sits_down_in() {
+    let mut s = world();
+    run(
+        &mut s,
+        "trigger.add",
+        json!({"id": "park", "once": false, "when": {"event": "entered", "target": "Car"},
+                "do": [{"command": "vehicle.park", "params": {"entity": "$target"}}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    s.run("sim.step", &json!({"ticks": 30})).unwrap();
+    run(
+        &mut s,
+        "vehicle.enter",
+        json!({"entity": "Driver", "vehicle": "Car"}),
+    );
+    s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    let errors = state["trigger_errors"].as_array().cloned().unwrap_or_default();
+    assert!(errors.is_empty(), "{state}");
+    assert_eq!(
+        inspect(&mut s, "Car")["parking_brake"],
+        true,
+        "the rule parked the car its driver sat down in"
+    );
+    s.run("sim.step", &json!({"ticks": 30})).unwrap();
+    assert_eq!(inspect(&mut s, "Car")["parking_brake"], true);
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Driver", "throttle": 0.5}),
+    );
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    assert_eq!(inspect(&mut s, "Car")["parking_brake"], false);
+    let journal = s.journal().expect("a journal while playing");
+    let commands: Vec<&str> = journal.entries.iter().map(|e| e.command.as_str()).collect();
+    assert!(
+        !commands.contains(&"vehicle.park"),
+        "the rule's park is not recorded: {commands:?}"
+    );
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hash, journal.end.clone().unwrap().hash);
+}
