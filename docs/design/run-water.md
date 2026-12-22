@@ -245,19 +245,82 @@ A **tyre** on the terrain reads the cell under its wheel (`gamecraft-sim`, `phys
   a shower shorter than that.
 - **Soft ground** (`soft`, Bekker's and Mohr-Coulomb's numbers of `vehicle-dynamics.md`, *Step
   4*) is weakened by the cell's wetness: `k_c`, `k_phi` and the cohesion times
-  `1 - SOIL_SOFTENING * wetness`, half as strong soaked. A wet clay lets a wheel in deeper and
-  holds it less, as wet ground does. Only the cell's wetness softens: the rain's own wetting
-  does not, so no world without a source or a pour changes how its wheels sink, to the bit.
+  `1 - softening * wetness`, by the ground's own `softening` (*How much a soaked ground gives
+  way*). A wet clay lets a wheel in deeper and holds it less, as wet ground does. Only the
+  cell's wetness softens: the rain's own wetting does not, so no world without a source or a
+  pour changes how its wheels sink, to the bit.
 
 A **character** wades in runoff water as it wades in a pond: the depth rule of `water.md`,
 *Wading* (its full speed to 0.5 m, slower to 1.5 m, refused or swum beyond), by the deeper of
 the water under its feet. A wet ground does not make it slip, as nothing does: a character has
 no inertia. It does not splash in runoff, and a round does not fly through it (*Open*).
 
+### How much a soaked ground gives way
+
+`softening` is a field of a surface's `soft` block (`surface.set`): the share of its strength
+the ground loses when a cell soaks it, 0 to [`SOFT_SOFTENING_MAX`]. Until 2026-12-21 one
+constant halved every soft ground, whatever it was made of, and Ridgeback Run's rain lap had
+to be driven more slowly for the mud of its hollow (`decisions.md`). A gravel road drains and
+barely loses strength when wet, where mud and clay lose about half: the ground says it itself
+([`SoftGround::softened`]). The engine's kinds:
+
+| Kind | `softening` | Keeps soaked | The ground |
+|---|---|---|---|
+| `sand` | 0.1 | 0.9 | Dry sand |
+| `ploughed_field` | 0.4 | 0.6 | A firm loam, tilled |
+| `mud`, `deep_mud` | 0.5 | 0.5 | A damp and a saturated loam: what every ground lost until 2026-12-21 |
+| `snow` | 0.6 | 0.4 | A snow road |
+| `gravel`, `grass`, `asphalt`, `concrete`, `ice` | firm | 1 | A wheel does not sink into them, dry or soaked: no strength to lose |
+
+The numbers start from the literature; where it gives a direction and a size rather than a
+constant of Bekker's, they are the engine's choice within it:
+
+- **Sand and gravel** are coarse: their strength is friction, which water changes by a few
+degrees, and the capillary cohesion it takes is one only moist sand has. Akram and Azam,
+  *Effect of Sample Preparation on Saturated and Unsaturated Shear Strength of Cohesionless
+  Soils*, Geotechnics 3(2), 2023, measure 44.5 degrees saturated against 48 dried, with no
+  apparent cohesion in either: eleven per cent of the shear strength. A tenth. The engine's
+  gravel is firm, so none of it softens; a pack whose gravel gives way writes `soft` with
+  `softening` 0.1.
+- **A loam** collapses between damp and soaked. In the table the engine's rows come from
+  (`vehicle-dynamics-research.md`, *4.4*, after Wong 2008) the same sandy loam at 15 % and at
+  22 % moisture has `k_phi` 1515 and 43 kPa/m^(n+2). The whole of that loss would stop every
+  car in the first puddle, and `deep_mud` is that saturated row; the engine takes two fifths
+  for the tilled loam and half for its damp one.
+- **Clay** loses about half of its bearing capacity on soaking, and can lose far more: the
+  CBR of an expansive clay unsoaked is one and a half to twice its CBR soaked (Gunnam Sanijya,
+  Bala Murugan R and Samatha Chowdary P, *Sustainable stabilization of native subgrade soil for
+  low-volume roads using copper slag and cementitious materials*, Research on Engineering
+  Structures and Materials, 2025), and a remolded clay has about 170 kPa of undrained strength
+  at its plastic limit and 1.7 kPa at its liquid limit (Wroth and Wood, *The correlation of index
+  properties with some basic engineering properties of soils*, Canadian Geotechnical Journal
+  15(2), 1978). Half, then: `mud` and `deep_mud` keep the engine's number, and a world's own
+  clay, whose `soft` block leaves `softening` out, takes the block's default,
+  [`DEFAULT_SOFTENING`].
+- **A snow road** under water is melting. Dry snow keeps its strength to about 6 % of water
+  by volume and goes past the pendular–funicular transition, about 8 % (Brun and Rey, *Field
+  study on snow mechanical properties with special regard to liquid water content*, IAHS
+  Publication 162, 1987; Bhutiyani, *Field investigations on meltwater percolation and its
+  effect on shear strength of wet snow*, Snowsymp 1994; Kattelmann, *Wet slab snow
+  instability*, ISSW 1984); its shear strength falls as an exponential function of the water
+  content (Yamanoi and Endo, *Dependence of shear strength of snow cover on density and water
+  content*, SEPPYO 64(4), 2002), and half of it left a melt-freeze crust in under twenty
+  minutes (Trautmann, Lutz, Birkeland and Custer, *Relating wet loose snow avalanching to
+  surficial shear strength*, ISSW 2006), as Techel's review of them reports (*The influence of
+  water on snow: micro-structural measurements and wet snow stability assessment*, MSc
+  thesis, University of Bern, 2010). Soaked snow is on its way to slush, which holds nearly
+  nothing: 0.6, more than mud's.
+
+The sinkage exponent, the angle of internal friction, the slip sinkage and the recovery are
+not strength and do not change. A world that does not set it keeps its kind's; a `soft` block
+that leaves it out keeps 0.5, the engine's damp loam's, as every other field of the block takes
+the mud's.
+
 ## What the document keeps
 
 - **The document** keeps the sources (entities), the numbers (`runoff`), the surfaces' `soak_mps`
-  and `manning_n`, the environment's rain and rates, and the `cells` a document is given: by
+  and `manning_n`, the `softening` of their soft ground, the environment's rain and rates, and
+  the `cells` a document is given: by
   `water.pour` while nobody plays, by hand, or left by a run that `sim.stop` kept.
 - **A running world keeps no cell.** The layer is state of the run (AGENTS.md rule 6): the
   simulation takes the document's cells into the layer when it starts and empties the
@@ -380,6 +443,14 @@ runs: a cell wholly under the surface is still one quad.
   does; the sweep visits every cell of a small terrain within a sweep.
 - **Grip** (`gamecraft-engine`, `it`): a wheel over a puddle has less grip in `vehicle.inspect`
   than the same wheel on the dry cell beside it; mud softened by a soak sinks a wheel deeper.
+  `surface.set` takes a `soft` block's `softening`, writes it only where said, and refuses one
+  out of range by its field.
+- **Softening by ground** (`gamecraft-world`, `gamecraft-sim`): soaked, sand keeps nine
+  tenths of its strength, a ploughed field three fifths, mud and deep mud half and a snow road
+  two fifths, and a `soft` block that leaves `softening` out half; a parked car's ruts on
+  soaked sand and on a soft gravel of a world at 0.1 grow by less than a seventh, on a soaked
+  clay by a fifth at least, and on the engine's gravel not at all, soaked or dry. Under the
+  rain alone the layer holds no cell on sand and the ruts are the dry ones within a per cent.
 - **A character wades** in runoff water and is refused in deep runoff.
 - **The commands:** their examples, bad parameters naming the parameter, `panic_hunt`.
 - **The hash:** a `run-water` scene in the wasm scenarios (a spring that gives 10 m³ and is

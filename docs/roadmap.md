@@ -2849,8 +2849,9 @@ condition.
    a hollow, dry and in the rain; the car is the engine's vehicle dynamics as they are and
    the course is terrain built by commands; the rules are five pack scripts and a trigger (the
    reset key runs `body.teleport`), the best time of each weather a record; the laps of
-   `tools/drive.py` (94.0 s dry; 125.8 s in the rain since 2026-12-21, when the driver began
-   to brake for the hollow and the jump on the ground run-water soaks: 116.6 s before) replay
+   `tools/drive.py` (94.0 s dry; 122.7 s in the rain since the afternoon of 2026-12-21, when
+   the driver began to brake for the jump on the ground run-water soaks and left the hollow
+   to its corners: 125.8 s that morning, braking for both; 116.6 s before) replay
    to one state hash natively and
    as wasm; stills of its play over the control protocol, looked at.
 5. **Relay**, a networked game: two players in browsers and a game master in one world,
@@ -2983,8 +2984,11 @@ Later examples, each for what the first five do not test (the order follows the 
        the `run-water` scene is bit-equal natively and in wasm. The shoreline 2026-12-20
        (`design/run-water.md`, *The picture*): a pond's sheet ends where its level crosses the
        ground and runs into the dry bank beside it, so its outline is the ground's and not the
-       cells'; the soaked rim's bands end where the soak crosses their bounds. Not yet: the
-       picture of it where a host draws no water layer, a current in a puddle, water in a moved
+       cells'; the soaked rim's bands end where the soak crosses their bounds. Since 2026-12-21
+       how much a soaked soft ground gives way is the ground's own (`soft.softening`: sand 0.1,
+       a ploughed field 0.4, mud 0.5, a snow road 0.6, a world's per surface; no longer one
+       constant for all; `design/run-water.md`, *How much a soaked ground gives way*). Not yet:
+       the picture of it where a host draws no water layer, a current in a puddle, water in a moved
        terrain's new hollows following a deformation at once (it reads the ground again on a
        change).
     4. ~~**Felling and breaking**~~: done 2026-12-20 (`design/physics.md`, *Felling and

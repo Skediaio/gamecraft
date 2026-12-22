@@ -512,8 +512,11 @@ fn surface_set_spec() -> CommandSpec {
                 T::Any,
                 "The ground that gives way: {n?: 0.1 to 1.5, k_c_pa?: 1 to 1e8, k_phi_pa?: 1 to \
                  1e9, cohesion_pa?: 0 to 1e6, friction_angle_deg?: 0 to 60, slip_sinkage_m?: 0 \
-                 to 0.5, recovery_mps?: 0 to 0.1} (Bekker's and Mohr-Coulomb's constants; `{}` \
-                 is the engine's damp loam); null: firm ground.",
+                 to 0.5, recovery_mps?: 0 to 0.1, softening?: 0 to 1} (Bekker's and \
+                 Mohr-Coulomb's constants, and `softening`, the share of its strength the \
+                 ground loses when a cell of the runoff layer soaks it, design/run-water.md: \
+                 sand 0.1, a ploughed field 0.4, mud 0.5, a snow road 0.6; `{}` is the \
+                 engine's damp loam); null: firm ground.",
             ),
             param(
                 "soak_mps",
@@ -560,6 +563,7 @@ fn surface_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError
                 ("friction_angle_deg", json!(29.0)),
                 ("slip_sinkage_m", json!(0.03)),
                 ("recovery_mps", json!(0.0005)),
+                ("softening", json!(0.5)),
             ];
             Some(parse_object::<SoftGround>(v, "soft", &valid)?)
         }

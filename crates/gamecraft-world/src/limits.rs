@@ -341,6 +341,9 @@ pub const SOFT_SLIP_SINKAGE_MAX_M: f64 = 0.5;
 /// Largest `recovery_mps` of soft ground, metres a rut springs back per second: a centimetre
 /// a second recovers a rut in seconds, which is not slow.
 pub const SOFT_RECOVERY_MAX_MPS: f64 = 0.01;
+/// Largest `softening` of soft ground, the share of its strength it loses when soaked
+/// (`docs/design/run-water.md`, *Grip and footing*): 1 is ground that gives way wholly.
+pub const SOFT_SOFTENING_MAX: f64 = 1.0;
 /// The side of a cell of the deformation layer, metres (`crate::deformation`): the least
 /// spacing of a terrain's samples, so a rut is never finer than the ground it is in.
 pub const RUT_CELL_M: f64 = 0.25;

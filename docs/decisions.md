@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-21, afternoon: Ridgeback Run's driver brakes for the jump only; the lap is 122.7 s in the rain
+
+The card *softening by ground* (`design/run-water.md`, *How much a soaked ground gives way*)
+let the driver of the example be tried again without the slow zones of the morning
+(`tools/drive.py --wet-zones`), with the real engine in the loop. The engine's change moves
+no pin of the example: its gravel road is the engine's firm gravel, with no soft ground to
+soften, and the mud of its hollow keeps the 0.5 it had. Measured on that engine:
+
+- slowing nowhere (`none`): the car leaves the road in the dip after gate 4, at 64.8 s;
+- the jump only (`jump`, 6 m/s at the take-off): won in 122.7 s, all eight gates, no penalty;
+- the hollow only (`hollow`, 10 m/s through it): won in 119.5 s: the car comes at the take-off
+  at 12 m/s and flies over the dip;
+- both, the morning's driver: 125.8 s.
+
+Decided within the card, as its brief asked (keep a zone only where the lap is not won
+without it):
+
+- **The jump's zone stays; the hollow's goes.** The jump is what fails. The hollow is taken at
+  its corners' speed with the wheels 2 to 4 cm deep in soaked mud. The hollow's zone won the
+  faster lap, but through the speed it leaves the car at the take-off, which depends on the
+  whole run before it; the jump's zone was measured in the morning to hold at every speed
+  through the hollow.
+- `playthrough-wet.json` is the jump-only drive; `RIDGEBACK_WET_HASH` is re-pinned
+  (`tools/pin.py`) and the play ends at 125 s. The dry lap, the two lost races, the play from
+  the project and the two wasmcheck scenarios keep their hashes. Rain is still the slower
+  lap: 122.7 s against 94.0 s dry.
+- **The orchestrator may overrule this**: the morning's driver is one switch away
+  (`--wet-zones both`) and its playthrough is in the history (84065d9).
+
+Why: rule 3 (the pin moves once, with the reason: the driver changed, not the plant), rule 11
+(the race is won, not the test weakened).
+
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
 
 The merge of feat/run-water (batch25) left two tests of `apps/gamecraft-cli/tests/prototypes.rs`
