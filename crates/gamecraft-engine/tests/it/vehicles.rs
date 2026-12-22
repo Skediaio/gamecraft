@@ -170,6 +170,7 @@ fn vehicle_add_set_and_remove_are_edits_of_the_document() {
                 "drivetrain": null,
                 "brakes": null,
                 "steering": null,
+                "tracks": null,
                 "zones": [],
                 "sound": null
             })
@@ -1486,4 +1487,208 @@ fn a_steering_block_is_data_through_the_commands_and_a_steering_let_go_comes_bac
     ] {
         assert!(problem.contains(part), "{part}: {problem}");
     }
+}
+
+/// Ten road wheels for a tracked machine: the left band's 0 to 4 at x -1.25 and the right
+/// band's 5 to 9 at x 1.25, a pitch of 0.84 m apart, all driven.
+fn track_wheels() -> Value {
+    let mut wheels = Vec::new();
+    for x in [-1.25, 1.25] {
+        for index in 0..5 {
+            wheels.push(json!({
+                "position": [x, 0.0, (index as f64 - 2.0) * 0.84],
+                "drive": true
+            }));
+        }
+    }
+    Value::Array(wheels)
+}
+
+/// The `tracks` block of a tracked machine over [`track_wheels`]: bands 4.2 m long and
+/// 0.5 wide, both with `shear_m`.
+fn tracks_block(shear_m: f64) -> Value {
+    let band = |first: usize| {
+        json!({
+            "wheels": (first..first + 5).collect::<Vec<_>>(),
+            "length_m": 4.2,
+            "width_m": 0.5,
+            "shear_m": shear_m
+        })
+    };
+    json!({"left": band(0), "right": band(5)})
+}
+
+/// A named entity's vehicle as `entity.get` shows it, `None` without one.
+fn vehicle_named(s: &mut Session, name: &str) -> Option<Value> {
+    let components = s.run("entity.get", &json!({"id": name})).unwrap()["components"]
+        .as_array()
+        .unwrap()
+        .clone();
+    components.into_iter().find(|c| c["type"] == "vehicle")
+}
+
+#[test]
+fn a_tracks_block_is_data_through_the_commands_and_its_bands_are_read() {
+    // The block is set and read like the wheels' data (`docs/design/vehicle-dynamics.md`,
+    // *Tracks*): written as the document writes it, null taking it away, and a fault refused
+    // by name with the nearest valid value.
+    let mut s = Session::new(world_with_car_at("Car", 0.6, |vehicle| {
+        let wheels: Vec<gamecraft_world::Wheel> = (0..10)
+            .map(|i| {
+                let x = if i < 5 { -1.25 } else { 1.25 };
+                gamecraft_world::Wheel {
+                    drive: true,
+                    ..gamecraft_world::Wheel::at([x, 0.0, ((i % 5) as f64 - 2.0) * 0.84])
+                }
+            })
+            .collect();
+        let band = |first: usize| gamecraft_world::Band {
+            wheels: (first..first + 5).collect(),
+            ..gamecraft_world::Band::default()
+        };
+        *vehicle = gamecraft_world::Vehicle {
+            tracks: Some(gamecraft_world::Tracks {
+                left: band(0),
+                right: band(5),
+            }),
+            ..gamecraft_world::Vehicle::on(wheels)
+        };
+        // An engine under the bands' grip (0.8 of 11.8 kN), so that they roll with the
+        // machine instead of spinning: a force over the grip is a burn-out.
+        vehicle.engine_force_n = 6000.0;
+        vehicle.brake_force_n = 0.8 * 1200.0 * 9.81;
+    }));
+    // Set over the wheels by the command, read back as it was given.
+    let answer = s
+        .run(
+            "vehicle.set",
+            &json!({"entity": "Car", "wheels": track_wheels(), "tracks": {
+                "left": {"wheels": [0, 1, 2, 3, 4], "length_m": 4.2, "width_m": 0.5,
+                         "sprocket_radius_m": 0.3, "peak_friction": 0.7},
+                "right": {"wheels": [5, 6, 7, 8, 9], "length_m": 4.2, "width_m": 0.5,
+                          "sprocket_radius_m": 0.3}
+            }}),
+        )
+        .unwrap();
+    assert_eq!(
+        answer["vehicle"]["tracks"]["left"]["length_m"], 4.2,
+        "{answer}"
+    );
+    assert_eq!(answer["vehicle"]["tracks"]["left"]["peak_friction"], 0.7);
+    // The document keeps only what is not the default.
+    let kept = vehicle_named(&mut s, "Car").unwrap()["tracks"].clone();
+    assert_eq!(
+        kept,
+        json!({"left": {"wheels": [0, 1, 2, 3, 4], "length_m": 4.2, "width_m": 0.5,
+                        "sprocket_radius_m": 0.3, "peak_friction": 0.7},
+               "right": {"wheels": [5, 6, 7, 8, 9], "length_m": 4.2, "width_m": 0.5,
+                         "sprocket_radius_m": 0.3}}),
+        "{kept}"
+    );
+    // The whole block is replaced: a band without its road wheels is refused.
+    refuse(
+        &mut s,
+        "vehicle.set",
+        json!({"entity": "Car", "tracks": {"left": {"shear_m": 0.003},
+                                             "right": {"wheels": [5, 6, 7, 8, 9]}}}),
+        &[
+            "`tracks.left` is missing `wheels`",
+            "such as [0, 1, 2, 3, 4]",
+        ],
+    );
+    // Unknown by the nearest, out of range by name with the range: the document's check.
+    refuse(
+        &mut s,
+        "vehicle.set",
+        json!({"entity": "Car", "tracks": {"left": {"wheels": [0, 1, 2, 3, 4], "lenght_m": 5.0},
+                                             "right": {"wheels": [5, 6, 7, 8, 9]}}}),
+        &[
+            "`tracks.left.lenght_m` is not a field of `tracks.left`",
+            "the nearest is \"length_m\"",
+        ],
+    );
+    refuse(
+        &mut s,
+        "vehicle.set",
+        json!({"entity": "Car", "tracks": {"left": {"wheels": [0, 1, 2, 3, 4], "shear_m": 0.0},
+                                             "right": {"wheels": [5, 6, 7, 8, 9]}}}),
+        &["vehicle.tracks.left.shear_m is 0", "0.0001 to 0.05"],
+    );
+    // A wheel on two bands, and one that is not there: the second band that names it is
+    // refused, by name with where the wheel sits already.
+    refuse(
+        &mut s,
+        "vehicle.set",
+        json!({"entity": "Car", "tracks": {"left": {"wheels": [0, 1, 2, 3, 4]},
+                                             "right": {"wheels": [5, 6, 7, 8, 4]}}}),
+        &[
+            "vehicle.tracks.right.wheels[4] is 4",
+            "wheel 4 is a road wheel of tracks.left already",
+        ],
+    );
+    refuse(
+        &mut s,
+        "vehicle.set",
+        json!({"entity": "Car", "tracks": {"left": {"wheels": [0, 1, 2, 3, 10]},
+                                             "right": {"wheels": [5, 6, 7, 8, 9]}}}),
+        &["vehicle.tracks.left.wheels[4] is 10", "give 0 to 9"],
+    );
+    // Set: the whole block, both bands' shear.
+    let answer = s
+        .run(
+            "vehicle.set",
+            &json!({"entity": "Car", "tracks": tracks_block(0.003)}),
+        )
+        .unwrap();
+    assert_eq!(answer["vehicle"]["tracks"]["right"]["shear_m"], 0.003);
+    // While it plays the bands are read a side: what they carry, the pressure that gives,
+    // and their sprockets, which lay the bands as fast as the machine runs.
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 120})).unwrap();
+    let read = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    let bands = read["bands"].as_array().unwrap();
+    assert_eq!(bands.len(), 2, "{read}");
+    assert_eq!(bands[0]["name"], "left");
+    assert_eq!(bands[1]["name"], "right");
+    let carried: f64 = bands.iter().map(|b| b["load_n"].as_f64().unwrap()).sum();
+    let weight = 1200.0 * 9.81;
+    assert!(
+        (carried - weight).abs() < 0.01 * weight,
+        "carried {carried} of {weight}"
+    );
+    // `W / (2 L b)` with the block the vehicle was given: 4.2 m long and 0.5 wide.
+    let pressure = weight / (2.0 * 4.2 * 0.5);
+    for band in bands {
+        assert!(
+            ((band["ground_pressure_pa"].as_f64().unwrap() - pressure) / pressure).abs() < 0.01,
+            "{band}"
+        );
+        assert!(
+            band["sprocket_mps"].as_f64().unwrap().abs() < 1.0e-6,
+            "{band}"
+        );
+    }
+    s.run("sim.input", &json!({"entity": "Car", "throttle": 1.0}))
+        .unwrap();
+    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    let read = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    let speed = read["speed_mps"].as_f64().unwrap();
+    assert!(speed > 0.5, "{read}");
+    for band in read["bands"].as_array().unwrap() {
+        let sprocket = band["sprocket_mps"].as_f64().unwrap();
+        assert!(
+            (sprocket - speed).abs() < 0.1 * speed,
+            "{band} of {speed} m/s"
+        );
+    }
+    // Null takes the block away.
+    let answer = s
+        .run("vehicle.set", &json!({"entity": "Car", "tracks": null}))
+        .unwrap();
+    assert_eq!(answer["vehicle"]["tracks"], Value::Null, "{answer}");
+    assert_eq!(
+        vehicle_named(&mut s, "Car").unwrap().get("tracks"),
+        None,
+        "the document keeps the block"
+    );
 }

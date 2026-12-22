@@ -13,8 +13,8 @@
 //! `vehicle.inspect` reads each zone's health and whether a wheel is flat.
 
 use crate::drivetrain_params::{
-    BRAKES_PARAM_DOC, DRIVETRAIN_PARAM_DOC, STEERING_PARAM_DOC, block, brakes_of, drivetrain_of,
-    steering_of,
+    BRAKES_PARAM_DOC, DRIVETRAIN_PARAM_DOC, STEERING_PARAM_DOC, TRACKS_PARAM_DOC, block, brakes_of,
+    drivetrain_of, steering_of, tracks_of,
 };
 use crate::engine_sound::{SOUND_PARAM_DOC, sound_of};
 use crate::error::{CommandError, bad, failed};
@@ -238,6 +238,7 @@ pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
         "drivetrain": block_json(vehicle.drivetrain.as_ref()),
         "brakes": block_json(vehicle.brakes.as_ref()),
         "steering": block_json(vehicle.steering.as_ref()),
+        "tracks": block_json(vehicle.tracks.as_ref()),
         "sound": block_json(vehicle.sound.as_ref()),
     })
 }
@@ -283,7 +284,8 @@ const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffn
      eye, door, mount}], zones: [{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
      health?, capacity_l?, leak_l_per_s?}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
-     enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes, steering, sound}";
+     enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes, steering, \
+     tracks, sound}";
 
 /// The parameters every vehicle command takes besides the wheels, with their docs.
 fn seat_params() -> Vec<crate::spec::ParamSpec> {
@@ -524,6 +526,11 @@ fn vehicle_of(
     } else if let Some(given) = p.value("steering") {
         vehicle.steering = Some(steering_of(given)?);
     }
+    if p.is_null("tracks") {
+        vehicle.tracks = None;
+    } else if let Some(given) = p.value("tracks") {
+        vehicle.tracks = Some(tracks_of(given)?);
+    }
     if let Some(zones) = zones_of(p)? {
         vehicle.zones = zones;
     }
@@ -745,6 +752,7 @@ fn add_spec() -> CommandSpec {
             param("drivetrain", T::Object, DRIVETRAIN_PARAM_DOC),
             param("brakes", T::Object, BRAKES_PARAM_DOC),
             param("steering", T::Object, STEERING_PARAM_DOC),
+            param("tracks", T::Object, TRACKS_PARAM_DOC),
             param("zones", T::Array, ZONES_PARAM_DOC),
             param("sound", T::Object, SOUND_PARAM_DOC),
         ]
@@ -786,7 +794,7 @@ fn set_spec() -> CommandSpec {
         "Set Vehicle",
         "Changes the vehicle of the entity: a field left out keeps its value. `wheels`, \
          `anti_roll`, `seats` and `zones` replace the whole list, and `drivetrain`, `brakes`, \
-         `steering` and `sound` the whole block (null takes one away) (a seat changed or gone under \
+         `steering`, `tracks` and `sound` the whole block (null takes one away) (a seat changed or gone under \
          sits in it stands that character where it was). While playing, the vehicle is made \
          again on its body where it stands and goes on with its input; how far its wheels have \
          compressed and rolled is kept while the wheels are the same in number, so a tyre's \
@@ -839,6 +847,7 @@ fn set_spec() -> CommandSpec {
             param("drivetrain", T::Object, DRIVETRAIN_PARAM_DOC),
             param("brakes", T::Object, BRAKES_PARAM_DOC),
             param("steering", T::Object, STEERING_PARAM_DOC),
+            param("tracks", T::Object, TRACKS_PARAM_DOC),
             param("zones", T::Array, ZONES_PARAM_DOC),
             param("sound", T::Object, SOUND_PARAM_DOC),
         ]
@@ -995,7 +1004,13 @@ fn inspect_spec() -> CommandSpec {
          it slipped (`clutch_slipping`) and the torque it carried (`clutch_torque_nm`); and \
          whether each differential turns its two sides together (`differentials`: the axles' \
          in their order with their `wheels`, then the transfer case's): locked by its kind or \
-         by `diff_lock`. Null without the block (`design/vehicle-dynamics.md`, *Step 3*). A wheel with a tyre is cast as a \
+         by `diff_lock`. Null without the block (`design/vehicle-dynamics.md`, *Step 3*). With a \
+         `tracks` block its `bands`, the left first: for each how fast its sprocket lays it \
+         over the ground (`sprocket_mps`), its slip (`slip`: the sprocket's speed less the \
+         ground's, as a wheel's `slip_ratio`), what it carried (`load_n`), how deep it sank \
+         (`sinkage_m`) and the pressure it puts on the ground (`ground_pressure_pa`); its road \
+         wheels are read like any other, a band's grip in what their tyre gave \
+         (`design/vehicle-dynamics.md`, *Tracks*). A wheel with a tyre is cast as a \
          cylinder (`cast`): how \
          far the tyre is squashed (`tyre_deflection_m`), its `tyre_pressure_kpa` and \
          `tyre_stiffness_n_per_m`, how often its rim has met the ground (`rim_strikes`) and \
@@ -1042,6 +1057,7 @@ fn inspect_spec() -> CommandSpec {
          rut_depth_m, compaction_n, ground_pressure_pa, soil_friction, aligning_torque_nm}], \
          seats: [{id, role, weapons, occupant, eye_m, mount, controls: [{actuator, axis}]}], zones: [{name, part, hollow, health, health_max, fuel_l, \
          leaked_l}], engine_runs, enter_reach_m, enter_prompt, actuators: [{ACTUATOR_DOC}], \
+         bands: [{name, sprocket_mps, slip, load_n, sinkage_m, ground_pressure_pa}], \
          assembly: null | {parts, mass_kg, centre_of_mass, carried, carried_kg}}",
         json!({"entity": "Crate"}),
     )
@@ -1202,6 +1218,21 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
             })
         })
         .collect();
+    // Its bands, when it is a tracked vehicle (`design/vehicle-dynamics.md`, *Tracks*).
+    let bands: Vec<Value> = state
+        .bands
+        .iter()
+        .map(|band| {
+            json!({
+                "name": band.name,
+                "sprocket_mps": band.sprocket_mps,
+                "slip": band.slip,
+                "load_n": band.load_n,
+                "sinkage_m": band.sinkage_m,
+                "ground_pressure_pa": band.ground_pressure_pa,
+            })
+        })
+        .collect();
     // The actuators below it and what it hangs together with (`design/physics.md`,
     // *Actuators*).
     let actuators = crate::actuator_cmds::actuators_json(sim, id);
@@ -1218,6 +1249,7 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "steer_deg": state.steer_deg,
         "wheels": wheels,
         "drivetrain": drivetrain,
+        "bands": bands,
         "seats": seats,
         "zones": zones.map(zones_json).unwrap_or(Value::Null),
         "engine_runs": sim.engine_runs(id),
