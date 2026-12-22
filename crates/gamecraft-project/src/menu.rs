@@ -43,6 +43,7 @@ use crate::hud::{
 };
 use crate::locale::{self, Translate};
 use crate::menu_style::{STYLE_KEY, Style, style_json};
+use crate::nearest::closest;
 use crate::palette::Palette;
 use crate::paths::is_plain_name;
 use gamecraft_world::Condition;
@@ -623,9 +624,52 @@ pub struct Menu {
     /// it gives; such an entry has no screens and is no menu that opens
     /// ([`Catalog::get`] skips it, [`Catalog::style`] finds it).
     pub defines: Option<Arc<Style>>,
+    /// When the file could not be read, why, as a sentence naming the file and the field: such
+    /// an entry has no screens and takes no menu's place ([`Catalog::add_pack`] keeps the
+    /// sentence among its problems).
+    pub broken: Option<String>,
 }
 
 impl Menu {
+    /// What stands for the menu file of `id` that could not be read, with the reason.
+    pub fn unreadable(id: &str, why: String) -> Menu {
+        Menu {
+            id: id.to_string(),
+            screens: Vec::new(),
+            pause: false,
+            opens: None,
+            style: None,
+            defines: None,
+            broken: Some(why),
+        }
+    }
+
+    /// The menu of the file `file` named after the menu `id`, of a pack that gave `before`
+    /// menus already (at most [`MAX_MENUS`]). Never fails: a file that cannot be read, or whose
+    /// menu has another id, is [`Menu::unreadable`].
+    pub fn of_file(text: &str, file: &str, id: &str, before: usize) -> Menu {
+        let read = Menu::parse(text, file).and_then(|menu| {
+            if menu.id != id {
+                return Err(ProjectError::in_file(
+                    file,
+                    format!(
+                        "the menu's id is `{}`, but its file is named after the menu `{id}`; \
+                         a menu's file is `menus/<its id>.json`",
+                        menu.id
+                    ),
+                ));
+            }
+            if before >= MAX_MENUS {
+                return Err(ProjectError::in_file(
+                    file,
+                    format!("a pack gives at most {MAX_MENUS} menus"),
+                ));
+            }
+            Ok(menu)
+        });
+        read.unwrap_or_else(|e| Menu::unreadable(id, e.to_string()))
+    }
+
     /// Reads and checks a menu file; `file` names it in errors. Every error names the file
     /// and the field (`screens[0].columns[1].items[2].act.op`), with what is allowed.
     pub fn parse(text: &str, file: &str) -> Result<Menu, ProjectError> {
@@ -678,6 +722,7 @@ impl Menu {
                 opens: None,
                 style: None,
                 defines: Some(Arc::new(style)),
+                broken: None,
             });
         }
         MENU_FORMAT
@@ -687,8 +732,11 @@ impl Menu {
         if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
             return Err(at.fail(
                 unknown,
-                "is not a field of a menu; the fields are gamecraft_menu, id, screens, pause, \
-                 opens and style",
+                format!(
+                    "is not a field of a menu; the fields are gamecraft_menu, id, screens, \
+                     pause, opens and style{}",
+                    closest(unknown, FIELDS)
+                ),
             ));
         }
         let style = map
@@ -774,6 +822,7 @@ impl Menu {
             opens,
             style,
             defines: None,
+            broken: None,
         })
     }
 
@@ -884,26 +933,36 @@ impl Menu {
         out
     }
 
-    /// Whether every `open` of the menu's buttons names a menu of `catalog` and one of its
-    /// screens, and every item's id is the screen's once: the error names the item.
-    pub fn check_links(&self, catalog: &Catalog, file: &str) -> Result<(), ProjectError> {
+    /// Every button of the menu that opens a menu or a screen the catalog lacks, as sentences
+    /// naming `file`, the button and the nearest menu or screen.
+    pub fn link_problems(&self, catalog: &Catalog, file: &str) -> Vec<String> {
         let at = Where { file };
-        for (s, screen) in self.screens.iter().enumerate() {
-            for (c, column) in screen.columns.iter().enumerate() {
-                for (i, item) in column.items.iter().enumerate() {
-                    self.check_item(
-                        &at,
-                        &format!("screens[{s}].columns[{c}].items[{i}]"),
-                        item,
-                        catalog,
-                    )?;
-                }
-            }
-            for (i, item) in screen.foot.items.iter().enumerate() {
-                self.check_item(&at, &format!("screens[{s}].foot.items[{i}]"), item, catalog)?;
-            }
-        }
-        Ok(())
+        self.placed_items()
+            .filter_map(|(path, item)| self.check_item(&at, &path, item, catalog).err())
+            .map(|e| e.to_string())
+            .collect()
+    }
+
+    /// Every item of the menu with its path in the file (`screens[0].columns[1].items[2]`,
+    /// `screens[0].foot.items[0]`).
+    fn placed_items(&self) -> impl Iterator<Item = (String, &Item)> {
+        self.screens.iter().enumerate().flat_map(|(s, screen)| {
+            let columns = screen
+                .columns
+                .iter()
+                .enumerate()
+                .flat_map(move |(c, column)| {
+                    let path = move |i: usize| format!("screens[{s}].columns[{c}].items[{i}]");
+                    column
+                        .items
+                        .iter()
+                        .enumerate()
+                        .map(move |(i, item)| (path(i), item))
+                });
+            let foot = screen.foot.items.iter().enumerate();
+            columns
+                .chain(foot.map(move |(i, item)| (format!("screens[{s}].foot.items[{i}]"), item)))
+        })
     }
 
     fn check_item(
@@ -920,8 +979,9 @@ impl Menu {
                 return Err(at.fail(
                     &format!("{path}.act.menu"),
                     format!(
-                        "{menu:?} is not a menu; the menus are {}",
-                        catalog.ids().join(", ")
+                        "{menu:?} is not a menu; the menus are {}{}",
+                        catalog.ids().join(", "),
+                        closest(&menu, catalog.ids())
                     ),
                 ));
             };
@@ -931,8 +991,9 @@ impl Menu {
                 return Err(at.fail(
                     &format!("{path}.act.screen"),
                     format!(
-                        "{screen:?} is not a screen of the menu {menu:?}; its screens are {}",
-                        target.menu.screen_ids().join(", ")
+                        "{screen:?} is not a screen of the menu {menu:?}; its screens are {}{}",
+                        target.menu.screen_ids().join(", "),
+                        closest(screen, target.menu.screen_ids())
                     ),
                 ));
             }
@@ -1493,6 +1554,13 @@ pub fn civil_utc(unix_s: i64) -> String {
 pub struct Catalog {
     /// The menus with the pack that gave each (`None`: the engine's own), in order.
     pub menus: Vec<Entry>,
+    /// What is wrong with the packs' menu files, as sentences naming the file, the field and
+    /// the nearest valid value: a file that could not be read (the menu before it stays) and
+    /// a button that opens or sends what there is not (the menu stays). Never a refusal.
+    pub problems: Vec<String>,
+    /// The sentence of [`Self::problems`] for each menu whose last file could not be read, by
+    /// the menu's id.
+    unread: BTreeMap<String, String>,
 }
 
 /// A menu and where it came from.
@@ -1533,7 +1601,21 @@ impl Catalog {
                 }
             })
             .collect();
-        Catalog { menus }
+        Catalog {
+            menus,
+            ..Catalog::default()
+        }
+    }
+
+    /// A catalog of `menu` and nothing else: what checks the commands of one menu.
+    pub fn alone(menu: &Arc<Menu>) -> Catalog {
+        Catalog {
+            menus: vec![Entry {
+                menu: Arc::clone(menu),
+                pack: None,
+            }],
+            ..Catalog::default()
+        }
     }
 
     /// The engine's menus under the packs': each `pack` is the menus of one pack in load
@@ -1546,9 +1628,26 @@ impl Catalog {
         catalog
     }
 
-    /// Adds the menus of `pack`, replacing those of an id already there, in its place.
+    /// Adds the menus of `pack`, replacing those of an id already there, in its place. A file
+    /// that could not be read replaces nothing: the menu before it (an earlier pack's, the
+    /// engine's) stays, and a sentence of [`Catalog::problems`] says why.
     pub fn add_pack(&mut self, pack: &str, menus: &[Arc<Menu>]) {
         for menu in menus {
+            if let Some(why) = &menu.broken {
+                let id = &menu.id;
+                let instead = match self.get(id).map(|earlier| earlier.pack.as_deref()) {
+                    Some(None) => format!("the engine's {id} menu is shown instead"),
+                    Some(Some(earlier)) => {
+                        format!("the {id} menu of `{earlier}` is shown instead")
+                    }
+                    None => String::from("the file is left out"),
+                };
+                let problem = format!("{why}; {instead}");
+                self.unread.insert(id.clone(), problem.clone());
+                self.problems.push(problem);
+                continue;
+            }
+            self.unread.remove(&menu.id);
             let entry = Entry {
                 menu: Arc::clone(menu),
                 pack: Some(pack.to_string()),
@@ -1644,7 +1743,9 @@ impl Catalog {
             }
         }
         if with_default
-            && !seen.iter().any(|id| id == crate::menu_style::DEFAULT_STYLE_ID)
+            && !seen
+                .iter()
+                .any(|id| id == crate::menu_style::DEFAULT_STYLE_ID)
             && let Some((base, _)) = self.style(crate::menu_style::DEFAULT_STYLE_ID)
         {
             out = out.over(base);
@@ -1696,7 +1797,9 @@ impl Catalog {
         };
         for entry in &self.menus {
             if let Some(style) = &entry.menu.defines {
-                add(&self.resolve_style(style, &entry.file(), "extends", false).problems);
+                add(&self
+                    .resolve_style(style, &entry.file(), "extends", false)
+                    .problems);
                 continue;
             }
             for screen in &entry.menu.screens {
@@ -1724,51 +1827,57 @@ impl Catalog {
             .map(|entry| &*entry.menu)
     }
 
-    /// Whether every menu's buttons open menus and screens the catalog has; the error names
-    /// the menu's own file.
-    pub fn check_links(&self) -> Result<(), ProjectError> {
-        for entry in &self.menus {
-            entry.menu.check_links(self, &entry.file())?;
-        }
-        Ok(())
+    /// The catalog once every pack's menus are in it: the buttons that open a menu or a screen
+    /// there is not are among its problems. Such a menu stays, for its other rows are good;
+    /// the button says what is wrong when it is pressed.
+    pub fn linked(mut self) -> Catalog {
+        let problems: Vec<String> = self
+            .menus
+            .iter()
+            .flat_map(|entry| entry.menu.link_problems(&self, &entry.file()))
+            .collect();
+        self.problems.extend(problems);
+        self
     }
 
-    /// Whether every button that sends a `command` names one `has_command` knows (a host
-    /// hands the whole registry: the engine's and its own); the error names the menu's file.
-    pub fn check_commands(&self, has_command: &dyn Fn(&str) -> bool) -> Result<(), ProjectError> {
+    /// Every button that sends a `command` that is none of `commands` (a host hands its whole
+    /// registry: the engine's and its own), as sentences naming the menu's file, the button
+    /// and the nearest command.
+    pub fn command_problems(&self, commands: &BTreeSet<&str>) -> Vec<String> {
+        let mut out = Vec::new();
         for entry in &self.menus {
-            for (s, screen) in entry.menu.screens.iter().enumerate() {
-                let columns = screen.columns.iter().enumerate().flat_map(|(c, column)| {
-                    column.items.iter().enumerate().map(move |(i, item)| {
-                        (format!("screens[{s}].columns[{c}].items[{i}]"), item)
-                    })
-                });
-                let foot = screen
-                    .foot
-                    .items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, item)| (format!("screens[{s}].foot.items[{i}]"), item));
-                for (path, item) in columns.chain(foot) {
-                    if let Kind::Button { act, .. } = &item.kind
-                        && let Ok(MenuOp::Command { command, .. }) = MenuOp::from_params(act)
-                        && !has_command(&command)
-                    {
-                        return Err(Where {
-                            file: &entry.file(),
-                        }
-                        .fail(
-                            &format!("{path}.act.command"),
-                            format!(
-                                "{command:?} is no command the registry knows; the id is the one \
-                                 control-protocol.md lists, like \"view.set\""
-                            ),
-                        ));
-                    }
+            let file = entry.file();
+            for (path, item) in entry.menu.placed_items() {
+                if let Kind::Button { act, .. } = &item.kind
+                    && let Ok(MenuOp::Command { command, .. }) = MenuOp::from_params(act)
+                    && !commands.contains(command.as_str())
+                {
+                    let why = format!(
+                        "{command:?} is no command the registry knows; the id is the one \
+                         control-protocol.md lists, like \"view.set\"{}",
+                        closest(&command, commands.iter().copied())
+                    );
+                    let at = Where { file: &file };
+                    out.push(at.fail(&format!("{path}.act.command"), why).to_string());
                 }
             }
         }
-        Ok(())
+        out
+    }
+
+    /// Why the last pack that gave a file of the menu `id` could not have it read, when it
+    /// could not.
+    pub fn unread(&self, id: &str) -> Option<&str> {
+        self.unread.get(id).map(String::as_str)
+    }
+
+    /// `why` a menu is not to be had, for the error of a command that asks for `id`: what is
+    /// wrong with its file, else the menus there are.
+    pub fn missing(&self, id: &str) -> String {
+        match self.unread(id) {
+            Some(why) => format!("its file could not be read ({why})"),
+            None => format!("the menus are {}", self.ids().join(", ")),
+        }
     }
 }
 
@@ -1789,7 +1898,10 @@ fn parse_confirm(at: &Where<'_>, path: &str, value: &Value) -> Result<Confirm, P
     {
         return Err(at.fail(
             &format!("{path}.{unknown}"),
-            "is not a field of a confirm; the fields are text, yes and no",
+            format!(
+                "is not a field of a confirm; the fields are text, yes and no{}",
+                closest(unknown, ["text", "yes", "no"])
+            ),
         ));
     }
     let text = map.get("text").ok_or_else(|| {
@@ -1829,8 +1941,11 @@ fn parse_screen(
     if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
         return Err(at.fail(
             &format!("{path}.{unknown}"),
-            "is not a field of a screen; the fields are id, title, columns, foot, card, tint \
-             and style",
+            format!(
+                "is not a field of a screen; the fields are id, title, columns, foot, card, \
+                 tint and style{}",
+                closest(unknown, FIELDS)
+            ),
         ));
     }
     // A screen's own style, read leniently: a wrong field is a problem, never a refusal.
@@ -1923,7 +2038,10 @@ fn parse_screen(
         {
             return Err(at.fail(
                 &format!("{path}.foot.{unknown}"),
-                "is not a field of a foot; the fields are refusal and items",
+                format!(
+                    "is not a field of a foot; the fields are refusal and items{}",
+                    closest(unknown, ["refusal", "items"])
+                ),
             ));
         }
         if let Some(v) = f.get("refusal") {
@@ -2077,7 +2195,10 @@ fn parse_tint(at: &Where<'_>, path: &str, value: &Value) -> Result<Tint, Project
     {
         return Err(at.fail(
             &format!("{path}.{unknown}"),
-            "is not a field of a tint; the fields are bind, colors and else",
+            format!(
+                "is not a field of a tint; the fields are bind, colors and else{}",
+                closest(unknown, ["bind", "colors", "else"])
+            ),
         ));
     }
     let bind = match map.get("bind").and_then(Value::as_str) {
@@ -2175,7 +2296,10 @@ fn parse_column(
     {
         return Err(at.fail(
             &format!("{path}.{unknown}"),
-            "is not a field of a column; the fields are width and items",
+            format!(
+                "is not a field of a column; the fields are width and items{}",
+                closest(unknown, ["width", "items"])
+            ),
         ));
     }
     let mut width = None;
@@ -2267,6 +2391,9 @@ fn parse_item(
         done: None,
         look: None,
     };
+    const KINDS: [&str; 8] = [
+        "button", "choice", "slider", "bindings", "text", "field", "saves", "score",
+    ];
     let allowed: &[&str] = match kind {
         "button" => &[
             "id", "kind", "text", "act", "heading", "space", "enabled", "confirm", "done", "look",
@@ -2298,7 +2425,8 @@ fn parse_item(
                 &format!("{path}.kind"),
                 format!(
                     "{other:?} is not a kind of item; an item is a button, a choice, a slider, \
-                     the bindings, text, a text field, the saved games or a score"
+                     the bindings, text, a text field, the saved games or a score{}",
+                    closest(other, KINDS)
                 ),
             ));
         }
@@ -2309,8 +2437,9 @@ fn parse_item(
         return Err(at.fail(
             &format!("{path}.{unknown}"),
             format!(
-                "is not a field of a {kind}; the fields are {}",
-                allowed.join(", ")
+                "is not a field of a {kind}; the fields are {}{}",
+                allowed.join(", "),
+                closest(unknown, allowed.iter().copied())
             ),
         ));
     }
@@ -2420,9 +2549,10 @@ fn parse_item(
                 at.fail(
                     &format!("{path}.setting"),
                     format!(
-                        "is {}; the settings are {}",
+                        "is {}; the settings are {}{}",
                         shown(given),
-                        Setting::NAMES.join(", ")
+                        Setting::NAMES.join(", "),
+                        closest(given.as_str().unwrap_or_default(), Setting::NAMES)
                     ),
                 )
             })?;
@@ -2656,7 +2786,10 @@ fn parse_item(
                 {
                     return Err(at.fail(
                         &format!("{side_path}.{unknown}"),
-                        "is not a field of a side; the fields are name, color and bind",
+                        format!(
+                            "is not a field of a side; the fields are name, color and bind{}",
+                            closest(unknown, ["name", "color", "bind"])
+                        ),
                     ));
                 }
                 let missing = |field: &str, what: &str| {
@@ -3234,7 +3367,11 @@ impl MenuView {
                     .flatten()
                     .any(|e| e.id == format!("{}.result", r.element))
         });
-        if inline { None } else { self.refusal.as_deref() }
+        if inline {
+            None
+        } else {
+            self.refusal.as_deref()
+        }
     }
 
     /// The rows a person can move to with the keys or the pad, column by column, each from
@@ -3672,13 +3809,14 @@ impl Nav {
                     Some(c + 1).filter(|to| *to < targets.len())
                 };
                 // The row at the same share of the other column's height.
-                to.and_then(|to| targets.get(to)).and_then(|other| {
-                    let share = i as f64 / n as f64;
-                    let j = ((share * other.len() as f64).floor() as usize)
-                        .min(other.len().saturating_sub(1));
-                    other.get(j)
-                })
-                .or(column.get(i))
+                to.and_then(|to| targets.get(to))
+                    .and_then(|other| {
+                        let share = i as f64 / n as f64;
+                        let j = ((share * other.len() as f64).floor() as usize)
+                            .min(other.len().saturating_sub(1));
+                        other.get(j)
+                    })
+                    .or(column.get(i))
             }
         };
         pick.cloned()
@@ -4053,9 +4191,7 @@ impl MenuOp {
             "activate" | "hover" => {
                 let element = match map.get("element") {
                     None | Some(Value::Null) => None,
-                    Some(Value::String(id)) if !id.is_empty() && id.len() <= 80 => {
-                        Some(id.clone())
-                    }
+                    Some(Value::String(id)) if !id.is_empty() && id.len() <= 80 => Some(id.clone()),
                     Some(other) => {
                         return Err(format!(
                             "`element` is {}; it is the id of an element of the screen, as \
@@ -4116,9 +4252,10 @@ impl MenuOp {
             }
             "settle" => Ok(MenuOp::Settle),
             other => Err(format!(
-                "`op` is {:?}; on a menu it is {}",
+                "`op` is {:?}; on a menu it is {}{}",
                 other.chars().take(40).collect::<String>(),
-                Self::OPS.join(", ")
+                Self::OPS.join(", "),
+                closest(other, Self::OPS)
             )),
         }
     }
@@ -4268,7 +4405,7 @@ mod tests {
         .collect();
         assert_eq!(menu.keys(), keys);
         let catalog = Catalog::engine();
-        assert!(menu.check_links(&catalog, "f").is_ok());
+        assert!(menu.link_problems(&catalog, "f").is_empty());
         // What `menu.get` answers reads back as the same menu.
         let again = Menu::parse(&menu.to_json().to_string(), "f").unwrap();
         assert_eq!(again, menu, "{}", menu.to_json());
@@ -4276,15 +4413,17 @@ mod tests {
         let mut with = catalog.clone();
         with.add_pack("pack", &[Arc::new(menu.clone())]);
         assert!(
-            with.check_commands(&|id| id == "project.save").is_ok(),
+            with.command_problems(&BTreeSet::from(["project.save"]))
+                .is_empty(),
             "a known command"
         );
         let e = with
-            .check_commands(&|id| id == "view.set")
-            .unwrap_err()
-            .to_string();
+            .command_problems(&BTreeSet::from(["view.set", "project.saves"]))
+            .join("\n");
         assert!(
-            e.contains("is no command") && e.contains("project.save"),
+            e.contains("is no command")
+                && e.contains("project.save")
+                && e.ends_with("the closest is \"project.saves\""),
             "{e}"
         );
         // A button's `open` names a menu and a screen the catalog has.
@@ -4294,10 +4433,7 @@ mod tests {
             ]}]}]
         }))
         .unwrap();
-        let e = bad
-            .check_links(&catalog, "pack/menus/x.json")
-            .unwrap_err()
-            .to_string();
+        let e = bad.link_problems(&catalog, "pack/menus/x.json").join("\n");
         assert!(
             e.contains("pack/menus/x.json")
                 && e.contains("screens[0].columns[0].items[0].act.menu")
@@ -4311,10 +4447,10 @@ mod tests {
             ]}]}]
         }))
         .unwrap();
-        let _ = bad.check_links(&catalog, "f").unwrap_err();
+        assert_eq!(bad.link_problems(&catalog, "f").len(), 1);
         let mut with = catalog.clone();
         with.add_pack("pack", &[Arc::new(bad.clone())]);
-        let e = with.check_links().unwrap_err().to_string();
+        let e = with.linked().problems.join("\n");
         assert!(e.contains("pack/menus/x.json"), "the menu's own file: {e}");
         assert!(
             e.contains(".act.screen") && e.contains("\"settings\""),
@@ -4361,7 +4497,7 @@ mod tests {
             ]
         );
         assert_eq!(kinds(2), [ElementKind::Bindings]);
-        assert!(catalog.check_links().is_ok());
+        assert!(catalog.clone().linked().problems.is_empty());
         assert_eq!(
             catalog.get("pause").unwrap().file(),
             "the engine's pause menu"
@@ -5412,11 +5548,13 @@ mod tests {
             keys.iter().cloned().collect::<Vec<_>>(),
             ["skirmish.gm.noon", "skirmish.gm.storm", "skirmish.gm.title"]
         );
-        let catalog = Catalog::of_packs(&[("skirmish", &[Arc::new(menu)])]);
-        catalog.check_links().unwrap();
-        catalog
-            .check_commands(&|id| id == "environment.set")
-            .unwrap();
+        let catalog = Catalog::of_packs(&[("skirmish", &[Arc::new(menu)])]).linked();
+        assert_eq!(catalog.problems, Vec::<String>::new());
+        assert!(
+            catalog
+                .command_problems(&BTreeSet::from(["environment.set"]))
+                .is_empty()
+        );
         let mut files = BTreeMap::new();
         for tag in ["en", "nl-BE"] {
             files.insert(
@@ -5472,9 +5610,8 @@ mod tests {
             )],
         )]);
         let error = unknown
-            .check_commands(&|id| id == "environment.set")
-            .map_err(|e| e.to_string())
-            .unwrap_err();
+            .command_problems(&BTreeSet::from(["environment.set"]))
+            .join("\n");
         assert!(error.contains("no.such"), "{error}");
     }
 
@@ -6169,7 +6306,8 @@ mod tests {
     }
 
     #[test]
-    fn a_style_file_of_the_menus_folder_styles_the_menus_that_name_it_and_default_styles_the_rest() {
+    fn a_style_file_of_the_menus_folder_styles_the_menus_that_name_it_and_default_styles_the_rest()
+    {
         let look = parsed(
             json!({"gamecraft_menu_style": 1, "id": "look", "text": "#ff0000", "accent": "#00ff00"}),
             "game/menus/look.json",
@@ -6195,15 +6333,30 @@ mod tests {
         // The menu's own style over the default one.
         let a = catalog.style_of("own", Some("a"));
         assert_eq!(a.text, Some([1.0, 0.0, 0.0, 1.0]));
-        assert_eq!(a.accent, Some([0.0, 1.0, 0.0, 1.0]), "its own over the default");
-        assert_eq!(a.panel.map(|c| (c[0] * 255.0).round()), Some(16.0), "the default's");
+        assert_eq!(
+            a.accent,
+            Some([0.0, 1.0, 0.0, 1.0]),
+            "its own over the default"
+        );
+        assert_eq!(
+            a.panel.map(|c| (c[0] * 255.0).round()),
+            Some(16.0),
+            "the default's"
+        );
         // A screen's style over its menu's.
         let b = catalog.style_of("own", Some("b"));
         assert_eq!(b.accent, Some([1.0, 1.0, 1.0, 1.0]));
         assert_eq!(b.text, Some([1.0, 0.0, 0.0, 1.0]));
         // The engine's menus take the default style.
-        assert_eq!(catalog.style_of("pause", None).accent, Some([0.0, 0.0, 1.0, 1.0]));
-        assert!(catalog.style_problems().is_empty(), "{:?}", catalog.style_problems());
+        assert_eq!(
+            catalog.style_of("pause", None).accent,
+            Some([0.0, 0.0, 1.0, 1.0])
+        );
+        assert!(
+            catalog.style_problems().is_empty(),
+            "{:?}",
+            catalog.style_problems()
+        );
         // Without a default style the engine's menus keep the engine's look.
         assert!(Catalog::engine().style_of("pause", None).is_empty());
         // `menu.get` writes the style back as it was given.
@@ -6235,9 +6388,16 @@ mod tests {
         };
         let catalog = Catalog::of_packs(&[(
             "game",
-            &[a, b, wrong, menu("ring", json!("a")), menu("gone", json!("nope")), menu("bad", json!({"wobble": 1}))],
+            &[
+                a,
+                b,
+                wrong,
+                menu("ring", json!("a")),
+                menu("gone", json!("nope")),
+                menu("bad", json!({"wobble": 1})),
+            ],
         )]);
-        assert!(catalog.check_links().is_ok(), "a style never refuses the project");
+        assert_eq!(catalog.clone().linked().problems, Vec::<String>::new());
         let ring = catalog.style_of("ring", None);
         assert_eq!(ring.text, Some([1.0, 1.0, 1.0, 1.0]));
         assert!(ring.dim.is_some(), "the ring is followed as far as it goes");
@@ -6252,15 +6412,21 @@ mod tests {
             assert!(all.contains(needle), "{needle} in\n{all}");
         }
         // A style file without an id cannot be found: that is the one refusal, naming the file.
-        let e = Menu::parse(r##"{"gamecraft_menu_style": 1, "text": "#ffffff"}"##, "game/menus/x.json")
-            .unwrap_err()
-            .to_string();
+        let e = Menu::parse(
+            r##"{"gamecraft_menu_style": 1, "text": "#ffffff"}"##,
+            "game/menus/x.json",
+        )
+        .unwrap_err()
+        .to_string();
         assert!(e.contains("game/menus/x.json") && e.contains("id"), "{e}");
         // A mod's style of the id of a menu leaves the menu in place.
         let mut catalog = Catalog::engine();
         catalog.add_pack(
             "mod",
-            &[parsed(json!({"gamecraft_menu_style": 1, "id": "pause"}), "mod/menus/pause.json")],
+            &[parsed(
+                json!({"gamecraft_menu_style": 1, "id": "pause"}),
+                "mod/menus/pause.json",
+            )],
         );
         assert!(catalog.get("pause").is_some());
         assert!(catalog.style("pause").is_some());
@@ -6282,7 +6448,13 @@ mod tests {
         let item = &menu.screens[0].columns[0].items[0];
         assert!(item.confirm.is_some() && item.done.is_some() && item.enabled.is_some());
         assert_eq!(item.look.as_deref(), Some("danger"));
-        let again = Menu::parse(&menu.to_json().to_string().replace("\"id\":\"m\"", "\"id\":\"m\",\"gamecraft_menu\":1"), "game/menus/m.json");
+        let again = Menu::parse(
+            &menu
+                .to_json()
+                .to_string()
+                .replace("\"id\":\"m\"", "\"id\":\"m\",\"gamecraft_menu\":1"),
+            "game/menus/m.json",
+        );
         assert_eq!(again.map(|m| m.screens), Ok(menu.screens.clone()));
         let words = menu.keys();
         assert!(words.is_empty(), "literal words name no key: {words:?}");
@@ -6293,7 +6465,9 @@ mod tests {
         ] {
             let text = json!({"gamecraft_menu": 1, "id": "m", "screens": [{"title": "T",
                 "columns": [{"items": [{"kind": "button", "text": "Go", "act": {"op": "quit"}, "confirm": bad}]}]}]});
-            let e = Menu::parse(&text.to_string(), "game/menus/m.json").unwrap_err().to_string();
+            let e = Menu::parse(&text.to_string(), "game/menus/m.json")
+                .unwrap_err()
+                .to_string();
             assert!(e.contains(&format!("items[0].{field}")), "{field}: {e}");
         }
     }
@@ -6308,10 +6482,22 @@ mod tests {
         assert_eq!(Nav::Down.step(&grid, None), Some(t("a")), "the first row");
         assert_eq!(Nav::Down.step(&grid, Some(&t("c"))), Some(t("a")), "round");
         assert_eq!(Nav::Up.step(&grid, Some(&t("a"))), Some(t("c")));
-        assert_eq!(Nav::Right.step(&grid, Some(&t("c"))), Some(t("y")), "the nearest in height");
-        assert_eq!(Nav::Right.step(&grid, Some(&t("y"))), Some(t("y")), "no column further");
+        assert_eq!(
+            Nav::Right.step(&grid, Some(&t("c"))),
+            Some(t("y")),
+            "the nearest in height"
+        );
+        assert_eq!(
+            Nav::Right.step(&grid, Some(&t("y"))),
+            Some(t("y")),
+            "no column further"
+        );
         assert_eq!(Nav::Left.step(&grid, Some(&t("x"))), Some(t("a")));
-        assert_eq!(Nav::Next.step(&grid, Some(&t("c"))), Some(t("x")), "reading order");
+        assert_eq!(
+            Nav::Next.step(&grid, Some(&t("c"))),
+            Some(t("x")),
+            "reading order"
+        );
         assert_eq!(Nav::Prev.step(&grid, Some(&t("a"))), Some(t("y")), "round");
         assert_eq!(Nav::Down.step(&grid, Some(&t("gone"))), Some(t("a")));
         assert_eq!(Nav::Down.step(&[], None), None);

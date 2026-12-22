@@ -774,15 +774,23 @@ fn the_hud_profiles_and_the_menus_of_a_chain_of_packs_without_a_world_are_layere
         e.contains("hud/other-file.json") && e.contains("missing"),
         "{e}"
     );
+    // A broken menu file refuses nothing (2026-12-22): the menu before it stays, and is said.
     let mut broken = modded.clone();
     broken.files.insert("menus/won.json".into(), "{".into());
-    let e = gamecraft_project::pack_layer(
+    let layered = gamecraft_project::pack_layer(
         "demo",
         &packs(vec![("base", sources["base"].clone()), ("demo", broken)]),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(e.contains("demo/menus/won.json"), "{e}");
+    .unwrap();
+    assert_eq!(
+        layered.menus.get("won").unwrap().pack.as_deref(),
+        Some("base")
+    );
+    assert!(
+        layered.menus.problems[0].contains("demo/menus/won.json"),
+        "{:?}",
+        layered.menus.problems
+    );
     let mut defaulted = pack(
         "solo",
         &[(

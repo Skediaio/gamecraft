@@ -19,6 +19,7 @@
 //! Pure: no files, no pixels.
 
 use crate::hud::Color;
+use crate::nearest::closest;
 use crate::paths::is_plain_name;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -38,7 +39,9 @@ pub const MAX_LOOKS: usize = 16;
 /// The events of a menu that can play a sound, by name: a style's `sounds` binds each to a
 /// pack's sound event; the engine ships no sound, and binds `ui.<name>` by default, played
 /// when the pack has that event (`docs/design/sound.md`).
-pub const CUES: [&str; 7] = ["click", "hover", "back", "confirm", "error", "open", "notice"];
+pub const CUES: [&str; 7] = [
+    "click", "hover", "back", "confirm", "error", "open", "notice",
+];
 /// Longest fade between screens, seconds.
 pub const MAX_FADE_S: f64 = 2.0;
 /// Longest a notice (a toast) shows, seconds.
@@ -227,7 +230,10 @@ impl Style {
             backdrop: self.backdrop.or(base.backdrop),
             panel_rect: self.panel_rect.or(base.panel_rect),
             panel_radius: self.panel_radius.or(base.panel_radius),
-            panel_image: self.panel_image.clone().or_else(|| base.panel_image.clone()),
+            panel_image: self
+                .panel_image
+                .clone()
+                .or_else(|| base.panel_image.clone()),
             backdrop_image: self
                 .backdrop_image
                 .clone()
@@ -309,9 +315,9 @@ impl Style {
             } else {
                 format!("{at}.{field}")
             };
-            style
-                .problems
-                .push(format!("{file}: {path}: {why}; the engine's default stands in"));
+            style.problems.push(format!(
+                "{file}: {path}: {why}; the engine's default stands in"
+            ));
         };
         let map = match value {
             Value::String(id) if is_plain_name(id) => {
@@ -421,8 +427,7 @@ pub fn color_of(value: &Value) -> Result<Color, String> {
         }
         Value::String(text) => {
             let hex = text.strip_prefix('#').ok_or_else(bad)?;
-            if !(hex.len() == 6 || hex.len() == 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit())
-            {
+            if !(hex.len() == 6 || hex.len() == 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(bad());
             }
             let mut out = [0.0, 0.0, 0.0, 1.0];
@@ -442,7 +447,10 @@ pub fn color_of(value: &Value) -> Result<Color, String> {
 fn number_in(value: &Value, lo: f64, hi: f64) -> Result<f64, String> {
     match value.as_f64() {
         Some(n) if n.is_finite() && (lo..=hi).contains(&n) => Ok(n),
-        _ => Err(format!("must be a number from {lo} to {hi}, got {}", short(value))),
+        _ => Err(format!(
+            "must be a number from {lo} to {hi}, got {}",
+            short(value)
+        )),
     }
 }
 
@@ -471,16 +479,21 @@ fn image_of(value: &Value) -> Result<String, String> {
     }
 }
 
-fn read_look(map: &Map<String, Value>, field: &str, problem: &mut dyn FnMut(String, String)) -> ButtonLook {
+fn read_look(
+    map: &Map<String, Value>,
+    field: &str,
+    problem: &mut dyn FnMut(String, String),
+) -> ButtonLook {
     let mut look = ButtonLook::default();
     for (key, value) in map {
         let path = format!("{field}.{key}");
-        let colour = |slot: &mut Option<Color>, problem: &mut dyn FnMut(String, String)| match color_of(
-            value,
-        ) {
-            Ok(c) => *slot = Some(c),
-            Err(why) => problem(path.clone(), why),
-        };
+        let colour =
+            |slot: &mut Option<Color>, problem: &mut dyn FnMut(String, String)| match color_of(
+                value,
+            ) {
+                Ok(c) => *slot = Some(c),
+                Err(why) => problem(path.clone(), why),
+            };
         match key.as_str() {
             "fill" => colour(&mut look.fill, problem),
             "hover" => colour(&mut look.hover, problem),
@@ -501,8 +514,9 @@ fn read_look(map: &Map<String, Value>, field: &str, problem: &mut dyn FnMut(Stri
             other => problem(
                 format!("{field}.{other}"),
                 format!(
-                    "is not a field of a button's look; the fields are {}",
-                    LOOK_FIELDS.join(", ")
+                    "is not a field of a button's look; the fields are {}{}",
+                    LOOK_FIELDS.join(", "),
+                    closest(other, LOOK_FIELDS)
                 ),
             ),
         }
@@ -510,11 +524,7 @@ fn read_look(map: &Map<String, Value>, field: &str, problem: &mut dyn FnMut(Stri
     look
 }
 
-fn read_style(
-    map: &Map<String, Value>,
-    out: &mut Style,
-    problem: &mut dyn FnMut(String, String),
-) {
+fn read_style(map: &Map<String, Value>, out: &mut Style, problem: &mut dyn FnMut(String, String)) {
     for (key, value) in map {
         let key = key.as_str();
         let mut colour = |slot: &mut Option<Color>| match color_of(value) {
@@ -537,16 +547,24 @@ fn read_style(
                 Some(id) if is_plain_name(id) => out.extends = Some(id.to_string()),
                 _ => problem(
                     key.to_string(),
-                    format!("must be a style's id like \"spoilbank\", got {}", short(value)),
+                    format!(
+                        "must be a style's id like \"spoilbank\", got {}",
+                        short(value)
+                    ),
                 ),
             },
             "panel_rect" => {
                 let rect = value.as_array().filter(|a| a.len() == 4).and_then(|a| {
                     let mut r = [0.0; 4];
                     for (slot, v) in r.iter_mut().zip(a) {
-                        *slot = v.as_f64().filter(|n| n.is_finite() && (0.0..=1.0).contains(n))?;
+                        *slot = v
+                            .as_f64()
+                            .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))?;
                     }
-                    (r[2] >= 0.1 && r[3] >= 0.1 && r[0] + r[2] <= 1.0 + 1e-9 && r[1] + r[3] <= 1.0 + 1e-9)
+                    (r[2] >= 0.1
+                        && r[3] >= 0.1
+                        && r[0] + r[2] <= 1.0 + 1e-9
+                        && r[1] + r[3] <= 1.0 + 1e-9)
                         .then_some(r)
                 });
                 match rect {
@@ -617,7 +635,10 @@ fn read_style(
                     for (name, look) in looks {
                         let path = format!("looks.{name}");
                         if !is_plain_name(name) {
-                            problem(path, "a look's name is a plain name like \"primary\"".into());
+                            problem(
+                                path,
+                                "a look's name is a plain name like \"primary\"".into(),
+                            );
                             continue;
                         }
                         if out.looks.len() >= MAX_LOOKS {
@@ -631,7 +652,10 @@ fn read_style(
                             }
                             None => problem(
                                 path,
-                                format!("must be an object of a button's look, got {}", short(look)),
+                                format!(
+                                    "must be an object of a button's look, got {}",
+                                    short(look)
+                                ),
                             ),
                         }
                     }
@@ -681,9 +705,10 @@ fn read_style(
             other => problem(
                 other.to_string(),
                 format!(
-                    "is not a field of a style; the fields are {}, {}",
+                    "is not a field of a style; the fields are {}, {}{}",
                     STYLE_FIELDS.join(", "),
-                    MORE_FIELDS.join(", ")
+                    MORE_FIELDS.join(", "),
+                    closest(other, STYLE_FIELDS.into_iter().chain(MORE_FIELDS))
                 ),
             ),
         }
@@ -739,7 +764,11 @@ mod tests {
         assert_eq!(danger.radius, Some(0.2), "a look is laid over the button's");
         assert_eq!(style.button_look(Some("nope")), style.button);
         assert_eq!(style.sound_of("click"), "sb.click");
-        assert_eq!(style.sound_of("hover"), "ui.hover", "the engine's default name");
+        assert_eq!(
+            style.sound_of("hover"),
+            "ui.hover",
+            "the engine's default name"
+        );
         assert_eq!(style.fade(), 0.2);
         assert_eq!(style.title_align, Some(Align::Center));
     }
@@ -775,19 +804,32 @@ mod tests {
         assert!(broken.problems[0].starts_with("sb/menus/look.json: not valid JSON"));
         // A value that is neither an id nor an object.
         let odd = Style::parse_value(&json!(3), "sb/menus/start.json", "style");
-        assert!(odd.problems[0].starts_with("sb/menus/start.json: style: a style is"), "{:?}", odd.problems);
+        assert!(
+            odd.problems[0].starts_with("sb/menus/start.json: style: a style is"),
+            "{:?}",
+            odd.problems
+        );
     }
 
     #[test]
     fn a_style_over_another_keeps_its_own_and_takes_the_rest() {
-        let base = Style::parse(r##"{"text": "#ffffff", "dim": "#808080", "button": {"fill": "#000000", "edge": "#ffffff"}}"##, "a");
-        let top = Style::parse(r##"{"text": "#ff0000", "button": {"fill": "#00ff00"}}"##, "b");
+        let base = Style::parse(
+            r##"{"text": "#ffffff", "dim": "#808080", "button": {"fill": "#000000", "edge": "#ffffff"}}"##,
+            "a",
+        );
+        let top = Style::parse(
+            r##"{"text": "#ff0000", "button": {"fill": "#00ff00"}}"##,
+            "b",
+        );
         let both = top.over(&base);
         assert_eq!(both.text, Some([1.0, 0.0, 0.0, 1.0]));
         assert_eq!(both.dim, base.dim);
         assert_eq!(both.button.fill, Some([0.0, 1.0, 0.0, 1.0]));
         assert_eq!(both.button.edge, base.button.edge);
         assert!(Style::default().is_empty());
-        assert_eq!(style_json(&Style::parse_value(&json!("sb"), "f", "style")), json!("sb"));
+        assert_eq!(
+            style_json(&Style::parse_value(&json!("sb"), "f", "style")),
+            json!("sb")
+        );
     }
 }

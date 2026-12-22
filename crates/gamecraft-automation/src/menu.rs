@@ -12,7 +12,9 @@ use crate::commands::find_host_spec;
 use crate::host::Host;
 use gamecraft_engine::controls::{Binding, unknown_action};
 use gamecraft_engine::spec::ParamType;
-use gamecraft_project::menu::{ElementKind, MenuOp, MenuView, Nav, Outcome, Target, is_field_binding};
+use gamecraft_project::menu::{
+    ElementKind, MenuOp, MenuView, Nav, Outcome, Target, is_field_binding,
+};
 use gamecraft_world::EntityId;
 use serde_json::{Map, Value, json};
 
@@ -198,7 +200,10 @@ impl Preview {
                 .get("text")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("`menu_state.{key}.text` is needed"))?;
-            let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(key == "notice");
+            let ok = v
+                .get("ok")
+                .and_then(Value::as_bool)
+                .unwrap_or(key == "notice");
             Ok((text.chars().take(400).collect(), ok))
         };
         let result = match map.get("result") {
@@ -564,7 +569,11 @@ fn activate(
         return Ok(state(host, Vec::new()));
     }
     let act = match found.kind {
-        ElementKind::Slider | ElementKind::Field => found.rows.first().and_then(|r| r.act.clone()).or(found.act.clone()),
+        ElementKind::Slider | ElementKind::Field => found
+            .rows
+            .first()
+            .and_then(|r| r.act.clone())
+            .or(found.act.clone()),
         _ => found.rows.get(target.row).and_then(|r| r.act.clone()),
     };
     let Some(act) = act else {

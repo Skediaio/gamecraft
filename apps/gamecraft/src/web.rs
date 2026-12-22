@@ -699,7 +699,12 @@ pub async fn load_bundle_interface() -> Option<(
         crate::bundled::interface(&profiles, default, &texts)
     };
     match read.await {
-        Ok(interface) => Some(interface),
+        Ok((hud, menus)) => {
+            for problem in &menus.problems {
+                console(problem);
+            }
+            Some((hud, menus))
+        }
         Err(why) => {
             console(&format!(
                 "The HUD and the menus of the bundled game are not loaded: {why}"

@@ -865,10 +865,9 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
 fn panel_of(view: &MenuView, size: [f32; 2]) -> Area {
     let card = view.card;
     // The style's panel (2026-12-22), shares of the picture; the engine's otherwise.
-    let rect = view
-        .style
-        .panel_rect
-        .map_or(PANEL, |r| [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]);
+    let rect = view.style.panel_rect.map_or(PANEL, |r| {
+        [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]
+    });
     let w = if card {
         (CARD_WIDTH * size[1]).min(rect[2] * size[0])
     } else {
@@ -896,7 +895,11 @@ fn place_in(
     panel: Area,
 ) -> Placed {
     // The style's size of the words multiplies the player's text size.
-    let words = view.style.text_size.map_or(1.0, |t| t as f32).clamp(0.5, 2.0);
+    let words = view
+        .style
+        .text_size
+        .map_or(1.0, |t| t as f32)
+        .clamp(0.5, 2.0);
     let caps = CAPS * theme.ui_scale.max(0.5) * size[1] * words;
     let percent = (theme.ui_scale.max(0.5) * 100.0).round() as u32;
     let row_h = caps * ROW_OVER_CAPS;
@@ -1746,6 +1749,8 @@ pub fn paint(
     // The menu takes the pointer unless a confirm dialog is open over it: then the dialog does.
     let card = view.confirm_card();
     let mut problems = paint_view(painter, view, frame, card.is_none(), size, theme, images);
+    // What is wrong with the menu's style: the engine's look stood in for it.
+    problems.extend(view.style.problems.iter().cloned());
     if let Some(card) = &card {
         problems.extend(paint_view(painter, card, frame, true, size, theme, images));
     }
@@ -1884,9 +1889,7 @@ fn paint_view(
     let round = style.panel_radius.map_or(caps * 0.35, |r| r as f32 * caps);
     let edge = egui::Stroke::new(
         1.0,
-        style
-            .panel_edge
-            .map_or(dim.gamma_multiply(0.6), color32),
+        style.panel_edge.map_or(dim.gamma_multiply(0.6), color32),
     );
     let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
     painter.rect_filled(
@@ -1897,8 +1900,8 @@ fn paint_view(
             .map_or(Color32::from_black_alpha(90), color32),
     );
     // A pack's image, stretched over `rect`; a missing one is a problem of the picture.
-    let image = |path: &str, rect: egui::Rect, what: &str, problems: &mut Vec<String>| {
-        match images(path) {
+    let image =
+        |path: &str, rect: egui::Rect, what: &str, problems: &mut Vec<String>| match images(path) {
             Some((id, [w, h])) if w > 0.0 && h > 0.0 => {
                 painter.image(
                     id,
@@ -1912,8 +1915,7 @@ fn paint_view(
                  colour stands in",
                 view.menu, view.screen
             )),
-        }
-    };
+        };
     if let Some(path) = &style.backdrop_image {
         image(path, whole, "backdrop_image", &mut problems);
     }
@@ -1946,7 +1948,14 @@ fn paint_view(
     let title_x = if style.title_align == Some(Align::Center) {
         // Measured where nothing shows, then drawn in the middle.
         let unseen = painter.with_clip_rect(egui::Rect::NOTHING);
-        let w = title_at(&unseen, &view.title, (0.0, 0.0), title_caps, title_ink, placed.panel.w);
+        let w = title_at(
+            &unseen,
+            &view.title,
+            (0.0, 0.0),
+            title_caps,
+            title_ink,
+            placed.panel.w,
+        );
         placed.panel.x + ((placed.panel.w - w) * 0.5).max(caps * 0.8)
     } else {
         left
@@ -1974,77 +1983,69 @@ fn paint_view(
     // A row that takes a click, in its look (the style's button, or a named look): its fill,
     // lit while the pointer is on it, darker while held, dim while disabled, a ring while the
     // keys have selected it, dots while its operation runs, and while it waits for a key.
-    let button = |label: &str,
-                  area: &Area,
-                  waiting: bool,
-                  ink: Color32,
-                  st: RowState,
-                  look: &ButtonLook| {
-        let r = look.radius.map_or(round, |r| r as f32 * caps);
-        if let Some(fill) = look.fill {
-            painter.rect_filled(area.rect(), r, color32(fill));
-        }
-        if st.disabled {
-            if let Some(fill) = look.disabled {
+    let button =
+        |label: &str, area: &Area, waiting: bool, ink: Color32, st: RowState, look: &ButtonLook| {
+            let r = look.radius.map_or(round, |r| r as f32 * caps);
+            if let Some(fill) = look.fill {
                 painter.rect_filled(area.rect(), r, color32(fill));
             }
-        } else if st.pressed || st.busy {
-            painter.rect_filled(
+            if st.disabled {
+                if let Some(fill) = look.disabled {
+                    painter.rect_filled(area.rect(), r, color32(fill));
+                }
+            } else if st.pressed || st.busy {
+                painter.rect_filled(area.rect(), r, look.pressed.map_or(rgba(PRESSED), color32));
+            } else if st.hover {
+                painter.rect_filled(area.rect(), r, look.hover.map_or(rgba(HOVER), color32));
+            }
+            if waiting {
+                painter.rect_filled(area.rect(), r, rgba(WAITING));
+            }
+            painter.rect_stroke(
                 area.rect(),
                 r,
-                look.pressed.map_or(rgba(PRESSED), color32),
+                egui::Stroke::new(
+                    look.edge_width.map_or(1.0, |w| w as f32 * px),
+                    look.edge.map_or(dim.gamma_multiply(0.5), color32),
+                ),
+                egui::StrokeKind::Inside,
             );
-        } else if st.hover {
-            painter.rect_filled(area.rect(), r, look.hover.map_or(rgba(HOVER), color32));
-        }
-        if waiting {
-            painter.rect_filled(area.rect(), r, rgba(WAITING));
-        }
-        painter.rect_stroke(
-            area.rect(),
-            r,
-            egui::Stroke::new(
-                look.edge_width.map_or(1.0, |w| w as f32 * px),
-                look.edge.map_or(dim.gamma_multiply(0.5), color32),
-            ),
-            egui::StrokeKind::Inside,
-        );
-        if st.selected {
-            let w = style.focus_width.map_or(FOCUS_WIDTH, |w| w as f32) * px;
-            painter.rect_stroke(
-                area.rect().expand(w * 0.5),
-                r + w * 0.5,
-                egui::Stroke::new(w, look.selected.map_or(highlight, color32)),
-                egui::StrokeKind::Outside,
-            );
-        }
-        if st.busy {
-            // One to three dots, going round three times a second; all three in a still.
-            let shown = 3 - ((frame.look.time_s.max(0.0) * 3.0) as u64 % 3) as usize;
-            text_right(
-                painter,
-                &".".repeat(shown.clamp(1, 3)),
-                (area.x + area.w - caps * 0.6, area.centre()[1]),
-                caps * 1.2,
-                highlight,
-            );
-        }
-        if !label.is_empty() {
-            let ink = if st.disabled {
-                look.text_disabled.map_or(dim, color32)
-            } else {
-                look.text.map_or(ink, color32)
-            };
-            text_at(
-                painter,
-                label,
-                (area.x + caps * 0.6, area.centre()[1]),
-                caps,
-                ink,
-                area.w,
-            );
-        }
-    };
+            if st.selected {
+                let w = style.focus_width.map_or(FOCUS_WIDTH, |w| w as f32) * px;
+                painter.rect_stroke(
+                    area.rect().expand(w * 0.5),
+                    r + w * 0.5,
+                    egui::Stroke::new(w, look.selected.map_or(highlight, color32)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            if st.busy {
+                // One to three dots, going round three times a second; all three in a still.
+                let shown = 3 - ((frame.look.time_s.max(0.0) * 3.0) as u64 % 3) as usize;
+                text_right(
+                    painter,
+                    &".".repeat(shown.clamp(1, 3)),
+                    (area.x + area.w - caps * 0.6, area.centre()[1]),
+                    caps * 1.2,
+                    highlight,
+                );
+            }
+            if !label.is_empty() {
+                let ink = if st.disabled {
+                    look.text_disabled.map_or(dim, color32)
+                } else {
+                    look.text.map_or(ink, color32)
+                };
+                text_at(
+                    painter,
+                    label,
+                    (area.x + caps * 0.6, area.centre()[1]),
+                    caps,
+                    ink,
+                    area.w,
+                );
+            }
+        };
     let plain = style.button_look(None);
     // A heading's words are the middle of its band; a note ("1-14 of 66") ends the band at
     // the right, and the heading keeps clear of it. Both are small, so that at every text
@@ -5140,7 +5141,10 @@ mod tests {
         let size = [1280.0, 720.0];
         let ctx = crate::ui::Ui::new().context();
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0], size[1]),
+            )),
             ..Default::default()
         };
         let mut problems = Vec::new();
@@ -5234,19 +5238,34 @@ mod tests {
             .collect();
         let panel = color32([32.0 / 255.0, 48.0 / 255.0, 64.0 / 255.0, 1.0]);
         assert!(fills.contains(&panel), "the style's panel");
-        assert!(fills.contains(&color32([17.0 / 255.0, 34.0 / 255.0, 51.0 / 255.0, 1.0])), "the button's fill");
-        assert!(fills.contains(&color32([170.0 / 255.0, 0.0, 0.0, 1.0])), "the danger look");
-        assert!(!plain.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == panel)));
+        assert!(
+            fills.contains(&color32([17.0 / 255.0, 34.0 / 255.0, 51.0 / 255.0, 1.0])),
+            "the button's fill"
+        );
+        assert!(
+            fills.contains(&color32([170.0 / 255.0, 0.0, 0.0, 1.0])),
+            "the danger look"
+        );
+        assert!(
+            !plain
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == panel))
+        );
         // The panel where the style puts it.
         let at = shapes.iter().find_map(|s| match s {
             egui::Shape::Rect(r) if r.fill == panel => Some(r.rect),
             _ => None,
         });
         let at = at.unwrap();
-        assert!((at.min.x - 256.0).abs() < 0.5 && (at.width() - 768.0).abs() < 0.5, "{at:?}");
+        assert!(
+            (at.min.x - 256.0).abs() < 0.5 && (at.width() - 768.0).abs() < 0.5,
+            "{at:?}"
+        );
         // The ring of the selected row in the accent.
         let ring = shapes.iter().any(|s| match s {
-            egui::Shape::Rect(r) => r.stroke.color == Color32::from_rgb(0, 255, 0) && r.stroke.width >= 1.9,
+            egui::Shape::Rect(r) => {
+                r.stroke.color == Color32::from_rgb(0, 255, 0) && r.stroke.width >= 1.9
+            }
             _ => false,
         });
         assert!(ring, "the selected row's ring");
@@ -5254,11 +5273,21 @@ mod tests {
         assert!(texts.iter().any(|t| t == "..."), "the busy dots: {texts:?}");
         assert!(texts.iter().any(|t| t == "It broke"), "{texts:?}");
         let error_ink = shapes.iter().any(|s| match s {
-            egui::Shape::Text(t) => t.galley.text() == "It broke" && t.fallback_color == Color32::from_rgb(255, 0, 0)
-                || t.galley.text() == "It broke" && t.galley.job.sections.iter().any(|sec| sec.format.color == Color32::from_rgb(255, 0, 0)),
+            egui::Shape::Text(t) => {
+                t.galley.text() == "It broke" && t.fallback_color == Color32::from_rgb(255, 0, 0)
+                    || t.galley.text() == "It broke"
+                        && t.galley
+                            .job
+                            .sections
+                            .iter()
+                            .any(|sec| sec.format.color == Color32::from_rgb(255, 0, 0))
+            }
             _ => false,
         });
-        assert!(error_ink, "the line under the failed item in the error's colour");
+        assert!(
+            error_ink,
+            "the line under the failed item in the error's colour"
+        );
         // The confirm dialog: a card with the question and its two buttons, over the menu.
         view.confirm = Some(ConfirmView {
             element: "wipe".into(),
@@ -5289,7 +5318,10 @@ mod tests {
             .iter()
             .filter(|s| matches!(s, egui::Shape::Rect(r) if r.fill == panel))
             .count();
-        assert!(panels >= 2, "the menu's panel and the dialog's card over it");
+        assert!(
+            panels >= 2,
+            "the menu's panel and the dialog's card over it"
+        );
         // A fading frame is drawn at its opacity.
         let faded = painted_shapes(
             &MenuFrame {
@@ -5303,6 +5335,11 @@ mod tests {
             &theme,
         )
         .0;
-        assert!(!faded.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == panel)), "faded");
+        assert!(
+            !faded
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == panel)),
+            "faded"
+        );
     }
 }

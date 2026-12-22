@@ -614,7 +614,7 @@ fn project_with_menus(command: Option<&str>) -> (common::TempDir, Host) {
 }
 
 #[test]
-fn a_pack_s_menu_replaces_the_engine_s_and_a_command_button_the_host_lacks_refuses_the_project() {
+fn a_pack_s_menu_replaces_the_engine_s_and_a_command_button_the_host_lacks_is_a_problem() {
     let (_dir, mut h) = project_with_menus(None);
     let opened = ok(&mut h, "project.open", json!({"path": "game"}));
     assert_eq!(opened["root"], json!("game"));
@@ -647,14 +647,66 @@ fn a_pack_s_menu_replaces_the_engine_s_and_a_command_button_the_host_lacks_refus
     // A command of the host's own is known too.
     let (_dir, mut h) = project_with_menus(Some("project.open"));
     ok(&mut h, "project.open", json!({"path": "game"}));
-    // A command nobody has refuses the project, naming the menu's file and the button.
-    let (_dir, mut h) = project_with_menus(Some("nope.nothing"));
-    let e = err(&mut h, "project.open", json!({"path": "game"}));
+    // A command nobody has (2026-12-22): the project opens, the problem names the menu's file,
+    // the button and the nearest command, and pressing the button says why under it.
+    let (_dir, mut h) = project_with_menus(Some("view.sett"));
+    let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+    let named = |list: &Value| {
+        list.as_array().unwrap().iter().any(|p| {
+            let p = p.as_str().unwrap();
+            p.contains("game/menus/tools.json")
+                && p.contains("screens[0].columns[0].items[0].act.command")
+                && p.contains("the closest is \"view.set\"")
+        })
+    };
+    assert!(named(&opened["warnings"]), "{opened}");
+    let list = ok(&mut h, "menu.list", json!({}));
+    assert!(named(&list["problems"]), "{list}");
+    ok(&mut h, "ui.open", json!({"menu": "tools"}));
+    let pressed = act(&mut h, json!({"op": "activate", "element": "go"}));
+    assert_eq!(pressed["result"]["ok"], json!(false), "{pressed}");
+}
+
+/// A broken menu file of a pack (2026-12-22): the project opens, the engine's menu of that id
+/// is shown, and `project.open`, `menu.list` and `menu.check` say the file and the field.
+#[test]
+fn a_broken_menu_file_never_refuses_the_project_and_the_host_says_what_is_wrong() {
+    let (dir, mut h) = project_with_menus(None);
+    let menus = dir.join("game/menus");
+    fs::write(menus.join("pause.json"), "{\"gamecraft_menu\": 1, \"id\": ").unwrap();
+    // Longer than a menu may be: the file is read and said, not refused by its size.
+    fs::write(menus.join("long.json"), " ".repeat(70_000)).unwrap();
+    let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+    let warnings = opened["warnings"].to_string();
     assert!(
-        e.contains("game/menus/tools.json")
-            && e.contains("screens[0].columns[0].items[0].act.command")
-            && e.contains("nope.nothing"),
-        "{e}"
+        warnings.contains("game/menus/pause.json") && warnings.contains("game/menus/long.json"),
+        "{opened}"
+    );
+    let shown = ok(&mut h, "ui.open", json!({"screen": "pause"}));
+    assert!(
+        shown["columns"].as_array().unwrap().len() == 3,
+        "the engine's pause menu: {shown}"
+    );
+    let list = ok(&mut h, "menu.list", json!({}));
+    assert_eq!(list["menus"][0]["pack"], Value::Null, "{list}");
+    assert_eq!(list["problems"].as_array().unwrap().len(), 2, "{list}");
+    for id in ["pause", "long"] {
+        let check = ok(&mut h, "menu.check", json!({"id": id}));
+        assert_eq!(check["ok"], json!(false), "{check}");
+        assert!(
+            check["problems"]
+                .to_string()
+                .contains(&format!("game/menus/{id}.json")),
+            "{check}"
+        );
+    }
+    // One that never was a file is still an error that lists the menus.
+    let e = err(&mut h, "menu.check", json!({"id": "nowhere"}));
+    assert!(e.contains("the menus are pause"), "{e}");
+    let e = err(&mut h, "ui.open", json!({"menu": "long"}));
+    assert!(
+        e.contains("game/menus/long.json"),
+        "it says why it is not there: {e}"
     );
 }
 

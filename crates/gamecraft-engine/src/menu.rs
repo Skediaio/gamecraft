@@ -122,9 +122,9 @@ impl Session {
     fn show_menu(&mut self, menu: &str, screen: Option<&str>, push: bool) -> Result<(), String> {
         let Some(entry) = self.menus.get(menu) else {
             return Err(format!(
-                "`menu` is {:?}; the menus are {}",
+                "`menu` is {:?}; {}",
                 crate::spec::excerpt(menu),
-                self.menus.ids().join(", ")
+                self.menus.missing(menu)
             ));
         };
         let Some(screen) = entry.menu.screen(screen) else {
@@ -271,7 +271,10 @@ impl Session {
 
     /// Opens the confirm dialog of `target` with the operation its yes runs, or closes it
     /// (`None`); what was open.
-    pub fn menu_set_confirm(&mut self, confirm: Option<(Target, Value)>) -> Option<(Target, Value)> {
+    pub fn menu_set_confirm(
+        &mut self,
+        confirm: Option<(Target, Value)>,
+    ) -> Option<(Target, Value)> {
         let menu = self.ui.menu.as_mut()?;
         std::mem::replace(&mut menu.confirm, confirm)
     }
@@ -665,9 +668,9 @@ impl Session {
     ) -> Result<gamecraft_project::menu::MenuView, String> {
         let Some(entry) = self.menus.get(menu) else {
             return Err(format!(
-                "`menu` is {:?}; the menus are {}",
+                "`menu` is {:?}; {}",
                 crate::spec::excerpt(menu),
-                self.menus.ids().join(", ")
+                self.menus.missing(menu)
             ));
         };
         let Some(screen) = entry.menu.screen(screen) else {

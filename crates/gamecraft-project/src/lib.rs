@@ -73,6 +73,7 @@ pub mod menu;
 pub mod menu_style;
 pub mod model;
 pub mod model_check;
+pub mod nearest;
 mod pack;
 pub mod palette;
 mod paths;

@@ -1717,12 +1717,8 @@ fn act_spec() -> CommandSpec {
                  `settle`, as the window does.",
             )
             .default(json!(false)),
-            param(
-                "dir",
-                T::String,
-                "For nav: where the selection moves.",
-            )
-            .allowed(&["up", "down", "left", "right", "next", "prev"]),
+            param("dir", T::String, "For nav: where the selection moves.")
+                .allowed(&["up", "down", "left", "right", "next", "prev"]),
             param(
                 "yes",
                 T::Boolean,

@@ -49,7 +49,13 @@ const MAX_PLAYED_CUES: usize = 32;
 
 /// The commands a menu's row may run that load a world or a session: the window says a load
 /// begins before it runs one ([`Game::loading_begins`]).
-const LOADING_COMMANDS: [&str; 5] = ["sim.load", "file.open", "net.join", "net.open", "project.open"];
+const LOADING_COMMANDS: [&str; 5] = [
+    "sim.load",
+    "file.open",
+    "net.join",
+    "net.open",
+    "project.open",
+];
 
 /// How far one notch of the wheel scrolls the bindings list, in rows.
 pub const WHEEL_ROWS: i64 = 3;
@@ -482,7 +488,11 @@ impl Game {
         if view.confirm.is_none() && view.screen.ends_with(".confirm") {
             let yes = drawn.id == "confirm_yes";
             let answer = self.menu_op(&MenuOp::Confirm { yes, defer: yes });
-            return Some(if wait { answer } else { self.menu_settle().unwrap_or(answer) });
+            return Some(if wait {
+                answer
+            } else {
+                self.menu_settle().unwrap_or(answer)
+            });
         }
         let act = if element.kind == ElementKind::Slider {
             let bus = element.bus.clone()?;

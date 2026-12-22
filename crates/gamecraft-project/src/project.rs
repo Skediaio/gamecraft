@@ -406,7 +406,7 @@ pub fn pack_layer(
             .collect();
         let default = manifest.hud.as_ref().and_then(|h| h.default.as_deref());
         hud.add_pack(id, &profiles, default);
-        let given: Vec<_> = crate::pack::menus_of(source)?
+        let given: Vec<_> = crate::pack::menus_of(source)
             .into_iter()
             .map(|(menu, _)| menu)
             .collect();
@@ -420,7 +420,7 @@ pub fn pack_layer(
         loading.add_pack(id, &screens);
     }
     hud.check_default("pack.json")?;
-    menus.check_links()?;
+    let menus = menus.linked();
     let assets = merged_assets(
         checked
             .iter()
@@ -678,8 +678,6 @@ impl Project {
                 }
             }
         }
-        // Every menu's buttons open menus and screens the project has.
-        project.menu_catalog().check_links()?;
         if let Some(layout) = project.inventory_layout() {
             for image in layout.images() {
                 if !project.assets.contains_key(image) {
@@ -1008,7 +1006,9 @@ impl Project {
                 out.profiles
                     .insert(format!("hud/{}.json", profile.id), text.clone());
             }
-            for (menu, text) in pack.menus.iter().zip(&pack.menu_texts) {
+            // A menu file that could not be read is not written: what is shown is.
+            let read = pack.menus.iter().zip(&pack.menu_texts);
+            for (menu, text) in read.filter(|(menu, _)| menu.broken.is_none()) {
                 out.menus
                     .insert(crate::menu::menu_path(&menu.id), text.clone());
             }
@@ -1031,7 +1031,8 @@ impl Project {
 
     /// The menus of every pack of the project under the engine's own (`start`, `pause`,
     /// `settings`), in load order: a later pack's menu of the same id replaces an earlier
-    /// one's (`docs/design/ui.md`), as a HUD profile does.
+    /// one's (`docs/design/ui.md`), as a HUD profile does. What is wrong with a menu file is
+    /// among the catalog's `problems`.
     pub fn menu_catalog(&self) -> crate::menu::Catalog {
         crate::menu::Catalog::of_packs(
             &self
@@ -1040,6 +1041,7 @@ impl Project {
                 .map(|p| (p.manifest.id.as_str(), p.menus.as_slice()))
                 .collect::<Vec<_>>(),
         )
+        .linked()
     }
 
     /// What is wrong with the project's languages, as sentences (`locale: ...`): keys of `en` a

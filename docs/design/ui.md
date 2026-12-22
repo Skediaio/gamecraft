@@ -375,9 +375,18 @@ a session (`at_start_menu`).
 **Layering** is the HUD profiles': the engine's menus are under the packs'; a later pack's menu
 of the same id replaces one in its place, and a pack's own ids come after them. Every `open`
 names a menu and a screen the project has: it is checked when the project is opened (and by
-`menu.check`), and a `command` button too, against the host's commands; a wrong field, a file
-not named after its menu or a missing word refuse the project naming the file and the path
-(`pack/menus/x.json: screens[0].columns[1].items[2].text: ...`).
+`menu.check`), and a `command` button too, against the host's commands.
+
+**A broken menu file** never refuses the project (2026-12-22). A file that is no JSON, has a
+wrong field or a missing word, is too long or is not named after its menu takes no menu's
+place: the menu before it stays (an earlier pack's, else the engine's of that id), and with none
+before it the menu is not there. One sentence says so, with the file, the field and the nearest
+valid value: `mygame/menus/pause.json: screens[0].columns[0].items[0].confrim: is not a field of a
+button; the fields are id, kind, ...; the closest is "confirm"; the engine's pause menu is shown
+instead`. A button that opens a menu there is not, or sends a command nobody has, is a problem of
+its own: the menu stays with its other rows, and the button says what is wrong under it when it is
+pressed. The sentences are in `project.open`'s `warnings`, `file.open`'s `pack.menu_problems`,
+`menu.list`'s `problems` and `menu.check`; the window prints them.
 
 **One layout** for every menu (`gamecraft_render::menu::place`): the panel, the title, the
 columns with their widths, the foot. Down a column, each item takes its gap, its heading band
@@ -685,7 +694,7 @@ contrast (`ui.setting {palette: "high_contrast"}`) keeps the engine's colours ov
 range or a style that is not in the menus folder is left out with a sentence that names the
 file and the field (`spoilbank/menus/default.json: accent: a colour is [r, g, b] or [r, g, b, a], each 0 to 1,
 or "#rrggbb" or "#rrggbbaa", got "#zz0000"; the engine's default stands in`), and the engine's look stands in. `menu.check` lists the sentences, and
-`view.render` says them under `problems`. Only a style file without an `id` is refused, because
+`view.render` says them under `problems`. A style file without an `id` is left out, because
 nothing could name it.
 
 **Previews.** `view.render {ui: "<menu>", screen?, menu_state: {...}}` draws any menu of the

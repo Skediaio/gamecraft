@@ -9651,7 +9651,11 @@ fn the_keys_and_the_pad_move_over_the_menu_and_a_press_is_busy_for_a_frame() {
     let (mut game, _, _, _) = looting_game();
     escape(&mut game);
     assert!(game.menu_open());
-    assert_eq!(game.menu_state()["selected"], Value::Null, "no ring until a key is used");
+    assert_eq!(
+        game.menu_state()["selected"],
+        Value::Null,
+        "no ring until a key is used"
+    );
     game.input(Input::ArrowDown, true);
     game.input(Input::ArrowDown, false);
     assert_eq!(game.menu_state()["selected"]["element"], json!("resume"));
@@ -9674,7 +9678,10 @@ fn the_keys_and_the_pad_move_over_the_menu_and_a_press_is_busy_for_a_frame() {
         game.input(input, false);
     }
     let selected = game.menu_state()["selected"].clone();
-    assert!(selected.is_object() && selected["element"] != json!("resume"), "{selected}");
+    assert!(
+        selected.is_object() && selected["element"] != json!("resume"),
+        "{selected}"
+    );
     game.input(Input::PadSouth, true);
     game.input(Input::PadSouth, false);
     assert!(game.menu_state()["busy"].is_object());
@@ -9727,15 +9734,28 @@ fn the_pointer_s_press_is_drawn_held_and_busy_and_a_screen_fades_in_unless_motio
     let (mut game, _, _, _) = looting_game();
     escape(&mut game);
     let first = game.menu_frame(1280, 720).unwrap();
-    assert!(first.look.opacity < 1.0, "the pause menu fades in: {}", first.look.opacity);
+    assert!(
+        first.look.opacity < 1.0,
+        "the pause menu fades in: {}",
+        first.look.opacity
+    );
     for _ in 0..30 {
         game.frame(DT);
     }
     assert_eq!(game.menu_frame(1280, 720).unwrap().look.opacity, 1.0);
     let placed = game.menu_placed().unwrap();
     let resume = placed.row("resume").unwrap().area.centre();
-    game.cursor(f64::from(resume[0]) / 2.0, f64::from(resume[1]) / 2.0, 640.0, 360.0);
-    assert_eq!(game.menu_state()["hover"]["element"], json!("resume"), "said to the host");
+    game.cursor(
+        f64::from(resume[0]) / 2.0,
+        f64::from(resume[1]) / 2.0,
+        640.0,
+        360.0,
+    );
+    assert_eq!(
+        game.menu_state()["hover"]["element"],
+        json!("resume"),
+        "said to the host"
+    );
     game.input(Input::MouseLeft, true);
     let frame = game.menu_frame(1280, 720).unwrap();
     assert_eq!(frame.look.pressed.as_ref().unwrap().element, "resume");
@@ -9743,7 +9763,10 @@ fn the_pointer_s_press_is_drawn_held_and_busy_and_a_screen_fades_in_unless_motio
     game.input(Input::MouseLeft, false);
     game.frame(DT);
     assert!(!game.menu_open());
-    assert!(game.menu_sounds_played().is_empty(), "no pack event, no sound");
+    assert!(
+        game.menu_sounds_played().is_empty(),
+        "no pack event, no sound"
+    );
     // Reduced motion: no fade.
     game.session_mut()
         .run("ui.setting", &json!({"reduce_motion": true}))
@@ -9768,8 +9791,16 @@ fn a_row_that_loads_a_saved_game_says_a_load_begins_before_it_runs() {
     game.session_mut().menu_set_busy(Some(busy));
     let answer = game.menu_settle().unwrap().unwrap();
     assert_eq!(game.menu_loading(), Some(r#"sim.load {"slot":"9"}"#));
-    assert_eq!(answer["sent"][0]["ok"], json!(false), "slot 9 is empty: {answer}");
+    assert_eq!(
+        answer["sent"][0]["ok"],
+        json!(false),
+        "slot 9 is empty: {answer}"
+    );
     let state = game.menu_state();
-    assert_eq!(state["result"]["element"], json!("resume"), "said under the row: {state}");
+    assert_eq!(
+        state["result"]["element"],
+        json!("resume"),
+        "said under the row: {state}"
+    );
     assert_eq!(state["result"]["ok"], json!(false));
 }

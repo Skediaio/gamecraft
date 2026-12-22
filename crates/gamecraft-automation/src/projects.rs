@@ -709,7 +709,8 @@ fn read_menus(
         };
         read_pack_text(
             dir,
-            cap.min(gamecraft_project::menu::MAX_MENU_BYTES as u64),
+            // One longer than a menu may be is read and said by the catalog, not refused.
+            cap,
             &gamecraft_project::menu::menu_path(id),
             source,
             budget,
@@ -1921,15 +1922,22 @@ impl Host {
         Ok(report)
     }
 
-    /// Every button of the project's menus that sends a `command` names one this engine or
-    /// host has: a menu is refused as a whole, naming its file and the button.
-    fn check_menu_commands(&self, project: &Project) -> Result<(), String> {
-        project
-            .menu_catalog()
-            .check_commands(&|id| {
-                self.session.spec(id).is_some() || crate::commands::find_host_spec(id).is_some()
-            })
-            .map_err(|e| e.to_string())
+    /// `menus` with the buttons that send a command neither the engine nor the host has among
+    /// its problems. Never a refusal: such a button says so when it is pressed.
+    pub(crate) fn with_commands_checked(
+        &self,
+        mut menus: gamecraft_project::menu::Catalog,
+    ) -> gamecraft_project::menu::Catalog {
+        let host = crate::commands::host_specs();
+        let engine = self.session.specs();
+        let commands = engine
+            .into_iter()
+            .chain(&host)
+            .map(|spec| spec.name.as_str())
+            .collect();
+        let problems = menus.command_problems(&commands);
+        menus.problems.extend(problems);
+        menus
     }
 
     /// Makes the loaded project and its world the open project and the document; the
@@ -1972,7 +1980,8 @@ impl Host {
         self.session
             .set_inventory_layout(project.inventory_layout());
         self.session.set_locale_tables(&project.locale_tables());
-        self.session.set_menus(project.menu_catalog());
+        let menus = self.with_commands_checked(project.menu_catalog());
+        self.session.set_menus(menus);
         // A loading screen that cannot be read is kept as a sentence of the catalog, and
         // the engine's is shown: `view.loading` says it.
         self.session.set_loading_screens(project.loading_catalog());
@@ -2367,7 +2376,8 @@ impl Host {
                 (project, loaded)
             }
         };
-        self.check_menu_commands(&project)?;
+        // A broken menu file never refuses the project: another menu is shown, and it is said.
+        warnings.extend(self.with_commands_checked(project.menu_catalog()).problems);
         timings.insert("cells".into(), lap(&mut clock));
         warnings.extend(project.warnings().iter().cloned());
         let far_levels_dir = crate::far_cache::cache_dir(&dir, project.world());
@@ -2475,11 +2485,7 @@ impl Host {
         // Every cell file is read now: a whole that does not load fails the same way again.
         opening.rest.clear();
         let whole = Project::load(&opening.root, &opening.packs, Some(&opening.world))
-            .map_err(|e| e.to_string())
-            .and_then(|(project, loaded)| {
-                self.check_menu_commands(&project)?;
-                Ok((project, loaded))
-            });
+            .map_err(|e| e.to_string());
         let (project, loaded) = match whole {
             Ok(loaded) => loaded,
             Err(e) => {
@@ -2912,9 +2918,6 @@ impl Host {
                 .map(|loaded| (packs, controls, loaded))
                 .map_err(|e| e.to_string())
         });
-        if let Ok((_, _, loaded)) = &reopened {
-            self.check_menu_commands(&loaded.0)?;
-        }
         let (sources, project, loaded) = match reopened {
             Ok((packs, controls, done)) => {
                 self.controls.set_pack(controls);

@@ -1023,6 +1023,12 @@ impl Game {
         // A game that opened a project (`from_project`) owns its folder.
         #[cfg(not(target_arch = "wasm32"))]
         let owns_project = project.is_some();
+        // A menu file of the packs that is broken stops nothing: whoever makes the game reads
+        // here what is wrong with it.
+        let menus = host.session().menus();
+        for problem in menus.problems.iter().chain(&menus.style_problems()) {
+            crate::say!("menus: {problem}");
+        }
         // The game master's mode as the world's rule leaves it.
         let gm = gm::Mode::new(&host);
         let mut host = host;

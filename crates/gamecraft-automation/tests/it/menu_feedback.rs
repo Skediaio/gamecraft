@@ -57,7 +57,9 @@ fn feedback_menu() -> Catalog {
     let mut catalog = Catalog::engine();
     catalog.add_pack(
         "pack",
-        &[Arc::new(Menu::parse(&text, "pack/menus/work.json").unwrap())],
+        &[Arc::new(
+            Menu::parse(&text, "pack/menus/work.json").unwrap(),
+        )],
     );
     catalog
 }
@@ -70,7 +72,11 @@ fn opened() -> Host {
 }
 
 fn var(h: &mut Host, name: &str) -> Value {
-    h.session().current_world().vars.get(name).map_or(Value::Null, |v| v.to_json())
+    h.session()
+        .current_world()
+        .vars
+        .get(name)
+        .map_or(Value::Null, |v| v.to_json())
 }
 
 #[test]
@@ -85,8 +91,15 @@ fn a_deferred_press_is_busy_until_it_settles_and_refuses_a_second_press_meanwhil
     assert_eq!(var(&mut h, "saved"), Value::Null);
     assert_eq!(state(&mut h)["busy"]["element"], json!("save"));
     // One press at a time: the second is refused with a sentence naming what runs.
-    let e = err(&mut h, "ui.act", json!({"op": "activate", "element": "break"}));
-    assert!(e.contains("`save` is still running") && e.contains("settle"), "{e}");
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "activate", "element": "break"}),
+    );
+    assert!(
+        e.contains("`save` is still running") && e.contains("settle"),
+        "{e}"
+    );
     // settle runs it: the command went through, the busy row is gone, the notice came.
     let settled = act(&mut h, json!({"op": "settle"}));
     assert_eq!(settled["busy"], Value::Null);
@@ -103,8 +116,16 @@ fn a_deferred_press_is_busy_until_it_settles_and_refuses_a_second_press_meanwhil
     assert_eq!(state(&mut h)["notice"]["seq"].as_u64(), Some(seq + 1));
     // The cues a window plays: the clicks and the notices.
     let cues = state(&mut h)["cues"].clone();
-    let cues: Vec<&str> = cues.as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(cues.contains(&"click") && cues.contains(&"notice"), "{cues:?}");
+    let cues: Vec<&str> = cues
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        cues.contains(&"click") && cues.contains(&"notice"),
+        "{cues:?}"
+    );
     assert_eq!(h.session_mut().take_menu_cues().len(), cues.len());
     assert_eq!(state(&mut h)["cues"], json!([]), "taken once");
 }
@@ -119,7 +140,11 @@ fn a_row_that_asks_first_opens_its_confirm_and_only_its_yes_runs_it() {
     );
     assert_eq!(answer["sent"], json!([]));
     // While it is open nothing else is pressed.
-    let e = err(&mut h, "ui.act", json!({"op": "activate", "element": "save"}));
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "activate", "element": "save"}),
+    );
     assert!(e.contains("confirm dialog is open"), "{e}");
     // No: closed, nothing ran.
     let no = act(&mut h, json!({"op": "confirm", "yes": false}));
@@ -139,7 +164,13 @@ fn a_row_that_asks_first_opens_its_confirm_and_only_its_yes_runs_it() {
     // The engine's pause menu asks before Quit, in the engine's words.
     ok(&mut h, "ui.open", json!({"menu": "pause"}));
     let asked = act(&mut h, json!({"op": "activate", "element": "quit"}));
-    assert!(asked["confirm"]["text"].as_str().unwrap().starts_with("Quit the game?"), "{asked}");
+    assert!(
+        asked["confirm"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Quit the game?"),
+        "{asked}"
+    );
     assert_eq!(asked["confirm"]["yes"], json!("Yes"));
     assert_eq!(asked["quit"], json!(false), "not before the yes");
     let quit = act(&mut h, json!({"op": "confirm", "yes": true}));
@@ -160,15 +191,30 @@ fn a_press_that_fails_says_why_under_its_item_and_a_foot_s_in_the_refusal_line()
     assert_eq!(ids, ["save", "break", "break.result", "wipe"]);
     assert_eq!(column[2]["tone"], json!("error"));
     assert_eq!(column[2]["text"], json!(why));
-    assert_eq!(answer["refusal"], json!(why), "the refusal is kept as before");
+    assert_eq!(
+        answer["refusal"],
+        json!(why),
+        "the refusal is kept as before"
+    );
     // A press that goes through clears it.
     let next = act(&mut h, json!({"op": "activate", "element": "save"}));
     assert_eq!(next["result"], Value::Null);
     assert_eq!(next["columns"][0].as_array().unwrap().len(), 3);
     // An element the screen lacks is an error naming the parameter and the elements there.
-    let e = err(&mut h, "ui.act", json!({"op": "activate", "element": "nope"}));
-    assert!(e.contains("`element`") && e.contains("save") && e.contains("quit"), "{e}");
-    let e = err(&mut h, "ui.act", json!({"op": "activate", "element": "save", "row": 3}));
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "activate", "element": "nope"}),
+    );
+    assert!(
+        e.contains("`element`") && e.contains("save") && e.contains("quit"),
+        "{e}"
+    );
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "activate", "element": "save", "row": 3}),
+    );
     assert!(e.contains("`row` 3"), "{e}");
     let e = err(&mut h, "ui.act", json!({"op": "activate", "element": 4}));
     assert!(e.contains("`element`"), "{e}");
@@ -189,7 +235,11 @@ fn a_disabled_row_is_drawn_so_and_its_press_is_refused_with_a_sentence() {
     // Once its condition holds it is pressed.
     ok(&mut h, "var.set", json!({"name": "open", "value": 1}));
     let shown = state(&mut h);
-    assert!(shown["columns"][1][0].get("disabled").is_none(), "{}", shown["columns"][1][0]);
+    assert!(
+        shown["columns"][1][0].get("disabled").is_none(),
+        "{}",
+        shown["columns"][1][0]
+    );
     act(&mut h, json!({"op": "activate", "element": "locked"}));
     assert_eq!(var(&mut h, "in"), json!(1.0));
 }
@@ -201,7 +251,11 @@ fn the_keys_move_the_selection_over_the_rows_and_enter_presses_the_selected_one(
     let e = err(&mut h, "ui.act", json!({"op": "activate"}));
     assert!(e.contains("no row is selected"), "{e}");
     let down = act(&mut h, json!({"op": "nav", "dir": "down"}));
-    assert_eq!(down["selected"], json!({"element": "save", "row": 0}), "the first row");
+    assert_eq!(
+        down["selected"],
+        json!({"element": "save", "row": 0}),
+        "the first row"
+    );
     act(&mut h, json!({"op": "nav", "dir": "down"}));
     assert_eq!(state(&mut h)["selected"]["element"], json!("break"));
     // Up from the first goes round to the column's last; the disabled row is passed by.
@@ -236,7 +290,11 @@ fn the_keys_move_the_selection_over_the_rows_and_enter_presses_the_selected_one(
     assert_eq!(state(&mut h)["selected"]["element"], json!("confirm_yes"));
     act(&mut h, json!({"op": "activate"}));
     assert_eq!(var(&mut h, "wiped"), json!(1.0));
-    assert_eq!(state(&mut h)["selected"]["element"], json!("wipe"), "back on the row that asked");
+    assert_eq!(
+        state(&mut h)["selected"]["element"],
+        json!("wipe"),
+        "back on the row that asked"
+    );
     let e = err(&mut h, "ui.act", json!({"op": "nav", "dir": "sideways"}));
     assert!(e.contains("`dir`") && e.contains("down"), "{e}");
 }
@@ -268,9 +326,12 @@ fn a_button_s_act_may_not_be_an_operation_of_the_window() {
             ]}]
         }]})
         .to_string();
-        let e = Menu::parse(&text, "pack/menus/bad.json").unwrap_err().to_string();
+        let e = Menu::parse(&text, "pack/menus/bad.json")
+            .unwrap_err()
+            .to_string();
         assert!(
-            e.contains("pack/menus/bad.json") && e.contains("screens[0].columns[0].items[0].act.op"),
+            e.contains("pack/menus/bad.json")
+                && e.contains("screens[0].columns[0].items[0].act.op"),
             "{e}"
         );
     }
@@ -306,7 +367,10 @@ fn a_preview_draws_any_menu_in_a_state_and_a_wrong_state_names_its_field() {
         "view.render",
         json!({"width": 1280, "height": 720, "ui": "work", "menu_state": {"wobble": 1}}),
     );
-    assert!(e.contains("`menu_state.wobble`") && e.contains("selected"), "{e}");
+    assert!(
+        e.contains("`menu_state.wobble`") && e.contains("selected"),
+        "{e}"
+    );
     let e = err(
         &mut h,
         "view.render",

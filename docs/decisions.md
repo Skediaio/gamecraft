@@ -40,8 +40,13 @@ Quit, a new site or a load over unsaved play, and no word after a save. Decision
   pinned pictures stand.
 - **A broken style never refuses the project.** Each wrong field is left out with a sentence
   naming the file and the field, and the engine's look stands in; `menu.check` and
-  `view.render` say the sentences. A broken menu file still refuses the project when it opens,
-  as before.
+  `view.render` say the sentences.
+- **Nor does a broken menu file.** It used to; now the menu before it stays (an earlier pack's,
+  the engine's), and a sentence names the file, the field and the nearest valid value, as for a
+  loading screen: a player keeps a game, and a developer sees what to mend. A button that opens
+  or sends what there is not is only a problem: the menu stays with its other rows. Chosen over
+  dropping that menu whole, because one misspelt credits menu would then take along the start
+  menu that opens it.
 - **The engine ships no sound.** The session queues cues; the window plays the pack's event
   `ui.<cue>` (or the style's name for it) and nothing when the pack has none. The cue is played
   at the listener on the effects path, not a `ui` bus of its own: an approximation.
