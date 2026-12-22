@@ -5131,7 +5131,10 @@ const DUMP_BODY_LABELS: &[&str] = &[
 
 /// The native hashes of the dump-body scene, pinned 2026-12-21 with the scene: the tool
 /// dig's excavator loads a truck with two bucketfuls, the truck drives 20 m off and tips
-/// its load out behind itself.
+/// its load out behind itself. Nobody drives in it and no parking brake comes on: every
+/// state hash is as it was. Re-pinned 2026-12-22 at *the truck stopped* alone, a note whose
+/// text is `vehicle.inspect`'s answer, which shows `parking_brake` and `has_parking_brake`
+/// since that date (`design/vehicle-dynamics.md`, *The parking brake*).
 const DUMP_BODY_PINS: &[&str] = &[
     "d1fc198aa8823e9c",
     "6ccf0f21b1ae9a42",
@@ -5267,7 +5270,7 @@ const DUMP_BODY_PINS: &[&str] = &[
     "66994ac687d0bc8a",
     "003c0a085917f652",
     "b3eb689e215a5b2e",
-    "84177c85fd9d676b",
+    "1d8d982316673e52",
     "3a80b03a709339c5",
     "bc2b19210809cef0",
     "ec5745eca3e609f1",
