@@ -733,8 +733,10 @@ fn a_digging_bucket_sounds_the_loop_of_the_soil_it_cuts_and_its_dump() {
     order(&mut s, &ids, json!({bucket.to_string(): -90}));
     let mut cut_ticks: u32 = 0;
     let mut loudest: f64 = 0.0;
-    for _ in 0..12 {
-        ticks(&mut s, 30);
+    // An ask every twelfth of a second hears the cut while it lasts, however fast the arm
+    // fills its bucket.
+    for _ in 0..72 {
+        ticks(&mut s, 5);
         let tool = tool_state(&mut s, bucket);
         let loops = tool["loops"].as_array().unwrap();
         if number(&tool, "cut_m3s") > 0.0 {
@@ -764,7 +766,7 @@ fn a_digging_bucket_sounds_the_loop_of_the_soil_it_cuts_and_its_dump() {
             assert!(loops.is_empty(), "{tool}");
         }
     }
-    assert!(cut_ticks >= 4, "the bucket cut on {cut_ticks} of 12 asks");
+    assert!(cut_ticks >= 8, "the bucket cut on {cut_ticks} of 72 asks");
     assert!(loudest > 0.1, "the loop's loudest gain was {loudest}");
     let full = run(
         &mut s,
