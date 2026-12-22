@@ -59,7 +59,13 @@
                 "var": "owned_hd",
                 "op": "==",
                 "value": 0
-              }
+              },
+              "confirm": {
+                "text": {
+                  "key": "sb.confirm_buy"
+                }
+              },
+              "look": "primary"
             },
             {
               "kind": "text",

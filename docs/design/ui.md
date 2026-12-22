@@ -239,7 +239,9 @@ or adds its own. The window, the CLI and an agent all read the same view of them
 and one layout draws them all, on the same egui layer as the inventory screen and the HUD.
 Status: the pause menu built 2026-12-04; menus as data, with the key bindings in the menu,
 built 2026-12-05; a column that does not fit scrolls, a button's label wraps and save and load
-are reached from a menu's data, built 2026-12-06.
+are reached from a menu's data, built 2026-12-06; feedback (hover, pressed, selected, busy,
+disabled, result lines, confirm dialogs, notices, sound cues, fades) and styles as data, built
+2026-12-22.
 
 ## Menus as data
 
@@ -539,8 +541,8 @@ inventory screen replace each other.
 | `ui.open {menu: "pause", screen?}`, or `{screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
 | `ui.close {}` | Closes it |
 | `ui.state {}` | What it shows, the oracle: `{open, menu: "pause", screen: "pause", screens, title, columns, foot, foot_refusal, profiles, current, default, mixer, actions, rebinding, refusal, scroll, quit, settings, texts, lang, source}`; `mixer` is `[{bus, label, volume}]` with the label in the language in use, `actions` the rows of the bindings list with their `label_key` |
-| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?, move?}` | `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`, `move?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
-| `view.render {ui: "pause", screen?}` | A picture with that menu over it, open or not (`ui` is any menu's id; `screen` one of its screens by id, else its first: since 2026-12-20, for a menu of several screens); the answer's `ui` says `{screen, drawn}` |
+| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?, move?, element?, row?, defer?, dir?, yes?}` | `activate` (`element?`, `row?`, `defer?`), `nav` (`dir`), `hover` (`element?`, `row?`), `confirm` (`yes`, `defer?`), `settle` (*Feedback*), `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`, `move?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
+| `view.render {ui: "pause", screen?, menu_state?}` | A picture with that menu over it, open or not (`menu_state`: *A menu's style*, Previews) (`ui` is any menu's id; `screen` one of its screens by id, else its first: since 2026-12-20, for a menu of several screens); the answer's `ui` says `{screen, drawn}` |
 
 ## Every operation is a command
 
@@ -593,9 +595,166 @@ operations are a host's, and `ui.state` lists no controls.
   element and row is under the pointer, as the inventory screen does; the window and its tests
   need no egui context.
 
+## Feedback
+
+Since 2026-12-22 a menu answers every press, as a well-made game's does: the player sees which
+row the pointer or the keys are on, that a press was taken, that it is still running, what went
+wrong and what went well. Every state is in `ui.state` and is driven through `ui.act`, so an
+agent sees and does what a player does; the window draws the same view.
+
+| State | What the player sees | In `ui.state` | Through `ui.act` |
+|---|---|---|---|
+| Hover | the row under the pointer lit in the style's `hover` fill | `hover: {element, row}` | `hover {element, row}` |
+| Pressed | the row held down in the `pressed` fill while the button is held | (the window's; `view.render`'s `menu_state.pressed`) | |
+| Selected | a ring in the `accent` round the row the keys or the pad are on | `selected: {element, row}` | `nav {dir}` |
+| Busy | the row's label followed by dots, drawn for a frame before its operation runs | `busy: {element, row}` | `activate {defer: true}`, then `settle` |
+| Disabled | the row's words dim; a press says why under it | `columns[..][..].disabled` | |
+| Result | a line under the row that failed, in the style's `error` colour | `result: {element, ok, text}` | |
+| Confirm | a card over the menu with the question and two buttons, the safe one selected | `confirm: {element, row, text, yes, no}` | `confirm {yes}` |
+| Notice | a toast at the foot of the picture ("Saved in slot 2") for the style's `notice_s` | `notice: {text, ok, seq}` | |
+| Cues | the sounds the window plays | `cues: [cue]`, taken once by the window | |
+
+**Items.** Four optional fields of a `button` (and of a `saves` list, the last two):
+
+- `enabled`: a condition as `opens` reads it; while it does not hold, the row is drawn dim and
+  a press is refused with `menu.disabled` ("{label} cannot be used now") under it.
+- `confirm`: `{"text": words, "yes": words, "no": words}`; a press opens the dialog and only
+  its yes runs the row. `yes` and `no` default to the engine's `menu.confirm_yes` and
+  `menu.confirm_no`. The engine's pause menu asks before Quit.
+- `done`: words shown as a notice when the row went through.
+- `look`: a named look of the style (`primary`, `danger`, any name the style gives).
+
+**The keys and the pad.** Up and Down (or the pad's cross) move the ring over a column, round
+at its ends; Left and Right move to the next column, to the row nearest in height (on a
+selected slider they move its volume by a tenth); Tab and Shift+Tab go in reading order over
+the columns and the foot. Enter, Space or the pad's south button press the selected row; the
+east button and Escape go back to the menu this one was opened from, or call an open confirm
+dialog off. Nothing is selected until a key is used, so the pointer alone sees no ring.
+
+**A press waits a frame.** The window turns a click or Enter into `activate` with `defer`:
+the host marks the row busy, the frame draws it so, and the next frame settles it: it runs the
+row's operation by the same path an agent's `activate` takes. A slow command (a save, a load,
+joining a session) is therefore never a frozen button. Before a deferred row that loads a world
+(`sim.load`, `file.open`, `net.join`, `net.open`, `project.open`) runs, the window calls
+`Game::loading_begins` with what loads: the one entry point of the loading screen.
+
+**Sound cues.** The session queues `click`, `hover`, `back`, `confirm`, `error`, `open` and
+`notice`; the window plays each as the pack's sound event `ui.<cue>` (or the name the style's
+`sounds` gives it), and nothing when the pack has no such event: the engine ships no sound.
+
+**Fades.** A screen fades in over the style's `fade_s` (0.12 s by default, 0 for none), and
+not at all with reduced motion (`ui.setting {reduce_motion}`).
+
+## A menu's style
+
+A menu's look is data too. A **style file** lies in the menus folder beside the menus:
+`menus/<id>.json` with `"gamecraft_menu_style": 1`. It is layered by id like a menu (a mod's
+style replaces the game's of its id), and it is carried by everything that carries menus:
+packs, exports, bundles and the browser. A menu names one by `"style": "<id>"`, or gives its
+own fields in place (`"style": {...}`); a screen may too. The fields are resolved in this order,
+the first that has a field wins:
+
+1. the screen's `style`;
+2. the menu's `style`, then each style it `extends` (8 at most; a ring stops);
+3. the style file `default`, which styles every menu without one of its own, the engine's
+   included;
+4. the engine's theme and palette.
+
+Every field is optional:
+
+| Field | What |
+|---|---|
+| `extends` | a style this one lies over |
+| `text`, `dim`, `title`, `accent`, `error`, `success` | colours of the words, the dim words, the title, the ring and the slider, the error line, a notice that went well |
+| `panel`, `panel_edge`, `backdrop` | colours of the panel, its edge and what lies over the world behind it |
+| `panel_rect` | `[x, y, w, h]` of the panel, shares of the picture (0 to 1) |
+| `panel_radius` | the panel's corner, a share of a line's height |
+| `panel_image`, `backdrop_image` | a pack's PNG drawn over the panel, and over the whole picture |
+| `title_align` | `left` or `center` |
+| `title_size`, `text_size` | the title's size in lines, and a factor of every word (0.5 to 2) |
+| `focus_width` | the ring's width in pixels of a 720-pixel picture |
+| `button` | the look of every button: `fill`, `hover`, `pressed`, `selected`, `disabled`, `edge`, `text`, `text_disabled` (colours), `radius`, `edge_width` |
+| `looks` | named looks, each with the fields of `button`, over it: what an item's `look` names (16 at most) |
+| `sounds` | a cue's sound event, `{"click": "pack.ui.click"}` |
+| `fade_s`, `notice_s` | how long a screen fades in (0 to 2 s), and how long a notice stays (0 to 30 s) |
+
+A colour is `[r, g, b]` or `[r, g, b, a]` from 0 to 1, or `"#rrggbb"` / `"#rrggbbaa"`. High
+contrast (`ui.setting {palette: "high_contrast"}`) keeps the engine's colours over a style's.
+
+**Bad fields never refuse.** A field a style lacks, a colour that is none, a number out of its
+range or a style that is not in the menus folder is left out with a sentence that names the
+file and the field (`spoilbank/menus/default.json: accent: a colour is [r, g, b] or [r, g, b, a], each 0 to 1,
+or "#rrggbb" or "#rrggbbaa", got "#zz0000"; the engine's default stands in`), and the engine's look stands in. `menu.check` lists the sentences, and
+`view.render` says them under `problems`. Only a style file without an `id` is refused, because
+nothing could name it.
+
+**Previews.** `view.render {ui: "<menu>", screen?, menu_state: {...}}` draws any menu of the
+project in any state, open or not, without touching the open one: `selected`, `hover`,
+`pressed` and `busy` take an element's id (or `{element, row}`), `confirm` the element whose
+dialog is open, `result` `{element, ok, text}` and `notice` `{text, ok}`. A field the preview
+lacks is an error naming `menu_state.<field>`.
+
+## Make your own menu
+
+A pack's menu is a file of its `menus` folder; nothing else is needed. A minimal one:
+
+```json
+{
+  "gamecraft_menu": 1,
+  "id": "start",
+  "screens": [{
+    "title": {"key": "mygame.title"},
+    "columns": [{"items": [
+      {"kind": "button", "id": "play", "text": {"key": "mygame.play"}, "look": "primary",
+       "act": {"op": "command", "command": "var.set", "params": {"name": "phase", "value": 1}}},
+      {"kind": "button", "id": "settings", "text": {"key": "menu.settings"},
+       "act": {"op": "open", "menu": "settings"}},
+      {"kind": "button", "id": "quit", "text": {"key": "menu.quit"}, "act": {"op": "quit"},
+       "confirm": {"text": {"key": "mygame.sure"}}}
+    ]}]
+  }]
+}
+```
+
+with its words in `lang/en.json` and the other languages. Its id `start` puts it in the place
+of the engine's start menu. Then the look, in `menus/default.json`, which every menu of the
+game takes (the engine's pause and settings menus too):
+
+```json
+{
+  "gamecraft_menu_style": 1,
+  "id": "default",
+  "text": "#f4efe6", "dim": "#bdb29c", "title": "#f2b400", "accent": "#ffcc1a",
+  "panel": "#1d1b17f2", "panel_edge": "#f2b400", "backdrop": "#0d0b0899",
+  "panel_rect": [0.3, 0.12, 0.4, 0.76], "panel_radius": 0.12,
+  "title_align": "center", "title_size": 1.7, "fade_s": 0.15,
+  "button": {"fill": "#2b2924", "hover": "#403c33", "pressed": "#15130f", "edge": "#5f584b"},
+  "looks": {
+    "primary": {"fill": "#f2b400", "hover": "#ffcb2e", "text": "#1b1810"},
+    "danger": {"fill": "#3b211b", "edge": "#c4573f", "text": "#ffb8a6"}
+  },
+  "sounds": {"click": "mygame.click"}
+}
+```
+
+To iterate, render it in the states you care about, and look at the pictures:
+
+```sh
+gamecraft-cli run mygame/worlds/main.json --script - <<'JSON'
+{"command": "view.render", "params": {"ui": "start", "width": 1280, "height": 720, "path": "start.png"}}
+{"command": "view.render", "params": {"ui": "start", "width": 1280, "height": 720, "path": "start-quit.png", "menu_state": {"selected": "quit", "confirm": "quit"}}}
+{"command": "menu.check", "params": {"id": "start"}}
+JSON
+```
+
+`examples/spoilbank` is restyled this way through data alone (its `menus/default.json`).
+
 ## Approximations and open points
 
 - A refusal is cut to one line with `...`; the whole sentence is in `ui.state`.
+- A menu's sound cue plays on the effects path at the listener, not on a `ui` bus of its own.
+- Menu files are read when the project opens; a change while the window runs needs the
+  project opened again (`project.open`).
 - The menu does not pause: a pause in the session would be a decision of its own (the
   simulation is deterministic and shared; see `docs/decisions.md`).
 - Quit closes the window; a browser page cannot close itself, so there it only ends the loop.

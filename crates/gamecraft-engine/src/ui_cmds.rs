@@ -119,6 +119,12 @@ pub(crate) struct Screen {
     /// The saved games of the host's slots a `saves` item of a menu lists
     /// ([`Session::set_menu_saves`]): a host's, read where it keeps them.
     pub(crate) menu_saves: Vec<gamecraft_project::menu::SaveRow>,
+    /// The last notice of a menu (a toast), kept while menus open and close
+    /// ([`Session::menu_notify`]; 2026-12-22).
+    pub(crate) menu_notice: Option<gamecraft_project::menu::Notice>,
+    /// The events of the menus that play a sound and were not taken yet, by cue name
+    /// (`click`, `hover`, ...), oldest first ([`Session::take_menu_cues`]).
+    pub(crate) menu_cues: Vec<String>,
 }
 
 impl Session {
@@ -1251,6 +1257,8 @@ fn screen_json(session: &Session, actions: Option<&[ActionRow]>) -> Value {
             "menu": Value::Null,
             "layout": layout,
             "closed": session.ui.closed,
+            "notice": session.ui.menu_notice,
+            "cues": session.ui.menu_cues,
         }),
     }
 }
@@ -1495,6 +1503,17 @@ fn act_spec() -> CommandSpec {
          its row), and with no item leaves it (Enter, Escape), as any other operation does. The \
          value is the session's, outside the world and the journal: ui.state shows it, and a \
          `command` button reads it as `{\"bind\": \"field.<item>\"}`. Nothing is sent. \
+         A menu's feedback (design/ui.md, Feedback): `activate` with `element` (a row's \
+         element, as ui.state lists it; left out, the `selected` row) and `row` presses that \
+         row as a click does: a disabled row is refused under it, a row with a `confirm` opens \
+         its dialog (ui.state's `confirm`), and with `defer` true the row is kept `busy` and \
+         runs at the next `settle`, as the window draws it busy for a frame. `nav` with `dir` \
+         (up, down, left, right, next, prev) moves the `selected` row as the keys and the \
+         pad's cross do (left and right move a selected slider's volume); `hover` with \
+         `element` and `row` is the pointer's row (left out, none); `confirm` with `yes` \
+         answers the open dialog, with `defer` as for activate. A failed press is said under \
+         its row (ui.state's `result`), a press of a row with `done` shows a `notice`, and \
+         `cues` lists the sound cues to play (ui.click, ui.hover, …, which a pack binds). \
          Each change is the command, answered under `sent`.",
         vec![
             param(
@@ -1503,7 +1522,8 @@ fn act_spec() -> CommandSpec {
                 "What to do: on the inventory screen move, to_pane, activate, take, take_all, \
                  drop, scroll, fold, split, split_count or split_cancel; on a menu resume, hud, \
                  language, text_size, palette, reduce_motion, rebind, cancel_rebind, scroll, \
-                 volume, quit, restart, open, command, back, press, type or focus.",
+                 volume, quit, restart, open, command, back, press, type, focus, activate, \
+                 nav, hover, confirm or settle.",
             )
             .required()
             .allowed(&[
@@ -1536,6 +1556,10 @@ fn act_spec() -> CommandSpec {
                 "press",
                 "type",
                 "focus",
+                "nav",
+                "hover",
+                "confirm",
+                "settle",
             ]),
             param(
                 "item",
@@ -1673,10 +1697,42 @@ fn act_spec() -> CommandSpec {
                  it (`item` is an entity of the world, an inventory screen's item). For focus, \
                  left out leaves the field.",
             ),
+            param(
+                "element",
+                T::String,
+                "For activate and hover on a menu: the element of the row, its id as ui.state \
+                 lists it. Left out, activate presses the selected row and hover clears.",
+            ),
+            param(
+                "row",
+                T::Integer,
+                "For activate and hover on a menu: the row of the element, from 0 (a saves \
+                 list's slot, a choice's option).",
+            )
+            .default(json!(0)),
+            param(
+                "defer",
+                T::Boolean,
+                "For activate and confirm on a menu: keep the row busy and run it at the next \
+                 `settle`, as the window does.",
+            )
+            .default(json!(false)),
+            param(
+                "dir",
+                T::String,
+                "For nav: where the selection moves.",
+            )
+            .allowed(&["up", "down", "left", "right", "next", "prev"]),
+            param(
+                "yes",
+                T::Boolean,
+                "For confirm: true runs the row that asked, false calls it off.",
+            ),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \
          | null, scroll: {own, other}, folded: [id], window: {pane, slot, first, total, fits} | \
-         null, split: {item, count, of} | null}; on a menu {sent, rebinding, refusal, scroll}",
+         null, split: {item, count, of} | null}; on a menu {sent, rebinding, refusal, scroll, \
+         selected, hover, busy, confirm, result, notice, cues}",
         json!({"op": "take_all"}),
     )
     .play()

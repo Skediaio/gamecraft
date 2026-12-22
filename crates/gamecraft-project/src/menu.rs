@@ -42,6 +42,7 @@ use crate::hud::{
     Arg, Color, RECORD_BINDING, VAR_BINDING, Where, Words, is_record_binding, is_var_binding, shown,
 };
 use crate::locale::{self, Translate};
+use crate::menu_style::{STYLE_KEY, Style, style_json};
 use crate::palette::Palette;
 use crate::paths::is_plain_name;
 use gamecraft_world::Condition;
@@ -415,6 +416,29 @@ impl Item {
                 serde_json::to_value(when).unwrap_or(Value::Null),
             );
         }
+        if let Some(enabled) = &self.enabled {
+            map.insert(
+                "enabled".into(),
+                serde_json::to_value(enabled).unwrap_or(Value::Null),
+            );
+        }
+        if let Some(confirm) = &self.confirm {
+            let mut c = Map::new();
+            c.insert("text".into(), confirm.text.to_value());
+            if let Some(yes) = &confirm.yes {
+                c.insert("yes".into(), yes.to_value());
+            }
+            if let Some(no) = &confirm.no {
+                c.insert("no".into(), no.to_value());
+            }
+            map.insert("confirm".into(), Value::Object(c));
+        }
+        if let Some(done) = &self.done {
+            map.insert("done".into(), done.to_value());
+        }
+        if let Some(look) = &self.look {
+            map.insert("look".into(), json!(look));
+        }
         Value::Object(map)
     }
 }
@@ -435,6 +459,29 @@ pub struct Item {
     /// always. Evaluated by the session ([`Menu::view_when`]), for a condition reads the
     /// world; an item whose condition does not hold is not in the view at all.
     pub when: Option<Condition>,
+    /// The condition under which a button can be pressed (2026-12-22): while it does not hold
+    /// the button is drawn disabled and a press is refused with a sentence. `None`: always.
+    pub enabled: Option<Condition>,
+    /// What a button or a saved game asks before it acts (2026-12-22): a confirm dialog with
+    /// its words; the act is done only on its yes. `None`: it acts at once.
+    pub confirm: Option<Confirm>,
+    /// The notice shown when the button's command went through (2026-12-22): "Saved to slot
+    /// 2". `None`: none.
+    pub done: Option<Words>,
+    /// The named look of the button in the menu's style (`primary`, `danger`); `None`: the
+    /// style's plain button.
+    pub look: Option<String>,
+}
+
+/// A confirm dialog an item asks before it acts (`"confirm": {"text": ..., "yes": ..., "no": ...}`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirm {
+    /// The question.
+    pub text: Words,
+    /// The words of the button that goes on; `None`: the engine's `menu.confirm_yes`.
+    pub yes: Option<Words>,
+    /// The words of the button that calls it off; `None`: the engine's `menu.confirm_no`.
+    pub no: Option<Words>,
 }
 
 impl Item {
@@ -500,6 +547,9 @@ impl Screen {
         if let Some(tint) = &self.tint {
             map.insert("tint".into(), tint.to_json());
         }
+        if let Some(style) = &self.style {
+            map.insert("style".into(), style_json(style));
+        }
         Value::Object(map)
     }
 }
@@ -545,6 +595,8 @@ pub struct Screen {
     pub card: bool,
     /// The colour of its title band, by the value of a world variable (the winner's).
     pub tint: Option<Tint>,
+    /// Its own style over the menu's (2026-12-22); `None`: the menu's.
+    pub style: Option<Style>,
 }
 
 /// A menu: named screens of columns of items.
@@ -564,6 +616,13 @@ pub struct Menu {
     /// closes it when it stops holding: a game-over screen a pack's script brings up with a
     /// variable. `None`: opened by hand (`ui.open`, a button, Escape).
     pub opens: Option<Condition>,
+    /// Its style (2026-12-22): inline, or the id of a style file it extends; `None`: the
+    /// catalog's `default` style when a pack gives one, else the engine's look.
+    pub style: Option<Style>,
+    /// When the file is a style file of the menus folder (`gamecraft_menu_style`), the style
+    /// it gives; such an entry has no screens and is no menu that opens
+    /// ([`Catalog::get`] skips it, [`Catalog::style`] finds it).
+    pub defines: Option<Arc<Style>>,
 }
 
 impl Menu {
@@ -590,17 +649,51 @@ impl Menu {
                  [...]}",
             ));
         };
+        // A style file of the menus folder (2026-12-22): its id is needed to find it; the
+        // rest is read leniently, a wrong field a problem and the default in its place.
+        if map.contains_key(STYLE_KEY) {
+            let id = match map.get("id").and_then(Value::as_str) {
+                Some(id) if is_plain_name(id) => id.to_string(),
+                _ => {
+                    return Err(at.fail(
+                        "id",
+                        "is missing or not a plain name; a style file is named by its id, \
+                         like \"spoilbank\" in menus/spoilbank.json",
+                    ));
+                }
+            };
+            let mut style = Style::parse_value(&Value::Object(map.clone()), file, "");
+            if let Some(version) = map.get(STYLE_KEY)
+                && version.as_u64() != Some(u64::from(crate::menu_style::STYLE_VERSION))
+            {
+                style.problems.push(format!(
+                    "{file}: {STYLE_KEY}: is {version}; this engine reads version {}",
+                    crate::menu_style::STYLE_VERSION
+                ));
+            }
+            return Ok(Menu {
+                id,
+                screens: Vec::new(),
+                pause: false,
+                opens: None,
+                style: None,
+                defines: Some(Arc::new(style)),
+            });
+        }
         MENU_FORMAT
             .read(map)
             .map_err(|e| ProjectError::in_file(file, e))?;
-        const FIELDS: [&str; 5] = [MENU_KEY, "id", "screens", "pause", "opens"];
+        const FIELDS: [&str; 6] = [MENU_KEY, "id", "screens", "pause", "opens", "style"];
         if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
             return Err(at.fail(
                 unknown,
-                "is not a field of a menu; the fields are gamecraft_menu, id, screens, pause \
-                 and opens",
+                "is not a field of a menu; the fields are gamecraft_menu, id, screens, pause, \
+                 opens and style",
             ));
         }
+        let style = map
+            .get("style")
+            .map(|v| Style::parse_value(v, file, "style"));
         let pause = match map.get("pause") {
             None => false,
             Some(Value::Bool(pause)) => *pause,
@@ -679,6 +772,8 @@ impl Menu {
             screens: out,
             pause,
             opens,
+            style,
+            defines: None,
         })
     }
 
@@ -703,6 +798,16 @@ impl Menu {
         }
         if self.opens.is_some() {
             map.insert("opens".into(), self.opens_json());
+        }
+        if let Some(style) = &self.style {
+            map.insert("style".into(), style_json(style));
+        }
+        if let Some(defines) = &self.defines {
+            if let Value::Object(given) = defines.to_json() {
+                map.extend(given);
+            }
+            map.remove("screens");
+            map.insert(STYLE_KEY.into(), json!(crate::menu_style::STYLE_VERSION));
         }
         Value::Object(map)
     }
@@ -740,6 +845,15 @@ impl Menu {
             for item in Self::items(screen) {
                 if let Some(heading) = &item.heading {
                     add(heading);
+                }
+                if let Some(confirm) = &item.confirm {
+                    add(&confirm.text);
+                    for words in confirm.yes.iter().chain(confirm.no.iter()) {
+                        add(words);
+                    }
+                }
+                if let Some(done) = &item.done {
+                    add(done);
                 }
                 match &item.kind {
                     Kind::Button { text, .. } | Kind::Text { text } => add(text),
@@ -863,24 +977,71 @@ impl Menu {
                 .unwrap_or(Value::Null)
         };
         let resolve = |words: &Words| words.resolve(&Value::Null, &variable, texts);
+        // An item is shown while its `when` holds, and can be pressed while its `enabled`
+        // does (2026-12-22).
+        let shown = |item: &Item| {
+            let mut element = self.element(item, values, actions, &resolve, &variable, texts);
+            element.disabled = item.enabled.as_ref().is_some_and(|c| !holds(c));
+            element
+        };
         let mut columns = Vec::new();
         for column in &screen.columns {
-            columns.push(
-                column
-                    .items
-                    .iter()
-                    .filter(|item| item.shows(holds))
-                    .map(|item| self.element(item, values, actions, &resolve, &variable, texts))
-                    .collect(),
-            );
+            let mut elements: Vec<Element> = Vec::new();
+            for item in column.items.iter().filter(|item| item.shows(holds)) {
+                let element = shown(item);
+                // What came of the last press of the item: a line under it, in the error's or
+                // the success's colour (in the foot, the refusal line says it).
+                let outcome = values
+                    .result
+                    .as_ref()
+                    .filter(|r| r.element == element.id && !r.text.is_empty());
+                elements.push(element);
+                if let Some(outcome) = outcome {
+                    let id = format!("{}.result", outcome.element);
+                    elements.push(Element {
+                        id: id.clone(),
+                        kind: ElementKind::Text,
+                        text: outcome.text.clone(),
+                        rows: vec![ElementRow {
+                            id,
+                            text: outcome.text.clone(),
+                            ..ElementRow::default()
+                        }],
+                        tone: Some(if outcome.ok { Tone::Ok } else { Tone::Error }),
+                        ..Element::blank()
+                    });
+                }
+            }
+            columns.push(elements);
         }
         let foot = screen
             .foot
             .items
             .iter()
             .filter(|item| item.shows(holds))
-            .map(|item| self.element(item, values, actions, &resolve, &variable, texts))
+            .map(&shown)
             .collect();
+        // The confirm dialog that is open: the words of the item that asked, else the engine's.
+        let confirm = values.confirm.as_ref().and_then(|target| {
+            let item = Self::items(screen).find(|i| i.id == target.element)?;
+            let asked = item.confirm.as_ref()?;
+            let word = |words: &Option<Words>, key: &str| {
+                words.as_ref().map(&resolve).unwrap_or_else(|| {
+                    values
+                        .words
+                        .get(key)
+                        .cloned()
+                        .unwrap_or_else(|| key.to_string())
+                })
+            };
+            Some(ConfirmView {
+                element: target.element.clone(),
+                row: target.row,
+                text: resolve(&asked.text),
+                yes: word(&asked.yes, "menu.confirm_yes"),
+                no: word(&asked.no, "menu.confirm_no"),
+            })
+        });
         // The tint: the colour the variable's value names, else the one for any other value;
         // a screen whose variable holds a value it names no colour for is not tinted.
         let tint = screen.tint.as_ref().and_then(|tint| {
@@ -915,6 +1076,13 @@ impl Menu {
             texts: BTreeMap::new(),
             mixer: values.mixer.clone(),
             focus: values.focus.clone(),
+            selected: values.selected.clone(),
+            hover: values.hover.clone(),
+            busy: values.busy.clone(),
+            confirm,
+            result: values.result.clone(),
+            notice: values.notice.clone(),
+            style: values.style.clone(),
         }
     }
 
@@ -946,6 +1114,11 @@ impl Menu {
             images: None,
             max_chars: None,
             placeholder: None,
+            disabled: false,
+            look: item.look.clone(),
+            tone: None,
+            confirms: item.confirm.is_some(),
+            done: item.done.as_ref().map(resolve),
         };
         match &item.kind {
             Kind::Button { text, act } => {
@@ -1380,21 +1553,157 @@ impl Catalog {
                 menu: Arc::clone(menu),
                 pack: Some(pack.to_string()),
             };
-            match self.menus.iter_mut().find(|e| e.menu.id == menu.id) {
+            // A style replaces a style and a menu a menu of the same id: a mod's style file
+            // `pause` does not take the place of the game's pause menu.
+            let is_style = menu.defines.is_some();
+            match self
+                .menus
+                .iter_mut()
+                .find(|e| e.menu.id == menu.id && e.menu.defines.is_some() == is_style)
+            {
                 Some(earlier) => *earlier = entry,
                 None => self.menus.push(entry),
             }
         }
     }
 
-    /// The menu `id`, when the catalog has it.
+    /// The menu `id`, when the catalog has it (a style file of the menus folder is no menu).
     pub fn get(&self, id: &str) -> Option<&Entry> {
-        self.menus.iter().find(|e| e.menu.id == id)
+        self.menus
+            .iter()
+            .find(|e| e.menu.id == id && e.menu.defines.is_none())
     }
 
-    /// The ids, in order, as an error lists them.
+    /// The ids of the menus, in order, as an error lists them (not the styles').
     pub fn ids(&self) -> Vec<&str> {
-        self.menus.iter().map(|e| e.menu.id.as_str()).collect()
+        self.menus
+            .iter()
+            .filter(|e| e.menu.defines.is_none())
+            .map(|e| e.menu.id.as_str())
+            .collect()
+    }
+
+    /// The style file `id` of the menus folder, with the pack that gave it, when the catalog
+    /// has one (`gamecraft_menu_style`, 2026-12-22).
+    pub fn style(&self, id: &str) -> Option<(&Arc<Style>, &Option<String>)> {
+        self.menus.iter().find_map(|e| {
+            (e.menu.id == id)
+                .then_some(e.menu.defines.as_ref())
+                .flatten()
+                .map(|style| (style, &e.pack))
+        })
+    }
+
+    /// The ids of the style files, in order.
+    pub fn style_ids(&self) -> Vec<&str> {
+        self.menus
+            .iter()
+            .filter(|e| e.menu.defines.is_some())
+            .map(|e| e.menu.id.as_str())
+            .collect()
+    }
+
+    /// `style` with every style it extends laid under it, as far as [`MAX_EXTENDS`] styles,
+    /// then the catalog's `default` style when `with_default` and it is not in the chain
+    /// already. A style it names that the catalog lacks, or a chain that comes back on itself,
+    /// is a problem naming `file` and `field`; the rest stands.
+    fn resolve_style(&self, style: &Style, file: &str, field: &str, with_default: bool) -> Style {
+        let mut out = style.clone();
+        let mut seen: Vec<String> = Vec::new();
+        let mut next = style.extends.clone();
+        let mut depth = 0;
+        while let Some(id) = next.take() {
+            if seen.contains(&id) || depth >= crate::menu_style::MAX_EXTENDS {
+                out.problems.push(format!(
+                    "{file}: {field}: the styles extend each other in a ring or past {} deep \
+                     (at \"{id}\"); the chain stops there",
+                    crate::menu_style::MAX_EXTENDS
+                ));
+                break;
+            }
+            depth += 1;
+            match self.style(&id) {
+                Some((base, _)) => {
+                    next = base.extends.clone();
+                    out = out.over(base);
+                    seen.push(id);
+                }
+                None => {
+                    let known = self.style_ids();
+                    out.problems.push(format!(
+                        "{file}: {field}: no style \"{id}\" in the menus folder{}; the engine's \
+                         look stands in",
+                        if known.is_empty() {
+                            String::from(" (there is none)")
+                        } else {
+                            format!(" (the styles are {})", known.join(", "))
+                        }
+                    ));
+                    seen.push(id);
+                }
+            }
+        }
+        if with_default
+            && !seen.iter().any(|id| id == crate::menu_style::DEFAULT_STYLE_ID)
+            && let Some((base, _)) = self.style(crate::menu_style::DEFAULT_STYLE_ID)
+        {
+            out = out.over(base);
+        }
+        out
+    }
+
+    /// The style a screen of a menu is drawn with: the screen's own over the menu's, over the
+    /// styles they extend, over the catalog's `default` style file when there is one; the
+    /// engine's look for what none of them says. The problems of all of them come with it.
+    pub fn style_of(&self, menu: &str, screen: Option<&str>) -> Style {
+        let Some(entry) = self.get(menu) else {
+            return Style::default();
+        };
+        let file = entry.file();
+        let menu_style = entry
+            .menu
+            .style
+            .as_ref()
+            .map(|s| self.resolve_style(s, &file, "style", true))
+            .unwrap_or_else(|| self.resolve_style(&Style::default(), &file, "style", true));
+        let Some((index, screen)) = entry
+            .menu
+            .screens
+            .iter()
+            .enumerate()
+            .find(|(_, s)| screen.is_none_or(|id| s.id == id))
+        else {
+            return menu_style;
+        };
+        match &screen.style {
+            Some(own) => self
+                .resolve_style(own, &file, &format!("screens[{index}].style"), false)
+                .over(&menu_style),
+            None => menu_style,
+        }
+    }
+
+    /// What is wrong with the styles of the catalog, its style files' and its menus' and
+    /// screens', as sentences naming the file and the field (`menu.check` lists them).
+    pub fn style_problems(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut add = |problems: &[String]| {
+            for p in problems {
+                if !out.contains(p) {
+                    out.push(p.clone());
+                }
+            }
+        };
+        for entry in &self.menus {
+            if let Some(style) = &entry.menu.defines {
+                add(&self.resolve_style(style, &entry.file(), "extends", false).problems);
+                continue;
+            }
+            for screen in &entry.menu.screens {
+                add(&self.style_of(&entry.menu.id, Some(&screen.id)).problems);
+            }
+        }
+        out
     }
 
     /// The keys of the language files the menus name. What `locale.check` counts as used.
@@ -1463,6 +1772,44 @@ impl Catalog {
     }
 }
 
+/// A confirm dialog of an item: `{"text": words, "yes"?: words, "no"?: words}`.
+fn parse_confirm(at: &Where<'_>, path: &str, value: &Value) -> Result<Confirm, ProjectError> {
+    let Value::Object(map) = value else {
+        return Err(at.fail(
+            path,
+            format!(
+                "must be an object {{\"text\": {{\"key\": ...}}, \"yes\"?: ..., \"no\"?: ...}}, got {}",
+                shown(value)
+            ),
+        ));
+    };
+    if let Some(unknown) = map
+        .keys()
+        .find(|k| !matches!(k.as_str(), "text" | "yes" | "no"))
+    {
+        return Err(at.fail(
+            &format!("{path}.{unknown}"),
+            "is not a field of a confirm; the fields are text, yes and no",
+        ));
+    }
+    let text = map.get("text").ok_or_else(|| {
+        at.fail(
+            &format!("{path}.text"),
+            "is missing; it is the question the dialog asks, by key",
+        )
+    })?;
+    let words = |field: &str| -> Result<Option<Words>, ProjectError> {
+        map.get(field)
+            .map(|v| menu_words(at, &format!("{path}.{field}"), v))
+            .transpose()
+    };
+    Ok(Confirm {
+        text: menu_words(at, &format!("{path}.text"), text)?,
+        yes: words("yes")?,
+        no: words("no")?,
+    })
+}
+
 fn parse_screen(
     at: &Where<'_>,
     path: &str,
@@ -1478,13 +1825,18 @@ fn parse_screen(
             ),
         ));
     };
-    const FIELDS: [&str; 6] = ["id", "title", "columns", "foot", "card", "tint"];
+    const FIELDS: [&str; 7] = ["id", "title", "columns", "foot", "card", "tint", "style"];
     if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
         return Err(at.fail(
             &format!("{path}.{unknown}"),
-            "is not a field of a screen; the fields are id, title, columns, foot, card and tint",
+            "is not a field of a screen; the fields are id, title, columns, foot, card, tint \
+             and style",
         ));
     }
+    // A screen's own style, read leniently: a wrong field is a problem, never a refusal.
+    let style = map
+        .get("style")
+        .map(|v| Style::parse_value(v, at.file, &format!("{path}.style")));
     let card = match map.get("card") {
         None => false,
         Some(Value::Bool(card)) => *card,
@@ -1609,6 +1961,7 @@ fn parse_screen(
         foot,
         card,
         tint,
+        style,
     })
 }
 
@@ -1909,9 +2262,15 @@ fn parse_item(
         heading: None,
         space: None,
         when: None,
+        enabled: None,
+        confirm: None,
+        done: None,
+        look: None,
     };
     let allowed: &[&str] = match kind {
-        "button" => &["id", "kind", "text", "act", "heading", "space"],
+        "button" => &[
+            "id", "kind", "text", "act", "heading", "space", "enabled", "confirm", "done", "look",
+        ],
         "choice" => &[
             "id", "kind", "setting", "heading", "space", "max_rows", "min_rows",
         ],
@@ -1929,7 +2288,7 @@ fn parse_item(
             "space",
         ],
         "saves" => &[
-            "id", "kind", "heading", "space", "text", "max_rows", "min_rows",
+            "id", "kind", "heading", "space", "text", "max_rows", "min_rows", "confirm", "done",
         ],
         "score" => &[
             "id", "kind", "heading", "space", "sides", "of", "lit", "dark",
@@ -1961,6 +2320,33 @@ fn parse_item(
                 .try_into()
                 .map_err(|why: String| at.fail(&format!("{path}.when"), why))?,
         );
+    }
+    if let Some(v) = map.get("enabled") {
+        item.enabled = Some(
+            v.clone()
+                .try_into()
+                .map_err(|why: String| at.fail(&format!("{path}.enabled"), why))?,
+        );
+    }
+    if let Some(v) = map.get("confirm") {
+        item.confirm = Some(parse_confirm(at, &format!("{path}.confirm"), v)?);
+    }
+    if let Some(v) = map.get("done") {
+        item.done = Some(menu_words(at, &format!("{path}.done"), v)?);
+    }
+    if let Some(v) = map.get("look") {
+        match v.as_str() {
+            Some(look) if is_plain_name(look) => item.look = Some(look.to_string()),
+            _ => {
+                return Err(at.fail(
+                    &format!("{path}.look"),
+                    format!(
+                        "must be the name of a look of the menu's style, like \"primary\", got {}",
+                        shown(v)
+                    ),
+                ));
+            }
+        }
     }
     if let Some(id) = map.get("id")
         && item.id != *id.as_str().unwrap_or("")
@@ -2006,9 +2392,22 @@ fn parse_item(
                     ),
                 ));
             };
-            // What the op takes is checked as `ui.act` checks it.
-            if let Err(why) = MenuOp::from_params(act) {
-                return Err(at.fail(&format!("{path}.act"), why));
+            // What the op takes is checked as `ui.act` checks it; the window's own operations
+            // on a menu (a press, a move of the selection) are no button's.
+            match MenuOp::from_params(act) {
+                Err(why) => return Err(at.fail(&format!("{path}.act"), why)),
+                Ok(op) if op.is_window_s() => {
+                    return Err(at.fail(
+                        &format!("{path}.act.op"),
+                        format!(
+                            "{:?} is an operation of the window on a menu (a press, the keys, \
+                             the pointer, a confirm's answer), not of a button; a button's op \
+                             is resume, open, back, command, restart, quit, ...",
+                            act.get("op").and_then(Value::as_str).unwrap_or("")
+                        ),
+                    ));
+                }
+                Ok(_) => {}
             }
             item.kind = Kind::Button {
                 text,
@@ -2420,6 +2819,80 @@ pub struct Values {
     pub fields: BTreeMap<String, String>,
     /// The text field the window's keys go to, while one is focused: its item id.
     pub focus: Option<String>,
+    /// The row the keys or the pad have selected (2026-12-22): drawn with a ring, what Enter
+    /// or the pad's south button presses.
+    pub selected: Option<Target>,
+    /// The row under the pointer, as the window last said (`ui.act` with `hover`).
+    pub hover: Option<Target>,
+    /// The row whose operation is waiting to run (`ui.act` with `activate` and `defer`): drawn
+    /// busy, every press refused until it ran (`settle`).
+    pub busy: Option<Target>,
+    /// The row whose confirm dialog is open, waiting for its yes or no.
+    pub confirm: Option<Target>,
+    /// The outcome of the last press of a row: a sentence shown under its item.
+    pub result: Option<Outcome>,
+    /// The last notice (a toast), with its number: what a window shows for a while.
+    pub notice: Option<Notice>,
+    /// The menu's style, resolved ([`Catalog::style_of`]).
+    pub style: Style,
+}
+
+/// A row of a menu by its element's id and its place among the element's rows (0 for an
+/// element of one row): what the keys select, the pointer is on, or waits to run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    /// The element's id in the screen.
+    pub element: String,
+    /// The row, from 0.
+    pub row: usize,
+}
+
+/// What came of the last press of a row (2026-12-22): its words under the item, in the
+/// error's or the success's colour.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Outcome {
+    /// The element whose press it was.
+    pub element: String,
+    /// Whether it went through.
+    pub ok: bool,
+    /// The sentence.
+    pub text: String,
+}
+
+/// A notice: a short sentence a window shows for a while over the picture ("Saved to slot
+/// 2"), numbered so a window knows a new one from the one it shows.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Notice {
+    /// The sentence.
+    pub text: String,
+    /// Whether it says a success (else an error).
+    pub ok: bool,
+    /// Its number, counting up over the session.
+    pub seq: u64,
+}
+
+/// The confirm dialog that is open, in the language in use.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ConfirmView {
+    /// The row that asked.
+    pub element: String,
+    pub row: usize,
+    /// The question.
+    pub text: String,
+    /// The words of the button that goes on.
+    pub yes: String,
+    /// The words of the button that calls it off.
+    pub no: String,
+}
+
+/// How an element's words are coloured beyond the plain: a result line's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    /// An error.
+    Error,
+    /// A success.
+    Ok,
 }
 
 impl Values {
@@ -2605,6 +3078,23 @@ pub struct Element {
     /// other kind and for a field with none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// It cannot be pressed now: its `enabled` does not hold (2026-12-22). Drawn disabled; a
+    /// press is refused with a sentence.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+    /// The named look of a button in the menu's style.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<String>,
+    /// The colour of a line's words beyond the plain: the line under an item that says what
+    /// came of its press (its id is the item's with `.result`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+    /// It asks before it acts (a confirm of its file).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confirms: bool,
+    /// The notice its press gives when it went through, in the language in use (`done`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done: Option<String>,
 }
 
 /// What a menu's screen shows, worked out without pixels: the oracle of the renderer and of
@@ -2668,9 +3158,52 @@ pub struct MenuView {
     /// The text field the window's keys go to, while one is focused: its item id in this
     /// screen, drawn with a caret; `None` when none is (2026-12-20).
     pub focus: Option<String>,
+    /// The row the keys or the pad have selected, drawn with a ring (2026-12-22).
+    pub selected: Option<Target>,
+    /// The row under the pointer, as the window last said.
+    pub hover: Option<Target>,
+    /// The row whose operation waits to run, drawn busy; every press waits meanwhile.
+    pub busy: Option<Target>,
+    /// The confirm dialog that is open: the row that asked, the question, yes and no.
+    pub confirm: Option<ConfirmView>,
+    /// What came of the last press of a row: also a line under its item in a column.
+    pub result: Option<Outcome>,
+    /// The last notice (a toast).
+    pub notice: Option<Notice>,
+    /// The screen's style, resolved: the colours, the panel, the looks, the sounds and the
+    /// fade (`docs/design/ui.md`, *A menu's style*).
+    pub style: Style,
 }
 
 impl Element {
+    /// An element with nothing in it, of the kind `text`: what a test or a built screen
+    /// fills in.
+    pub fn blank() -> Element {
+        Element {
+            id: String::new(),
+            kind: ElementKind::Text,
+            setting: None,
+            bus: None,
+            heading: None,
+            text: String::new(),
+            value: None,
+            space: None,
+            rows: Vec::new(),
+            max_rows: MAX_LIST_ROWS,
+            min_rows: 1,
+            act: None,
+            of: None,
+            images: None,
+            max_chars: None,
+            placeholder: None,
+            disabled: false,
+            look: None,
+            tone: None,
+            confirms: false,
+            done: None,
+        }
+    }
+
     /// Whether the element is a list the layout divides the rows of its column between: the
     /// bindings, or a choice with a row per profile or language.
     pub fn is_list(&self) -> bool {
@@ -2687,6 +3220,122 @@ impl Element {
 }
 
 impl MenuView {
+    /// The refusal the foot draws across the panel: the last refusal when the screen shows
+    /// it there, unless it is already the line under the item in a column that was pressed.
+    pub fn foot_refusal_line(&self) -> Option<&str> {
+        if !self.foot_refusal {
+            return None;
+        }
+        let inline = self.result.as_ref().is_some_and(|r| {
+            !r.ok
+                && self
+                    .columns
+                    .iter()
+                    .flatten()
+                    .any(|e| e.id == format!("{}.result", r.element))
+        });
+        if inline { None } else { self.refusal.as_deref() }
+    }
+
+    /// The rows a person can move to with the keys or the pad, column by column, each from
+    /// the top (the foot's buttons after the last column's rows, where they are drawn): every
+    /// row that has an operation, of an element that is not disabled.
+    pub fn targets(&self) -> Vec<Vec<Target>> {
+        let mut out: Vec<Vec<Target>> = Vec::new();
+        let of = |e: &Element| -> Vec<Target> {
+            if e.disabled {
+                return Vec::new();
+            }
+            match e.kind {
+                ElementKind::Slider | ElementKind::Field => vec![Target {
+                    element: e.id.clone(),
+                    row: 0,
+                }],
+                _ => e
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.act.is_some())
+                    .map(|(i, _)| Target {
+                        element: e.id.clone(),
+                        row: i,
+                    })
+                    .collect(),
+            }
+        };
+        for column in &self.columns {
+            out.push(column.iter().flat_map(of).collect());
+        }
+        let foot: Vec<Target> = self.foot.iter().flat_map(of).collect();
+        match out.last_mut() {
+            Some(last) => last.extend(foot),
+            None => out.push(foot),
+        }
+        out.retain(|c| !c.is_empty());
+        out
+    }
+
+    /// The confirm dialog as a screen of its own: a card titled by the menu's title, the
+    /// question as its line and yes and no as its buttons (`ui.act` with `confirm` and
+    /// `yes`), drawn over the menu and hit-tested in its place while it is open.
+    pub fn confirm_card(&self) -> Option<MenuView> {
+        let confirm = self.confirm.as_ref()?;
+        let line = Element {
+            id: "confirm_text".into(),
+            kind: ElementKind::Text,
+            text: confirm.text.clone(),
+            rows: vec![ElementRow {
+                id: "confirm_text".into(),
+                text: confirm.text.clone(),
+                ..ElementRow::default()
+            }],
+            ..Element::blank()
+        };
+        let button = |id: &str, words: &str, yes: bool, look: Option<&str>| {
+            let act = json!({"op": "confirm", "yes": yes});
+            Element {
+                id: id.into(),
+                kind: ElementKind::Button,
+                text: words.to_string(),
+                act: Some(act.clone()),
+                rows: vec![ElementRow {
+                    id: id.into(),
+                    text: words.to_string(),
+                    act: Some(act),
+                    ..ElementRow::default()
+                }],
+                look: look.map(str::to_string),
+                ..Element::blank()
+            }
+        };
+        let selected = self
+            .selected
+            .clone()
+            .filter(|t| t.element == "confirm_yes" || t.element == "confirm_no");
+        Some(MenuView {
+            screen: format!("{}.confirm", self.screen),
+            card: true,
+            tint: None,
+            widths: vec![1.0],
+            columns: vec![vec![line]],
+            foot: vec![
+                button("confirm_yes", &confirm.yes, true, Some("primary")),
+                button("confirm_no", &confirm.no, false, None),
+            ],
+            foot_refusal: false,
+            refusal: None,
+            rebinding: None,
+            scroll: 0,
+            focus: None,
+            selected,
+            busy: None,
+            confirm: None,
+            result: None,
+            notice: None,
+            ..self.clone()
+        })
+    }
+
     /// The rows the menu has: every element's rows (a choice list's at most its `max_rows`;
     /// every binding, the list scrolls), the refusal when there is one, and the foot's
     /// buttons. What fits the picture is the renderer's (`docs/design/ui.md`): a bigger text
@@ -2790,6 +3439,18 @@ pub fn rows_shown(rows: &[ElementRow], n: usize) -> Vec<usize> {
 }
 
 // ------------------------------------------------------------------------- operations
+
+/// The highest row a `ui.act` may name: more than any list of a menu holds.
+const MAX_SCROLL_ROWS_OF_A_VIEW: u64 = 4096;
+
+/// A flag of `ui.act`: `true`, `false`, or left out (false).
+fn flag(map: &Map<String, Value>, key: &str) -> Result<bool, String> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(format!("`{key}` is {other}; it is true or false")),
+    }
+}
 
 /// What a person asks of an open menu: `ui.act`'s `op` on a menu.
 #[derive(Clone, Debug, PartialEq)]
@@ -2896,11 +3557,137 @@ pub enum MenuOp {
         /// The field's id in the screen; `None`: leave the field.
         field: Option<String>,
     },
+    /// Press a row as a click or Enter does (2026-12-22): its confirm opens when it has one,
+    /// a disabled row or a press while another waits is refused, else its operation runs
+    /// (with `defer`, it waits, drawn busy, until `settle`). The outcome is the line under
+    /// its item and, for a button with `done`, a notice. `None`: the selected row.
+    Activate {
+        /// The element's id; `None`: the selected row's.
+        element: Option<String>,
+        /// The row of the element, from 0.
+        row: usize,
+        /// Wait for `settle` before running it: a window draws the row busy first.
+        defer: bool,
+    },
+    /// Move the selection with the keys or the pad: `up`, `down`, `left`, `right`, `next` or
+    /// `prev` (on a slider `left` and `right` move its volume).
+    Nav {
+        /// Where to.
+        dir: Nav,
+    },
+    /// The row under the pointer (`None`: none): its hover sound plays once.
+    Hover {
+        /// The element's id.
+        element: Option<String>,
+        /// Its row.
+        row: usize,
+    },
+    /// The answer to the open confirm dialog: yes runs what asked (with `defer`, as
+    /// `activate` does), no closes it.
+    Confirm {
+        /// Go on.
+        yes: bool,
+        /// Wait for `settle` before running it.
+        defer: bool,
+    },
+    /// Run the operation that waits (`activate` with `defer`): what a window sends once it
+    /// drew the row busy.
+    Settle,
+}
+
+/// Where the selection of a menu moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nav {
+    /// The row above, round to the column's last.
+    Up,
+    /// The row below, round to the column's first.
+    Down,
+    /// The column to the left, at the row nearest in height.
+    Left,
+    /// The column to the right.
+    Right,
+    /// The next row in reading order (Tab).
+    Next,
+    /// The row before in reading order (Shift+Tab).
+    Prev,
+}
+
+impl Nav {
+    /// The directions, as `ui.act`'s `dir` names them.
+    pub const NAMES: [&'static str; 6] = ["up", "down", "left", "right", "next", "prev"];
+
+    /// The direction `name` names.
+    pub fn parse(name: &str) -> Option<Nav> {
+        Some(match name {
+            "up" => Nav::Up,
+            "down" => Nav::Down,
+            "left" => Nav::Left,
+            "right" => Nav::Right,
+            "next" => Nav::Next,
+            "prev" => Nav::Prev,
+            _ => return None,
+        })
+    }
+
+    /// Its name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Nav::Up => "up",
+            Nav::Down => "down",
+            Nav::Left => "left",
+            Nav::Right => "right",
+            Nav::Next => "next",
+            Nav::Prev => "prev",
+        }
+    }
+
+    /// The row the selection moves to from `from` among `targets` (column by column, as
+    /// [`MenuView::targets`] gives them); `None` when there is no row at all. With nothing
+    /// selected (or a row no longer there) it lands on the first row.
+    pub fn step(self, targets: &[Vec<Target>], from: Option<&Target>) -> Option<Target> {
+        let at = from.and_then(|t| {
+            targets
+                .iter()
+                .enumerate()
+                .find_map(|(c, col)| col.iter().position(|x| x == t).map(|i| (c, i)))
+        });
+        let Some((c, i)) = at else {
+            return targets.first().and_then(|col| col.first()).cloned();
+        };
+        let column = targets.get(c)?;
+        let flat: Vec<&Target> = targets.iter().flatten().collect();
+        let flat_at = flat.iter().position(|x| Some(*x) == from)?;
+        let n = column.len().max(1);
+        let pick = match self {
+            Nav::Up => column.get((i + n - 1) % n),
+            Nav::Down => column.get((i + 1) % n),
+            Nav::Next => flat.get((flat_at + 1) % flat.len().max(1)).copied(),
+            Nav::Prev => flat
+                .get((flat_at + flat.len().max(1) - 1) % flat.len().max(1))
+                .copied(),
+            Nav::Left | Nav::Right => {
+                let to = if self == Nav::Left {
+                    c.checked_sub(1)
+                } else {
+                    Some(c + 1).filter(|to| *to < targets.len())
+                };
+                // The row at the same share of the other column's height.
+                to.and_then(|to| targets.get(to)).and_then(|other| {
+                    let share = i as f64 / n as f64;
+                    let j = ((share * other.len() as f64).floor() as usize)
+                        .min(other.len().saturating_sub(1));
+                    other.get(j)
+                })
+                .or(column.get(i))
+            }
+        };
+        pick.cloned()
+    }
 }
 
 impl MenuOp {
     /// The ops, as `ui.act` names them.
-    pub const OPS: [&'static str; 18] = [
+    pub const OPS: [&'static str; 23] = [
         "resume",
         "hud",
         "language",
@@ -2919,7 +3706,26 @@ impl MenuOp {
         "press",
         "type",
         "focus",
+        "activate",
+        "nav",
+        "hover",
+        "confirm",
+        "settle",
     ];
+
+    /// Whether the operation is the window's on the menu itself (a press of a row, a move of
+    /// the selection, the pointer, a confirm's answer, the run of what waits), which no button
+    /// sends (2026-12-22).
+    pub fn is_window_s(&self) -> bool {
+        matches!(
+            self,
+            MenuOp::Activate { .. }
+                | MenuOp::Nav { .. }
+                | MenuOp::Hover { .. }
+                | MenuOp::Confirm { .. }
+                | MenuOp::Settle
+        )
+    }
 
     /// Whether `command` is a command's id as the registry names one: letters, digits, `.`
     /// and `_`, 1 to 64 characters.
@@ -2990,6 +3796,34 @@ impl MenuOp {
                 }
                 act
             }
+            MenuOp::Activate {
+                element,
+                row,
+                defer,
+            } => {
+                let mut act = json!({"op": "activate", "row": row});
+                if let Value::Object(map) = &mut act {
+                    if let Some(element) = element {
+                        map.insert("element".into(), json!(element));
+                    }
+                    if *defer {
+                        map.insert("defer".into(), json!(true));
+                    }
+                }
+                act
+            }
+            MenuOp::Nav { dir } => json!({"op": "nav", "dir": dir.name()}),
+            MenuOp::Hover { element, row } => {
+                json!({"op": "hover", "element": element, "row": row})
+            }
+            MenuOp::Confirm { yes, defer } => {
+                let mut act = json!({"op": "confirm", "yes": yes});
+                if *defer && let Value::Object(map) = &mut act {
+                    map.insert("defer".into(), json!(true));
+                }
+                act
+            }
+            MenuOp::Settle => json!({"op": "settle"}),
         }
     }
 
@@ -3216,6 +4050,71 @@ impl MenuOp {
                 };
                 Ok(MenuOp::Focus { field })
             }
+            "activate" | "hover" => {
+                let element = match map.get("element") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(id)) if !id.is_empty() && id.len() <= 80 => {
+                        Some(id.clone())
+                    }
+                    Some(other) => {
+                        return Err(format!(
+                            "`element` is {}; it is the id of an element of the screen, as \
+                             ui.state lists it{}",
+                            other.to_string().chars().take(40).collect::<String>(),
+                            if op == "activate" {
+                                ", or null for the selected row"
+                            } else {
+                                ", or null for none"
+                            }
+                        ));
+                    }
+                };
+                let row = match map.get("row") {
+                    None | Some(Value::Null) => 0,
+                    Some(v) => v
+                        .as_u64()
+                        .filter(|n| *n < MAX_SCROLL_ROWS_OF_A_VIEW)
+                        .map(|n| n as usize)
+                        .ok_or_else(|| {
+                            format!(
+                                "`row` is {v}; it is the row of the element, a whole number \
+                                 from 0"
+                            )
+                        })?,
+                };
+                if op == "hover" {
+                    return Ok(MenuOp::Hover { element, row });
+                }
+                Ok(MenuOp::Activate {
+                    element,
+                    row,
+                    defer: flag(map, "defer")?,
+                })
+            }
+            "nav" => {
+                let dir = map
+                    .get("dir")
+                    .and_then(Value::as_str)
+                    .and_then(Nav::parse)
+                    .ok_or_else(|| {
+                        format!(
+                            "`dir` is needed for the op \"nav\": {}",
+                            Nav::NAMES.join(", ")
+                        )
+                    })?;
+                Ok(MenuOp::Nav { dir })
+            }
+            "confirm" => {
+                let yes = map.get("yes").and_then(Value::as_bool).ok_or_else(|| {
+                    "`yes` is needed for the op \"confirm\": true goes on, false calls it off"
+                        .to_string()
+                })?;
+                Ok(MenuOp::Confirm {
+                    yes,
+                    defer: flag(map, "defer")?,
+                })
+            }
+            "settle" => Ok(MenuOp::Settle),
             other => Err(format!(
                 "`op` is {:?}; on a menu it is {}",
                 other.chars().take(40).collect::<String>(),
@@ -3288,6 +4187,7 @@ mod tests {
             saves: Vec::new(),
             fields: BTreeMap::new(),
             focus: None,
+            ..Values::default()
         }
     }
 
@@ -4235,10 +5135,45 @@ mod tests {
                 field: Some("name".into()),
             },
             MenuOp::Focus { field: None },
+            MenuOp::Activate {
+                element: Some("save".into()),
+                row: 2,
+                defer: true,
+            },
+            MenuOp::Activate {
+                element: None,
+                row: 0,
+                defer: false,
+            },
+            MenuOp::Nav { dir: Nav::Prev },
+            MenuOp::Hover {
+                element: Some("quit".into()),
+                row: 0,
+            },
+            MenuOp::Hover {
+                element: None,
+                row: 0,
+            },
+            MenuOp::Confirm {
+                yes: true,
+                defer: true,
+            },
+            MenuOp::Settle,
         ] {
             assert_eq!(read(op.to_value()), Ok(op.clone()), "{op:?}");
         }
-        assert_eq!(MenuOp::OPS.len(), 18);
+        // The feedback's operations name a bad field (2026-12-22).
+        for (bad, named) in [
+            (json!({"op": "nav"}), "`dir`"),
+            (json!({"op": "nav", "dir": "sideways"}), "`dir`"),
+            (json!({"op": "confirm"}), "`yes`"),
+            (json!({"op": "activate", "row": -1}), "`row`"),
+            (json!({"op": "activate", "defer": "yes"}), "`defer`"),
+        ] {
+            let why = read(bad.clone()).unwrap_err();
+            assert!(why.contains(named), "{bad}: {why}");
+        }
+        assert_eq!(MenuOp::OPS.len(), 23);
         // A press: the action's name is checked as a declaration's is, the character is an id
         // or a name or the window's own.
         for (act, action, who) in [
@@ -4748,7 +5683,7 @@ mod tests {
             (
                 screen_of(json!({"title": "t", "cards": true, "columns": [{"items": [score]}]})),
                 "screens[0].cards: is not a field of a screen; the fields are id, title, \
-                 columns, foot, card and tint"
+                 columns, foot, card, tint and style"
                     .to_string(),
             ),
             (
@@ -5105,7 +6040,7 @@ mod tests {
         assert!(
             read(json!({"op": "type", "field": "name", "value": "Lieselot \u{1F3F3}"})).is_ok()
         );
-        assert_eq!(MenuOp::OPS.len(), 18);
+        assert_eq!(MenuOp::OPS.len(), 23);
     }
 
     /// A `command` button's parameter that binds a text field (`{"bind": "field.<id>"}`) is
@@ -5225,5 +6160,160 @@ mod tests {
             })
         );
         assert_eq!(json["focus"], json!("name"));
+    }
+
+    // ------------------------------------------------------------- styles (2026-12-22)
+
+    fn parsed(text: serde_json::Value, file: &str) -> Arc<Menu> {
+        Arc::new(Menu::parse(&text.to_string(), file).unwrap())
+    }
+
+    #[test]
+    fn a_style_file_of_the_menus_folder_styles_the_menus_that_name_it_and_default_styles_the_rest() {
+        let look = parsed(
+            json!({"gamecraft_menu_style": 1, "id": "look", "text": "#ff0000", "accent": "#00ff00"}),
+            "game/menus/look.json",
+        );
+        let default = parsed(
+            json!({"gamecraft_menu_style": 1, "id": "default", "panel": "#101010", "accent": "#0000ff"}),
+            "game/menus/default.json",
+        );
+        let own = parsed(
+            json!({"gamecraft_menu": 1, "id": "own", "style": "look", "screens": [{
+                "id": "a", "title": "A", "columns": [{"items": [{"kind": "text", "text": "x"}]}]
+            }, {
+                "id": "b", "title": "B", "style": {"accent": "#ffffff"},
+                "columns": [{"items": [{"kind": "text", "text": "y"}]}]
+            }]}),
+            "game/menus/own.json",
+        );
+        let catalog = Catalog::of_packs(&[("game", &[look, default, own])]);
+        // A style is no menu: it is not opened, listed among the menus nor named in errors.
+        assert!(catalog.get("look").is_none());
+        assert!(!catalog.ids().contains(&"look"));
+        assert_eq!(catalog.style_ids(), ["look", "default"]);
+        // The menu's own style over the default one.
+        let a = catalog.style_of("own", Some("a"));
+        assert_eq!(a.text, Some([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(a.accent, Some([0.0, 1.0, 0.0, 1.0]), "its own over the default");
+        assert_eq!(a.panel.map(|c| (c[0] * 255.0).round()), Some(16.0), "the default's");
+        // A screen's style over its menu's.
+        let b = catalog.style_of("own", Some("b"));
+        assert_eq!(b.accent, Some([1.0, 1.0, 1.0, 1.0]));
+        assert_eq!(b.text, Some([1.0, 0.0, 0.0, 1.0]));
+        // The engine's menus take the default style.
+        assert_eq!(catalog.style_of("pause", None).accent, Some([0.0, 0.0, 1.0, 1.0]));
+        assert!(catalog.style_problems().is_empty(), "{:?}", catalog.style_problems());
+        // Without a default style the engine's menus keep the engine's look.
+        assert!(Catalog::engine().style_of("pause", None).is_empty());
+        // `menu.get` writes the style back as it was given.
+        let own = catalog.get("own").unwrap();
+        assert_eq!(own.menu.to_json()["style"], json!("look"));
+    }
+
+    #[test]
+    fn a_style_named_but_missing_or_extending_in_a_ring_is_a_problem_never_a_refusal() {
+        let a = parsed(
+            json!({"gamecraft_menu_style": 1, "id": "a", "extends": "b", "text": "#ffffff"}),
+            "game/menus/a.json",
+        );
+        let b = parsed(
+            json!({"gamecraft_menu_style": 1, "id": "b", "extends": "a", "dim": "#808080"}),
+            "game/menus/b.json",
+        );
+        let wrong = parsed(
+            json!({"gamecraft_menu_style": 1, "id": "wrong", "text": "red", "panel_rect": [0, 0, 2, 1]}),
+            "game/menus/wrong.json",
+        );
+        let menu = |id: &str, style: serde_json::Value| {
+            parsed(
+                json!({"gamecraft_menu": 1, "id": id, "style": style, "screens": [{
+                    "title": "T", "columns": [{"items": [{"kind": "text", "text": "x"}]}]
+                }]}),
+                &format!("game/menus/{id}.json"),
+            )
+        };
+        let catalog = Catalog::of_packs(&[(
+            "game",
+            &[a, b, wrong, menu("ring", json!("a")), menu("gone", json!("nope")), menu("bad", json!({"wobble": 1}))],
+        )]);
+        assert!(catalog.check_links().is_ok(), "a style never refuses the project");
+        let ring = catalog.style_of("ring", None);
+        assert_eq!(ring.text, Some([1.0, 1.0, 1.0, 1.0]));
+        assert!(ring.dim.is_some(), "the ring is followed as far as it goes");
+        let all = catalog.style_problems().join("\n");
+        for needle in [
+            "game/menus/gone.json: style: no style \"nope\" in the menus folder (the styles are a, b, wrong)",
+            "in a ring",
+            "game/menus/wrong.json: text:",
+            "game/menus/wrong.json: panel_rect:",
+            "game/menus/bad.json: style.wobble: is not a field of a style",
+        ] {
+            assert!(all.contains(needle), "{needle} in\n{all}");
+        }
+        // A style file without an id cannot be found: that is the one refusal, naming the file.
+        let e = Menu::parse(r##"{"gamecraft_menu_style": 1, "text": "#ffffff"}"##, "game/menus/x.json")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("game/menus/x.json") && e.contains("id"), "{e}");
+        // A mod's style of the id of a menu leaves the menu in place.
+        let mut catalog = Catalog::engine();
+        catalog.add_pack(
+            "mod",
+            &[parsed(json!({"gamecraft_menu_style": 1, "id": "pause"}), "mod/menus/pause.json")],
+        );
+        assert!(catalog.get("pause").is_some());
+        assert!(catalog.style("pause").is_some());
+    }
+
+    #[test]
+    fn an_item_s_confirm_done_look_and_enabled_are_read_and_written_back() {
+        let menu = parsed(
+            json!({"gamecraft_menu": 1, "id": "m", "screens": [{
+                "title": "T", "columns": [{"items": [
+                    {"kind": "button", "id": "go", "text": "Go", "act": {"op": "quit"},
+                     "confirm": {"text": "Sure?", "no": "Stay"}, "done": "Gone", "look": "danger",
+                     "enabled": {"var": "ok", "op": "==", "value": 1}},
+                    {"kind": "saves", "id": "saves", "confirm": {"text": "Load it?"}, "done": "Loaded"}
+                ]}]
+            }]}),
+            "game/menus/m.json",
+        );
+        let item = &menu.screens[0].columns[0].items[0];
+        assert!(item.confirm.is_some() && item.done.is_some() && item.enabled.is_some());
+        assert_eq!(item.look.as_deref(), Some("danger"));
+        let again = Menu::parse(&menu.to_json().to_string().replace("\"id\":\"m\"", "\"id\":\"m\",\"gamecraft_menu\":1"), "game/menus/m.json");
+        assert_eq!(again.map(|m| m.screens), Ok(menu.screens.clone()));
+        let words = menu.keys();
+        assert!(words.is_empty(), "literal words name no key: {words:?}");
+        for (bad, field) in [
+            (json!({"text": "x", "maybe": 1}), "confirm.maybe"),
+            (json!({"yes": "x"}), "confirm.text"),
+            (json!(3), "confirm"),
+        ] {
+            let text = json!({"gamecraft_menu": 1, "id": "m", "screens": [{"title": "T",
+                "columns": [{"items": [{"kind": "button", "text": "Go", "act": {"op": "quit"}, "confirm": bad}]}]}]});
+            let e = Menu::parse(&text.to_string(), "game/menus/m.json").unwrap_err().to_string();
+            assert!(e.contains(&format!("items[0].{field}")), "{field}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_selection_steps_over_the_rows_of_columns_round_and_across() {
+        let t = |e: &str| Target {
+            element: e.into(),
+            row: 0,
+        };
+        let grid = vec![vec![t("a"), t("b"), t("c")], vec![t("x"), t("y")]];
+        assert_eq!(Nav::Down.step(&grid, None), Some(t("a")), "the first row");
+        assert_eq!(Nav::Down.step(&grid, Some(&t("c"))), Some(t("a")), "round");
+        assert_eq!(Nav::Up.step(&grid, Some(&t("a"))), Some(t("c")));
+        assert_eq!(Nav::Right.step(&grid, Some(&t("c"))), Some(t("y")), "the nearest in height");
+        assert_eq!(Nav::Right.step(&grid, Some(&t("y"))), Some(t("y")), "no column further");
+        assert_eq!(Nav::Left.step(&grid, Some(&t("x"))), Some(t("a")));
+        assert_eq!(Nav::Next.step(&grid, Some(&t("c"))), Some(t("x")), "reading order");
+        assert_eq!(Nav::Prev.step(&grid, Some(&t("a"))), Some(t("y")), "round");
+        assert_eq!(Nav::Down.step(&grid, Some(&t("gone"))), Some(t("a")));
+        assert_eq!(Nav::Down.step(&[], None), None);
     }
 }

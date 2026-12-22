@@ -113,7 +113,9 @@ fn check_spec() -> CommandSpec {
         "Check Menu",
         "Says what is wrong with a menu, as sentences naming the field: a button's `open` that \
          names no menu or screen, a `command` the engine does not have (a host's are not known \
-         here), and a key of its words that no language of the project has. `id` checks a menu \
+         here), a key of its words that no language of the project has, and what is wrong with \
+         its style (a field a style lacks, a colour that is none, a style the menus folder \
+         lacks: the engine's look stands in). `id` checks a menu \
          of the project; `menu` checks a menu as JSON, as its file writes it, before it is \
          written (its `open` links are checked against the project's menus, with itself in \
          place of the menu of its id).",
@@ -189,6 +191,15 @@ fn check(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "{e}; only the engine's commands are known here (a host checks its own when the \
              project is opened)"
         ));
+    }
+    // Its styles: a field a style does not have, a colour that is none, a style it names
+    // that the menus folder lacks. Never a refusal: the engine's look stands in.
+    for screen in &menu.screens {
+        for problem in catalog.style_of(&menu.id, Some(&screen.id)).problems {
+            if !problems.contains(&problem) {
+                problems.push(problem);
+            }
+        }
     }
     if let Some(table) = session.locale_catalog().table(REFERENCE) {
         for key in menu.keys() {

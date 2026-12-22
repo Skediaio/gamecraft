@@ -42,6 +42,7 @@ mod journal;
 mod locale;
 mod map;
 mod mcp;
+mod menu_feedback;
 mod menus;
 mod model_check;
 mod open_cells;

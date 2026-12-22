@@ -8,6 +8,45 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-22: Menus answer every press, and their look is a style file of the menus folder
+
+Asked for on 2026-12-22: menus and loading screens must give feedback, and a game's developer
+must be able to make their own menus without Rust (`design/ui.md`, *Feedback*, *A menu's
+style*, *Make your own menu*). An audit of every example game's menus at 1280 x 720 in en and
+nl-BE found no hover or pressed state worth the name, no keyboard or pad navigation, no sign
+that a press was taken or still runs, refusals only in one line at the foot, no confirm before
+Quit, a new site or a load over unsaved play, and no word after a save. Decisions:
+
+- **Every state is the session's and `ui.state`'s, the window only draws it.** Selected, hover,
+  busy, the open confirm, the last result and the notice are fields of the open menu in the
+  engine; `ui.act` drives each (`activate`, `nav`, `hover`, `confirm`, `settle`). An agent sees
+  and does what a player does (rule 4), and a test of the host is a test of the window.
+- **A press waits one frame, drawn busy.** The window sends `activate` with `defer`, draws the
+  row busy and runs it at the next frame by the same path; a slow command never looks like a
+  dead button. Chosen over a thread per command (the session is single-threaded and
+  deterministic) and over drawing nothing until it returns.
+- **The loading screen has one entry point.** Before a deferred row that loads a world runs,
+  the window calls `Game::loading_begins` with what loads; the loading screen is built on its
+  own card and hooks in there.
+- **Confirm dialogs, disabled rows, notices and looks are fields of an item** (`confirm`,
+  `enabled`, `done`, `look`). The engine's pause menu asks before Quit; Escape and the pad's
+  east button go back to the menu this one was opened from, or call a dialog off.
+- **A style is a file of the menus folder** (`"gamecraft_menu_style": 1`), layered by id, named
+  by a menu or a screen, extending another, with `default` styling every menu without one. In
+  the menus folder so that packs, exports, bundles and the browser carry it with no new path.
+  This replaces the 2026-12-05 view that the menu files hold content and layout and no style:
+  a developer who cannot restyle a menu without Rust cannot make a game of their own look.
+  Named looks have no engine defaults, so a menu without a style is drawn as before and the
+  pinned pictures stand.
+- **A broken style never refuses the project.** Each wrong field is left out with a sentence
+  naming the file and the field, and the engine's look stands in; `menu.check` and
+  `view.render` say the sentences. A broken menu file still refuses the project when it opens,
+  as before.
+- **The engine ships no sound.** The session queues cues; the window plays the pack's event
+  `ui.<cue>` (or the style's name for it) and nothing when the pack has none. The cue is played
+  at the listener on the effects path, not a `ui` bus of its own: an approximation.
+- **Fades honour reduced motion**, and last 0.12 s unless the style says otherwise.
+
 ### 2026-12-22: A whole build is prepared in slices behind a loading screen; a loading screen is a pack file in the HUD's vocabulary
 
 The developer asked for loading screens that give feedback (2026-12-22), and that a game can

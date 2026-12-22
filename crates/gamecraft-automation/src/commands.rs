@@ -267,6 +267,15 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      no screens, and without `ui` there is nothing to name a screen of.",
                 ),
                 param(
+                    "menu_state",
+                    T::Object,
+                    "With a menu's `ui`: the state to draw it in, for a preview of how it \
+                     looks (design/ui.md, Make your own menu): {selected, hover, pressed, busy, \
+                     confirm} each a row, an element's id as ui.state lists it or {element, \
+                     row}; `result` {element, ok, text}, the line under the item; `notice` \
+                     {text, ok}, a notice drawn over the picture. Left out: the menu as it is.",
+                ),
+                param(
                     "for",
                     T::Entity,
                     "With `ui`: the character whose screen it is, its id or name. Default: the \
@@ -2784,10 +2793,17 @@ impl Host {
                         "`hud` and `ui` are each drawn over the picture: one of them".into(),
                     );
                 }
+                // A menu in a state of its own (2026-12-22): a row selected, under the
+                // pointer, held, busy, a confirm open, an outcome or a notice, for a preview.
+                let preview = crate::menu::Preview::read(p.get("menu_state"))?;
                 let view = self
-                    .menu_view_of(id, named_screen)
+                    .menu_view_preview(id, named_screen, &preview)
                     .map_err(menu_picture_error)?;
-                Some(crate::host::MenuRequest { view })
+                Some(crate::host::MenuRequest {
+                    view,
+                    pressed: preview.pressed.clone(),
+                    notice: preview.notice.is_some(),
+                })
             }
             _ => {
                 if named_screen.is_some() {
@@ -3661,13 +3677,20 @@ impl Host {
                         "profiles": hud.profiles.iter().map(|e| e.profile.id.as_str()).collect::<Vec<_>>(),
                         "default": hud.default,
                     },
-                    "menus": menus.menus.iter().filter(|e| e.pack.is_some()).map(|e| e.menu.id.as_str()).collect::<Vec<_>>(),
+                    "menus": menus.menus.iter().filter(|e| e.pack.is_some() && e.menu.defines.is_none()).map(|e| e.menu.id.as_str()).collect::<Vec<_>>(),
                     "sounds": if sounds.is_empty() { Value::Null } else { sounds.info() },
                 });
                 if !warnings.is_empty()
                     && let Some(object) = described.as_object_mut()
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
+                }
+                // The style files of the menus folder, when there are any (design/ui.md).
+                let styles = menus.style_ids();
+                if !styles.is_empty()
+                    && let Some(object) = described.as_object_mut()
+                {
+                    object.insert("menu_styles".into(), json!(styles));
                 }
                 (
                     described,

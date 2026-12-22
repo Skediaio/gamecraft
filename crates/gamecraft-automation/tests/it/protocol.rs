@@ -1626,6 +1626,7 @@ fn command_docs_matches_the_listing() {
             "loading",
             "ui",
             "screen",
+            "menu_state",
             "for",
             "other",
             "exposure"

@@ -75,6 +75,16 @@
     "sb.take": "Take this job",
     "sb.title": "Spoilbank",
     "sb.to_jobs": "Job board",
-    "sb.to_shop": "Shop"
+    "sb.to_shop": "Shop",
+    "sb.confirm_buy": "Buy the Dumper HD? Its price comes off your cash.",
+    "sb.confirm_load": "Load this site? What you did since your last save is lost.",
+    "sb.confirm_new_site": "Start a new site from the beginning? What you did since your last save is lost.",
+    "sb.confirm_quit": "Leave Spoilbank? What you did since your last save is lost.",
+    "sb.confirm_quit_job": "Put this job back on the board?",
+    "sb.keep": "Keep working",
+    "sb.loaded": "Site loaded",
+    "sb.saved_in_slot": "Saved in slot {n}",
+    "sb.yes_new": "Start a new site",
+    "sb.yes_quit": "Leave"
   }
 }

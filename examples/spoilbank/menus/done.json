@@ -95,7 +95,19 @@
             },
             "act": {
               "op": "restart"
-            }
+            },
+            "confirm": {
+              "text": {
+                "key": "sb.confirm_new_site"
+              },
+              "yes": {
+                "key": "sb.yes_new"
+              },
+              "no": {
+                "key": "sb.keep"
+              }
+            },
+            "look": "danger"
           }
         ]
       }

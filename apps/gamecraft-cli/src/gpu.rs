@@ -535,6 +535,11 @@ impl GpuPictures {
             gamecraft_render::menu::MenuFrame {
                 view: std::sync::Arc::new(menu.view.clone()),
                 pointer: None,
+                look: gamecraft_render::menu::FrameLook {
+                    pressed: menu.pressed.clone(),
+                    notice: menu.notice,
+                    ..Default::default()
+                },
             }
         }));
         // The scene is built (or checked against the world) here: how long that took is said

@@ -12,7 +12,7 @@ use crate::commands::find_host_spec;
 use crate::host::Host;
 use gamecraft_engine::controls::{Binding, unknown_action};
 use gamecraft_engine::spec::ParamType;
-use gamecraft_project::menu::{MenuOp, MenuView, is_field_binding};
+use gamecraft_project::menu::{ElementKind, MenuOp, MenuView, Nav, Outcome, Target, is_field_binding};
 use gamecraft_world::EntityId;
 use serde_json::{Map, Value, json};
 
@@ -30,6 +30,20 @@ impl Host {
     pub fn menu_view_of(&self, menu: &str, screen: Option<&str>) -> Result<MenuView, String> {
         let rows = self.session().menu_rows(self.controls());
         self.session().menu_view_of(menu, screen, Some(&rows))
+    }
+
+    /// [`Host::menu_view_of`] drawn in the state `preview` gives (`view.render`'s
+    /// `menu_state`): a row selected, under the pointer, busy, a confirm open, an outcome
+    /// under an item, a notice.
+    pub fn menu_view_preview(
+        &self,
+        menu: &str,
+        screen: Option<&str>,
+        preview: &Preview,
+    ) -> Result<MenuView, String> {
+        let rows = self.session().menu_rows(self.controls());
+        self.session()
+            .menu_view_with(menu, screen, Some(&rows), &|values| preview.apply(values))
     }
 
     /// The key `key` (`KeyG`, `MouseLeft`) pressed while the menu waits for one: `input.bind`
@@ -110,6 +124,152 @@ impl Host {
     }
 }
 
+/// A state a menu is drawn in for a preview (`view.render`'s `menu_state`, 2026-12-22).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Preview {
+    /// The row the keys selected.
+    pub selected: Option<Target>,
+    /// The row under the pointer.
+    pub hover: Option<Target>,
+    /// The row held down.
+    pub pressed: Option<Target>,
+    /// The row whose operation runs.
+    pub busy: Option<Target>,
+    /// The row whose confirm dialog is open.
+    pub confirm: Option<Target>,
+    /// The line under an item.
+    pub result: Option<Outcome>,
+    /// A notice.
+    pub notice: Option<gamecraft_project::menu::Notice>,
+}
+
+impl Preview {
+    /// Reads `menu_state`: every field optional; an error names the field.
+    pub fn read(value: Option<&Value>) -> Result<Preview, String> {
+        let map = match value {
+            None | Some(Value::Null) => return Ok(Preview::default()),
+            Some(Value::Object(map)) => map,
+            Some(other) => {
+                return Err(format!(
+                    "`menu_state` is {other}; it is an object {{selected, hover, pressed, busy, \
+                     confirm, result, notice}}"
+                ));
+            }
+        };
+        const FIELDS: [&str; 7] = [
+            "selected", "hover", "pressed", "busy", "confirm", "result", "notice",
+        ];
+        if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+            return Err(format!(
+                "`menu_state.{unknown}` is not a field; the fields are {}",
+                FIELDS.join(", ")
+            ));
+        }
+        let target = |key: &str| -> Result<Option<Target>, String> {
+            match map.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(element)) => Ok(Some(Target {
+                    element: element.clone(),
+                    row: 0,
+                })),
+                Some(Value::Object(t)) => {
+                    let element = t
+                        .get("element")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("`menu_state.{key}.element` is needed"))?;
+                    let row = match t.get("row") {
+                        None => 0,
+                        Some(v) => v.as_u64().filter(|n| *n < 4096).ok_or_else(|| {
+                            format!("`menu_state.{key}.row` is {v}; it is a whole number from 0")
+                        })? as usize,
+                    };
+                    Ok(Some(Target {
+                        element: element.to_string(),
+                        row,
+                    }))
+                }
+                Some(other) => Err(format!(
+                    "`menu_state.{key}` is {other}; it is an element's id or {{element, row}}"
+                )),
+            }
+        };
+        let words = |key: &str, v: &Map<String, Value>| -> Result<(String, bool), String> {
+            let text = v
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("`menu_state.{key}.text` is needed"))?;
+            let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(key == "notice");
+            Ok((text.chars().take(400).collect(), ok))
+        };
+        let result = match map.get("result") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(r)) => {
+                let element = r
+                    .get("element")
+                    .and_then(Value::as_str)
+                    .ok_or("`menu_state.result.element` is needed")?;
+                let (text, ok) = words("result", r)?;
+                Some(Outcome {
+                    element: element.to_string(),
+                    ok,
+                    text,
+                })
+            }
+            Some(other) => {
+                return Err(format!(
+                    "`menu_state.result` is {other}; it is {{element, ok, text}}"
+                ));
+            }
+        };
+        let notice = match map.get("notice") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(n)) => {
+                let (text, ok) = words("notice", n)?;
+                Some(gamecraft_project::menu::Notice { text, ok, seq: 1 })
+            }
+            Some(other) => {
+                return Err(format!(
+                    "`menu_state.notice` is {other}; it is {{text, ok}}"
+                ));
+            }
+        };
+        Ok(Preview {
+            selected: target("selected")?,
+            hover: target("hover")?,
+            pressed: target("pressed")?,
+            busy: target("busy")?,
+            confirm: target("confirm")?,
+            result,
+            notice,
+        })
+    }
+
+    /// Lays the preview's state over what the menu remembers.
+    pub fn apply(&self, values: &mut gamecraft_project::menu::Values) {
+        if self.selected.is_some() {
+            values.selected = self.selected.clone();
+        }
+        if self.hover.is_some() {
+            values.hover = self.hover.clone();
+        }
+        if self.busy.is_some() {
+            values.busy = self.busy.clone();
+        }
+        if self.confirm.is_some() {
+            values.confirm = self.confirm.clone();
+        }
+        if let Some(result) = &self.result {
+            values.result = Some(result.clone());
+            if !result.ok {
+                values.refusal = Some(result.text.clone());
+            }
+        }
+        if self.notice.is_some() {
+            values.notice = self.notice.clone();
+        }
+    }
+}
+
 /// One command sent as an agent would send it: the entry of the answer and its error.
 fn sent(host: &mut Host, command: &str, params: Value) -> (Value, Option<String>) {
     match host.execute(command, &params) {
@@ -135,12 +295,31 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
     // leaves the field it was typing into: the window's keys go to the game again.
     if !matches!(
         op,
-        MenuOp::Type { .. } | MenuOp::Focus { .. } | MenuOp::Scroll { .. }
+        MenuOp::Type { .. } | MenuOp::Focus { .. } | MenuOp::Scroll { .. } | MenuOp::Hover { .. }
     ) {
         host.session_mut().menu_unfocus();
     }
     let mut sent_out = Vec::new();
     match op {
+        // The window's own operations on the menu (2026-12-22): a press of a row, the keys'
+        // selection, the pointer, a confirm's answer and the run of what waits.
+        MenuOp::Activate {
+            element,
+            row,
+            defer,
+        } => return activate(host, element, row, defer),
+        MenuOp::Nav { dir } => sent_out.extend(nav(host, dir)?),
+        MenuOp::Hover { element, row } => {
+            let target = element.map(|element| Target { element, row });
+            host.session_mut().menu_hover(target);
+        }
+        MenuOp::Confirm { yes, defer } => return answer_confirm(host, yes, defer),
+        MenuOp::Settle => {
+            return match host.session_mut().menu_set_busy(None) {
+                Some((target, act)) => run(host, &target, &act),
+                None => Ok(state(host, Vec::new())),
+            };
+        }
         MenuOp::Resume => {
             host.session_mut().ui_close();
         }
@@ -276,26 +455,314 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             sent_out.push(entry);
             host.session_mut().menu_refusal(error);
         }
-        MenuOp::Back => host.session_mut().menu_back(),
+        MenuOp::Back => {
+            host.session_mut().menu_cue("back");
+            host.session_mut().menu_back();
+        }
         // The text of a field, and the field the window's keys go to: the session's own,
         // nothing is sent (the error names the item and the fields there are).
         MenuOp::Type { field, value } => host.session_mut().menu_type(&field, &value)?,
         MenuOp::Focus { field: Some(field) } => host.session_mut().menu_focus(&field)?,
         MenuOp::Focus { field: None } => host.session_mut().menu_unfocus(),
     }
-    // What the menu shows afterwards: the controls' rows and the saved games, as they are
-    // now (a button may have saved or loaded).
+    Ok(state(host, sent_out))
+}
+
+/// What the menu shows after an operation, with what was sent: `ui.act`'s answer. The
+/// controls' rows and the saved games are as they are now (a button may have saved or loaded).
+fn state(host: &mut Host, sent_out: Vec<Value>) -> Value {
     host.sync_menu_saves();
     let rows = host.session().menu_rows(host.controls());
     let mut out = if host.session().menu_open() {
         host.session().menu_json(Some(&rows))
     } else {
-        json!({"open": false})
+        json!({"open": false, "notice": host.session().menu_notice(), "cues": host.session().menu_cues()})
     };
     if let Value::Object(map) = &mut out {
         map.insert("sent".into(), Value::Array(sent_out));
     }
-    Ok(out)
+    out
+}
+
+/// The words of the engine's key `key` in the language in use, with `{name}` filled.
+fn word(view: &MenuView, key: &str, name: &str, value: &str) -> String {
+    view.text_with(key, name, value)
+}
+
+/// A press of a row (`ui.act` with `activate`): what a click, Enter or the pad's south button
+/// does. The row is `element` and `row`, or the selected one. A press while another waits, or
+/// while a confirm dialog is open, is an error that says so; a disabled row's press is
+/// refused with a sentence under its item; a row that asks first opens its confirm; with
+/// `defer` the operation waits, the row drawn busy, until `settle`; else it runs ([`run`]).
+fn activate(
+    host: &mut Host,
+    element: Option<String>,
+    row: usize,
+    defer: bool,
+) -> Result<Value, String> {
+    let target = match element {
+        Some(element) => Target { element, row },
+        None => host.session().menu_selected().cloned().ok_or_else(|| {
+            "`element` is needed: no row is selected (the keys select one: ui.act {op: \"nav\", \
+             dir: \"down\"})"
+                .to_string()
+        })?,
+    };
+    // The buttons of an open confirm dialog, by the keys: its answer.
+    if host.session().menu_confirming().is_some() {
+        return match target.element.as_str() {
+            "confirm_yes" => answer_confirm(host, true, defer),
+            "confirm_no" => answer_confirm(host, false, defer),
+            _ => Err(
+                "a confirm dialog is open: answer it first (ui.act {op: \"confirm\", yes: true \
+                 or false})"
+                    .to_string(),
+            ),
+        };
+    }
+    if let Some((busy, _)) = host.session().menu_busy() {
+        return Err(format!(
+            "`{}` is still running: a menu takes one press at a time (ui.act {{op: \"settle\"}} \
+             runs it)",
+            busy.element
+        ));
+    }
+    let view = host
+        .menu_view()
+        .ok_or_else(|| "no menu is open: ui.open one first".to_string())?;
+    let Some(found) = view.element(&target.element) else {
+        let ids: Vec<&str> = view
+            .columns
+            .iter()
+            .flatten()
+            .chain(&view.foot)
+            .filter(|e| e.tone.is_none())
+            .map(|e| e.id.as_str())
+            .collect();
+        return Err(format!(
+            "`element` is {:?}; the elements of the screen {} are {}",
+            target.element,
+            view.screen,
+            ids.join(", ")
+        ));
+    };
+    host.session_mut().menu_cue("click");
+    if found.disabled {
+        let label = if found.text.is_empty() {
+            found.id.clone()
+        } else {
+            found.text.clone()
+        };
+        let why = word(&view, "menu.disabled", "label", &label);
+        host.session_mut().menu_set_result(Some(Outcome {
+            element: target.element.clone(),
+            ok: false,
+            text: why.clone(),
+        }));
+        host.session_mut().menu_refusal(Some(why));
+        host.session_mut().menu_cue("error");
+        return Ok(state(host, Vec::new()));
+    }
+    let act = match found.kind {
+        ElementKind::Slider | ElementKind::Field => found.rows.first().and_then(|r| r.act.clone()).or(found.act.clone()),
+        _ => found.rows.get(target.row).and_then(|r| r.act.clone()),
+    };
+    let Some(act) = act else {
+        return Err(format!(
+            "`row` {} of `{}` does nothing when pressed; it has {} row(s){}",
+            target.row,
+            target.element,
+            found.rows.len(),
+            if found.rows.iter().any(|r| r.act.is_some()) {
+                ", the ones ui.state gives an `act`"
+            } else {
+                ", none of which does anything"
+            }
+        ));
+    };
+    if found.confirms {
+        // The keys go to the dialog: its safe answer first.
+        if host.session().menu_selected().is_some() {
+            host.session_mut().menu_select(Some(Target {
+                element: "confirm_no".into(),
+                row: 0,
+            }));
+        }
+        host.session_mut().menu_set_confirm(Some((target, act)));
+        host.session_mut().menu_cue("open");
+        return Ok(state(host, Vec::new()));
+    }
+    if defer {
+        host.session_mut().menu_set_busy(Some((target, act)));
+        return Ok(state(host, Vec::new()));
+    }
+    run(host, &target, &act)
+}
+
+/// The answer to the open confirm dialog: yes runs what asked (with `defer` it waits, drawn
+/// busy, as a press does), no closes the dialog. An error when none is open.
+fn answer_confirm(host: &mut Host, yes: bool, defer: bool) -> Result<Value, String> {
+    let Some((target, act)) = host.session_mut().menu_set_confirm(None) else {
+        return Err("no confirm dialog is open; a row with a `confirm` opens one".to_string());
+    };
+    if host.session().menu_selected().is_some() {
+        host.session_mut().menu_select(Some(target.clone()));
+    }
+    if !yes {
+        host.session_mut().menu_cue("back");
+        return Ok(state(host, Vec::new()));
+    }
+    host.session_mut().menu_cue("confirm");
+    if defer {
+        host.session_mut().menu_set_busy(Some((target, act)));
+        return Ok(state(host, Vec::new()));
+    }
+    run(host, &target, &act)
+}
+
+/// Runs the operation `act` of the row `target` as `ui.act` does, and says what came of it:
+/// a refusal or an error is the line under the item (and the menu's refusal), a success of a
+/// row with `done` a notice. The outcome is said only while the same screen is open (a
+/// button that closed the menu or opened another has nothing to say there).
+fn run(host: &mut Host, target: &Target, act: &Value) -> Result<Value, String> {
+    let params = act.as_object().cloned().unwrap_or_default();
+    if MenuOp::from_params(&params).is_ok_and(|op| op.is_window_s()) {
+        return Err(format!(
+            "the row `{}` sends {act}, an operation of the window, not of a row",
+            target.element
+        ));
+    }
+    let begun = host.menu_press_begin(target);
+    let inner = crate::menu::act(host, act);
+    let sent = host.menu_press_end(target, begun, &inner);
+    Ok(state(host, sent))
+}
+
+/// What a press of a row remembers from before its operation ran: the menu and screen open
+/// then, and the row's notice ([`Host::menu_press_begin`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PressBegun {
+    before: Option<(String, String)>,
+    done: Option<String>,
+}
+
+impl Host {
+    /// Before the operation of the row `target` runs (a window runs it in its own way, with
+    /// what a load or a session of peers needs): the outcome of the last press is cleared.
+    pub fn menu_press_begin(&mut self, target: &Target) -> PressBegun {
+        let before = self
+            .session()
+            .open_menu()
+            .map(|(m, s)| (m.to_string(), s.to_string()));
+        let done = self
+            .menu_view()
+            .and_then(|v| v.element(&target.element).and_then(|e| e.done.clone()));
+        self.session_mut().menu_set_result(None);
+        PressBegun { before, done }
+    }
+
+    /// After the operation of the row `target` ran with the answer `answer` (`ui.act`'s):
+    /// a refusal or an error is the line under the item and the menu's refusal, while the
+    /// same screen is open (a row that closed the menu or opened another has nothing to say
+    /// there); a success of a row with `done` is a notice. What was sent, for the answer.
+    pub fn menu_press_end(
+        &mut self,
+        target: &Target,
+        begun: PressBegun,
+        answer: &Result<Value, String>,
+    ) -> Vec<Value> {
+        press_end(self, target, begun, answer)
+    }
+}
+
+fn press_end(
+    host: &mut Host,
+    target: &Target,
+    begun: PressBegun,
+    inner: &Result<Value, String>,
+) -> Vec<Value> {
+    let PressBegun { before, done } = begun;
+    let (sent, error) = match inner {
+        Ok(answer) => {
+            let sent: Vec<Value> = answer
+                .get("sent")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let error = sent
+                .iter()
+                .find(|e| e["ok"] == false)
+                .and_then(|e| e.get("error"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            (sent, error)
+        }
+        Err(error) => (
+            vec![json!({"ok": false, "error": error})],
+            Some(error.clone()),
+        ),
+    };
+    let same = host
+        .session()
+        .open_menu()
+        .map(|(m, s)| (m.to_string(), s.to_string()))
+        == before;
+    match error {
+        Some(error) => {
+            host.session_mut().menu_cue("error");
+            if same {
+                host.session_mut().menu_refusal(Some(error.clone()));
+                host.session_mut().menu_set_result(Some(Outcome {
+                    element: target.element.clone(),
+                    ok: false,
+                    text: error,
+                }));
+            }
+        }
+        None => {
+            if let Some(text) = done {
+                host.session_mut().menu_notify(text, true);
+            }
+        }
+    }
+    sent
+}
+
+/// The selection moved by the keys or the pad (`ui.act` with `nav`): over the rows of the
+/// screen, or of the confirm dialog while it is open. On a slider `left` and `right` move
+/// its volume a tenth instead (the entry of what was sent, as `volume` does).
+fn nav(host: &mut Host, dir: Nav) -> Result<Vec<Value>, String> {
+    let view = host
+        .menu_view()
+        .ok_or_else(|| "no menu is open: ui.open one first".to_string())?;
+    let selected = host.session().menu_selected().cloned();
+    if matches!(dir, Nav::Left | Nav::Right)
+        && view.confirm.is_none()
+        && let Some(t) = &selected
+        && let Some(e) = view.element(&t.element)
+        && e.kind == ElementKind::Slider
+        && let Some(bus) = e.bus.clone()
+    {
+        let now = e.value.unwrap_or(1.0);
+        let step = if dir == Nav::Left { -0.1 } else { 0.1 };
+        let volume = ((now + step) * 100.0).round().clamp(0.0, 100.0) / 100.0;
+        let answer = act(host, &json!({"op": "volume", "bus": bus, "volume": volume}))?;
+        return Ok(answer
+            .get("sent")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default());
+    }
+    let targets = match view.confirm_card() {
+        Some(card) => card.targets(),
+        None => view.targets(),
+    };
+    let to = dir.step(&targets, selected.as_ref());
+    if to.is_some() && to != selected {
+        host.session_mut().menu_cue("hover");
+    }
+    host.session_mut().menu_select(to);
+    Ok(Vec::new())
 }
 
 /// The parameters of a `command` button with every parameter bound to a text field of the

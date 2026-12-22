@@ -70,6 +70,7 @@ mod manifest;
 pub mod map;
 pub mod marking;
 pub mod menu;
+pub mod menu_style;
 pub mod model;
 pub mod model_check;
 mod pack;

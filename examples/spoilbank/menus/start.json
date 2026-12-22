@@ -50,13 +50,17 @@
                   "value": 1
                 }
               },
-              "space": 1
+              "space": 1,
+              "look": "primary"
             },
             {
               "kind": "saves",
               "id": "saves",
               "heading": {
                 "key": "sb.saves_heading"
+              },
+              "done": {
+                "key": "sb.loaded"
               }
             }
           ]

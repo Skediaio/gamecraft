@@ -6551,6 +6551,8 @@ fn point_at(game: &mut Game, at: [f32; 2]) {
 fn press_left(game: &mut Game) {
     game.input(Input::MouseLeft, true);
     game.input(Input::MouseLeft, false);
+    // A press of a row waits a frame, drawn busy (2026-12-22): run it as the next frame would.
+    game.menu_settle();
 }
 
 #[test]
@@ -7060,6 +7062,8 @@ fn click(game: &mut Game, at: [f32; 2]) -> Option<Action> {
     game.cursor(f64::from(at[0]) / 2.0, f64::from(at[1]) / 2.0, 640.0, 360.0);
     let fired = game.input(Input::MouseLeft, true);
     game.input(Input::MouseLeft, false);
+    // A press of a row waits a frame, drawn busy (2026-12-22): run it as the next frame would.
+    game.menu_settle();
     fired
 }
 
@@ -7530,10 +7534,15 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     let answer = answered(game.menu_click(at(placed.row("resume").unwrap().area.centre())));
     assert!(!game.menu_open());
     assert_eq!(answer["open"], json!(false), "{answer}");
-    // Quit asks the window to close, once.
+    // Quit asks first (2026-12-22: what was not saved is lost), then asks the window to
+    // close, once.
     escape(&mut game);
     assert!(!game.take_quit());
     click(&mut game, placed.row("quit").unwrap().area.centre());
+    assert!(!game.take_quit(), "not before the confirm's yes");
+    assert_eq!(game.menu_state()["confirm"]["element"], json!("quit"));
+    let dialog = game.menu_placed().unwrap();
+    click(&mut game, dialog.row("confirm_yes").unwrap().area.centre());
     assert!(game.menu_open(), "the window decides when it closes");
     assert!(game.take_quit());
     assert!(!game.take_quit(), "asked once");
@@ -9630,4 +9639,137 @@ fn a_text_field_of_a_data_menu_is_typed_into_in_the_window_and_read_by_a_button(
     assert_eq!(name.rows[0].text, "Senne");
     assert_eq!(frame.view.focus.as_deref(), Some("name"));
     assert_eq!(name.placeholder, None);
+}
+
+// ------------------------------------------------------------- a menu's feedback (2026-12-22)
+
+/// The keys move a ring over the rows of the open menu and Enter presses the selected one:
+/// the row is drawn busy for a frame, and the next frame runs it (`docs/design/ui.md`,
+/// *Feedback*). The pad's cross and its south button do the same; its east button goes back.
+#[test]
+fn the_keys_and_the_pad_move_over_the_menu_and_a_press_is_busy_for_a_frame() {
+    let (mut game, _, _, _) = looting_game();
+    escape(&mut game);
+    assert!(game.menu_open());
+    assert_eq!(game.menu_state()["selected"], Value::Null, "no ring until a key is used");
+    game.input(Input::ArrowDown, true);
+    game.input(Input::ArrowDown, false);
+    assert_eq!(game.menu_state()["selected"]["element"], json!("resume"));
+    // The ring is drawn: the frame's view has the selected row.
+    let frame = game.menu_frame(1280, 720).unwrap();
+    assert_eq!(frame.view.selected.as_ref().unwrap().element, "resume");
+    // Enter presses it: busy, drawn so, and run by the next frame.
+    game.input(Input::Enter, true);
+    game.input(Input::Enter, false);
+    assert!(game.menu_open(), "nothing ran yet");
+    assert_eq!(game.menu_state()["busy"]["element"], json!("resume"));
+    let frame = game.menu_frame(1280, 720).unwrap();
+    assert_eq!(frame.view.busy.as_ref().unwrap().element, "resume");
+    game.frame(DT);
+    assert!(!game.menu_open(), "Resume ran at the next frame");
+    // The pad: open, move down twice with its cross, press with its south button.
+    escape(&mut game);
+    for input in [Input::PadDpadDown, Input::PadDpadDown] {
+        game.input(input, true);
+        game.input(input, false);
+    }
+    let selected = game.menu_state()["selected"].clone();
+    assert!(selected.is_object() && selected["element"] != json!("resume"), "{selected}");
+    game.input(Input::PadSouth, true);
+    game.input(Input::PadSouth, false);
+    assert!(game.menu_state()["busy"].is_object());
+    let _ = game.menu_frame(1280, 720);
+    game.frame(DT);
+    assert_eq!(game.menu_state()["busy"], Value::Null);
+    // A release of a key held before the menu opened is never the menu's.
+    assert!(!game.menu_nav_key(Input::ArrowUp, false));
+}
+
+/// Escape on a menu opened from another goes back to it, as Back does; on the first it
+/// closes it. An open confirm dialog is called off first.
+#[test]
+fn escape_goes_back_to_the_menu_this_one_was_opened_from_and_calls_a_confirm_off_first() {
+    let (mut game, _, _, _) = looting_game();
+    escape(&mut game);
+    game.menu_op(&MenuOp::Open {
+        menu: "settings".into(),
+        screen: None,
+    })
+    .unwrap();
+    assert_eq!(game.session().open_menu(), Some(("settings", "settings")));
+    escape(&mut game);
+    assert_eq!(
+        game.session().open_menu(),
+        Some(("pause", "pause")),
+        "back to the pause menu"
+    );
+    // Quit asks; Escape calls the dialog off and leaves the pause menu open.
+    game.menu_op(&MenuOp::Activate {
+        element: Some("quit".into()),
+        row: 0,
+        defer: false,
+    })
+    .unwrap();
+    assert_eq!(game.menu_state()["confirm"]["element"], json!("quit"));
+    escape(&mut game);
+    assert_eq!(game.menu_state()["confirm"], Value::Null);
+    assert!(game.menu_open());
+    assert!(!game.take_quit());
+    escape(&mut game);
+    assert!(!game.menu_open());
+}
+
+/// A press of the pointer on a row draws it held and busy at once, and the next frame runs
+/// it; the screen fades in over the style's time unless motion is reduced; the menus' sounds
+/// play only what the pack gives (the engine ships none).
+#[test]
+fn the_pointer_s_press_is_drawn_held_and_busy_and_a_screen_fades_in_unless_motion_is_reduced() {
+    let (mut game, _, _, _) = looting_game();
+    escape(&mut game);
+    let first = game.menu_frame(1280, 720).unwrap();
+    assert!(first.look.opacity < 1.0, "the pause menu fades in: {}", first.look.opacity);
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    assert_eq!(game.menu_frame(1280, 720).unwrap().look.opacity, 1.0);
+    let placed = game.menu_placed().unwrap();
+    let resume = placed.row("resume").unwrap().area.centre();
+    game.cursor(f64::from(resume[0]) / 2.0, f64::from(resume[1]) / 2.0, 640.0, 360.0);
+    assert_eq!(game.menu_state()["hover"]["element"], json!("resume"), "said to the host");
+    game.input(Input::MouseLeft, true);
+    let frame = game.menu_frame(1280, 720).unwrap();
+    assert_eq!(frame.look.pressed.as_ref().unwrap().element, "resume");
+    assert_eq!(frame.view.busy.as_ref().unwrap().element, "resume");
+    game.input(Input::MouseLeft, false);
+    game.frame(DT);
+    assert!(!game.menu_open());
+    assert!(game.menu_sounds_played().is_empty(), "no pack event, no sound");
+    // Reduced motion: no fade.
+    game.session_mut()
+        .run("ui.setting", &json!({"reduce_motion": true}))
+        .unwrap();
+    escape(&mut game);
+    assert_eq!(game.menu_frame(1280, 720).unwrap().look.opacity, 1.0);
+}
+
+/// A row that loads a world says so through the one entry point of the loading screen before
+/// it runs ([`Game::loading_begins`]).
+#[test]
+fn a_row_that_loads_a_saved_game_says_a_load_begins_before_it_runs() {
+    let (mut game, _, _, _) = looting_game();
+    escape(&mut game);
+    let busy = (
+        gamecraft_project::menu::Target {
+            element: "resume".into(),
+            row: 0,
+        },
+        json!({"op": "command", "command": "sim.load", "params": {"slot": "9"}}),
+    );
+    game.session_mut().menu_set_busy(Some(busy));
+    let answer = game.menu_settle().unwrap().unwrap();
+    assert_eq!(game.menu_loading(), Some(r#"sim.load {"slot":"9"}"#));
+    assert_eq!(answer["sent"][0]["ok"], json!(false), "slot 9 is empty: {answer}");
+    let state = game.menu_state();
+    assert_eq!(state["result"]["element"], json!("resume"), "said under the row: {state}");
+    assert_eq!(state["result"]["ok"], json!(false));
 }

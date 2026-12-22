@@ -1,0 +1,41 @@
+{
+  "gamecraft_menu_style": 1,
+  "id": "default",
+  "text": "#f4efe6",
+  "dim": "#bdb29c",
+  "title": "#f2b400",
+  "accent": "#ffcc1a",
+  "error": "#ff8a6a",
+  "success": "#a6e39a",
+  "panel": "#1d1b17f2",
+  "panel_edge": "#f2b400",
+  "backdrop": "#0d0b0899",
+  "panel_radius": 0.12,
+  "title_size": 1.7,
+  "focus_width": 2.5,
+  "fade_s": 0.15,
+  "button": {
+    "fill": "#2b2924",
+    "hover": "#403c33",
+    "pressed": "#15130f",
+    "edge": "#5f584b",
+    "radius": 0.12
+  },
+  "looks": {
+    "primary": {
+      "fill": "#f2b400",
+      "hover": "#ffcb2e",
+      "pressed": "#c08f00",
+      "edge": "#f2b400",
+      "text": "#1b1810",
+      "selected": "#ffffff"
+    },
+    "danger": {
+      "fill": "#3b211b",
+      "hover": "#5b2c23",
+      "pressed": "#24130f",
+      "edge": "#c4573f",
+      "text": "#ffb8a6"
+    }
+  }
+}

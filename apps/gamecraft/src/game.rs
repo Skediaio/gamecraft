@@ -1550,6 +1550,10 @@ impl Game {
         if self.menu_field_key(input, pressed) {
             return None;
         }
+        // The keys and the pad move over the open menu and press its rows (2026-12-22).
+        if self.menu_nav_key(input, pressed) {
+            return None;
+        }
         self.controls.input(input, pressed);
         self.map_key(input, pressed);
         self.map_button(input, pressed);
@@ -2833,6 +2837,8 @@ impl Game {
     /// stopped, or waiting on a menu that makes the game wait) and reads what the scenario
     /// tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
+        // A menu's row that waits runs once a frame drew it busy; the menus' sounds play.
+        self.menu_frame_begin();
         self.honour_the_view_rule();
         self.sync_look();
         // A peer that waits for the relay's start shows the world, not the screen a condition

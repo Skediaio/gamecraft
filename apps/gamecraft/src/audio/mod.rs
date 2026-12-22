@@ -78,6 +78,9 @@ pub const ECHO_EVENT: &str = "echo";
 /// that hit to be the impact's, metres.
 pub const HIT_MATCH_M: f64 = 0.5;
 
+/// The level a menu's sound plays at, at the ear: a soft click at arm's length.
+pub const UI_LEVEL_DB: f64 = 60.0;
+
 /// The gain, 0 to 1, of a sound of `level_db` at the ear (the module docs, *The mix*); a
 /// level that is not a number is silence.
 pub fn gain_of(level_db: f64) -> f32 {
@@ -385,6 +388,24 @@ impl Audio {
                 at + arrival_s - picture_s
             })
             .max(self.backend.now_s())
+    }
+
+    /// Plays the pack's sound event `name` at the listener, now: a menu's sound (`ui.click`,
+    /// `docs/design/ui.md`, *A menu's style*; 2026-12-22). Whether the pack has the event:
+    /// the engine ships no sound of a menu, so without it nothing plays (never a stand-in).
+    pub fn play_ui(&mut self, name: &str) -> bool {
+        if self.bank.event_index(name).is_none() {
+            return false;
+        }
+        let at = self.listener.position;
+        self.hear(
+            &serde_json::json!({
+                "kind": "signal", "sound_event": name, "point": at, "distance_m": 0.0,
+                "arrive_tick": 0, "arrive_offset_s": 0.0, "level_db": UI_LEVEL_DB,
+            }),
+            None,
+        );
+        true
     }
 
     /// Plays what a `heard` event of a `sim.step` answer says reached the window's listener,

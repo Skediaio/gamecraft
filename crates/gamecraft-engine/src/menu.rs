@@ -15,7 +15,9 @@
 
 use crate::controls::{ActionMap, Binding, Listed, Owner, Source};
 use crate::session::Session;
-use gamecraft_project::menu::{ActionRow, Catalog, Kind, MixRow, ProfileRow, SaveRow, Values};
+use gamecraft_project::menu::{
+    ActionRow, Catalog, Kind, MixRow, Notice, Outcome, ProfileRow, SaveRow, Target, Values,
+};
 use gamecraft_world::{CameraLook, Condition, WorldCamera};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -54,7 +56,20 @@ pub(crate) struct OpenMenu {
     pub(crate) fields: BTreeMap<String, String>,
     /// The text field the window's keys go to, while one is focused ([`Session::menu_focus`]).
     pub(crate) focus: Option<String>,
+    /// The row the keys or the pad have selected (2026-12-22).
+    pub(crate) selected: Option<Target>,
+    /// The row under the pointer, as the window last said.
+    pub(crate) hover: Option<Target>,
+    /// The row whose operation waits to run, with that operation (`ui.act` with `defer`).
+    pub(crate) busy: Option<(Target, Value)>,
+    /// The row whose confirm dialog is open, with the operation its yes runs.
+    pub(crate) confirm: Option<(Target, Value)>,
+    /// What came of the last press of a row.
+    pub(crate) result: Option<Outcome>,
 }
+
+/// Most sound cues kept for a window to take: older ones are dropped.
+pub const MAX_MENU_CUES: usize = 16;
 
 impl Session {
     /// Whether a menu is open (`ui.open` with its id). The session has no pause: the
@@ -151,6 +166,11 @@ impl Session {
         self.ui_close();
     }
 
+    /// Whether `back` returns to a menu this one was opened from (else it closes the menu).
+    pub fn menu_can_go_back(&self) -> bool {
+        !self.ui.menu_stack.is_empty()
+    }
+
     /// The action whose key the menu waits for; `None` when no rebind is under way.
     pub fn menu_rebinding(&self) -> Option<&str> {
         self.ui.menu.as_ref()?.rebinding.as_deref()
@@ -196,6 +216,112 @@ impl Session {
         self.ui.menu.as_ref().map_or((None, None, 0), |m| {
             (m.rebinding.clone(), m.refusal.clone(), m.scroll)
         })
+    }
+
+    /// The row the keys or the pad have selected; `None` when none is or no menu is open.
+    pub fn menu_selected(&self) -> Option<&Target> {
+        self.ui.menu.as_ref()?.selected.as_ref()
+    }
+
+    /// Selects a row of the open menu (`None`: none), as the keys and the pad move it.
+    pub fn menu_select(&mut self, target: Option<Target>) {
+        if let Some(menu) = self.ui.menu.as_mut() {
+            menu.selected = target;
+        }
+    }
+
+    /// The row under the pointer, as the window last said.
+    pub fn menu_hovered(&self) -> Option<&Target> {
+        self.ui.menu.as_ref()?.hover.as_ref()
+    }
+
+    /// The row under the pointer (`None`: none); whether it changed. A row newly under the
+    /// pointer plays the menu's `hover` cue.
+    pub fn menu_hover(&mut self, target: Option<Target>) -> bool {
+        let Some(menu) = self.ui.menu.as_mut() else {
+            return false;
+        };
+        if menu.hover == target {
+            return false;
+        }
+        let cue = target.is_some();
+        menu.hover = target;
+        if cue {
+            self.menu_cue("hover");
+        }
+        true
+    }
+
+    /// The row whose operation waits to run, and that operation; `None` when none waits.
+    pub fn menu_busy(&self) -> Option<&(Target, Value)> {
+        self.ui.menu.as_ref()?.busy.as_ref()
+    }
+
+    /// Makes `act` of the row `target` wait to run (drawn busy), or takes what waits
+    /// (`None`); what waited.
+    pub fn menu_set_busy(&mut self, busy: Option<(Target, Value)>) -> Option<(Target, Value)> {
+        let menu = self.ui.menu.as_mut()?;
+        std::mem::replace(&mut menu.busy, busy)
+    }
+
+    /// The row whose confirm dialog is open, and the operation its yes runs.
+    pub fn menu_confirming(&self) -> Option<&(Target, Value)> {
+        self.ui.menu.as_ref()?.confirm.as_ref()
+    }
+
+    /// Opens the confirm dialog of `target` with the operation its yes runs, or closes it
+    /// (`None`); what was open.
+    pub fn menu_set_confirm(&mut self, confirm: Option<(Target, Value)>) -> Option<(Target, Value)> {
+        let menu = self.ui.menu.as_mut()?;
+        std::mem::replace(&mut menu.confirm, confirm)
+    }
+
+    /// What came of the last press of a row (`None`: nothing to say).
+    pub fn menu_set_result(&mut self, result: Option<Outcome>) {
+        if let Some(menu) = self.ui.menu.as_mut() {
+            menu.result = result;
+        }
+    }
+
+    /// Shows a notice (a toast): numbered one past the last, kept until the next; it plays
+    /// the `notice` cue.
+    pub fn menu_notify(&mut self, text: String, ok: bool) {
+        let seq = self.ui.menu_notice.as_ref().map_or(1, |n| n.seq + 1);
+        self.ui.menu_notice = Some(Notice { text, ok, seq });
+        self.menu_cue("notice");
+    }
+
+    /// The last notice.
+    pub fn menu_notice(&self) -> Option<&Notice> {
+        self.ui.menu_notice.as_ref()
+    }
+
+    /// An event of a menu that plays a sound (`click`, `hover`, `back`, `confirm`, `error`,
+    /// `open`, `notice`): kept for the window to take, at most [`MAX_MENU_CUES`].
+    pub fn menu_cue(&mut self, cue: &str) {
+        if self.ui.menu_cues.len() >= MAX_MENU_CUES {
+            self.ui.menu_cues.remove(0);
+        }
+        self.ui.menu_cues.push(cue.to_string());
+    }
+
+    /// The cues not taken yet, oldest first; they are taken.
+    pub fn take_menu_cues(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ui.menu_cues)
+    }
+
+    /// The cues not taken yet, as `ui.state` lists them.
+    pub fn menu_cues(&self) -> &[String] {
+        &self.ui.menu_cues
+    }
+
+    /// The style of the open menu's screen ([`Catalog::style_of`]); the engine's look when no
+    /// menu is open.
+    pub fn menu_style(&self) -> gamecraft_project::menu_style::Style {
+        match self.open_menu() {
+            Some((menu, screen)) => self.menus.style_of(menu, Some(screen)),
+            None => Default::default(),
+        }
     }
 
     /// Asks the game to quit (`ui.act` with `quit`): a window closes at its next frame.
@@ -487,6 +613,21 @@ impl Session {
                 .map(|m| m.fields.clone())
                 .unwrap_or_default(),
             focus: self.ui.menu.as_ref().and_then(|m| m.focus.clone()),
+            selected: self.ui.menu.as_ref().and_then(|m| m.selected.clone()),
+            hover: self.ui.menu.as_ref().and_then(|m| m.hover.clone()),
+            busy: self
+                .ui
+                .menu
+                .as_ref()
+                .and_then(|m| m.busy.as_ref().map(|(t, _)| t.clone())),
+            confirm: self
+                .ui
+                .menu
+                .as_ref()
+                .and_then(|m| m.confirm.as_ref().map(|(t, _)| t.clone())),
+            result: self.ui.menu.as_ref().and_then(|m| m.result.clone()),
+            notice: self.ui.menu_notice.clone(),
+            style: Default::default(),
         }
     }
 
@@ -508,6 +649,19 @@ impl Session {
         menu: &str,
         screen: Option<&str>,
         actions: Option<&[ActionRow]>,
+    ) -> Result<gamecraft_project::menu::MenuView, String> {
+        self.menu_view_with(menu, screen, actions, &|_| {})
+    }
+
+    /// [`Self::menu_view_of`] with what the menu remembers changed by `adjust` before the view
+    /// is worked out: a preview of a menu in a state (a row selected, one busy, a confirm
+    /// open), as `view.render`'s `menu_state` draws it (2026-12-22).
+    pub fn menu_view_with(
+        &self,
+        menu: &str,
+        screen: Option<&str>,
+        actions: Option<&[ActionRow]>,
+        adjust: &dyn Fn(&mut Values),
     ) -> Result<gamecraft_project::menu::MenuView, String> {
         let Some(entry) = self.menus.get(menu) else {
             return Err(format!(
@@ -537,7 +691,14 @@ impl Session {
             values.quit = false;
             values.fields.clear();
             values.focus = None;
+            values.selected = None;
+            values.hover = None;
+            values.busy = None;
+            values.confirm = None;
+            values.result = None;
         }
+        values.style = self.menus.style_of(menu, Some(&screen.id));
+        adjust(&mut values);
         let texts = self.texts();
         // An item's `when` reads the world as a menu's `opens` does; one that does not hold
         // is not shown (a result's line for a win, or for a draw).
@@ -565,6 +726,7 @@ impl Session {
         };
         if let Value::Object(map) = &mut out {
             map.insert("open".into(), json!(true));
+            map.insert("cues".into(), json!(self.ui.menu_cues));
         }
         out
     }

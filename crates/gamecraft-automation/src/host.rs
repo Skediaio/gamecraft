@@ -994,6 +994,10 @@ pub struct UiLook {
 pub struct MenuRequest {
     /// What the menu shows.
     pub view: gamecraft_project::menu::MenuView,
+    /// The row drawn held down (`menu_state`'s `pressed`; a preview's).
+    pub pressed: Option<gamecraft_project::menu::Target>,
+    /// Whether the view's notice is drawn (`menu_state` names one).
+    pub notice: bool,
 }
 
 /// The inventory screen over a picture.
