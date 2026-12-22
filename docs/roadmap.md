@@ -494,7 +494,11 @@ picture is the same streamed and not. Since 2026-12-11 the scene is built in par
 enters adds its own (the items of the entities that stand in it and the terrain chunks it
 touches), a cell that leaves drops it, what moves or is whole over the view is built again at
 each change, and a live frame's budget is in bytes (`budget_bytes`), counted before anything is
-uploaded; the report says what the last change cost. Also 2026-12-11, step 2: a project split
+uploaded; the report says what the last change cost. Since 2026-12-21 what is whole over the
+view (a vehicle with wheels, a character that walks, whatever has a cable) draws every look of
+its entities from the list a cell's part draws with, so none is lost between the two: until
+then a vehicle drawn by a shape had wheels and no body in a streamed picture, and a walking
+character no lamp. Also 2026-12-11, step 2: a project split
 in cells opens from the cells round a view (`project.open` with `near`): their files are read
 first, nearest first, and loaded, so that a picture is drawn without reading the rest of the
 world; before any other command the rest is read and the project is whole, with the world a

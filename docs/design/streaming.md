@@ -174,9 +174,16 @@ it names, and the renderer only asks it.
   does. A cell that enters adds its part; a cell that leaves drops its part; the entities
   are indexed by cell, so neither walks the world.
 - **What is whole over the view** is built again at each change, as one build: the entities
-  that walk and what hangs on them, the cables (planned over the view, as their ends stand
-  in cells), the pictures, and the far levels, each cell of which is kept from the change
-  before while its content and its take-over distance are the same. The roads are planned
+  that walk and what hangs on them, a vehicle that has wheels and whatever has a cable, the
+  cables (planned over the view, as their ends stand in cells), the pictures, and the far
+  levels, each cell of which is kept from the change before while its content and its
+  take-over distance are the same. Every look of their entities is drawn there, from the list
+  a cell's part draws its entities with (`standing_looks`): shapes, prisms, models, ponds,
+  plants, decals and glows. An entity is whole over the view or of a cell, never both, so
+  nothing is drawn twice; until 2026-12-21 the whole drew no shape and no glow, and a vehicle
+  drawn by a shape had wheels and no body in a streamed picture, a walking character no lamp.
+  A prism of the whole that stands on the ground is made again where the ground under it
+  moved, as a cell's is. The roads are planned
   over the view and differ per chunk and look: a chunk's item stays while its mesh is the
   same. The water plan and the lamp lights are the whole world's and change only with the
   world.
