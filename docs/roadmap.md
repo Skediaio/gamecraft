@@ -863,6 +863,19 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    `gamecraft-engine/tests/it/door_queries.rs` holds the answers of the document against a
    running world's and a fresh session's, closed, open, after every command that moves a
    door, and back through undo and redo. The document itself does not change for it.
+   **A picture of a document shows a door where it stands** (done 2026-12-22,
+   `decisions.md`): since the paragraph above the queries met a door that stands open where
+   it stands, but `view.render`, the window while editing and its streamed cells still drew
+   the panel across the doorway, from the document's closed pose. The engine now hands a
+   renderer the world a picture shows (`Session::picture_world`): the running world while one
+   plays, and while nothing plays the document as its queries read it.
+   `apps/gamecraft-cli/tests/door_pictures.rs` holds the picture of a doorway while editing
+   against the running world's at its first tick (33 667 pixels of 230 400 differed, all
+   round the doorway; now none, and the stills are one file), and the same with the cells
+   streamed; `crates/gamecraft-automation/tests/it/door_picture.rs` and
+   `gamecraft-engine/tests/it/door_queries.rs` hold the world handed, after every change of a
+   door, and its cost: one walk of the document for the first picture, none after, and the
+   spatial index is made by the first query, never by a picture.
 9. ~~**Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.~~
    Done 2026-11-26: VisionCraft's shadow filter (`Quality::shadow_filter`, pinned rev
    `41e92ca`): low and medium filter with 4 taps as before, high with 16 taps over 3 cm in the

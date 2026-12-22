@@ -12113,3 +12113,74 @@ thread).
 Why: rule 2 (what follows from the document is derived and rebuilt at will), rule 3 (nothing
 of it is hashed: no pinned hash moves), rule 4 (the answers are the sentences of before),
 rule 18 (the work is counted), rule 9 (kept in the session: no file, clock or thread).
+
+### 2026-12-22: A picture of a document shows a door where it stands
+
+- **A picture while nothing plays is the picture of the running world at its first tick.**
+  Since the entry above, the queries of a document (`query.raycast`, `query.line_of_sight`,
+  `query.cover`, `gm.sight`) meet a door that stands open where it stands, but every picture
+  was still drawn from the document as it is written, which poses the panel at its closed
+  pose: `view.render`, the window while editing and its streamed cells drew the panel across
+  the doorway, where no ray met it and a character walked through it (rule 4: the picture and
+  the answer disagreed; rule 6). Found the same day in the review of that entry.
+- **The engine hands a renderer the world a picture shows** (`Session::picture_world`): the
+  running world while one plays; while nothing plays, the document as its queries read it,
+  the one copy the session keeps of it (`DocumentQueries`,
+  `gamecraft_sim::world_with_doors_standing`: every door that stands open where its panel
+  stands, by the function the simulation poses it with at its take-over). So the pose a ray
+  meets is the pose a picture draws, from one function and one copy. `view.render` reads it
+  for the camera it is asked for and the camera it follows, for the picture and for the
+  standing effects of a document; the window for every frame it draws and for its streamed
+  cells (`Game::display_world`, which both are synced from); `Pictures::render` says that a
+  host hands it. Borrowed while a world plays and while no door stands open: such a picture
+  costs no copy.
+- **What it costs, counted** (`a_picture_while_nothing_plays_walks_the_world_once_and_never_builds_the_index`
+  in `gamecraft-engine/tests/it/door_queries.rs`): the first picture of a document walks its
+  entities once, to find the doors that stand open; every picture after that, frame after
+  frame, walks nothing. Whether the document changed is said before anything is compared: by
+  its revision ([`Session::revision`]) and by how often the session let go what it kept of
+  the document ([`Session::stale_marks`], counted where the perception simulation and the
+  cover gather are let go: a host's handing over of samples and colliders, a failed
+  transaction, a run that starts, two sessions that exchange what they show). After a change
+  the copy is followed through the entities the change touched, as the queries' is. The
+  spatial index is a query's: the first query makes it (`DocumentQueries::build_index`), and a
+  picture alone never does, where before the index of the whole document was built for every
+  copy. The copy is kept behind an `Arc` and made anew by the first copy of the session that
+  needs it changed, so a client's predictor (a copy of the session, every tick) copies a
+  pointer.
+- **Chosen over posing the door in the renderer**: then only `gamecraft-render` knows that a
+  panel stands open, a second reader of the rule behind the adapter (rule 13), and every
+  other host of pictures would need it again. **Chosen over `current_world` answering the
+  posed copy**: commands read that (`entity.get`, `entity.set`, every hash), and the document
+  keeps the closed pose (the entry above). `attachment.posed`, `graph.state` and a prefab's
+  picture read the document for a character or for the prefab's own world, and are as they
+  were.
+- **Proof.** `apps/gamecraft-cli/tests/door_pictures.rs` (a GPU): the picture of a doorway
+  with a door that stands open, taken while nothing plays, and the picture of the same
+  document once a simulation runs: before, the two differed in 33 667 pixels of 230 400, in a
+  rectangle of 254 by 322 round the doorway (the panel across the doorway, the panel where it
+  stands and its shadow on the ground), and the still taken while editing was the closed
+  door's, byte for byte; now none differ, and all the stills of the open door are one file.
+  The still of the closed door is the same file before and after. The same with the cells
+  streamed, the picture
+  after `door.close`, `door.open`, `edit.undo` and `edit.redo`, and the document's own closed
+  pose. `crates/gamecraft-automation/tests/it/door_picture.rs`: `view.render` while editing
+  hands the pictures the door at the pose a running world started from the document has at
+  its first tick and `Door::standing_pose` gives, while `entity.get` and the document keep
+  the closed pose; through `door.open`, `door.close`, `door.set` (hinged right, swinging into
+  its back), `door.remove`, undo and redo, `sim.start` and `sim.stop`.
+  `gamecraft-engine/tests/it/door_queries.rs`: the poses handed are a running world's and a
+  fresh session's through fourteen changes of a door and back through undo and redo; the
+  document itself is handed while no door stands open; the costs above.
+  `apps/gamecraft/src/tests.rs`: `Game::display_world` shows it while nothing plays.
+- **The sign of a swing is the hinge's.** `docs/design/navigation.md` said a positive
+  `swing_deg` turns the panel into the entity's front, which holds on a `left` hinge; on a
+  `right` hinge a positive swing turns it into the back (found in the review of the entry
+  above). The design document, the protocol and the parameter's doc say so now; nothing else
+  changed.
+- No document data changes, no pinned hash moves, and a closed door is drawn as before: no
+  example, fixture or pinned scene has a door that stands open.
+
+Why: rule 4 (what a query answers, a picture shows), rule 6 (a document and a running world
+the same), rule 13 (the renderer behind its adapter), rule 18 (the work is counted), rules 2
+and 3 (derived data, never in the document or a hash), rule 9 (kept in the session).

@@ -5,9 +5,10 @@
 //! `rotation_y_deg` are the panel's closed pose**, always: standing in its frame, the box's x
 //! along the wall and its z through it. `open` says whether it stands open, `locked` whether
 //! only a key or `door.unlock` moves it, `open_s` how long the swing takes, `swing_deg` how
-//! far it turns (its sign: into the entity's front (-z) when positive, its back when
-//! negative), `hinge` which of its two vertical edges stays (`left`: its -x edge, seen from
-//! its own front), `key` the item that unlocks it and `close_after_s` after how many seconds
+//! far it turns (its sign: into the entity's front (-z) when positive and its back (+z) when
+//! negative on a `left` hinge, the other way on a `right` hinge), `hinge` which of its two
+//! vertical edges stays (`left`: its -x edge, seen from its own front), `key` the item that
+//! unlocks it and `close_after_s` after how many seconds
 //! standing open it closes by itself (the simulation's, `gamecraft_sim::doors`).
 //!
 //! **It swings by its own animation, not on a joint.** While the simulation runs it turns
@@ -119,8 +120,8 @@ pub struct Door {
     pub open_s: f64,
     /// How far it turns from its closed pose, degrees: -[`DOOR_SWING_MAX_DEG`] to
     /// [`DOOR_SWING_MAX_DEG`], never 0. Positive: the panel swings into the entity's front
-    /// (-z); negative: into its back. Default [`DOOR_SWING_DEFAULT_DEG`]; written only when
-    /// another.
+    /// (-z) on a `left` hinge and into its back (+z) on a `right` hinge; negative: the other
+    /// way. Default [`DOOR_SWING_DEFAULT_DEG`]; written only when another.
     #[serde(default = "default_swing", skip_serializing_if = "is_default_swing")]
     pub swing_deg: f64,
     /// Which of the panel's vertical edges stays. Default `left`; written only when `right`.

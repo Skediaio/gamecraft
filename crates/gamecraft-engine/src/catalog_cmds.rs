@@ -2199,8 +2199,8 @@ const DOOR_FIELDS: &[Field] = &[
         "number",
         Some("deg"),
         "How far the panel turns from its closed pose, -180 to 180 and never 0: positive \
-         into the entity's front (-z), negative into its back. Left out: 90. Written only when \
-         not 90.",
+         into the entity's front (-z) on a left hinge and into its back (+z) on a right hinge, \
+         negative the other way. Left out: 90. Written only when not 90.",
     ),
     field(
         "hinge",
