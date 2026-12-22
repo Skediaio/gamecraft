@@ -7,6 +7,11 @@
 //! gives it at its take-over, by the same function). The document itself does not change:
 //! `entity.get` answers the closed pose. After `door.open`, `door.close`, a door moved,
 //! turned, removed, after undo and redo, the next answer is a fresh session's.
+//!
+//! The world a picture shows while nothing plays (`Session::picture_world`) is that same
+//! world: the picture tests of the command line hold its pixels against a running world's
+//! (`apps/gamecraft-cli/tests/door_pictures.rs`); these hold the poses, and what a picture
+//! costs.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -18,8 +23,10 @@
 )]
 
 use gamecraft_engine::Session;
-use gamecraft_world::World;
+use gamecraft_world::{EntityId, ModelBounds, World, entity_walks};
 use serde_json::{Value, json};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 /// The rays every test casts, `[origin, direction]`, and where each ends. Through the
 /// doorway from behind the panel (its back, +z), a little down so that the way ends on the
@@ -394,4 +401,263 @@ fn a_door_that_swings_into_its_back_is_met_there_too() {
     run.run("sim.step", &json!({"ticks": 2})).unwrap();
     assert_eq!(across(&mut run), answer);
     assert_eq!(rays(&mut run), rays(&mut s));
+}
+
+/// Where an entity stands: its position and its turn, degrees.
+type Pose = ([f64; 3], f64);
+
+/// Where `world` puts the door.
+fn door_pose(world: &World) -> Pose {
+    let door = world.entity(world.find("Door").unwrap()).unwrap();
+    (door.position, door.rotation_y_deg)
+}
+
+/// The doors of `world` and where it puts them, in id order.
+fn doors(world: &World) -> Vec<(EntityId, Pose)> {
+    world
+        .entities()
+        .filter(|e| e.door().is_some())
+        .map(|e| (e.id, (e.position, e.rotation_y_deg)))
+        .collect()
+}
+
+fn close([a, b]: [Pose; 2]) -> bool {
+    a.1 == b.1 && a.0.iter().zip(&b.0).all(|(x, y)| (x - y).abs() <= 1e-9)
+}
+
+/// The doors of the world a running world started from the document of `s` is at its first
+/// tick: the oracle of every picture of that document.
+fn running_doors(s: &Session) -> Vec<(EntityId, Pose)> {
+    doors(playing(s).current_world())
+}
+
+/// The world a picture shows while nothing plays is the world the queries read: a door that
+/// stands open is where a running world started from the document has it at its first tick,
+/// and the document keeps the closed pose. It is a copy only while a door stands open.
+#[test]
+fn the_world_a_picture_shows_poses_a_door_that_stands_open_as_a_running_world_does() {
+    let s = doorway(json!({"open": true}));
+    let shown = s.picture_world();
+    let pose = door_pose(&shown);
+    // Hinged on its left edge at x = -0.45, the panel turned a quarter turn into its front
+    // (the north): its centre is at (-0.45, 0, -0.45).
+    assert!(close([pose, ([-0.45, 0.0, -0.45], 90.0)]), "{pose:?}");
+    assert!(matches!(shown, Cow::Owned(_)), "a copy: a door stands open");
+    // A running world's, at its first tick, and a fresh session's picture.
+    assert_eq!(doors(&shown), running_doors(&s));
+    assert_eq!(
+        doors(&shown),
+        as_fresh(&s, |f| doors(f.picture_world().as_ref()))
+    );
+    drop(shown);
+    // The document itself keeps the closed pose, and is what `current_world` answers.
+    assert_eq!(door_pose(s.document()), ([0.0, 0.0, 0.0], 0.0));
+    assert!(std::ptr::eq(s.current_world(), s.document()));
+    // While it plays, the picture is handed the running world itself.
+    let mut p = playing(&s);
+    let shown = p.picture_world();
+    assert!(matches!(shown, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(shown.as_ref(), p.current_world()));
+    assert_eq!(doors(&shown), running_doors(&s));
+    drop(shown);
+    p.run("sim.step", &json!({"ticks": 3})).unwrap();
+    let shown = p.picture_world();
+    assert!(std::ptr::eq(shown.as_ref(), p.current_world()));
+}
+
+/// While no door of the document stands open the world a picture shows is the document
+/// itself, borrowed: nothing is copied for it.
+#[test]
+fn the_world_a_picture_shows_is_the_document_itself_while_no_door_stands_open() {
+    let mut s = doorway(json!({}));
+    let shown = s.picture_world();
+    assert!(matches!(shown, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(shown.as_ref(), s.document()));
+    assert_eq!(doors(&shown), running_doors(&s));
+    drop(shown);
+    // Open: a copy. Closed again: the document itself again.
+    s.run("door.open", &json!({"entity": "Door"})).unwrap();
+    assert!(matches!(s.picture_world(), Cow::Owned(_)));
+    s.run("door.close", &json!({"entity": "Door"})).unwrap();
+    let shown = s.picture_world();
+    assert!(std::ptr::eq(shown.as_ref(), s.document()));
+    drop(shown);
+    // A door that stands open and is taken off the entity: a box where the document puts it.
+    s.run("door.open", &json!({"entity": "Door"})).unwrap();
+    s.run("door.remove", &json!({"entity": "Door"})).unwrap();
+    let shown = s.picture_world();
+    assert!(std::ptr::eq(shown.as_ref(), s.document()));
+    assert_eq!(door_pose(&shown), ([0.0, 0.0, 0.0], 0.0));
+    drop(shown);
+    // Back through the undo stack: the door is back standing open (a copy), closed again,
+    // open again, and closed as the document was made.
+    s.undo().unwrap();
+    let shown = s.picture_world();
+    assert!(
+        matches!(shown, Cow::Owned(_)),
+        "after undo: the door is back, open"
+    );
+    assert_eq!(doors(&shown), running_doors(&s));
+    drop(shown);
+    s.undo().unwrap();
+    assert!(std::ptr::eq(s.picture_world().as_ref(), s.document()));
+    s.undo().unwrap();
+    assert!(matches!(s.picture_world(), Cow::Owned(_)));
+    s.undo().unwrap();
+    assert!(std::ptr::eq(s.picture_world().as_ref(), s.document()));
+    assert!(
+        s.document()
+            .entity(s.document().find("Door").unwrap())
+            .unwrap()
+            .door()
+            .is_some_and(|door| !door.open),
+        "a closed door again, as the document was made"
+    );
+}
+
+/// After every change of a door the picture is the picture of that document: what a running
+/// world started from it shows at its first tick, and what a fresh session's picture shows.
+#[test]
+fn the_world_a_picture_shows_follows_the_document_through_every_change_of_a_door() {
+    let mut s = doorway(json!({}));
+    // A second doorway behind the first, for a door that stands open while another comes and
+    // goes.
+    s.run(
+        "entity.add",
+        &json!({"name": "Back door", "at": [0, 6], "components": [
+            {"type": "shape", "kind": "box", "size": [0.9, 2.0, 0.04]},
+            {"type": "door", "open_s": 0.5, "open": true, "swing_deg": -90}]}),
+    )
+    .unwrap();
+    let picture = |s: &mut Session| doors(s.picture_world().as_ref());
+    assert_eq!(picture(&mut s), running_doors(&s));
+    let edits: [(&str, Value); 14] = [
+        ("door.open", json!({"entity": "Door"})),
+        ("door.close", json!({"entity": "Door"})),
+        ("door.open", json!({"entity": "Door"})),
+        (
+            "door.set",
+            json!({"entity": "Door", "swing_deg": -90, "hinge": "right"}),
+        ),
+        ("door.close", json!({"entity": "Door"})),
+        (
+            "entity.set",
+            json!({"id": "Door", "at": [1.5, -1.0], "rotation_y_deg": 37.0}),
+        ),
+        ("door.open", json!({"entity": "Door"})),
+        ("door.remove", json!({"entity": "Door"})),
+        ("entity.remove", json!({"id": "Door"})),
+        ("door.open", json!({"entity": "Back door"})),
+        ("door.close", json!({"entity": "Back door"})),
+        ("entity.remove", json!({"id": "Back door"})),
+        (
+            "entity.add",
+            json!({"name": "Side door", "at": [-5, 2], "rotation_y_deg": 20.0, "components": [
+                {"type": "shape", "kind": "box", "size": [0.9, 2.0, 0.04]},
+                {"type": "door", "open": true}]}),
+        ),
+        ("entity.set", json!({"id": "WallL", "at": [-3.45, -0.5]})),
+    ];
+    for (command, params) in edits {
+        s.run(command, &params).unwrap();
+        let expected = running_doors(&s);
+        assert_eq!(picture(&mut s), expected, "after {command} {params}");
+        assert_eq!(
+            as_fresh(&s, picture),
+            expected,
+            "a fresh session's, after {command} {params}"
+        );
+    }
+    // Undo and redo all the way back, and again.
+    while s.undo_left() > 0 {
+        s.undo().unwrap();
+        assert_eq!(picture(&mut s), running_doors(&s), "after undo");
+        assert_eq!(as_fresh(&s, picture), picture(&mut s), "after undo");
+    }
+    while s.redo_left() > 0 {
+        s.redo().unwrap();
+        assert_eq!(picture(&mut s), running_doors(&s), "after redo");
+        assert_eq!(as_fresh(&s, picture), picture(&mut s), "after redo");
+    }
+}
+
+/// What a picture costs while nothing plays, counted with `entity_walks` and never by the
+/// clock (AGENTS.md rule 18): the doors of the document are found in one walk the first time,
+/// and nothing is walked again between two changes or after one: the door is followed through
+/// the entities the change touched. The spatial index is a query's: a picture alone never
+/// builds it, and a query after pictures answers as a fresh session's.
+#[test]
+fn a_picture_while_nothing_plays_walks_the_world_once_and_never_builds_the_index() {
+    let mut s = doorway(json!({"open": true}));
+    let before = entity_walks();
+    let first = s.picture_world();
+    assert_eq!(
+        entity_walks() - before,
+        1,
+        "the doors of the document, once"
+    );
+    drop(first);
+    let before = entity_walks();
+    let _ = s.picture_world();
+    let _ = s.picture_world();
+    assert_eq!(
+        entity_walks() - before,
+        0,
+        "nothing changed between the pictures"
+    );
+    // A change that touched one entity: the door is looked at, the world is not walked.
+    s.run("door.close", &json!({"entity": "Door"})).unwrap();
+    let before = entity_walks();
+    let _ = s.picture_world();
+    assert_eq!(
+        entity_walks() - before,
+        0,
+        "followed through the entity the change touched"
+    );
+    // A host's handing over of a model's bounds changes the document without changing its
+    // revision: the next picture is brought up to date all the same, without a walk, and is
+    // the document as it is now.
+    let bounds = BTreeMap::from([(
+        "props/crate.glb".to_string(),
+        ModelBounds {
+            min: [-0.5; 3],
+            max: [0.5; 3],
+        },
+    )]);
+    let revision = s.revision();
+    s.set_model_bounds(bounds);
+    assert_eq!(
+        s.revision(),
+        revision,
+        "a handing over is not a change of the document's text"
+    );
+    let before = entity_walks();
+    let shown = s.picture_world();
+    assert_eq!(entity_walks() - before, 0, "after a handing over");
+    assert_eq!(
+        shown.all_model_bounds(),
+        s.document().all_model_bounds(),
+        "the picture's world is the document as it is now"
+    );
+    assert_eq!(doors(&shown), running_doors(&s));
+    drop(shown);
+    // A query builds the index of what the queries read; the pictures go on walking nothing,
+    // and the queries answer as a fresh session's.
+    let answers = rays(&mut s);
+    let before = entity_walks();
+    let _ = s.picture_world();
+    assert_eq!(
+        entity_walks() - before,
+        0,
+        "after a query, between two changes"
+    );
+    assert_eq!(rays(&mut s), answers);
+    s.run("door.open", &json!({"entity": "Door"})).unwrap();
+    assert_eq!(rays(&mut s), as_fresh(&s, rays));
+    let before = entity_walks();
+    let _ = s.picture_world();
+    assert_eq!(entity_walks() - before, 0, "after a query, after a change");
+    assert_eq!(rays(&mut s), as_fresh(&s, rays));
+    assert_eq!(sight(&mut s), as_fresh(&s, sight));
+    assert_eq!(cover(&mut s), as_fresh(&s, cover));
 }

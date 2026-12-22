@@ -3841,9 +3841,12 @@ impl Game {
     }
 
     /// The world as shown: the running world (or the document) with every character between
-    /// its last two ticks, the player turned as the mouse points. For display only.
+    /// its last two ticks, the player turned as the mouse points. For display only. While
+    /// nothing plays it starts from the world a picture shows
+    /// ([`gamecraft_engine::Session::picture_world`]): a door that stands open is where its
+    /// panel stands, as a running world will show it.
     pub fn display_world(&self) -> World {
-        let mut world = self.session().current_world().clone();
+        let mut world = self.session().picture_world().into_owned();
         self.poses.apply(&mut world, self.step.alpha());
         if self.session().is_playing()
             && let Some(e) = self.player().and_then(|id| world.entity_mut(id))

@@ -2439,6 +2439,11 @@ impl Host {
         let mut map = None;
         #[cfg(target_arch = "wasm32")]
         let map = None;
+        // The world the picture shows: while a world plays, the running world; while nothing
+        // plays, the document with every door that stands open where its panel stands, as the
+        // running world will show it at its first tick (`Session::picture_world`). The camera
+        // and the scene are taken from it, so they cannot disagree.
+        let shown = self.session.picture_world();
         let camera = match (p.get("camera"), p.get("follow")) {
             (Some(_), Some(_)) => {
                 return Err(
@@ -2473,7 +2478,7 @@ impl Host {
                     WorldCamera::read(camera).map_err(|why| format!("`camera`: {why}"))?,
                 )?
             }
-            (Some(camera), None) => camera_request(camera, self.session.current_world())?,
+            (Some(camera), None) => camera_request(camera, &shown)?,
             #[cfg(not(target_arch = "wasm32"))]
             (None, Some(follow)) if follow.get("map").is_some() => {
                 map = Some(crate::map::request(
@@ -2491,8 +2496,7 @@ impl Host {
                 );
             }
             (None, Some(follow)) => {
-                let (camera, raised, focused) =
-                    follow_camera(follow, self.session.current_world())?;
+                let (camera, raised, focused) = follow_camera(follow, &shown)?;
                 held_view = raised;
                 focus = focused;
                 let mut camera = camera;
@@ -2818,11 +2822,12 @@ impl Host {
             // window hands them over from each step's answer.
             shots: self.live_shots(),
             // The particles of the effects: the runs playing on the simulation's clock, or a
-            // document's standing emitters warm at the clock of the picture.
+            // document's standing emitters warm at the clock of the picture, where the picture
+            // shows what carries them.
             effects: match self.session.live() {
                 Some(_) => self.session.effect_runs(),
                 None => gamecraft_engine::effects::document_effects(
-                    self.session.current_world(),
+                    &self.session.picture_world(),
                     time_s,
                 ),
             },
@@ -2843,7 +2848,7 @@ impl Host {
             );
         };
         let rendered = pictures.render(
-            self.session.current_world(),
+            &self.session.picture_world(),
             self.session.current_heights(),
             self.session.view_revision(),
             &request,
