@@ -35,7 +35,7 @@ use gamecraft_project::streaming::{
     DEFAULT_BAND_M, DEFAULT_RADIUS_M, MAX_BAND_M, MAX_RADIUS_M, Residency, StreamingSettings,
 };
 use gamecraft_sim::Sim;
-use gamecraft_world::{Entity, EntityId, SoilLayer, SoilSample, World};
+use gamecraft_world::{Entity, EntityId, SoilLayer, SoilSample, Terrain, TerrainSource, World};
 use serde_json::{Map, Value, json};
 
 use crate::client::Client;
@@ -48,7 +48,7 @@ use crate::interest::CHECK_MISSES_TO_REPAIR;
 use crate::knowledge::{Knowledge, KnowledgeIndex};
 use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
 use crate::message::{
-    DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange, SoilEdit,
+    DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange, SoilEdit, TerrainChange,
 };
 use crate::packet::{
     TYPE_ECHO, TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME,
@@ -417,6 +417,13 @@ pub struct SeatStats {
     pub soil_samples_sent: u64,
     /// Their bytes, as the soil and the soils of those edits were written.
     pub soil_bytes: u64,
+    /// Edits of the document that carried a change of the terrain, and the strokes they
+    /// named: a bump a game master raised, a stroke undone, the terrain at a join.
+    pub terrain_edits: u64,
+    /// Strokes they named, over those edits.
+    pub terrain_strokes_sent: u64,
+    /// Their bytes, as the terrain of those edits was written.
+    pub terrain_bytes: u64,
 }
 
 /// What the server counted besides its seats.
@@ -452,6 +459,15 @@ pub struct SessionStats {
     pub soil_edits: u64,
     /// Soil samples they named, over every seat.
     pub soil_samples_sent: u64,
+    /// Changes of the terrain sent, over every seat ([`SeatStats`]), and the strokes they
+    /// named.
+    pub terrain_edits: u64,
+    /// Strokes they named, over every seat.
+    pub terrain_strokes_sent: u64,
+    /// Changes of the terrain not sent: the server's terrain became one the clients cannot
+    /// hold, a heightmap whose samples they were not given (`terrain.bake` in a served
+    /// world). The clients keep the ground they were last given.
+    pub terrain_edits_unsent: u64,
 }
 
 /// One seat of the server.
@@ -665,6 +681,20 @@ fn soil_bytes(soil: Option<&SoilEdit>) -> Result<u64, NetError> {
         })
 }
 
+/// How many bytes an edit's terrain takes as it travels; 0 when it carries none.
+fn terrain_bytes(terrain: Option<&TerrainChange>) -> Result<u64, NetError> {
+    let Some(change) = terrain else {
+        return Ok(0);
+    };
+    let json = change.to_json()?;
+    serde_json::to_string(&json)
+        .map(|text| text.len() as u64)
+        .map_err(|e| NetError::Malformed {
+            what: "terrain",
+            detail: format!("the terrain cannot be written: {e}"),
+        })
+}
+
 /// The server's side of a session.
 #[derive(Clone, Debug)]
 pub struct NetServer {
@@ -682,6 +712,12 @@ pub struct NetServer {
     base: World,
     /// The document as the stream last described it.
     shown: World,
+    /// The terrain as the stream last described it: what a change of it is a difference
+    /// from. The document is the recipe, so the strokes travel, never the ground.
+    terrain_shown: Option<Terrain>,
+    /// The server's terrain the clients could not be given, the last one: it is counted once,
+    /// and sent when it moves to one they can hold.
+    terrain_refused: Option<Terrain>,
     /// How many entries the journal had at the last edit.
     journal: u64,
     last_environment_check: u64,
@@ -767,6 +803,8 @@ impl NetServer {
             rng,
             base: world.clone(),
             shown: world.clone(),
+            terrain_shown: world.terrain.clone(),
+            terrain_refused: None,
             journal: 0,
             last_environment_check: 0,
             last_soil_flush: 0,
@@ -1181,7 +1219,7 @@ impl NetServer {
                     .collect()
             })
             .unwrap_or_default();
-        let (join, join_soil) = self.join_edit(residency.as_ref(), &statics)?;
+        let (join, join_soil, join_terrain) = self.join_edit(residency.as_ref(), &statics)?;
         // The cells come first, so the client makes its document a view of them before the
         // edit tells it what differs within them.
         let cells = residency
@@ -1242,6 +1280,16 @@ impl NetServer {
             count(&mut self.stats.soil_edits, 1);
             count(&mut self.stats.soil_samples_sent, samples);
         }
+        // The terrain it starts with is the server's, whole: counted as the stream's is.
+        if let Some(terrain) = &join_terrain {
+            let strokes = terrain.strokes() as u64;
+            let bytes = terrain_bytes(Some(terrain))?;
+            count(&mut seat.stats.terrain_edits, 1);
+            count(&mut seat.stats.terrain_strokes_sent, strokes);
+            count(&mut seat.stats.terrain_bytes, bytes);
+            count(&mut self.stats.terrain_edits, 1);
+            count(&mut self.stats.terrain_strokes_sent, strokes);
+        }
         for (bytes, notice) in &still {
             if notice_is_for(seat, notice) {
                 seat.outbox.push(bytes)?;
@@ -1278,9 +1326,10 @@ impl NetServer {
     /// The first edit a joining client gets: what the document the stream shows differs by
     /// from the one both opened, for the entities that do not move, the moving entities of
     /// the opened document to drop (they come with their replicas, when relevant), the soils
-    /// the world knows and the soil layer's samples that moved since. Nothing is replayed:
-    /// the cost is the difference, not the hours played. The edit's bytes, and the soil it
-    /// told.
+    /// the world knows, the soil layer's samples that moved since, and the terrain when its
+    /// strokes or its recipe differ from the opened document's. Nothing is replayed: the
+    /// cost is the difference, not the hours played. The edit's bytes, the soil it told, and
+    /// the terrain.
     ///
     /// For a seat with resident cells (`placed`, and `statics`, what it will hold) the edit
     /// is cut to them: the client keeps of the document it opened what stands in those cells
@@ -1291,8 +1340,8 @@ impl NetServer {
         &self,
         placed: Option<&Residency>,
         statics: &BTreeMap<EntityId, Cell>,
-    ) -> Result<(Vec<u8>, SoilEdit), NetError> {
-        // What moves now comes with its replicas; what stopped moving since the document was
+    ) -> Result<(Vec<u8>, SoilEdit, Option<TerrainChange>), NetError> {
+        // What moves now comes with their replicas; what stopped moving since the document was
         // opened is a record of its cell, and differs from the client's own copy.
         let movers = moving(&self.shown);
         let mut ids: BTreeSet<EntityId> = self.base.entities().map(|e| e.id).collect();
@@ -1369,6 +1418,16 @@ impl NetServer {
         };
         let soil = (!soil.is_empty()).then_some(soil);
         let told = soil.clone().unwrap_or_default();
+        // The terrain: whole when it differs from the opened document's, strokes and recipe.
+        // The strokes are few, and a client that returns with its token may hold more of them
+        // than the document it opened had: whole, whatever it holds comes to the server's.
+        let terrain =
+            TerrainChange::between(self.base.terrain.as_ref(), self.terrain_shown.as_ref()).map(
+                |change| match &self.terrain_shown {
+                    Some(now) => TerrainChange::whole(now),
+                    None => change,
+                },
+            );
         let bytes = Message::Document(Box::new(DocEdit {
             journal: self.journal,
             command: None,
@@ -1378,9 +1437,50 @@ impl NetServer {
             scenario,
             soils,
             soil,
+            terrain: terrain.clone(),
         }))
         .encode()?;
-        Ok((bytes, told))
+        Ok((bytes, told, terrain))
+    }
+
+    /// What changed of the terrain from the one the clients hold to the server's, as it
+    /// travels: `None` when nothing did, and when the server's terrain is one the clients
+    /// cannot hold, a heightmap whose samples they were not given. That one is counted once
+    /// and the clients keep the ground they have; when the server's terrain moves on to one
+    /// they can hold, the difference from what they hold goes out.
+    fn terrain_change(&mut self, now: Option<&Terrain>) -> Option<TerrainChange> {
+        if let Some(now) = now
+            && self.terrain_refused.as_ref() == Some(now)
+        {
+            return None;
+        }
+        let change = TerrainChange::between(self.terrain_shown.as_ref(), now)?;
+        if now.is_some_and(|terrain| !self.terrain_sendable(terrain)) {
+            count(&mut self.stats.terrain_edits_unsent, 1);
+            self.terrain_refused = now.cloned();
+            return None;
+        }
+        self.terrain_refused = None;
+        self.terrain_shown = now.cloned();
+        Some(change)
+    }
+
+    /// Whether the clients can hold `terrain`: its recipe is the document's, and a heightmap
+    /// it names is the one they opened the document with. The samples of a heightmap are the
+    /// host's (`Heightmap`), never a message's.
+    fn terrain_sendable(&self, terrain: &Terrain) -> bool {
+        !terrain.needs_samples()
+            && match (
+                &terrain.source,
+                self.base.terrain.as_ref().map(|base| &base.source),
+            ) {
+                (
+                    TerrainSource::Heightmap { content, .. },
+                    Some(TerrainSource::Heightmap { content: known, .. }),
+                ) => content == known,
+                (TerrainSource::Heightmap { .. }, _) => false,
+                _ => true,
+            }
     }
 
     fn input(
@@ -1599,6 +1699,10 @@ impl NetServer {
         let soil = check_soil
             .then(|| soil_diff(self.shown.soil.as_ref(), world.soil.as_ref()))
             .filter(|edit| !edit.is_empty());
+        // The terrain is looked at every time: a stroke is rare and small, and one may come
+        // of a rule of the world inside a tick (a trigger's `terrain.sculpt`), where no
+        // command tells of it.
+        let terrain = self.terrain_change(world.terrain.as_ref());
         let now_movers = moving(world);
         let candidates: Vec<EntityId> = match world.changes_since(&self.shown) {
             Some(changes) => changes.touched(),
@@ -1667,6 +1771,7 @@ impl NetServer {
             && !next_changed
             && soils.is_none()
             && soil.is_none()
+            && terrain.is_none()
         {
             return Ok(());
         }
@@ -1677,12 +1782,20 @@ impl NetServer {
             count(&mut self.stats.soil_edits, 1);
             count(&mut self.stats.soil_samples_sent, soil_samples);
         }
+        let terrain_strokes = terrain.as_ref().map_or(0, |change| change.strokes() as u64);
+        let has_terrain = terrain.is_some();
+        if has_terrain {
+            count(&mut self.stats.terrain_edits, 1);
+            count(&mut self.stats.terrain_strokes_sent, terrain_strokes);
+        }
         let (journal, command, next_entity_id) = (
             self.journal,
             command.map(str::to_string),
             world.next_entity_id().0,
         );
-        let edit = move |entities: Vec<(EntityId, Option<Entity>)>, soil: Option<SoilEdit>| {
+        let edit = move |entities: Vec<(EntityId, Option<Entity>)>,
+                         soil: Option<SoilEdit>,
+                         terrain: Option<TerrainChange>| {
             Message::Document(Box::new(DocEdit {
                 journal,
                 command: command.clone(),
@@ -1692,6 +1805,7 @@ impl NetServer {
                 scenario: scenario.clone(),
                 soils: soils.clone(),
                 soil,
+                terrain,
             }))
             .encode()
         };
@@ -1702,8 +1816,9 @@ impl NetServer {
             .values()
             .any(|seat| seat.state == SeatState::Connected && seat.residency.is_none());
         let whole_soil_bytes = soil_bytes(soil.as_ref())?;
+        let whole_terrain_bytes = terrain_bytes(terrain.as_ref())?;
         let common = if whole {
-            Some(edit(entities.clone(), soil.clone())?)
+            Some(edit(entities.clone(), soil.clone(), terrain.clone())?)
         } else {
             None
         };
@@ -1723,6 +1838,9 @@ impl NetServer {
                             );
                             count(&mut seat.stats.soil_samples_sent, soil_samples);
                             count(&mut seat.stats.soil_bytes, whole_soil_bytes);
+                            count(&mut seat.stats.terrain_edits, u64::from(has_terrain));
+                            count(&mut seat.stats.terrain_strokes_sent, terrain_strokes);
+                            count(&mut seat.stats.terrain_bytes, whole_terrain_bytes);
                         }
                         pushed
                     }
@@ -1764,7 +1882,7 @@ impl NetServer {
                         })
                         .filter(|edit| !edit.is_empty());
                     let cut_bytes = soil_bytes(cut.as_ref())?;
-                    let bytes = edit(list, cut.clone())?;
+                    let bytes = edit(list, cut.clone(), terrain.clone())?;
                     let pushed = seat.outbox.push(&bytes);
                     if pushed.is_ok() {
                         count(
@@ -1776,6 +1894,11 @@ impl NetServer {
                             cut.as_ref().map_or(0, |edit| edit.len() as u64),
                         );
                         count(&mut seat.stats.soil_bytes, cut_bytes);
+                        // The terrain is whole for every seat: its strokes are few, and the
+                        // ground is rebuilt wherever a seat looks.
+                        count(&mut seat.stats.terrain_edits, u64::from(has_terrain));
+                        count(&mut seat.stats.terrain_strokes_sent, terrain_strokes);
+                        count(&mut seat.stats.terrain_bytes, whole_terrain_bytes);
                     }
                     pushed
                 }
@@ -1970,6 +2093,7 @@ impl NetServer {
                             scenario: None,
                             soils: None,
                             soil: Some(edit),
+                            terrain: None,
                         }))
                         .encode()
                         .map(|bytes| (bytes, soil_bytes))
@@ -2772,6 +2896,9 @@ impl NetServer {
                         "soil_edits": s.soil_edits,
                         "soil_samples_sent": s.soil_samples_sent,
                         "soil_bytes": s.soil_bytes,
+                        "terrain_edits": s.terrain_edits,
+                        "terrain_strokes_sent": s.terrain_strokes_sent,
+                        "terrain_bytes": s.terrain_bytes,
                     },
                     "residency": match &seat.residency {
                         Some(placed) => json!({
@@ -2822,6 +2949,10 @@ impl NetServer {
             "document_edits": self.stats.doc_edits,
             "soil_edits": self.stats.soil_edits,
             "soil_samples_sent": self.stats.soil_samples_sent,
+            "terrain_edits": self.stats.terrain_edits,
+            "terrain_strokes_sent": self.stats.terrain_strokes_sent,
+            "terrain_edits_unsent": self.stats.terrain_edits_unsent,
+            "terrain_clients_hold": self.terrain_refused.is_none(),
             "absent_rule": self.absent.0.name(),
             "absent_keep_ticks": self.absent.1,
             "residency": {
@@ -2920,6 +3051,10 @@ pub struct NetClientStats {
     pub soil_edits: u64,
     /// Soil samples they named, set and gone.
     pub soil_samples: u64,
+    /// Changes of the terrain applied, and the strokes they named.
+    pub terrain_edits: u64,
+    /// Strokes they named.
+    pub terrain_strokes: u64,
 }
 
 /// A client's side of a session.
@@ -3400,6 +3535,9 @@ impl NetClient {
                 if let Some(soil) = edit.soil {
                     self.apply_soil(soil);
                 }
+                if let Some(terrain) = edit.terrain {
+                    self.apply_terrain(terrain)?;
+                }
                 self.world_version = self.world_version.wrapping_add(1);
                 count(&mut self.stats.doc_edits, 1);
                 self.edits.push_back((edit.journal, edit.command));
@@ -3498,6 +3636,18 @@ impl NetClient {
             self.world.soil = None;
         }
         gone
+    }
+
+    /// Puts a change of the terrain into the document held ([`TerrainChange::applied`]):
+    /// the strokes as the server's, over the recipe, and the ground is rebuilt from it. A
+    /// change that cannot be put is an error that says why; the terrain then stands as it
+    /// was, and the message is counted bad.
+    fn apply_terrain(&mut self, terrain: TerrainChange) -> Result<(), NetError> {
+        let strokes = terrain.strokes() as u64;
+        self.world.terrain = terrain.applied(self.world.terrain.as_ref())?;
+        count(&mut self.stats.terrain_edits, 1);
+        count(&mut self.stats.terrain_strokes, strokes);
+        Ok(())
     }
 
     /// Puts a change of the soil layer into the document held: the samples that went out of
@@ -3728,6 +3878,13 @@ impl NetClient {
                 "soil_edits": self.stats.soil_edits,
                 "soil_samples": self.stats.soil_samples,
                 "soil_samples_held": self.world.soil.as_ref().map_or(0, |layer| layer.len()),
+                "terrain_edits": self.stats.terrain_edits,
+                "terrain_strokes": self.stats.terrain_strokes,
+                "terrain_strokes_held": self
+                    .world
+                    .terrain
+                    .as_ref()
+                    .map_or(0, |terrain| terrain.edits.len()),
             },
             "channel": {
                 "pending_units": self.outbox.pending(),
