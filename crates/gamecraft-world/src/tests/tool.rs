@@ -59,7 +59,7 @@ fn at(world: &World, col: usize, row: usize) -> [f64; 2] {
 fn a_tool_is_read_and_written_like_every_component() {
     assert_eq!(Component::Tool(Tool::bucket(EDGE)).kind(), "tool");
     assert!(Component::KINDS.contains(&"tool"));
-    assert_eq!(Component::KINDS.len(), 42);
+    assert_eq!(Component::KINDS.len(), 43);
     // A bucket's kind, capacity and dump angle are its defaults: only the edge is written.
     let json = serde_json::to_string(&Component::Tool(Tool::bucket(EDGE))).unwrap();
     assert_eq!(
@@ -79,6 +79,7 @@ fn a_tool_is_read_and_written_like_every_component() {
         capacity_m3: Some(2.5),
         dump_deg: 95.0,
         wall_m: None,
+        sound: None,
     };
     assert_eq!(
         serde_json::to_string(&Component::Tool(given.clone())).unwrap(),
@@ -336,6 +337,7 @@ fn a_tools_walls_have_a_height_struck_from_its_capacity_and_footprint() {
     // 4 m³ with walls of 0.1 m holds 1.344 m³ level, and the rest of its load is a heap.
     let low = Tool {
         wall_m: Some(0.1),
+        sound: None,
         capacity_m3: Some(4.0),
         dump_deg: 40.0,
         ..Tool::body(EDGE)
@@ -370,6 +372,7 @@ fn a_tools_walls_have_a_height_struck_from_its_capacity_and_footprint() {
     for wall_m in [0.0, -1.0, TOOL_WALL_MAX_M + 1.0, f64::INFINITY, f64::NAN] {
         let e = check(Tool {
             wall_m: Some(wall_m),
+            sound: None,
             ..Tool::body(EDGE)
         })
         .unwrap_err();
@@ -377,6 +380,7 @@ fn a_tools_walls_have_a_height_struck_from_its_capacity_and_footprint() {
     }
     let e = check(Tool {
         wall_m: Some(TOOL_WALL_MAX_M + 1.0),
+        sound: None,
         ..Tool::body(EDGE)
     })
     .unwrap_err();
@@ -386,12 +390,14 @@ fn a_tools_walls_have_a_height_struck_from_its_capacity_and_footprint() {
     );
     let e = check(Tool {
         wall_m: Some(0.1),
+        sound: None,
         ..Tool::blade(EDGE)
     })
     .unwrap_err();
     assert!(e.contains("tool.wall_m") && e.contains("blade"), "{e}");
     check(Tool {
         wall_m: Some(TOOL_WALL_MAX_M),
+        sound: None,
         ..Tool::body(EDGE)
     })
     .unwrap();

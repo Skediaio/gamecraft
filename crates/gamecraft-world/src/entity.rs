@@ -6,7 +6,7 @@ use crate::inventory::{Container, Item, Magazine, item_collider};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, PRISM_BODY_POINTS_MAX};
 use crate::treatment::Treatment;
 use crate::{
-    AudioZone, Behaviour, Body, Breakable, Cable, Camera, Character, Collision, Component, Decal,
+    ActuatorSound, AudioZone, Behaviour, Body, Breakable, Cable, Camera, Character, Collision, Component, Decal,
     Effect, Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model,
     NavLink, Plant, Plates, Road, RunoffSource, Scale, Shape, ShapeCollider, ShapeKind, SoilLoad,
     Sprite, Task, Team, TileMap, Tool, Vehicle, Water, Weapons, Worker, WorldError, Zone,
@@ -833,6 +833,15 @@ impl Entity {
         })
     }
 
+    /// The `actuator_sound` component, if any: how the entity's actuator sounds while the
+    /// world plays ([`crate::tool_sound::ActuatorSound`]).
+    pub fn actuator_sound(&self) -> Option<&ActuatorSound> {
+        self.components.iter().find_map(|c| match c {
+            Component::ActuatorSound(s) => Some(s),
+            _ => None,
+        })
+    }
+
     /// The `nav_link` component, if any: a ladder or a vault of the navigation mesh.
     pub fn nav_link(&self) -> Option<&NavLink> {
         self.components.iter().find_map(|c| match c {
@@ -1282,6 +1291,20 @@ impl Entity {
                      `body` component, or leave `other` out to joint it to the world",
                 ));
             }
+        }
+        // An actuator's sound is the sound of the entity's own actuator: a joint without one
+        // gives nothing for it to sound by.
+        if self.actuator_sound().is_some()
+            && !self.joint().is_some_and(|joint| joint.actuator().is_some())
+        {
+            return Err(ctx.invalid(
+                "components.actuator_sound",
+                "set",
+                "an actuator's sound is the sound of the entity's own `actuator`; give the \
+                 entity's `joint` one, such as {\"kind\": \"revolute\", \"axis\": [0, 0, 1], \
+                 \"actuator\": {\"speed_dps\": 30, \"max_torque_nm\": 6000}}, or remove the \
+                 `actuator_sound`",
+            ));
         }
         // A tool digs with the entity's rigid body: without one nothing moves the edge.
         if self.tool().is_some() && self.body().is_none() {

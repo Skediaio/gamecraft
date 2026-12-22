@@ -9,13 +9,15 @@
 //! body cuts nothing: it holds what is set down over it, up to its capacity, and tips it out
 //! through its tail past its tip angle. A bucket's or a body's walls stand `wall_m` above its
 //! floor: what the load carries above the walls is a heap, and a heap spills (*Bodies that
-//! carry*). Nothing else reads a tool in this step.
+//! carry*). Its `sound` block says how it sounds while it works ([`crate::tool_sound`]).
+//! Nothing else reads a tool in this step.
 
 use crate::error::{Ctx, WorldError};
 use crate::limits::{
     MAX_COORDINATE_M, TOOL_BODY_TIP_DEG_DEFAULT, TOOL_CAPACITY_DEFAULT_M3, TOOL_CAPACITY_MAX_M3,
     TOOL_DUMP_DEG_DEFAULT, TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M, TOOL_EDGE_MIN_M, TOOL_WALL_MAX_M,
 };
+use crate::tool_sound::ToolSound;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -103,6 +105,10 @@ pub struct Tool {
     /// entity's footprint ([`Self::wall_height_m`]). What the load carries above the walls is
     /// a heap, and a heap spills. A blade holds nothing: give it none.
     pub wall_m: Option<f64>,
+    /// How the tool sounds while the world plays ([`ToolSound`]; `docs/design/sound.md`,
+    /// *Tools and actuators*): a loop while its edge cuts and one-shots as it dumps, spills
+    /// and scrapes. Left out: it does not sound. Not written when left out.
+    pub sound: Option<ToolSound>,
 }
 
 fn is_bucket(kind: &ToolKind) -> bool {
@@ -123,6 +129,8 @@ struct ToolDoc {
     dump_deg: Option<f64>,
     #[serde(default)]
     wall_m: Option<f64>,
+    #[serde(default)]
+    sound: Option<ToolSound>,
 }
 
 impl Serialize for Tool {
@@ -142,6 +150,9 @@ impl Serialize for Tool {
         if let Some(wall) = &self.wall_m {
             map.serialize_entry("wall_m", wall)?;
         }
+        if let Some(sound) = &self.sound {
+            map.serialize_entry("sound", sound)?;
+        }
         map.end()
     }
 }
@@ -155,6 +166,7 @@ impl<'de> Deserialize<'de> for Tool {
             capacity_m3: doc.capacity_m3,
             dump_deg: doc.dump_deg.unwrap_or_else(|| doc.kind.default_dump_deg()),
             wall_m: doc.wall_m,
+            sound: doc.sound,
         })
     }
 }
@@ -168,6 +180,7 @@ impl Tool {
             capacity_m3: None,
             dump_deg: TOOL_DUMP_DEG_DEFAULT,
             wall_m: None,
+            sound: None,
         }
     }
 
@@ -179,6 +192,7 @@ impl Tool {
             capacity_m3: None,
             dump_deg: TOOL_DUMP_DEG_DEFAULT,
             wall_m: None,
+            sound: None,
         }
     }
 
@@ -191,6 +205,7 @@ impl Tool {
             capacity_m3: None,
             dump_deg: TOOL_BODY_TIP_DEG_DEFAULT,
             wall_m: None,
+            sound: None,
         }
     }
 
@@ -345,6 +360,9 @@ impl Tool {
                     ),
                 ));
             }
+        }
+        if let Some(sound) = &self.sound {
+            sound.validate(ctx)?;
         }
         Ok(())
     }

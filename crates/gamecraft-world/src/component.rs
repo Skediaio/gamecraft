@@ -34,6 +34,7 @@ use crate::task::{Task, Worker};
 use crate::team::Team;
 use crate::tilemap::TileMap;
 use crate::tool::Tool;
+use crate::tool_sound::ActuatorSound;
 use crate::treatment::Treatment;
 use crate::vehicle::{SeatTaken, Vehicle};
 use crate::water::Water;
@@ -114,6 +115,9 @@ pub enum Component {
     Team(Team),
     /// What holds the entity's rigid body to another, or to the world, while playing.
     Joint(Joint),
+    /// How the entity's actuator sounds while the world plays, beside its `joint`
+    /// (`actuator_sound.rs`).
+    ActuatorSound(ActuatorSound),
     /// A vehicle: the entity's rigid body on wheels that are data, driven by its input.
     Vehicle(Vehicle),
     /// A panel that swings about one of its edges: closed it blocks the doorway, open it
@@ -153,7 +157,7 @@ pub enum Component {
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 42] = [
+    pub const KINDS: [&'static str; 43] = [
         "shape",
         "plant",
         "character",
@@ -196,6 +200,7 @@ impl Component {
         "runoff_source",
         "breakable",
         "tool",
+        "actuator_sound",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
@@ -203,7 +208,7 @@ impl Component {
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
     /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite`,
-    /// `tilemap`, `load`, `runoff_source`, `breakable` or `tool`),
+    /// `tilemap`, `load`, `runoff_source`, `breakable`, `tool` or `actuator_sound`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -237,6 +242,7 @@ impl Component {
             Component::Treatment(_) => "treatment",
             Component::Team(_) => "team",
             Component::Joint(_) => "joint",
+            Component::ActuatorSound(_) => "actuator_sound",
             Component::Vehicle(_) => "vehicle",
             Component::Door(_) => "door",
             Component::Glow(_) => "glow",
@@ -285,6 +291,7 @@ impl Component {
             Component::Treatment(t) => t.validate(ctx),
             Component::Team(t) => t.validate(ctx),
             Component::Joint(j) => j.validate(ctx),
+            Component::ActuatorSound(s) => s.validate(ctx),
             Component::Vehicle(v) => v.validate(ctx),
             Component::Door(d) => d.validate(ctx),
             Component::Glow(g) => g.validate(ctx),

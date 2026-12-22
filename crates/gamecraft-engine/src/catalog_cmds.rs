@@ -2628,8 +2628,9 @@ const KINDS: &[Kind] = &[
                   while a simulation runs: made satisfied where the two bodies stand, so a \
                   hinge's angle, a slider's offset and a cone's swing count from that pose. The \
                   entity needs a `body`, and so does `other`. joint.add, joint.set, joint.remove \
-                  and joint.inspect drive it while playing. Taking the entity or its `other` \
-                  away takes the joint along.",
+                  and joint.inspect drive it while playing; joint.add and joint.set also give \
+                  the sound of its actuator (`sound`: the `actuator_sound` component). Taking \
+                  the entity or its `other` away takes the joint and that sound along.",
         fields: JOINT_FIELDS,
         minimal: || json!({"type": "joint", "kind": "fixed"}),
         example: || json!({"type": "joint", "kind": "revolute", "anchor": [-0.5, 0.0, 0.0], "axis": [0.0, 1.0, 0.0], "limits_deg": [0.0, 90.0], "motor": {"target_dps": 45.0, "max_torque_nm": 30.0}}),
@@ -2862,11 +2863,26 @@ const KINDS: &[Kind] = &[
                   walls of a bucket or a body stand `wall_m` above its floor, and what the load \
                   carries above them spills over the side it presses on most. A \
                   bucket pushed into rock stalls. tool.add adds one, tool.set changes it, \
-                  tool.remove takes it off, tool.inspect reads what it met. Only on an entity \
-                  with a `body`.",
+                  tool.remove takes it off, tool.inspect reads what it met, and its `sound` \
+                  block says how it sounds while it works (audio.tool.state; \
+                  design/sound.md, *Tools and actuators*). Only on an entity with a `body`.",
         fields: TOOL_FIELDS,
         minimal: || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]]}),
         example: || json!({"type": "tool", "kind": "blade", "edge": [[-1.2, 0, -0.6], [1.2, 0, -0.6]]}),
+    },
+    Kind {
+        kind: "actuator_sound",
+        summary: "How the entity's actuator sounds while the world plays (`design/sound.md`, \
+                  *Tools and actuators*): a `loop` by how fast the drive moves over its rated \
+                  speed, a `strain` layer by what it carries of its limit toward the stall, and \
+                  an `end_stop` clunk as it comes to a limit of its joint at speed. It stands \
+                  beside the `joint`, whose `actuator` it sounds: joint.add and joint.set give \
+                  it as the joint's `sound`, joint.remove and an actuator taken away take it \
+                  along, and audio.actuator.state says what sounds. Only on an entity whose \
+                  `joint` has an `actuator`.",
+        fields: ACTUATOR_SOUND_FIELDS,
+        minimal: || json!({"type": "actuator_sound", "loop": {"file": "assets/sounds/excavator/hydraulics.wav"}}),
+        example: || json!({"type": "actuator_sound", "loop": {"file": "assets/sounds/excavator/hydraulics.wav", "bus": "vehicle"}, "strain": {"file": "assets/sounds/excavator/relief.wav", "from": 0.6}, "end_stop": {"file": "assets/sounds/excavator/clunk.wav"}, "fade_s": 0.3}),
     },
 ];
 
@@ -2886,6 +2902,8 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
         &[
             || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "capacity_m3": 0.8, "dump_deg": 95}),
             || json!({"type": "tool", "kind": "body", "edge": [[-1.2, 0.1, 2.8], [1.2, 0.1, 2.8]], "capacity_m3": 4, "wall_m": 1.2}),
+            // The sound block is written only where it is set: one of a bucket that sounds.
+            || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "sound": {"cut": [{"file": "assets/sounds/excavator/cut_sand.wav", "soil": "sand"}, {"file": "assets/sounds/excavator/cut.wav"}], "dump": {"file": "assets/sounds/excavator/dump.wav"}, "spill": {"file": "assets/sounds/excavator/spill.ogg"}, "scrape": {"file": "assets/sounds/excavator/scrape.wav"}}}),
         ],
     ),
     // A burst is not a standing effect's, but the field is the component's: what a material's
@@ -3469,6 +3487,55 @@ const TOOL_FIELDS: &[Field] = &[
          over the entity's footprint (its shape's box). What the load carries above the walls \
          is a heap, and it spills over the side it presses on most once the soil's slope that \
          way passes its angle of repose. Not for a blade. Written only when it is set.",
+    ),
+    field(
+        "sound",
+        "{cut?, dump?, spill?, scrape?}",
+        None,
+        "How the tool sounds while the world plays (design/sound.md, *Tools and actuators*; \
+         audio.tool.state): `cut` up to 16 of {file, soil?, full_m3s?, level_db?, bus?}, loops \
+         of the cutting edge by the soil it meets, heard by the volume cut a second and whole \
+         at `full_m3s` (0.5 m3/s), pitched by the soil's resistance to cutting (`level_db` 85); \
+         `dump` and `spill`, {file, level_db?, bus?}, sound once as a load leaves and as a heap \
+         spills over the walls, by the volume (95 and 90 dB for a cubic metre); `scrape`, {file, \
+         level_db?, bus?} (80), as an empty tool comes to ground it does not cut. Every file a \
+         path under assets/ to a .wav or an .ogg; every bus effects. Default none: it does not \
+         sound. Written only when it is set.",
+    ),
+];
+
+const ACTUATOR_SOUND_FIELDS: &[Field] = &[
+    field(
+        "loop",
+        "{file, level_db?, bus?}",
+        None,
+        "The oil through the drive: a loop heard by how fast the actuator moves over its rated \
+         speed (whole at it, and pitched by it; whole while it is stalled), at `level_db` at 1 m \
+         (85) on `bus` (effects). `file` is required: a path under assets/ to a .wav or an \
+         .ogg. Left out: none. Written only when it is set.",
+    ),
+    field(
+        "strain",
+        "{file, level_db?, from?, bus?}",
+        None,
+        "What the drive carries of its limit: a layer heard from `from` (0 to 1 of the limit; \
+         0.5) and whole at the stall, at `level_db` at 1 m at the stall (80) on `bus` \
+         (effects). `file` is required. Left out: none. Written only when it is set.",
+    ),
+    field(
+        "end_stop",
+        "{file, level_db?, bus?}",
+        None,
+        "A clunk as the drive comes to a limit of its joint at speed: a one-shot at `level_db` \
+         at 1 m (95) on `bus` (effects). `file` is required. Left out: none. Written only when \
+         it is set.",
+    ),
+    field(
+        "fade_s",
+        "number",
+        Some("s"),
+        "How long the loop and the strain take to follow what the drive does: 0 to 60. Default \
+         0.2. Written only when it is set.",
     ),
 ];
 

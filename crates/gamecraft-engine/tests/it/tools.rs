@@ -264,7 +264,7 @@ fn bad_parameters_are_refused_by_name() {
         &mut s,
         "tool.set",
         json!({"entity": CRATE}),
-        &["give `edge`, `kind`, `capacity_m3`, `dump_deg` or `wall_m`"],
+        &["give `edge`, `kind`, `capacity_m3`, `dump_deg`, `wall_m` or `sound`"],
     );
     // The walls' height: above 0, at most the largest, and none for a blade.
     refuse(
@@ -409,10 +409,10 @@ fn the_catalog_documents_the_tool() {
         .collect();
     assert_eq!(
         fields,
-        ["kind", "edge", "capacity_m3", "dump_deg", "wall_m"]
+        ["kind", "edge", "capacity_m3", "dump_deg", "wall_m", "sound"]
     );
     let examples = tool["examples"].as_array().unwrap();
-    assert_eq!(examples.len(), 2);
+    assert_eq!(examples.len(), 3);
     assert!(
         same(
             &examples[0],
@@ -428,6 +428,20 @@ fn the_catalog_documents_the_tool() {
         ),
         "{}",
         examples[1]
+    );
+    // A bucket that sounds: its `sound` block (design/sound.md, *Tools and actuators*).
+    assert!(
+        same(
+            &examples[2],
+            &json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "sound": {
+                "cut": [{"file": "assets/sounds/excavator/cut_sand.wav", "soil": "sand"},
+                        {"file": "assets/sounds/excavator/cut.wav"}],
+                "dump": {"file": "assets/sounds/excavator/dump.wav"},
+                "spill": {"file": "assets/sounds/excavator/spill.ogg"},
+                "scrape": {"file": "assets/sounds/excavator/scrape.wav"}}})
+        ),
+        "{}",
+        examples[2]
     );
     assert!(tool["summary"].as_str().unwrap().contains("bucket"));
     assert!(tool["summary"].as_str().unwrap().contains("body"));

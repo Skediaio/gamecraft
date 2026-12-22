@@ -191,6 +191,9 @@ pub mod throw;
 mod tilemap;
 pub mod tiles;
 mod tool;
+/// The sound of tools and actuators: the `sound` block of the `tool` component and the
+/// `actuator_sound` component (`docs/design/sound.md`, *Tools and actuators*).
+pub mod tool_sound;
 mod transfer;
 pub mod treatment;
 pub mod trimesh;
@@ -377,6 +380,7 @@ pub use throw::Throw;
 pub use tilemap::{EMPTY_TILE, TileMap, TilePlane};
 pub use tiles::CachedBuild;
 pub use tool::{Tool, ToolKind};
+pub use tool_sound::{ActuatorSound, CutLoop, SoundSample, StrainLayer, ToolSound};
 pub use transfer::{
     Applied, Found, ItemThrow, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport,
     REACH_DEFAULT_M, REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind,

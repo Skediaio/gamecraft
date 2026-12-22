@@ -670,7 +670,8 @@ pub(crate) fn layer_images(world: &World) -> BTreeMap<String, Vec<String>> {
 /// materials, the decals and the sheets name (a sheet's image is used by every sprite and tile
 /// map that shows the sheet: the sheet table is the world's, an entity's use is what shows); the
 /// sound files of the vehicles' `sound` blocks (engine loops, one-shots, tyre loops:
-/// `docs/design/sound.md`, *Engines*); and the images the terrain's layers' materials name,
+/// `docs/design/sound.md`, *Engines*), of the tools' (cut loops, one-shots) and of the
+/// actuators' (flow loop, strain layer, end stop: *Tools and actuators*); and the images the terrain's layers' materials name,
 /// which no entity uses (an empty list).
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
@@ -691,6 +692,28 @@ fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
             }
             for tyre in &sound.tyres {
                 count_sound(&mut out, &tyre.file, e.id);
+            }
+        }
+        // The sound of a tool (its cut loops, its one-shots) and of an actuator (its loop,
+        // its strain layer, its end stop): `docs/design/sound.md`, *Tools and actuators*.
+        if let Some(sound) = e.tool().and_then(|t| t.sound.as_ref()) {
+            for file in sound.cut.iter().map(|cut| &cut.file).chain(
+                [&sound.dump, &sound.spill, &sound.scrape]
+                    .into_iter()
+                    .flatten()
+                    .map(|sample| &sample.file),
+            ) {
+                count_sound(&mut out, file, e.id);
+            }
+        }
+        if let Some(sound) = e.actuator_sound() {
+            for file in [&sound.flow, &sound.end_stop]
+                .into_iter()
+                .flatten()
+                .map(|sample| &sample.file)
+                .chain(sound.strain.iter().map(|strain| &strain.file))
+            {
+                count_sound(&mut out, file, e.id);
             }
         }
         if let Some(m) = e.model() {

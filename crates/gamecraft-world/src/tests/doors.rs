@@ -61,7 +61,7 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 fn a_door_is_read_and_written_like_every_component() {
     assert_eq!(Component::Door(Door::new()).kind(), "door");
     assert!(Component::KINDS.contains(&"door"));
-    assert_eq!(Component::KINDS.len(), 42);
+    assert_eq!(Component::KINDS.len(), 43);
     // Everything as it comes: the type alone.
     assert_eq!(
         serde_json::to_string(&Component::Door(Door::new())).unwrap(),

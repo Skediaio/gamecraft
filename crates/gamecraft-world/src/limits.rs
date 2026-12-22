@@ -1558,6 +1558,42 @@ pub const TYRE_FULL_DEFAULT_MPS: f64 = 15.0;
 pub const TYRE_FULL_MAX_MPS: f64 = 100.0;
 /// The level at 1 m of a tyre loop at its whole speed when the sound gives none, decibels.
 pub const TYRE_LEVEL_DEFAULT_DB: f64 = 85.0;
+/// Most cut loops the `sound` block of a tool names, each for one soil
+/// (`docs/design/sound.md`, *Tools and actuators*).
+pub const CUT_LOOPS_MAX: usize = 16;
+/// The volume a second a cut loop is whole at, cubic metres, when the sound gives none: a
+/// bucket that fills its cubic metre in two seconds.
+pub const CUT_FULL_DEFAULT_M3S: f64 = 0.5;
+/// Largest volume a second a cut loop names, cubic metres.
+pub const CUT_FULL_MAX_M3S: f64 = 100.0;
+/// The level at 1 m of a cut loop at its whole rate when the sound gives none, decibels: a
+/// cutting edge a metre from the ear.
+pub const TOOL_CUT_LEVEL_DEFAULT_DB: f64 = 85.0;
+/// The level at 1 m of a dump of one cubic metre when the sound gives none, decibels; ten
+/// more per tenfold volume.
+pub const TOOL_DUMP_LEVEL_DEFAULT_DB: f64 = 95.0;
+/// The level at 1 m of a spill of one cubic metre of heap when the sound gives none,
+/// decibels; ten more per tenfold volume.
+pub const TOOL_SPILL_LEVEL_DEFAULT_DB: f64 = 90.0;
+/// The level at 1 m of an empty tool's scrape when the sound gives none, decibels.
+pub const TOOL_SCRAPE_LEVEL_DEFAULT_DB: f64 = 80.0;
+/// The level at 1 m of an actuator's flow loop at its rated speed when the sound gives
+/// none, decibels: a hydraulic cylinder a metre from the ear.
+pub const ACTUATOR_LOOP_LEVEL_DEFAULT_DB: f64 = 85.0;
+/// The level at 1 m of an actuator's strain layer at the stall when the sound gives none,
+/// decibels.
+pub const ACTUATOR_STRAIN_LEVEL_DEFAULT_DB: f64 = 80.0;
+/// The share of its limit a drive carries when its strain layer starts, when the sound gives
+/// none: under half of it the drive is not straining audibly.
+pub const STRAIN_FROM_DEFAULT: f64 = 0.5;
+/// The level at 1 m of the clunk of a drive coming to its end stop when the sound gives
+/// none, decibels.
+pub const END_STOP_LEVEL_DEFAULT_DB: f64 = 95.0;
+/// How long an actuator's flow and strain take to follow what the drive does, seconds, when
+/// its sound gives none.
+pub const ACTUATOR_FADE_DEFAULT_S: f64 = 0.2;
+/// Longest an actuator's fade takes, seconds.
+pub const ACTUATOR_FADE_MAX_S: f64 = 60.0;
 
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).
