@@ -276,7 +276,7 @@ impl Terrain {
     }
 
     /// The number of cells per side, after checking every rule.
-    fn cells(&self) -> Result<usize, WorldError> {
+    pub(crate) fn cells(&self) -> Result<usize, WorldError> {
         let ctx = Ctx::WORLD;
         ctx.range(
             "terrain.size_m",

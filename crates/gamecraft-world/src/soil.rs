@@ -1471,6 +1471,26 @@ impl World {
         Ok(now.changed_area(old, &grid))
     }
 
+    /// Where the soil sample `at` (`[col, row]` of the terrain's height field) stands on the
+    /// ground plane, `[x, z]`: the grid's own formula, so a host maps a sample to a cell of a
+    /// project as a renderer maps it to a tile. `None` without a terrain, for a sample outside
+    /// it, or for a terrain that is not valid.
+    pub fn soil_sample_at(&self, at: [u32; 2]) -> Option<[f64; 2]> {
+        let terrain = self.terrain.as_ref()?;
+        // The grid's numbers as `Terrain::grid` makes them, without walking the edits: this
+        // is asked for every sample of every edit.
+        let samples = terrain.cells().ok()?.saturating_add(1);
+        let (col, row) = (at[0] as usize, at[1] as usize);
+        if col >= samples || row >= samples {
+            return None;
+        }
+        let half = terrain.size_m / 2.0;
+        Some([
+            -half + col as f64 * terrain.cell_m,
+            -half + row as f64 * terrain.cell_m,
+        ])
+    }
+
     /// Takes soil out of the ground under `footprint`: `amount` says how much, as a depth or
     /// as a volume. Each sample of the shape gives the loose soil lying there first, then is
     /// cut into the firm ground; the soil of the firm ground is that of the painted layer

@@ -116,7 +116,7 @@ pub use identity::{Address, engine, fingerprint, parse_url, target};
 pub use interest::{CHECK_MISSES_TO_REPAIR, interest_hash};
 pub use knowledge::{Knowledge, KnowledgeIndex};
 pub use link::{Counters, Duplex, Link, LinkStats, Loopback, Profile};
-pub use message::{DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange};
+pub use message::{DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange, SoilEdit};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
 pub use plan::Plan;
 pub use predict::{Exact, MAX_CATCH_UP_TICKS, PredictStats, Predictor, exact_states};
