@@ -44,6 +44,13 @@ milestone below has a *Done when*. The order:
    VisionCraft's to change (`decisions.md`, 2026-12-22;
    `crates/gamecraft-sim/tests/it/body_sleep.rs` and
    `crates/gamecraft-render/tests/body_rest.rs` hold it).
+
+   Opening it generated its 560 trees (560 recipes) twice, one by one; since 2026-12-22 the
+   plants a build will ask for are made ahead of it, side by side and both levels off one
+   skeleton, and kept in the project's cache folder (`decisions.md`, 2026-12-22, *The plants of
+   a world are made ahead*). Release, on the build server's software adapter: the plants' part
+   of the first build 121 s and 114 s before; 12 to 22 s after without a folder; 4.6 to 5.0 s
+   from the kept files, where nothing is generated (1,120 levels read, 413 MB).
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
 3. **M9, many players**: the model is decided and its first four steps built (2026-12-09);
    then the six other steps of `design/networking.md`, proven by the networked example. For
