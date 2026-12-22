@@ -1,27 +1,34 @@
-//! What a simulation derives from the world at a take-over, and what a copy of it copies.
+//! What a simulation derives from the world at a take-over, shared by the copies of it.
 //!
 //! A [`Sim`](crate::Sim) derives from the world whenever it takes one over, whole or as what
 //! a change touched ([`Sim::replace_world`](crate::Sim::replace_world)): the characters, the
 //! things a looker sees, the entities with health, a team, a task or a weapon slot, the
 //! rigid bodies and the fixed colliders, the solids, the water, the spatial index, the
 //! children, the zones and the interactables. On a town of 300 000 entities nearly every
-//! entity is in one of them, and between two take-overs none of them changes.
+//! entity is in one of them, and between two take-overs few of them change at all (the
+//! index, for what moves).
 //!
-//! Each is a [`Derived<T>`]. A copy of a simulation is made often: a peer of the rollback
-//! mode keeps two of every tick it steps, the snapshot its command takes and the one the ring
-//! keeps (`gamecraft-engine`'s `rollback`), a client's predictor keeps one after every tick
-//! (`gamecraft-net`'s `Predictor`), the transaction a host runs a request in keeps one until
-//! the request ends (every request of the CLI, of MCP and of `serve`: one command or an atomic
-//! batch), and a turn-based world keeps the ends of its turns. What
-//! those copies copy of the lists is counted here, in elements ([`copied_elements`]), and how
-//! many copies were made ([`sim_copies`]): numbers a machine can check, for tests that
-//! assert a tick or a frame costs work in proportion to what changed (AGENTS.md rule 18).
+//! Each is a [`Derived<T>`], shared by the copies of a simulation: a copy is a pointer a
+//! list, and a list is copied only when a simulation that shares it changes something in it
+//! ([`Derived::own`], copy-on-write). A copy of a simulation is made often: a peer of the
+//! rollback mode keeps two of every tick it steps, the snapshot its command takes and the one
+//! the ring keeps (`gamecraft-engine`'s `rollback`), a client's predictor keeps one after
+//! every tick (`gamecraft-net`'s `Predictor`), the transaction a host runs a request in keeps
+//! one until the request ends (every request of the CLI, of MCP and of `serve`: one command
+//! or an atomic batch), and a turn-based world keeps the ends of its turns. A list is made
+//! a simulation's own only where something changes in it: a listed take-over leaves every
+//! list it does not touch shared.
+//!
+//! What the copies copied is counted here, in elements ([`copied_elements`]), and how many
+//! copies were made ([`sim_copies`]): numbers a machine can check, for tests that assert a
+//! copy, a tick or a frame costs work in proportion to what changed (AGENTS.md rule 18).
 //! Neither count is part of any state.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Deref;
+use std::sync::Arc;
 
 use gamecraft_world::{EntityId, LayerTable};
 
@@ -45,9 +52,10 @@ pub fn sim_copies() -> u64 {
     SIM_COPIES.with(Cell::get)
 }
 
-/// How many elements of what simulations derive from the world their copies copied on this
-/// thread since it started: a number a test compares with what changed (AGENTS.md rule 18).
-/// It never affects a simulation and is not part of any state.
+/// How many elements of what simulations derive from the world were copied on this thread
+/// since it started: by a copy of a simulation that copied a list whole, and by a simulation
+/// that made a list it shared with its copies its own. A number a test compares with what
+/// changed (AGENTS.md rule 18). It never affects a simulation and is not part of any state.
 pub fn copied_elements() -> u64 {
     COPIED_ELEMENTS.with(Cell::get)
 }
@@ -125,13 +133,15 @@ impl Elements for Fixed {
 }
 
 /// What the simulation derives from the world at a take-over (the module's docs): read
-/// through [`Deref`] as the list itself is.
-pub(crate) struct Derived<T>(T);
+/// through [`Deref`] as the list itself is, and shared by the copies of a simulation until
+/// one of them changes something in it ([`Derived::own`]). There is no other way to change
+/// it, so a copy never sees a change of the original's, nor the other way round.
+pub(crate) struct Derived<T>(Arc<T>);
 
 impl<T> Derived<T> {
     /// Around `value`.
     pub(crate) fn new(value: T) -> Self {
-        Derived(value)
+        Derived(Arc::new(value))
     }
 }
 
@@ -143,10 +153,10 @@ impl<T> Deref for Derived<T> {
     }
 }
 
-impl<T: Clone + Elements> Clone for Derived<T> {
+impl<T> Clone for Derived<T> {
+    /// Shares the list: a pointer, whatever the list holds.
     fn clone(&self) -> Self {
-        elements_copied(self.0.elements());
-        Derived(self.0.clone())
+        Derived(Arc::clone(&self.0))
     }
 }
 
@@ -168,10 +178,15 @@ impl<T: PartialEq> PartialEq for Derived<T> {
     }
 }
 
-impl<T> Derived<T> {
-    /// The list, to change.
+impl<T: Clone + Elements> Derived<T> {
+    /// The list, to change: the simulation's own. While no copy of the simulation shares it,
+    /// it is the list itself; the first change after a copy is made copies the list once
+    /// (counted by [`copied_elements`]), and from then on it is this simulation's own.
     pub(crate) fn own(&mut self) -> &mut T {
-        &mut self.0
+        if Arc::get_mut(&mut self.0).is_none() {
+            elements_copied(self.0.elements());
+        }
+        Arc::make_mut(&mut self.0)
     }
 }
 

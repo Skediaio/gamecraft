@@ -11,9 +11,13 @@
 //! things a looker sees, the characters, the solids, the spatial index, the children, ...),
 //! and on a town they hold an entry for nearly every entity.
 //!
+//! - [`a_copy_of_a_running_simulation_copies_none_of_what_it_derives`] is the oracle: the
+//!   lists are shared, a copy is a pointer each.
 //! - [`a_copy_that_takes_a_change_owns_its_lists_and_the_original_keeps_its_own`]: a copy
 //!   that takes a change has its own lists, and the original keeps its own.
-//! - [`a_tick_copies_nothing_of_what_the_simulation_derives`]: a tick copies nothing.
+//! - [`a_tick_copies_nothing_of_what_the_simulation_derives`] and
+//!   [`a_change_costs_what_it_changes_while_a_copy_exists`] count a tick and a change with a
+//!   copy kept, as a peer or a host keeps one.
 //! - [`what_a_copy_copies_on_three_hundred_thousand_entities`] prints the numbers of the big
 //!   town for the report: ignored (a shared build server's clock is not stable), and they mean
 //!   something in a release build:
@@ -38,6 +42,10 @@ use std::time::Instant;
 
 /// Where the runners of [`running`] start, in a row along x.
 const RUNNERS_X: f64 = -3000.0;
+/// The things of a town of 3 000 boxes and 1 000 lots: the boxes and the five houses of each.
+const SMALL_TOWN_THINGS: usize = 3_000 + 5 * 1_000;
+/// The elements the solids of that town hold: a solid and its owner for each thing.
+const SMALL_TOWN_SOLIDS: usize = 2 * SMALL_TOWN_THINGS;
 
 /// A town of `boxes` boxes, `lots` of five houses and 50 roads on flat ground, with `walkers`
 /// runners in a row that run east: a running simulation after ten ticks, whose lists hold the
@@ -111,6 +119,45 @@ fn add_crate_with_a_body(world: &mut World) {
 /// The ids of the things of `sim`, in their order.
 fn things_of(sim: &Sim) -> Vec<EntityId> {
     sim.things().map(|entity| entity.id).collect()
+}
+
+/// What copies copied of what simulations derive since `before`: the count of
+/// [`copied_elements`] as a size, to compare with the sizes of lists.
+fn copied_since(before: u64) -> usize {
+    usize::try_from(copied_elements() - before).unwrap_or(usize::MAX)
+}
+
+/// The work oracle: a copy of a running simulation copies none of the lists it derives from
+/// the world at a take-over. The lists are shared by the copies; a copy is a pointer each.
+#[test]
+fn a_copy_of_a_running_simulation_copies_none_of_what_it_derives() {
+    let (mut sim, _) = running(3_000, 1_000, 4);
+    let things = sim.things().count();
+    assert_eq!(
+        things, SMALL_TOWN_THINGS,
+        "the boxes and the houses are the things"
+    );
+    let members = sim.index().len();
+    let copies = sim_copies();
+    let before = copied_elements();
+    let kept = sim.clone();
+    assert_eq!(
+        sim_copies() - copies,
+        1,
+        "a clone of a simulation is one copy"
+    );
+    let copied = copied_elements() - before;
+    assert_eq!(
+        copied, 0,
+        "a copy of a running simulation copied {copied} elements of what it derives from the \
+         world: {things} things, {members} members of the index, the solids, the children, ..."
+    );
+    // The copy is the simulation as it stood, and goes on standing there.
+    assert_eq!(kept.tick(), sim.tick());
+    assert_eq!(kept.state_hash(), sim.state_hash());
+    sim.step(5);
+    assert_eq!(kept.tick(), sim.tick() - 5);
+    assert_ne!(kept.state_hash(), sim.state_hash());
 }
 
 /// Copy-on-write keeps a copy and its original apart: a change taken over by the copy (as a
@@ -209,6 +256,51 @@ fn a_tick_copies_nothing_of_what_the_simulation_derives() {
             "runner {id}"
         );
     }
+}
+
+/// What a change costs while a copy of the simulation exists: the structures the change
+/// touches, made the simulation's own again, and no more. A runner moved by hand is in the
+/// list of the characters and a member of the index: those are copied (the index is one
+/// structure: a member that moved is taken out and put back), and the solids, the things and
+/// the rest stay shared. A box moved is a thing, has its solids and is a member of the index:
+/// those three are what it costs. With no copy kept nothing is copied: the lists are the
+/// simulation's own already.
+#[test]
+fn a_change_costs_what_it_changes_while_a_copy_exists() {
+    let (mut sim, runners) = running(3_000, 1_000, 4);
+    let before = copied_elements();
+    sim.replace_world(runner_moved(&sim, runners[0])).unwrap();
+    assert_eq!(
+        copied_elements() - before,
+        0,
+        "a change with no copy kept copied something"
+    );
+    let _kept = sim.clone();
+
+    let before = copied_elements();
+    sim.replace_world(runner_moved(&sim, runners[0])).unwrap();
+    let copied = copied_since(before);
+    let most = sim.index().len() + runners.len();
+    assert!(
+        copied <= most,
+        "a runner moved by hand with a copy kept copied {copied} elements: more than the \
+         {most} of the index and of the list of the characters"
+    );
+
+    let before = copied_elements();
+    sim.replace_world(block_moved(&sim, [-3100.0, 0.0, -600.0]))
+        .unwrap();
+    let copied = copied_since(before);
+    let most = SMALL_TOWN_SOLIDS + sim.index().len() + sim.things().count();
+    assert!(
+        copied <= most,
+        "a box moved by hand with a copy kept copied {copied} elements: more than the \
+         solids, the index and the things together ({most})"
+    );
+    assert!(
+        copied >= sim.things().count(),
+        "a box is a thing: the list it is in is made the simulation's own ({copied})"
+    );
 }
 
 /// What a copy, a tick and a change cost on the big town, for the report.

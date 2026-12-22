@@ -1433,6 +1433,13 @@ impl TickWork {
 }
 
 /// A running world.
+///
+/// What it derives from the world (the characters, the things a looker sees, the solids
+/// made once, the spatial index, the children, ...) is shared by its copies (`derived.rs`):
+/// a copy of a simulation is a pointer a list, and a list is copied only by a simulation
+/// that changes something in it, at a take-over or in a tick that moves what the index
+/// holds. The world is cheap to copy (its entities share their nodes); the physics is
+/// copied collider by collider, which is what a copy costs in a world with a dynamic body.
 #[derive(Clone, Debug)]
 pub struct Sim {
     world: World,
@@ -8886,7 +8893,7 @@ impl Sim {
         // Every collider is made again: fresh lists, which copy nothing of the old.
         self.statics = Derived::default();
         let order: Vec<EntityId> = self.world.entities().map(|e| e.id).collect();
-        let waited = std::mem::take(self.waiting.own());
+        let waited = std::mem::take(&mut self.waiting);
         self.make_statics(&order, true, waited);
     }
 
@@ -9462,7 +9469,7 @@ impl Sim {
             self.statics_made = true;
             // Every entity the first time and after a whole take-over; a change joins the
             // entities it touched and those that waited when the physics has room for one.
-            let waited = std::mem::take(self.waiting.own());
+            let waited = std::mem::take(&mut self.waiting);
             self.collider_reads = self.collider_reads.saturating_add(waited.len());
             let order = match touched {
                 None => self.world.entities().map(|e| e.id).collect(),
@@ -9477,7 +9484,7 @@ impl Sim {
             // waiting. They are not walked; the entities the change touched are, and a solid
             // among them refused now joins the waiting.
             let order: Vec<EntityId> = touched.unwrap_or_default().to_vec();
-            let waited = std::mem::take(self.waiting.own());
+            let waited = std::mem::take(&mut self.waiting);
             self.make_statics(&order, false, waited);
         }
     }
@@ -9506,9 +9513,10 @@ impl Sim {
     /// or gone, simply drops out. With `joined`, `order` holds every entity that waited:
     /// what is not refused is made or drops out, so nothing waits after it; without, only
     /// the entities a change touched are in `order`, and what waited waits on unless it is
-    /// refused now. `waited` is what waited at the take-over before. The dynamic bodies
-    /// come first: they were made in [`Sim::sync_rigids`].
-    fn make_statics(&mut self, order: &[EntityId], joined: bool, waited: Vec<Waiting>) {
+    /// refused now. `waited` is what waited at the take-over before, put back as it is when
+    /// nothing is refused: shared with the copies of the simulation as it was. The dynamic
+    /// bodies come first: they were made in [`Sim::sync_rigids`].
+    fn make_statics(&mut self, order: &[EntityId], joined: bool, waited: Derived<Vec<Waiting>>) {
         for (n, &id) in order.iter().enumerate() {
             self.collider_reads = self.collider_reads.saturating_add(1);
             let refused_before = waited_tried(&waited, id);
@@ -9516,7 +9524,7 @@ impl Sim {
                 // No room: this one and the rest wait, tried again at every take-over.
                 let rest = order.get(n..).unwrap_or(&[]);
                 self.collider_reads = self.collider_reads.saturating_add(rest.len());
-                self.waiting = Derived::new(waiting_from(waited, rest));
+                self.waiting = Derived::new(waiting_from(&waited, rest));
                 if !refused_before {
                     self.problem(why);
                 }
@@ -9524,7 +9532,7 @@ impl Sim {
             }
         }
         if !joined {
-            self.waiting = Derived::new(waited);
+            self.waiting = waited;
         }
     }
 
@@ -9534,7 +9542,12 @@ impl Sim {
     fn static_now(&mut self, id: EntityId) {
         let refused_before = waited_tried(&self.waiting, id);
         match self.try_static(id) {
-            Ok(()) => self.waiting.own().retain(|waiting| waiting.id != id),
+            Ok(()) => {
+                let at = self.waiting.partition_point(|waiting| waiting.id < id);
+                if self.waiting.get(at).is_some_and(|waiting| waiting.id == id) {
+                    self.waiting.own().retain(|waiting| waiting.id != id);
+                }
+            }
             Err(why) => {
                 let at = self.waiting.partition_point(|w| w.id < id);
                 let entry = Waiting { id, tried: true };
@@ -9623,7 +9636,11 @@ impl Sim {
         }
         .and_then(|()| self.physics.set_groups(id, groups));
         match made {
-            Ok(()) => insert_sorted(self.statics.own(), id),
+            Ok(()) => {
+                if !sorted_has(&self.statics, id) {
+                    insert_sorted(self.statics.own(), id);
+                }
+            }
             Err(why) => self.problem(why.to_string()),
         }
         Ok(())
@@ -11134,9 +11151,9 @@ fn waited_tried(list: &[Waiting], id: EntityId) -> bool {
 /// (in id order; its first was refused for want of room now, so it is one that was tried)
 /// joined with what waited before, each keeping its own flag. Both are in id order, so one
 /// pass joins them.
-fn waiting_from(waited: Vec<Waiting>, rest: &[EntityId]) -> Vec<Waiting> {
+fn waiting_from(waited: &[Waiting], rest: &[EntityId]) -> Vec<Waiting> {
     let mut out = Vec::with_capacity(waited.len().saturating_add(rest.len()));
-    let mut before = waited.into_iter().peekable();
+    let mut before = waited.iter().copied().peekable();
     for (n, &id) in rest.iter().enumerate() {
         while before.peek().is_some_and(|waiting| waiting.id < id) {
             if let Some(waiting) = before.next() {

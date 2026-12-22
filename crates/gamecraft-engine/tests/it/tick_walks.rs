@@ -2,11 +2,13 @@
 //! entities: what each costs, and where the time goes.
 //!
 //! [`a_tick_does_not_walk_the_world`], [`gm_overview_does_not_walk_the_world`],
-//! [`gm_sight_does_not_walk_the_world`] and
-//! [`a_world_command_on_a_running_world_costs_what_it_changed`] are the work oracles (AGENTS.md
+//! [`gm_sight_does_not_walk_the_world`], [`a_tick_copies_none_of_what_the_simulation_derives`]
+//! and [`a_world_command_on_a_running_world_costs_what_it_changed`] are the work oracles (AGENTS.md
 //! rule 18), on a small town: they run with every test. The first three count walks of the world
 //! with `gamecraft_world::entity_walks()` (a walk per tick cost 27 ms of each tick on the big
-//! town); the last counts the entities a take-over and a check look at, and the pieces of the
+//! town), the fourth the copies of the simulation and what they copied
+//! (`gamecraft_sim::sim_copies`, `gamecraft_sim::copied_elements`), and the last counts the
+//! entities a take-over and a check look at, and the pieces of the
 //! static hash's text written again. [`timings_on_three_hundred_thousand_entities`] prints what
 //! the big town costs, part by part; the numbers are for the report and asserted nowhere (a
 //! shared build server's clock is not stable), so it is ignored, and they mean something in a
@@ -292,6 +294,70 @@ fn a_tick_does_not_walk_the_world() {
     assert_eq!(interacts, 1, "{answers:?}");
     assert_eq!(s.live().unwrap().inside().count(), WALKERS);
     assert_eq!(s.run("sim.state", &json!({})).unwrap()["tick"], json!(60));
+}
+
+/// The work oracle for the copies (`gamecraft_sim::sim_copies`,
+/// `gamecraft_sim::copied_elements`): the lists a simulation derives from the town are shared
+/// by its copies, so no copy of it copies an element of them. A copy is kept while a request
+/// runs inside a transaction, as the automation host runs every request of the JSON-lines
+/// protocol and of MCP (the CLI, `serve`, `mcp`): one a request. Through `Session::run`
+/// itself, as the window's loop steps, a tick keeps no copy at all; a peer of the rollback
+/// mode keeps two a tick (`rollback.rs`, counted in the tests of `gamecraft-net`). A copy
+/// that copied the lists copied every thing, every solid and every member of the index.
+#[test]
+fn a_tick_copies_none_of_what_the_simulation_derives() {
+    let (world, walkers) = town(3_000, 1_000, 50);
+    let entities = world.entity_count();
+    let mut s = Session::new(world);
+    s.run("sim.start", &json!({})).unwrap();
+    run(&mut s, &walkers);
+    let tick = s.run("sim.state", &json!({})).unwrap()["tick"]
+        .as_u64()
+        .unwrap();
+    let (copies, copied) = (
+        gamecraft_sim::sim_copies(),
+        gamecraft_sim::copied_elements(),
+    );
+    for _ in 0..60 {
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    }
+    assert_eq!(
+        gamecraft_sim::sim_copies() - copies,
+        0,
+        "a tick stepped through Session::run keeps no copy of the simulation"
+    );
+    assert_eq!(
+        gamecraft_sim::copied_elements() - copied,
+        0,
+        "60 ticks through Session::run on a town of {entities} entities copied an element of \
+         what the simulation derives from it"
+    );
+
+    // As the automation host runs a request: inside a transaction, which keeps a copy of the
+    // simulation from the start of the request to its end (`Session::transaction`).
+    let (copies, copied) = (
+        gamecraft_sim::sim_copies(),
+        gamecraft_sim::copied_elements(),
+    );
+    for _ in 0..60 {
+        s.transaction(|s| s.run("sim.step", &json!({"ticks": 1})))
+            .unwrap();
+    }
+    let made = gamecraft_sim::sim_copies() - copies;
+    let elements = gamecraft_sim::copied_elements() - copied;
+    assert_eq!(
+        made, 60,
+        "a request inside a transaction keeps one copy: the transaction's"
+    );
+    assert_eq!(
+        elements, 0,
+        "60 requests inside a transaction on a town of {entities} entities copied {elements} \
+         elements of what the simulation derives from it"
+    );
+    assert_eq!(
+        s.run("sim.state", &json!({})).unwrap()["tick"].as_u64(),
+        Some(tick + 120)
+    );
 }
 
 /// The work oracle for the game master: `gm.overview` while playing takes the characters
