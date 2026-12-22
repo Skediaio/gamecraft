@@ -909,10 +909,9 @@ wheels is steady only while the axle that leads carries the more load, and nose 
 that is the front: the mass stands over the slope, which loads the wheels below it; tail
 first, the light end leads and swings round). The ramp's car carries its mass 0.48 m above the
 ground, where a racing saloon's is: with its mass in the middle of its box, 0.87 m up, a car
-tips over the axle
-downhill of it beyond `atan(1.3 m / 0.87 m)`, 56 degrees, and the slope over its grip is 61.
-The pull is read against what the tyres give for each kilogram, with a quarter of the weight on
-each wheel; before the change in brackets.
+tips over the axle downhill of it beyond `atan(1.3 m / 0.87 m)`, 56 degrees, and the slope over
+its grip is 61. The pull is read against what the tyres give for each kilogram, with a quarter
+of the weight on each wheel; before the change in brackets.
 
 - **Under the grip**, at 0.6 of the friction's angle (27.6 degrees): the pull is half of what
   the tyres give (`tan(0.6 atan(mu)) / mu`, 0.5). It creeps 0.032 m while its springs take its
