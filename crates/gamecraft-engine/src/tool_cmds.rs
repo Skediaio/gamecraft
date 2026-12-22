@@ -14,7 +14,7 @@ use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::{Sim, ToolRead};
 use gamecraft_world::limits::{
     MAX_TOOLS, TOOL_BODY_TIP_DEG_DEFAULT, TOOL_CAPACITY_DEFAULT_M3, TOOL_CAPACITY_MAX_M3,
-    TOOL_DUMP_DEG_DEFAULT, TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M, TOOL_EDGE_MIN_M,
+    TOOL_DUMP_DEG_DEFAULT, TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M, TOOL_EDGE_MIN_M, TOOL_WALL_MAX_M,
 };
 use gamecraft_world::{Component, EntityId, Tool, ToolKind, World};
 use serde_json::{Value, json};
@@ -51,12 +51,13 @@ const EDGE_DOC: &str = "The two ends of the cutting edge (a body's: of its tail,
 /// ([`tool_json`]), braces and all.
 pub(crate) const TOOL_DOC: &str = "{entity, kind, edge, motion_mps, tilt_deg, depth_m, \
      resistance_n, capacity_n, held, stalled, stall_ticks, cut_m3, carried_m3, pushed_m3, \
-     dumped_m3, load_m3, capacity_m3, received_m3?}";
+     dumped_m3, spilled_m3, load_m3, capacity_m3, struck_m3, wall_m, slope_deg, presses_on, \
+     received_m3?}";
 
 /// The `tool` component as `tool.add` and `tool.set` hand it back: what is set, and `null`
 /// for a default.
 fn component_json(tool: &Tool) -> Value {
-    json!({
+    let mut json = json!({
         "kind": tool.kind.name(),
         "edge": tool.edge,
         "capacity_m3": tool.capacity_m3,
@@ -65,7 +66,15 @@ fn component_json(tool: &Tool) -> Value {
         } else {
             Value::Null
         },
-    })
+    });
+    // The walls' height only where it is set: left out, it follows from the capacity and the
+    // footprint, and an answer without it is the answer every world gave before.
+    if let Some(wall) = tool.wall_m
+        && let Some(map) = json.as_object_mut()
+    {
+        map.insert("wall_m".into(), json!(wall));
+    }
+    json
 }
 
 /// What the simulation makes of a tool, as the answers show it.
@@ -86,8 +95,13 @@ pub(crate) fn tool_json(read: &ToolRead) -> Value {
         "carried_m3": read.carried_m3,
         "pushed_m3": read.pushed_m3,
         "dumped_m3": read.dumped_m3,
+        "spilled_m3": read.spilled_m3,
         "load_m3": read.load_m3,
         "capacity_m3": read.capacity_m3,
+        "struck_m3": read.struck_m3,
+        "wall_m": read.wall_m,
+        "slope_deg": read.slope_deg,
+        "presses_on": read.presses_on,
     });
     // What a body took in this tick, listed only while it took anything: an answer without
     // it is the answer every world without a body gave before.
@@ -172,17 +186,21 @@ fn add_spec() -> CommandSpec {
              what it cuts, up to `capacity_m3`, and lets its load go when it tilts past \
              `dump_deg`; a `blade` sets what it cuts down ahead of itself, as a ridge; a \
              `body` cuts nothing: a bucket that dumps over its footprint fills it, up to \
-             `capacity_m3`, and tipped past `dump_deg` with the tail down it lets its load \
-             out through the tail, and its body weighs what it holds. Each \
+             `capacity_m3`, and tipped past `dump_deg` with the tail down, or pressed toward \
+             its tail down a slope past its soil's angle of repose, it lets its load out \
+             through the tail; its walls hold `wall_m` above its floor (left out, as high as \
+             they hold `capacity_m3` level), and what the load carries above them spills over \
+             the edge it presses on most once the soil's slope that way (the floor's tilt and \
+             a lateral acceleration together) passes the soil's angle of repose. Its body \
+             weighs what it holds. Each \
              tick the ground under a cutting edge's way is cut down to the edge while the tool can \
              push with more than the ground resists (read from the limits of the joints' \
              drives its chain hangs from); past that the tool is stalled and nothing is cut: \
              rock stalls a bucket that sand lets through. A field left out keeps what the \
              component had, else its default. The entity must have a `body`: a tool digs or \
-             carries with it. Refused for an edge out of range, a capacity or dump angle out \
-             of range, a \
-             capacity or dump angle on a blade, and beyond {} tools in a world, naming the \
-             field, the entity and the limit. While a simulation runs the command acts on the \
+             carries with it. Refused for an edge out of range, a capacity, dump angle or wall \
+             height out of range, a capacity, dump angle or wall height on a blade, and beyond \
+             {} tools in a world, naming the field, the entity and the limit. While a simulation runs the command acts on the \
              running world: the simulation takes the tool over from the next tick. What the \
              tool meets is in `tool.inspect` and in `sim.state`'s `tools`.",
             MAX_TOOLS
@@ -216,14 +234,31 @@ fn add_spec() -> CommandSpec {
                      world's, above 0 and at most {TOOL_DUMP_DEG_MAX}; left out, what the \
                      component had, else {TOOL_DUMP_DEG_DEFAULT} for a bucket and \
                      {TOOL_BODY_TIP_DEG_DEFAULT} for a body. A bucket empties over half a \
-                     second, under its opening; a body over a second, in a strip beyond its \
-                     tail. A blade sets down without tilting: give it none."
+                     second, under its opening; a body over a second, beyond its tail; both \
+                     land as a heap at the soil's angle of repose. A blade sets down without \
+                     tilting: give it none."
                 ),
             )
             .unit("deg"),
+            param(
+                "wall_m",
+                T::Number,
+                &format!(
+                    "How high the walls of a bucket or a body stand above its floor, metres, \
+                     above 0 and at most {TOOL_WALL_MAX_M}; left out, what the component had, \
+                     else the height at which they hold `capacity_m3` when the load lies \
+                     level, over the entity's footprint. What the load carries above the \
+                     walls is a heap: once the soil's slope toward a side (the floor's tilt \
+                     and a lateral acceleration together) passes the soil's angle of repose, \
+                     the heap spills over that side, beside the tool. A blade holds nothing: \
+                     give it none."
+                ),
+            )
+            .unit("m"),
         ],
-        "{entity, tool: {kind, edge, capacity_m3: number | null, dump_deg: number | null}}: the \
-         component as it is now (null: the default)",
+        "{entity, tool: {kind, edge, capacity_m3: number | null, dump_deg: number | null, \
+         wall_m?: number}}: the component as it is now (null: the default; `wall_m` only where \
+         it is set)",
         json!({"entity": "Crate", "edge": [[-0.5, 0, -0.5], [0.5, 0, -0.5]], "capacity_m3": 0.5}),
     )
 }
@@ -265,6 +300,17 @@ fn changed(p: &Params<'_>, was: Option<&Tool>) -> Result<Tool, CommandError> {
         // A kind's default angle is not another's: a bucket at 100 made a body tips at 35.
         tool.dump_deg = tool.kind.default_dump_deg();
     }
+    if let Some(wall) = p.f64("wall_m")? {
+        if !tool.kind.holds() {
+            return Err(bad(
+                "`wall_m` is for a bucket or a body (kind \"bucket\" or \"body\"): a blade holds \
+                 nothing, it sets down what it cuts ahead of it",
+            ));
+        }
+        tool.wall_m = Some(wall);
+    } else if !tool.kind.holds() {
+        tool.wall_m = None;
+    }
     edge_in_range(&tool)?;
     if let Some(capacity) = tool.capacity_m3
         && !(capacity.is_finite() && capacity > 0.0 && capacity <= TOOL_CAPACITY_MAX_M3)
@@ -275,6 +321,20 @@ fn changed(p: &Params<'_>, was: Option<&Tool>) -> Result<Tool, CommandError> {
              body holds {TOOL_CAPACITY_DEFAULT_M3}",
             if capacity.is_finite() {
                 capacity.clamp(f64::MIN_POSITIVE, TOOL_CAPACITY_MAX_M3)
+            } else {
+                TOOL_CAPACITY_DEFAULT_M3
+            }
+        )));
+    }
+    if let Some(wall) = tool.wall_m
+        && !(wall.is_finite() && wall > 0.0 && wall <= TOOL_WALL_MAX_M)
+    {
+        return Err(bad(format!(
+            "`wall_m` is {wall}; it must be above 0 and at most {TOOL_WALL_MAX_M} metres; the \
+             nearest is {}; left out, the walls stand as high as they hold \
+             {TOOL_CAPACITY_DEFAULT_M3} cubic metres level, over the entity's footprint",
+            if wall.is_finite() {
+                wall.clamp(f64::MIN_POSITIVE, TOOL_WALL_MAX_M)
             } else {
                 TOOL_CAPACITY_DEFAULT_M3
             }
@@ -338,7 +398,7 @@ fn set_spec() -> CommandSpec {
         "Set Tool",
         "Changes the `tool` component of the entity: each field given replaces what the \
          component had, and one left out keeps it (a capacity or a dump angle on a blade is \
-         refused; making a bucket a blade takes both off; a kind changed with `dump_deg` left \
+         refused; making a bucket a blade takes all three off; a kind changed with `dump_deg` left \
          out takes the new kind's default where the old one stood at its own: a bucket at 100 \
          made a body tips at 35). Refused for an entity without a \
          tool: `tool.add` gives it one. The refusals of `tool.add` apply, naming the field. \
@@ -370,9 +430,18 @@ fn set_spec() -> CommandSpec {
                 ),
             )
             .unit("deg"),
+            param(
+                "wall_m",
+                T::Number,
+                &format!(
+                    "How high the walls of a bucket or a body stand above its floor, metres, \
+                     above 0 and at most {TOOL_WALL_MAX_M}; left out, what the component had."
+                ),
+            )
+            .unit("m"),
         ],
-        "{entity, tool: {kind, edge, capacity_m3: number | null, dump_deg: number | null}}: the \
-         component as it is now",
+        "{entity, tool: {kind, edge, capacity_m3: number | null, dump_deg: number | null, \
+         wall_m?: number}}: the component as it is now",
         json!({"entity": "Crate", "capacity_m3": 0.25}),
     )
 }
@@ -389,9 +458,11 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         && p.str("kind")?.is_none()
         && p.f64("capacity_m3")?.is_none()
         && p.f64("dump_deg")?.is_none()
+        && p.f64("wall_m")?.is_none()
     {
         return Err(bad(
-            "give `edge`, `kind`, `capacity_m3` or `dump_deg`; all left out change nothing",
+            "give `edge`, `kind`, `capacity_m3`, `dump_deg` or `wall_m`; all left out change \
+             nothing",
         ));
     }
     let tool = changed(&p, Some(&was))?;
@@ -441,7 +512,11 @@ fn inspect_spec() -> CommandSpec {
          the ground held it and whether it is stalled, and what it cut, carried, pushed, \
          received (`received_m3`: a body, only while it took soil in) and dumped in the last \
          tick, with what it holds (`load_m3`) and can hold \
-         (`capacity_m3`). A body cuts nothing: its depth, resistance and cuts are 0. Before \
+         (`capacity_m3`), and, of a bucket or a body, what its walls hold level (`struck_m3`) \
+         and how high they stand (`wall_m`), the slope its load presses down (`slope_deg`: the \
+         floor's tilt and a lateral acceleration together), the side it presses on most \
+         (`presses_on`: tail, front, left or right) and what went over a wall that tick \
+         (`spilled_m3`). A body cuts nothing: its depth, resistance and cuts are 0. Before \
          the first step it has cut nothing and holds what the \
          document gives it. `sim.state` lists every tool the same way.",
         vec![

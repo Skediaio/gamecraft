@@ -61,9 +61,10 @@
 //!   capacity; past it, and for a blade, the soil is set down one cell ahead of the face, as
 //!   a ridge the tool pushes. A full bucket digs no more: the face before it is left, and
 //!   while its edge and its body still make room for themselves (a curl that goes on, a
-//!   lift out of the trench) what they take is a ridge before it, as a blade's. A bucket tilted past its dump angle lets its load go over
-//!   [`TOOL_DUMP_TICKS`], under its opening. A body weighs its load
-//!   ([`crate::physics::Physics::weigh`]): a full bucket raises the boom's torque.
+//!   lift out of the trench) what they take is a ridge before it, as a blade's. A bucket
+//!   tilted past its dump angle lets its load go over [`TOOL_DUMP_TICKS`], under its opening,
+//!   as a heap. A body weighs its load ([`crate::physics::Physics::weigh`]): a full bucket
+//!   raises the boom's torque.
 //! - **The ground follows.** What was set down is settled over the cells round it, so a
 //!   ridge and a heap stand at their angle of repose; the ground a tick moved is rebuilt in
 //!   place ([`gamecraft_world::World::reground_soil`]) and the terrain collider made again.
@@ -71,15 +72,34 @@
 //!   nothing. A bucket that dumps over its footprint fills its `load`, up to its capacity;
 //!   what it cannot hold falls to the ground beyond its tail. Tipped by an actuator past its
 //!   tip angle with the tail the low side, it lets its load out through the tail over a
-//!   second ([`TOOL_BODY_DUMP_TICKS`]), as a strip beyond it, not at a point. Its body weighs
-//!   its load, so a laden truck sits lower on its springs and accelerates less.
+//!   second ([`TOOL_BODY_DUMP_TICKS`]). Its body weighs its load, so a laden truck sits
+//!   lower on its springs and accelerates less.
+//! - **A load presses, and spills** (since 2026-12-21; *Bodies that carry*). The walls of a
+//!   bucket or a body stand [`gamecraft_world::Tool::wall_m`] above its floor, by default as
+//!   high as they hold its capacity level; what the load carries above them is a heap. In
+//!   the body's frame the load lies under an effective gravity, gravity less the body's
+//!   horizontal acceleration ([`press_of`]): the slope it sees is the floor's tilt and the
+//!   lateral acceleration over gravity together. A free surface of loose soil holds while
+//!   that slope is at most the tangent of its angle of repose (Coulomb's criterion, the
+//!   standard approximation of a heap); past it the heap goes over the side it presses on
+//!   most, a [`TOOL_SPILL_TICKS`]'th of it a tick ([`Sim::spill_heap`]), beside that wall.
+//!   A body's tail is a side without a wall: past the soil's slope that way the whole load
+//!   leaves through it, as a tip does. A bucket's lip holds to its dump angle: it digs with
+//!   its lip low.
+//! - **A tipped load lands as a heap.** What leaves a body's tail, a wall or a bucket's
+//!   opening falls from its height and piles where it lands: each tick's share is laid as
+//!   that share of the cone of the whole load at the soil's angle of repose
+//!   ([`gamecraft_world::World::soil_pour_heap`]; [`heap_beyond`], [`heap_reach_m`]), so the
+//!   heap grows as that cone, taller and narrower than the strip a tip used to lay down.
+//!   The slump pass runs over it every tick and stays the one authority on slopes.
 //! - **Nothing is hidden**: [`Sim::tool`] and [`Sim::tools`] say of each tool where its edge
 //!   is, how deep its way lies below the ground, what it met, what it could push with,
-//!   whether it is stalled, and what it cut, carried, pushed, received and dumped in the last
-//!   tick.
+//!   whether it is stalled, and what it cut, carried, pushed, received, dumped and spilled in
+//!   the last tick, and how its load presses on its walls.
 //! - **The hash.** Under a mark of its own, only while there is a tool: what each keeps
-//!   (how long it stalled, its load) and the soil layer as it stands, which a world without
-//!   tools hashes as it did before they existed.
+//!   (how long it stalled, what it lets go, its load) and the soil layer as it stands, which
+//!   a world without tools hashes as it did before they existed, and a world where nothing
+//!   spills as it did before spills were.
 
 use gamecraft_math::{
     DQuat, DVec3, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg_signed,
@@ -90,10 +110,14 @@ use gamecraft_world::{Component, Entity, EntityId, Footprint, Ground, Soil, Soil
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::physics::{Pose, Velocity};
-use crate::{DT, Sim, settle_soil};
+use crate::{DT, GRAVITY_MPS2, Sim, settle_soil};
 
 /// Marks what the tools keep in the state hash, written only while there is one.
 pub const HASH_MARK_TOOLS: u64 = 0x7001_7001_70D1_0001;
+
+/// Marks a tool's spill in progress in the hash (a world where nothing spills hashes as it
+/// did before spills were).
+pub const HASH_MARK_SPILLING: u8 = 0x5B;
 
 /// Below this speed, metres per second, an edge is taken to stand still: it has no way and
 /// cuts nothing; it meets only what it is buried in. A body at rest is not exactly still.
@@ -151,9 +175,26 @@ pub const TOOL_BODY_DUMP_TICKS: f64 = 60.0;
 /// clear of the tailgate and of the wheels behind a truck that overhangs it.
 pub const TOOL_DUMP_GAP_M: f64 = 0.5;
 
-/// How deep the strip a body's load leaves through its tail is, metres (a cell at coarser
-/// cells): a windrow as wide as the tail.
+/// How deep the strip a body's load leaves through its tail was laid, metres, before
+/// 2026-12-21: a windrow as wide as the tail. A tip now lands as a heap (*Bodies that
+/// carry*); the strip's height is what the heap is taller than.
 pub const TOOL_DUMP_STRIP_M: f64 = 1.0;
+
+/// Over how many ticks the heap above a tool's walls lets its surplus go once the soil's
+/// slope that way passes its angle of repose: half a second, as a bucket's dump.
+pub const TOOL_SPILL_TICKS: f64 = 30.0;
+
+/// How much further than its foot a heap the slump passes stands from what it must stay
+/// clear of, metres: the pass flattens a heap a cell or two wide at its foot, and the load
+/// is poured that much further out, so none of it comes to lie under the body that dropped
+/// it.
+pub const TOOL_HEAP_SKIRT_M: f64 = 0.5;
+
+/// The sides of a tool's box, as [`ToolRead::presses_on`] names them, in the order the
+/// sides are numbered: the tail (where its edge is), the front, the left, the right.
+pub const SIDES: [&str; 4] = ["tail", "front", "left", "right"];
+/// The tail among [`SIDES`]: a body's side without a wall.
+const TAIL: usize = 0;
 
 /// The share of its depth that loose soil lying on the way counts for in what the edge
 /// meets: it is broken already, and is pushed, not cut. A sixth.
@@ -213,6 +254,19 @@ pub struct ToolRead {
     pub capacity_m3: f64,
     /// What a body took in this tick, cubic metres, from a bucket that dumped over it.
     pub received_m3: f64,
+    /// What went over a wall this tick, cubic metres: the heap a tool carried above its
+    /// walls, pressed that way past its soil's angle of repose.
+    pub spilled_m3: f64,
+    /// What the walls hold when the load lies level, cubic metres, and how high they stand
+    /// above the floor, metres (0 without a shape to strike the level from).
+    pub struck_m3: f64,
+    pub wall_m: f64,
+    /// The slope the load presses down, degrees: the floor's tilt and the body's lateral
+    /// acceleration together, as the slope of a heap that would slide.
+    pub slope_deg: f64,
+    /// The side the load presses on most: `tail`, `front`, `left` or `right`; empty for a
+    /// blade or a tool whose edge gives no way to a side.
+    pub presses_on: &'static str,
 }
 
 /// What the simulation keeps of a tool from one tick to the next: in the state hash under
@@ -229,18 +283,26 @@ pub(crate) struct Kept {
     /// What a body took in since its last reading, cubic metres: a bucket's dump that landed
     /// over it ([`Sim::receive`]). Not hashed: it follows from the loads.
     pub received: f64,
+    /// What the heap above the walls lets go each tick while it spills, cubic metres; `None`
+    /// while it spills nothing.
+    pub spilling: Option<f64>,
+    /// The body's velocity at the end of the step before the last one, metres per second:
+    /// what it changed by over a step is its acceleration, the push on its load. Not hashed:
+    /// it follows from the steps.
+    pub last_velocity: Option<[f64; 3]>,
     /// The last tick's readings.
     pub read: Option<ToolRead>,
 }
 
 impl ToolRead {
     /// The reading of a tool `entity` carries that has done nothing: its edge at `edge` in
-    /// the world, holding `load_m3`.
+    /// the world, holding `load_m3`, its walls holding `struck_m3` and `wall_m` high.
     fn at_rest(
         entity: EntityId,
         tool: &gamecraft_world::Tool,
         edge: [[f64; 3]; 2],
         load_m3: f64,
+        (struck_m3, wall_m): (f64, Option<f64>),
     ) -> ToolRead {
         ToolRead {
             entity,
@@ -261,6 +323,11 @@ impl ToolRead {
             load_m3,
             capacity_m3: tool.capacity_m3(),
             received_m3: 0.0,
+            spilled_m3: 0.0,
+            struck_m3,
+            wall_m: wall_m.unwrap_or(0.0),
+            slope_deg: 0.0,
+            presses_on: "",
         }
     }
 }
@@ -272,8 +339,19 @@ impl Kept {
             way: None,
             dumping: None,
             received: 0.0,
+            spilling: None,
+            last_velocity: None,
             read: None,
         }
+    }
+
+    /// The body's horizontal acceleration over the last step, metres per second squared,
+    /// from the velocity it had at the end of the step before: none before the first step.
+    fn acceleration(&self, velocity: &Velocity) -> [f64; 3] {
+        self.last_velocity.map_or([0.0; 3], |was| {
+            let change = sub(velocity.linear, was);
+            [change[0] / DT, 0.0, change[2] / DT]
+        })
     }
 }
 
@@ -388,7 +466,13 @@ impl Sim {
                 add(pose.position, rotate(turn, edge[1])),
             ];
         }
-        Some(ToolRead::at_rest(id, tool, edge, load_m3))
+        Some(ToolRead::at_rest(
+            id,
+            tool,
+            edge,
+            load_m3,
+            self.struck_of(id, tool),
+        ))
     }
 
     /// What the tools keep, under [`HASH_MARK_TOOLS`], only while there is one: how long
@@ -405,6 +489,10 @@ impl Sim {
             let kept = self.tools.get(id).unwrap_or(&fresh);
             hasher.write_u64(u64::from(kept.stall_ticks));
             hasher.write_f64(kept.dumping.unwrap_or(0.0));
+            if let Some(spilling) = kept.spilling {
+                hasher.write_u8(HASH_MARK_SPILLING);
+                hasher.write_f64(spilling);
+            }
             match self.world.entity(*id).and_then(Entity::load) {
                 Some(load) => {
                     hasher.write_f64(load.volume_m3);
@@ -497,44 +585,59 @@ impl Sim {
             let mut kept = self.tools.get(&id).copied().unwrap_or_else(Kept::fresh);
             kept.read = None;
 
-            // A body cuts nothing: it takes what a bucket dumps over it, and tips its load
-            // out through its tail past its tip angle (`docs/design/soil.md`, *Bodies that
-            // carry*). It is read after every bucket of the tick has let go.
+            // A body cuts nothing: it takes what a bucket dumps over it, and lets its load
+            // out through its tail (`docs/design/soil.md`, *Bodies that carry*): tipped past
+            // its tip angle with the tail the low side, as before; and past the soil's own
+            // slope, for the tail is a side without a wall: once the load presses that way
+            // down a slope steeper than its soil's angle of repose, by tilt or by a lateral
+            // acceleration, it goes. What the load carries above the walls presses on them
+            // the same way, and goes over the wall it presses on most. It is read after
+            // every bucket of the tick has let go.
             if tool.kind == ToolKind::Body {
                 let up = rotate(turn, [0.0, 1.0, 0.0]);
                 let tilt_deg = rad_to_deg(up[1].clamp(-1.0, 1.0).pacos());
-                let load_now = self
-                    .world
-                    .entity(id)
-                    .and_then(Entity::load)
-                    .map_or(0.0, |load| load.volume_m3);
-                let mut dumped = 0.0;
-                // The tail is the low side: it stands below the body's base, as a bed hinged
-                // at its tail does once its front rises. Tipped the other way, the load
-                // stays.
+                let load = self.world.entity(id).and_then(|e| e.load().cloned());
+                let load_now = load.as_ref().map_or(0.0, |load| load.volume_m3);
+                let soil = load
+                    .as_ref()
+                    .map_or_else(|| "earth".to_owned(), |load| load.soil.clone());
+                let (struck, wall_m) = self.struck_of(id, &tool);
+                let surplus = (load_now - struck).max(0.0);
+                // The way to the tail from the body's base; a tail under its middle is the
+                // way the body was drawn, -z.
                 let facing = unit(xz_flat(sub(middle, pose.position)))
+                    .or_else(|| unit(xz_flat(rotate(turn, [0.0, 0.0, -1.0]))));
+                let press =
+                    facing.map(|facing| press_of(turn, kept.acceleration(&velocity), facing));
+                kept.last_velocity = Some(velocity.linear);
+                // The tail is the low side: it stands below the body's base, as a bed hinged
+                // at its tail does once its front rises. Tipped the other way, the tip angle
+                // lets nothing go; the soil's slope may.
+                let tail_low = unit(xz_flat(sub(middle, pose.position)))
                     .filter(|_| middle[1] < pose.position[1]);
-                if load_now > 0.0
-                    && up[1] < deg_to_rad(tool.dump_deg).pcos()
-                    && let Some(facing) = facing
-                {
+                let tan_repose = tan_repose_of(self, &soil);
+                let by_the_soil = press.is_some_and(|press| {
+                    press.toward_slope.is_infinite()
+                        || (press.toward == TAIL && press.toward_slope > tan_repose)
+                });
+                let by_the_tip = tail_low.is_some() && up[1] < deg_to_rad(tool.dump_deg).pcos();
+                let mut dumped = 0.0;
+                let mut spilled = 0.0;
+                if load_now > 0.0 && (by_the_tip || by_the_soil) {
                     let rate = kept.dumping.unwrap_or(load_now / TOOL_BODY_DUMP_TICKS);
                     let out = load_now.min(rate);
-                    let footprint = dump_strip(middle, facing, length, cell);
-                    let soil = self
-                        .world
-                        .entity(id)
-                        .and_then(Entity::load)
-                        .map_or_else(|| "earth".to_owned(), |load| load.soil.clone());
-                    match self.world.soil_put(&footprint, out, &soil) {
+                    // The whole heap the tip lays down, and its foot: every tick's share is
+                    // that share of its cone, so the load lands as a heap at the soil's
+                    // angle of repose, beyond the tail.
+                    let whole = rate * TOOL_BODY_DUMP_TICKS;
+                    let reach = heap_reach_m(whole, tan_repose).max(cell * 0.5);
+                    let centre = heap_beyond(middle, facing.unwrap_or([0.0, 0.0, -1.0]), reach);
+                    match self.world.soil_pour_heap(centre, reach, out, &soil) {
                         Ok(_) => {
                             dumped = out;
                             kept.dumping = Some(rate);
                             ground_moved = true;
-                            settle_round.push((
-                                footprint.center(),
-                                footprint.radius() + TOOL_SETTLE_RING_CELLS * cell,
-                            ));
+                            settle_round.push(pour_round(centre, reach, cell));
                             self.let_go_of_load(id, out, load_now);
                             weigh.push(id);
                         }
@@ -546,6 +649,32 @@ impl Sim {
                                 tool.dump_deg
                             ));
                         }
+                    }
+                } else if let Some(press) = press {
+                    // The heap above the walls goes over the wall it presses on most (not
+                    // the tail: past the repose that way, the whole load went above).
+                    let (out, moved) = self.spill_heap(
+                        id,
+                        &mut kept,
+                        &Heap {
+                            surplus,
+                            load_now,
+                            soil: soil.clone(),
+                            tan_repose,
+                        },
+                        press,
+                        &Frame {
+                            pose: &pose,
+                            turn,
+                            cell,
+                            facing: facing.unwrap_or([0.0, 0.0, -1.0]),
+                        },
+                        &mut settle_round,
+                    );
+                    spilled = out;
+                    ground_moved |= moved;
+                    if spilled > 0.0 {
+                        weigh.push(id);
                     }
                 }
                 let (va, vb) = (at_point(&velocity, &pose, a), at_point(&velocity, &pose, b));
@@ -567,12 +696,17 @@ impl Sim {
                     carried_m3: 0.0,
                     pushed_m3: 0.0,
                     dumped_m3: dumped,
+                    spilled_m3: spilled,
                     load_m3: self
                         .world
                         .entity(id)
                         .and_then(Entity::load)
                         .map_or(0.0, |load| load.volume_m3),
                     capacity_m3: tool.capacity_m3(),
+                    struck_m3: struck,
+                    wall_m: wall_m.unwrap_or(0.0),
+                    slope_deg: press.map_or(0.0, |press| press.slope_deg()),
+                    presses_on: press.map_or("", |press| press.side_name()),
                     received_m3: received,
                 });
                 self.tools.insert(id, kept);
@@ -638,40 +772,50 @@ impl Sim {
                 .entity(id)
                 .and_then(Entity::load)
                 .map_or(0.0, |load| load.volume_m3);
+            // What the walls hold and what lies above them; the way to the lip from the
+            // body's base; and how the load presses on it, as a body's does.
+            let (struck, wall_m) = self.struck_of(id, &tool);
+            let facing = unit(xz_flat(sub(middle, pose.position)))
+                .or_else(|| unit(xz_flat(rotate(turn, [0.0, 0.0, -1.0]))));
+            let press = facing.map(|facing| press_of(turn, kept.acceleration(&velocity), facing));
+            kept.last_velocity = Some(velocity.linear);
             // Whether the tool has room for more: a full one digs no more (the face before
             // it is left; what its edge and body make room for is pushed on before it).
             let room = tool.capacity_m3.unwrap_or(f64::INFINITY) - load_now > 1e-9;
             let mut dumped = 0.0;
+            let mut spilled = 0.0;
+            let soil_now = self
+                .world
+                .entity(id)
+                .and_then(Entity::load)
+                .map_or_else(|| "earth".to_owned(), |load| load.soil.clone());
             let mut cut = 0.0;
             let mut carried = 0.0;
             let mut pushed = 0.0;
             if tool.holds() && load_now > 0.0 && up[1] < dump_cos {
                 let rate = kept.dumping.unwrap_or(load_now / TOOL_DUMP_TICKS);
                 let out = load_now.min(rate);
-                let radius = (length / 2.0)
-                    .max(cell)
-                    .max(gamecraft_world::limits::SOIL_RADIUS_MIN_M);
-                let centre = [pose.position[0], pose.position[2]];
+                // Poured at a point under the opening: the soil falls from the lip and
+                // piles where it lands, as the cone of the whole dump at the soil's angle
+                // of repose, each tick's share of it.
                 let soil = self
                     .world
                     .entity(id)
                     .and_then(Entity::load)
                     .map_or_else(|| "earth".to_owned(), |load| load.soil.clone());
+                let whole = rate * TOOL_DUMP_TICKS;
+                let reach = heap_reach_m(whole, tan_repose_of(self, &soil)).max(cell * 0.5);
+                let centre = [pose.position[0], pose.position[2]];
                 // A body under the opening takes what it can hold of the load, and the rest
                 // falls beside it, beyond its tail (`docs/design/soil.md`, *Bodies that
                 // carry*). With no body there, the heap lies under the opening.
                 let aimed = self.body_under(centre, pose.position[1], id);
-                let under = Footprint::Disc {
-                    center: centre,
-                    radius_m: radius,
-                    falloff: 0.0,
-                };
-                let (footprint, into, body) = match aimed {
+                let (centre, into, body) = match aimed {
                     Some((body, room)) => {
-                        let footprint = self.beside(body, radius).unwrap_or(under);
-                        (footprint, out.min(room), Some(body))
+                        let centre = self.beside(body, reach).unwrap_or(centre);
+                        (centre, out.min(room), Some(body))
                     }
-                    None => (under, 0.0, None),
+                    None => (centre, 0.0, None),
                 };
                 // What a cubic metre of the load weighs, read while the load is whole.
                 let per_m3 = self
@@ -683,7 +827,9 @@ impl Sim {
                     / load_now;
                 let rest = out - into;
                 let set_down = if rest > 0.0 {
-                    self.world.soil_put(&footprint, rest, &soil).map(|_| ())
+                    self.world
+                        .soil_pour_heap(centre, reach, rest, &soil)
+                        .map(|_| ())
                 } else {
                     Ok(())
                 };
@@ -693,10 +839,7 @@ impl Sim {
                         kept.dumping = Some(rate);
                         if rest > 0.0 {
                             ground_moved = true;
-                            settle_round.push((
-                                footprint.center(),
-                                footprint.radius() + TOOL_SETTLE_RING_CELLS * cell,
-                            ));
+                            settle_round.push(pour_round(centre, reach, cell));
                         }
                         self.let_go_of_load(id, out, load_now);
                         weigh.push(id);
@@ -716,13 +859,46 @@ impl Sim {
                     }
                 }
             }
+            // A bucket's lip holds its load up to its dump angle (a bucket digs with its lip
+            // low); what it carries above its walls goes over the wall it presses on most,
+            // past the soil's angle of repose.
+            if dumped == 0.0
+                && let Some(press) = press
+            {
+                let load_now = self
+                    .world
+                    .entity(id)
+                    .and_then(Entity::load)
+                    .map_or(0.0, |load| load.volume_m3);
+                let surplus = (load_now - struck).max(0.0);
+                let tan_repose = tan_repose_of(self, &soil_now);
+                let (out, moved) = self.spill_heap(
+                    id,
+                    &mut kept,
+                    &Heap {
+                        surplus,
+                        load_now,
+                        soil: soil_now,
+                        tan_repose,
+                    },
+                    press,
+                    &Frame {
+                        pose: &pose,
+                        turn,
+                        cell,
+                        facing: facing.unwrap_or([0.0, 0.0, -1.0]),
+                    },
+                    &mut settle_round,
+                );
+                spilled = out;
+                ground_moved |= moved;
+                if spilled > 0.0 {
+                    weigh.push(id);
+                }
+            }
 
-            // Where its face is on the ground plane: from the middle of its body to the
-            // middle of its edge; a tool whose edge is under its middle faces the way it
-            // was drawn, -z. The way it lies on: where it moves, else where it last moved,
-            // else where its face is.
-            let facing = unit(xz_flat(sub(middle, pose.position)))
-                .or_else(|| unit(xz_flat(rotate(turn, [0.0, 0.0, -1.0]))));
+            // The way it lies on: where it moves, else where it last moved, else where its
+            // face is (the way to its edge from the middle of its body).
             let flat = moving
                 .then(|| unit(xz_flat(mean)))
                 .flatten()
@@ -1215,8 +1391,13 @@ impl Sim {
                 carried_m3: carried,
                 pushed_m3: pushed,
                 dumped_m3: dumped,
+                spilled_m3: spilled,
                 load_m3: load_after,
                 capacity_m3: tool.capacity_m3(),
+                struck_m3: struck,
+                wall_m: wall_m.unwrap_or(0.0),
+                slope_deg: press.map_or(0.0, |press| press.slope_deg()),
+                presses_on: press.map_or("", |press| press.side_name()),
                 received_m3: 0.0,
             });
             self.tools.insert(id, kept);
@@ -1232,6 +1413,72 @@ impl Sim {
             let mass_kg = self.carried_kg(id);
             if let Err(why) = self.physics.weigh(id, mass_kg) {
                 self.problem(why.to_string());
+            }
+        }
+    }
+
+    /// What the walls of `id`'s tool hold when its load lies level, cubic metres, and how
+    /// high they stand, metres (from the tool's `wall_m`, else its capacity over the area of
+    /// its shape's box; `None` without a shape or for a blade).
+    fn struck_of(&self, id: EntityId, tool: &gamecraft_world::Tool) -> (f64, Option<f64>) {
+        let footprint = self.world.entity(id).and_then(Entity::shape).map(|shape| {
+            shape.size.first().copied().unwrap_or(0.0) * shape.size.get(2).copied().unwrap_or(0.0)
+        });
+        (tool.struck_m3(footprint), tool.wall_height_m(footprint))
+    }
+
+    /// The heap a tool carries above its walls (`heap`) goes over the wall it presses on
+    /// most, a [`TOOL_SPILL_TICKS`]'th of it a tick once the soil's slope that way passes
+    /// its angle of repose ([`Press::toward_slope`]), and is set down beside that wall, in
+    /// the body's `frame`, clear of it by [`TOOL_DUMP_GAP_M`]; a spill once begun goes on at
+    /// the rate it began with. What left this tick, and whether the ground moved. Nothing
+    /// leaves past the tail's slope without the whole load going ([`Sim::step_tools`]), so
+    /// the tail is never the side here.
+    fn spill_heap(
+        &mut self,
+        id: EntityId,
+        kept: &mut Kept,
+        heap: &Heap,
+        press: Press,
+        frame: &Frame<'_>,
+        settle_round: &mut Vec<([f64; 2], f64)>,
+    ) -> (f64, bool) {
+        if heap.surplus <= 1e-12 || press.toward_slope <= heap.tan_repose || press.toward == TAIL {
+            return (0.0, false);
+        }
+        let rate = kept.spilling.unwrap_or(heap.surplus / TOOL_SPILL_TICKS);
+        let out = heap.surplus.min(rate);
+        // The whole heap the spill lays down and its foot: each tick's share is that share
+        // of its cone, beside the wall.
+        let whole = rate * TOOL_SPILL_TICKS;
+        let reach = heap_reach_m(whole, heap.tan_repose).max(frame.cell * 0.5);
+        let beside = self.world.entity(id).and_then(Entity::shape).map(|shape| {
+            beside_side(
+                frame.pose,
+                frame.turn,
+                shape.size,
+                side_normal(press.toward, frame.facing),
+                reach,
+            )
+        });
+        let Some(centre) = beside else {
+            return (0.0, false);
+        };
+        match self.world.soil_pour_heap(centre, reach, out, &heap.soil) {
+            Ok(_) => {
+                kept.spilling = Some(rate);
+                settle_round.push(pour_round(centre, reach, frame.cell));
+                self.let_go_of_load(id, out, heap.load_now);
+                (out, true)
+            }
+            Err(why) => {
+                kept.spilling = None;
+                self.problem(format!(
+                    "the heap of entity {id}, pressed on its {}, could not be set down beside \
+                     it: {why}",
+                    side_name(press.toward)
+                ));
+                (0.0, false)
             }
         }
     }
@@ -1424,10 +1671,10 @@ impl Sim {
             })
     }
 
-    /// Where what the body cannot hold falls: a disc of `radius_m` beyond its tail, clear of
-    /// the tail by [`TOOL_DUMP_GAP_M`] and of the body's footprint; `None` for a body without
-    /// a shape or whose tail is under its middle.
-    fn beside(&self, body: EntityId, radius_m: f64) -> Option<Footprint> {
+    /// Where what the body cannot hold falls: the centre of a heap of `radius_m` beyond its
+    /// tail, clear of the tail by [`TOOL_DUMP_GAP_M`] and of the body's footprint; `None` for
+    /// a body without a shape or whose tail is under its middle.
+    fn beside(&self, body: EntityId, radius_m: f64) -> Option<[f64; 2]> {
         let entity = self.world.entity(body)?;
         let tool = entity.tool()?;
         let shape = entity.shape()?;
@@ -1444,11 +1691,7 @@ impl Sim {
             .fold(0.0, f64::max)
             .max(0.0);
         let at = TOOL_DUMP_GAP_M + radius_m + reach;
-        Some(Footprint::Disc {
-            center: [middle[0] + facing[0] * at, middle[2] + facing[2] * at],
-            radius_m,
-            falloff: 0.0,
-        })
+        Some([middle[0] + facing[0] * at, middle[2] + facing[2] * at])
     }
 
     /// The slump pass over the disc of `radius_m` round `centre`: what a tick set down
@@ -1727,19 +1970,169 @@ fn box_corners(pose: &Pose, turn: DQuat, size: [f64; 3], out: f64) -> [[f64; 3];
     .map(|corner| add(pose.position, rotate(turn, corner)))
 }
 
-/// The strip a body's load leaves through: from [`TOOL_DUMP_GAP_M`] beyond the tail's
-/// midpoint `middle`, toward `facing`, [`TOOL_DUMP_STRIP_M`] deep (a cell at coarser cells)
-/// and as wide as the tail and a cell.
-fn dump_strip(middle: [f64; 3], facing: [f64; 3], length: f64, cell: f64) -> Footprint {
-    let depth = TOOL_DUMP_STRIP_M.max(cell);
-    let at = TOOL_DUMP_GAP_M + depth * 0.5;
-    let across = [-facing[2], 0.0, facing[0]];
-    Footprint::Box {
-        center: [middle[0] + facing[0] * at, middle[2] + facing[2] * at],
-        size_m: [length + cell, depth],
-        rotation_deg: rad_to_deg((-across[2]).patan2(across[0])),
-        falloff: 0.0,
+/// What a tool's load presses on, in the body's own frame (`docs/design/soil.md`, *Bodies
+/// that carry*): the effective gravity is gravity less the body's horizontal acceleration,
+/// turned into the body's frame; its share along the floor over its share across it is the
+/// slope a heap on the floor lies on (the floor's tilt, and the lateral acceleration over
+/// gravity), and the heap slides toward the side of the box that slope points to most. A
+/// free surface of loose soil holds while that slope is at most the tangent of its angle of
+/// repose: the standard approximation of a granular heap, a Coulomb material whose friction
+/// is its repose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Press {
+    /// The tangent of the effective slope toward the body's own +x and +z.
+    slope: [f64; 2],
+    /// The side the load presses on most: an index into [`SIDES`].
+    toward: usize,
+    /// The effective slope toward that side, as a tangent; infinite when the floor faces
+    /// down under the effective gravity and nothing holds the load.
+    toward_slope: f64,
+}
+
+impl Press {
+    /// The effective slope, degrees: the angle whose tangent is the slope's size.
+    fn slope_deg(&self) -> f64 {
+        let [sx, sz] = self.slope;
+        rad_to_deg((sx * sx + sz * sz).sqrt().patan())
     }
+
+    /// The side the load presses on most ([`side_name`]), once it presses at all: a level
+    /// tool at rest presses on no side, and names none.
+    fn side_name(&self) -> &'static str {
+        let [sx, sz] = self.slope;
+        if sx * sx + sz * sz > 1e-24 {
+            side_name(self.toward)
+        } else {
+            ""
+        }
+    }
+}
+
+/// The press of a load in a body turned `turn`, accelerating at `accel` (metres per second
+/// squared, the world's axes; only its horizontal part counts), whose tail lies toward
+/// `facing` (a unit vector of the body's own frame, on its floor).
+fn press_of(turn: DQuat, accel: [f64; 3], facing: [f64; 3]) -> Press {
+    let gravity = sub([0.0, -GRAVITY_MPS2, 0.0], accel);
+    let own = rotate(turn.conjugate(), gravity);
+    let [gx, gy, gz] = own;
+    let across = -gy;
+    let (slope, inverted) = if across > 1e-9 {
+        ([gx / across, gz / across], false)
+    } else {
+        ([0.0; 2], true)
+    };
+    let mut press = Press {
+        slope,
+        toward: TAIL,
+        toward_slope: f64::NEG_INFINITY,
+    };
+    if inverted {
+        press.toward_slope = f64::INFINITY;
+        return press;
+    }
+    let [sx, sz] = slope;
+    for (side, normal) in (0..SIDES.len()).map(|side| (side, side_normal(side, facing))) {
+        let toward = sx * normal[0] + sz * normal[2];
+        if toward > press.toward_slope {
+            press.toward = side;
+            press.toward_slope = toward;
+        }
+    }
+    press
+}
+
+/// The outward normal of the side `side` of a tool's box ([`SIDES`]) in the body's own
+/// frame, on its floor: the tail lies toward `facing`; the front is opposite; the right is
+/// the tail's way turned a quarter turn counter-clockwise seen from above (up cross facing),
+/// and the left is opposite.
+fn side_normal(side: usize, facing: [f64; 3]) -> [f64; 3] {
+    let [fx, _, fz] = facing;
+    match side {
+        TAIL => facing,
+        1 => [-fx, 0.0, -fz],
+        2 => [-fz, 0.0, fx],
+        _ => [fz, 0.0, -fx],
+    }
+}
+
+/// The name of the side `side` ([`SIDES`]); empty for a number that is not one.
+fn side_name(side: usize) -> &'static str {
+    SIDES.get(side).copied().unwrap_or("")
+}
+
+/// A tool's load above its walls, as [`Sim::spill_heap`] reads it.
+struct Heap {
+    /// What the load carries above the walls, cubic metres.
+    surplus: f64,
+    /// The whole load, cubic metres.
+    load_now: f64,
+    /// The soil of the load.
+    soil: String,
+    /// The tangent of that soil's angle of repose.
+    tan_repose: f64,
+}
+
+/// Where a tool stands this tick, as [`Sim::spill_heap`] sets soil down beside it.
+struct Frame<'a> {
+    pose: &'a Pose,
+    turn: DQuat,
+    /// The ground's cell, metres.
+    cell: f64,
+    /// The way to the tool's edge from its base, on its floor (its own frame).
+    facing: [f64; 3],
+}
+
+/// Where a body's load lands when it tips: the middle of the tail's edge, `radius_m` (the
+/// foot of the heap), [`TOOL_DUMP_GAP_M`] and [`TOOL_HEAP_SKIRT_M`] more beyond it, on the
+/// ground. The soil leaves at the tail's edge, falls from its height and piles where it
+/// lands, clear of the body.
+fn heap_beyond(middle: [f64; 3], facing: [f64; 3], radius_m: f64) -> [f64; 2] {
+    let at = TOOL_DUMP_GAP_M + radius_m + TOOL_HEAP_SKIRT_M;
+    [middle[0] + facing[0] * at, middle[2] + facing[2] * at]
+}
+
+/// Where a heap above a tool's walls lands when it goes over the side of the box whose
+/// outward normal is `side` (the body's own frame): the middle of that side, `radius_m` (the
+/// foot of the heap), [`TOOL_DUMP_GAP_M`] and [`TOOL_HEAP_SKIRT_M`] more beyond it, clear of
+/// the wall.
+fn beside_side(
+    pose: &Pose,
+    turn: DQuat,
+    size: [f64; 3],
+    side: [f64; 3],
+    radius_m: f64,
+) -> [f64; 2] {
+    let half = [
+        side[0] * size.first().copied().unwrap_or(0.0) * 0.5,
+        0.0,
+        side[2] * size.get(2).copied().unwrap_or(0.0) * 0.5,
+    ];
+    let face = to_world(pose, half);
+    let out = unit(xz_flat(rotate(turn, side)))
+        .or_else(|| unit(xz_flat(rotate(turn, [0.0, 0.0, -1.0]))))
+        .unwrap_or([0.0, 0.0, -1.0]);
+    let at = TOOL_DUMP_GAP_M + radius_m + TOOL_HEAP_SKIRT_M;
+    [face[0] + out[0] * at, face[2] + out[2] * at]
+}
+
+/// The slump pass round what a tick poured: the heap's disc, grown by
+/// [`TOOL_SETTLE_RING_CELLS`], so what the heap meets on the ground moves with it.
+fn pour_round(centre: [f64; 2], radius_m: f64, cell: f64) -> ([f64; 2], f64) {
+    (centre, radius_m + TOOL_SETTLE_RING_CELLS * cell)
+}
+
+/// The radius of the foot of a heap of `volume_m3` at a slope of `tan`: that of a cone of
+/// the volume, `(3V / (pi tan))^(1/3)`; 0 for nothing.
+fn heap_reach_m(volume_m3: f64, tan: f64) -> f64 {
+    if !(volume_m3 > 0.0 && tan > 0.0 && tan.is_finite()) {
+        return 0.0;
+    }
+    (3.0 * volume_m3 / (std::f64::consts::PI * tan)).pcbrt()
+}
+
+/// The tangent of the angle of repose of the soil `name` as the world knows it.
+fn tan_repose_of(sim: &Sim, name: &str) -> f64 {
+    deg_to_rad(sim.world.soil(name).unwrap_or(Soil::EARTH).repose_deg).ptan()
 }
 
 /// How a point of a body moves with it.

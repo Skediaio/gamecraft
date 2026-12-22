@@ -1578,6 +1578,62 @@ impl World {
         result
     }
 
+    /// Sets `volume_m3` of loose `soil` down as the cone of `radius_m` round `centre`
+    /// `[x, z]`, on the ground's plane: deepest at the centre and nothing at the radius, its
+    /// share of the depth by the share of the radius, over the samples the disc holds, by
+    /// area. A load poured at a point lands so (`docs/design/soil.md`, *Bodies that carry*):
+    /// each tick's share of a heap is laid as that share of the whole heap's cone, whose
+    /// radius is the foot a cone of the whole at the soil's angle of repose has, so the heap
+    /// grows as that cone and stands at its angle; the slump pass stays the one authority on
+    /// slopes. `soil` must be a soil the world knows. An error names the parameter when the
+    /// cone would stand higher than [`SOIL_FILL_MAX_M`] at a sample, when the disc holds no
+    /// sample, or when the layer would pass [`SOIL_SAMPLES_MAX`].
+    pub fn soil_pour_heap(
+        &mut self,
+        centre: [f64; 2],
+        radius_m: f64,
+        volume_m3: f64,
+        soil: &str,
+    ) -> Result<Put, WorldError> {
+        let ctx = Ctx::WORLD;
+        let footprint = Footprint::Disc {
+            center: centre,
+            radius_m,
+            falloff: 0.0,
+        };
+        footprint.validate(ctx, |f| f.to_owned())?;
+        if !self.knows_soil(soil) {
+            return Err(ctx.invalid(
+                "soil",
+                soil,
+                format!(
+                    "it must name a soil the world knows: one of {} or an entry of the \
+                     world's soils{}",
+                    Soil::NAMES.join(", "),
+                    known_list(&self.soils)
+                ),
+            ));
+        }
+        if !(volume_m3.is_finite() && volume_m3 > 0.0 && volume_m3 <= SOIL_VOLUME_MAX_M3) {
+            return Err(ctx.invalid(
+                "volume_m3",
+                volume_m3,
+                format!("it must be a finite number above 0 and at most {SOIL_VOLUME_MAX_M3}"),
+            ));
+        }
+        let Some(terrain) = &self.terrain else {
+            return Err(no_terrain(ctx));
+        };
+        let grid = terrain.grid()?;
+        let mut layer = self.soil.take().unwrap_or_default();
+        let density = self
+            .soil(soil)
+            .map_or(Soil::EARTH.density_kg_m3, |s| s.density_kg_m3);
+        let result = pour_heap(&mut layer, &grid, &footprint, volume_m3, soil, density);
+        self.soil = (!layer.is_empty()).then_some(layer);
+        result
+    }
+
     /// Lowers the ground of the samples `ways` names to the height each gives, a tool's way
     /// (`docs/design/soil.md`, *Tools*): the ground as it stands at a sample is `firm`, the
     /// ground before the soil layer, plus what the layer has it rise, and it is brought down
@@ -1843,6 +1899,73 @@ fn take(
         mass_kg,
         soil: dominant(&by_soil),
         by_soil: by_soil.into_iter().collect(),
+        samples,
+    })
+}
+
+/// [`World::soil_pour_heap`] over `layer`: as [`put`], with the weight of a sample its share
+/// of the radius left: 1 at the centre, 0 at the edge, so the depth is the cone's.
+fn pour_heap(
+    layer: &mut SoilLayer,
+    grid: &Grid,
+    footprint: &Footprint,
+    volume_m3: f64,
+    soil: &str,
+    density_kg_m3: f64,
+) -> Result<Put, WorldError> {
+    let ctx = Ctx::WORLD;
+    let [cx, cz] = footprint.center();
+    let radius = footprint.radius();
+    let mut nodes = nodes_in(layer, grid, footprint, "radius_m", ctx)?;
+    for n in &mut nodes {
+        let (dx, dz) = (grid.x(n.at[0] as usize) - cx, grid.z(n.at[1] as usize) - cz);
+        n.weight *= (1.0 - (dx * dx + dz * dz).sqrt() / radius).max(0.0);
+    }
+    nodes.retain(|n| n.weight > 0.0);
+    let area: f64 = nodes.iter().map(|n| n.area * n.weight).sum();
+    if !(area > 0.0 && area.is_finite()) {
+        return Err(ctx.invalid(
+            "at",
+            format!("[{cx}, {cz}]"),
+            "the centre of the heap over a sample of the terrain",
+        ));
+    }
+    let depth = volume_m3 / area;
+    let depth_max = nodes
+        .iter()
+        .map(|n| (SOIL_FILL_MAX_M - n.fill) / n.weight)
+        .fold(f64::INFINITY, f64::min);
+    if depth > depth_max {
+        let holds = depth_max * area;
+        return Err(ctx.invalid(
+            "volume_m3",
+            volume_m3,
+            format!(
+                "a heap of that volume would stand {depth} m deep at a sample, and at most \
+                 {SOIL_FILL_MAX_M} m of loose soil lies on one; the ground under the shape \
+                 holds {holds} m3 more: spread it wider (spread_m or box_m), or set down less"
+            ),
+        ));
+    }
+    let mut volume = 0.0;
+    let mut apex = 0.0f64;
+    let samples = nodes.len();
+    for n in nodes {
+        let added = depth * n.weight;
+        let fill = n.fill + added;
+        // The soil the sample keeps: what lay there while it is the most, else what came.
+        let kept = match &n.soil {
+            Some(s) if n.fill >= added => Some(s.clone()),
+            _ => Some(soil.to_owned()),
+        };
+        layer.put(SoilSample::new(n.at, n.cut, fill, kept.as_deref()));
+        volume += n.area * added;
+        apex = apex.max(fill);
+    }
+    Ok(Put {
+        volume_m3: volume,
+        mass_kg: volume * density_kg_m3,
+        apex_m: apex,
         samples,
     })
 }

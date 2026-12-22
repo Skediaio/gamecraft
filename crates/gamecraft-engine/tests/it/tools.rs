@@ -141,6 +141,32 @@ fn tool_add_set_and_remove_are_edits_of_the_document() {
         answer["tool"]
     );
 
+    // The walls' height: written where it is set, read back, and gone with a blade.
+    s.run("tool.set", &json!({"entity": CRATE, "kind": "body"}))
+        .unwrap();
+    let answer = s
+        .run("tool.set", &json!({"entity": CRATE, "wall_m": 0.3}))
+        .unwrap();
+    assert!(
+        same(
+            &answer["tool"],
+            &json!({"kind": "body", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "capacity_m3": null, "dump_deg": null, "wall_m": 0.3})
+        ),
+        "{}",
+        answer["tool"]
+    );
+    let tool = crate_tool(&mut s).unwrap();
+    assert_eq!(tool["wall_m"], 0.3, "{tool}");
+    let answer = s
+        .run("tool.set", &json!({"entity": CRATE, "kind": "blade"}))
+        .unwrap();
+    assert!(
+        answer["tool"].get("wall_m").is_none()
+            && crate_tool(&mut s).unwrap().get("wall_m").is_none(),
+        "a blade holds nothing: {}",
+        answer["tool"]
+    );
+
     // Remove; and removing again changes nothing.
     let answer = s.run("tool.remove", &json!({"entity": CRATE})).unwrap();
     assert_eq!(answer, json!({"entity": 1, "removed": true}));
@@ -238,7 +264,26 @@ fn bad_parameters_are_refused_by_name() {
         &mut s,
         "tool.set",
         json!({"entity": CRATE}),
-        &["give `edge`, `kind`, `capacity_m3` or `dump_deg`"],
+        &["give `edge`, `kind`, `capacity_m3`, `dump_deg` or `wall_m`"],
+    );
+    // The walls' height: above 0, at most the largest, and none for a blade.
+    refuse(
+        &mut s,
+        "tool.add",
+        json!({"entity": CRATE, "edge": edge(), "wall_m": 0}),
+        &["`wall_m` is 0", "nearest is"],
+    );
+    refuse(
+        &mut s,
+        "tool.add",
+        json!({"entity": CRATE, "edge": edge(), "wall_m": 25}),
+        &["`wall_m` is 25", "nearest is 20"],
+    );
+    refuse(
+        &mut s,
+        "tool.add",
+        json!({"entity": CRATE, "edge": edge(), "kind": "blade", "wall_m": 0.5}),
+        &["`wall_m` is for a bucket"],
     );
 }
 
@@ -278,11 +323,36 @@ fn tool_inspect_and_sim_state_read_what_the_simulation_makes_of_a_tool() {
         "carried_m3",
         "pushed_m3",
         "dumped_m3",
+        "spilled_m3",
         "load_m3",
         "capacity_m3",
+        "struck_m3",
+        "wall_m",
+        "slope_deg",
+        "presses_on",
     ] {
         assert!(read.get(field).is_some(), "{field}: {read}");
     }
+    assert_eq!(read["spilled_m3"], 0.0);
+    assert_eq!(read["slope_deg"], 0.0);
+    assert_eq!(read["struck_m3"], 1.0);
+    // The walls stand as high as they hold the capacity level: over the crate's footprint.
+    let footprint = example()
+        .document()
+        .entity(EntityId(1))
+        .unwrap()
+        .shape()
+        .unwrap()
+        .size;
+    assert!(
+        (read["wall_m"].as_f64().unwrap() - 1.0 / (footprint[0] * footprint[2])).abs() < 1e-12,
+        "{}",
+        read["wall_m"]
+    );
+    assert_eq!(
+        read["presses_on"], "",
+        "a level tool presses on nothing: {read}"
+    );
     assert_eq!(read["entity"], 1);
     assert_eq!(read["kind"], "bucket");
     assert_eq!(read["capacity_m3"], 1.0);
@@ -337,7 +407,10 @@ fn the_catalog_documents_the_tool() {
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert_eq!(fields, ["kind", "edge", "capacity_m3", "dump_deg"]);
+    assert_eq!(
+        fields,
+        ["kind", "edge", "capacity_m3", "dump_deg", "wall_m"]
+    );
     let examples = tool["examples"].as_array().unwrap();
     assert_eq!(examples.len(), 2);
     assert!(
@@ -472,6 +545,15 @@ fn a_body_is_a_tool_that_carries_and_tips() {
     assert_eq!(read["depth_m"], 0.0);
     assert_eq!(read["capacity_n"], Value::Null);
     assert!(read.get("received_m3").is_none(), "{read}");
+    // A body's walls: 1 m³ over the crate's footprint; a level body presses on nothing.
+    assert_eq!(read["struck_m3"], 1.0);
+    assert!(
+        read["wall_m"].as_f64().is_some_and(|wall| wall > 0.0),
+        "{read}"
+    );
+    assert_eq!(read["spilled_m3"], 0.0);
+    assert_eq!(read["slope_deg"], 0.0);
+    assert_eq!(read["presses_on"], "");
     s.run("sim.step", &json!({"ticks": 5})).unwrap();
     let read = s.run("tool.inspect", &json!({"entity": CRATE})).unwrap();
     let state = s.run("sim.state", &json!({})).unwrap();
