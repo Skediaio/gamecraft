@@ -292,7 +292,10 @@ fn a_rule_parks_the_vehicle_its_driver_sits_down_in() {
     );
     s.run("sim.step", &json!({"ticks": 2})).unwrap();
     let state = run(&mut s, "sim.state", json!({"hash": false}));
-    let errors = state["trigger_errors"].as_array().cloned().unwrap_or_default();
+    let errors = state["trigger_errors"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert!(errors.is_empty(), "{state}");
     assert_eq!(
         inspect(&mut s, "Car")["parking_brake"],
