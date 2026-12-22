@@ -47,6 +47,7 @@ mod fracture;
 mod fragmentation;
 mod game_master;
 mod glow;
+mod gm_sight_cost;
 mod graph_cmds;
 mod ground;
 mod healing;

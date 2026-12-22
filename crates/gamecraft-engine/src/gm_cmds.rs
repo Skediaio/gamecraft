@@ -561,18 +561,15 @@ fn thing_kind(e: &Entity) -> Option<&'static str> {
 }
 
 fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
-    let built;
+    // While nothing plays, the document as the simulation sees it, with its plants hiding as
+    // they do while playing: the session keeps one simulation of the document from question to
+    // question, built again when the document changed (`Session::perception_world`).
+    let kept;
     let sim = match session.live() {
         Some(sim) => sim,
         None => {
-            // The plants hide in the document as they do while playing.
-            built = Sim::with_plants(
-                session.document().clone(),
-                session.document_ground_shared(),
-                session.plant_species(),
-            )
-            .map_err(failed)?;
-            &built
+            kept = session.perception_world()?;
+            kept.as_ref()
         }
     };
     let world = sim.world();

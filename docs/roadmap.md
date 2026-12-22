@@ -834,8 +834,19 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    and gathered for those), and the same state to the bit as a whole take-over. On that town:
    `entity.set` 0.82 to 0.10 s, `entity.add` 0.70 to 0.09 s, `entity.remove` 1.32 to
    0.12 s. Open: the static hash still reads the whole text (54 ms of 43.9 MB
-   there: FNV-1a over it; an incremental hash moves every pinned hash), `gm.sight` while
-   editing starts a simulation of the document for one answer, and the index's own build.
+   there: FNV-1a over it; an incremental hash moves every pinned hash), ~~`gm.sight` while
+   editing starts a simulation of the document for one answer~~ (done 2026-12-21, the next
+   paragraph), and the index's own build.
+   **A question while editing builds one simulation between two changes** (done 2026-12-21,
+   `decisions.md`): `gm.sight` reads the simulation's own perception, and while editing it
+   built a simulation of the whole document for every question. The session now keeps one
+   for the game master's questions (`Session::perception_world`), built by the first and let
+   go by every edit, undo, redo, hand-over of the host and the start of a run; it is never
+   stepped, so every answer is the one a build per question gave. Counted on the town of
+   `tick_walks.rs` (300 337 entities; `gm_sight_cost.rs`): ten questions built ten
+   simulations and walked the world 390 times (39 a question); now one build and 57 walks
+   (2 a question after the first). In an optimized build on the build server, one sitting:
+   2.5 s a question to 52 ms, the first keeping its build (2.6 s).
 9. ~~**Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.~~
    Done 2026-11-26: VisionCraft's shadow filter (`Quality::shadow_filter`, pinned rev
    `41e92ca`): low and medium filter with 4 taps as before, high with 16 taps over 3 cm in the
