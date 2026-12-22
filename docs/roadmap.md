@@ -3023,6 +3023,16 @@ Later examples, each for what the first five do not test (the order follows the 
        few centimetres and the volume kept every tick. Not yet: a solid bucket's collider on cells
        wider than it (the scene's bucket meets nothing), and ground cut from under a resting body is
        not limited as rising ground is.
+       **The pit's ring road is climbed** (2026-12-21, `gamecraft-sim`'s `ramp_climb` test, from
+       the pack's numbers): the dumper, empty and laden with 12 m3, drives a 1 in 12 ramp of
+       80 m under `ai.drive` on firm gravel and on loose soil and stops at the top within its
+       time bound (the way over the speed of the order, plus three times the work over the
+       rated power: 37 s empty, 64.8 s laden; it takes 30 to 54 s). Two engine causes stood in
+       the way and are fixed: a tyre resting on the ground read the seams of flat ground as
+       tilts (`design/vehicle-dynamics.md`, step 1), which cost the laden dumper its pull on
+       loose soil, and the order planned its stop with more brake than a laden dumper has
+       (`design/ai.md`, *Driving*). On the pack's tyres the rut of the loose ramp takes 11 kN of
+       the 36 kN its first gear pulls; let down from 250 to 120 kPa it takes 3.5 kN.
     3. ~~**Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil
        behaves.~~ Done 2026-12-20 (`design/run-water.md`): a layer of storage cells over the

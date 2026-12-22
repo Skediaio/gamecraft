@@ -35,6 +35,15 @@ pub const DRIVE_STOP_SHORT_M: f64 = 0.5;
 pub const DRIVE_THROTTLE_PER_MPS: f64 = 0.3;
 /// Full brake when this much above the speed it wants, metres per second.
 pub const DRIVE_BRAKE_PER_MPS: f64 = 0.25;
+/// What a vehicle's brakes must manage at full brake for [`DRIVE_BRAKE_MPS2`] to be its
+/// stop's plan under the law above ([`DRIVE_THROTTLE_PER_MPS`], [`DRIVE_BRAKE_PER_MPS`]):
+/// twice as much. The brake is asked for in proportion to the speed's error, so a vehicle
+/// follows the stop's curve a metre a second or two too fast and needs more brake than the
+/// plan to close that. A vehicle that brakes with less is planned at half of what it has and
+/// braked in proportion to that ([`drive_ask`]); found on a laden 30 t dumper, whose order
+/// let it roll 3 m past its point and then had it turn round and come back at speed, time
+/// after time (2026-12-21).
+pub const DRIVE_BRAKE_NEEDED_MPS2: f64 = 2.0 * DRIVE_BRAKE_MPS2;
 /// The look-ahead distance is at least this, metres: shorter looks oscillate.
 pub const DRIVE_LOOKAHEAD_MIN_M: f64 = 4.0;
 /// ... and as many seconds of travel at the speed it goes ([`DRIVE_LOOKAHEAD_MIN_M`] wins
@@ -70,7 +79,10 @@ pub struct DriveOrder {
 /// What the controller asks of a vehicle whose base is at `position`, facing `yaw_deg`, going
 /// `goes_mps`, to reach `to` at `speed_mps`: the steering by pure pursuit, and the throttle
 /// or brake towards the speed it wants there. `wheelbase_m` is the bicycle model's wheelbase
-/// and `max_steer_rad` the steering wheels' lock.
+/// and `max_steer_rad` the steering wheels' lock. `brake_mps2` is what its brakes can do now
+/// at full brake ([`crate::physics::Physics::braking_mps2`]); what is not a number below
+/// [`DRIVE_BRAKE_NEEDED_MPS2`] (also infinite: unknown) brakes by the tuned law.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn drive_ask(
     position: [f64; 3],
     yaw_deg: f64,
@@ -79,6 +91,7 @@ pub(crate) fn drive_ask(
     to: [f64; 2],
     wheelbase_m: f64,
     max_steer_rad: f64,
+    brake_mps2: f64,
 ) -> VehicleInput {
     let [x, _, z] = position;
     let forward = yaw_forward(yaw_deg);
@@ -122,13 +135,32 @@ pub(crate) fn drive_ask(
     } else {
         (distance - DRIVE_STOP_SHORT_M).max(0.0)
     };
-    let by_stop = (2.0 * DRIVE_BRAKE_MPS2 * remaining).sqrt();
+    // What the stop is planned at: the comfortable deceleration for a vehicle whose brakes
+    // manage twice it; for one that brakes less, half of what it has, a curve it can follow
+    // with the lag the brake's gain leaves. And that gain: full brake at the speed's error
+    // that lag is on that curve, which is more brake per metre a second the less it has
+    // (the tuned one is what a vehicle braking with exactly the needed leaves). A vehicle
+    // without brakes is planned at a standstill and braked whole.
+    let short = brake_mps2 < DRIVE_BRAKE_NEEDED_MPS2;
+    let plan_mps2 = if short {
+        (0.5 * brake_mps2).max(0.0)
+    } else {
+        DRIVE_BRAKE_MPS2
+    };
+    let brake_per_mps = if short && brake_mps2 > 0.0 {
+        (DRIVE_BRAKE_MPS2 / brake_mps2).max(DRIVE_BRAKE_PER_MPS)
+    } else if short {
+        f64::MAX
+    } else {
+        DRIVE_BRAKE_PER_MPS
+    };
+    let by_stop = (2.0 * plan_mps2 * remaining).sqrt();
     let wanted = speed_mps.min(by_turn).min(by_stop);
     let error = wanted - goes_mps;
     let (throttle, brake) = if error >= 0.0 {
         ((error * DRIVE_THROTTLE_PER_MPS).clamp(0.0, 1.0), 0.0)
     } else {
-        (0.0, (-error * DRIVE_BRAKE_PER_MPS).clamp(0.0, 1.0))
+        (0.0, (-error * brake_per_mps).clamp(0.0, 1.0))
     };
     VehicleInput {
         throttle,
@@ -307,6 +339,7 @@ impl Sim {
                     drive.to,
                     wheelbase,
                     max_steer,
+                    self.physics.braking_mps2(seated.vehicle),
                 )
             };
             let input = self.inputs.entry(id).or_insert_with(|| Input {
@@ -358,6 +391,7 @@ mod tests {
             [0.0, 0.0],
             wheelbase_m,
             max_steer_rad,
+            f64::INFINITY,
         );
         assert!(short.throttle > 0.0 && short.brake == 0.0, "{short:?}");
         // 0.9 m past it, within the 2 m of the arrival: the same car brakes to a standstill.
@@ -369,6 +403,7 @@ mod tests {
             [0.0, 0.0],
             wheelbase_m,
             max_steer_rad,
+            f64::INFINITY,
         );
         assert!(past.throttle == 0.0 && past.brake > 0.1, "{past:?}");
         // Out of the arrival's reach, 3 m past it: it turns round and comes back.
@@ -380,8 +415,137 @@ mod tests {
             [0.0, 0.0],
             wheelbase_m,
             max_steer_rad,
+            f64::INFINITY,
         );
         assert!(far.throttle > 0.0 && far.brake == 0.0, "{far:?}");
         assert!(far.steer > 0.5, "{far:?}");
+    }
+
+    /// Brings a vehicle that brakes with `brake_mps2` at full brake and speeds up at 2 m/s²
+    /// at full throttle from `speed_mps`, `ahead_m` before its point and facing it, to where
+    /// the order ends: tick by tick as the controller asks, as the simulation ends an order
+    /// (within its tolerance at 0.5 m/s or slower the brake stays on). Metres from the point,
+    /// negative past it.
+    fn stops_at(brake_mps2: f64, speed_mps: f64, ahead_m: f64) -> f64 {
+        let wheelbase_m = 2.6;
+        let max_steer_rad = deg_to_rad(45.0);
+        let mut z = ahead_m;
+        let mut goes = speed_mps;
+        let mut arrived = false;
+        for _ in 0..60 * 120 {
+            let ask = if arrived {
+                VehicleInput {
+                    brake: 1.0,
+                    ..VehicleInput::ZERO
+                }
+            } else {
+                drive_ask(
+                    [0.0, 0.0, z],
+                    0.0,
+                    goes,
+                    DRIVE_SPEED_DEFAULT_MPS,
+                    [0.0, 0.0],
+                    wheelbase_m,
+                    max_steer_rad,
+                    brake_mps2,
+                )
+            };
+            let by = (-brake_mps2 * ask.brake + 2.0 * ask.throttle) * crate::DT;
+            goes = (goes + by).max(0.0);
+            z -= goes * crate::DT;
+            if !arrived && z.abs() <= DRIVE_ARRIVE_M && goes <= DRIVE_STOP_MPS {
+                arrived = true;
+            }
+            if goes == 0.0 {
+                break;
+            }
+        }
+        z
+    }
+
+    #[test]
+    fn a_vehicle_that_brakes_weakly_stops_within_reach_of_its_point() {
+        // A 30 t machine whose brakes stop it at 1.7 m/s², and a half-loaded one at 3 m/s²:
+        // from 2 m/s, 3 m/s and 5 m/s the order brings both within its tolerance, on either
+        // side of its point.
+        for brake_mps2 in [1.0, 1.7, 3.0, 3.9] {
+            for speed_mps in [2.0, 3.0, 5.0] {
+                let at = stops_at(brake_mps2, speed_mps, 40.0);
+                assert!(
+                    at.abs() <= DRIVE_ARRIVE_M,
+                    "braking at {brake_mps2} m/s² from {speed_mps} m/s it stopped at {at} m"
+                );
+            }
+        }
+        // Told a sixth more than it has (the estimate of a moment, or a nose dive unloading a
+        // tyre), it still stops within reach.
+        for (has, told) in [(1.7, 2.0), (3.0, 3.5)] {
+            let mut z = 40.0;
+            let mut goes = 3.0;
+            let mut arrived = false;
+            for _ in 0..60 * 120 {
+                let ask = if arrived {
+                    VehicleInput {
+                        brake: 1.0,
+                        ..VehicleInput::ZERO
+                    }
+                } else {
+                    drive_ask(
+                        [0.0, 0.0, z],
+                        0.0,
+                        goes,
+                        DRIVE_SPEED_DEFAULT_MPS,
+                        [0.0, 0.0],
+                        2.6,
+                        deg_to_rad(45.0),
+                        told,
+                    )
+                };
+                goes = (goes + (-has * ask.brake + 2.0 * ask.throttle) * crate::DT).max(0.0);
+                z -= goes * crate::DT;
+                arrived |= z.abs() <= DRIVE_ARRIVE_M && goes <= DRIVE_STOP_MPS;
+                if goes == 0.0 {
+                    break;
+                }
+            }
+            assert!(
+                z.abs() <= DRIVE_ARRIVE_M,
+                "braking at {has} m/s², told {told}, it stopped at {z} m"
+            );
+        }
+    }
+
+    #[test]
+    fn a_vehicle_that_brakes_enough_is_asked_as_it_always_was() {
+        // 10 m before its point at 8 m/s: the stop's curve wants 6.16 m/s, and the brake is
+        // 0.25 per metre a second over it, for exactly enough brake, for 40 m/s² and for one
+        // unknown.
+        for brake_mps2 in [DRIVE_BRAKE_NEEDED_MPS2, 40.0, f64::INFINITY] {
+            let ask = drive_ask(
+                [0.0, 0.0, 10.0],
+                0.0,
+                8.0,
+                DRIVE_SPEED_DEFAULT_MPS,
+                [0.0, 0.0],
+                2.6,
+                deg_to_rad(45.0),
+                brake_mps2,
+            );
+            let wanted = (2.0 * DRIVE_BRAKE_MPS2 * (10.0 - DRIVE_STOP_SHORT_M)).sqrt();
+            assert!((ask.brake - (8.0 - wanted) * DRIVE_BRAKE_PER_MPS).abs() < 1e-12);
+            assert_eq!((ask.throttle, ask.steer), (0.0, 0.0));
+        }
+        // A vehicle without brakes is planned at a standstill, and braked whole.
+        let ask = drive_ask(
+            [0.0, 0.0, 40.0],
+            0.0,
+            2.0,
+            DRIVE_SPEED_DEFAULT_MPS,
+            [0.0, 0.0],
+            2.6,
+            deg_to_rad(45.0),
+            0.0,
+        );
+        assert_eq!((ask.throttle, ask.brake), (0.0, 1.0));
     }
 }

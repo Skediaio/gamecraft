@@ -12203,3 +12203,52 @@ is an event, a field and a sentence, never a silent difference), rule 11 (the te
 red are kept and green: `a_record_that_came_in_a_frame_the_barrier_held_...` and
 `long_runs_over_lossy_links_end_on_one_hash`), rule 18 (the window is not widened: the work
 of a frame is counted, not its wall-clock time).
+
+### 2026-12-21: A tyre that rests on the ground reads the face under its centre, and an order that drives plans its stop with the brake the vehicle has
+
+A Spoilbank engine check (`gamecraft-sim`'s `ramp_climb`: the pack's dumper, empty and laden,
+up a 1 in 12 ramp of 80 m under `ai.drive`, on firm gravel and on loose soil) found the laden
+dumper stopped on the loose ramp. The pack's numbers did not explain it; two engine causes
+did.
+
+- **The face under the centre.** A wheel with a tyre is cast as its cylinder. Once it rests
+  on the ground the cast starts inside it, and the library answers with the contact of its
+  manifold: for a tyre squashed by a third of its radius the tread meets several triangles of a
+  height field at once, and the normal is that of an edge or a vertex between two of them. On
+  flat ground a wheel read `n_z` of -0.17 to +0.28 (16 degrees) on 79 of 360 ticks, its load
+  fell from 106 to 75 kN and its pull swung by 30 kN each way. Now, when the cast starts
+  penetrating, `physics.rs` casts a ray from the mount down the strut into the collider the
+  cylinder met and takes that face's point and normal (`face_under`,
+  `RESTING_TYRE_FACE_MIN_COS`): a ray meets a triangle inside it. The cast's normal stands
+  where the two lie more than 30 degrees apart (an edge or a wall the centre is not over),
+  when the ray meets nothing, and where the two lie within half a degree of each other: the
+  cast read that face, the library's normal of it a few parts in a hundred million off, and
+  keeps it to the bit. Taken whenever it lay within the 30 degrees, the face moved the
+  golden hashes of the `suspension` scene to the bit, a car whose tyres squash 4 cm. The
+  tyre-less wheel's ray did the same already (a ray back up out of what it starts in).
+- **What it changed.** The laden dumper climbs the loose ramp on the pack's own tyres: the
+  rut's mean on the ramp fell from 16.1 to 11.2 kN and its sinkage is Bekker's depth within 3
+  per cent (7.8 cm against 7.6). No pin moves: the 1006 other tests of `gamecraft-sim`,
+  the 106 scenes of `gamecraft-wasmcheck` and `cargo xtask wasm-hash` are as they were.
+- **The stop's plan.** `ai.drive` plans a stop at 2 m/s^2 from `2 x speed^2 / distance` and
+  asks for brake in proportion to the speed's error, which needs about twice that at full
+  brake. A laden 30 t dumper brakes at 1.7 m/s^2: its order let it roll 3 m past its point,
+  turn round and come back at speed, time after time. `drive_ask` now takes what the brakes
+  can give (`Physics::braking_mps2`); below `DRIVE_BRAKE_NEEDED_MPS2` the plan is half of it
+  and the brake's gain `DRIVE_BRAKE_MPS2 / brake`. A vehicle with enough brake is asked
+  exactly as before (unit test), so no pin moved.
+- **Left as it is, with the numbers.** (1) A vehicle's model takes the chassis body's mass
+  for its own, so a load that rides on a jointed body is not in the copy that steps the
+  struts: on the laden dumper the struts settle 28 kN under what the tyres press, the same at
+  250 and at 120 kPa, and the body is in equilibrium all the same. (2) On tyres let down to
+  120 kPa the laden dumper loses 9 of the 28 kN its wheels pull with on the flat, with no
+  contact in the world (both colliders off: the same), its struts carrying 270 kN of its 294:
+  cause not found in the time of the check; it does not keep it from the top (57.6 s within
+  the 64.8 s bound). (3) `resist` scales the rolling resistance with the chassis body's mass,
+  not with the weight on the tyres: 2.1 kN for the laden dumper where 5.9 would be right.
+
+Why: rule 3 (the state hash is the oracle: a change in the physics is taken only with its
+test and its pins accounted for), rule 11 (a red test before each fix: the seam normals were
+0.2785 before `face_under` and 0 after; the laden dumper stopped 66 m from its goal before and
+arrives at 53.5 s after), rule 16 (the mechanism is general: any tyre on any collider, any
+vehicle under `ai.drive`).

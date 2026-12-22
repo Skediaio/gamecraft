@@ -869,7 +869,11 @@ natively and in wasm):
 - The throttle holds the speed: the error to the speed wanted (0 below 0.5 m/s of it), times
   0.3 per m/s, plus a share of the brakes at 0.25 per m/s when it goes too fast; the brakes
   also come on towards the point (a stop from `2 x speed^2 / distance` away, at 2 m/s^2) so that
-  it arrives at a walking pace.
+  it arrives at a walking pace. The stop is planned at what the vehicle's brakes can give now
+  (`braking_mps2`): one that brakes with less than twice the plan, a laden 30 t dumper on
+  gravel at 1.7 m/s^2, is planned at half of what it has and braked in proportion to that, and
+  so stops within reach of its point; planned at the 2 it has not, it rolled 3 m past, turned
+  round and came back at speed, time after time (2026-12-21).
 - The order is **over** (`arrived`) within 2 m of the point at 0.5 m/s or slower, and **given
   up** (`gave_up`) when 30 s passed without coming nearer than before. Both stay in the order,
   and the simulation drops the order: the vehicle keeps the last input it was given until

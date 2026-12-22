@@ -2428,6 +2428,15 @@ fn compact(body: &mut RigidBody, stands: &[Option<SoftStand>], tick: &mut Vehicl
     }
 }
 
+/// How far the face a resting tyre's centre hangs over may lie from the normal its cast
+/// gave for the cast to be reading a seam of the ground instead of an edge: 30 degrees.
+const RESTING_TYRE_FACE_MIN_COS: f64 = 0.866_025_4;
+/// ... and how close, for the cast to be reading that same face already: half a degree. The
+/// library's own normal of a face is up to a few parts in a hundred million off, and a tyre
+/// whose cast is right keeps its plane to the bit, so a world where no tyre squashes deep
+/// keeps its hashes.
+const RESTING_TYRE_FACE_SAME_COS: f64 = 0.999_962;
+
 /// The wheels' casts, as the step left the world: for each wheel its frame in the world,
 /// the plane its cast met and the collider of it (`None` in the air), and where its cast
 /// ended. A wheel without a tyre is a ray from its mount, as long as its spring at rest and
@@ -2510,12 +2519,32 @@ fn cast_wheels(
                 queries
                     .cast_shape(&at, axis * sweep, &*shape, options)
                     .map(|(collider, hit)| {
-                        let witness = [hit.witness1.x, hit.witness1.y, hit.witness1.z];
-                        let witness = witness
+                        let touched = [hit.witness1.x, hit.witness1.y, hit.witness1.z];
+                        let mut normal = hit.normal1;
+                        let mut witness = touched
                             .iter()
                             .all(|c| c.is_finite())
                             .then_some(hit.witness1);
-                        (collider, hit.time_of_impact * sweep, hit.normal1, witness)
+                        // A tyre that already rests on the ground meets it with the whole of its
+                        // tread near its rim, over several triangles at once, and the cast
+                        // answers with the normal of an edge or a vertex between two of them: on
+                        // flat ground a tilt of degrees, to one side at one tick and to the
+                        // other at the next, and a wheel that loses and regains its load each
+                        // time (`tests/it/ramp_climb.rs`). A ray down the strut, through the
+                        // wheel's centre, meets a triangle inside it and reads its face.
+                        if hit.time_of_impact == 0.0
+                            && let Some((point, face)) = face_under(
+                                queries.colliders.get(collider),
+                                frame.mount,
+                                axis,
+                                sweep + wheel.radius_m,
+                                normal,
+                            )
+                        {
+                            normal = face;
+                            witness = Some(point);
+                        }
+                        (collider, hit.time_of_impact * sweep, normal, witness)
                     })
             }
         };
@@ -2552,6 +2581,38 @@ fn cast_wheels(
         });
         planes.push(met);
     }
+}
+
+/// The face of the ground a resting tyre's centre hangs over: a ray from the mount down the
+/// strut, as far as the cylinder's sweep and its radius, into the collider the cylinder met;
+/// where it lands and the normal of the face it lands on. `None` when the ray meets nothing
+/// (the mount is under the ground, or the ground the cylinder met is not under the strut),
+/// or when that face lies further from the normal the cast gave than
+/// [`RESTING_TYRE_FACE_MIN_COS`]: an edge or a wall the centre is not over, which the ray
+/// does not see, and the cast's answer stands for. Also `None` when the two lie within
+/// [`RESTING_TYRE_FACE_SAME_COS`] of each other: the cast read that face, and keeps it.
+fn face_under(
+    collider: Option<&Collider>,
+    mount: [f64; 3],
+    axis: Vector,
+    length: f64,
+    cast_normal: Vector,
+) -> Option<(Vector, Vector)> {
+    let collider = collider?;
+    let ray = Ray::new(vector(mount), axis);
+    let hit = collider
+        .shape()
+        .cast_ray_and_get_normal(collider.position(), &ray, length, false)?;
+    let normal = hit.normal;
+    let same = normal.dot(cast_normal);
+    if !(normal.x.is_finite() && normal.y.is_finite() && normal.z.is_finite())
+        || !(hit.time_of_impact.is_finite() && hit.time_of_impact >= 0.0)
+        || same < RESTING_TYRE_FACE_MIN_COS
+        || same > RESTING_TYRE_FACE_SAME_COS
+    {
+        return None;
+    }
+    Some((vector(mount) + axis * hit.time_of_impact, normal))
 }
 
 /// A library vector as an array.
@@ -3488,6 +3549,104 @@ impl Physics {
         let centre = body.center_of_mass();
         let centre = [centre.x, centre.y, centre.z];
         Ok((mass, centre))
+    }
+
+    /// What the brakes of the vehicle `id` can do now, metres per second squared at full
+    /// brake: over every wheel that stood on something in its last step, the lesser of its
+    /// brake's force at its tyre and of what its tyre may hold where it stands (its load, the
+    /// share the surface under it leaves of its grip, the soil's strength on soft ground),
+    /// over the mass they stop ([`Physics::stopped_mass_kg`]). A wheel in the air brakes
+    /// nothing; a vehicle that has not stepped yet is read from its data alone, every wheel
+    /// counted and nothing capping it. Infinite, more than any stop asks, for what is no
+    /// vehicle here or weighs nothing.
+    pub(crate) fn braking_mps2(&self, id: EntityId) -> f64 {
+        let Some(vehicle) = self.vehicles.get(&id) else {
+            return f64::INFINITY;
+        };
+        let spec = &vehicle.spec;
+        let count = spec.wheels.len();
+        let mass_kg = self.stopped_mass_kg(vehicle.chassis);
+        if count == 0 || !(mass_kg.is_finite() && mass_kg > 0.0) {
+            return f64::INFINITY;
+        }
+        let stepped = vehicle.ticks.len() == count;
+        let steers: Vec<bool> = spec.wheels.iter().map(|wheel| wheel.steer).collect();
+        let named = spec
+            .brakes
+            .as_ref()
+            .map(|brakes| brakes.front_over(&steers));
+        let front = named.as_deref().unwrap_or(&[]);
+        let mut force_n = 0.0;
+        for (index, wheel) in spec.wheels.iter().enumerate() {
+            let tick = vehicle.ticks.get(index);
+            if stepped && tick.is_none_or(|tick| !tick.contact) {
+                continue;
+            }
+            let by_brake_n = match &spec.brakes {
+                Some(brakes) if wheel.radius > 0.0 => {
+                    brakes.torque_at(index, count, front) / wheel.radius
+                }
+                Some(_) => 0.0,
+                None => spec.brake_force_n / count as f64,
+            };
+            let mut hold_n = by_brake_n;
+            if stepped
+                && let (Some(tick), Some(model)) = (tick, vehicle.model.wheels.get(index))
+                && model.grip.reference_load_n > 0.0
+                && tick.tyre_peak_force_n.is_finite()
+                && tick.tyre_peak_force_n > 0.0
+            {
+                let load_n = tick.tyre_peak_force_n;
+                let surface = vehicle
+                    .surfaces
+                    .get(index)
+                    .and_then(|on| on.as_ref())
+                    .map_or(1.0, |(_, share)| *share);
+                let friction = model.grip.friction(load_n) * surface;
+                let friction = tick
+                    .soil_friction
+                    .map_or(friction, |soil| friction.min(soil));
+                hold_n = hold_n.min(friction * load_n);
+            }
+            if hold_n.is_finite() && hold_n > 0.0 {
+                force_n += hold_n;
+            }
+        }
+        force_n / mass_kg
+    }
+
+    /// The mass the brakes of the body `chassis` stop, kilograms: its own with all it
+    /// carries, and that of every dynamic body a joint holds to it, along the joints, as far
+    /// as [`gamecraft_world::limits::ACTUATOR_CHAIN_MAX`] joints away (a bed that hinges on a
+    /// machine, what it carries, a trailer). Each once, summed in id order of the entities:
+    /// the same bits on every run.
+    fn stopped_mass_kg(&self, chassis: RigidBodyHandle) -> f64 {
+        let mut joined = HashSet::from([chassis]);
+        for _ in 0..gamecraft_world::limits::ACTUATOR_CHAIN_MAX {
+            let mut more = HashSet::new();
+            for (_, joint) in self.world.impulse_joints.iter() {
+                let (a, b) = (joint.body1(), joint.body2());
+                if joined.contains(&a) && !joined.contains(&b) {
+                    more.insert(b);
+                } else if joined.contains(&b) && !joined.contains(&a) {
+                    more.insert(a);
+                }
+            }
+            if more.is_empty() {
+                break;
+            }
+            joined.extend(more);
+        }
+        let mut mass_kg = 0.0;
+        for handle in self.bodies.values() {
+            if joined.contains(handle)
+                && let Some(body) = self.world.bodies.get(*handle)
+                && body.is_dynamic()
+            {
+                mass_kg += body.mass();
+            }
+        }
+        mass_kg
     }
 
     /// Moves the centre of mass of the dynamic body of entity `id` by `offset_m`, metres along
