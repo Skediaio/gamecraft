@@ -70,6 +70,7 @@ fn mount(traverse: Option<[f64; 2]>) -> RingMount {
         cradle: "cradle".into(),
         trunnion: TRUNNION,
         muzzle: MUZZLE,
+        ring_axis: None,
         launcher: gun(),
         traverse,
         elevation: [-10.0, 60.0],

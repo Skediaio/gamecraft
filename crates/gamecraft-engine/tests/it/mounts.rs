@@ -61,7 +61,12 @@ fn seats(mount: Option<Value>) -> Value {
 /// a gunner's that has the mount `mount`; a character beside each seat; and `Target`, 100 m
 /// ahead of the car.
 fn car_world(mount: Option<Value>) -> Session {
-    let mut s = Session::new(World::new("mounts", 11));
+    car_world_in(World::new("mounts", 11), mount)
+}
+
+/// [`car_world`] over `world` (its ammunition catalog, say).
+fn car_world_in(world: World, mount: Option<Value>) -> Session {
+    let mut s = Session::new(world);
     let mut run = |c: &str, p: Value| s.run(c, &p).unwrap();
     run(
         "terrain.set",
@@ -531,4 +536,143 @@ fn the_journal_records_aiming_and_replays_to_the_same_hash() {
     assert_eq!(replay.divergence, None);
     assert_eq!(replay.hash, end);
     let _ = a;
+}
+
+/// A world of [`car_world`] with a rifleman beside the gunner's seat who holds a rifle (an
+/// item in the `held` slot of his container, 30 rounds of `ball_a` in its well), as every
+/// kitted character of a game does.
+fn with_rifleman() -> Session {
+    let mut world = World::new("mounts", 11);
+    world.set_ammo_catalog(vec![
+        serde_json::from_value(json!({
+            "id": "ball_a", "name": "ball_a", "calibre": "standard", "muzzle_velocity_mps": 800.0,
+            "mass_kg": 0.01, "ballistic_coefficient": 200.0
+        }))
+        .unwrap(),
+    ]);
+    let mut s = car_world_in(world, Some(ring(json!(null))));
+    let mut run = |c: &str, p: Value| s.run(c, &p).unwrap_or_else(|e| panic!("{c} {p}: {e}"));
+    run(
+        "prefab.add",
+        json!({"id": "mag_a", "name": "Magazine A", "components": [
+            {"type": "item", "mass_kg": 0.1, "volume_l": 0.25, "tags": ["magazine", "mag.a"]},
+            {"type": "magazine", "capacity": 30, "rounds": [{"ammo": "ball_a", "n": 30}]}]}),
+    );
+    run(
+        "prefab.add",
+        json!({"id": "rifle_a", "name": "Rifle A", "components": [
+            {"type": "item", "mass_kg": 3.7, "volume_l": 4.5, "tags": ["weapon", "weapon.long"]},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "dispersion_mrad": 0, "rate_s": 0.1,
+             "reload_s": 1.0, "ballistic_coefficient": 200.0, "fire_modes": ["auto"]},
+            {"type": "container", "slots": [
+                {"name": "well", "accepts": {"all": ["mag.a"]}, "max_count": 1, "hidden": true}]}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Rifleman", "at": [1.6, 101.0], "components": [
+            {"type": "character"},
+            {"type": "container", "held": "primary", "slots": [
+                {"name": "primary", "weapon_key": 1, "accepts": {"all": ["weapon.long"]},
+                 "max_count": 1}]}]}),
+    );
+    let rifle = run(
+        "inventory.spawn",
+        json!({"prefab": "rifle_a", "into": {"container": "Rifleman", "slot": "primary"}}),
+    )["id"]
+        .clone();
+    run(
+        "inventory.spawn",
+        json!({"prefab": "mag_a", "into": {"container": rifle, "slot": "well"}}),
+    );
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 30})).unwrap();
+    s
+}
+
+/// The rifleman as `sim.state` lists him.
+fn rifleman(s: &mut Session) -> Value {
+    let state = s.run("sim.state", &json!({})).unwrap();
+    state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Rifleman")
+        .cloned()
+        .unwrap_or_else(|| panic!("no rifleman in {state}"))
+}
+
+/// The shots of a step's answer that fired: (who, which round).
+fn fired(step: &Value) -> Vec<(Value, String)> {
+    step["shots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["shot"] == json!(["fire"]))
+        .map(|s| (s["entity"].clone(), s["round"].as_str().unwrap_or("").to_owned()))
+        .collect()
+}
+
+/// Request 110: a gunner with a rifle in his hands serves the mount. Seated, `fire` fires the
+/// mount (its magazine counts down, one shot a press, its own round) and never the rifle,
+/// which is down while he sits there; `sim.state` says the mount is his weapon. Out of the
+/// seat the rifle fires again, and the mount is left alone.
+#[test]
+fn a_gunner_with_a_rifle_in_his_hands_fires_the_mount_and_the_rifle_once_out() {
+    let mut s = with_rifleman();
+    let me = rifleman(&mut s);
+    assert_eq!(me["held"], "primary", "the rifle is in his hands: {me}");
+    let r = s
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Rifleman", "vehicle": "Car", "seat": "gunner"}),
+        )
+        .unwrap();
+    assert_eq!(r["index"], 1, "{r}");
+    // Seated: the mount is the weapon he serves, and his rifle is down while he sits there.
+    let me = rifleman(&mut s);
+    assert_eq!(me["seated"]["active_weapon"], "mount", "{me}");
+    assert_eq!(me["weapon_down"]["by"], "seat", "{me}");
+    assert_eq!(me["held"], "primary", "the rifle stays in the slot: {me}");
+    let id = me["id"].clone();
+    // One press of `fire`: one shot, the mount's, from its magazine of 100.
+    let pressed = s
+        .run(
+            "sim.input",
+            &json!({"entity": "Rifleman", "yaw_deg": 0, "pitch_deg": 0, "fire": true}),
+        )
+        .unwrap();
+    assert!(pressed.get("note").is_none(), "{pressed}");
+    let stepped = step(&mut s, 1);
+    assert_eq!(fired(&stepped), vec![(id.clone(), String::new())], "{stepped}");
+    assert_eq!(mount(&mut s)["magazine"]["left"], json!(99));
+    // Held on: the mount goes on at its rate, the rifle never fires.
+    let stepped = step(&mut s, 12);
+    let shots = fired(&stepped);
+    assert!(
+        !shots.is_empty() && shots.iter().all(|(who, round)| *who == id && round.is_empty()),
+        "{stepped}"
+    );
+    let left = mount(&mut s)["magazine"]["left"].as_u64().unwrap();
+    assert_eq!(left, 99 - shots.len() as u64, "{stepped}");
+    s.run(
+        "sim.input",
+        &json!({"entity": "Rifleman", "yaw_deg": 0, "pitch_deg": 0, "fire": false}),
+    )
+    .unwrap();
+    step(&mut s, 30);
+    // Out of the seat: his rifle is up and fires its own round, and the mount stays as it was.
+    s.run("vehicle.exit", &json!({"entity": "Rifleman"}))
+        .unwrap();
+    step(&mut s, 60);
+    let me = rifleman(&mut s);
+    assert!(me.get("seated").is_none(), "{me}");
+    assert!(me.get("weapon_down").is_none(), "{me}");
+    s.run(
+        "sim.input",
+        &json!({"entity": "Rifleman", "yaw_deg": 0, "pitch_deg": 0, "fire": true}),
+    )
+    .unwrap();
+    let stepped = step(&mut s, 1);
+    assert_eq!(fired(&stepped), vec![(id, "ball_a".to_owned())], "{stepped}");
+    assert_eq!(mount(&mut s)["magazine"]["left"], json!(left));
 }

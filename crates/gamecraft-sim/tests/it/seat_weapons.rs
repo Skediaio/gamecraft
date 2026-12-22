@@ -364,6 +364,7 @@ fn a_weapons_false_seat_still_sends_the_gunner_to_its_mount() {
         cradle: "cradle".into(),
         trunnion: TRUNNION,
         muzzle: MUZZLE,
+        ring_axis: None,
         launcher: Launcher {
             muzzle_velocity_mps: 800.0,
             ballistic_coefficient: 199.6,

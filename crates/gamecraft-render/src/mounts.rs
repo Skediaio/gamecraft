@@ -153,6 +153,42 @@ mod tests {
         }
     }
 
+    /// A weapon on a pintle ahead of the ring's axis (request 111): the ring's frame turns its
+    /// collar about the ring's own axis, so the collar stays on the hatch's ring at every
+    /// bearing, and the cradle's frame still puts the muzzle where the round leaves.
+    #[test]
+    fn a_ring_with_its_own_axis_keeps_its_collar_on_the_hatch() {
+        let mut m = mount();
+        m.trunnion = [0.0, 1.84, -0.365];
+        m.muzzle = [0.0, 1.9, -1.6];
+        m.ring_axis = Some([0.0, 1.495, 0.1]);
+        let at =
+            |frame: DMat4, p: [f64; 3]| frame.transform_point3(DVec3::from_array(p)).to_array();
+        let collar = [-0.43, 1.52, 0.1];
+        for bearing in [0.0, 90.0, 113.0, 270.0] {
+            for elevation in [0.0, 25.0] {
+                let pose = MountPose {
+                    bearing_deg: bearing,
+                    elevation_deg: elevation,
+                };
+                let drawn = at(ring_frame(&m, &pose), collar);
+                let off = (drawn[0] - 0.0).hypot(drawn[2] - 0.1);
+                assert!(
+                    (off - 0.43).abs() < 1e-9 && (drawn[1] - 1.52).abs() < 1e-9,
+                    "{bearing}: the collar drawn at {drawn:?}, {off} m from the axis"
+                );
+                let muzzle = at(cradle_frame(&m, &pose), m.muzzle);
+                let fired = m.muzzle_at(bearing, elevation);
+                for k in 0..3 {
+                    assert!(
+                        (muzzle[k] - fired[k]).abs() < 1e-9,
+                        "{bearing}/{elevation}: drawn {muzzle:?} vs fired {fired:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_worlds_mounts_are_listed_and_a_pose_is_sane() {
         let mut world = World::new("m", 1);
