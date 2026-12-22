@@ -336,13 +336,12 @@ fn a_corrupt_plant_file_is_generated_again_said_of_and_kept_again() {
     // A read-only host first: the open is whole, the damaged files are said of and stay.
     let (mut read_only, problems) = opened(&device, &queue, &w, Some((&dir, false)));
     assert_eq!(problems.len(), 3, "{problems:?}");
-    for i in 0..3 {
+    for (name, _) in sound.iter().take(3) {
         assert!(
-            problems.iter().any(|p| p.contains(&sound[i].0)
+            problems.iter().any(|p| p.contains(name.as_str())
                 && p.contains("is damaged")
                 && p.contains("generated again; delete it to stop this warning")),
-            "{}: {problems:?}",
-            sound[i].0
+            "{name}: {problems:?}"
         );
     }
     assert_eq!(
