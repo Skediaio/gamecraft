@@ -169,13 +169,13 @@ impl DoorMind {
 }
 
 /// The doors of `world`, a world that is not running, that stand open with the panel they
-/// swing: their components say `open`, in id order. One walk of the entities. What
-/// [`world_with_doors_standing`] poses; a host that keeps the list follows a change with
-/// [`door_stands_open`] on the entities it touched.
+/// swing: their components say `open`, in id order. One walk of the entities, each looked at
+/// as it comes. What [`world_with_doors_standing`] poses; a host that keeps the list follows
+/// a change with [`door_stands_open`] on the entities it touched.
 pub fn doors_standing_open(world: &gamecraft_world::World) -> Vec<EntityId> {
     world
         .entities()
-        .filter(|e| door_stands_open(world, e.id))
+        .filter(|e| stands_open(e))
         .map(|e| e.id)
         .collect()
 }
@@ -183,9 +183,12 @@ pub fn doors_standing_open(world: &gamecraft_world::World) -> Vec<EntityId> {
 /// Whether the entity `id` of `world`, a world that is not running, is a door that stands
 /// open with the panel it swings ([`doors_standing_open`]): one entity looked at.
 pub fn door_stands_open(world: &gamecraft_world::World, id: EntityId) -> bool {
-    world.entity(id).is_some_and(|e| {
-        e.door().is_some_and(|door| door.open) && gamecraft_world::Door::panel(e).is_some()
-    })
+    world.entity(id).is_some_and(stands_open)
+}
+
+/// A door whose component says `open`, with a panel to swing.
+fn stands_open(entity: &gamecraft_world::Entity) -> bool {
+    entity.door().is_some_and(|door| door.open) && gamecraft_world::Door::panel(entity).is_some()
 }
 
 /// `world`, a world that is not running, as its queries meet a door that stands open: a
