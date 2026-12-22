@@ -2707,8 +2707,9 @@ its own triangles, as most engines let a static model do.
 - **A file may declare it**: `asset.extras.gamecraft.collider` takes `trimesh` for a model
   that says `auto`, as it takes `convex`.
 - **Open, written down as such:** a character does not vault over a mesh wall (the vault reads
-  a solid's span, which a mesh has not), and a slope of a mesh is a block to the navigation
-  mesh, as a tipped box is (`design/navigation.md`, *Open*).
+  a solid's span, which a mesh has not). A slope of a mesh was a block to the navigation
+  mesh, as a tipped box is, until 2026-12-21: within the agent's `max_slope_deg` it is a
+  surface at the height of its own triangles (`design/navigation.md`, *What is an obstacle*).
 
 ### 2026-12-08: A container with endless stock copies an item when it is taken out, and the original never leaves its slot
 
