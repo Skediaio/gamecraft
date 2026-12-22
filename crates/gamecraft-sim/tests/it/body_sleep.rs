@@ -278,7 +278,7 @@ fn a_throttle_wakes_a_sleeping_vehicle_and_it_drives_off() {
 
 #[test]
 fn a_handbrake_wakes_a_sleeping_vehicle_which_sleeps_again_with_it_held_and_a_pedal_keeps_it_awake()
- {
+{
     let mut sim = sleeping_dumper(Vec::new());
     // The handbrake is another input than the one it fell asleep with: it wakes, holds, and
     // with the handbrake held sleeps again (a brake that holds is no reason to stay awake).
@@ -654,8 +654,18 @@ fn measure(label: &str, world: Option<World>, trace: bool) {
         sim.step(1);
         if tick % 30 == 0 {
             let work = sim.tick_work();
-            let rest: Vec<u32> = ids.iter().filter_map(|(id, _)| sim.physics().vehicle_rest_ticks(*id)).collect();
-            println!("  t{tick}: awake {} asleep {} casts {} poses {} commands {} rest {rest:?}", work.physics.awake_bodies, work.physics.sleeping_bodies, work.physics.wheel_casts, work.poses_written, work.actuator_commands);
+            let rest: Vec<u32> = ids
+                .iter()
+                .filter_map(|(id, _)| sim.physics().vehicle_rest_ticks(*id))
+                .collect();
+            println!(
+                "  t{tick}: awake {} asleep {} casts {} poses {} commands {} rest {rest:?}",
+                work.physics.awake_bodies,
+                work.physics.sleeping_bodies,
+                work.physics.wheel_casts,
+                work.poses_written,
+                work.actuator_commands
+            );
         }
     }
     let start = poses(&sim, &ids);

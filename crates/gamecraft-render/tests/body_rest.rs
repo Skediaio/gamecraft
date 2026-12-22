@@ -187,14 +187,21 @@ fn machines_at_rest_give_the_renderer_no_instance_lists_and_build_nothing() {
         .collect();
     println!("ASLEEP per frame: {rest:?}");
     for (i, f) in rest.iter().enumerate() {
-        assert_eq!(f.lists, 0, "frame {i} of the rest is given no list: {rest:?}");
+        assert_eq!(
+            f.lists, 0,
+            "frame {i} of the rest is given no list: {rest:?}"
+        );
         assert!(
             f.shadow <= shadows_moving,
             "frame {i} of the rest draws no more shadows than a moving one: {rest:?}"
         );
     }
     assert_eq!(r.rebuild_count(), rebuilds, "no whole build while asleep");
-    assert_eq!(r.ground_rebuild_count(), ground, "no ground build while asleep");
+    assert_eq!(
+        r.ground_rebuild_count(),
+        ground,
+        "no ground build while asleep"
+    );
 
     // Wake the Dumper HD: its poses change again, and the lists come back.
     sim.set_vehicle_input(
