@@ -54,6 +54,7 @@ mod hit_zones;
 mod hostile;
 mod index;
 mod ischaemia;
+mod joint_load;
 mod joints;
 mod jump;
 mod limit_circle;

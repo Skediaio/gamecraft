@@ -12252,3 +12252,106 @@ test and its pins accounted for), rule 11 (a red test before each fix: the seam 
 0.2785 before `face_under` and 0 after; the laden dumper stopped 66 m from its goal before and
 arrives at 53.5 s after), rule 16 (the mechanism is general: any tyre on any collider, any
 vehicle under `ai.drive`).
+
+### 2026-12-21: A vehicle's wheel model carries the bodies jointed to its chassis, and the drive the laden dumper lost on tyres let down went under the tail of its chassis
+
+The ring road's check (the entry above) left three things as they were, with their numbers. A
+check of its own (`gamecraft-sim`'s `joint_load`, brief `jointload.md`: the same dumper, 12 m3
+in a hinged bed, against the same mass bolted to the chassis, on the same springs) found the
+first and the third in one fault of the wheel model and the second in the geometry of the
+pack. The fault is fixed (`design/vehicle-dynamics.md`, *A vehicle's jointed bodies*).
+
+- **What it was.** The wheel model stepped a copy of the chassis that was the chassis body
+  alone. The library hands the weight of the bed and of its load on to the chassis over the
+  hinge and the struts hold all of it, but the copy they pushed on weighed 10.5 t of the
+  dumper's 30: pushed up by struts that held the whole vehicle, it accelerated at 15 m/s2 and
+  the springs settled 28 kN under the tyres in the ring road's reading (265 kN over a launch
+  here, against the 294 they carry; the wheels 324 kN standing for a dumper of 305 with its
+  wheels). `resist`, `drag_flats` and
+  `compact` scaled what they may stop with the chassis body's mass in the same way: on gravel
+  a rolling resistance of 2.6 kN where 7.4 is the share of 30 t, so the laden dumper coasted
+  from 6 to 5 m/s in 13.4 s where the same mass on its chassis took 4.7.
+- **What is built.** The copy is the chassis with every dynamic body a joint holds to it, as
+  one rigid body: their masses, centres of mass and inertias about the common centre, at the
+  poses the step left them. The walk goes from the chassis over its enabled impulse joints, a
+  joint further each round, at most `ACTUATOR_CHAIN_MAX` away, each body once, and stops at the
+  chassis of another vehicle, which has a copy of its own. What the wheels give is applied to
+  the chassis body at its own centre with the torque about it, and the landing is lent with
+  the mass and the inertia of all it carries.
+- **Decisions taken.** (1) A spring and a damper given for each kilogram stay scaled with the
+  mass of the chassis body (`VehicleModel::resolve`): their rate is the vehicle's as it was
+  built, and a load swung on a hinge does not stiffen them. So the same mass bolted on is
+  another vehicle, on springs three times stiffer; the test gives the bolted dumper the
+  hinged one's springs. (2) A vehicle with nothing jointed to it steps as it did, to the bit:
+  the copy is `stood_of` of its body and every impulse is the same expression. (3) The way the
+  body travelled, for the rolling resistance and the drag of a flat tyre, is read from the
+  body's own centre: read from the common centre of all it carries, the first build of the
+  fix threw the dumper 200 m up. (4) A body carried whose inertia has no inverse, or a sum
+  that is not finite, leaves the chassis carried alone. (5) A cycle of joints is carried once
+  round, not refused: it closes where it closes, each body once, as the mass the brakes stop
+  does; to refuse it would leave such a vehicle with the fault this fixes. The brief asked
+  for a refusal; it is taken otherwise, for that reason.
+- **What it measured.** The tyres carry 305 kN for a dumper of 305 with its wheels, within
+  0.3 percent of the mass bolted on, axle by axle (the rear axle 223.6 against 224.0 kN;
+  before: 324 kN, the rear axle 241), and the centre of mass stands within two centimetres of
+  the bolted one's. The laden dumper coasts 6 to 5 m/s in 4.66 s against 4.67, the empty one
+  on tyres let down to 120 kPa in 4.49 against 4.49. On the pack's tyres nothing of it
+  touches the ground but the tyres, and over a launch the pull of its wheels is the momentum
+  it gains and its rolling resistance to within a kilonewton (40.7 kN: 34.2 and 7.4).
+- **Where the drive went.** The open item was 9 of 28 kN lost at full throttle on the flat,
+  tyres let down to 120 kPa, laden. The budget of the same launch, printed every half second,
+  closes without the joint: at 250 kPa nothing is missing; at 120 kPa 10 to 12 kN go under the
+  tail. Let down, the laden dumper squats four degrees nose-up and the rear edge of its
+  chassis box rests on the ground, 23 kN standing and 16 to 44 kN over a launch, and the
+  friction of that edge is what the launch loses. The same mass bolted on rests on the same
+  edge and loses the same (11 kN): the geometry of the pack, not of the joint. A probe of
+  the same launch with the chassis made to collide with nothing, before and after the fix,
+  balanced both times (40.1 kN of pull, 38.1 of momentum and the 2.0 of 10.5 t; 42.4, 35.0
+  and 7.4): the check above ruled contacts out with both colliders off, which this says was
+  not so, or read the momentum otherwise. Before the fix the hinged dumper even outlaunched
+  the bolted one (1.017 against 0.929 m/s2), its rolling resistance being 4.8 kN too small;
+  now 0.949 against 0.929.
+- **What moved, and what did not.** One pinned scene has vehicles with jointed bodies:
+  `dump-body`, whose excavator swings an arm of three jointed parts over a truck whose bed
+  hinges to tip its load. 143 of its 146 pins moved, from the first checkpoint after the
+  start; `tick 0`, `stick in` and the numbers of `the truck laden` stand. Re-pinned in a commit of its own, with this
+  cause; native and wasm agree (`cargo xtask wasm-hash`). Nothing else moved: the 1011 tests
+  of sim's `it` and its 316 unit tests, the 1098 of the engine's `it` with its panic hunt, the
+  other 105 of wasmcheck, and the CLI's `prototypes` (17) and `projects` (40), Ridgeback's laps
+  included. Every vehicle without a jointed body is to the bit what it was.
+- **The ring road, measured again.** The closed form of what holds the laden dumper on the
+  ramp (`ramp_climb`'s `holding_n`) scaled its rolling resistance with the chassis body too;
+  it now takes the whole mass. With the pack's tyres on loose earth the rut, the grade and the
+  rolling come to 41 kN against the 36 kN of the first gear (37.7 before): the dumper crawls
+  the ramp with its clutch slipping, as it did, and slower: at the top at 56.0 s, arrived at
+  61.4 (48.9 and 53.4 before). Let down to 120 kPa the ramp takes 33.9 kN (30.0 before) and
+  the margin of letting down shrinks from 6 kN to 2: at the top at 57.4 s, arrived at 63.5,
+  1.3 s inside the bound of 64.8 (52.5 and 57.6 before). Laden on gravel it arrives at 49.3 s
+  (42.5): gravel's rolling resistance over 30 t is 7.4 kN, not 2.6. Empty it is as it was,
+  arrived at 30.6 and 31.7 s (30.4 and 31.6). The ruts are the same (10.9 and 3.6 kN; 11.2
+  and 3.5).
+- **Left as it is, with the numbers.** (1) The tail: at 120 kPa laden the rear edge of the
+  chassis box is on the ground on the flat; nose-up on a grade it is nearer still (not
+  measured). The test names it and the pack owns the box. (2) Standing on that edge the ground reads 314 kN for a dumper of
+  305 with its wheels (its tyres 291 and the edge 23), hinged and bolted alike: 3 percent over
+  its weight, meaned over a second, within the 5 the test allows where the edge rests; not
+  looked into further. (3) A body that rests on a part of a vehicle without a joint (a crate
+  in the bed; `body.assembly` counts such in its `carried`) weighs on the struts and not on
+  the copy: not measured here.
+- **For Spoilbank to look at again** (named, not tuned: the pack is being tuned elsewhere).
+  The dumper's chassis box (`6.4 m long, 2.6 wide, 1.3 high`): laden on tyres let down, its
+  rear edge drags on the flat. The first gear's pull and the
+  clutch, with the rolling resistance of the surfaces now over the whole dumper: 41 kN holds
+  it against 36 on the loose ramp, letting down leaves 2 kN where the pack's question assumed
+  6, and laden on gravel the dumper takes 7 s longer over the ramp road. The spring rate for
+  each kilogram of the chassis, now that the struts hold the load: the laden dumper squats 3.7
+  degrees nose-up on the pack's tyres and 4.1 let down. The bounds of `ramp_climb` (37.0 and
+  64.8 s) hold as they are.
+
+Why: rule 3 (the hash is the oracle: the one pinned scene with jointed vehicles moved and is
+re-pinned with its cause; a vehicle without a jointed body keeps its bits), rule 11 (four red
+tests before the fix, on the old engine with the tests as they stand: 13.4 s against 4.7,
+324 kN against 305, 1.017 against 0.929 m/s2, and the tail on the ground; green after), rule
+16 (the mechanism is general: any vehicle with anything jointed to its chassis, not a
+Spoilbank case), and the rule to bound recursion (the walk is at most 32 joints, each body
+once, and a world without a joint makes no walk at all).
