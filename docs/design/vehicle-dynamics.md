@@ -1,7 +1,8 @@
 # Vehicle dynamics: suspension, tyres, drivetrain and soft ground
 
 Status: **steps 1 to 5 are built** (step 4, soft ground, 2026-12-07; step 5, the game,
-2026-12-08) **and step 8, the steering's own state and the handbrake turn (2026-12-09)**; each
+2026-12-08) **and step 8, the steering's own state and the handbrake turn (2026-12-09)**, and
+*the parking brake* (2026-12-22); each
 step's *As built* says what is there and what differs from the design. A vehicle rides our own
 wheel model since step 1 (*Step 1*, *As built*): springs and dampers with real numbers stepped 8
 times in a tick, tyres that hold air and take their force from slip (step 2), a body that holds
@@ -796,6 +797,71 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
   at full lock and low speed, where the tyre's own moment is small. The steering column, its
   ratio and the steering wheel are not there (a pack's force feedback reads
   `aligning_torque_nm`). A wheel the service brakes lock keeps the ellipse's sideways force.
+
+## The parking brake (2026-12-22)
+
+**The problem.** Spoilbank's excavator turned 13 to 20 degrees under its own swings. When the
+driver got out, `release_controls` zeroed the brake and the handbrake, and a vehicle nobody
+brakes does not stand still under a load that lasts: gravity on a slope, the reaction of a
+house or an arm swinging on a joint above it. A tyre near a standstill answers a small slip with
+less than its peak (step 2: a locked contact holds as a spring up to
+`LOCKED_SLIDE_MIN_MPS`, 0.5 m/s, and slides beyond it), so the load finds a speed at which the
+tyre's force balances it, and the vehicle creeps. Step 1's rest hold does not help: it holds a
+body that is still to the bit, not one that was set moving. Measured before the change on the
+test car of 1200 kg (`gamecraft-sim`, `tests/it/park_brake.rs`): left on a slope of ten degrees
+it rolled 14.9 m in ten seconds; under a sideways push of 1000 N a tick at its front, a twelfth
+of its weight and under a tenth of its grip, it moved 0.13 m and turned 5.7 degrees; under a
+house of 400 kg swinging on a ring over it, 3 to 20 cm a cycle.
+
+**What was built.**
+
+- **It is data.** `parking_brake` is a flag of the `brakes` block, true unless written off and
+  written only when false. A vehicle without a block has none and goes as it did; a game gives
+  a trailer, or a vehicle it wants to roll, a block that says `parking_brake` false.
+- **It is state, and it is hashed.** The vehicles on their parking brake are a set of the
+  simulation (`Sim::parking_brake`), written into the state hash under their own mark only while
+  any is on, so every world where none is hashes as it did. Nothing of it is in the document.
+- **The rule.** The brake comes on when the last driver leaves a vehicle that has one and stands
+  still (creeps no faster than `LOCKED_SLIDE_MIN_MPS`): gets out, or is put out because its seat
+  was changed under it. It stays on while a driver sits in it and holds only the brake pedal. It
+  goes when the vehicle's input asks throttle, either way, or works the handbrake, whoever asks:
+  the seated driver, the vehicle's own input (`sim.input` with the vehicle's id), a press. And
+  `vehicle.park` sets it either way. A driver who gets out at speed leaves the vehicle rolling as
+  it did: the brake is for a vehicle that was parked, not a way to stop one. A vehicle nobody
+  ever drove starts without it (see *Not built*).
+- **The hold.** While it is on, the input the wheels take has its brake and its handbrake at
+  full, and the step holds the vehicle where it stands by a wider rest hold: a body on all its
+  wheels that creeps no faster than `LOCKED_SLIDE_MIN_MPS` and turns no faster than that at the
+  wheel furthest from its centre (`VehicleModel::reach_m`) is put back where the step found it,
+  as a body at rest is, from one tick to the next. Under that speed nothing gets it going: a
+  tyre answers any load under its peak with a spring, and the hold makes that exact where the
+  tyre's own blend from the spring to the slide would let it creep. It holds only while nothing
+  that moves touches the vehicle (an active contact with a body that is dynamic or kinematic and
+  not joined to it: a boulder, another vehicle, a character walking into it) and no wheel stands
+  on a body that moves (a ferry carries it along). Its own parts, a house or an arm on a joint,
+  are part of it and do not count. Over that speed it goes, and is held again where it comes
+  under it.
+- **What it means in play.** A parked vehicle stays where it was left, to the bit, on a slope
+  and under the swing of an arm over it. A touch by something that moves pushes it as ever. A
+  push without a contact that in one tick gives it more than 0.5 m/s moves it (72 kN for a tick
+  on the car of 1200 kg); a smaller one does not, however long it lasts: a parked vehicle is not
+  towed or winched until its brake is let go. Let go, the vehicle steps as its input asks.
+- **Oracles** (`tests/it/park_brake.rs`; before the change in brackets). On the slope of ten
+  degrees, pulled by 2044 N: under 2 cm and under 0.2 degrees in 600 ticks (14.9 m); under the
+  push of 1000 N a tick: the same (0.13 m, 5.7 degrees); under the house swinging 1409 degrees:
+  the same (3 to 20 cm a cycle); as built, all three 0 m and 0 degrees. A boulder of 3000 kg at
+  4 m/s throws it. A push of 100 kN a tick moves it. Let go by the command, it rolls down the
+  slope. With the flag off or without the block it rolls as it did. The state hash differs on
+  or off and is the same again. In `gamecraft-engine` (`tests/it/park_brake.rs`): the block
+  through `vehicle.add` and `vehicle.set`, refused by name; `vehicle.park` on and off, refused
+  by name for a vehicle without one and for hostile parameters; the rule through
+  `vehicle.enter`, `vehicle.exit` and `sim.input`; `parking_brake` and `has_parking_brake` in
+  `vehicle.inspect` and `sim.state`.
+- **Not built, and said so.** Nothing of it is in the document or in a saved world: a world
+  that starts with vehicles nobody drove has none on, and a vehicle on a slope rolls at the start
+  until a driver gets in and out, or a start script parks it with `vehicle.park`. Whether a
+  world should be able to say of a vehicle that it starts parked is an open decision
+  (`docs/decisions.md`).
 
 ## Later
 

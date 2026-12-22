@@ -182,6 +182,13 @@ found these gaps, now part of the milestones named:
   and `damping_nm_s`; a wheel the handbrake holds slides as a whole, so a car at speed swings
   its tail; no pinned hash moves; the scene `handbrake-turn` pins it natively and in wasm
   (`design/vehicle-dynamics.md`, *Step 8*).
+  **The parking brake is done (2026-12-22)**, for Spoilbank's excavator that turned under its
+  own swings once its driver got out: a `parking_brake` flag of the `brakes` block, on unless
+  written off; the brake comes on when the last driver leaves a vehicle that stands still and
+  the step holds the vehicle where it is, on a slope and under the swing of an arm over it;
+  it goes with a driver's throttle or the handbrake, and `vehicle.park` sets it; in the state
+  hash under its own mark, so no pinned hash moves (`design/vehicle-dynamics.md`, *The
+  parking brake*).
   **A wet surface that dries is done (2026-12-09)**: the `wetness` of the ground, one number
   of the world's environment that every wheel's grip reads in place of the rain, stepped on
   the fixed tick towards the rain at a wetting and a drying rate (the world's data; a minute

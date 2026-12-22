@@ -1202,7 +1202,11 @@ step 2 the tyre's grip (`peak_friction`, `load_sensitivity`, `reference_load_n`,
 `lateral_curvature`, `longitudinal_shape`, `longitudinal_curvature`), any wheel's, with a
 tyre or without; since step 3 a `drivetrain` block (an engine with its torque curve, a clutch,
 a gearbox and the differentials of the axles and between them) and a `brakes` block (a brake
-torque per wheel, the front's share, a handbrake), each left out: without them the wheels with
+torque per wheel, the front's share, a handbrake, and a parking brake since 2026-12-22:
+`parking_brake`, true unless written off, on from the tick the last driver leaves a vehicle
+that stands still and holding it where it is until a driver gives throttle or works the
+handbrake or `vehicle.park` lets it go; `design/vehicle-dynamics.md`, *The parking brake*),
+each left out: without them the wheels with
 `drive` true are pushed by the engine force and the brake is a force, as before, and every
 such world keeps its hash (`design/vehicle-dynamics.md`, *Step 3*). `friction_slip` is no longer read (the tyre's peak friction is
 `peak_friction`, times its load): it is kept so that a world written before still opens.
