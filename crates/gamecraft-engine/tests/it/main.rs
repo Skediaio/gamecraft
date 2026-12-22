@@ -26,6 +26,7 @@ mod combat_cmds;
 )]
 mod common;
 mod concealment;
+mod cover_edit_cost;
 mod debug_draw;
 mod decals;
 mod dive;
