@@ -689,8 +689,9 @@ fn bench_town(
 /// walk the bodies of the physics never (AGENTS.md rule 18). Every entity with a collider
 /// has a body there, a house's fixed one too: a hash, a settling of the poses or a look at
 /// what touches that goes through all of them to find the four that move costs the town,
-/// each tick (5 walks per `sim.step` and 1 per `sim.state` here; on the big town 4 ms of a
-/// tick stepped alone and 3.7 ms of every hash).
+/// each tick (three walks per `sim.step` before: the settling of the poses, the answer's
+/// hash and the journal's; on the big town 4 ms of a tick stepped alone and 3.7 ms of every
+/// hash).
 #[test]
 fn a_tick_with_vehicles_does_not_walk_the_bodies() {
     let (mut s, _walkers, cars) = bench_town(3_000, 1_000, 50, true);
