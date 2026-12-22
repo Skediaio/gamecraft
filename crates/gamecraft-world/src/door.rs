@@ -217,6 +217,25 @@ impl Door {
         self.swing_deg
     }
 
+    /// How far the panel of a door with the swing `swing_deg` has turned from its closed
+    /// pose where it stands as `open` says: its whole swing when it stands open, nothing
+    /// when it stands closed. The one place that says so. A simulation gives a door this
+    /// angle at its take-over and as the end of its swing (`gamecraft_sim::doors`), and the
+    /// queries of a document put the panel there for a door that stands open
+    /// ([`Door::standing_pose`]), so the two cannot meet the panel in two places.
+    pub fn standing_angle(open: bool, swing_deg: f64) -> f64 {
+        if open { swing_deg } else { 0.0 }
+    }
+
+    /// Where the entity of the door stands as `open` says it stands: [`Door::pose`] on the
+    /// closed pose `entity` has, turned by [`Door::standing_angle`]. `open` is the
+    /// component's own for a door as its component says it stands; a simulation gives the
+    /// flag a door was asked to. `None` as for [`Door::pose`]: no panel to swing, or a place
+    /// outside the world.
+    pub fn standing_pose(&self, open: bool, entity: &Entity) -> Option<DoorPose> {
+        self.pose(entity, Self::standing_angle(open, self.swing_deg))
+    }
+
     /// Where the entity of the door stands when its panel has turned `angle_deg` from its
     /// closed pose (0: as the document puts it; [`Door::open_angle`]: open), about the hinge
     /// edge named by `hinge`: for a door whose closed pose is [`Door::closed_of`] `closed`

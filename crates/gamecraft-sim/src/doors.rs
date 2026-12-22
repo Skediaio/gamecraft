@@ -27,10 +27,19 @@
 //! closes the door it opened on its way once it is through and clear ([`DoorMind::closes_by`]):
 //! the event `door_closed` names it. The countdown, the opener waited for and who will close
 //! are in the state hash, and only when there is one, so a world without keeps its hashes.
+//!
+//! **A world that is not running** (a document between two edits) has no swing, but its
+//! queries meet a door that stands open where its panel stands open, as a simulation started
+//! from it does at its first tick: the host poses the doors in a copy of the document
+//! ([`doors_standing_open`], [`world_with_doors_standing`]) and reads that. The angle is
+//! [`Door::standing_angle`], the one a simulation gives a door at its take-over, and the pose
+//! [`Door::pose_from`]: the queries of a document and the running world cannot meet a panel
+//! in two places. The document itself is never changed: its entity keeps the closed pose and
+//! `open` says where the panel stands.
 
 use gamecraft_math::Portable;
 use gamecraft_world::{
-    DoorPose, DoorRefusal, DoorWant, EntityId, Panel, check_move, sweep_meets_from,
+    Door, DoorPose, DoorRefusal, DoorWant, EntityId, Panel, check_move, sweep_meets_from,
 };
 
 use crate::{EventKind, Sim, SimError, TICK_HZ};
@@ -87,9 +96,10 @@ pub(crate) struct DoorAsk {
 
 impl DoorMind {
     /// The mind of a door whose entity is where the document puts it, standing closed or
-    /// open as its component says.
+    /// open as its component says: at [`Door::standing_angle`], where the queries of the
+    /// document meet it too.
     pub(crate) fn standing(open: bool, swing_deg: f64, closed: DoorPose, panel: Panel) -> DoorMind {
-        let angle = if open { swing_deg } else { 0.0 };
+        let angle = Door::standing_angle(open, swing_deg);
         DoorMind {
             closed,
             panel,
@@ -156,6 +166,65 @@ impl DoorMind {
         self.closes_by = None;
         self.pass = None;
     }
+}
+
+/// The doors of `world`, a world that is not running, that stand open with the panel they
+/// swing: their components say `open`, in id order. One walk of the entities, each looked at
+/// as it comes. What [`world_with_doors_standing`] poses; a host that keeps the list follows
+/// a change with [`door_stands_open`] on the entities it touched.
+pub fn doors_standing_open(world: &gamecraft_world::World) -> Vec<EntityId> {
+    world
+        .entities()
+        .filter(|e| stands_open(e))
+        .map(|e| e.id)
+        .collect()
+}
+
+/// Whether the entity `id` of `world`, a world that is not running, is a door that stands
+/// open with the panel it swings ([`doors_standing_open`]): one entity looked at.
+pub fn door_stands_open(world: &gamecraft_world::World, id: EntityId) -> bool {
+    world.entity(id).is_some_and(stands_open)
+}
+
+/// A door whose component says `open`, with a panel to swing.
+fn stands_open(entity: &gamecraft_world::Entity) -> bool {
+    entity.door().is_some_and(|door| door.open) && gamecraft_world::Door::panel(entity).is_some()
+}
+
+/// `world`, a world that is not running, as its queries meet a door that stands open: a
+/// copy in which every door among `doors` that stands open with a panel is where its panel
+/// stands open
+/// ([`Door::standing_pose`]), the pose a simulation gives it at its take-over and writes into
+/// the running world ([`Door::standing_angle`], [`Door::pose_from`]). `None` when no door of
+/// `doors` stands open with a panel: nothing is placed anywhere else, so the world itself is
+/// read. The document data does not change: in `world` the entity keeps its closed pose and
+/// `open` says where the panel stands. Derived data (AGENTS.md rule 2): never written into a
+/// document, never in a hash.
+pub fn world_with_doors_standing(
+    world: &gamecraft_world::World,
+    doors: &[EntityId],
+) -> Option<gamecraft_world::World> {
+    if !doors.iter().any(|&id| door_stands_open(world, id)) {
+        return None;
+    }
+    let mut standing = world.clone();
+    for &id in doors {
+        // One of `doors` that stands closed in `world` keeps the document's pose.
+        let Some(entity) = standing.entity(id) else {
+            continue;
+        };
+        let Some(door) = entity.door().filter(|door| door.open) else {
+            continue;
+        };
+        let Some(pose) = door.standing_pose(true, entity) else {
+            continue;
+        };
+        if let Some(entity) = standing.entity_mut(id) {
+            entity.position = pose.position;
+            entity.rotation_y_deg = pose.rotation_y_deg;
+        }
+    }
+    Some(standing)
 }
 
 /// A door of the running world as the last tick left it: what [`Sim::door`] gives.
@@ -372,7 +441,7 @@ impl Sim {
             component.open = open;
         }
         if let Some(mind) = self.doors.get_mut(&door) {
-            mind.target = if open { swing } else { 0.0 };
+            mind.target = Door::standing_angle(open, swing);
             mind.asked_by = who;
             mind.held_by = None;
             if !open {
@@ -653,7 +722,7 @@ impl Sim {
             if kept {
                 if let Some(mind) = self.doors.get_mut(&id) {
                     mind.panel = panel;
-                    mind.target = if door.open { door.swing_deg } else { 0.0 };
+                    mind.target = Door::standing_angle(door.open, door.swing_deg);
                     if !door.open {
                         // Closed by the change: whatever would have closed it is moot.
                         mind.nothing_will_close();

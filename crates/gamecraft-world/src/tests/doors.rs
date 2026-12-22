@@ -452,6 +452,70 @@ fn the_panel_stands_where_the_hinge_and_the_angle_put_it() {
     assert!(near(sides[1], [10.0 + 1.0, 1.0, -3.0]), "{sides:?}");
 }
 
+#[test]
+fn a_door_stands_where_open_says_by_the_angle_of_its_swing() {
+    let (w, id) = world_with(Door::new());
+    let entity = w.entity(id).unwrap();
+    let door = entity.door().unwrap();
+    // Closed: where the document puts the entity, whatever the swing.
+    assert_eq!(Door::standing_angle(false, 90.0), 0.0);
+    assert_eq!(Door::standing_angle(false, -120.0), 0.0);
+    assert_eq!(door.standing_pose(false, entity), door.pose(entity, 0.0));
+    assert_eq!(
+        door.standing_pose(false, entity),
+        Some(crate::DoorPose {
+            position: [0.0; 3],
+            rotation_y_deg: 0.0,
+        })
+    );
+    // Open: at the end of its swing, its sign kept, wherever the hinge and the turn of the
+    // entity put the panel.
+    assert_eq!(Door::standing_angle(true, 90.0), 90.0);
+    assert_eq!(Door::standing_angle(true, -120.0), -120.0);
+    assert_eq!(Door::standing_angle(true, 45.0), 45.0);
+    let open = door.standing_pose(true, entity).unwrap();
+    assert_eq!(open, door.pose(entity, door.open_angle()).unwrap());
+    assert!(near(open.position, [-0.45, 0.0, -0.45]), "{open:?}");
+    assert_eq!(open.rotation_y_deg, 90.0);
+    // A door whose component says it stands open, on its own flag: at the end of its swing,
+    // with its hinge.
+    let (w, id) = world_with(Door {
+        open: true,
+        swing_deg: 45.0,
+        hinge: Hinge::Right,
+        ..Door::default()
+    });
+    let entity = w.entity(id).unwrap();
+    let set = entity.door().unwrap();
+    let standing = set.standing_pose(set.open, entity).unwrap();
+    assert_eq!(standing, set.pose(entity, 45.0).unwrap());
+    assert!(
+        near(
+            standing.position,
+            [
+                0.45 - 0.45 * 2f64.sqrt() / 2.0,
+                0.0,
+                0.45 * 2f64.sqrt() / 2.0
+            ]
+        ),
+        "{standing:?}"
+    );
+    assert_eq!(standing.rotation_y_deg, 45.0);
+    // The entity itself is where the document put it: the closed pose.
+    assert_eq!(entity.position, [0.0; 3]);
+    assert_eq!(entity.rotation_y_deg, 0.0);
+    // No panel to swing, no pose.
+    let bare = EntityDraft {
+        components: vec![Component::Door(Door {
+            open: true,
+            ..Door::default()
+        })],
+        ..EntityDraft::default()
+    }
+    .into_entity(EntityId(9));
+    assert!(bare.door().unwrap().standing_pose(true, &bare).is_none());
+}
+
 /// A character's disc at `(x, z)` on the floor, 0.3 m round and 1.8 m tall.
 fn at(x: f64, z: f64) -> Disc {
     Disc {

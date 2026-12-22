@@ -1068,12 +1068,16 @@ last press of `fire`. A world without rules keeps every hash.
   and shrubs, a rigid body, a closed door, rolling ground with prisms on it (a flat bottom
   and one that follows the ground), and models with their parts, a hull and a box; from
   fourteen places each, against one, two and four threats, standing and with its body down,
-  and asked for a bound. Not where a door stands open (its own test there): the document
-  poses the panel at its closed pose and a simulation where it stands open, so 35 of the 112
-  answers of the doorway scene differ; the best place of the document is one the panel hides
-  where the document poses it, the simulation's one the wall beside the doorway hides. Both
-  are the proof behind the decision of that day not to answer `query.cover` while editing
-  from the kept simulation.
+  and asked for a bound. And where a door stands open (its own test there, and ten doorway
+  scenes: hinged on either edge, into the front or the back, half way, wide, turned and
+  scaled, one that closes by itself): the document poses the panel at its closed pose and its
+  `open` says where it stands, and until 2026-12-22 only a simulation swung it there, so 35
+  of the 112 answers of the doorway scene differed (73 for a document as the format defines
+  it); the queries of a document meet the panel where it stands open now, by the same
+  function the simulation reads (`docs/decisions.md`, 2026-12-22), and 0 of 112 differ. Both
+  tests are the proof behind the decision of that day not to answer `query.cover` while
+  editing from the kept simulation (its cost), and the second behind the one to pose a
+  standing door for the queries.
 - `gamecraft-engine/tests/it/cover_edit_cost.rs` (2026-12-22): while nothing plays,
   `query.cover` gathers the shapes and models of the document once between two changes
   (`Session::cover_builds`): ten questions gather once, and the nine after the first walk the

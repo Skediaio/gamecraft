@@ -3,8 +3,15 @@
 //! while editing reads the simulation kept of the document instead of gathering the shapes
 //! and models of the document for every question (`docs/decisions.md`, *query.cover while
 //! editing*). Every scene of the cover tests is built here, with what a running world adds
-//! to a document (doors, bodies, the relief, prisms on the terrain), and each is asked from
-//! many places against one, two and four threats. A difference is printed with both answers.
+//! to a document (doors standing open every way a door can, bodies, the relief, prisms on
+//! the terrain), and each is asked from many places against one, two and four threats. A
+//! difference is printed with both answers.
+//!
+//! A door that stands open is where its panel stands open for the document's queries too,
+//! by the same function a simulation gives it at its take-over (2026-12-22,
+//! `docs/decisions.md`, *The queries of a document meet a door where `open` says it stands*).
+//! Until then the document posed the panel at its closed pose, always, and 35 of the 112
+//! answers of the doorway scene differed.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -18,14 +25,15 @@
 use crate::common;
 
 use common::add_shape;
+use gamecraft_math::{Portable, deg_to_rad, wrap_deg};
 use gamecraft_sim::PlantSpecies;
 use gamecraft_sim::cover::{self, CoverAsk, Threat};
 use gamecraft_sim::{Sim, SpatialIndex};
 use gamecraft_world::prism::Base;
 use gamecraft_world::{
     Behaviour, BehaviourMode, Body, Character, Component, ConvexHull, Door, EntityDraft, EntityId,
-    Health, Model, ModelBounds, ModelBox, ModelCollider, ModelHull, ModelHulls, Plant, Shape,
-    ShapeKind, Tags, Terrain, TerrainSource, World,
+    Health, Hinge, Model, ModelBounds, ModelBox, ModelCollider, ModelHull, ModelHulls, Plant,
+    Scale, Shape, ShapeKind, Tags, Terrain, TerrainSource, World,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -345,18 +353,28 @@ fn walls(plants: bool) -> (World, Option<EntityId>) {
     (w, Some(guard))
 }
 
-/// A doorway in a wall along x at z = -3, its panel `door` posed at `pose` (its closed
-/// pose, or where it stands open: `[x, y, z, yaw]`); a guard 3 m south of it and a blue
-/// character 30 m north.
-fn doorway(door: Door, pose: Option<[f64; 4]>) -> (World, Option<EntityId>) {
+/// The doorway of the door tests: a wall in two pieces with a gap 0.9 m wide between them
+/// and, in the gap, the panel of the door `door` (0.9 m wide, 2 m high, 4 cm thick) at its
+/// closed pose `[x, y, z, yaw_deg]`, as a document always puts it, whatever `open` says;
+/// the wall runs along the panel's own x axis, turned as it is; a guard 3 m behind the
+/// panel (its back, +z) and a blue character 30 m before it. The guard looks for cover
+/// towards the blue character, through the doorway.
+fn doorway(door: Door, closed: [f64; 4], scale: Scale) -> (World, Option<EntityId>) {
     let mut w = field();
-    let pose = pose.unwrap_or([0.0, 0.0, -3.0, 0.0]);
+    let [x, y, z, yaw] = closed;
+    let (sin, cos) = deg_to_rad(yaw).psin_cos();
+    // The place `right` metres along the panel's own x and `back` metres along its own z.
+    let of = |right: f64, back: f64| {
+        let (dx, dz) = (right * cos + back * sin, -right * sin + back * cos);
+        [x + dx, y, z + dz]
+    };
     add(
         &mut w,
         EntityDraft {
             name: "Door".into(),
-            position: [pose[0], pose[1], pose[2]],
-            rotation_y_deg: pose[3],
+            position: [x, y, z],
+            rotation_y_deg: yaw,
+            scale,
             components: vec![
                 Component::Shape(Shape {
                     kind: ShapeKind::Box,
@@ -365,6 +383,78 @@ fn doorway(door: Door, pose: Option<[f64; 4]>) -> (World, Option<EntityId>) {
                     ..Shape::default()
                 }),
                 Component::Door(door),
+            ],
+            ..EntityDraft::default()
+        },
+    );
+    for right in [-3.45, 3.45] {
+        let at = of(right, 0.0);
+        add(
+            &mut w,
+            EntityDraft {
+                name: "Wall".into(),
+                position: [at[0], y + 1.0, at[2]],
+                rotation_y_deg: yaw,
+                components: vec![Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [6.0, 2.0, 0.3],
+                    solid: true,
+                    ..Shape::default()
+                })],
+                ..EntityDraft::default()
+            },
+        );
+    }
+    let guard = soldier(
+        &mut w,
+        "guard",
+        of(0.0, 3.0),
+        yaw,
+        vec![Component::Tags(Tags {
+            tags: vec!["team:red".into()],
+        })],
+    );
+    soldier(
+        &mut w,
+        "blue",
+        of(0.0, -30.0),
+        wrap_deg(yaw + 180.0),
+        vec![Component::Tags(Tags {
+            tags: vec!["team:blue".into()],
+        })],
+    );
+    (w, Some(guard))
+}
+
+/// The closed pose of the doorway of the door tests: across x at z = -3.
+const ACROSS_X: [f64; 4] = [0.0, 0.0, -3.0, 0.0];
+
+/// The scene of the finding (2026-12-22), as that proof built it: the doorway across x at
+/// z = -3 (its walls at x = -3.45 and 3.45, a guard at the origin and a blue character 30 m
+/// north), and the document's door entity posed where its panel stands open ([-0.45, 0,
+/// -3.45], turned 90 degrees), `open` set. A simulation takes that pose for the closed one
+/// and swings the panel once more from there: 35 of the 112 answers differed. A document as
+/// the format defines it puts the entity at the closed pose ([`doorway`]): 73 differed
+/// there. Both answer as the simulation does now: the pose comes from one function.
+fn the_finding() -> (World, Option<EntityId>) {
+    let mut w = field();
+    add(
+        &mut w,
+        EntityDraft {
+            name: "Door".into(),
+            position: [-0.45, 0.0, -3.45],
+            rotation_y_deg: 90.0,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [0.9, 2.0, 0.04],
+                    solid: true,
+                    ..Shape::default()
+                }),
+                Component::Door(Door {
+                    open: true,
+                    ..Door::default()
+                }),
             ],
             ..EntityDraft::default()
         },
@@ -773,8 +863,8 @@ struct Scene {
     plants: Arc<BTreeMap<String, PlantSpecies>>,
 }
 
-/// Every scene of the cover tests and what a running world adds to a document, but a door
-/// standing open (its own test below).
+/// Every scene of the cover tests and what a running world adds to a document, a door
+/// standing open among them (every way a door can stand open).
 fn scenes() -> Vec<Scene> {
     let bare: Arc<BTreeMap<String, PlantSpecies>> = Arc::new(BTreeMap::new());
     let plants = species();
@@ -786,12 +876,37 @@ fn scenes() -> Vec<Scene> {
         world: world.0,
         plants: table,
     };
+    let open = |swing_deg: f64, hinge: Hinge, at: [f64; 4], scale: Scale| {
+        doorway(
+            Door {
+                open: true,
+                swing_deg,
+                hinge,
+                ..Door::default()
+            },
+            at,
+            scale,
+        )
+    };
     vec![
         scene("walls without plants", walls(false), Arc::clone(&bare)),
         scene("walls with plants", walls(true), Arc::clone(&plants)),
         scene(
             "a closed door",
-            doorway(Door::default(), None),
+            doorway(Door::default(), ACROSS_X, Scale::ONE),
+            Arc::clone(&bare),
+        ),
+        scene(
+            "a closed door turned 37 degrees, hinged right, swinging 120 degrees",
+            doorway(
+                Door {
+                    swing_deg: -120.0,
+                    hinge: Hinge::Right,
+                    ..Door::default()
+                },
+                [4.0, 0.0, -8.0, 37.0],
+                Scale::ONE,
+            ),
             Arc::clone(&bare),
         ),
         scene("rolling ground with prisms", slopes(), Arc::clone(&bare)),
@@ -800,12 +915,74 @@ fn scenes() -> Vec<Scene> {
             models(),
             Arc::clone(&bare),
         ),
+        // A door standing open: swung 90 degrees about its left edge into its front.
+        scene(
+            "a door standing open",
+            open(90.0, Hinge::Left, ACROSS_X, Scale::ONE),
+            Arc::clone(&bare),
+        ),
+        scene(
+            "a door standing open in the document of the finding",
+            the_finding(),
+            Arc::clone(&bare),
+        ),
+        scene(
+            "a door standing open, hinged on its right edge",
+            open(90.0, Hinge::Right, ACROSS_X, Scale::ONE),
+            Arc::clone(&bare),
+        ),
+        scene(
+            "a door standing open into its back",
+            open(-90.0, Hinge::Left, ACROSS_X, Scale::ONE),
+            Arc::clone(&bare),
+        ),
+        scene(
+            "a door standing open half way, at 45 degrees",
+            open(45.0, Hinge::Left, ACROSS_X, Scale::ONE),
+            Arc::clone(&bare),
+        ),
+        scene(
+            "a door standing open wide, at 135 degrees",
+            open(135.0, Hinge::Left, ACROSS_X, Scale::ONE),
+            Arc::clone(&bare),
+        ),
+        scene(
+            "a door standing open, turned 37 degrees and scaled",
+            open(
+                90.0,
+                Hinge::Right,
+                [4.0, 0.0, -8.0, 37.0],
+                Scale {
+                    x: 1.2,
+                    y: 1.0,
+                    z: 2.5,
+                },
+            ),
+            Arc::clone(&bare),
+        ),
+        scene(
+            "a door standing open that closes by itself",
+            doorway(
+                Door {
+                    open: true,
+                    close_after_s: Some(5.0),
+                    ..Door::default()
+                },
+                ACROSS_X,
+                Scale::ONE,
+            ),
+            Arc::clone(&bare),
+        ),
     ]
 }
 
 /// A simulation started from a document answers the cover query as the document does: the
-/// walls of the cover tests with and without plants, a closed door, rolling ground with
-/// prisms on it, and models with their parts, a hull and a box.
+/// walls of the cover tests with and without plants, closed doors, rolling ground with
+/// prisms on it, models with their parts, a hull and a box, and doors standing open every
+/// way a door can: hinged on either edge, into its front or its back, half way or wide,
+/// turned and scaled, and one that closes by itself. The document poses the panel of a door
+/// at its closed pose and says with `open` where it stands; its queries meet it there, by the
+/// function a simulation gives it at its take-over.
 #[test]
 fn a_simulation_started_from_the_document_answers_as_the_document_does() {
     let mut differing = 0usize;
@@ -825,43 +1002,44 @@ fn a_simulation_started_from_the_document_answers_as_the_document_does() {
     );
 }
 
-/// The one scene where they differ: a door that stands open. The document poses the panel
-/// of a door at its closed pose, always, and its component's `open` says that it stands
-/// open; a simulation started from the document swings the panel to where it stands open
-/// and writes its entity's pose there. So the document's rays meet the panel closed, the
-/// simulation's where it stands open, and the answers are not the same: `query.cover`
-/// while editing (the document's answer) and while playing (the simulation's) do not say
-/// the same of a world with a door standing open. Kept as it was found, 2026-12-22: the
-/// record of why the answers while editing are not read from a simulation
-/// (`decisions.md`), and a bell for whoever makes the document's queries follow `open`.
+/// The scene where they differed until 2026-12-22: a door that stands open. The document
+/// poses the panel of a door at its closed pose, always, and its component's `open` says
+/// that it stands open. A simulation started from the document swings the panel to where it
+/// stands open and writes its entity's pose there; the document's queries meet it there too
+/// now, so `query.cover` while editing (the document's answer) and while playing (the
+/// simulation's) say the same of a world with a door standing open.
 #[test]
-fn a_door_standing_open_is_answered_differently_by_a_simulation_of_the_document() {
+fn a_door_standing_open_is_answered_as_the_document_does() {
     // Standing open: swung 90 degrees about its left edge into its front.
     let (w, guard) = doorway(
         Door {
             open: true,
             ..Door::default()
         },
-        Some([-0.45, 0.0, -3.45, 90.0]),
+        ACROSS_X,
+        Scale::ONE,
     );
     let bare: Arc<BTreeMap<String, PlantSpecies>> = Arc::new(BTreeMap::new());
     let differing = compare("a door standing open", &w, &bare, guard);
-    assert!(
-        differing > 0,
-        "the simulation answers as the document does where a door stands open: the document's \
-         queries follow `open` now, and this test and the decision of 2026-12-22 with it"
+    assert_eq!(
+        differing, 0,
+        "{differing} answers of a simulation started from the document differ from the \
+         document's where a door stands open"
     );
 
-    // Standing at the world's origin, the first place every scene asks from, seen by four
-    // threats: the best place of the document is one the panel hides, there where the
-    // document poses it; the simulation's is one the wall west of the doorway hides.
-    let (heights, sim) = started(&w, &bare).expect("the simulation takes the doorway");
+    // The document's entity is where the document puts it: the closed pose, `open` saying
+    // where the panel stands. Nothing of the document changed for the answer.
     let door = w.find("Door").expect("the doorway has its door");
-    let wall = w
-        .entities()
-        .find(|e| e.name == "Wall" && e.position[0] < 0.0)
-        .expect("the wall west of the doorway")
-        .id;
+    let entity = w.entity(door).expect("the door is in the document");
+    assert_eq!(entity.position, [0.0, 0.0, -3.0]);
+    assert_eq!(entity.rotation_y_deg, 0.0);
+    assert!(entity.door().is_some_and(|d| d.open));
+
+    // Standing at the world's origin, the first place every scene asks from, seen by four
+    // threats: the document and the simulation give the same places, and `open` makes a
+    // difference to them (the same doorway with its door closed answers otherwise), so the
+    // agreement is not a door that nothing meets.
+    let (heights, sim) = started(&w, &bare).expect("the simulation takes the doorway");
     let eye = |at: [f64; 3]| [at[0], at[1] + 1.6, at[2]];
     let threats = [
         threat_at(eye([0.0, 0.0, -40.0]), None),
@@ -887,26 +1065,37 @@ fn a_door_standing_open_is_answered_differently_by_a_simulation_of_the_document(
     };
     let document = cover::evaluate_world(&w, heights.as_deref(), &bare, &ask);
     let running = sim.cover(&ask);
-    println!(
-        "the document's best place: {:?}\nthe simulation's best place: {:?}",
-        document.first(),
-        running.first()
+    assert_eq!(
+        document, running,
+        "the document and the simulation do not answer the same where a door stands open"
+    );
+    let (closed, _) = doorway(Door::default(), ACROSS_X, Scale::ONE);
+    let shut = cover::evaluate_world(&closed, heights.as_deref(), &bare, &ask);
+    assert_ne!(
+        document, shut,
+        "a door standing open and the same door closed answer the same"
     );
     let best = document.first().expect("the document lists a place");
-    assert_eq!(
-        best.protected_by,
-        Some(door),
-        "the document's best place is not one the panel hides where the document poses it"
+    let when_shut = shut
+        .iter()
+        .find(|c| c.point == best.point)
+        .expect("the closed door's document lists the same place");
+    println!(
+        "the best place, the door standing open: {best:?}; the same place with it closed: {when_shut:?}"
     );
-    let best = running.first().expect("the simulation lists a place");
-    assert_ne!(
-        best.protected_by,
-        Some(door),
-        "the simulation's best place is hidden by the panel where the document poses it"
+    // The best place stands beside the doorway, north of its west wall's end. Where the
+    // panel stands open it hides the place from the threat in the north-west, and the
+    // doorway lets the threats north and south of the world see it; closed, the panel across
+    // the doorway hides it from the threat in the south, and the north-west threat sees it.
+    // Both times the place is half hidden, by different threats.
+    assert_eq!(best.protected_by, Some(door), "{best:?}");
+    assert!(best.protection > 0.0 && best.protection < 1.0, "{best:?}");
+    assert!(
+        (best.point[0] - 0.15).abs() < 1e-9 && (best.point[2] + 3.75).abs() < 1e-9,
+        "{best:?}"
     );
     assert!(
-        best.protected_by == Some(wall),
-        "the simulation's best place {:?} is not hidden by the wall",
-        best
+        when_shut.protection > 0.0 && when_shut.protection < 1.0,
+        "{when_shut:?}"
     );
 }

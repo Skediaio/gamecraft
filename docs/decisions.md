@@ -12411,30 +12411,15 @@ thread).
   a model's parts, twelve hand-overs, a failed transaction, a run shown through the session
   and a copy of the session. `evaluate_world` is now the same function with a gather and an
   index of its own, so nothing changed for the tests that call it.
-- **Chosen over reading the kept simulation** (`Session::perception_world`, `Sim::cover`).
-  That was possible: a simulation started from a document answers as the document does on
-  every other scene tried (`it/cover_fresh_simulation.rs`: walls with and without plants, a
-  low wall, a tipped box, a post, a fallen trunk, hedges and shrubs, a rigid body, a closed
-  door, rolling ground with prisms on it, models with their parts, a hull and a box; from
-  fourteen places each, against one, two and four threats, standing and with its body down),
-  **but not where a door stands open**: the document poses the panel of a door at its closed
-  pose, always, and says with `open` that it stands open; a simulation swings the panel to
-  where it stands open, so its lines of sight meet it elsewhere, and 35 of the 112 answers
-  of the doorway scene differ (the document's best place for a character at the origin is
-  one the panel hides where the document poses it; the simulation's is one the wall beside
-  the doorway hides). The answers while editing had to stay what they were, so that settled
-  it. It would also have cost a whole simulation of the document after every change, which
-  is what `gm.sight` pays: 1.2 to 2 s and 39 walks on the town, against one walk and about
-  0.1 s for the gather, so an agent that asks once per edit would have paid four to six
-  times what the question cost before; the simulation refuses documents the query answers
-  (its take-over builds physics the query does not need); and the answer while editing would
-  follow every later change of the take-over, where the document's own gather follows only
-  the document.
-- **Found on the way, not changed here:** for the same reason `query.cover` while editing
-  meets a door that stands open where its closed pose is, and so does every ray of the
-  document's queries: the answers of a running world and of the document are not the same
-  around such a door (rule 6). Whether the document's queries put the panel where `open`
-  says, as a simulation does, is open.
+- **Found on the way, and settled the same day** (the next entry): for the same reason
+  `query.cover` while editing met a door that stands open where its closed pose is, and so
+  did every ray of the document's queries: the answers of a running world and of the document
+  were not the same around such a door (rule 6). Until then a simulation started from a
+  document answered as the document does on every scene tried but that one (35 of the 112
+  answers of the doorway scene differed; the document's best place for a character at the
+  origin was one the panel hides where the document poses it, the simulation's one the wall
+  beside the doorway hides). The answers while editing had to stay what they were on every
+  scene where they already agreed, so that settled the choice between the two.
 - **Chosen over reading the kept simulation** (`Session::perception_world`, `Sim::cover`),
   which was possible: a simulation started from a document answers as the document does on
   every scene tried (`it/cover_fresh_simulation.rs`: walls, plants, hedges and a trunk, a
@@ -12447,6 +12432,61 @@ thread).
   answers (its take-over builds physics the query does not need); and because the answer while
   editing would follow every later change of the take-over, where the document's own gather
   follows only the document.
+
+### 2026-12-22: The queries of a document meet a door where `open` says it stands
+
+- **The document poses the panel of a door at its closed pose, always, and its `door`
+  component's `open` says where it stands.** A simulation swings the panel there: at its
+  take-over a door that stands open stands at its `swing_deg`, and it writes the entity's
+  pose every tick it moves. The document's queries (`query.raycast`, `query.line_of_sight`,
+  `query.cover` and `gm.sight` while nothing plays) gathered the shapes of the document as it
+  is written, so they met the panel across the doorway while a running world started from the
+  same document met it where it stands open: the answers of a document and of a running world
+  were not the same around such a door (rule 6). Found on 2026-12-22 behind the cover query
+  (`it/cover_fresh_simulation.rs`): 35 of the 112 answers of the scene of that proof differed,
+  73 for a document as the format defines it, 69 to 78 for seven more doors standing open
+  (hinged on either edge, into the front or the back, half way, wide, turned and scaled, one
+  that closes by itself); every closed door agreed.
+- **One function says where a door stands** (`Door::standing_angle(open, swing_deg)` in
+  `gamecraft-world`, the crate both read): its `swing_deg` when it stands open, 0 when it is
+  closed. The simulation reads it at its take-over (`DoorMind::standing`), for the target of
+  `door.open` and `door.close` and after a change of a running world's document
+  (`sync_doors`), where each worked the angle out for itself before.
+- **The session hands its queries the document as a simulation reads it**
+  (`Session::with_query_world`, `DocumentQueries`): while nothing plays, a copy of the
+  document with every door that stands open posed where it stands
+  (`gamecraft_sim::world_with_doors_standing`, `Door::standing_pose`: the pose the simulation
+  writes at its take-over, by the same function) and the spatial index built for that copy;
+  while a world plays, the running world and its index, as before. `query.cover`'s kept
+  gather (`Session::cover_world`) is gathered from that copy. The copy shares what it does not
+  change with the document, and after every change it is brought up to date for the entities
+  the change touched (`World::changes_since`, `SpatialIndex::update`), as the document's own
+  index is; let go by the same places that let the cover gather go.
+- **Derived data.** Nothing of it is in the document, in a hash or in the journal: `entity.get`
+  and `world.inspect` answer the closed pose, a saved file is the one of before, the static
+  hash sees the door where the document puts it, and whether anybody asks changes nothing.
+  Rule 2 (the pose of a standing door follows from `open` and the closed pose), rule 3 (no
+  pinned hash moves), rule 4 (every answer elsewhere is what it was), rule 6 (a document and a
+  running world answer the same), rule 9 (kept in the session).
+- **Proof.** `it/cover_fresh_simulation.rs`: a simulation started from a document answers the
+  cover query as the document does, candidate for candidate, on every scene, the ten doorway
+  scenes included: 0 of 112 answers differ where 35 did, and the document's entity is still at
+  its closed pose. `gamecraft-engine/tests/it/door_queries.rs`: `query.raycast`,
+  `query.line_of_sight` and `query.cover` of the document are a running world's for a door
+  closed, standing open, swinging into its back, after `door.open`, `door.close`, `door.set`,
+  a door moved and turned, `door.remove`, `entity.remove`, a door added, a wall moved, and
+  back through undo and redo: each answer is a fresh session's and the running world's; a
+  panel on its way is answered where the tick puts it, which is neither.
+- **Chosen over posing the panel in the document** (`door.open` moving the entity): then the
+  pose is data, and undo, replication, saving and every hash of a playthrough move for it,
+  where `open` and the closed pose already say all there is to know about a door that stands
+  (rule 2). **Chosen over a shape that answers where the panel stands** (a door asked by each
+  ray, cover and sight test): the same thing with the pose logic spread over every reader;
+  one pose function and the document as the queries read it is the smaller change, and the
+  one the simulation already makes.
+- **A document has no swing.** `open` says where the panel stands, so a document answers a
+  door at its standing angle and never half way. While a world plays, the running world's own
+  pose is answered: a panel on its way is where the last tick put it.
 - **Counted, not timed**: `Session::cover_builds` says how often the session gathered them.
   Ten `query.cover` between two edits on the town gathered ten times and walked the world 30
   times; now once and 12 walks (3 for the first question, which also builds the index, 1 for

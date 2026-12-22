@@ -765,7 +765,9 @@ fn cover_spec() -> CommandSpec {
              two rings at half and all of it; `protection` is the share of the threats (at \
              most {MAX_COVER_THREATS}) that cannot see it there, neither its eyes nor its chest \
              (as a character's sight judges, design/ballistics.md, Perception: the same rays \
-             as the simulation's sight and rounds; terrain, shapes and models block; what hides \
+             as the simulation's sight and rounds; terrain, shapes and models block, and a door \
+             that stands open (door.open) is met where its panel stands, in a document as in a \
+             running world; what hides \
              the chest only is no cover) and `concealment` what the plants along their lines of \
              sight take away of it, 0 to 1 (the mean over the threats of 1 - visibility, as a \
              character's sight counts the leaves; 0 with none); a behaviour takes a candidate \
@@ -995,14 +997,16 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let found = match session.live() {
         Some(sim) => sim.cover(&ask),
         // The document's shapes and models, gathered once between two changes
-        // (`Session::cover_world`), and its spatial index: what a gather for this question
-        // alone answers (`cover::evaluate_world`), without walking the world for each.
+        // (`Session::cover_world`), and the document as its queries read it with its spatial
+        // index (`Session::with_query_world`: a door that stands open where its panel
+        // stands): what a gather for this question alone answers (`cover::evaluate_world`),
+        // without walking the world for each.
         None => {
             let kept = session.cover_world();
-            session.with_index(|index| {
+            session.with_query_world(|read, index| {
                 cover::evaluate_kept(
                     &kept,
-                    world,
+                    read,
                     session.current_heights(),
                     index,
                     &session.plant_species(),
