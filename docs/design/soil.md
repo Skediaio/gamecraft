@@ -510,7 +510,10 @@ between two ticks, as `terrain.sculpt` does.
   vertices and 16 triangles (a ridge's 10, a pyramid's 8), one item, and one draw in each
   pass that draws it (forward, depth, a shadow cascade); a load that comes, goes or changes
   is in the scene's key, so it builds the scene again (the streamed scene: the part of its
-  cell). A load on an entity without a drawn box to heap it on is said in `sync`'s problems.
+  cell, or what is whole over the view for a body the simulation moves). Two changes build
+  nothing: a body that moves takes its heap with it (`WorldRenderer::move_shapes`), and a load
+  that changes with the ground in one sync, as a bucket that digs, has its heap made again
+  beside the ground's chunks (`WorldRenderer::reheap`). A load on an entity without a drawn box to heap it on is said in `sync`'s problems.
   Counted by `WorldRenderer::loads_drawn`, `item_count`, `scene_triangles_uploaded` and
   `frame_pass_draws`; the pictures are `tests/load_drawn.rs`'s (`out/load-drawn-*.png`):
   the laden truck and the full bucket against the same worlds without the load, which

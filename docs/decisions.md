@@ -294,7 +294,9 @@ plants, and the first 19.8 s (9.5 s more for the plan of the far levels).
   cells streamed it is whole over the view. It moves, and nothing is built; what it draws is a
   whole build's to the pixel. Anything else it draws (a model, a prism, a plant, a decal) is
   built where it stood, so a body with a model still builds the scene when it moves: open,
-  below.
+  below. The heap of a load it carries follows it too, and is made again when a dig changes
+  load and ground in one sync: without that the heap stayed where it was last built, or was
+  not made, and a laden dumper drew empty.
 - **Plants are kept.** A whole build frees the meshes of the build before but not the
   generated plants: a build after a change of what stands generates and uploads none again, as
   a streamed scene kept them between its parts. Bounded as before (what two builds in a row

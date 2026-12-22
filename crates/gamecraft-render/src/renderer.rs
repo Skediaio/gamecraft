@@ -376,8 +376,9 @@ struct Built {
     /// (`WorldRenderer::rebuild_ground`); the items without one are not noted, for they do not
     /// follow the ground. Cleared with the items and the meshes ([`free`]).
     prisms: Vec<PrismGroup>,
-    /// How many loads of soil this build heaps ([`Scene::loads`]): a count for tests.
-    loads: usize,
+    /// The heaps of the loads of soil this build draws ([`Scene::loads`]): one on a body the
+    /// simulation moves is placed again at every sync ([`WorldRenderer::move_shapes`]).
+    loads: Vec<Heap>,
 }
 
 /// What one item of the prisms draws ([`Built::prisms`]): its mesh, and the entities merged
@@ -2675,6 +2676,11 @@ struct DrawnSlot {
     stowed_socket: Option<String>,
 }
 
+/// The load of `e` as its heap takes it ([`mound::carried`]): the volume's bits and the soil.
+fn drawn_load(e: &Entity) -> Option<(u64, String)> {
+    mound::carried(e).map(|load| (load.volume_m3.to_bits(), load.soil.clone()))
+}
+
 /// The slots of `e`'s `weapons` as the picture takes them ([`DrawnSlot`]); empty without a
 /// `weapons` component. Their models are drawn on the sockets of `e`'s model, so an entity
 /// whose model is hidden shows none of them ([`Scene::models`]).
@@ -2770,7 +2776,7 @@ impl DrawnEntity {
             glow: e.visible_glow().cloned(),
             sprite: e.sprite().cloned(),
             tilemap: e.tile_map().map(sheets::head),
-            load: mound::carried(e).map(|load| (load.volume_m3.to_bits(), load.soil.clone())),
+            load: drawn_load(e),
         })
     }
 
@@ -2800,7 +2806,7 @@ impl DrawnEntity {
                 (None, None) => true,
                 _ => false,
             }
-            && self.load == mound::carried(e).map(|l| (l.volume_m3.to_bits(), l.soil.clone()))
+            && self.load == drawn_load(e)
             && (walks || self.pose == Some((e.position, e.orientation())))
     }
 }
@@ -3825,6 +3831,15 @@ struct ShapeGroup {
     instances: Vec<Mat4>,
 }
 
+/// The heap a load of soil draws as, one item: its carrier, and where it was last placed.
+struct Heap {
+    item: vc::ItemId,
+    mesh: vc::MeshId,
+    material: vc::MaterialId,
+    carrier: EntityId,
+    at: Mat4,
+}
+
 /// One part of a model's coarsest level on the CPU, to merge into the far level of a cell.
 #[derive(Clone, Debug)]
 struct CpuPart {
@@ -4533,6 +4548,9 @@ impl WorldRenderer {
                     false
                 }
             };
+            if partial && let (Some(before), Some(changed)) = (before, standing.as_deref()) {
+                self.reheap(world, before, changed);
+            }
             self.timings.build_ms = elapsed_ms(build_clock);
             if partial {
                 self.ground_rebuilds += 1;
@@ -6704,7 +6722,8 @@ impl WorldRenderer {
     /// each item that holds one is made again, in its order, and nothing else of it changes.
     /// A list that did not change is not given again. As a character's body follows it
     /// between syncs ([`Self::move_characters`]), so a vehicle's, a crate's or a part on a
-    /// joint's follows the body it is: the scene is not built for where they stand.
+    /// joint's follows the body it is: the scene is not built for where they stand. The heap
+    /// of a load such a body carries goes with it.
     fn move_shapes(&mut self, world: &World) {
         if self.built.shapes.iter().all(|group| group.ids.is_empty()) {
             return;
@@ -6744,6 +6763,19 @@ impl WorldRenderer {
             }
             if changed {
                 give_instances(instance_lists, renderer, *item, instances);
+            }
+        }
+        for heap in &mut built.loads {
+            if !moved.contains(&heap.carrier) {
+                continue;
+            }
+            let Some(e) = world.entity(heap.carrier) else {
+                continue;
+            };
+            let now = placement_of(e, [1.0; 3]);
+            if heap.at != now {
+                heap.at = now;
+                give_instances(instance_lists, renderer, heap.item, &[now]);
             }
         }
     }
@@ -10107,7 +10139,7 @@ impl WorldRenderer {
     /// How many loads of soil the scene heaps ([`Scene::loads`]), over the scene's own build
     /// and the resident cells' parts: a count for tests (a carrier without a load adds none).
     pub fn loads_drawn(&self) -> usize {
-        self.entity_builts().map(|built| built.loads).sum()
+        self.entity_builts().map(|built| built.loads.len()).sum()
     }
 
     /// The far levels item by item, for tests: how many parts the one item of each cell has,
@@ -12304,7 +12336,7 @@ fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.reticles.clear();
     built.decals.clear();
     built.marking_items = 0;
-    built.loads = 0;
+    built.loads.clear();
     built.glows.clear();
     built.sprites.clear();
     built.sprite_list.clear();
@@ -13859,8 +13891,15 @@ impl Scene<'_> {
                 continue;
             };
             let material = self.add_material(&soil_material(world, &load.soil));
-            self.add_item(&[(mesh, material)], &[placement_of(e, [1.0; 3])]);
-            self.built.loads += 1;
+            let at = placement_of(e, [1.0; 3]);
+            let item = self.add_item(&[(mesh, material)], &[at]);
+            self.built.loads.push(Heap {
+                item,
+                mesh,
+                material,
+                carrier: e.id,
+                at,
+            });
         }
     }
 

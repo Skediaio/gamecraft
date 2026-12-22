@@ -318,6 +318,59 @@ impl WorldRenderer {
         }
     }
 
+    /// Makes the heaps again of the entities among `changed` whose load is not what it was in
+    /// `before`: a bucket fills in the tick its ground goes, and a change of the ground alone
+    /// builds nothing else. Only a body the simulation moves comes here (a load that changes
+    /// on what stands builds the scene), so its heap is of the build that is whole over the
+    /// view.
+    pub(super) fn reheap(&mut self, world: &World, before: &World, changed: &[EntityId]) {
+        let load_of = |world: &World, id: EntityId| world.entity(id).and_then(drawn_load);
+        let again: BTreeSet<EntityId> = changed
+            .iter()
+            .copied()
+            .filter(|&id| load_of(before, id) != load_of(world, id))
+            .collect();
+        if again.is_empty() {
+            return;
+        }
+        let (gone, kept): (Vec<Heap>, Vec<Heap>) = std::mem::take(&mut self.built.loads)
+            .into_iter()
+            .partition(|heap| again.contains(&heap.carrier));
+        self.built.loads = kept;
+        for heap in gone {
+            self.renderer.remove_item(heap.item);
+            self.renderer.remove_mesh(heap.mesh);
+            self.renderer.remove_material(heap.material);
+            self.built.items.retain(|id| *id != heap.item);
+            self.built.meshes.retain(|id| *id != heap.mesh);
+            self.built.materials.retain(|id| *id != heap.material);
+        }
+        let carriers = world.view_keeping(&mut |e| again.contains(&e.id));
+        let mut problems = Vec::new();
+        let mut scene = Scene {
+            r: &mut self.renderer,
+            built: &mut self.built,
+            problems: &mut problems,
+            colors: &mut self.colour_materials,
+            glows: &mut self.glow_materials,
+            plants: &mut self.plant_species,
+            coarsest: &mut self.coarsest,
+            // The number of the last build: what it made still shows.
+            build: self.rebuilds,
+            revision: self.assets_revision,
+            cascades: self.cascades,
+            cache: &mut self.far_cache,
+            plant_meshes: &mut self.plant_meshes,
+            uploads: &mut self.uploads,
+        };
+        scene.loads(&carriers);
+        for problem in problems {
+            if !self.problems.contains(&problem) {
+                self.problems.push(problem);
+            }
+        }
+    }
+
     /// Replaces the ground of the scene over `dirty` ([`DirtyGround`]): the terrain chunks,
     /// the apron when the change reached the border, the chunks of the roads over them, and
     /// what follows from the field as a whole. `Err` when a mesh could not be replaced where

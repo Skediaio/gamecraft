@@ -6,9 +6,10 @@
 //! than a threshold, and nowhere else beyond a handful of pixels (the heap stands on the
 //! carrier's own face, so its shadow does too); the pixels it changed heap in the soil's
 //! colour, not the carrier's. The heap costs one item, one draw and its triangles, and a
-//! carrier without a load costs nothing. With cells streamed it is in its cell's part. The
-//! stills are `out/load-drawn-*.png`; the tests skip without an adapter and fail instead when
-//! `GAMECRAFT_REQUIRE_GPU=1`.
+//! carrier without a load costs nothing. With cells streamed a body's is whole over the view.
+//! It goes with a body that moves without a build, and is made again with the ground a bucket
+//! digs. The stills are `out/load-drawn-*.png`; the tests skip without an adapter and fail
+//! instead when `GAMECRAFT_REQUIRE_GPU=1`.
 
 #![allow(
     clippy::unwrap_used,
@@ -23,7 +24,7 @@ use gamecraft_render::mound::Mound;
 use gamecraft_render::{
     Camera, Picture, PictureRequest, StreamingSettings, WorldRenderer, encode_png, headless_gpu,
 };
-use gamecraft_world::{Entity, HeightField, SoilLoad, World};
+use gamecraft_world::{Amount, Component, Entity, Footprint, HeightField, SoilLoad, World};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -344,6 +345,31 @@ fn heaped_in_the_grounds_colour(c: &Changed, ground: [f64; 3], what: &str) {
     );
 }
 
+/// Cells of 16 m within 24 m of the camera: the terrain is not all resident, so the scene is
+/// in parts, and the truck's cell is among them.
+fn cells_of_16_m() -> StreamingSettings {
+    StreamingSettings {
+        radius_m: 24.0,
+        band_m: 0.0,
+        cells_per_frame: 4,
+        budget_bytes: gamecraft_project::streaming::DEFAULT_BUDGET_BYTES,
+        cell_m: 16.0,
+        memory_bytes: None,
+        frustum_far_m: None,
+    }
+}
+
+/// How many pixels of two pictures differ.
+fn differing(a: &Picture, b: &Picture) -> usize {
+    a.rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0)
+        .filter(|(a, b)| a[..3] != b[..3])
+        .count()
+}
+
 fn take_load(world: &mut World, name: &str) {
     carrier_mut(world, name)
         .remove_component("load")
@@ -550,32 +576,25 @@ fn a_load_costs_an_item_its_triangles_and_a_draw_and_nothing_without() {
 }
 
 #[test]
-fn with_cells_streamed_the_heap_is_in_its_cells_part() {
+fn with_cells_streamed_the_heap_is_drawn_over_the_view() {
     let Some(gpu) = adapter() else {
         return;
     };
     let (mut world, ground) = scene(&TRUCK_SCENE);
-    // Cells of 16 m within 24 m of the camera: the terrain is not all resident, so the scene
-    // is in parts, and the truck's cell is among them.
-    let settings = StreamingSettings {
-        radius_m: 24.0,
-        band_m: 0.0,
-        cells_per_frame: 4,
-        budget_bytes: gamecraft_project::streaming::DEFAULT_BUDGET_BYTES,
-        cell_m: 16.0,
-        memory_bytes: None,
-        frustum_far_m: None,
-    };
     let camera = (TRUCK_SCENE.camera)(&world);
     let the_box = screen_box(&world, carrier(&world, TRUCK_SCENE.carrier), &camera);
     let mut r = gpu.renderer();
-    r.set_streaming(settings).unwrap();
+    r.set_streaming(cells_of_16_m()).unwrap();
     r.set_view_point(camera.position);
     let problems = r.sync(&world, Some(&ground));
     assert!(problems.is_empty(), "{problems:?}");
     let laden = picture(&mut r, &camera);
     assert!(laden.stats.streaming.on, "the cells are streamed");
-    assert_eq!(r.loads_drawn(), 1, "the heap is in the truck's cell's part");
+    assert_eq!(
+        r.loads_drawn(),
+        1,
+        "the bed moves, so its heap is whole over the view"
+    );
     save("load-drawn-truck-streamed.png", &laden);
     let bytes = r.resident_bytes();
     take_load(&mut world, TRUCK_SCENE.carrier);
@@ -583,14 +602,7 @@ fn with_cells_streamed_the_heap_is_in_its_cells_part() {
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(r.loads_drawn(), 0);
     let empty = picture(&mut r, &camera);
-    // What the cell holds on the GPU is the heap's mesh less without it: 32 vertices of 44
-    // bytes and its indices.
-    let heap_bytes = bytes - r.resident_bytes();
-    println!("the heap's mesh on the GPU: {heap_bytes} bytes");
-    assert!(
-        (1000..=4096).contains(&heap_bytes),
-        "{heap_bytes} bytes for the heap"
-    );
+    assert_eq!(r.resident_bytes(), bytes, "the heap is no cell's");
     let c = changed(&laden, &empty, the_box);
     println!(
         "streamed: {} pixels changed inside {:?}, {} outside {:?}",
@@ -598,4 +610,101 @@ fn with_cells_streamed_the_heap_is_in_its_cells_part() {
     );
     assert!(c.inside >= INSIDE_LEAST_PX, "{} pixels inside", c.inside);
     assert!(c.outside <= OUTSIDE_MOST_PX, "{} pixels outside", c.outside);
+}
+
+/// The truck's bed moves without a build (it is a body's shape), and its heap goes with it:
+/// the picture is a fresh build's.
+#[test]
+fn the_heap_goes_with_a_bed_that_moves() {
+    let Some(gpu) = adapter() else {
+        return;
+    };
+    for streamed in [false, true] {
+        let (mut world, ground) = scene(&TRUCK_SCENE);
+        let camera = (TRUCK_SCENE.camera)(&world);
+        let renderer = || {
+            let mut r = gpu.renderer();
+            if streamed {
+                r.set_streaming(cells_of_16_m()).unwrap();
+                r.set_view_point(camera.position);
+            }
+            r
+        };
+        let mut r = renderer();
+        assert_eq!(r.sync(&world, Some(&ground)), Vec::<String>::new());
+        let builds = r.rebuild_count();
+        let still = picture(&mut r, &camera);
+        carrier_mut(&mut world, TRUCK_SCENE.carrier).position[1] += 1.0;
+        assert_eq!(r.sync(&world, Some(&ground)), Vec::<String>::new());
+        assert_eq!(r.rebuild_count(), builds, "streamed {streamed}: no build");
+        let moved = picture(&mut r, &camera);
+        assert!(differing(&still, &moved) > INSIDE_LEAST_PX);
+        let mut fresh = renderer();
+        assert_eq!(fresh.sync(&world, Some(&ground)), Vec::<String>::new());
+        assert_eq!(
+            differing(&moved, &picture(&mut fresh, &camera)),
+            0,
+            "streamed {streamed}: the heap is where a whole build has it"
+        );
+    }
+}
+
+/// A bucket fills in the tick its ground goes: the ground is redrawn by its chunks alone, and
+/// the heap is made again with it, then goes when the load does.
+#[test]
+fn the_heap_changes_in_the_sync_that_redraws_the_dug_ground() {
+    let Some(gpu) = adapter() else {
+        return;
+    };
+    for streamed in [false, true] {
+        let (laden, _) = scene(&TRUCK_SCENE);
+        let load = carrier(&laden, TRUCK_SCENE.carrier).load().cloned();
+        let mut before = laden;
+        take_load(&mut before, TRUCK_SCENE.carrier);
+        let mut ground = before.build_ground().unwrap().unwrap();
+        let camera = (TRUCK_SCENE.camera)(&before);
+        let mut r = gpu.renderer();
+        if streamed {
+            r.set_streaming(cells_of_16_m()).unwrap();
+            r.set_view_point(camera.position);
+        }
+        assert_eq!(r.sync(&before, Some(&ground.field)), Vec::<String>::new());
+        assert_eq!(r.loads_drawn(), 0);
+        let (builds, items) = (r.rebuild_count(), r.item_count());
+        // Filled, then filled further, then emptied: each with a dig in the same sync.
+        let more = load
+            .clone()
+            .map(|l| SoilLoad::new(2.0 * l.volume_m3, &l.soil, None));
+        for (n, now) in [load, more, None].into_iter().enumerate() {
+            let mut after = before.clone();
+            let firm = ground.firm.clone().unwrap_or_else(|| ground.field.clone());
+            let taken = after
+                .soil_take(
+                    &Footprint::Disc {
+                        center: [6.0, -2.0 - n as f64],
+                        radius_m: 1.0,
+                        falloff: 0.0,
+                    },
+                    Amount::Depth(0.2),
+                    Some(&firm),
+                )
+                .unwrap();
+            assert!(taken.samples > 0, "the dig met the ground");
+            ground = after.rebuild_ground(&before, &ground).unwrap().unwrap();
+            let heaps = usize::from(now.is_some());
+            match now {
+                Some(load) => {
+                    carrier_mut(&mut after, TRUCK_SCENE.carrier)
+                        .set_component(Component::Load(load));
+                }
+                None => take_load(&mut after, TRUCK_SCENE.carrier),
+            }
+            assert_eq!(r.sync(&after, Some(&ground.field)), Vec::<String>::new());
+            assert_eq!(r.rebuild_count(), builds, "only the ground was redrawn");
+            assert_eq!(r.ground_rebuild_count(), n as u64 + 1);
+            assert_eq!(r.loads_drawn(), heaps, "streamed {streamed}, sync {n}");
+            assert_eq!(r.item_count(), items + heaps, "the old heap is gone");
+            before = after;
+        }
+    }
 }
