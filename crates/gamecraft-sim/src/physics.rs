@@ -194,6 +194,21 @@ pub const TERRAIN_FRICTION: f64 = 0.5;
 const CHARACTER_PUSH_MASS_KG: f64 = 100.0;
 /// Upper bound on the force a blocked walking character applies to a body.
 const CHARACTER_PUSH_FORCE_N: f64 = 250.0;
+
+thread_local! {
+    /// Walks over every body of a physics world on this thread.
+    static BODY_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times something walked over every body of a physics world on this thread since
+/// it started: every entity with a collider has a body, fixed or dynamic, so a walk costs in
+/// proportion to the world and not to what moves in it. A measure for tests that assert a
+/// tick and a state hash cost what moves (AGENTS.md rule 18). It never affects a world and
+/// is not part of any state.
+pub fn body_walks() -> u64 {
+    BODY_WALKS.with(std::cell::Cell::get)
+}
+
 /// Who may push a body, in its collision groups: a character's capsule (kinematic) meets
 /// pushable bodies only. A body too heavy to push is on a second copy of the layer bits, the
 /// upper half of the groups ([`HIGH`]), which the capsule's filter never names: the library
@@ -3396,8 +3411,7 @@ impl Physics {
 
     /// How many colliders are mounted on a body besides its own.
     fn mounted_count(&self) -> usize {
-        self.bodies
-            .iter()
+        self.every_body()
             .filter_map(|(id, handle)| {
                 let colliders = self.world.bodies.get(*handle)?.colliders().len();
                 let own = self.own_colliders.get(id).copied().unwrap_or(colliders);
@@ -3804,6 +3818,14 @@ impl Physics {
         self.kind(id).map(|k| k == Kind::Dynamic)
     }
 
+    /// Every body of an entity, fixed or dynamic, in id order: a walk of all of them,
+    /// counted ([`body_walks`]). A town's fixed colliders are bodies too, so nothing a tick
+    /// or a state hash does goes through here.
+    fn every_body(&self) -> impl Iterator<Item = (&EntityId, &RigidBodyHandle)> {
+        BODY_WALKS.with(|walks| walks.set(walks.get().saturating_add(1)));
+        self.bodies.iter()
+    }
+
     /// Whether the world holds a dynamic body: something the step moves.
     pub fn has_dynamic(&self) -> bool {
         self.dynamic > 0
@@ -3816,8 +3838,7 @@ impl Physics {
 
     /// The entities with a dynamic body, in id order.
     pub fn dynamic_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.bodies
-            .iter()
+        self.every_body()
             .filter(|(_, handle)| {
                 self.world
                     .bodies
@@ -3829,8 +3850,7 @@ impl Physics {
 
     /// The entities with a fixed collider, in id order.
     pub fn fixed_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.bodies
-            .iter()
+        self.every_body()
             .filter(|(_, handle)| {
                 self.world
                     .bodies
@@ -5369,7 +5389,7 @@ impl Physics {
     /// entity.
     pub fn touching(&self) -> Vec<Touch> {
         let mut owners: HashMap<RigidBodyHandle, EntityId> = HashMap::new();
-        for (id, handle) in &self.bodies {
+        for (id, handle) in self.every_body() {
             owners.insert(*handle, *id);
         }
         let capsules: HashSet<RigidBodyHandle> = self
@@ -5491,7 +5511,7 @@ impl Physics {
     /// rotation, linear velocity, angular velocity and sleeping flag. Fixed bodies and grounds
     /// are left out: they are document data. A world without dynamic bodies feeds nothing.
     pub fn write_state(&self, hasher: &mut StateHasher) {
-        for (id, handle) in &self.bodies {
+        for (id, handle) in self.every_body() {
             // The map is kept in step with the library's set, so a stale handle cannot happen.
             let Some(body) = self.world.bodies.get(*handle) else {
                 continue;
@@ -6419,8 +6439,7 @@ impl Physics {
             .colliders
             .get(collider)
             .and_then(Collider::parent)?;
-        self.bodies
-            .iter()
+        self.every_body()
             .find(|(_, handle)| **handle == parent)
             .map(|(id, _)| *id)
             .or_else(|| {

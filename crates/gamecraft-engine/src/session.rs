@@ -997,6 +997,7 @@ impl Session {
             && let Some(tick) = tick
         {
             self.record(command, params, tick);
+            gamecraft_sim::profile::mark("engine: the journal");
         }
         outcome.map_err(|e| e.for_command(command))
     }

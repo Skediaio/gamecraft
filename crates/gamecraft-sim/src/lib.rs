@@ -302,6 +302,7 @@ pub mod patrol;
 pub mod penetrate;
 pub mod perception;
 pub mod physics;
+pub mod profile;
 mod queries;
 pub mod ray;
 pub mod reports;
@@ -5868,10 +5869,12 @@ impl Sim {
             // in the hands before anybody fires.
             self.count_switches();
             self.count_kits();
+            profile::mark("clocks and treatments");
             // What the workers begin and finish is said before anything moves on it.
             for kind in self.think() {
                 self.push_event(stepping, kind);
             }
+            profile::mark("behaviours");
             self.drive_all();
             self.swing_doors();
             self.turn_all();
@@ -5882,6 +5885,7 @@ impl Sim {
             self.breathe();
             self.wind_down();
             self.stand_to_jump();
+            profile::mark("controls");
             // The characters that steer give way to the others this tick ([`avoid`]).
             let crowd = avoid::Crowd::gather(
                 &self.world,
@@ -5922,6 +5926,7 @@ impl Sim {
             let mut pushes = Vec::new();
             // The loose items every character passes over are no obstacle for any walk in
             // this loop, and nothing anybody stands on: out of the solids until it stepped.
+            profile::mark("avoidance");
             let loose = self.take_out_loose();
             for &id in &ids {
                 let Some(entity) = self.world.entity(id) else {
@@ -6338,7 +6343,9 @@ impl Sim {
                 throws.push(kind);
             }
             let held_events = self.note_held_back(&walked, &progresses, crowd.as_ref(), stepping);
+            profile::mark("character movement");
             let ran_out = self.step_rigids();
+            profile::mark("physics: settle");
             self.contact_hits();
             // The felled trunks that have fallen past horizontal are released from their
             // stumps and go on as free bodies; those that came to rest are said to land.
@@ -6353,14 +6360,17 @@ impl Sim {
             // The sounds of the tick: the shots, then each impact where it hit, then the steps
             // taken this tick (gathered first, started last, so the cap counts the shots and
             // the impacts before them).
+            profile::mark("contacts and landings");
             let steps = self.footsteps();
             let actions = self.sync_actions();
             // The mounts turn towards where their gunners look, now the vehicles moved.
             self.step_mounts();
             // Now that every mover has stepped, the children of what moved are carried.
             self.carry_children();
+            profile::mark("footsteps, actions, mounts, children");
             let shots = self.shoot();
             let hits = self.fly();
+            profile::mark("weapons and projectiles");
             // What a hit broke or brought down: a breakable at no health, a tree used up,
             // each said with the one whose round did it.
             let at_stake_by = std::mem::take(&mut self.at_stake_by);
@@ -6389,6 +6399,7 @@ impl Sim {
                 clock.write(&mut self.world.environment, self.tick);
             }
             wetness::step(&mut self.world.environment);
+            profile::mark("damage, loose items, bleeding, wear, clock");
             // The water on the ground runs, soaks and dries every third tick: between the
             // ground's own wetting and drying, which it reads, and the wheels that read it.
             let runoff_stepped = self.tick.is_multiple_of(RUNOFF_STEP_TICKS);
@@ -6398,7 +6409,9 @@ impl Sim {
             }
             // What the wheels packed is written into the document at its pace.
             self.write_compaction();
+            profile::mark("soil and runoff");
             self.detect(&ids);
+            profile::mark("triggers: zones, timers, interactions");
             for kind in transfers {
                 self.push_event(tick, kind);
             }
@@ -6463,10 +6476,12 @@ impl Sim {
             for kind in self.interrupt_treatments(tick, &hurt) {
                 self.push_event(tick, kind);
             }
+            profile::mark("events and sounds");
             self.feel(&cracks);
             self.hear_passes(cracks);
             // What reached the ears in this tick, after everything else that happened in it.
             self.flush_arrivals();
+            profile::mark("perception");
             // What reached every ear that could hear it, and a second passed, is not listed.
             self.recent.retain(|s| s.until_tick > self.tick);
             // A surface an echo showed is shown no longer once its tick passed.
@@ -6498,6 +6513,7 @@ impl Sim {
                 },
             };
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
+            profile::mark("tick end");
         }
     }
 
@@ -8400,7 +8416,9 @@ impl Sim {
         self.carry_rigids();
         self.drive_actuators();
         self.step_tools();
+        profile::mark("physics: prepare");
         self.physics.step();
+        profile::mark("physics: step");
         self.read_actuators();
         // What a driver seated in a vehicle asks of it adds itself to the vehicle's own input.
         let drivers = self.driver_inputs();
@@ -8431,6 +8449,7 @@ impl Sim {
             }
             &folded
         };
+        profile::mark("vehicles");
         self.physics.step_vehicles(
             inputs,
             &self.world,
@@ -8452,6 +8471,7 @@ impl Sim {
             })
             .collect();
         // The ruts that sprang back whole leave the layer.
+        profile::mark("vehicles");
         self.ruts.recover(self.tick);
         // The bodies in the hands go back in front of their holders, where they are written.
         self.place_holdings();
