@@ -201,6 +201,12 @@ const GPU: &[Gpu] = &[
     // renderers: counted as `soil_chunks`' (a sync without models, a picture, a whole build of
     // a site with three prisms, 30 s a binary): an estimate until its first gate reports.
     gpu("gamecraft-render", "prism_dig", 110),
+    // Two pictures of 320x180 and five whole builds of six trees, a shed and two boxes: 127 s
+    // measured on a software adapter with two tests at a time (2026-12-22).
+    gpu("gamecraft-render", "plant_cache", 127),
+    // Four pictures of 320x180 and five whole builds of two boxes, a wall and a chimney, half
+    // of them with cells streamed: 254 s measured the same way (2026-12-22).
+    gpu("gamecraft-render", "body_shapes", 254),
     // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
     // two tests at a time (2026-12-06).
     gpu("gamecraft-render", "ssao", 308),

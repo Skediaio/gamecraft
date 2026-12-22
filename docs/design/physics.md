@@ -314,6 +314,22 @@ it costs is elsewhere: the kept document's positions change their text (3.141592
 3.1415927), and the precision falls with the distance to the origin (*Far from the origin*).
 `rapier3d-f64` has neither: one scalar from the document to the body and back.
 
+### What a moving body costs a frame (2026-12-22)
+
+The renderer builds the scene from the document and brings it level with the world as shown at
+every sync. A body moves at every tick the simulation moves it, so what it draws must follow it
+without a build, or every frame builds the scene. It does when the entity draws nothing in its
+own place but a shape with a unit mesh (a box, a sphere or a cylinder): the instance of the
+shape follows the body between syncs, and what hangs on the body (a child, a part on a joint)
+follows it the same way, as a character's body follows the character. Such a shape takes no
+part in a cell's far level: its own item draws at every distance. A body with a model is built
+where it stood, and builds the scene again when it moves (`docs/decisions.md`, 2026-12-22,
+open).
+
+The poses of bodies that rest still differ from tick to tick while the physics keeps them
+awake, and the renderer, which cannot tell a jitter from a drive, gives their lists again and
+draws every shadow map again for each frame. A body that sleeps costs a frame nothing.
+
 ### Units, axes and orientation
 
 Metres, seconds, Y up, the ground plane x and z, as in both libraries (Box3D's default gravity

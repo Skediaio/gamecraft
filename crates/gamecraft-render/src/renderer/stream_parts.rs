@@ -133,14 +133,16 @@ pub(super) struct RoadScene {
 }
 
 /// Whether `e` is whole over the view rather than a cell's: it moves between cells without a
-/// rebuild, or hangs on what does, so its items cannot be dropped with a cell's part. Whatever
-/// else it shows goes with it: [`cell_items`] leaves it out whole, and
-/// [`WorldRenderer::rebuild_whole`] draws its every look ([`standing_looks`]).
-pub(super) fn whole_over_the_view(e: &Entity) -> bool {
+/// rebuild, or hangs on what does, so its items cannot be dropped with a cell's part. The
+/// bodies the simulation moves are ([`rolls`], with `moved` as [`moved_by_the_simulation`]
+/// says of the view). Whatever else it shows goes with it: [`cell_items`] leaves it out whole,
+/// and [`WorldRenderer::rebuild_whole`] draws its every look ([`standing_looks`]).
+pub(super) fn whole_over_the_view(e: &Entity, moved: &BTreeSet<EntityId>) -> bool {
     walks(e)
         || pictures_only(e)
         || e.cable().is_some()
         || e.vehicle().is_some_and(|v| !v.wheels.is_empty())
+        || rolls(e, moved)
 }
 
 /// The streamer's cell of side `cell_m` that `e` stands in.
@@ -427,13 +429,14 @@ fn cell_items(
 /// not read yet is not known; the plants' near meshes are generated and kept for the take.
 fn entity_cost(
     e: &Entity,
+    moved: &BTreeSet<EntityId>,
     models: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
     decal_images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
     rooms: &RoomAtlases,
     plant_meshes: &mut PlantMeshes,
 ) -> EntityCost {
     // Only what a cell's part draws: what is whole over the view is not this cell's bytes.
-    if !draws(e) || whole_over_the_view(e) {
+    if !draws(e) || whole_over_the_view(e, moved) {
         return EntityCost::Bytes(0);
     }
     if let Some(model) = e.visible_model() {
@@ -563,14 +566,26 @@ impl WorldRenderer {
     }
 
     /// Whether an entity among `changed` changed what it draws where it stands: then the whole
-    /// scene is built again. One that only walks, is only a picture or only a cable, before
-    /// (`was`) and now, moves its instances without a build; one that draws nothing does not
-    /// matter. One that stood and draws in another way now, that came to walk or stopped
-    /// walking, is built again: what was a cell's may be whole over the view now, or the other
-    /// way round.
+    /// scene is built again. One that only walks, is only a picture, is only a cable or is
+    /// only the shape of a body the simulation moves ([`rolls`]), before (`was`) and now,
+    /// moves its instances without a build; one that draws nothing does not matter. One that
+    /// stood and draws in another way now, that came to walk or stopped walking, is built
+    /// again: what was a cell's may be whole over the view now, or the other way round.
     pub(super) fn standing_changed(
         source: &World,
         was: Option<&World>,
+        changed: &[EntityId],
+    ) -> bool {
+        let moved = moved_by_the_simulation(source);
+        Self::standing_changed_of(source, was, &moved, changed)
+    }
+
+    /// [`Self::standing_changed`] with the moved entities looked up once
+    /// ([`moved_by_the_simulation`]).
+    pub(super) fn standing_changed_of(
+        source: &World,
+        was: Option<&World>,
+        moved: &BTreeSet<EntityId>,
         changed: &[EntityId],
     ) -> bool {
         changed.iter().any(|&id| {
@@ -578,10 +593,10 @@ impl WorldRenderer {
             match (before, source.entity(id)) {
                 (Some(w), Some(e)) => {
                     (draws(w) || draws(e))
-                        && !(moves_without_rebuild(w) && moves_without_rebuild(e))
+                        && !(moves_without_rebuild(w, moved) && moves_without_rebuild(e, moved))
                 }
-                (None, Some(e)) => draws(e) && !moves_without_rebuild(e),
-                (Some(w), None) => draws(w) && !moves_without_rebuild(w),
+                (None, Some(e)) => draws(e) && !moves_without_rebuild(e, moved),
+                (Some(w), None) => draws(w) && !moves_without_rebuild(w, moved),
                 (None, None) => false,
             }
         })
@@ -705,11 +720,13 @@ impl WorldRenderer {
         let cell_m = streamer.settings().cell_m;
         let resident: BTreeSet<StreamCell> = streamer.resident().clone();
         let entering: Vec<StreamCell> = entering.to_vec();
-        // The entities that walk and what hangs on them, over the view.
-        let common = view.view_keeping(&mut whole_over_the_view);
+        // The entities that walk, the bodies the simulation moves, and what hangs on them,
+        // over the view.
+        let moved = moved_by_the_simulation(view);
+        let common = view.view_keeping(&mut |e| whole_over_the_view(e, &moved));
         // What the uploads look at: those, and the cells that came in.
         let uploads = view.view_keeping(&mut |e| {
-            whole_over_the_view(e) || entering.contains(&cell_of(e, cell_m))
+            whole_over_the_view(e, &moved) || entering.contains(&cell_of(e, cell_m))
         });
         self.plant_meshes.begin();
         let mut problems = self.setup_problems.clone();
@@ -738,8 +755,9 @@ impl WorldRenderer {
         let added = entering.len();
         let mut made: Vec<(StreamCell, CellPart)> = Vec::new();
         for cell in entering {
-            let cell_view =
-                view.view_keeping(&mut |e| !whole_over_the_view(e) && cell_of(e, cell_m) == cell);
+            let cell_view = view.view_keeping(&mut |e| {
+                !whole_over_the_view(e, &moved) && cell_of(e, cell_m) == cell
+            });
             let mut built = Built::default();
             let mut part_problems = Vec::new();
             {
@@ -1131,7 +1149,9 @@ impl WorldRenderer {
             }
             // Every look of the entities that are whole over the view, as a cell's part draws
             // its entities': a vehicle's body, a decal, a lamp. An entity is one or the other
-            // ([`whole_over_the_view`]), so nothing of it is drawn twice.
+            // ([`whole_over_the_view`]), so nothing of it is drawn twice. The shapes of the
+            // bodies the simulation moves are among them, each an instance that follows its
+            // body ([`WorldRenderer::move_shapes`]).
             standing_looks(
                 &mut scene,
                 common,
@@ -1338,11 +1358,12 @@ pub(super) fn cell_cost_of(
             }
         }
     }
+    let moved = moved_by_the_simulation(source);
     for &id in parts.index.of_cell(cell) {
         let Some(e) = source.entity(id) else {
             continue;
         };
-        match entity_cost(e, models, decal_images, rooms, plant_meshes) {
+        match entity_cost(e, &moved, models, decal_images, rooms, plant_meshes) {
             EntityCost::Bytes(part) => bytes = bytes.saturating_add(part),
             EntityCost::Unknown => return CellCost::Unmeasured,
         }
@@ -1451,10 +1472,11 @@ mod tests {
             "every entity stands in a resident cell"
         );
 
+        let moved = moved_by_the_simulation(v);
         let mut whole: Vec<EntityId> = Vec::new();
         let mut cells: BTreeMap<StreamCell, Vec<EntityId>> = BTreeMap::new();
         for e in v.entities() {
-            if whole_over_the_view(e) {
+            if whole_over_the_view(e, &moved) {
                 whole.push(e.id);
             } else {
                 cells.entry(cell_of(e, cell_m)).or_default().push(e.id);
@@ -1463,7 +1485,7 @@ mod tests {
         // The filter a cell's part is built with ([`WorldRenderer::build_parts`]).
         let of_a_cell: Vec<EntityId> = v
             .entities()
-            .filter(|e| !whole_over_the_view(e))
+            .filter(|e| !whole_over_the_view(e, &moved))
             .map(|e| e.id)
             .collect();
         assert!(
