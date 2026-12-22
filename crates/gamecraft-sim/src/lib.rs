@@ -10744,6 +10744,7 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
             .iter()
             .map(crate::vehicle_damage::ZoneCard::of)
             .collect(),
+        tracks: vehicle.tracks.clone(),
     }
 }
 

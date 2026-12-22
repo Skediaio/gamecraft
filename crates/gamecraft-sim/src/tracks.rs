@@ -41,6 +41,17 @@ use crate::vehicle_dynamics::{
 /// gives 95 percent of its grip there. From twice it the band slides.
 pub const ADHESION_SHEAR: f64 = 20.0;
 
+/// How much harder a band's shear is damped by the way it slides than a tyre's slip is
+/// ([`crate::vehicle_dynamics::GripModel::slip_damping`]): in adhesion a station gives a
+/// viscous share of its force with the sliding velocity, twenty times a tyre's, never over
+/// its friction. A belt over its road wheels and grousers in the ground lose more to a
+/// sliding velocity than a rolling carcass winds off, and with it the shear settles in a
+/// few ticks where a tyre's rings for a quarter of a second. Twenty is measured, not
+/// derived: with it a braked tracked vehicle walks down a 20 degree slope at 7 mm/s where
+/// the same box on tyres walks four times faster (`tests/it/tracks.rs`), and the pivot of
+/// two counter-driven bands comes on smoothly.
+pub const BAND_SLIP_DAMPING_SHARE: f64 = 20.0;
+
 /// A band's grip, resolved ([`crate::vehicle_dynamics::VehicleModel::resolve`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BandGrip {
@@ -146,7 +157,8 @@ impl BandGrip {
         } else {
             0.0
         };
-        let damping = crate::vehicle_dynamics::GripModel::slip_damping(slip.speed_mps);
+        let damping = BAND_SLIP_DAMPING_SHARE
+            * crate::vehicle_dynamics::GripModel::slip_damping(slip.speed_mps);
         let wound = |j_m: f64, slide_mps: f64| -> f64 {
             let spring = if j_long > 0.0 {
                 -friction * self.share(j_long) * j_m / j_long
@@ -166,10 +178,20 @@ impl BandGrip {
                 0.0
             }
         };
-        let along =
-            adheres * wound(j_along, slide_along) + (1.0 - adheres) * sliding(j_along, slide_along);
-        let across_axle = adheres * wound(j_across, slide_across)
-            + (1.0 - adheres) * sliding(j_across, slide_across);
+        // The adhesion's force, never over the friction: a station that slides hard while
+        // its shear is still short gives its whole grip, as one that slides does. The two
+        // are weighed together, so the force is never over the friction either.
+        let mut wound_force = [wound(j_along, slide_along), wound(j_across, slide_across)];
+        let wound_long = (wound_force[0] * wound_force[0] + wound_force[1] * wound_force[1]).sqrt();
+        let clamped = wound_long > friction;
+        if clamped {
+            let over = friction / wound_long;
+            wound_force[0] *= over;
+            wound_force[1] *= over;
+        }
+        let along = adheres * wound_force[0] + (1.0 - adheres) * sliding(j_along, slide_along);
+        let across_axle =
+            adheres * wound_force[1] + (1.0 - adheres) * sliding(j_across, slide_across);
         let asked = if friction > 0.0 {
             ((along * along + across_axle * across_axle).sqrt() / friction).min(1.0)
         } else {
@@ -192,8 +214,12 @@ impl BandGrip {
             store_limit_longitudinal: self.store_m() / self.relaxation_length_m,
             store_limit_lateral: self.store_m() / self.relaxation_length_m,
             // What the lengthways force grows by for each radian per second of the sprocket:
-            // the slip damping, in adhesion.
-            spin_damping: adheres * damping * arm_m,
+            // the slip damping, in adhesion, and nothing where the friction caps the force.
+            spin_damping: if clamped {
+                0.0
+            } else {
+                adheres * damping * arm_m
+            },
         }
     }
 }
@@ -258,7 +284,10 @@ mod tests {
         // It adheres, and damps its sprocket's turn as a tyre damps its wheel's.
         assert_eq!(nothing.kept, 1.0);
         assert!(
-            (nothing.spin_damping - crate::vehicle_dynamics::GripModel::slip_damping(0.0) * 0.3)
+            (nothing.spin_damping
+                - BAND_SLIP_DAMPING_SHARE
+                    * crate::vehicle_dynamics::GripModel::slip_damping(0.0)
+                    * 0.3)
                 .abs()
                 < 1.0e-9
         );
@@ -329,11 +358,10 @@ mod tests {
 
     #[test]
     fn between_adhesion_and_slide_the_two_are_blended() {
-        // At one and a half adhesion displacements the two weigh half each: the spring's
-        // whole (the curve is whole at thirty shear displacements) against the stored
-        // shear and damped, the slide's whole against the slide. Here they push the same
-        // way, the shear wound by that very slide, so the force is the friction plus half
-        // the damping.
+        // At one and a half adhesion displacements the two weigh half each: the adhesion's
+        // half, which its damping takes to the whole friction here (the slide is fast for
+        // so light a load and the shear still short), and the slide's half against the
+        // slide: the friction, whole.
         let grip = band();
         let load = 1000.0;
         let friction = 800.0;
@@ -345,11 +373,7 @@ mod tests {
             speed_mps: 0.5,
         };
         let gave = grip.force(load, 0.3, stored, &slide);
-        let spring = -friction * grip.share(-stored[0]) * stored[0] / -stored[0];
-        let damping = crate::vehicle_dynamics::GripModel::slip_damping(0.5);
-        let expected = 0.5 * (spring - damping * slide.forward_mps) + 0.5 * friction;
-        assert!((gave.longitudinal_n - (friction + 0.5 * damping * 0.5)).abs() < 1.0e-9);
-        assert!((gave.longitudinal_n - expected).abs() < 1.0e-9, "{gave:?}");
+        assert!((gave.longitudinal_n - friction).abs() < 1.0e-9, "{gave:?}");
         assert!((gave.kept - 0.5).abs() < 1.0e-12);
     }
 
@@ -374,6 +398,46 @@ mod tests {
         let gave = grip.force(29_430.0, 0.3, [0.003, 0.0], &braked);
         assert!(gave.longitudinal_n < -10_000.0, "{gave:?}");
         assert!((gave.slip_ratio + 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn the_adhesion_gives_its_damping_up_to_its_friction_and_no_more() {
+        // A station of the test vehicle's load, 29.4 kN, friction 23.5 kN, that slides along
+        // its band with nothing wound: slowly, a tenth of a metre a second, the damping
+        // asks 20 x 10 kN / 1.1^2 x 0.1, 16.5 kN, under the friction, and gives that; at
+        // two tenths it asks 27.8 kN, and gives the friction; at 5 metres a second, the
+        // friction still. On a surface with half the grip, half.
+        let grip = band();
+        let load = 29_430.0;
+        let friction = 0.8 * load;
+        let sliding = |forward_mps: f64| ContactSlip {
+            forward_mps,
+            side_mps: 0.0,
+            rim_mps: 0.0,
+            speed_mps: forward_mps.abs(),
+        };
+        let slow = grip.force(load, 0.3, [0.0; 2], &sliding(0.1));
+        let viscous = BAND_SLIP_DAMPING_SHARE * 10_000.0 / (1.1f64 * 1.1) * 0.1;
+        assert!((slow.longitudinal_n + viscous).abs() < 1.0e-6, "{slow:?}");
+        assert_eq!(slow.kept, 1.0);
+        // The spin's damping: the force per metre a second, over the sprocket's arm.
+        assert!(
+            (slow.spin_damping - viscous / 0.1 * 0.3).abs() < 1.0e-6,
+            "{slow:?}"
+        );
+        for speed in [0.2, 5.0] {
+            let gave = grip.force(load, 0.3, [0.0; 2], &sliding(speed));
+            assert!((gave.longitudinal_n + friction).abs() < 1.0e-6, "{gave:?}");
+            assert_eq!(gave.spin_damping, 0.0, "{gave:?}");
+            assert!((gave.asked - 1.0).abs() < 1.0e-12);
+        }
+        let half = grip
+            .on_surface(0.5)
+            .force(load, 0.3, [0.0; 2], &sliding(5.0));
+        assert!(
+            (half.longitudinal_n + friction / 2.0).abs() < 1.0e-6,
+            "{half:?}"
+        );
     }
 
     #[test]
