@@ -456,6 +456,16 @@ character (a pusher, a crowd), would need a motor and a limit per door, and a jo
 satisfied where its body stands: a door left open and taken over would be hinged there. Both
 paths are deterministic; this one is the simpler and the one a game master can rely on.
 
+**The queries of a document meet a door where `open` says it stands** (2026-12-22,
+`docs/decisions.md`). One function says where a door stands (`Door::standing_angle`: its
+`swing_deg` when it stands open, 0 when it is closed); the simulation's take-over reads it,
+and while nothing plays the session's queries (`query.raycast`, `query.line_of_sight`,
+`query.cover`, `gm.sight`) read the document with every door that stands open posed there
+(`Session::with_query_world`), so a document and a running world started from it answer the
+same around a door. While a world plays a panel on its way is answered where the tick put it.
+The document keeps the closed pose: `entity.get`, `world.inspect`, a saved file and the
+static hash.
+
 **The simulation** (`gamecraft_sim::doors`). Closed, the panel is a fixed collider like any
 solid: it stops walkers, rays, lines of sight and shots, and it is in the spatial index over
 the whole sector its swing can cover, so the index needs no update while it turns. The panel

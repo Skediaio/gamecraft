@@ -107,6 +107,14 @@ Every command's parameters are checked against its spec before it runs: unknown 
 refused with the nearest name (unless `openParams`), required keys must be there, values must
 have their type and be among the allowed ones.
 
+**A door that stands open is met where its panel stands** (since 2026-12-22). The document
+poses the panel of a door at its closed pose, always, and its `open` says where it stands; a
+simulation swings it there. The queries of a document (`query.raycast`, `query.line_of_sight`,
+`query.cover`, `gm.sight`) meet the panel where it stands open, as a running world does, so
+the answers of a document and of a running world are the same around such a door
+(`decisions.md`, 2026-12-22). The document itself is not changed for it: `entity.get` and
+`world.inspect` answer the closed pose.
+
 **Over a network session a player's readings answer only of what its client holds**
 (`design/networking.md`, *As built: what a player may read*; since 2026-12-10). The server
 checks each seat's command against its `right` first, as before; then, for a command whose

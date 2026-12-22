@@ -849,10 +849,20 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    now once and 12 walks (1 a question after the first: its friends). In a release build on
    the build server, one sitting: 272 ms a question to 61 ms, the first question after an edit
    265 ms to 107 ms. Reading the simulation `gm.sight` keeps was not taken
-   (`cover_fresh_simulation.rs`): it answers the same on every other scene tried but not
-   where a door stands open, and it costs a simulation of the document after every change
-   (1.2 to 2 s on that town). Found on the way: while editing, the document's queries meet a
-   door that stands open where its closed pose is (`decisions.md`).
+   (`cover_fresh_simulation.rs`): it answers the same on every scene tried (where a door
+   stands open too, since the next paragraph), and it costs a simulation of the document
+   after every change (1.2 to 2 s on that town).
+   **The queries of a document meet a door where `open` says it stands** (done 2026-12-22,
+   `decisions.md`): the document poses the panel of a door at its closed pose, always, and
+   while nothing plays `query.raycast`, `query.line_of_sight`, `query.cover` and `gm.sight`
+   met it there, where a running world met it where it stands open (35 of the 112 answers
+   of the doorway scene of `cover_fresh_simulation.rs` differed, 73 for a document as the
+   format defines it). One function now says where a door stands (`Door::standing_angle`),
+   read by the simulation and by the session, which hands its queries the document with
+   every door that stands open posed there: 0 of 112 in every doorway scene, and
+   `gamecraft-engine/tests/it/door_queries.rs` holds the answers of the document against a
+   running world's and a fresh session's, closed, open, after every command that moves a
+   door, and back through undo and redo. The document itself does not change for it.
 9. ~~**Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.~~
    Done 2026-11-26: VisionCraft's shadow filter (`Quality::shadow_filter`, pinned rev
    `41e92ca`): low and medium filter with 4 taps as before, high with 16 taps over 3 cm in the
