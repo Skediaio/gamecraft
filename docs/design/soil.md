@@ -486,6 +486,32 @@ between two ticks, as `terrain.sculpt` does.
   summed over the colours (four a colour; 21 measured), and the same ground with its
   compacted parts unmarked is the same picture away from the track to two levels a colour,
   bar the renderer's noise at single pixels on the heap's slopes (`tests/compacted_track.rs`).
+- **A load is drawn** (`gamecraft-render`, since 2026-12-21). What a bucket or a body holds is
+  drawn: a mound of the soil over the top face of the carrier's box, a bucket's opening or a
+  bed's plate (and a wagon's that `soil.take` filled: any box with a `load`; a blade holds
+  nothing, and a load on one is not drawn). The mound is the free heap of the soil's angle of
+  repose over that face, its plan the face with the corners cut, as wide as the tool's edge
+  where that is shorter (a bucket's cutting edge, a body's tail), grown from the middle of
+  the face by the cube root of how full the carrier is: full, the largest heap the face
+  holds at that angle, a ridge over a long bed and a pyramid over a square bucket's opening;
+  a cube root, so what is drawn is a share of what the face heaps. The dump-body truck's two
+  bucketfuls are 0.30 of its 4 m3: a heap 0.67 of the bed's largest, 0.50 m high over its
+  plate; the tool-dig bucket's 0.6 m3 is full: a pyramid 0.31 m high. It heaps in the colour
+  of the ground the soil wears (`World::soil_wearing`), as the moved ground is painted
+  there. What the carrier holds out of sight (a bucket's inside, the soil between a bed's
+  walls) is not drawn: the mound says how much is carried, as a heap over a rim does, and it
+  never stands steeper than the soil heaps (one of 90 degrees, as dumped, is drawn at 80).
+  The mound is derived data: made again at every build of the scene from the document and
+  the running state as the host hands it, never stored, and nothing of the simulation reads
+  it, so no hash moves with it. Only a carrier with a load pays: one mesh of at most 32
+  vertices and 16 triangles (a ridge's 10, a pyramid's 8), one item, and one draw in each
+  pass that draws it (forward, depth, a shadow cascade); a load that comes, goes or changes
+  is in the scene's key, so it builds the scene again (the streamed scene: the part of its
+  cell). A load on an entity without a drawn box to heap it on is said in `sync`'s problems.
+  Counted by `WorldRenderer::loads_drawn`, `item_count`, `scene_triangles_uploaded` and
+  `frame_pass_draws`; the pictures are `tests/load_drawn.rs`'s (`out/load-drawn-*.png`):
+  the laden truck and the full bucket against the same worlds without the load, which
+  differ inside the carrier's screen box and nowhere else.
 
 ## Tools
 

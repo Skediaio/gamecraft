@@ -2976,7 +2976,11 @@ Later examples, each for what the first five do not test (the order follows the 
        tool, a body, holds what a bucket dumps over it and tips it out through its tail past
        its angle, and weighs it, so a laden truck sits lower and accelerates less; the
        `dump-body` scene loads a truck with two bucketfuls, drives it 20 m off and tips a
-       heap, hashed alike natively and as wasm.
+       heap, hashed alike natively and as wasm. **What a bucket or a body holds is drawn,
+       2026-12-21** (`design/soil.md`, *A load is drawn*): a mound of the soil over the
+       carrier's opening, as large as the share it is full, in the colour of the ground the
+       soil wears; one item and a draw in each pass that draws it, only while there is a
+       load, and no hash moves.
     3. ~~**Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil
        behaves.~~ Done 2026-12-20 (`design/run-water.md`): a layer of storage cells over the

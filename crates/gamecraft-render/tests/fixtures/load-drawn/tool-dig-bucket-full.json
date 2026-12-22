@@ -1,0 +1,78 @@
+[
+ [
+  "sim.start",
+  {}
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Stick": 60
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 300
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Boom": -30
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 240
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Bucket": -90
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 360
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Boom": 30
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1800
+  }
+ ],
+ [
+  "tool.inspect",
+  {
+   "entity": "Bucket"
+  }
+ ],
+ [
+  "sim.stop",
+  {
+   "keep": true
+  }
+ ]
+]

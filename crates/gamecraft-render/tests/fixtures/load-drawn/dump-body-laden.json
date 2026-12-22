@@ -1,0 +1,228 @@
+[
+ [
+  "sim.start",
+  {}
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Stick": 60
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 300
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Boom": -30
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 240
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Bucket": -90
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 360
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Boom": 30
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 360
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Upper": 90
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 600
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Bucket": 80
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 480
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Upper": -30
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 660
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Bucket": 0
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 300
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Boom": -30
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 240
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Bucket": -90
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 360
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Boom": 30
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 360
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Upper": 90
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 600
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Bucket": 80
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 480
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Undercarriage",
+   "targets": {
+    "Upper": 0
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 600
+  }
+ ],
+ [
+  "tool.inspect",
+  {
+   "entity": "TruckBed"
+  }
+ ],
+ [
+  "sim.stop",
+  {
+   "keep": true
+  }
+ ]
+]

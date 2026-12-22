@@ -22,6 +22,7 @@ use crate::map::{MapFrame, check_symbol_dimensions, quads_with_symbol_check};
 use crate::marks;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
+use crate::mound::{self, Mound};
 use crate::mounts::MountPose;
 use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
@@ -115,6 +116,32 @@ fn ground_color(layers: &[TerrainLayer]) -> [f32; 3] {
         None => GROUND_COLOR,
     }
 }
+/// The material of a heap of the soil `soil` of `world`: the colour and the roughness of the
+/// terrain layer the soil wears ([`World::soil_wearing`]), as the moved ground is painted
+/// where the soil lies; of the first layer for a soil that names none (`earth`: the ground
+/// wherever nothing else is painted); and the built-in earth's where no layer is painted.
+/// Flat: a layer's images are not shown on it, as a layer whose images could not be read is
+/// drawn in its colour.
+pub(crate) fn soil_material(world: &World, soil: &str) -> vc::Material {
+    let layers: Option<&Terrain> = world.terrain.as_ref();
+    let worn = layers
+        .and_then(|t| t.layer_index(world.soil_wearing(soil)?))
+        .or(layers.map(|_| 0));
+    let earth = LAYER_COLORS
+        .get(mesh::LAYER_EARTH)
+        .map_or([0.20, 0.15, 0.095], |&[r, g, b, _]| [r, g, b]);
+    let (color, roughness) = match layers.and_then(|t| worn.and_then(|i| t.layers.get(i))) {
+        Some(layer) => (layer.color.map(|c| c as f32), layer.roughness as f32),
+        None => (earth, 0.9),
+    };
+    let [r, g, b] = color;
+    vc::Material {
+        base_color: [r, g, b, 1.0],
+        roughness,
+        ..Default::default()
+    }
+}
+
 /// How much the shading of a painted layer varies (VisionCraft's `variation`).
 const LAYER_VARIATION: f32 = 0.5;
 /// How far sun shadows reach: twice the distance to the point looked at, within these
@@ -344,6 +371,8 @@ struct Built {
     /// (`WorldRenderer::rebuild_ground`); the items without one are not noted, for they do not
     /// follow the ground. Cleared with the items and the meshes ([`free`]).
     prisms: Vec<PrismGroup>,
+    /// How many loads of soil this build heaps ([`Scene::loads`]): a count for tests.
+    loads: usize,
 }
 
 /// What one item of the prisms draws ([`Built::prisms`]): its mesh, and the entities merged
@@ -2570,6 +2599,10 @@ struct DrawnEntity {
     /// Its `tilemap` without the content of its tiles ([`sheets::head`]): a changed tile
     /// costs its chunk alone, not a rebuild.
     tilemap: Option<TileMap>,
+    /// The soil it carries, as it is heaped ([`mound::carried`]): the volume's bits and the
+    /// soil. A load that comes, goes or changes is a rebuild: its mound is made again
+    /// ([`Scene::loads`]).
+    load: Option<(u64, String)>,
 }
 
 /// What the picture takes from a slot of a `weapons` component: its model and the sockets of
@@ -2676,6 +2709,7 @@ impl DrawnEntity {
             glow: e.visible_glow().cloned(),
             sprite: e.sprite().cloned(),
             tilemap: e.tile_map().map(sheets::head),
+            load: mound::carried(e).map(|load| (load.volume_m3.to_bits(), load.soil.clone())),
         })
     }
 
@@ -2705,6 +2739,7 @@ impl DrawnEntity {
                 (None, None) => true,
                 _ => false,
             }
+            && self.load == mound::carried(e).map(|l| (l.volume_m3.to_bits(), l.soil.clone()))
             && (walks || self.pose == Some((e.position, e.orientation())))
     }
 }
@@ -9689,6 +9724,12 @@ impl WorldRenderer {
         )
     }
 
+    /// How many loads of soil the scene heaps ([`Scene::loads`]), over the scene's own build
+    /// and the resident cells' parts: a count for tests (a carrier without a load adds none).
+    pub fn loads_drawn(&self) -> usize {
+        self.entity_builts().map(|built| built.loads).sum()
+    }
+
     /// The far levels item by item, for tests: how many parts the one item of each cell has,
     /// in cell order (a part per colour of shapes, per material of a model or per material of
     /// a plant's part; never none). A
@@ -9994,6 +10035,7 @@ impl WorldRenderer {
             scene.shapes(world, units, &plan);
             scene.cables(world, units.tube);
         }
+        scene.loads(world);
         scene.prisms(world, field.as_deref(), &plan);
         if let Some(wheel) = self.wheel_meshes {
             scene.wheels(world, wheel);
@@ -11787,6 +11829,7 @@ fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.reticles.clear();
     built.decals.clear();
     built.marking_items = 0;
+    built.loads = 0;
     built.glows.clear();
     built.sprites.clear();
     built.sprite_list.clear();
@@ -13302,6 +13345,37 @@ impl Scene<'_> {
             } else {
                 self.add_item(&[(units.of(kind), material)], &instances);
             }
+        }
+    }
+
+    /// What each load of soil draws as ([`crate::mound`]): over the opening of every box that
+    /// carries any, a heap of the soil in the colour of the ground it came from, one item for
+    /// each, in id order. A carrier without a load costs nothing: no mesh, no item. A load
+    /// that cannot be heaped (no drawn box to stand it on) is said, once a build.
+    fn loads(&mut self, world: &World) {
+        for e in world.entities() {
+            let Some(load) = mound::carried(e) else {
+                continue;
+            };
+            let mound = e.visible_shape().and_then(|shape| {
+                Mound::of(load, e.tool(), shape, e.scale, world.soil(&load.soil))
+            });
+            let Some(mound) = mound else {
+                if let Some(why) = mound::unheaped(e) {
+                    self.problems.push(format!(
+                        "Entity {} (\"{}\") carries {:.3} m3 of {} but {why}: the load is not drawn.",
+                        e.id, e.name, load.volume_m3, load.soil
+                    ));
+                }
+                continue;
+            };
+            let what = format!("the load of entity {} (\"{}\")", e.id, e.name);
+            let Some(mesh) = self.add_mesh(&mound.mesh(), &what) else {
+                continue;
+            };
+            let material = self.add_material(&soil_material(world, &load.soil));
+            self.add_item(&[(mesh, material)], &[placement_of(e, [1.0; 3])]);
+            self.built.loads += 1;
         }
     }
 
