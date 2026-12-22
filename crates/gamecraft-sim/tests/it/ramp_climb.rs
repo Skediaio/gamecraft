@@ -390,6 +390,7 @@ pub(crate) fn dumper(
                         front_wheels: Vec::new(),
                         handbrake_wheels: vec![2, 3],
                         handbrake_torque_nm: None,
+                        parking_brake: true,
                     }),
                     ..Vehicle::default()
                 }),
@@ -592,7 +593,7 @@ fn climb(ground: Ground, laden: bool, speed_mps: f64, tuning: Tuning) -> Outcome
             volume == load_m3,
             "tick {tick}: the body holds {volume} m3, not {load_m3}"
         );
-        let (_, fill) = sim.world().soil_volumes().unwrap();
+        let (_, fill, _) = sim.world().soil_volumes().unwrap();
         assert_eq!(fill, 0.0, "tick {tick}: soil reached the ground");
         let read = sim.tool(bed).unwrap();
         assert_eq!(read.dumped_m3, 0.0, "tick {tick}: the body let go");

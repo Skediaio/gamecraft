@@ -205,6 +205,7 @@ pub fn world() -> Result<World, String> {
             cut_resistance_mpa: Some(LOOSE_SAND_MPA),
             layer: Some("sand".into()),
             soft: Default::default(),
+            packed_volume_share: None,
         },
     );
     // The undercarriage: the scene's box, and a vehicle with a driver's seat on the upper's

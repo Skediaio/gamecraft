@@ -260,6 +260,7 @@ fn dig_world() -> World {
             cut_resistance_mpa: Some(LOOSE_SAND_MPA),
             layer: Some("sand".into()),
             soft: Default::default(),
+            packed_volume_share: None,
         },
     );
     world

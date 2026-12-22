@@ -6,10 +6,11 @@ use crate::inventory::{Container, Item, Magazine, item_collider};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, PRISM_BODY_POINTS_MAX};
 use crate::treatment::Treatment;
 use crate::{
-    ActuatorSound, AudioZone, Behaviour, Body, Breakable, Cable, Camera, Character, Collision, Component, Decal,
-    Effect, Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model,
-    NavLink, Plant, Plates, Road, RunoffSource, Scale, Shape, ShapeCollider, ShapeKind, SoilLoad,
-    Sprite, Task, Team, TileMap, Tool, Vehicle, Water, Weapons, Worker, WorldError, Zone,
+    ActuatorSound, AudioZone, Behaviour, Body, Breakable, Cable, Camera, Character, Collision,
+    Component, Decal, Effect, Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher,
+    Light, MadeOf, Model, NavLink, Plant, Plates, Road, RunoffSource, Scale, Shape, ShapeCollider,
+    ShapeKind, SoilLoad, Sprite, Task, Team, TileMap, Tool, Vehicle, Water, Weapons, Worker,
+    WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};

@@ -344,6 +344,8 @@ pub fn world_on(ground: &str) -> Result<World, String> {
             repose_deg: Some(REPOSE_DEG),
             cut_resistance_mpa: Some(LOOSE_SAND_MPA),
             layer: Some("sand".into()),
+            soft: Default::default(),
+            packed_volume_share: None,
         },
     );
     world.environment.rain = RAIN;
@@ -582,7 +584,7 @@ pub fn site_on(ground: &str) -> Result<Site, String> {
         "water.add",
         &json!({"name": "Pond", "level_m": POND_LEVEL_M, "outline": [[a, c], [b, c], [b, d], [a, d]]}),
     )?;
-    let (cut0_m3, _) = session
+    let (cut0_m3, _, _) = session
         .document()
         .soil_volumes()
         .map_err(|e| format!("the site's soil does not add up: {e}"))?;
@@ -711,7 +713,7 @@ pub fn sand(session: &Session, site: &Site) -> Result<(f64, f64), String> {
     let sim = session
         .live()
         .ok_or_else(|| "the simulation is not playing".to_owned())?;
-    let (cut, fill) = sim
+    let (cut, fill, _) = sim
         .world()
         .soil_volumes()
         .map_err(|e| format!("the soil does not add up: {e}"))?;

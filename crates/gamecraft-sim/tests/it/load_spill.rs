@@ -81,6 +81,7 @@ fn sand_world(repose_deg: f64) -> World {
             cut_resistance_mpa: None,
             layer: Some("sand".into()),
             soft: Default::default(),
+            packed_volume_share: None,
         },
     );
     world
