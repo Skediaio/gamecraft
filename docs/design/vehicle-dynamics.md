@@ -2,7 +2,7 @@
 
 Status: **steps 1 to 5 are built** (step 4, soft ground, 2026-12-07; step 5, the game,
 2026-12-08) **and step 8, the steering's own state and the handbrake turn (2026-12-09)**, and
-*the parking brake* (2026-12-22); each
+*the parking brake* (2026-12-22), which holds only while its tyres can (2026-12-22); each
 step's *As built* says what is there and what differs from the design. A vehicle rides our own
 wheel model since step 1 (*Step 1*, *As built*): springs and dampers with real numbers stepped 8
 times in a tick, tyres that hold air and take their force from slip (step 2), a body that holds
@@ -809,9 +809,10 @@ less than its peak (step 2: a locked contact holds as a spring up to
 tyre's force balances it, and the vehicle creeps. Step 1's rest hold does not help: it holds a
 body that is still to the bit, not one that was set moving. Measured before the change on the
 test car of 1200 kg (`gamecraft-sim`, `tests/it/park_brake.rs`): left on a slope of ten degrees
-it rolled 14.9 m in ten seconds; under a sideways push of 1000 N a tick at its front, a twelfth
-of its weight and under a tenth of its grip, it moved 0.13 m and turned 5.7 degrees; under a
-house of 400 kg swinging on a ring over it, 3 to 20 cm a cycle.
+it rolled 17.6 m in ten seconds (14.9 m as first reported, taken with the car set 0.2 m
+inside the hill: *The slide of a parked vehicle*, below); under a sideways push of 1000 N a
+tick at its front, a twelfth of its weight and under a tenth of its grip, it moved 0.13 m and
+turned 5.7 degrees; under a house of 400 kg swinging on a ring over it, 3 to 20 cm a cycle.
 
 **What was built.**
 
@@ -839,15 +840,17 @@ house of 400 kg swinging on a ring over it, 3 to 20 cm a cycle.
   that moves touches the vehicle (an active contact with a body that is dynamic or kinematic and
   not joined to it: a boulder, another vehicle, a character walking into it) and no wheel stands
   on a body that moves (a ferry carries it along). Its own parts, a house or an arm on a joint,
-  are part of it and do not count. Over that speed it goes, and is held again where it comes
-  under it.
+  are part of it and do not count. And only while its locked tyres can hold it against what
+  pulls it along the ground (*The slide of a parked vehicle*, below). Over that speed, or
+  over what the tyres give, it goes, and is held again where it comes under it.
 - **What it means in play.** A parked vehicle stays where it was left, to the bit, on a slope
-  and under the swing of an arm over it. A touch by something that moves pushes it as ever. A
-  push without a contact that in one tick gives it more than 0.5 m/s moves it (72 kN for a tick
+  its tyres hold and under the swing of an arm over it, and slides down a slope they cannot,
+  on its locked wheels. A touch by something that moves pushes it as ever. A push without a
+  contact that in one tick gives it more than 0.5 m/s moves it (72 kN for a tick
   on the car of 1200 kg); a smaller one does not, however long it lasts: a parked vehicle is not
   towed or winched until its brake is let go. Let go, the vehicle steps as its input asks.
 - **Oracles** (`tests/it/park_brake.rs`; before the change in brackets). On the slope of ten
-  degrees, pulled by 2044 N: under 2 cm and under 0.2 degrees in 600 ticks (14.9 m); under the
+  degrees, pulled by 2044 N: under 2 cm and under 0.2 degrees in 600 ticks (17.6 m); under the
   push of 1000 N a tick: the same (0.13 m, 5.7 degrees); under the house swinging 1409 degrees:
   the same (3 to 20 cm a cycle); as built, all three 0 m and 0 degrees. A boulder of 3000 kg at
   4 m/s throws it. A push of 100 kN a tick moves it. Let go by the command, it rolls down the
@@ -862,6 +865,74 @@ house of 400 kg swinging on a ring over it, 3 to 20 cm a cycle.
   until a driver gets in and out, or a start script parks it with `vehicle.park`. Whether a
   world should be able to say of a vehicle that it starts parked is an open decision
   (`docs/decisions.md`).
+
+## The slide of a parked vehicle (2026-12-22)
+
+**The problem.** The hold of the parking brake was by speed alone: a body that crept under
+`LOCKED_SLIDE_MIN_MPS` was put back where the step found it, and a step from rest never reaches
+0.5 m/s. So a parked vehicle never slid, whatever the slope and the grip: a truck parked on ice
+at 45 degrees stayed put. Measured on the oracles' car before the change, with its parking
+brake on from before the first tick: on a slope of 61 degrees, and on ice at 28 degrees, 0 m/s
+and 0 m in a second, where a locked-wheel slide makes 5.3 and 4.1 m/s.
+
+**The rule.** The brake holds a vehicle only while its locked tyres can: what pulls it along
+the ground is no more than what they give (Coulomb's). The pull is what the step knows works on
+the body besides the ground and its own wheels, gravity and a tool's push held for the step
+(`Physics::push_at`), less what presses into the ground; the ground is the plane each wheel
+stands on, by the load its wheel carries. What the tyres give is that load times the friction
+of its tyre on the ground under it, as the wheel model's curves have it
+(`GripModel::on_surface` and `GripModel::friction`: the surface's share, the rain and a flat
+tyre included), and on soft ground no more than the soil's shear strength. A wheel that carries
+nothing gives nothing. So a vehicle stands on a slope under the angle whose tangent is its
+tyres' friction, and slides on a steeper one, on dry ground and on ice alike. Over what the
+tyres give, the step does not hold it at any speed: it slides on its locked wheels as the
+handbrake slide of step 8 does, until it comes under its creep again on ground that holds it.
+The rule reads what the last step read and steps no copy: f64 arithmetic in the order of the
+wheels, and nothing of it in the hash.
+
+**A tyre holds what it carries.** A vehicle set down on its wheels stands on springs that carry
+nothing yet, and for the few ticks they take to take its weight the rule does not hold it on a
+slope: the oracles' car creeps 3.2 cm down the slope its tyres hold before it stands still to
+the bit. A vehicle parked by its driver, or by `vehicle.park`, stands on its springs already.
+A push without a contact that in one tick gives it more than 0.5 m/s still moves it, as before:
+the rule says whether the brake may hold, the creep whether it does this tick.
+
+**The closed form.** A locked tyre does not slide with its peak: at a slip of -1 its force
+curve keeps `sin(C atan(B))` of it, 0.64 at the default tyre's friction of 1.06 and 0.54 on
+ice, which is the share a handbrake slide goes with. So the oracle's closed form is
+`g (sin t - keeps mu cos t) t`: 5.31 m/s after a second on the slope of 61 degrees, where the
+peak's friction gives 3.47 and a frictionless slide 8.56.
+
+**Oracles** (`tests/it/park_brake.rs`). The car is set down on a ramp with its parking brake on
+from before the first tick, level with the slope and its nose down it (a slide on four locked
+wheels is steady only while the axle that leads carries the more load, and nose first downhill
+that is the front: the mass stands over the slope, which loads the wheels below it; tail
+first, the light end leads and swings round). The ramp's car carries its mass 0.48 m above the
+ground, where a racing saloon's is: with its mass in the middle of its box, 0.87 m up, a car
+tips over the axle
+downhill of it beyond `atan(1.3 m / 0.87 m)`, 56 degrees, and the slope over its grip is 61.
+The pull is read against what the tyres give for each kilogram, with a quarter of the weight on
+each wheel; before the change in brackets.
+
+- **Under the grip**, at 0.6 of the friction's angle (27.6 degrees): the pull is half of what
+  the tyres give (`tan(0.6 atan(mu)) / mu`, 0.5). It creeps 0.032 m while its springs take its
+  weight, then under 2 cm and under 0.2 degrees in 600 ticks. [The same, 0 m: it was pinned
+  from the tick it touched.]
+- **Over the grip**, at 1.3 of the angle (60.8 degrees): the pull is 1.68 times what the tyres
+  give. In its second it slid 2.53 m, nose first, on its four wheels, within 5 degrees of the
+  slope, its brake still on, and went 4.898 m/s at the end of it: 8 % under the closed form's
+  5.307. [0 m and 0 m/s.] It is slower than the form because its tyres wind up like springs
+  over their first millimetres, and under 1 m/s their slip is read against 1 m/s.
+- **On ice** at the slope dry ground holds (friction 0.10: the pull is five times what the ice
+  gives): 1.97 m and 3.863 m/s in the second, 5 % under the form's 4.062. [0 and 0.] Off the
+  foot of the ramp it stopped on the dry ground 130 ticks later, 3.8 m below, and was held
+  where it stopped.
+- **The rule on its own** (`locked_tyres_hold`, in `physics.rs`): held under the friction's
+  angle and just under it on dry ground, on gravel and on ice, let go just over it; two wheels
+  on ice and two on dry ground give what the four give together; a wheel that carries nothing
+  gives nothing (on ten degrees, tyres of 0.2 hold a car on four wheels and not on three); a
+  push along the ground pulls with gravity and one into the ground does not; where no wheel
+  carries anything the body's own up stands for the ground; what is not finite holds nothing.
 
 ## Later
 
