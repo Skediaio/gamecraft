@@ -29,6 +29,9 @@ const ALONE_TO: u64 = 31;
 /// The ticks both play to together: past the start of the round (tick 120) and the first
 /// lantern (tick 240).
 const TOGETHER_TO: u64 = 260;
+/// The frames both get over [`TOGETHER_TO`] to reach it each, and then to stand on one tick:
+/// a peer may stand the session's pace and a packet's travel ahead of the other, a few ticks.
+const SETTLE_FRAMES: u64 = 60;
 
 fn example() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/kindle-isle")
@@ -71,6 +74,43 @@ fn var(game: &Game, name: &str) -> Value {
 /// Whether the world the window shows has an entity named `name`.
 fn has(game: &Game, name: &str) -> bool {
     game.session().current_world().find(name).is_ok()
+}
+
+/// The session's pace in ticks (`net.open {pace}`, 2 by default): a peer may stand that far
+/// ahead of another, as it takes the other to stand ([`kept_the_pace`]).
+fn pace_of(game: &mut Game) -> u64 {
+    let state = net_state(game);
+    state["pace_ticks"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no pace in net.state: {state}"))
+}
+
+/// A window that stepped a tick since `was` takes the other (seat `other`) for no more than
+/// the session's pace behind it: where it takes the other to stand is `net.state`'s `stood`,
+/// the other's packet and what it stepped since that packet travelled, and a frame steps
+/// nothing while this peer stands *more than* the pace ahead (`Rollback::pacing_for`). The
+/// ticks the two stand on are not promised to be one at a frame: the pace lets a peer lead
+/// the other by up to its ticks for as long as both step a tick a frame. Before the other's
+/// packet said it saw this one's clock (`seen`: the round trip is measured from it) the pace
+/// does not hold, and nothing is asked: the frames after a late join are such.
+fn kept_the_pace(who: &str, game: &mut Game, was: u64, other: usize, pace: u64) {
+    if tick(game) <= was {
+        return;
+    }
+    let state = net_state(game);
+    let link = &state["links"][other];
+    if !link["seen"].is_number() {
+        return;
+    }
+    let Some(stood) = link["stood"].as_u64() else {
+        return;
+    };
+    let lead = tick(game).saturating_sub(stood);
+    assert!(
+        lead <= pace,
+        "{who} stepped to tick {} with the other taken {lead} ticks behind, at tick {stood}: more than the pace {pace}. {state}",
+        tick(game)
+    );
 }
 
 /// The window's `net.state`.
@@ -182,14 +222,17 @@ fn join_through_menu(game: &mut Game, url: &str) {
 }
 
 /// One frame of the two windows at the relay, the opener's hash of its tick kept: `hashes`
-/// holds the opener's hash of every tick it stood on.
+/// holds the opener's hash of every tick it stood on. What the pace promises is checked on
+/// the way ([`kept_the_pace`]): the opener is seat 0 and the joiner seat 1.
 fn frame_both(
     first: &mut Game,
     joiner: &mut Game,
     relay: &mut Relay,
     now: &mut u64,
     hashes: &mut Vec<String>,
+    pace: u64,
 ) {
+    let (first_was, joiner_was) = (tick(first), tick(joiner));
     *now += 1;
     relay.pump(*now);
     first.frame(DT);
@@ -198,6 +241,8 @@ fn frame_both(
         hashes.push(hash(first));
     }
     joiner.frame(DT);
+    kept_the_pace("the opener", first, first_was, 1, pace);
+    kept_the_pace("the joiner", joiner, joiner_was, 0, pace);
 }
 
 /// A window that joins a Kindle Isle round late replays the confirmed ticks to the opener's
@@ -214,6 +259,7 @@ fn a_window_that_joins_a_kindle_isle_round_late_reaches_the_opener_s_hash() {
     relay.start_wait(2);
     let url = relay.url();
     host_through_menu(&mut first, &url);
+    let pace = pace_of(&mut first);
     let mut now = 0u64;
     let mut hashes = vec![hash(&first)];
     while tick(&first) < ALONE_TO {
@@ -239,7 +285,14 @@ fn a_window_that_joins_a_kindle_isle_round_late_reaches_the_opener_s_hash() {
     let mut said = Vec::new();
     let mut replayed = false;
     for _ in 0..300 {
-        frame_both(&mut first, &mut joiner, &mut relay, &mut now, &mut hashes);
+        frame_both(
+            &mut first,
+            &mut joiner,
+            &mut relay,
+            &mut now,
+            &mut hashes,
+            pace,
+        );
         said.extend(joiner.take_peer_lines());
         let state = net_state(&mut joiner);
         let phase = state["phase"].as_str().unwrap_or("");
@@ -268,7 +321,14 @@ fn a_window_that_joins_a_kindle_isle_round_late_reaches_the_opener_s_hash() {
         if state["phase"] == "running" {
             break;
         }
-        frame_both(&mut first, &mut joiner, &mut relay, &mut now, &mut hashes);
+        frame_both(
+            &mut first,
+            &mut joiner,
+            &mut relay,
+            &mut now,
+            &mut hashes,
+            pace,
+        );
         let _ = joiner.take_peer_lines();
         state = net_state(&mut joiner);
         let phase = state["phase"].as_str().unwrap_or("");
@@ -306,26 +366,58 @@ fn a_window_that_joins_a_kindle_isle_round_late_reaches_the_opener_s_hash() {
     // Both go on together: the round begins by the world's own rules (phase 1 at tick 120)
     // and the first lantern appears over the stone (tick 240), on the same hash all the way,
     // and each peer checks the other's hashes.
-    while tick(&first) < TOGETHER_TO {
-        frame_both(&mut first, &mut joiner, &mut relay, &mut now, &mut hashes);
+    // Both frame until each passed TOGETHER_TO. The opener's tick says nothing of the
+    // joiner's at a frame: the pace lets either stand a tick or two ahead of the other (and a
+    // packet the scheduler hands over late a tick more), so until 2026-12-22 this asked the
+    // joiner to have kept up to the opener's tick exactly.
+    for _ in 0..TOGETHER_TO + SETTLE_FRAMES {
+        if tick(&first) >= TOGETHER_TO && tick(&joiner) >= TOGETHER_TO {
+            break;
+        }
+        frame_both(
+            &mut first,
+            &mut joiner,
+            &mut relay,
+            &mut now,
+            &mut hashes,
+            pace,
+        );
         let _ = joiner.take_peer_lines();
     }
     assert!(
-        tick(&joiner) >= TOGETHER_TO,
-        "the joiner did not keep up with the opener: tick {} vs {}",
-        tick(&joiner),
-        tick(&first)
+        tick(&first) >= TOGETHER_TO && tick(&joiner) >= TOGETHER_TO,
+        "both did not reach tick {TOGETHER_TO}: opener tick {}, joiner tick {}",
+        tick(&first),
+        tick(&joiner)
     );
-    while tick(&first) < tick(&joiner) {
-        // The joiner a tick or two ahead of the opener (its catch-up): the opener goes on to it.
+    let mut together = false;
+    for _ in 0..SETTLE_FRAMES {
+        if tick(&first) == tick(&joiner) {
+            together = true;
+            break;
+        }
         now += 1;
         relay.pump(now);
-        first.frame(DT);
-        let _ = first.take_peer_lines();
-        while hashes.len() as u64 <= tick(&first) {
-            hashes.push(hash(&first));
+        if tick(&first) < tick(&joiner) {
+            // The joiner a tick or two ahead of the opener (its catch-up): the opener goes on
+            // to it.
+            first.frame(DT);
+            let _ = first.take_peer_lines();
+            while hashes.len() as u64 <= tick(&first) {
+                hashes.push(hash(&first));
+            }
+        } else {
+            // The opener ahead by the pace: the joiner goes on to it.
+            joiner.frame(DT);
+            let _ = joiner.take_peer_lines();
         }
     }
+    assert!(
+        together,
+        "both did not stand on one tick in {SETTLE_FRAMES} frames: opener tick {}, joiner tick {}",
+        tick(&first),
+        tick(&joiner)
+    );
     for who in ["first", "joiner"] {
         let game = if who == "first" { &first } else { &joiner };
         assert_eq!(
