@@ -8,7 +8,7 @@
 //! three packages' `tests/` directories that is in neither list (or in both), so a new test is
 //! never silently skipped: every test binary runs in exactly one place.
 
-use crate::{cargo, run_cargo};
+use crate::{cargo, run_cargo, run_tests};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -191,6 +191,10 @@ const GPU: &[Gpu] = &[
     // Five pictures of 640x480 over a 400 m site and two whole builds of it: an estimate at
     // the others'.
     gpu("gamecraft-render", "soil_chunks", 120),
+    // Six pictures of 640x480 over the same site and two whole builds of it, in four
+    // renderers: counted as `soil_chunks`' (a sync without models, a picture, a whole build of
+    // a site with three prisms, 30 s a binary): an estimate until its first gate reports.
+    gpu("gamecraft-render", "prism_dig", 110),
     // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
     // two tests at a time (2026-12-06).
     gpu("gamecraft-render", "ssao", 308),
@@ -375,6 +379,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "gm"),
     ("gamecraft", "hearthward_pages"),
     ("gamecraft", "kindle_isle_peers"),
+    ("gamecraft", "kindle_late"),
     ("gamecraft", "held"),
     ("gamecraft", "held_view"),
     ("gamecraft", "net"),
@@ -393,6 +398,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "hearthward"),
     ("gamecraft-cli", "journal"),
     ("gamecraft-cli", "kindle_isle"),
+    ("gamecraft-cli", "kindle_isle_late"),
     ("gamecraft-cli", "m0_scenario"),
     ("gamecraft-cli", "m2_done"),
     ("gamecraft-cli", "net_hearthward"),
@@ -790,14 +796,15 @@ fn run_gpu(mine: &[&Gpu], harness: &[String]) -> Result<(), String> {
 pub fn run_without_gpu() -> Result<(), String> {
     // The debug CLI first: the tests of xtask open the example games with the engine, as an
     // export does before it copies anything (`export::list`), and the packages' tests below
-    // build the same binary for their integration tests anyway.
+    // build the same binary for their integration tests anyway. The tests run with
+    // `GAMECRAFT_REQUIRE_CLI=1` (`run_tests`): a CLI missing or older than the tree fails them.
     run_cargo(&["build", "--locked", "-p", "gamecraft-cli"])?;
     let mut workspace = vec!["test", "--workspace"];
     for package in &PACKAGES {
         workspace.push("--exclude");
         workspace.push(package.name);
     }
-    run_cargo(&workspace)?;
+    run_tests(&workspace)?;
     for package in &PACKAGES {
         let mut cargo = vec!["test", "-p", package.name];
         if package.has_lib {
@@ -810,7 +817,7 @@ pub fn run_without_gpu() -> Result<(), String> {
             cargo.push("--test");
             cargo.push(file);
         }
-        run_cargo(&cargo)?;
+        run_tests(&cargo)?;
         if package.has_lib {
             run_cargo(&["test", "-p", package.name, "--doc"])?;
         }

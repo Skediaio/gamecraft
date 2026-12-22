@@ -200,6 +200,7 @@ fn session_with_joint(playing: bool) -> Session {
                 axis: [0.0, 1.0, 0.0],
                 limits_deg: Some([0.0, 90.0]),
                 motor: None,
+                actuator: None,
             },
         ))
     }));
@@ -224,6 +225,27 @@ fn session_with_breakable(playing: bool) -> Session {
         .set_component(gamecraft_world::Component::Breakable(
             gamecraft_world::Breakable::default(),
         ));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
+/// Commands whose example needs a tool: as the body commands', and with a bucket's edge along
+/// the front of the crate's bottom (`tool.add` replaces it, `tool.set` changes it,
+/// `tool.remove` takes it off, `tool.inspect` reads it while playing).
+const NEEDS_TOOL: &str = "tool.";
+
+fn session_with_tool(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+    crate_.set_component(gamecraft_world::Component::Body(
+        gamecraft_world::Body::default(),
+    ));
+    crate_.set_component(gamecraft_world::Component::Tool(
+        gamecraft_world::Tool::bucket([[-0.5, 0.0, -0.5], [0.5, 0.0, -0.5]]),
+    ));
     let mut s = Session::new(world);
     if playing {
         s.run("sim.start", &serde_json::json!({})).unwrap();
@@ -361,6 +383,7 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         cushion: None,
         feet: None,
         mount: None,
+        controls: Vec::new(),
     };
     crate_.set_component(gamecraft_world::Component::Vehicle(
         gamecraft_world::Vehicle {
@@ -808,6 +831,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_task(scope == Scope::Play)
     } else if name.starts_with(NEEDS_JOINT) {
         session_with_joint(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_TOOL) {
+        session_with_tool(scope == Scope::Play)
     } else if name.starts_with(NEEDS_SOIL) {
         common::with_soil(scope == Scope::Play)
     } else if name == NEEDS_BREAKABLE {

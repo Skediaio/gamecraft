@@ -2277,7 +2277,7 @@ pub(crate) fn prepare(
 /// what comes after a tick in the world.
 fn resimulate(session: &mut Session, from: u64, to: u64) -> Result<(), CommandError> {
     for tick in from..=to {
-        triggers::run_pending(session, tick.saturating_sub(1));
+        triggers::run_pending(session, tick.saturating_sub(1))?;
         session.play_mut().script_operations = None;
         let inputs = session
             .rollback
@@ -2488,28 +2488,39 @@ pub(crate) fn catch_up(
         .rollback
         .as_ref()
         .and_then(|rollback| rollback.ring.front().cloned());
-    for tick in 1..=head.tick {
-        triggers::run_pending(session, tick.saturating_sub(1));
-        session.play_mut().script_operations = None;
-        let records = by_tick.get(&tick).cloned().unwrap_or_default();
-        write_inputs(session, &records).map_err(|e| {
-            format!(
-                "the snapshot's record of tick {tick} is refused by the simulation: {e}; the \
-                 peers are not the same build or the same world"
-            )
-        })?;
-        crate::play_cmds::step_one_tick(session, false, &mut Vec::new())
-            .map_err(|e| format!("tick {tick} did not step again: {e}"))?;
-        let pending_vars = std::mem::take(&mut session.play_mut().pending_vars);
-        let Some(sim) = session.live() else {
-            return Err("the simulation vanished under the replay".into());
-        };
-        let sim = sim.clone();
-        if let Some(rollback) = session.rollback.as_mut() {
-            rollback.stepped_again(tick, &sim, &pending_vars, &records);
+    // The ticks step as a step's handler steps them, nested in a command
+    // ([`Session::nested`]): what the triggers and scripts of a tick emit is not refused by
+    // the gate of a session of peers (a tick runs alike on every peer) and is not journaled as
+    // sent from outside. Stepped from outside any command, the replay refused every world
+    // command a script emitted (2026-12-21: Kindle Isle's judge sets its clock's variable
+    // every sixth tick, and a late joiner stood on another hash from the first of those
+    // ticks while the ticks before them matched).
+    session.nested(|session| -> Result<(), String> {
+        for tick in 1..=head.tick {
+            triggers::run_pending(session, tick.saturating_sub(1))
+                .map_err(|e| format!("the `var` events before tick {tick} did not run: {e}"))?;
+            session.play_mut().script_operations = None;
+            let records = by_tick.get(&tick).cloned().unwrap_or_default();
+            write_inputs(session, &records).map_err(|e| {
+                format!(
+                    "the snapshot's record of tick {tick} is refused by the simulation: {e}; the \
+                     peers are not the same build or the same world"
+                )
+            })?;
+            crate::play_cmds::step_one_tick(session, false, &mut Vec::new())
+                .map_err(|e| format!("tick {tick} did not step again: {e}"))?;
+            let pending_vars = std::mem::take(&mut session.play_mut().pending_vars);
+            let Some(sim) = session.live() else {
+                return Err("the simulation vanished under the replay".into());
+            };
+            let sim = sim.clone();
+            if let Some(rollback) = session.rollback.as_mut() {
+                rollback.stepped_again(tick, &sim, &pending_vars, &records);
+            }
+            session.play_mut().pending_vars = pending_vars;
         }
-        session.play_mut().pending_vars = pending_vars;
-    }
+        Ok(())
+    })?;
     let hash = session.live().map(Sim::state_hash);
     if hash != Some(head.hash) {
         if let (Some(rollback), Some(start)) = (session.rollback.as_mut(), start) {
@@ -2591,7 +2602,9 @@ fn write_inputs(session: &mut Session, inputs: &[EntityInput]) -> Result<(), Com
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamecraft_world::{Character, Component, EntityDraft};
+    use gamecraft_world::{
+        Character, Component, EntityDraft, Script, ScriptWhen, TickEvent, VarValue,
+    };
     use serde_json::Value;
 
     /// The example world with a second character, `Walker`, two metres east of the `Scout`.
@@ -2620,11 +2633,16 @@ mod tests {
     }
 
     fn peers(settings: RollbackSettings) -> Peers {
-        let mut a = Session::new(two_characters());
+        peers_in(two_characters(), settings)
+    }
+
+    /// [`peers`] over `world`.
+    fn peers_in(world: World, settings: RollbackSettings) -> Peers {
+        let mut a = Session::new(world.clone());
         a.run("sim.start", &Value::Null).unwrap();
         a.open_rollback(settings, None).unwrap();
         a.rollback_peer_joined(1, None).unwrap();
-        let mut b = Session::new(two_characters());
+        let mut b = Session::new(world);
         b.run("sim.start", &Value::Null).unwrap();
         b.join_rollback(settings, 1, None).unwrap();
         b.rollback_peer_joined(0, None).unwrap();
@@ -3881,6 +3899,151 @@ mod tests {
         assert_eq!(hash_of(&mut t.c), hash, "peer c");
         assert!(t.c.rollback().unwrap().desync().is_none());
         assert_eq!(t.c.rollback().unwrap().confirmed_tick(), Some(ticks));
+    }
+
+    /// A late joiner's replay runs what the scripts of a tick do, as a step does
+    /// (2026-12-21, Kindle Isle): the judge sets its clock's variable every sixth tick, and
+    /// the joiner's replay stood on another hash from the first of those ticks while the
+    /// ticks before them matched, because the replay stepped from outside any command, where
+    /// the gate of a session of peers refused the script's `var.set`. The replay's ticks step
+    /// nested, as a step's do.
+    #[test]
+    fn a_late_joiner_s_replay_runs_what_the_scripts_of_a_tick_do_as_a_step_does() {
+        let mut world = two_characters();
+        world.vars.insert("count".to_owned(), VarValue::Number(0.0));
+        world.scripts.push(Script {
+            id: "clock".to_owned(),
+            when: ScriptWhen::Tick {
+                event: TickEvent::Tick,
+                period_ticks: 6,
+            },
+            source: "emit(\"var.set\", #{name: \"count\", value: variable(\"count\") + 6.0});"
+                .to_owned(),
+        });
+        world.validate().unwrap();
+        let settings = RollbackSettings::default();
+        // The opener alone: the other seat is absent at the start, and thirteen ticks step,
+        // two of them with the script due.
+        let mut a = Session::new(world.clone());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(settings, None).unwrap();
+        a.rollback_peer_left(1).unwrap();
+        for _ in 0..13 {
+            a.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        let head = a.rollback().unwrap().confirmed().expect("a confirmed tick");
+        assert!(head.tick >= 12, "confirmed to {}", head.tick);
+        assert_eq!(
+            a.live().unwrap().world().vars.get("count"),
+            Some(&VarValue::Number(12.0)),
+            "the opener's script ran at ticks 6 and 12"
+        );
+        let log = a.rollback().unwrap().log_since(0);
+        let mut c = Session::new(world);
+        c.run("sim.start", &Value::Null).unwrap();
+        c.join_rollback(settings, 1, None).unwrap();
+        c.rollback_peer_joined(0, None).unwrap();
+        c.rollback_catch_up(log, head)
+            .unwrap_or_else(|e| panic!("the snapshot replays to its hash: {e}"));
+        assert_eq!(
+            c.live().unwrap().world().vars.get("count"),
+            Some(&VarValue::Number(12.0)),
+            "the joiner's script ran at ticks 6 and 12"
+        );
+        assert_eq!(c.live().unwrap().state_hash(), head.hash);
+        assert_eq!(c.rollback().unwrap().tick(), head.tick);
+    }
+
+    /// The example world with a second character and a judge's clock: a script due every
+    /// sixth tick adds 6 to `count` with `var.set`, a command of the game master's, which the
+    /// gate of a session of peers refuses when it reaches the session from outside a command.
+    fn clocked_world() -> World {
+        let mut world = two_characters();
+        world.vars.insert("count".to_owned(), VarValue::Number(0.0));
+        world.scripts.push(Script {
+            id: "clock".to_owned(),
+            when: ScriptWhen::Tick {
+                event: TickEvent::Tick,
+                period_ticks: 6,
+            },
+            source: "emit(\"var.set\", #{name: \"count\", value: variable(\"count\") + 6.0});"
+                .to_owned(),
+        });
+        world.validate().unwrap();
+        world
+    }
+
+    /// The value of the clock's variable in what `session` runs.
+    fn count_of(session: &Session) -> Option<&VarValue> {
+        session.live().unwrap().world().vars.get("count")
+    }
+
+    /// A late record makes a peer step its ticks again, and the scripts of those ticks run as
+    /// they did on the first pass: the rollback is prepared inside the handler of `sim.step`
+    /// (`rollback::prepare`), so its ticks are nested in a command as the frame's own are, and
+    /// the gate of the session does not refuse what they emit (2026-12-21, the audit of every
+    /// path that steps a tick). With the input delay 0, `a` hears of `b` a frame late, steps
+    /// every tick on a prediction and again from a snapshot when the real record comes; five
+    /// of the thirty ticks are the clock's. Both peers end on the hash of one session, the
+    /// clock included.
+    #[test]
+    fn a_rollback_runs_the_scripts_of_its_ticks_again_as_the_first_pass_did() {
+        let mut p = peers_in(clocked_world(), settings(0));
+        for at in 1..=30 {
+            let (a, b) = records(at);
+            frame(&mut p, Some(a), b).unwrap();
+        }
+        assert!(counted(&p.a, "rollbacks") > 0, "`a` rolled back");
+        assert!(
+            counted(&p.a, "resimulated_ticks") >= 5,
+            "`a` stepped ticks with the clock due again: {}",
+            counted(&p.a, "resimulated_ticks")
+        );
+        for (who, s) in [("a", &p.a), ("b", &p.b)] {
+            assert_eq!(
+                count_of(s),
+                Some(&VarValue::Number(30.0)),
+                "the clock of peer {who} counted ticks 6, 12, 18, 24 and 30"
+            );
+            assert!(s.rollback().unwrap().desync().is_none(), "peer {who}");
+        }
+        let mut expected = reference_in(clocked_world(), &script(30, 5), 30, 0);
+        assert_eq!(count_of(&expected), Some(&VarValue::Number(30.0)));
+        let hash = hash_of(&mut expected);
+        assert_eq!(
+            hash_of(&mut p.a),
+            hash,
+            "peer a, which stepped its ticks again"
+        );
+        assert_eq!(hash_of(&mut p.b), hash, "peer b");
+    }
+
+    /// What [`Session::nested`] does, on its own: a command run inside it is a tick's. In a
+    /// session of peers the gate refuses the same command sent from outside, and the journal
+    /// keeps what passes from outside only.
+    #[test]
+    fn nested_in_a_command_a_command_passes_the_gate_of_the_peers_and_is_not_journaled() {
+        let mut a = Session::new(two_characters());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(RollbackSettings::default(), None).unwrap();
+        a.rollback_peer_joined(1, None).unwrap();
+        let set = json!({"name": "count", "value": 1});
+        let refused = a.run("var.set", &set).unwrap_err().to_string();
+        assert!(refused.contains("session of peers"), "{refused}");
+        let entries = |s: &Session| s.journal().map_or(0, |journal| journal.entries.len());
+        let before = entries(&a);
+        a.nested(|s| s.run("var.set", &set)).unwrap();
+        assert_eq!(
+            a.live().unwrap().world().vars.get("count"),
+            Some(&VarValue::Number(1.0)),
+            "nested, the command ran"
+        );
+        assert_eq!(entries(&a), before, "a nested command is not journaled");
+        // From outside, once the session of peers ended, the same command is kept: it is the
+        // host's.
+        assert!(a.leave_rollback());
+        a.run("var.set", &set).unwrap();
+        assert_eq!(entries(&a), before + 1, "the host's command is journaled");
     }
 
     /// A peer that joins late over a link of three frames, while the others are some ticks

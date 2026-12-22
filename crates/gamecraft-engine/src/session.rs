@@ -303,6 +303,8 @@ const MODULES: &[&[Registration]] = &[
     crate::body_cmds::SPECS,
     crate::throw_cmds::SPECS,
     crate::joint_cmds::SPECS,
+    crate::tool_cmds::SPECS,
+    crate::actuator_cmds::SPECS,
     crate::vehicle_cmds::SPECS,
     crate::mount_cmds::SPECS,
     crate::seat_cmds::SPECS,
@@ -1015,6 +1017,41 @@ impl Session {
         let outcome = self.run(command, params);
         self.depth = depth;
         outcome
+    }
+
+    /// Runs `within` as the handler of a step runs a tick: nested in a command, so that a
+    /// session of peers does not refuse the commands a tick's triggers and scripts emit
+    /// ([`crate::rollback::gate`]: a tick runs alike on every peer) and nothing is journaled
+    /// as a command sent from outside. A late join's replay steps its ticks from outside any
+    /// command ([`Self::rollback_catch_up`]), where a step's handler steps from within.
+    pub(crate) fn nested<R>(&mut self, within: impl FnOnce(&mut Self) -> R) -> R {
+        self.depth = self.depth.saturating_add(1);
+        let out = within(self);
+        self.depth = self.depth.saturating_sub(1);
+        out
+    }
+
+    /// Refuses what would run from outside any command, at the host's level (depth 0); `what`
+    /// names it, a tick stepped or triggers fired. Every tick steps through
+    /// `crate::play_cmds::step_one_tick` and every trigger and script fires through
+    /// `crate::triggers::happen`: inside the handler of `sim.step` or `sim.start` (a rollback
+    /// too, which runs in `sim.step`'s handler), or nested in a command ([`Self::nested`])
+    /// when a host steps between its own commands, as a late join's replay does. From outside,
+    /// a session of peers refuses every world command a tick's script emits
+    /// ([`crate::rollback::gate`]) and the journal keeps those commands as sent from outside,
+    /// without the tick. Refused before anything of the tick runs, in every build: an error
+    /// stops the path where an assertion would panic in one build and be nothing in another
+    /// (2026-12-21, the audit of every path that steps a tick: none was wrong but the late
+    /// join's replay, and this keeps it so).
+    pub(crate) fn require_nested(&self, what: &str) -> Result<(), CommandError> {
+        if self.depth == 0 {
+            return Err(CommandError::Failed(format!(
+                "{what} from outside any command (depth {}): nest the call in a command \
+                 (`Session::nested`), as a step's handler and a late join's replay are",
+                self.depth
+            )));
+        }
+        Ok(())
     }
 
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {

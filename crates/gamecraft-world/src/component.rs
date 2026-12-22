@@ -33,6 +33,7 @@ use crate::sprite::Sprite;
 use crate::task::{Task, Worker};
 use crate::team::Team;
 use crate::tilemap::TileMap;
+use crate::tool::Tool;
 use crate::treatment::Treatment;
 use crate::vehicle::{SeatTaken, Vehicle};
 use crate::water::Water;
@@ -145,11 +146,14 @@ pub enum Component {
     /// What the entity breaks into when it is broken (`breaking.rs`): cubes that are rigid
     /// bodies, as many as it says, whose volumes add up to its shape's.
     Breakable(Breakable),
+    /// The cutting edge a rigid body digs ground with: a bucket's or a blade's (`tool.rs`,
+    /// `docs/design/soil.md`, *Tools*). Read by the simulation every tick the tool moves.
+    Tool(Tool),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 41] = [
+    pub const KINDS: [&'static str; 42] = [
         "shape",
         "plant",
         "character",
@@ -191,6 +195,7 @@ impl Component {
         "load",
         "runoff_source",
         "breakable",
+        "tool",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
@@ -198,7 +203,7 @@ impl Component {
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
     /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite`,
-    /// `tilemap`, `load`, `runoff_source` or `breakable`),
+    /// `tilemap`, `load`, `runoff_source`, `breakable` or `tool`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -243,6 +248,7 @@ impl Component {
             Component::Load(_) => "load",
             Component::RunoffSource(_) => "runoff_source",
             Component::Breakable(_) => "breakable",
+            Component::Tool(_) => "tool",
         }
     }
 
@@ -290,6 +296,7 @@ impl Component {
             Component::Load(l) => l.validate(ctx),
             Component::RunoffSource(source) => source.validate(ctx, "runoff_source"),
             Component::Breakable(b) => b.validate(ctx),
+            Component::Tool(t) => t.validate(ctx),
         }
     }
 }

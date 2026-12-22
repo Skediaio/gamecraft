@@ -1163,7 +1163,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "tilemap",
             "load",
             "runoff_source",
-            "breakable"
+            "breakable",
+            "tool"
         ]
     );
     for c in list {
@@ -1252,14 +1253,14 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             continue;
         }
         let mut components = Vec::new();
-        // A body, a joint, a vehicle, a door or a breakable needs the entity's shape.
+        // A body, a joint, a vehicle, a door, a breakable or a tool needs the entity's shape.
         if matches!(
             c["type"].as_str(),
-            Some("body" | "joint" | "vehicle" | "door" | "breakable")
+            Some("body" | "joint" | "vehicle" | "door" | "breakable" | "tool")
         ) {
             components.push(json!({"type": "shape", "kind": "box"}));
-            if matches!(c["type"].as_str(), Some("joint" | "vehicle")) {
-                // A joint or a vehicle needs the entity's body.
+            if matches!(c["type"].as_str(), Some("joint" | "vehicle" | "tool")) {
+                // A joint, a vehicle or a tool needs the entity's body.
                 components.push(json!({"type": "body"}));
             }
         }

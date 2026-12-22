@@ -45,7 +45,12 @@ milestone below has a *Done when*. The order:
    slowest: a slow peer gives an empty record for a tick it stepped without input, and the
    ticks a peer stepped on a repeat of its last record are counted per peer and said in
    `net.state`. A window tells the first warning of each session of peers it is in, also
-   after one that ended with its warning on (2026-12-21).
+   after one that ended with its warning on (2026-12-21). A late joiner of a round whose
+   scripts change the world reaches the opener's hash since 2026-12-21 (the replay steps its
+   ticks nested, as a step's do), and since the same day the engine refuses a tick or a
+   trigger that would run from outside any command, naming the path and the depth: the audit
+   of every path that steps a tick found none wrong but that replay, and the refusal keeps
+   it so (`design/rollback.md`, *Every tick steps inside a command*).
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
@@ -210,7 +215,18 @@ merged the pace with Kindle Isle's Host and Join screens (the players' names, th
 address), the seats a kept world keeps and a vehicle's wear and flat tyres (M4, below), and
 Spoilbank's roadmap item (12, under *Versatile engine*). Since 2026-12-21 the window tells the
 first warning of each session of peers it is in, also after one that ended with its warning on
-(batch24's observation; `tests/peer_warning.rs`).
+(batch24's observation; `tests/peer_warning.rs`). Since 2026-12-21 a peer that joins a round
+whose scripts change the world late replays to the opener's hash: the replay steps its ticks
+nested, as a step's do, so the gate of the session does not refuse what a tick's scripts emit
+(`design/rollback.md`, *A late join*; Kindle Isle's late join stood on another hash from the
+first tick its judge was due, `apps/gamecraft/tests/kindle_late.rs`). The same day's audit of
+every path that steps a tick found no other one outside a command, and both funnels of the
+engine, a tick stepped and triggers fired, refuse to run there with a sentence that names the
+path and the depth (`design/rollback.md`, *Every tick steps inside a command*).
+2026-12-21:
+`relay_page`'s hold test gives its frames in real time; the 120 frames it gave after the long
+one stood for a frame or two and passed in 26 ms on a fast desktop, before the peer's packets
+it waited for came (5 of 5 failed there, on main too).
 
 ## M0: Foundation (done 2026-11-18)
 
@@ -220,7 +236,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07; since that evening the picture tests draw only what they look at and their renderers are made for stills, a picture having been a pipeline compile, and their weights are counted with `GAMECRAFT_PICTURE_LOG`: the total went from 46 037 s to 14 873 s, `decisions.md`) |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07; since that evening the picture tests draw only what they look at and their renderers are made for stills, a picture having been a pipeline compile, and their weights are counted with `GAMECRAFT_PICTURE_LOG`: the total went from 46 037 s to 14 873 s, `decisions.md`); `debug_assert!` and its `eq` and `ne` variants are kept out of every crate, tests included, by clippy's `disallowed_macros` since 2026-12-21: they panic in every debug build, so the seven that stood in non-test code became errors to return, comments on what is true by construction, or tests (`AGENTS.md`, *Never crash*) |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
@@ -649,7 +665,9 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**A raycast can hit plants**~~: done 2026-11-27: `query.raycast` and
   `query.line_of_sight` take `plants: true`; a tree's, a conifer's or a palm's trunk (up to
   its crown, from the species' parameters), any other plant as the cylinder around it, sized by
-  growth and scale (`decisions.md`). Off by default; characters are not hit yet.
+  growth and scale (`decisions.md`). Off by default; characters are not hit yet. Since
+  2026-12-21 a round in flight stops at the trunk of every standing tree, health or no health
+  (`decisions.md`).
 - ~~**Wires and cables as splines**~~: done 2026-11-27 as a `cable` component: two ends, each an
   entity's position plus an offset in its frame, and a sag; drawn as a tube hanging in a
   parabola that follows the entities it hangs from (`design/cables.md`).
@@ -2893,7 +2911,10 @@ Later examples, each for what the first five do not test (the order follows the 
     built as far as the engine goes (step 5, part a, 2026-12-20: `examples/spoilbank`), and
     the engine work comes first, each step a capability in its general form with closed-form
     oracles. batch25 (2026-12-21) merged the engine work so far, steps 1, 3 and 4 below with
-    the felling events and the trunks that stop a round, and the pack's part a:
+    the felling events and the trunks that stop a round, and the pack's part a. batch26
+    (2026-12-21) merged the rest of the engine work approved that day: the actuators of step 2
+    and the tools that dig (parts a and b), the loose soil a wheel finds and the compaction it
+    makes (step 1), and the batch's fixes. The steps:
     1. ~~**Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
        the volume is carried (in a bucket, a bed) and set down as a pile that settles to its
        angle of repose; the volume taken equals the volume set down (an oracle), the change is
@@ -2913,11 +2934,40 @@ Later examples, each for what the first five do not test (the order follows the 
        rest of the scene stays (a bite on the 400 m site is 1 chunk and 8,192 triangles where a
        whole build is 17 and 89,600; counted by the renderer). The terrain collider per tile was
        tried the same day and not taken: characters are pushed differently across a tile's
-       border and the pinned hashes move (`design/soil.md`).
+       border and the pinned hashes move (`design/soil.md`). Since 2026-12-21 a dig beside a
+       building whose walls stand on the ground redraws the chunk and that building's item, not
+       the scene, and its picture is a whole rebuild's to the pixel.
+       A tyre on the loose soil finds the soil's softness, not the surface's, since 2026-12-21,
+       and a wheel packs what its rut goes through: the sample lies lower and denser with the
+       same mass, the next pass sinks less and never below the firm ground, and the ruts are
+       written into the document every half second where they settled a millimetre
+       (`design/soil.md`, *Compaction by wheels*; the `vehicle-loose-soil` and
+       `vehicle-compaction` scenarios).
     2. **Machines with working tools** (M4): hydraulic joints driven by input (an excavator's
        boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
        joints and vehicles that exist, the tool's contact with the ground calling step 1, and
-       the load's mass on the vehicle's dynamics.
+       the load's mass on the vehicle's dynamics. **Part a done 2026-12-20**
+       (`design/physics.md`, *Actuators*): an actuator on a hinge or a slider
+       (`{speed_dps, max_torque_nm}`, `{speed_mps, max_force_n}`), driven toward its target by
+       `sim.input` (`targets`, `axes`) and by a seat's `controls`; it reaches its target at its
+       speed and stops there without swinging past, stops at its limits, holds under its load
+       and stalls above it, and what it carries is read back in `joint.inspect`,
+       `vehicle.inspect`, `sim.state` and `body.assembly` (a vehicle's mass and centre of mass
+       follow its tools). The `hydraulics` scenario (an excavator that swings its arm round and
+       lifts a crate, a dumper that tips one out at `tan phi = mu`, a loader, a dozer, a crane
+       that stalls) hashes alike natively and as wasm. **Part b done 2026-12-21**
+       (`design/soil.md`, *Tools*; `design/physics.md`, *Tools on bodies*): a `tool` component
+       on a body, a bucket's or a blade's cutting edge, with `tool.add`, `tool.set`,
+       `tool.remove` and `tool.inspect`. Each tick the edge cuts the ground its way goes
+       through, as far as the chain's drives can push (their limits over the chain's kinematics,
+       not a contact's impulse: a cutting edge has no contact to read once the ground ahead of
+       it is cut), and a bucket pushed into rock stalls while one in sand goes through. A bucket
+       keeps what it cuts as its `load` up to `capacity_m3` and lets it go when it tilts past
+       `dump_deg`; a blade and a full bucket push a ridge before them; a body weighs its load, so
+       the boom feels it. Taken from the ground equals carried plus set down at every tick, and
+       the `tool-dig` scene (the excavator digs a bucket of sand, swings and dumps it) hashes
+       alike natively and as wasm. Not yet: a load of more than one soil, teeth and wear, and
+       the stick's overshoot under a laden bucket (the actuators' owner).
     3. ~~**Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil
        behaves.~~ Done 2026-12-20 (`design/run-water.md`): a layer of storage cells over the
@@ -2939,9 +2989,9 @@ Later examples, each for what the first five do not test (the order follows the 
        the document, both act on a running world, and the `felling-and-breaking` scenario of
        `cargo xtask wasm-hash` pins them natively and in wasm. Since 2026-12-20 they are
        events too (`plant_felled`, `trunk_landed`, `entity_broken`; `decisions.md`), so a
-       trigger can wait for a tree to go down or a crate to break, and a round stops at the
-       trunk of a tree that has `health` and the one that uses it up fells it, by the shooter
-       (`decisions.md`).
+       trigger can wait for a tree to go down or a crate to break. Since 2026-12-21 a round
+       stops at the trunk of every standing tree, health or no health (a trunk is cover), and
+       the one that uses up a tree's `health` fells it, by the shooter (`decisions.md`).
     5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.
        *Part a done (2026-12-20)*: `examples/spoilbank`, one player: the site built by commands
        (a pit 7 m deep with a ring road of a twelfth cut into its wall, a crusher, a yard, a

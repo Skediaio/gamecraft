@@ -44,6 +44,7 @@ fn joint() -> Joint {
         axis: [0.0, 1.0, 0.0],
         limits_deg: Some([0.0, 90.0]),
         motor: None,
+        actuator: None,
     }))
 }
 
@@ -60,7 +61,7 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 fn a_door_is_read_and_written_like_every_component() {
     assert_eq!(Component::Door(Door::new()).kind(), "door");
     assert!(Component::KINDS.contains(&"door"));
-    assert_eq!(Component::KINDS.len(), 41);
+    assert_eq!(Component::KINDS.len(), 42);
     // Everything as it comes: the type alone.
     assert_eq!(
         serde_json::to_string(&Component::Door(Door::new())).unwrap(),

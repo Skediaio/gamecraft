@@ -424,6 +424,29 @@ pub const SURFACE_SOAK_MAX_MPS: f64 = 1.0e-2;
 pub const SURFACE_MANNING_MIN_N: f64 = 0.001;
 /// Largest Manning's roughness a surface names: a dense, muddy field.
 pub const SURFACE_MANNING_MAX_N: f64 = 1.0;
+/// Loose soil lying no deeper than this, metres, is a dressing a wheel does not feel: the
+/// rut of a car tyre on ground it crosses is two to five centimetres, and a layer that holds
+/// no more than a rut is what the rut pressed (`docs/design/soil.md`, *Loose soil under a
+/// wheel*).
+pub const SOIL_LOOSE_FADE_M: f64 = 0.05;
+/// Loose soil lying at least this deep, metres, is all a wheel finds: about the rut a loaded
+/// truck leaves in ground it can still cross, so a thicker layer is softer than the firm
+/// ground under it for any rut the wheel digs. Between the two the loose soil counts more
+/// the deeper it lies (`crate::soil::loose_share`).
+pub const SOIL_LOOSE_DEPTH_M: f64 = 0.3;
+/// The share of its volume that loose soil keeps where a wheel compacted it: the rest is the
+/// settlement, so a compacted sample lies lower and is denser in the same proportion and its
+/// mass does not change. 0.8 is a middle estimate for fill packed under a loaded wheel: a
+/// loose earth or spoil heap put down at 70 to 80 percent of its compacted density settles
+/// 15 to 25 percent under the first passes of heavy traffic (`docs/design/soil.md`,
+/// *Compaction by wheels*). One number for every soil until a soil says its own.
+pub const SOIL_PACKED_VOLUME_SHARE: f64 = 0.8;
+/// Least settling of the ground, metres, for which the simulation writes a wheel's compaction
+/// into the soil layer at a sample: a rut that would settle it less is kept unwritten until
+/// it grows past this. One millimetre: a fortieth of what a loaded truck's wheels settle in
+/// a metre of loose earth on a first pass, and less than a picture of the ground can tell
+/// (`docs/design/soil.md`, *Fewer writes*).
+pub const SOIL_COMPACT_MIN_SETTLE_M: f64 = 0.001;
 /// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,
 /// `-` and `_`).
 pub const MAX_MATERIAL_NAME_CHARS: usize = 64;
@@ -1061,6 +1084,45 @@ pub const JOINT_CONE_MAX_DEG: f64 = 180.0;
 pub const JOINT_MOTOR_SPEED_MAX_DPS: f64 = 2700.0;
 /// Most torque a joint's motor applies, newton-metres.
 pub const JOINT_MOTOR_TORQUE_MAX_NM: f64 = 1.0e9;
+/// Fastest an actuator of a slider moves, metres per second: the motor's quarter turn in a
+/// tick on a circle of a metre's radius, rounded up.
+pub const JOINT_ACTUATOR_SPEED_MAX_MPS: f64 = 50.0;
+/// Most force an actuator of a slider applies, newtons: the most a vehicle's engine gives.
+pub const JOINT_ACTUATOR_FORCE_MAX_N: f64 = 1.0e8;
+/// Within how many seconds an actuator that is given no acceleration of its own comes up to
+/// its speed: its acceleration is then twice its speed, in degrees (metres) per second
+/// squared. The speed asked of it changes by that much each tick, up and down alike, so
+/// nothing it drives is started or stopped in a tick (2026-12-21, `docs/decisions.md`).
+pub const ACTUATOR_RAMP_S: f64 = 0.5;
+/// Most acceleration of a hinge's actuator, degrees per second squared: its top speed in one
+/// tick of the simulation (a sixtieth of a second), which is no ramp at all.
+pub const JOINT_ACTUATOR_ACCEL_MAX_DPS2: f64 = 60.0 * JOINT_MOTOR_SPEED_MAX_DPS;
+/// Most acceleration of a slider's actuator, metres per second squared: as the hinge's.
+pub const JOINT_ACTUATOR_ACCEL_MAX_MPS2: f64 = 60.0 * JOINT_ACTUATOR_SPEED_MAX_MPS;
+/// Least distance between the two ends of a tool's cutting edge, metres: a hand spade's
+/// edge is 0.2 m (`docs/design/soil.md`, *Tools*).
+pub const TOOL_EDGE_MIN_M: f64 = 0.05;
+/// Most distance between the two ends of a tool's cutting edge, metres: the bucket of the
+/// largest mining shovel is 5 m wide.
+pub const TOOL_EDGE_MAX_M: f64 = 16.0;
+/// What a bucket holds when its `capacity_m3` is left out, cubic metres: the bucket of a
+/// 20 t excavator, 1.2 m wide.
+pub const TOOL_CAPACITY_DEFAULT_M3: f64 = 1.0;
+/// Most a bucket holds, cubic metres.
+pub const TOOL_CAPACITY_MAX_M3: f64 = 1.0e4;
+/// The tilt a bucket dumps past when its `dump_deg` is left out: degrees from upright
+/// between the bucket's own up and the world's.
+pub const TOOL_DUMP_DEG_DEFAULT: f64 = 100.0;
+/// Largest tilt a bucket dumps past, degrees: a half turn, upside down.
+pub const TOOL_DUMP_DEG_MAX: f64 = 180.0;
+/// Most tools in one world: entities with a `tool` component. Each reads its chain of joints
+/// and the ground under its edge every tick it moves.
+pub const MAX_TOOLS: usize = 1_024;
+/// Most controls a seat lists (`Seat::controls`): one per actuator a hand reaches.
+pub const SEAT_CONTROLS_MAX: usize = 16;
+/// Most joints an actuator's chain of holders may count, from the actuator up to the body it
+/// hangs from: a tool on a tool on a machine, a dozen times over.
+pub const ACTUATOR_CHAIN_MAX: usize = 32;
 
 /// Most wheels a vehicle has (`docs/design/physics.md`, *Vehicles*): each is a shape cast
 /// the physics makes every tick.

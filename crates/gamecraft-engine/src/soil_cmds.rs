@@ -10,13 +10,17 @@
 //! soil's angle of repose allows) before the ground is rebuilt in the tiles the change
 //! touches. All of them work on a running world (a trench while the game is played).
 
+use crate::drivetrain_params::block;
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::settle_soil;
-use gamecraft_world::soil::{Amount, Footprint, Put, Soil, SoilEntry, SoilLayer, Take};
-use gamecraft_world::{Component, EntityId, HeightField, SoilLoad, World, WorldError};
+use gamecraft_world::limits::SOIL_PACKED_VOLUME_SHARE;
+use gamecraft_world::soil::{Amount, Footprint, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take};
+use gamecraft_world::{
+    Component, EntityId, HeightField, SoftGround, SoftGroundEntry, SoilLoad, World, WorldError,
+};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -54,6 +58,21 @@ pub(crate) const SPECS: &[Registration] = &[
 
 /// Most tiles listed by name in a result; the count is always given.
 const MAX_LISTED_TILES: usize = 64;
+
+/// How a soil's `soft` block is written.
+const SOFT_NOTATION: &str =
+    "{n?, k_c_pa?, k_phi_pa?, cohesion_pa?, friction_angle_deg?, slip_sinkage_m?, recovery_mps?}";
+
+/// What a soil's `soft` block says (`soil.define`, `docs/design/soil.md`).
+const SOFT_PARAM_DOC: &str = "How soft the soil is where it lies loose, as a heap or as tipped \
+    spoil: the constants a wheel's sinkage reads on soft ground, with the names and units of \
+    a surface's `soft` (design/vehicle-dynamics.md, Step 4). n 0.05 to 3 (near 1 for sand, \
+    0.1 to 0.5 for wet clay); k_c_pa 0 to 1e12 and k_phi_pa 1 to 1e12, the cohesive and the \
+    frictional part of the modulus; cohesion_pa 0 to 200000; friction_angle_deg 0 to 80; \
+    slip_sinkage_m 0 to 0.5, how much deeper a spinning wheel digs per unit of slip; \
+    recovery_mps 0 to 0.01, how fast its rut springs back. A field left out is the engine's \
+    soil's own (earth's for a soil the engine does not know). Where the soil lies 0.3 m or \
+    deeper under a wheel, this is the ground the wheel finds (design/soil.md).";
 
 fn take_spec() -> CommandSpec {
     spec(
@@ -236,12 +255,14 @@ fn define_spec() -> CommandSpec {
         "Define Soil",
         "Defines a soil of the world's `soils` table, replacing what the world said of that \
          name: what it changes of the engine's soil (density, angle of repose, resistance to \
-         cutting, the terrain layer it wears), or all three numbers for a soil the engine does \
-         not know (engine's: earth, topsoil, sand, gravel, clay, snow). `layer` is the name of \
-         a terrain layer: where that layer covers most, the firm ground is this soil (what \
-         soil.take digs up there), and a heap of it is painted with it; `null` names none. A \
-         soil a sample or a load names must stay known. The ground is rebuilt where a layer \
-         a soil wears changes what the moved ground is painted with. One undo step; works on a \
+         cutting, the terrain layer it wears, how soft it is loose), or all three numbers for a \
+         soil the engine does not know (engine's: earth, topsoil, sand, gravel, clay, snow). \
+         `layer` is the name of a terrain layer: where that layer covers most, the firm ground \
+         is this soil (what soil.take digs up there), and a heap of it is painted with it; \
+         `null` names none. `soft` says how soft the soil is where it lies loose, the ground a \
+         wheel finds on a heap of it (design/soil.md); left out, the engine's own. A soil a \
+         sample or a load names must stay known. The ground is rebuilt where a layer a soil \
+         wears changes what the moved ground is painted with. One undo step; works on a \
          running world.",
         vec![
             param(
@@ -273,9 +294,10 @@ fn define_spec() -> CommandSpec {
                 T::String,
                 "The terrain layer this soil wears (one of terrain.layers), or null.",
             ),
+            param("soft", T::Object, SOFT_PARAM_DOC),
         ],
-        "{name, soil: {density_kg_m3, repose_deg, cut_resistance_mpa, layer}, tiles_rebuilt, \
-         tiles_total, tiles, min_height_m, max_height_m}",
+        "{name, soil: {density_kg_m3, repose_deg, cut_resistance_mpa, layer}, soils, \
+         tiles_rebuilt, tiles_total, tiles, min_height_m, max_height_m}",
         json!({"name": "ballast", "density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}),
     )
 }
@@ -301,12 +323,21 @@ fn inspect_spec() -> CommandSpec {
         "soil.inspect",
         "Inspect Soil",
         "The soil layer of the world: how many samples are moved, the volume cut out of the \
-         firm ground and the volume of loose soil lying on it, the tiles over them, and the \
-         soils the world knows with their numbers (the engine's with the world's entries over \
-         them).",
-        vec![],
-        "{samples, cut_m3, fill_m3, tiles: [[x, z]], soils: {name: {density_kg_m3, repose_deg, \
-         cut_resistance_mpa, layer}}}",
+         firm ground, the volume of loose soil lying on it and the part of that the wheels \
+         compacted, the tiles over them, and the soils the world knows with their numbers \
+         (the engine's with the world's entries over them). With `soft` true every soil also \
+         says how soft it is loose, the ground a wheel finds on a heap of it (design/soil.md).",
+        vec![
+            param(
+                "soft",
+                T::Boolean,
+                "Also say, of every soil, how soft it is loose: `soft` with the numbers a \
+             surface's `soft` block has.",
+            )
+            .default(json!(false)),
+        ],
+        "{samples, cut_m3, fill_m3, packed_m3, tiles: [[x, z]], soils: {name: {density_kg_m3, \
+         repose_deg, cut_resistance_mpa, layer, soft?}}}",
         json!({}),
     )
     .query()
@@ -319,8 +350,11 @@ fn query_spec() -> CommandSpec {
         "The ground a tool moved at a point of the ground plane of the current world: the \
          height of the ground there, the firm ground under it (before the soil layer), how \
          deep it was cut, how high loose soil lies on it and which soil that is (null where the \
-         ground is firm), and the soil of the firm ground there with its angle of repose and \
-         density. Nulls outside the terrain or without one.",
+         ground is firm), how much of it the wheels compacted (`packed_m`: the compacted part's \
+         thickness; `covered_m`: loose soil tipped over it since; `compacted_m`: how deep the \
+         ruts went in all, a rut not yet written in the document included, and `unwritten_m`: \
+         how deep those reach), and the soil of the firm ground there with its angle of repose \
+         and density. Nulls outside the terrain or without one.",
         vec![
             param("x", T::Number, "East-west coordinate.")
                 .required()
@@ -329,7 +363,8 @@ fn query_spec() -> CommandSpec {
                 .required()
                 .unit("m"),
         ],
-        "{x, z, height_m, firm_m, cut_m, fill_m, soil, ground_soil, repose_deg, density_kg_m3}",
+        "{x, z, height_m, firm_m, cut_m, fill_m, soil, ground_soil, repose_deg, density_kg_m3, \
+         packed_m, covered_m, compacted_m, unwritten_m}",
         json!({"x": 8, "z": -10}),
     )
     .query()
@@ -720,9 +755,23 @@ fn settle_cmd(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError>
     Ok(Value::Object(result))
 }
 
+/// The loose softness of a ground as a result says it: every number, as a surface's `soft`
+/// block names them.
+fn soft_json(ground: SoftGround) -> Value {
+    json!({
+        "n": ground.n,
+        "k_c_pa": ground.k_c_pa,
+        "k_phi_pa": ground.k_phi_pa,
+        "cohesion_pa": ground.cohesion_pa,
+        "friction_angle_deg": ground.friction_angle_deg,
+        "slip_sinkage_m": ground.slip_sinkage_m,
+        "recovery_mps": ground.recovery_mps,
+    })
+}
+
 /// The soils the world knows, resolved, by name: the engine's with the world's entries over
-/// them, then the world's own.
-fn soils_json(world: &World) -> Value {
+/// them, then the world's own; with `soft`, each also says how soft it is loose.
+fn soils_json(world: &World, soft: bool) -> Value {
     let mut out = Map::new();
     for name in Soil::NAMES
         .into_iter()
@@ -737,10 +786,13 @@ fn soils_json(world: &World) -> Value {
             "repose_deg": soil.repose_deg,
             "cut_resistance_mpa": soil.cut_resistance_mpa,
         });
-        if let Some(layer) = world.soil_wearing(name)
-            && let Some(fields) = entry.as_object_mut()
-        {
-            fields.insert("layer".to_owned(), json!(layer));
+        if let Some(fields) = entry.as_object_mut() {
+            if let Some(layer) = world.soil_wearing(name) {
+                fields.insert("layer".to_owned(), json!(layer));
+            }
+            if soft {
+                fields.insert("soft".to_owned(), soft_json(soil.soft));
+            }
         }
         out.insert(name.to_owned(), entry);
     }
@@ -752,23 +804,28 @@ fn define(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .str("name")?
         .ok_or_else(|| bad("missing `name`: the soil to define"))?
         .to_owned();
+    let soft = match p.value("soft") {
+        Some(value) => block(value, "soft", SOFT_NOTATION)?,
+        None => SoftGroundEntry::default(),
+    };
     let entry = SoilEntry {
         density_kg_m3: p.f64("density_kg_m3")?,
         repose_deg: p.f64("repose_deg")?,
         cut_resistance_mpa: p.f64("cut_resistance_mpa")?,
         layer: p.str("layer")?.map(str::to_owned),
+        soft,
     };
     edit.world.soils.insert(name.clone(), entry);
     let mut result = rebuild(edit)?;
     result.insert("name".into(), json!(name));
     result.insert(
         "soil".into(),
-        soils_json(&edit.world)
+        soils_json(&edit.world, false)
             .get(&name)
             .cloned()
             .unwrap_or(Value::Null),
     );
-    result.insert("soils".into(), soils_json(&edit.world));
+    result.insert("soils".into(), soils_json(&edit.world, false));
     Ok(Value::Object(result))
 }
 
@@ -789,9 +846,10 @@ fn forget(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     Ok(Value::Object(result))
 }
 
-fn inspect(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
+fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let soft = p.bool("soft")?.unwrap_or(false);
     let world = session.current_world();
-    let (cut_m3, fill_m3) = world.soil_volumes().map_err(refused)?;
+    let (cut_m3, fill_m3, packed_m3) = world.soil_volumes().map_err(refused)?;
     let tiles = world.soil_tiles().map_err(refused)?;
     let mut out = Map::new();
     out.insert(
@@ -800,11 +858,12 @@ fn inspect(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
     );
     out.insert("cut_m3".into(), json!(cut_m3));
     out.insert("fill_m3".into(), json!(fill_m3));
+    out.insert("packed_m3".into(), json!(packed_m3));
     out.insert(
         "tiles".into(),
         json!(tiles.iter().take(MAX_LISTED_TILES).collect::<Vec<_>>()),
     );
-    out.insert("soils".into(), soils_json(world));
+    out.insert("soils".into(), soils_json(world, soft));
     Ok(Value::Object(out))
 }
 
@@ -818,6 +877,10 @@ fn query(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let mut firm_height: Option<f64> = None;
     let mut cut = 0.0;
     let mut fill = 0.0;
+    // What the wheels compacted of the loose soil at the sample: as the document has it, with
+    // the ruts not written yet (`design/soil.md`, *Compaction by wheels*).
+    let mut packed = SoilSample::new([0, 0], 0.0, 0.0, None);
+    let mut unwritten = 0.0;
     let mut soil: Option<String> = None;
     let mut ground_soil: Option<String> = None;
     // The nearest height sample of the point, where there is one.
@@ -842,6 +905,10 @@ fn query(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             let sample = world.soil.as_ref().and_then(|s| s.get(at));
             cut = sample.map_or(0.0, |s| s.cut_m);
             fill = sample.map_or(0.0, |s| s.fill_m);
+            if let Some(s) = sample {
+                packed = s.clone();
+                unwritten = session.live().map_or(0.0, |sim| sim.unwritten_at(at));
+            }
             soil = sample
                 .filter(|s| s.fill_m > 0.0)
                 .and_then(|s| s.soil.clone());
@@ -860,6 +927,29 @@ fn query(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     out.insert("firm_m".into(), json!(firm_height));
     out.insert("cut_m".into(), json!(cut));
     out.insert("fill_m".into(), json!(fill));
+    // As if the ruts that are not written were: what a wheel that comes now finds.
+    let as_if = packed.after_rut(unwritten);
+    out.insert(
+        "packed_m".into(),
+        json!(if packed.packed_m.is_finite() {
+            packed.packed_m
+        } else {
+            0.0
+        }),
+    );
+    out.insert(
+        "covered_m".into(),
+        json!(if packed.covered_m.is_finite() {
+            packed.covered_m
+        } else {
+            0.0
+        }),
+    );
+    out.insert(
+        "compacted_m".into(),
+        json!(as_if.packed_m / SOIL_PACKED_VOLUME_SHARE),
+    );
+    out.insert("unwritten_m".into(), json!(unwritten));
     out.insert("soil".into(), json!(soil));
     out.insert("ground_soil".into(), json!(ground_soil));
     out.insert(

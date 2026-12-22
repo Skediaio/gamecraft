@@ -106,6 +106,8 @@ const READS: &[&str] = &[
     "door.inspect",
     "joint.inspect",
     "vehicle.inspect",
+    "tool.inspect",
+    "body.assembly",
     "query.shape_cast",
     "query.overlap",
     "query.contacts",

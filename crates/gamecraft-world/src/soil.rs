@@ -14,17 +14,22 @@
 //! of the same numbers: [`World::soil_take`] and [`World::soil_put`] keep the sum, and are
 //! refused where the ground cannot give or hold what is asked, naming the parameter and the
 //! most it allows.
+//!
+//! Where a wheel packed the loose soil, a sample says how thick the compacted part is
+//! ([`SoilSample::packed_m`]): it lies lower and denser, its mass the same
+//! ([`compact_soil`]).
 
 use crate::World;
 use crate::error::{Ctx, WorldError};
 use crate::limits::{
     MAX_MATERIAL_NAME_CHARS, MAX_SOILS, SOIL_CUT_MAX_M, SOIL_CUT_RESISTANCE_MAX_MPA,
     SOIL_CUT_RESISTANCE_MIN_MPA, SOIL_DENSITY_MAX_KG_M3, SOIL_DENSITY_MIN_KG_M3, SOIL_FILL_MAX_M,
-    SOIL_RADIUS_MIN_M, SOIL_REPOSE_MAX_DEG, SOIL_REPOSE_MIN_DEG, SOIL_SAMPLES_MAX,
-    SOIL_VOLUME_MAX_M3,
+    SOIL_LOOSE_DEPTH_M, SOIL_LOOSE_FADE_M, SOIL_PACKED_VOLUME_SHARE, SOIL_RADIUS_MIN_M,
+    SOIL_REPOSE_MAX_DEG, SOIL_REPOSE_MIN_DEG, SOIL_SAMPLES_MAX, SOIL_VOLUME_MAX_M3,
 };
 use crate::material::is_material_name;
 use crate::sculpt::{Grid, Rect, TerrainLayer, brush_weight};
+use crate::surface::{SoftGround, SoftGroundEntry};
 use crate::terrain::{HeightField, Shared};
 use crate::tiles::tiles_of;
 use gamecraft_math::{Portable, deg_to_rad};
@@ -43,44 +48,92 @@ pub struct Soil {
     /// Resistance to cutting, megapascals: the pressure a blade or a cone meets. Data for the
     /// tools of a later step; nothing reads it yet.
     pub cut_resistance_mpa: f64,
+    /// How soft the soil is where it lies loose, as a heap or as tipped spoil: the constants
+    /// a wheel's sinkage reads on soft ground, the `soft` of a surface's own names and units
+    /// ([`SoftGround`]). Where this soil lies deep enough under a wheel, this is what it finds
+    /// (`LooseSoil`, `docs/design/soil.md`, *Loose soil under a wheel*).
+    pub soft: SoftGround,
 }
 
 impl Soil {
-    /// The soil of ground no other soil names.
+    /// The soil of ground no other soil names. Loose, it is the loam the engine's mud is
+    /// (`SoftGround::MUD`, Wong's sandy loam at 15 % moisture): the softest state of a loam
+    /// in which a loaded truck still crosses a heap of it, sinking visibly. The table has no
+    /// looser state of the same soil; its drier rows (11 %) let a heap of it stop a loaded
+    /// truck in this model, and its wetter ones are `deep_mud`'s and the clays' part
+    /// (`docs/design/soil.md`, *Loose soil under a wheel*).
     pub const EARTH: Soil = Soil {
         density_kg_m3: 1500.0,
         repose_deg: 35.0,
         cut_resistance_mpa: 2.0,
+        soft: SoftGround::MUD,
     };
-    /// Rich in organic matter: lighter, and it heaps a little steeper.
+    /// Rich in organic matter: lighter, and it heaps a little steeper. Loose, it is the
+    /// tilled loam of the engine's ploughed field: Wong's sandy loam at 23 % moisture.
     pub const TOPSOIL: Soil = Soil {
         density_kg_m3: 1200.0,
         repose_deg: 40.0,
         cut_resistance_mpa: 1.0,
+        soft: SoftGround::PLOUGHED_FIELD,
     };
-    /// Dry sand (Wikipedia, *Angle of repose*: 34 degrees for dry sand).
+    /// Dry sand (Wikipedia, *Angle of repose*: 34 degrees for dry sand). Loose, it is the
+    /// table's dry sand, as the engine's sand surface is.
     pub const SAND: Soil = Soil {
         density_kg_m3: 1600.0,
         repose_deg: 34.0,
         cut_resistance_mpa: 2.5,
+        soft: SoftGround::SAND,
     };
-    /// Crushed stone (45 degrees).
+    /// Crushed stone (45 degrees). Loose, it is an estimate: no row of the table is a gravel.
+    /// None of it holds together (no cohesion) and its angle of shear is its angle of repose,
+    /// 45 degrees; its exponent is dry sand's, a granular material's; its frictional modulus
+    /// is chosen that the default car's tyre sinks a centimetre and a half into it, as on a
+    /// ploughed field (a loaded truck's four).
     pub const GRAVEL: Soil = Soil {
         density_kg_m3: 1700.0,
         repose_deg: 45.0,
         cut_resistance_mpa: 5.0,
+        soft: SoftGround {
+            n: 1.1,
+            k_c_pa: 0.0,
+            k_phi_pa: 21.0e6,
+            cohesion_pa: 0.0,
+            friction_angle_deg: 45.0,
+            ..SoftGround::MUD
+        },
     };
-    /// Dry clay: a low angle, hard to cut.
+    /// Dry clay: a low angle, hard to cut. Loose, it is a stiff plastic clay as a pit brings
+    /// it up, Wong's clayey soil at 38 % moisture: a wheel finds little grip in it, and it
+    /// bogs a truck down.
     pub const CLAY: Soil = Soil {
         density_kg_m3: 1500.0,
         repose_deg: 32.0,
         cut_resistance_mpa: 4.0,
+        soft: SoftGround {
+            n: 0.5,
+            k_c_pa: 13.19e3,
+            k_phi_pa: 692.15e3,
+            cohesion_pa: 4.14e3,
+            friction_angle_deg: 13.0,
+            ..SoftGround::MUD
+        },
     };
-    /// Settled snow: light, and 38 degrees.
+    /// Settled snow: light, and 38 degrees. A heap of it is fresh snow, unpacked by traffic:
+    /// the table's first snow row, in which a car tyre sinks 40 cm (the engine's snow surface
+    /// is a road of it, packed).
     pub const SNOW: Soil = Soil {
         density_kg_m3: 300.0,
         repose_deg: 38.0,
         cut_resistance_mpa: 0.3,
+        soft: SoftGround {
+            n: 1.6,
+            k_c_pa: 4.37e3,
+            k_phi_pa: 196.72e3,
+            cohesion_pa: 1.03e3,
+            friction_angle_deg: 19.7,
+            recovery_mps: 0.001,
+            ..SoftGround::MUD
+        },
     };
 
     /// The soils the engine knows, by name, in the order a tie of two is broken.
@@ -148,7 +201,7 @@ impl Soil {
             SOIL_CUT_RESISTANCE_MAX_MPA,
             " megapascals",
         )?;
-        Ok(())
+        self.soft.validate(ctx, &format!("{at}.soft"))
     }
 }
 
@@ -170,6 +223,11 @@ pub struct SoilEntry {
     /// this soil is painted with it. A soil without one changes no weights.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
+    /// How soft the soil is where it lies loose: what it changes of [`SoftGround`]'s numbers
+    /// ([`Soil::soft`]). Left out: the engine's soil's own, `earth`'s for a soil the engine
+    /// does not know. A block that says nothing is not written.
+    #[serde(skip_serializing_if = "SoftGroundEntry::is_empty")]
+    pub soft: SoftGroundEntry,
 }
 
 impl SoilEntry {
@@ -180,6 +238,7 @@ impl SoilEntry {
             repose_deg: Some(soil.repose_deg),
             cut_resistance_mpa: Some(soil.cut_resistance_mpa),
             layer: None,
+            soft: SoftGroundEntry::of(soil.soft),
         }
     }
 
@@ -194,6 +253,7 @@ impl SoilEntry {
             density_kg_m3: self.density_kg_m3.unwrap_or(base.density_kg_m3),
             repose_deg: self.repose_deg.unwrap_or(base.repose_deg),
             cut_resistance_mpa: self.cut_resistance_mpa.unwrap_or(base.cut_resistance_mpa),
+            soft: self.soft.over(base.soft),
         }
     }
 
@@ -243,6 +303,7 @@ impl SoilEntry {
                 ));
             }
         }
+        self.soft.validate(ctx, &format!("{at}.soft"))?;
         match Soil::named(name) {
             Some(base) => self.over(base).validate(ctx, at),
             None => {
@@ -278,28 +339,115 @@ pub struct SoilSample {
     /// How deep the firm ground was cut away, metres (0 to 50).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cut_m: f64,
-    /// How high loose soil lies on the ground, metres (0 to 100).
+    /// How high loose soil lies on the ground, metres (0 to 100): as it lies, a compacted
+    /// part with it (`packed_m`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fill_m: f64,
+    /// How thick the part of the loose soil is that wheels compacted, metres (0 to `fill_m`):
+    /// the rut's depth made soil, less its settlement (`docs/design/soil.md`, *Compaction by
+    /// wheels*). It lies between the loose soil tipped over it later (`covered_m`) and the
+    /// loose soil below it that no rut reached. 0 where no wheel went.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub packed_m: f64,
+    /// How deep loose soil lies over the compacted part, metres: what was tipped or washed
+    /// over a wheel track after it was compacted, loose again for the next wheel to pack. 0
+    /// where nothing compacted lies there.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub covered_m: f64,
     /// The soil of the loose soil; `None` where none lies there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soil: Option<String>,
 }
 
 impl SoilSample {
-    /// A sample; `soil` is kept only where `fill_m` is above 0.
+    /// A sample; `soil` is kept only where `fill_m` is above 0. Nothing of it is compacted.
     pub fn new(at: [u32; 2], cut_m: f64, fill_m: f64, soil: Option<&str>) -> Self {
         SoilSample {
             at,
             cut_m,
             fill_m,
+            packed_m: 0.0,
+            covered_m: 0.0,
             soil: (fill_m > 0.0).then(|| soil.map(str::to_owned)).flatten(),
         }
+    }
+
+    /// A sample as [`SoilSample::new`] makes it, with `packed_m` of its loose soil compacted
+    /// and `covered_m` lying loose over that.
+    pub fn compacted(
+        at: [u32; 2],
+        cut_m: f64,
+        fill_m: f64,
+        soil: Option<&str>,
+        packed_m: f64,
+        covered_m: f64,
+    ) -> Self {
+        Self::new(at, cut_m, fill_m, soil).with_compacted(packed_m, covered_m)
+    }
+
+    /// The same sample with `packed_m` of its loose soil compacted and `covered_m` lying
+    /// loose over it.
+    pub fn with_compacted(mut self, packed_m: f64, covered_m: f64) -> Self {
+        self.packed_m = packed_m;
+        self.covered_m = covered_m;
+        self
     }
 
     /// The change of the ground at this sample: what is added to the firm ground.
     pub fn rise_m(&self) -> f64 {
         self.fill_m - self.cut_m
+    }
+
+    /// How deep the loose soil lies that no wheel compacted, metres: what lies over the
+    /// compacted part with what lies under it, all a wheel can still pack
+    /// (`docs/design/soil.md`, *Compaction by wheels*).
+    pub fn loose_m(&self) -> f64 {
+        (self.fill_m - self.packed_m).max(0.0)
+    }
+
+    /// How much lower the ground lies where the loose soil was compacted, metres: the
+    /// settlement, the loose depth a rut went that is not there any more as volume.
+    pub fn settlement_m(&self) -> f64 {
+        (1.0 - SOIL_PACKED_VOLUME_SHARE) * self.compacted_m()
+    }
+
+    /// How deep in loose soil the ruts went that compacted this sample, metres: the compacted
+    /// part's thickness over the share of its volume it kept, so that a compacted depth of
+    /// `d` leaves `SOIL_PACKED_VOLUME_SHARE * d` of soil.
+    pub fn compacted_m(&self) -> f64 {
+        positive(self.packed_m) / SOIL_PACKED_VOLUME_SHARE
+    }
+
+    /// The sample as a rut leaves it that reached `reach_m` below the ground, compacted
+    /// ([`compact_soil`]).
+    pub fn after_rut(&self, reach_m: f64) -> Compacted {
+        compact_soil(reach_m, self.fill_m, self.packed_m, self.covered_m)
+    }
+
+    /// Compacts the loose soil of the sample as a rut that reached `reach_m` below the
+    /// ground leaves it, in place, and returns how much lower the ground lies: 0 where the
+    /// rut reaches no further than what was packed already.
+    pub fn compact(&mut self, reach_m: f64) -> f64 {
+        let after = self.after_rut(reach_m);
+        let settled = self.fill_m - after.fill_m;
+        self.fill_m = after.fill_m;
+        self.packed_m = after.packed_m;
+        self.covered_m = after.covered_m;
+        settled
+    }
+
+    /// How much lower a rut that reached `reach_m` below the ground would leave the ground at
+    /// this sample, metres: the settlement it is still to make.
+    pub fn settlement_of(&self, reach_m: f64) -> f64 {
+        self.fill_m - self.after_rut(reach_m).fill_m
+    }
+
+    /// How deep the loose soil no wheel compacted lies once a rut that reached `reach_m`
+    /// below the ground is written, metres ([`Self::loose_m`] of the sample it leaves: what
+    /// lies loose over the compacted part with it).
+    pub fn loose_after(&self, reach_m: f64) -> f64 {
+        let after = self.after_rut(reach_m);
+        (after.fill_m - after.packed_m).max(0.0)
     }
 
     /// Whether neither cut nor fill is left.
@@ -308,8 +456,82 @@ impl SoilSample {
     }
 }
 
+/// The number if it is a finite positive one, else 0.
+fn positive(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 { v } else { 0.0 }
+}
+
+/// A sample of loose soil as a rut leaves it that went `reach_m` below the ground
+/// ([`compact_soil`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Compacted {
+    /// How high the loose soil lies after it, metres: less by the settlement.
+    pub fill_m: f64,
+    /// How thick the compacted part is after it, metres.
+    pub packed_m: f64,
+    /// How deep loose soil lies over the compacted part after it, metres.
+    pub covered_m: f64,
+}
+
+/// How a rut that reached `reach_m` below the ground leaves the loose soil of a sample that
+/// lies `fill_m` deep, `packed_m` of it compacted from below and `covered_m` of it lying
+/// loose over the compacted part (`docs/design/soil.md`, *Compaction by wheels*): the rut
+/// packs the loose soil it goes through, from the top down. What lies loose over the compacted
+/// part goes first, then the loose soil under it, as deep as the rut's bottom is below the
+/// compacted part's bottom; never more than the loose soil there. What is packed keeps
+/// [`SOIL_PACKED_VOLUME_SHARE`] of its volume: the sample lies lower by the rest and its
+/// compacted part grows by the kept share, so its mass stays what it was. A rut that reaches
+/// no further than what was packed already changes nothing. Numbers that are not finite
+/// positive ones count for nothing, so the sample comes back as it was.
+///
+/// A second rut as deep as the first packs only what lies under the compacted part: a fifth
+/// of the first depth, then a fifth of that, so passes converge on a bed that the wheel no
+/// longer sinks through, and the ground comes to rest above the firm ground it lies on.
+pub fn compact_soil(reach_m: f64, fill_m: f64, packed_m: f64, covered_m: f64) -> Compacted {
+    let fill = positive(fill_m);
+    let packed = positive(packed_m).min(fill);
+    let covered = positive(covered_m).min(fill - packed);
+    let reach = positive(reach_m).min(fill);
+    let packed_now = covered.min(reach) + (reach - covered - packed).max(0.0);
+    let packed_now = packed_now.min(fill - packed).max(0.0);
+    let kept = SOIL_PACKED_VOLUME_SHARE * packed_now;
+    Compacted {
+        fill_m: fill - (packed_now - kept),
+        packed_m: packed + kept,
+        covered_m: (covered - reach).max(0.0),
+    }
+}
+
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// The loose soil lying at a point of the ground ([`World::loose_soil_at`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LooseSoil<'a> {
+    /// The soil that lies there, by name (a soil the world knows, `earth` where a sample
+    /// says none).
+    pub soil: &'a str,
+    /// How deep it lies in all, metres: what wheels compacted with it.
+    pub depth_m: f64,
+    /// How deep of it no wheel compacted, metres: what a wheel can still sink through and
+    /// pack (`docs/design/soil.md`, *Compaction by wheels*); the same as `depth_m` where no
+    /// wheel went. The loose share of the ground under a wheel is taken of this.
+    pub loose_m: f64,
+}
+
+/// How much of the ground under a wheel is loose soil lying `depth_m` deep, 0 to 1: nothing
+/// up to [`SOIL_LOOSE_FADE_M`], all from [`SOIL_LOOSE_DEPTH_M`], eased in between so that a
+/// wheel crossing the edge of a heap is not jerked (`docs/design/soil.md`, *Loose soil under
+/// a wheel*). A depth that is not a number counts for nothing.
+pub fn loose_share(depth_m: f64) -> f64 {
+    if !(depth_m.is_finite() && depth_m > SOIL_LOOSE_FADE_M) {
+        return 0.0;
+    }
+    if depth_m >= SOIL_LOOSE_DEPTH_M {
+        return 1.0;
+    }
+    smoothstep((depth_m - SOIL_LOOSE_FADE_M) / (SOIL_LOOSE_DEPTH_M - SOIL_LOOSE_FADE_M))
 }
 
 /// The soil layer of the document: the terrain's samples a tool moved, by column then row,
@@ -390,7 +612,8 @@ impl SoilLayer {
     }
 
     /// The cut out of the firm ground and the loose soil lying on it, cubic metres: the sum
-    /// over the samples of the area a sample owns times its depth.
+    /// over the samples of the area a sample owns times its depth (the fill as it lies: less
+    /// where wheels compacted it).
     pub(crate) fn volumes(&self, grid: &Grid) -> (f64, f64) {
         let (mut cut, mut fill) = (0.0, 0.0);
         for s in self.samples.iter() {
@@ -399,6 +622,38 @@ impl SoilLayer {
             fill += area * s.fill_m;
         }
         (cut, fill)
+    }
+
+    /// The compacted part of the loose soil, cubic metres as it lies: the sum over the
+    /// samples of the area a sample owns times its compacted thickness. What it weighs is
+    /// the same volume of loose soil, before it was packed, at the soil's density
+    /// (`SoilSample::compacted_m`).
+    pub(crate) fn packed_volume(&self, grid: &Grid) -> f64 {
+        self.samples
+            .iter()
+            .map(|s| {
+                Self::node_area(grid, s.at[0] as usize, s.at[1] as usize) * positive(s.packed_m)
+            })
+            .sum()
+    }
+
+    /// The loose soil at `at` as a rut leaves it that reached `reach_m` below the ground,
+    /// compacted ([`compact_soil`]); `None` where no sample lies there.
+    pub fn compacted_at(&self, at: [u32; 2], reach_m: f64) -> Option<Compacted> {
+        self.get(at)
+            .map(|s| compact_soil(reach_m, s.fill_m, s.packed_m, s.covered_m))
+    }
+
+    /// Compacts the loose soil at `at` as a rut that reached `reach_m` below the ground
+    /// leaves it ([`SoilSample::compact`]), and returns how much lower the ground lies there;
+    /// `None` where no sample lies there.
+    pub fn compact(&mut self, at: [u32; 2], reach_m: f64) -> Option<f64> {
+        let sample = self
+            .samples
+            .binary_search_by(|s| s.at.cmp(&at))
+            .ok()
+            .and_then(|i| self.samples.get_mut(i))?;
+        Some(sample.compact(reach_m))
     }
 
     /// The tiles `[x, z]` over the moved samples, and over the one ring of samples round each
@@ -554,6 +809,53 @@ impl SoilLayer {
                 SOIL_FILL_MAX_M,
                 " metres",
             )?;
+            for (field, value) in [("packed_m", s.packed_m), ("covered_m", s.covered_m)] {
+                ctx.range(
+                    format!("{where_}.{field}"),
+                    value,
+                    0.0,
+                    SOIL_FILL_MAX_M,
+                    " metres",
+                )?;
+            }
+            if s.packed_m > 0.0 && s.fill_m <= 0.0 {
+                return Err(ctx.invalid(
+                    format!("{where_}.packed_m"),
+                    s.packed_m,
+                    "it says how thick the compacted part of the loose soil is, but fill_m is 0; \
+                     leave it out",
+                ));
+            }
+            if s.packed_m > s.fill_m {
+                return Err(ctx.invalid(
+                    format!("{where_}.packed_m"),
+                    s.packed_m,
+                    format!(
+                        "the compacted part can be at most as thick as the loose soil: fill_m \
+                         is {} here",
+                        s.fill_m
+                    ),
+                ));
+            }
+            if s.covered_m > 0.0 && s.packed_m <= 0.0 {
+                return Err(ctx.invalid(
+                    format!("{where_}.covered_m"),
+                    s.covered_m,
+                    "it says how deep loose soil lies over a compacted part, but packed_m is 0; \
+                     leave it out",
+                ));
+            }
+            if s.covered_m > s.fill_m - s.packed_m {
+                return Err(ctx.invalid(
+                    format!("{where_}.covered_m"),
+                    s.covered_m,
+                    format!(
+                        "with the compacted part (packed_m {}), it can be at most fill_m: {} \
+                         here",
+                        s.packed_m, s.fill_m
+                    ),
+                ));
+            }
             match &s.soil {
                 Some(soil) if s.fill_m <= 0.0 => {
                     return Err(ctx.invalid(
@@ -797,6 +1099,8 @@ struct Node {
     weight: f64,
     cut: f64,
     fill: f64,
+    packed: f64,
+    covered: f64,
     soil: Option<String>,
 }
 
@@ -819,6 +1123,8 @@ fn nodes(layer: &SoilLayer, grid: &Grid, footprint: &Footprint) -> Vec<Node> {
                 weight,
                 cut: sample.map_or(0.0, |s| s.cut_m),
                 fill: sample.map_or(0.0, |s| s.fill_m),
+                packed: sample.map_or(0.0, |s| positive(s.packed_m)),
+                covered: sample.map_or(0.0, |s| positive(s.covered_m)),
                 soil: sample.and_then(|s| s.soil.clone()),
             });
         }
@@ -955,14 +1261,73 @@ impl World {
             .unwrap_or("earth")
     }
 
-    /// The cut out of the firm ground and the loose soil lying on it over the whole layer,
-    /// cubic metres; (0, 0) without a terrain or a layer.
-    pub fn soil_volumes(&self) -> Result<(f64, f64), WorldError> {
+    /// The loose soil lying on the ground at world `x`, `z` of `field`, the ground with the
+    /// soil layer applied; `None` where none lies there, outside the terrain, or for a point
+    /// that is not a number. How deep it lies is shared between the three samples of the
+    /// triangle under the point, as the ground's own height is (`HeightField::height_at`), so
+    /// a heap's flank is one slope to a wheel and to the ground alike; the soil is that of
+    /// the sample round the point holding the most of it, the first of equal ones in the
+    /// triangle's order. What a wheel finds under it (`docs/design/soil.md`, *Loose soil under
+    /// a wheel*): as the document has it, nothing unwritten ([`World::loose_soil_under`]).
+    pub fn loose_soil_at(&self, field: &HeightField, x: f64, z: f64) -> Option<LooseSoil<'_>> {
+        self.loose_soil_under(field, x, z, &|_| 0.0)
+    }
+
+    /// [`World::loose_soil_at`] with the ruts a running world has not written yet: `unwritten`
+    /// says how deep the ruts reached at a sample since the layer was written there, and the
+    /// loose soil no wheel compacted ([`LooseSoil::loose_m`]) is what is left once those are
+    /// counted as written (`SoilSample::loose_after`). The depth in all is the document's.
+    pub fn loose_soil_under(
+        &self,
+        field: &HeightField,
+        x: f64,
+        z: f64,
+        unwritten: &dyn Fn([u32; 2]) -> f64,
+    ) -> Option<LooseSoil<'_>> {
+        let layer = self.soil.as_ref().filter(|s| !s.is_empty())?;
+        let mut depth_m = 0.0;
+        let mut loose_m = 0.0;
+        let mut most: Option<(&str, f64)> = None;
+        for ([col, row], share) in field.triangle_at(x, z)? {
+            let at = [col as u32, row as u32];
+            let Some(sample) = layer.get(at) else {
+                continue;
+            };
+            if !(sample.fill_m.is_finite() && sample.fill_m > 0.0) {
+                continue;
+            }
+            depth_m += share * sample.fill_m;
+            loose_m += share * sample.loose_after(positive(unwritten(at)));
+            let held = share * sample.fill_m;
+            if most.is_none_or(|(_, kept)| held > kept) {
+                most = Some((sample.soil.as_deref().unwrap_or("earth"), held));
+            }
+        }
+        let soil = most
+            .map(|(soil, _)| soil)
+            .filter(|_| depth_m.is_finite() && depth_m > 0.0)?;
+        Some(LooseSoil {
+            soil,
+            depth_m,
+            loose_m: if loose_m.is_finite() {
+                loose_m.clamp(0.0, depth_m)
+            } else {
+                0.0
+            },
+        })
+    }
+
+    /// The cut out of the firm ground, the loose soil lying on it and the compacted part of
+    /// that, cubic metres, over the whole layer; zeros without a terrain or a layer.
+    pub fn soil_volumes(&self) -> Result<(f64, f64, f64), WorldError> {
         let Some(terrain) = &self.terrain else {
-            return Ok((0.0, 0.0));
+            return Ok((0.0, 0.0, 0.0));
         };
         let grid = terrain.grid()?;
-        Ok(self.soil.as_ref().map_or((0.0, 0.0), |s| s.volumes(&grid)))
+        Ok(self.soil.as_ref().map_or((0.0, 0.0, 0.0), |s| {
+            let (cut, fill) = s.volumes(&grid);
+            (cut, fill, s.packed_volume(&grid))
+        }))
     }
 
     /// The tiles `[x, z]` over the moved samples, with the ring round them, in order; empty
@@ -1099,6 +1464,108 @@ impl World {
         result
     }
 
+    /// Lowers the ground of the samples `ways` names to the height each gives, a tool's way
+    /// (`docs/design/soil.md`, *Tools*): the ground as it stands at a sample is `firm`, the
+    /// ground before the soil layer, plus what the layer has it rise, and it is brought down
+    /// to at most its way, taking the loose soil lying there first and then cutting into the
+    /// firm ground, as [`Self::soil_take`] does, the soil of the firm ground being that of the
+    /// painted layer covering most at the sample. A sample whose ground stands below its way
+    /// already, or that is not in the terrain, is left alone: loose soil is never added. The
+    /// layer is changed and what was taken is given back, soil by soil, by the layer's own
+    /// measure. An error when there is no terrain, when `firm` is a field of another grid, or
+    /// when the layer would pass [`SOIL_SAMPLES_MAX`].
+    pub fn soil_lower(
+        &mut self,
+        firm: &HeightField,
+        ways: &BTreeMap<[u32; 2], f64>,
+    ) -> Result<Take, WorldError> {
+        let ctx = Ctx::WORLD;
+        let Some(terrain) = &self.terrain else {
+            return Err(no_terrain(ctx));
+        };
+        let grid = terrain.grid()?;
+        if firm.cols() != grid.cols || firm.rows() != grid.rows {
+            return Err(ctx.invalid(
+                "firm",
+                format!("{} x {} samples", firm.cols(), firm.rows()),
+                format!(
+                    "the ground before the soil layer must be of the terrain's own grid, {} x {} \
+                     samples",
+                    grid.cols, grid.rows
+                ),
+            ));
+        }
+        let mut layer = self.soil.take().unwrap_or_default();
+        let mut by_soil: BTreeMap<String, f64> = BTreeMap::new();
+        let mut volume = 0.0;
+        let mut samples = 0usize;
+        let mut new = 0usize;
+        for (&at, &way) in ways {
+            let (col, row) = (at[0] as usize, at[1] as usize);
+            if col >= grid.cols || row >= grid.rows {
+                continue;
+            }
+            let Some(base) = firm.sample(col, row) else {
+                continue;
+            };
+            let sample = layer.get(at);
+            let cut = sample.map_or(0.0, |s| s.cut_m);
+            let fill = sample.map_or(0.0, |s| s.fill_m);
+            let soil = sample.and_then(|s| s.soil.clone());
+            let stands = f64::from(base) + fill - cut;
+            let depth = stands - way;
+            if !depth.is_finite() || depth <= 0.0 {
+                continue;
+            }
+            if sample.is_none() {
+                new += 1;
+                let held = layer.len();
+                if held + new > SOIL_SAMPLES_MAX {
+                    self.soil = (!layer.is_empty()).then_some(layer);
+                    return Err(ctx.invalid(
+                        "edge",
+                        format!("a way over {} samples", ways.len()),
+                        format!(
+                            "the soil layer keeps at most {SOIL_SAMPLES_MAX} samples and holds {held}; \
+                             this way adds {new}: a smaller edge, or a terrain with larger cells"
+                        ),
+                    ));
+                }
+            }
+            let area = SoilLayer::node_area(&grid, col, row);
+            let from_fill = depth.min(fill);
+            let from_cut = (depth - from_fill).min(SOIL_CUT_MAX_M - cut);
+            if from_fill > 0.0 {
+                let soil = soil.as_deref().unwrap_or("earth");
+                *by_soil.entry(soil.to_owned()).or_default() += area * from_fill;
+            }
+            if from_cut > 0.0 {
+                let base = self.ground_soil(firm, col, row);
+                *by_soil.entry(base.to_owned()).or_default() += area * from_cut;
+            }
+            layer.put(SoilSample::new(
+                at,
+                cut + from_cut,
+                fill - from_fill,
+                soil.as_deref(),
+            ));
+            volume += area * (from_fill + from_cut);
+            samples += 1;
+        }
+        self.soil = (!layer.is_empty()).then_some(layer);
+        let mass_kg = by_soil
+            .iter()
+            .map(|(soil, v)| self.soil(soil).map_or(0.0, |s| s.mass_kg(*v)))
+            .sum();
+        Ok(Take {
+            volume_m3: volume,
+            mass_kg,
+            soil: dominant(&by_soil),
+            by_soil: by_soil.into_iter().collect(),
+            samples,
+        })
+    }
+
     /// The `soils` table: at most [`MAX_SOILS`], every name a plain name, every number in
     /// range, and whole for a name the engine does not know.
     pub(crate) fn check_soils(&self) -> Result<(), WorldError> {
@@ -1207,15 +1674,24 @@ fn take(
         });
     }
     let mut by_soil: BTreeMap<String, f64> = BTreeMap::new();
+    // The compacted part among what is taken, by soil: it weighs more than its volume says.
+    let mut packed_by_soil: BTreeMap<String, f64> = BTreeMap::new();
     let mut volume = 0.0;
     let samples = nodes.len();
     for n in nodes {
         let want = depth * n.weight;
         let from_fill = want.min(n.fill);
         let from_cut = want - from_fill;
+        // Off the top: the loose soil over a compacted part first, then the compacted part,
+        // then the loose soil under it; what is left keeps its order.
+        let over = n.covered.min(from_fill);
+        let packed = (from_fill - over).clamp(0.0, n.packed);
         if from_fill > 0.0 {
             let soil = n.soil.as_deref().unwrap_or("earth");
             *by_soil.entry(soil.to_owned()).or_default() += n.area * from_fill;
+            if packed > 0.0 {
+                *packed_by_soil.entry(soil.to_owned()).or_default() += n.area * packed;
+            }
         }
         if from_cut > 0.0 {
             let base = match firm {
@@ -1224,18 +1700,30 @@ fn take(
             };
             *by_soil.entry(base.to_owned()).or_default() += n.area * from_cut;
         }
-        layer.put(SoilSample::new(
+        layer.put(SoilSample::compacted(
             n.at,
             n.cut + from_cut,
             n.fill - from_fill,
             n.soil.as_deref(),
+            (n.packed - packed).max(0.0),
+            (n.covered - over).max(0.0),
         ));
         volume += n.area * want;
     }
+    // What it weighs: each soil's volume at its density, and the compacted part as the loose
+    // soil it was before a wheel packed it (its volume over the share of it that was kept).
     let mass_kg = by_soil
         .iter()
         .map(|(soil, v)| world.soil(soil).map_or(0.0, |s| s.mass_kg(*v)))
-        .sum();
+        .sum::<f64>()
+        + packed_by_soil
+            .iter()
+            .map(|(soil, v)| {
+                world.soil(soil).map_or(0.0, |s| {
+                    s.mass_kg(*v * (1.0 / SOIL_PACKED_VOLUME_SHARE - 1.0))
+                })
+            })
+            .sum::<f64>();
     Ok(Take {
         volume_m3: volume,
         mass_kg,
@@ -1286,7 +1774,20 @@ fn put(
             Some(s) if n.fill >= added => Some(s.clone()),
             _ => Some(soil.to_owned()),
         };
-        layer.put(SoilSample::new(n.at, n.cut, fill, kept.as_deref()));
+        // What comes lies loose over a compacted part; the part and what is under it stay.
+        let covered = if n.packed > 0.0 {
+            n.covered + added
+        } else {
+            0.0
+        };
+        layer.put(SoilSample::compacted(
+            n.at,
+            n.cut,
+            fill,
+            kept.as_deref(),
+            n.packed,
+            covered,
+        ));
         volume += n.area * added;
         apex = apex.max(fill);
     }

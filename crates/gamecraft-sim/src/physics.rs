@@ -93,6 +93,8 @@ use gamecraft_world::Decompose;
 use gamecraft_world::Deformation;
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
+use gamecraft_world::SoftGround;
+use gamecraft_world::Soil;
 use gamecraft_world::Surface;
 use gamecraft_world::TriMesh;
 use gamecraft_world::World;
@@ -104,8 +106,11 @@ use gamecraft_world::limits::{
     WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_MAX, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M,
     WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
 };
+use gamecraft_world::loose_share;
 use gamecraft_world::trimesh::MAX_MESH_TRIANGLES as MAX_FIXED_MESH_TRIANGLES;
 use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
+
+use crate::compaction::{Compaction, ROLLED_M as COMPACT_ROLLED_M};
 use rapier::dynamics::{
     GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, RigidBody,
     RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle,
@@ -135,9 +140,9 @@ use crate::vehicle_damage::{
     ZoneRead,
 };
 use crate::vehicle_dynamics::{
-    Chassis, ContactPlane, Dynamics, Landing, ModelError, STOP_RATIO, SoftStand, SteeringAsk,
-    TyreAsk, TyreModel, VehicleModel, VehicleTick, WheelDynamic, WheelFrame, WheelTick, landing,
-    mat_inverse, mat_vec, wheel_frame,
+    Chassis, ContactPlane, Dynamics, Landing, LooseStand, ModelError, STOP_RATIO, SoftStand,
+    SteeringAsk, TyreAsk, TyreModel, VehicleModel, VehicleTick, WheelDynamic, WheelFrame,
+    WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
 };
 
 use crate::{DT, GRAVITY_MPS2, SimError, TICK_HZ};
@@ -1354,6 +1359,8 @@ pub enum Link {
         limits: Option<[f64; 2]>,
         /// Its motor, when it has one.
         motor: Option<Drive>,
+        /// Its actuator, driven toward a target by the simulation ([`Actuator`]).
+        actuator: Option<Actuator>,
     },
     /// They slide along one axis, a unit vector in the joint entity's own frame, each way as
     /// far as `limits` (metres) say when given.
@@ -1362,6 +1369,8 @@ pub enum Link {
         axis: [f64; 3],
         /// `[min, max]` in metres; `None` slides freely.
         limits: Option<[f64; 2]>,
+        /// Its actuator, driven toward a target by the simulation ([`Actuator`]).
+        actuator: Option<Actuator>,
     },
     /// They turn freely about the anchors, within `cone` (radians) of `axis` (in the joint
     /// entity's frame, its zero swing) when a cone is given.
@@ -1386,6 +1395,58 @@ pub struct Drive {
     /// Newton-metres. The motor pulls with this much at a speed error of a radian per second
     /// or more, and proportionally less near the target.
     pub max_torque_nm: f64,
+}
+
+/// How far an actuator's speed sags below what the simulation asks of it under its whole
+/// limit, radians per second, by the spring's own numbers: it reaches its commanded speed to
+/// within this under no load, and this much short of it under its full torque. Half a degree
+/// a second. The solver's own step leaves the spring about eight times softer than that
+/// (measured 2026-12-21: a boom asking 6000 N·m to hold 4414 rests with 2.9 degrees a second
+/// asked, 4 under the whole limit), which is why the simulation keeps its own estimate of the
+/// droop (`actuators.rs`).
+pub const ACTUATOR_CREEP_RADPS: f64 = std::f64::consts::PI / 360.0;
+/// The same of a slider, metres per second: a millimetre a second.
+pub const ACTUATOR_CREEP_MPS: f64 = 0.001;
+/// How far the speed the simulation asks of an actuator may differ from what it asked last
+/// for the joint to be left as it is, radians per second (metres per second for a slider:
+/// [`ACTUATOR_BAND_MPS`]): a quarter of the creep speed. An actuator holding still under a
+/// load asks a speed within this of the last one, tick after tick: the joint is not touched,
+/// its staging stays and its bodies may sleep. A real order asks a speed far outside it.
+pub const ACTUATOR_BAND_RADPS: f64 = ACTUATOR_CREEP_RADPS / 4.0;
+/// The same of a slider, metres per second.
+pub const ACTUATOR_BAND_MPS: f64 = ACTUATOR_CREEP_MPS / 4.0;
+
+/// A joint driven toward a target by the simulation, as a hydraulic cylinder or a slewing
+/// ring is (`docs/design/physics.md`, *Actuators*): the motor of its axis, force-based, whose
+/// speed the simulation commands each tick ([`Physics::drive_joint`]) and that pushes with
+/// at most `limit`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Actuator {
+    /// The most it pushes with: newton-metres about a hinge, newtons along a slider.
+    pub limit: f64,
+    /// How hard it holds the speed it is asked for against what it drives, newton-metres per
+    /// radian per second (newtons per metre per second): the limit over
+    /// [`ACTUATOR_CREEP_RADPS`] ([`ACTUATOR_CREEP_MPS`]), so it gives its whole torque at
+    /// [`ACTUATOR_CREEP_RADPS`] of speed error and holds still to within a fraction of it.
+    pub damping: f64,
+}
+
+impl Actuator {
+    /// A hinge's, pushing with at most `limit` newton-metres.
+    pub fn rotary(limit: f64) -> Actuator {
+        Actuator {
+            limit,
+            damping: limit / ACTUATOR_CREEP_RADPS,
+        }
+    }
+
+    /// A slider's, pushing with at most `limit` newtons.
+    pub fn linear(limit: f64) -> Actuator {
+        Actuator {
+            limit,
+            damping: limit / ACTUATOR_CREEP_MPS,
+        }
+    }
 }
 
 /// A joint as the simulation hands it over: what it lets the bodies do, and where it holds
@@ -1934,6 +1995,12 @@ struct Vehicle {
     drivetrain: Option<DrivetrainTick>,
     /// How far each wheel had sunk into soft ground after the step before, metres.
     sinkage_before: Vec<f64>,
+    /// How deep the rut under each wheel was after the step before, metres: a wheel whose
+    /// rut is deeper now packs the loose soil it went through ([`crate::compaction`]).
+    rut_before: Vec<f64>,
+    /// The loose soil each wheel found when it came onto the cell of the ground it is over,
+    /// and how deep the soil lay there then ([`LooseSeen`]).
+    loose_seen: Vec<Option<LooseSeen>>,
     /// The tick a wheel's sinkage in soft ground last moved at: from then the body has
     /// [`SOFT_SETTLE_TICKS`] to find its rest in the rut before the step holds it still.
     soft_changed_at: Option<u64>,
@@ -2224,6 +2291,95 @@ fn drag_flats(body: &mut RigidBody, vehicle: &Vehicle, flats: &[bool], dt: f64) 
     }
 }
 
+/// Where a wheel stands in soft ground ([`SoftStand`]), for [`step_vehicles`]: the cell of the
+/// deformation layer under the wheel's mount and how deep the layer has it; where the ground
+/// is firm and no loose soil lies, nowhere (`None`). Over loose soil of the document that lies
+/// deep enough (`World::loose_soil_at`, `docs/design/soil.md`, *Loose soil under a wheel*) the
+/// wheel stands in that soil, loose ([`Soil::soft`], by the soil's name), with `own` the
+/// surface's softness under it where the surface has one, and the loose soil's share of the
+/// ground under the wheel (`loose_share`). `heights` is the ground with the soil layer applied,
+/// given only where the wheel stands on the ground itself.
+/// The loose soil a wheel found when it came onto the cell of the ground it is over: the
+/// cell's first sample and how much of the ground the loose soil was then
+/// ([`LooseStand::share`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LooseSeen {
+    cell: [usize; 2],
+    share: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn soft_stand(
+    world: &World,
+    heights: Option<&HeightField>,
+    frame: &WheelFrame,
+    plane: &ContactPlane,
+    own: Option<SoftGround>,
+    ruts: &Ruts,
+    compaction: &Compaction,
+    at_tick: u64,
+    seen: Option<&mut Option<LooseSeen>>,
+) -> Option<SoftStand> {
+    let cell = Deformation::cell_of(frame.mount[0], frame.mount[2])?;
+    let depth_m = ruts.depth_at(cell, at_tick);
+    let (field, x, z) = match heights {
+        Some(field) => (field, plane.point[0], plane.point[2]),
+        None => return own.map(|own| SoftStand::in_ground(own, cell, depth_m)),
+    };
+    // The loose soil as the run left it: a rut the wheels packed since the layer was written
+    // counts as written (`docs/design/soil.md`, *Compaction by wheels*), so the share is of
+    // the loose soil no wheel compacted yet and a second pass finds firmer ground.
+    let unwritten = |at: [u32; 2]| compaction.depth_at(at);
+    let on_own = |own: Option<SoftGround>| own.map(|own| SoftStand::in_ground(own, cell, depth_m));
+    let forget = |seen: Option<&mut Option<LooseSeen>>| {
+        if let Some(seen) = seen {
+            *seen = None;
+        }
+    };
+    let Some(found) = world.loose_soil_under(field, x, z, &unwritten) else {
+        forget(seen);
+        return on_own(own);
+    };
+    let share_now = loose_share(found.loose_m);
+    if share_now.is_nan() || share_now <= 0.0 {
+        forget(seen);
+        return on_own(own);
+    }
+    // The loose soil as the wheel found it when it came onto this cell of the ground, kept
+    // while it stays in it (`docs/design/soil.md`, *Compaction by wheels*): what it packs
+    // under itself is its own sinking: the wheel sinks to the depth its load asks of the
+    // soil it came onto, not less from the moment that is written; the wheel that comes
+    // after reads the soil as firmed. Loose soil tipped under it while it stands is felt.
+    let ground_cell = field
+        .triangle_at(x, z)
+        .and_then(|triangle| triangle.first().map(|&([col, row], _)| [col, row]));
+    let share = match (seen, ground_cell) {
+        (Some(seen), Some(ground_cell)) => {
+            let kept = match *seen {
+                Some(LooseSeen { cell, share }) if cell == ground_cell => Some(share),
+                _ => None,
+            };
+            let share = kept.unwrap_or(share_now).max(share_now);
+            *seen = Some(LooseSeen {
+                cell: ground_cell,
+                share,
+            });
+            share
+        }
+        _ => share_now,
+    };
+    Some(SoftStand {
+        ground: world.soil(found.soil).unwrap_or(Soil::EARTH).soft,
+        cell,
+        depth_m,
+        loose: Some(LooseStand {
+            depth_m: found.depth_m,
+            share,
+        }),
+        own,
+    })
+}
+
 /// The compaction of the ruts ([`crate::vehicle_dynamics::compaction_n`]) as one impulse at
 /// the centre of mass, against the way the body rolls forward as the step left it: the
 /// wheels climb out of their own ruts all the time, which holds the body back but never
@@ -2456,7 +2612,12 @@ fn library_joint(link: &Link, frame1: LibraryPose, frame2: LibraryPose) -> Gener
         Link::Fixed => {
             data.lock_axes(JointAxesMask::LOCKED_FIXED_AXES);
         }
-        Link::Revolute { limits, motor, .. } => {
+        Link::Revolute {
+            limits,
+            motor,
+            actuator,
+            ..
+        } => {
             data.lock_axes(JointAxesMask::LOCKED_REVOLUTE_AXES);
             if let Some([min, max]) = limits {
                 data.set_limits(JointAxis::AngX, [min, max]);
@@ -2468,11 +2629,22 @@ fn library_joint(link: &Link, frame1: LibraryPose, frame2: LibraryPose) -> Gener
                 data.set_motor_velocity(JointAxis::AngX, drive.target_radps, drive.max_torque_nm);
                 data.set_motor_max_force(JointAxis::AngX, drive.max_torque_nm);
             }
+            // An actuator is the same motor, standing still until the simulation commands
+            // its speed each tick, and stiff: its whole torque at half a degree a second of
+            // speed error, so it holds where it is put.
+            if let Some(actuator) = actuator {
+                configure_actuator(&mut data, JointAxis::AngX, actuator);
+            }
         }
-        Link::Prismatic { limits, .. } => {
+        Link::Prismatic {
+            limits, actuator, ..
+        } => {
             data.lock_axes(JointAxesMask::LOCKED_PRISMATIC_AXES);
             if let Some([min, max]) = limits {
                 data.set_limits(JointAxis::LinX, [min, max]);
+            }
+            if let Some(actuator) = actuator {
+                configure_actuator(&mut data, JointAxis::LinX, actuator);
             }
         }
         Link::Spherical { cone, .. } => {
@@ -2486,6 +2658,49 @@ fn library_joint(link: &Link, frame1: LibraryPose, frame2: LibraryPose) -> Gener
         }
     }
     data
+}
+
+/// The motor of an actuator on a joint being made: force-based, standing still until
+/// the simulation commands its speed ([`Physics::drive_joint`]), giving its whole limit at
+/// [`Actuator::damping`]'s worth of speed error and never more than the limit.
+fn configure_actuator(data: &mut GenericJoint, axis: JointAxis, actuator: Actuator) {
+    data.set_motor_model(axis, MotorModel::ForceBased);
+    data.set_motor_velocity(axis, 0.0, actuator.damping);
+    data.set_motor_max_force(axis, actuator.limit);
+}
+
+/// The axis an actuator of `link` drives: the turn of a hinge, the slide of a slider. `None`
+/// for a link without one (a `motor` turns toward a speed of the document and is no actuator:
+/// the simulation never commands it).
+fn actuator_axis(link: &Link) -> Option<JointAxis> {
+    match *link {
+        Link::Revolute {
+            actuator: Some(_), ..
+        } => Some(JointAxis::AngX),
+        Link::Prismatic {
+            actuator: Some(_), ..
+        } => Some(JointAxis::LinX),
+        _ => None,
+    }
+}
+
+/// An actuator as the simulation hands it over, checked at the fence: its limit and its
+/// damping finite and above 0.
+fn check_actuator(id: EntityId, actuator: Actuator) -> Result<(), SimError> {
+    if !actuator.limit.is_finite() || actuator.limit <= 0.0 {
+        return Err(SimError::BadInput(format!(
+            "the actuator limit of entity {id}'s joint is {}; give a number above 0, in \
+             newton-metres or newtons",
+            actuator.limit
+        )));
+    }
+    if !actuator.damping.is_finite() || actuator.damping <= 0.0 {
+        return Err(SimError::BadInput(format!(
+            "the actuator damping of entity {id}'s joint is {}; give a number above 0",
+            actuator.damping
+        )));
+    }
+    Ok(())
 }
 
 /// The joint's frame in the joint entity's own frame, turned so that what the link measures
@@ -2600,6 +2815,9 @@ pub struct Physics {
     terrain: Option<ColliderHandle>,
     /// Every joint by the entity whose it is: the library's second body of it.
     joints: BTreeMap<EntityId, ImpulseJointHandle>,
+    /// Every actuator by the entity whose joint it is on, with the axis it drives: a subset of
+    /// `joints` ([`Physics::drive_joint`]).
+    actuated: BTreeMap<EntityId, JointAxis>,
     /// The world, as a joint to the world holds on to: a fixed body at the origin with no
     /// collider, made when the first such joint is ([`Physics::world_anchor`]).
     anchor: Option<RigidBodyHandle>,
@@ -2624,6 +2842,14 @@ pub struct Physics {
     /// when it ended: where each body was, to be put back exactly by the wheel step of the
     /// tick ([`REST_SPEED_MPS`]).
     held: Vec<Held>,
+    /// The forces a tool's edge met in the ground this tick ([`Physics::push_at`]), on the
+    /// body and at the point given: over the next step only.
+    pushes: Vec<Push>,
+    /// What each dynamic body was given with [`Physics::weigh`], kilograms: a body that
+    /// carries nothing is never touched (the library makes a body's mass properties whole
+    /// again when they are set, and a world of bodies that roll is not bit for bit the
+    /// same after it; 2026-12-21).
+    weighed: BTreeMap<EntityId, f64>,
     /// How many of `bodies` are dynamic.
     dynamic: usize,
     /// The work of the last step ([`Physics::last_work`]): counted when the step is over.
@@ -2691,6 +2917,16 @@ struct Held {
     wheels: Vec<WheelDynamic>,
 }
 
+/// A force on a body at a point, over one step ([`Physics::push_at`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Push {
+    body: EntityId,
+    /// Newtons, on the world axes.
+    force: [f64; 3],
+    /// The world point it acts at.
+    at: [f64; 3],
+}
+
 /// A vector's squared length.
 fn squared(v: Vector) -> f64 {
     v.x * v.x + v.y * v.y + v.z * v.z
@@ -2736,12 +2972,15 @@ impl Clone for Physics {
             grounds: self.grounds.clone(),
             terrain: self.terrain,
             joints: self.joints.clone(),
+            actuated: self.actuated.clone(),
             anchor: self.anchor,
             vehicles: self.vehicles.clone(),
             parked: self.parked.clone(),
             damage: self.damage.clone(),
             flat_tyres: Vec::new(),
             held: Vec::new(),
+            pushes: Vec::new(),
+            weighed: BTreeMap::new(),
             dynamic: self.dynamic,
             work: self.work,
             terrain_samples: self.terrain_samples,
@@ -2767,12 +3006,15 @@ impl Physics {
             grounds: BTreeMap::new(),
             terrain: None,
             joints: BTreeMap::new(),
+            actuated: BTreeMap::new(),
             anchor: None,
             vehicles: BTreeMap::new(),
             parked: BTreeMap::new(),
             damage: BTreeMap::new(),
             flat_tyres: Vec::new(),
             held: Vec::new(),
+            pushes: Vec::new(),
+            weighed: BTreeMap::new(),
             dynamic: 0,
             work: Work::ZERO,
             terrain_samples: 0,
@@ -3486,8 +3728,10 @@ impl Physics {
             // The library takes the joints of the body along, this entity's own and those
             // that held another to it: their handles go from the map.
             self.world.remove_body(handle);
+            self.weighed.remove(&id);
             self.joints
                 .retain(|_, joint| self.world.impulse_joints.contains(*joint));
+            self.actuated.retain(|id, _| self.joints.contains_key(id));
             self.own_colliders.remove(&id);
             // A vehicle is the body: it goes with it, and how far its wheels have compressed
             // waits for the vehicle the next take-over makes on the body's successor.
@@ -3753,6 +3997,13 @@ impl Physics {
                 })
             })
             .collect();
+        for push in &self.pushes {
+            if let Some(handle) = self.bodies.get(&push.body).copied()
+                && let Some(body) = self.world.bodies.get_mut(handle)
+            {
+                body.add_force_at_point(vector(push.force), vector(push.at), true);
+            }
+        }
         self.world.step();
         for vehicle in self.vehicles.values() {
             let Some(body) = self.world.bodies.get_mut(vehicle.chassis) else {
@@ -3761,6 +4012,16 @@ impl Physics {
             body.reset_forces(false);
             body.reset_torques(false);
         }
+        // A tool's push was over this step alone.
+        for push in &self.pushes {
+            if let Some(handle) = self.bodies.get(&push.body).copied()
+                && let Some(body) = self.world.bodies.get_mut(handle)
+            {
+                body.reset_forces(false);
+                body.reset_torques(false);
+            }
+        }
+        self.pushes.clear();
         for (chassis, impulse, torque) in &lent {
             if let Some(body) = self.world.bodies.get_mut(*chassis) {
                 body.apply_impulse(-*impulse, false);
@@ -3842,6 +4103,10 @@ impl Physics {
     /// height field, for what its painted layers are made of under each wheel
     /// ([`World::ground_material_at`]). `runoff` is the water on the ground: a wheel on the
     /// terrain reads the cell under it (`docs/design/run-water.md`, *Grip and footing*).
+    /// Over loose soil of the document a wheel that sank further or rolled on notes how deep
+    /// its rut is at the samples under it in `compaction` (`crate::compaction`): the ground
+    /// its wheels packed, written into the document at the simulation's pace.
+    #[allow(clippy::too_many_arguments)] // the ground's layers, each by name
     pub fn step_vehicles(
         &mut self,
         inputs: &BTreeMap<EntityId, VehicleInput>,
@@ -3849,6 +4114,7 @@ impl Physics {
         heights: Option<&HeightField>,
         ruts: &mut Ruts,
         runoff: &Runoff,
+        compaction: &mut Compaction,
         at_tick: u64,
     ) {
         if self.vehicles.is_empty() {
@@ -3986,7 +4252,12 @@ impl Physics {
             // (its `material` component), else the ground's where the wheel stands, by the
             // layer painted there since 2026-12-07 (`World::ground_material_at`), as the
             // world's `surfaces` and the wetness of the ground give it (the rain in a world of
-            // steady rain; less while a shower wets it, more while it dries: `wetness`).
+            // steady rain; less while a shower wets it, more while it dries: `wetness`). The
+            // soft ground under each wheel and the rut it finds there (step 4) is found in
+            // the pass after it (`soft_stand`): the cell under the wheel's mount, how deep the
+            // layer has it, and where loose soil of the document lies deep enough on the
+            // ground (`docs/design/soil.md`, *Loose soil under a wheel*), that soil, loose,
+            // with the surface's own softness under it where the surface has one.
             let wetness = world.environment.ground_wetness();
             let terrain = self.terrain;
             let surfaces: Vec<Option<(Option<String>, Surface)>> = planes
@@ -4023,24 +4294,42 @@ impl Physics {
                     })
                 })
                 .collect();
+            // What each wheel found of loose soil when it came onto the ground's cell it is
+            // over, kept while it stays in it.
+            let mut loose_seen: Vec<Option<LooseSeen>> = self
+                .vehicles
+                .get_mut(&id)
+                .map_or_else(Vec::new, |vehicle| std::mem::take(&mut vehicle.loose_seen));
+            loose_seen.resize(frames.len(), None);
             // The soft ground under each wheel and the rut it finds there (step 4): the cell
-            // under the wheel's mount, and how deep the layer has it.
+            // under the wheel's mount, how deep the layer has it, and where loose soil of the
+            // document lies deep enough on the ground (`soft_stand`).
             let stands: Vec<Option<SoftStand>> = frames
                 .iter()
+                .zip(planes.iter())
                 .zip(surfaces.iter())
-                .map(|(frame, surface)| {
-                    let ground = surface.as_ref().and_then(|(_, under)| under.soft)?;
-                    let cell = Deformation::cell_of(frame.mount[0], frame.mount[2])?;
-                    Some(SoftStand {
-                        ground,
-                        cell,
-                        depth_m: ruts.depth_at(cell, at_tick),
-                    })
+                .enumerate()
+                .map(|(cell, ((frame, found), surface))| {
+                    let Some((plane, collider)) = found else {
+                        return None;
+                    };
+                    soft_stand(
+                        world,
+                        heights.filter(|_| terrain == Some(*collider)),
+                        frame,
+                        plane,
+                        surface.as_ref().and_then(|(_, under)| under.soft),
+                        ruts,
+                        compaction,
+                        at_tick,
+                        loose_seen.get_mut(cell),
+                    )
                 })
                 .collect();
             let Some(vehicle) = self.vehicles.get_mut(&id) else {
                 continue;
             };
+            vehicle.loose_seen = loose_seen;
             let count = vehicle.model.wheels.len();
             // The grip is relative to a body a wheel stands on, when it moves, and it is
             // what the surface under the wheel leaves of it.
@@ -4178,15 +4467,46 @@ impl Physics {
                 }
             }
             // The layer: each wheel presses the cell under it to the depth it stands in. A
-            // press that sinks no further than the cell has changes nothing.
-            for (stand, wheel) in stands.iter().zip(tick.wheels.iter()) {
-                if let (Some(stand), true) = (stand, wheel.contact) {
+            // press that sinks no further than the cell has changes nothing. Over loose soil
+            // of the document the rut packs what it went through (`crate::compaction`): noted
+            // where the wheel sank further this step or rolled on, over the samples under its
+            // contact, and written into the document at the simulation's pace.
+            let soil = world.soil.as_ref();
+            for (i, (stand, wheel)) in stands.iter().zip(tick.wheels.iter()).enumerate() {
+                let Some(stand) = stand else {
+                    continue;
+                };
+                if wheel.contact {
                     ruts.press(
                         stand.cell,
                         wheel.rut_depth_m,
                         wheel.ground_pressure_pa,
-                        stand.ground.recovery_mps,
+                        stand.recovery_mps(),
                         at_tick,
+                    );
+                }
+                if stand.loose.is_none()
+                    || !(wheel.rut_depth_m.is_finite() && wheel.rut_depth_m > 0.0)
+                {
+                    continue;
+                }
+                let sank = vehicle
+                    .rut_before
+                    .get(i)
+                    .is_none_or(|before| wheel.rut_depth_m > *before);
+                let rolled = vehicle
+                    .spin_step
+                    .get(i)
+                    .is_some_and(|step| step.is_finite() && step.abs() >= COMPACT_ROLLED_M);
+                if (sank || rolled)
+                    && let (Some(frame), Some(field)) = (frames.get(i), heights)
+                {
+                    compaction.reach(
+                        field,
+                        frame.mount[0],
+                        frame.mount[2],
+                        wheel.rut_depth_m,
+                        soil,
                     );
                 }
             }
@@ -4210,6 +4530,11 @@ impl Physics {
                 vehicle.soft_changed_at = Some(at_tick);
             }
             vehicle.sinkage_before = vehicle.ticks.iter().map(|wheel| wheel.sinkage_m).collect();
+            vehicle.rut_before = vehicle
+                .ticks
+                .iter()
+                .map(|wheel| wheel.rut_depth_m)
+                .collect();
             let settling = vehicle
                 .soft_changed_at
                 .is_some_and(|at| at_tick.saturating_sub(at) <= SOFT_SETTLE_TICKS);
@@ -4292,6 +4617,62 @@ impl Physics {
     /// Where entity `id`'s body is and how it is turned.
     pub fn pose(&self, id: EntityId) -> Result<Pose, SimError> {
         Ok(pose_of(self.body(id)?))
+    }
+
+    /// A force, newtons on the world axes, at the world point `at` on the dynamic body of
+    /// entity `id`, over the next step alone ([`Physics::step`]): what a tool's edge meets
+    /// in the ground (`crate::tools`). Wakes the body. A force that is not finite, or a point
+    /// outside the world, is refused before anything changes.
+    pub fn push_at(&mut self, id: EntityId, force: [f64; 3], at: [f64; 3]) -> Result<(), SimError> {
+        if !force.iter().all(|v| v.is_finite()) {
+            return Err(SimError::BadInput(format!(
+                "the force on entity {id} is {force:?}; give a finite force"
+            )));
+        }
+        within(
+            id,
+            "the point the force is given at",
+            "m",
+            at,
+            MAX_COORDINATE_M,
+            "give a point within the world",
+        )?;
+        self.dynamic_handle(id)?;
+        self.pushes.push(Push {
+            body: id,
+            force,
+            at,
+        });
+        Ok(())
+    }
+
+    /// Adds `mass_kg` to what the dynamic body of entity `id` weighs, on top of what its
+    /// colliders weigh: what it carries (a load of soil, `gamecraft_world::SoilLoad`). The
+    /// body's inertia is scaled with it by the library. `0` takes what was added off. Wakes
+    /// the body; what [`Physics::mass_properties`] and the step see is the sum.
+    pub fn weigh(&mut self, id: EntityId, mass_kg: f64) -> Result<(), SimError> {
+        if !(0.0..=BODY_MASS_MAX_KG).contains(&mass_kg) {
+            return Err(SimError::BadInput(format!(
+                "the mass added to entity {id} is {mass_kg}; give a finite mass from 0 to \
+                 {BODY_MASS_MAX_KG} kilograms"
+            )));
+        }
+        let was = self.weighed.get(&id).copied().unwrap_or(0.0);
+        if was == mass_kg {
+            return Ok(());
+        }
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        if mass_kg > 0.0 {
+            body.set_additional_mass(mass_kg, true);
+            self.weighed.insert(id, mass_kg);
+        } else {
+            body.set_additional_mass(0.0, true);
+            self.weighed.remove(&id);
+        }
+        Ok(())
     }
 
     /// How fast entity `id`'s body moves.
@@ -4528,6 +4909,8 @@ impl Physics {
         vehicle.landing = Landing::NONE;
         vehicle.previous = None;
         vehicle.sinkage_before = Vec::new();
+        vehicle.rut_before = Vec::new();
+        vehicle.loose_seen = Vec::new();
         vehicle.soft_changed_at = None;
         Ok(())
     }
@@ -5269,6 +5652,14 @@ impl Physics {
         self.remove_joint(id);
         let handle = self.world.impulse_joints.insert(holder, entity, data, true);
         self.joints.insert(id, handle);
+        match actuator_axis(&spec.link) {
+            Some(axis) => {
+                self.actuated.insert(id, axis);
+            }
+            None => {
+                self.actuated.remove(&id);
+            }
+        }
         Ok(())
     }
 
@@ -5319,6 +5710,7 @@ impl Physics {
             return false;
         }
         self.world.impulse_joints.remove(handle, true);
+        self.actuated.remove(&id);
         true
     }
 
@@ -5355,6 +5747,102 @@ impl Physics {
         };
         body.wake_up(true);
         Ok(())
+    }
+
+    /// Commands the speed of entity `id`'s actuator for the next step: `speed` radians per
+    /// second about a hinge's axis, metres per second along a slider's, the joint entity's
+    /// relative to what holds it. The motor reaches it while what it drives takes less than
+    /// its limit ([`JointSpec`]'s `actuator`), and holds still at 0 under less. With `wake`
+    /// the two bodies are woken. The joint counts as modified: its staging is made again, so
+    /// the simulation asks only when the speed moved by more than [`ACTUATOR_BAND_RADPS`].
+    /// Refused for an entity without a joint, for a joint without an actuator, and for a
+    /// speed that is not finite: nothing changes then.
+    pub fn drive_joint(&mut self, id: EntityId, speed: f64, wake: bool) -> Result<(), SimError> {
+        let Some(axis) = self.actuated.get(&id).copied() else {
+            return if self.has_joint(id) {
+                Err(SimError::BadInput(format!(
+                    "entity {id}'s joint has no actuator to drive; give it one with joint.set"
+                )))
+            } else {
+                Err(SimError::NoJoint(id))
+            };
+        };
+        if !speed.is_finite() {
+            return Err(SimError::BadInput(format!(
+                "the speed asked of entity {id}'s actuator is {speed}; give a finite number"
+            )));
+        }
+        let handle = self.joints.get(&id).copied().ok_or(SimError::NoJoint(id))?;
+        if wake {
+            self.wake_joined(handle);
+        }
+        let Some(joint) = self.world.impulse_joints.get_mut(handle, wake) else {
+            return Err(SimError::NoJoint(id));
+        };
+        let damping = joint.data.motor(axis).map_or(0.0, |motor| motor.damping);
+        joint.data.set_motor_velocity(axis, speed, damping);
+        Ok(())
+    }
+
+    /// Wakes the two bodies of joint `handle` and every body jointed to them, along the
+    /// joints, as far as [`ACTUATOR_CHAIN_MAX`] joints away. The library's own waking covers
+    /// the two bodies of the joint commanded only; a body asleep behind a second joint (a
+    /// blade bolted to an arm) takes no impulse and so holds the first rigid, as if the arm
+    /// were bolted to the world: its actuator pushes without moving it.
+    fn wake_joined(&mut self, handle: ImpulseJointHandle) {
+        let Some(joint) = self.world.impulse_joints.get(handle) else {
+            return;
+        };
+        let mut joined = HashSet::from([joint.body1(), joint.body2()]);
+        for _ in 0..gamecraft_world::limits::ACTUATOR_CHAIN_MAX {
+            let mut more = HashSet::new();
+            for (_, other) in self.world.impulse_joints.iter() {
+                let (a, b) = (other.body1(), other.body2());
+                if joined.contains(&a) && !joined.contains(&b) {
+                    more.insert(b);
+                } else if joined.contains(&b) && !joined.contains(&a) {
+                    more.insert(a);
+                }
+            }
+            if more.is_empty() {
+                break;
+            }
+            joined.extend(more);
+        }
+        // `get_mut` wakes the body it gives.
+        for body in joined {
+            self.world.bodies.get_mut(body);
+        }
+    }
+
+    /// What entity `id`'s actuator did in the last substep: the force it pushed with along
+    /// its axis (newton-metres of a hinge, newtons of a slider; the impulse the motor applied
+    /// over that substep, positive the way a positive speed turns or slides), and whether that
+    /// was its limit (it is then as strong as it can be: what it drives takes all it has).
+    /// [`SimError::NoJoint`] without a joint in the world.
+    pub fn actuation(&self, id: EntityId) -> Result<(f64, bool), SimError> {
+        let handle = self.joints.get(&id).copied().ok_or(SimError::NoJoint(id))?;
+        let Some(joint) = self.world.impulse_joints.get(handle) else {
+            return Err(SimError::NoJoint(id));
+        };
+        let axis = self
+            .actuated
+            .get(&id)
+            .copied()
+            .ok_or(SimError::NoJoint(id))?;
+        let motor = joint.data.motor(axis).ok_or(SimError::NoJoint(id))?;
+        let dt = substep_dt(&self.world);
+        if dt <= 0.0 {
+            return Ok((0.0, false));
+        }
+        let most = motor.max_force * dt;
+        // The library counts a motor's impulse the other way round from a locked axis's: it
+        // is negative when the motor turns the joint's entity the positive way about (along)
+        // the axis, so it is read back negated to say what the entity is pushed with.
+        Ok((
+            -motor.impulse / dt,
+            motor.impulse.abs() >= most * (1.0 - 1.0e-9),
+        ))
     }
 
     /// The joint of entity `id` as the last substep left it: what it measures and what it
@@ -5539,6 +6027,8 @@ impl Physics {
                 landing: Landing::NONE,
                 previous: None,
                 sinkage_before: Vec::new(),
+                rut_before: Vec::new(),
+                loose_seen: Vec::new(),
                 soft_changed_at: None,
                 released: false,
                 problem: None,
@@ -6495,6 +6985,7 @@ fn check_joint(id: EntityId, spec: &JointSpec) -> Result<(), SimError> {
             axis: of_axis,
             limits,
             motor,
+            actuator,
         } => {
             axis("joint axis", of_axis)?;
             if let Some(limits) = limits {
@@ -6521,14 +7012,21 @@ fn check_joint(id: EntityId, spec: &JointSpec) -> Result<(), SimError> {
                     )));
                 }
             }
+            if let Some(actuator) = actuator {
+                check_actuator(id, actuator)?;
+            }
         }
         Link::Prismatic {
             axis: of_axis,
             limits,
+            actuator,
         } => {
             axis("joint axis", of_axis)?;
             if let Some(limits) = limits {
                 pair("limits", limits)?;
+            }
+            if let Some(actuator) = actuator {
+                check_actuator(id, actuator)?;
             }
         }
         Link::Spherical {
@@ -8508,6 +9006,7 @@ mod tests {
                         limits: limits_deg
                             .map(|[least, most]| [deg_to_rad(least), deg_to_rad(most)]),
                         motor: None,
+                        actuator: None,
                     },
                     anchor: [-0.5, -1.0, 0.0],
                     other_anchor: Some([0.0, 0.0, 0.0]),
@@ -8571,6 +9070,7 @@ mod tests {
                             target_radps: deg_to_rad(90.0),
                             max_torque_nm: 50.0,
                         }),
+                        actuator: None,
                     },
                     anchor: [-0.5, -1.0, 0.0],
                     other_anchor: Some([0.0, 0.0, 0.0]),
@@ -8607,6 +9107,389 @@ mod tests {
         assert!((target - velocity.angular[1]).abs() < 0.01, "{velocity:?}");
         // Nothing resists the motor at a steady speed.
         assert!(now.torque_nm < 5.0, "{now:?}");
+    }
+
+    // ---- Actuators -----------------------------------------------------------
+
+    /// A boom in the actuator tests: 2 m along x, 0.2 m thick, 100 kg, its base (the body's
+    /// pose) at its centre, so it stands from the origin to `[2, 0, 0]`; hinged to the world
+    /// at its left end (`x = -1`), which is the origin, about `axis`. About z it starts
+    /// horizontal and its weight turns it down with `100 x 9.81 x 1` newton-metres (less as
+    /// it hangs): a positive angle is the tip raised. About y its weight turns it none: the
+    /// actuator moves it free of any load.
+    const BOOM: EntityId = EntityId(9);
+
+    fn boom(
+        physics: &mut Physics,
+        actuator: Actuator,
+        limits_deg: Option<[f64; 2]>,
+        axis: [f64; 3],
+    ) {
+        physics
+            .add_dynamic_cuboid(
+                BOOM,
+                upright([1.0, 0.0, 0.0]),
+                [1.0, 0.1, 0.1],
+                100.0,
+                Velocity::ZERO,
+                material(),
+            )
+            .expect("the boom");
+        physics
+            .set_joint(
+                BOOM,
+                None,
+                JointSpec {
+                    link: Link::Revolute {
+                        axis,
+                        limits: limits_deg
+                            .map(|[least, most]| [deg_to_rad(least), deg_to_rad(most)]),
+                        motor: None,
+                        actuator: Some(actuator),
+                    },
+                    anchor: [-1.0, 0.0, 0.0],
+                    other_anchor: Some([0.0, 0.0, 0.0]),
+                },
+                None,
+            )
+            .expect("the hinge");
+    }
+
+    /// What the simulation asks of an actuator each tick before the step
+    /// (`gamecraft_sim`'s `actuators`): the speed that closes on the target in a tick, at most
+    /// its speed.
+    fn commanded(error_rad: f64, speed_radps: f64) -> f64 {
+        (error_rad / DT).clamp(-speed_radps, speed_radps)
+    }
+
+    #[test]
+    fn an_actuator_turns_at_its_speed_toward_its_target_and_stops_there() {
+        // About y the boom carries no load: it turns at its speed, and no faster.
+        let mut physics = Physics::new();
+        boom(
+            &mut physics,
+            Actuator::rotary(2000.0),
+            Some([-80.0, 60.0]),
+            [0.0, 1.0, 0.0],
+        );
+        let speed = deg_to_rad(30.0);
+        let target = deg_to_rad(30.0);
+        let mut reached = None;
+        let mut fastest = 0.0f64;
+        let mut was = 0.0f64;
+        for tick in 0..90 {
+            let now = physics.joint(BOOM).expect("the hinge");
+            physics
+                .drive_joint(
+                    BOOM,
+                    commanded(target - deg_to_rad(now.angle_deg), speed),
+                    true,
+                )
+                .expect("driven");
+            physics.step();
+            let after = physics.joint(BOOM).expect("the hinge").angle_deg;
+            fastest = fastest.max(after - was);
+            was = after;
+            if reached.is_none() && after >= 29.9 {
+                reached = Some(tick + 1);
+            }
+        }
+        let reached = reached.expect("it reaches its target");
+        // The closed form: 30 degrees at 30 a second is a second, 60 ticks, less what the
+        // start takes. The boom's inertia about the hinge is m/12 (L^2 + t^2) + m (L/2)^2 =
+        // 134 kg·m2; under the whole 2000 N·m it reaches its speed in 0.035 s, covering
+        // half a degree of the way, so it is there at about tick 60, give or take the tick
+        // it lands on.
+        assert!((56..=63).contains(&reached), "reached at tick {reached}");
+        // Never faster than its speed: half a degree a tick, a hair over on the first one.
+        assert!(fastest <= 0.55, "{fastest} degrees in a tick");
+        let held = physics.joint(BOOM).expect("the hinge").angle_deg;
+        for _ in 0..60 {
+            let now = physics.joint(BOOM).expect("the hinge");
+            physics
+                .drive_joint(
+                    BOOM,
+                    commanded(target - deg_to_rad(now.angle_deg), speed),
+                    true,
+                )
+                .expect("driven");
+            physics.step();
+        }
+        let after = physics.joint(BOOM).expect("the hinge").angle_deg;
+        assert!(
+            (after - held).abs() < 0.05 && (after - 30.0).abs() < 0.1,
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn an_actuator_holds_its_target_under_its_load() {
+        // About z, 2000 N·m over a load of 981 N·m at the start: it raises the boom and holds
+        // it. The adapter alone: the simulation adds its estimate of the droop (see
+        // `gamecraft_sim::actuators`), this loop does not, so the boom rests a little short.
+        let mut physics = Physics::new();
+        boom(
+            &mut physics,
+            Actuator::rotary(2000.0),
+            Some([-80.0, 60.0]),
+            [0.0, 0.0, 1.0],
+        );
+        let speed = deg_to_rad(30.0);
+        let target = deg_to_rad(30.0);
+        let mut reached = None;
+        for tick in 0..150 {
+            let now = physics.joint(BOOM).expect("the hinge");
+            physics
+                .drive_joint(
+                    BOOM,
+                    commanded(target - deg_to_rad(now.angle_deg), speed),
+                    true,
+                )
+                .expect("driven");
+            physics.step();
+            let after = physics.joint(BOOM).expect("the hinge").angle_deg;
+            if reached.is_none() && after >= 29.5 {
+                reached = Some(tick + 1);
+            }
+        }
+        // Under its load the motor, a spring on the speed error, trails the speed it is
+        // asked: about 4 degrees a second of 30 here, so the 30 degrees take a fifth longer
+        // than the closed form's 62 ticks.
+        let reached = reached.expect("it reaches its target");
+        assert!((62..=80).contains(&reached), "reached at tick {reached}");
+        // Held under its load for three seconds: no drift, and the motor carries the load
+        // (981 cos 30 = 850 N·m) without saturating.
+        let held = physics.joint(BOOM).expect("the hinge").angle_deg;
+        let mut widest = 0.0f64;
+        for _ in 0..180 {
+            let now = physics.joint(BOOM).expect("the hinge");
+            widest = widest.max((now.angle_deg - held).abs());
+            physics
+                .drive_joint(
+                    BOOM,
+                    commanded(target - deg_to_rad(now.angle_deg), speed),
+                    true,
+                )
+                .expect("driven");
+            physics.step();
+        }
+        let now = physics.joint(BOOM).expect("the hinge");
+        let (torque, saturated) = physics.actuation(BOOM).expect("driven");
+        assert!(widest < 0.1, "drifted {} degrees", widest);
+        assert!(
+            now.angle_deg > 29.5 && now.angle_deg <= 30.1,
+            "{}",
+            now.angle_deg
+        );
+        assert!(!saturated, "it holds under its limit");
+        assert!(
+            (torque - 100.0 * GRAVITY_MPS2 * 0.866).abs() < 100.0,
+            "carried {torque} N·m"
+        );
+    }
+
+    #[test]
+    fn an_actuator_stalls_under_more_than_its_limit() {
+        let mut physics = Physics::new();
+        // 500 N·m under a load of 981 N·m: the boom cannot be raised.
+        boom(
+            &mut physics,
+            Actuator::rotary(500.0),
+            Some([-80.0, 60.0]),
+            [0.0, 0.0, 1.0],
+        );
+        let speed = deg_to_rad(30.0);
+        let target = deg_to_rad(30.0);
+        for _ in 0..60 {
+            let now = physics.joint(BOOM).expect("the hinge");
+            physics
+                .drive_joint(
+                    BOOM,
+                    commanded(target - deg_to_rad(now.angle_deg), speed),
+                    true,
+                )
+                .expect("driven");
+            physics.step();
+        }
+        let now = physics.joint(BOOM).expect("the hinge");
+        let (torque, saturated) = physics.actuation(BOOM).expect("driven");
+        assert!(saturated, "at its limit");
+        assert!((torque - 500.0).abs() < 1.0, "pushing with {torque} N·m");
+        // It never rose: the load had its way, and the boom hangs down towards its lower
+        // limit, held back by what the actuator gives.
+        assert!(now.angle_deg < 1.0, "{}", now.angle_deg);
+        assert!(now.angle_deg > -80.5, "{}", now.angle_deg);
+    }
+
+    #[test]
+    fn an_actuator_stops_at_its_limits() {
+        let mut physics = Physics::new();
+        boom(
+            &mut physics,
+            Actuator::rotary(2000.0),
+            Some([-10.0, 20.0]),
+            [0.0, 0.0, 1.0],
+        );
+        let speed = deg_to_rad(30.0);
+        let mut widest = f64::NEG_INFINITY;
+        for _ in 0..90 {
+            physics.drive_joint(BOOM, speed, true).expect("driven");
+            physics.step();
+            widest = widest.max(physics.joint(BOOM).expect("the hinge").angle_deg);
+        }
+        let now = physics.joint(BOOM).expect("the hinge").angle_deg;
+        assert!(now > 19.5 && now <= 20.5, "{now}");
+        assert!(widest <= 20.5, "never past its limit: {widest}");
+    }
+
+    #[test]
+    fn an_actuator_lifts_a_wide_blade_arm_off_the_ground() {
+        // A dozer: a 3 t body on the floor, an arm of 550 kg and 2.4 m wide (a blade welded to
+        // it: one body) hinged to its front top edge with 20 000 N·m at 20 degrees a second,
+        // limits 0 to 30, standing on the floor at its far end. It lifts its end off the
+        // floor and reaches 25 degrees at its speed. (A blade bolted to a lighter arm with a
+        // fixed joint would hold it: the library's motor counts the two bodies of its own
+        // joint only, and what is bolted behind a second joint resists it; `docs/design/
+        // physics.md`, *Actuators*, Open.)
+        const DOZER: EntityId = EntityId(21);
+        const ARM: EntityId = EntityId(22);
+        let mut physics = Physics::new();
+        physics
+            .add_fixed_cuboid(FLOOR, upright([0.0, -0.5, 0.0]), FLOOR_HALF, material())
+            .expect("the floor");
+        physics
+            .add_dynamic_cuboid(
+                DOZER,
+                upright([0.0, 0.5, 0.0]),
+                [1.0, 0.5, 1.2],
+                3000.0,
+                Velocity::ZERO,
+                material(),
+            )
+            .expect("the dozer");
+        physics
+            .add_dynamic_cuboid(
+                ARM,
+                upright([1.75, 1.1, 0.0]),
+                [0.75, 0.1, 1.2],
+                550.0,
+                Velocity::ZERO,
+                material(),
+            )
+            .expect("the arm");
+        physics
+            .set_joint(
+                ARM,
+                Some(DOZER),
+                JointSpec {
+                    link: Link::Revolute {
+                        axis: [0.0, 0.0, 1.0],
+                        limits: Some([0.0, deg_to_rad(30.0)]),
+                        motor: None,
+                        actuator: Some(Actuator::rotary(20_000.0)),
+                    },
+                    anchor: [-0.75, 0.0, 0.0],
+                    other_anchor: Some([1.0, 0.6, 0.0]),
+                },
+                None,
+            )
+            .expect("the arm's hinge");
+        // Its far end reaches the floor: a block of the floor's own under it.
+        physics
+            .add_fixed_cuboid(
+                EntityId(24),
+                upright([2.4, -0.05, 0.0]),
+                [0.1, 0.05, 1.2],
+                material(),
+            )
+            .expect("the step");
+        for _ in 0..60 {
+            physics.step();
+        }
+        let speed = deg_to_rad(20.0);
+        let target = deg_to_rad(25.0);
+        let mut reached = None;
+        let (before, _) = (physics.pose(ARM).expect("the arm"), ());
+        for tick in 0..180 {
+            let now = physics.joint(ARM).expect("the hinge").angle_deg;
+            physics
+                .drive_joint(ARM, commanded(target - deg_to_rad(now), speed), true)
+                .expect("driven");
+            physics.step();
+            let after = physics.joint(ARM).expect("the hinge").angle_deg;
+            if reached.is_none() && after >= 24.5 {
+                reached = Some(tick + 1);
+            }
+        }
+        let now = physics.joint(ARM).expect("the hinge").angle_deg;
+        let lifted = physics.pose(ARM).expect("the arm").position[1] - before.position[1];
+        // The closed form: 25 degrees at 20 a second is 1.25 s, 75 ticks, and the start and
+        // the curve of the arrival on top.
+        let reached = reached.expect("it reaches its target");
+        // (98 ticks measured: the start, the floor's hold on the end, the dozer's rocking
+        // under the reaction and the curve.)
+        assert!((85..=108).contains(&reached), "reached at tick {reached}");
+        assert!((now - 25.0).abs() < 0.5, "{now}");
+        // Its centre rises by 0.75 sin 25 = 0.32 m.
+        assert!(lifted > 0.25 && lifted < 0.4, "{lifted}");
+    }
+
+    #[test]
+    fn an_actuator_of_a_slider_lifts_a_weight_and_stalls_under_one_over_its_limit() {
+        fn lift(physics: &mut Physics, actuator: Actuator) -> f64 {
+            physics
+                .add_dynamic_cuboid(
+                    DOOR,
+                    upright([0.0; 3]),
+                    [0.2; 3],
+                    100.0,
+                    Velocity::ZERO,
+                    material(),
+                )
+                .expect("the weight");
+            physics
+                .set_joint(
+                    DOOR,
+                    None,
+                    JointSpec {
+                        link: Link::Prismatic {
+                            axis: [0.0, 1.0, 0.0],
+                            limits: Some([-0.5, 0.5]),
+                            actuator: Some(actuator),
+                        },
+                        anchor: [0.0; 3],
+                        other_anchor: Some([0.0; 3]),
+                    },
+                    None,
+                )
+                .expect("the slider");
+            let speed = 0.3;
+            for _ in 0..90 {
+                let now = physics.joint(DOOR).expect("the slider");
+                physics
+                    .drive_joint(DOOR, commanded(0.3 - now.offset_m, speed), true)
+                    .expect("driven");
+                physics.step();
+            }
+            physics.joint(DOOR).expect("the slider").offset_m
+        }
+        // 981 N of weight under 2000 N: lifted to 0.3 m (0.3 m at 0.3 m/s is a second, 60
+        // ticks, and it holds there), and under 500 N: never lifted, on its lower limit.
+        let mut physics = Physics::new();
+        let lifted = lift(&mut physics, Actuator::linear(2000.0));
+        assert!((lifted - 0.3).abs() < 0.005, "{lifted}");
+        let (force, saturated) = physics.actuation(DOOR).expect("driven");
+        assert!(!saturated && (force - 981.0).abs() < 20.0, "{force} N");
+        let mut physics = Physics::new();
+        let stalled = lift(&mut physics, Actuator::linear(500.0));
+        assert!(stalled < -0.49, "{stalled}");
+        let (force, saturated) = physics.actuation(DOOR).expect("driven");
+        assert!(saturated && (force - 500.0).abs() < 1.0, "{force} N");
+        // A joint without an actuator is not driven, and the refusal says so.
+        let mut physics = Physics::new();
+        door(&mut physics, None, None, 0.0);
+        let why = physics.drive_joint(DOOR, 1.0, true).unwrap_err();
+        assert!(why.to_string().contains("no actuator"), "{why}");
     }
 
     #[test]
@@ -8689,6 +9572,7 @@ mod tests {
                         axis: [0.0, 0.0, 1.0],
                         limits: None,
                         motor: None,
+                        actuator: None,
                     },
                     anchor: [0.0, 0.2, 0.0],
                     other_anchor: Some([0.0, 0.0, 0.0]),
@@ -8825,6 +9709,7 @@ mod tests {
                     link: Link::Prismatic {
                         axis: [1.0, 0.0, 0.0],
                         limits: Some([-0.5, 0.5]),
+                        actuator: None,
                     },
                     anchor: [0.0; 3],
                     other_anchor: Some([0.0, 2.0, 0.0]),
@@ -8854,6 +9739,7 @@ mod tests {
                 axis,
                 limits,
                 motor: None,
+                actuator: None,
             },
             anchor: [0.0; 3],
             other_anchor: None,
@@ -8891,6 +9777,7 @@ mod tests {
                         target_radps: 1.0,
                         max_torque_nm: 0.0,
                     }),
+                    actuator: None,
                 },
                 anchor: [0.0; 3],
                 other_anchor: None,
@@ -8927,6 +9814,7 @@ mod tests {
                 axis: [0.0, 1.0, 0.0],
                 limits: Some([deg_to_rad(-90.0), deg_to_rad(90.0)]),
                 motor: None,
+                actuator: None,
             },
             anchor: [-0.5, -1.0, 0.0],
             other_anchor: Some([0.0, 0.0, 0.0]),

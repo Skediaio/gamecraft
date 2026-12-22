@@ -1361,14 +1361,65 @@ pub const SOFT_LOAD_RATE_N_PER_S: f64 = 12_000.0;
 /// Where a wheel stands in soft ground, for a step: what the ground is made of, the cell of
 /// the deformation layer its contact is over, and how deep that cell is sunk already. The
 /// adapter hands it over with the plane ([`crate::physics`]).
+///
+/// Over loose soil of the document (`docs/design/soil.md`, *Loose soil under a wheel*) the
+/// wheel stands in two grounds at once: `ground` is the loose soil's softness, `own` the
+/// surface's own under it (`None`: firm ground), and [`Self::loose`] says how much of the
+/// ground under the wheel the loose soil is and how deep it lies. Without `loose`, `ground`
+/// is all there is, as before loose soil was modelled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoftStand {
-    /// The ground's constants.
+    /// The ground's constants: the surface's own softness, or the loose soil's.
     pub ground: SoftGround,
     /// The cell of the layer under the wheel's contact, as `[ix, iz]`.
     pub cell: [i64; 2],
     /// How deep the ground is sank in that cell, metres: 0 where no wheel went.
     pub depth_m: f64,
+    /// The loose soil under the wheel; `None` where the surface alone is what it stands in.
+    pub loose: Option<LooseStand>,
+    /// The surface's own softness under loose soil; `None` for firm ground, and where no
+    /// loose soil lies.
+    pub own: Option<SoftGround>,
+}
+
+/// The loose soil a wheel stands over ([`SoftStand::loose`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LooseStand {
+    /// How deep it lies in all, metres: what wheels compacted with it; the most a wheel sinks
+    /// into it.
+    pub depth_m: f64,
+    /// How much of the ground under the wheel it is, 0 to 1
+    /// (`gamecraft_world::loose_share`: all where it lies deep, fading to nothing at a
+    /// rut's depth, so that the edge of a heap does not jerk). Taken of the loose soil no
+    /// wheel compacted yet, ruts not written in the document included
+    /// (`docs/design/soil.md`, *Compaction by wheels*): a compacted track reads as firmer.
+    /// It is what the wheel found when it came onto the cell of the ground it is over, and
+    /// it keeps it while it stays there: what it packs under itself is its own sinking (a
+    /// wheel that stands on loose soil sinks to its rut's depth and not less the moment that
+    /// is written), and the wheel that comes after finds the soil firmed.
+    pub share: f64,
+}
+
+impl SoftStand {
+    /// A stand in one ground: what the wheel sinks into is all there is under it.
+    pub fn in_ground(ground: SoftGround, cell: [i64; 2], depth_m: f64) -> SoftStand {
+        SoftStand {
+            ground,
+            cell,
+            depth_m,
+            loose: None,
+            own: None,
+        }
+    }
+
+    /// How fast a rut in what the wheel stands in springs back, metres per second: the
+    /// surface's own and the loose soil's by the loose soil's share.
+    pub fn recovery_mps(&self) -> f64 {
+        match (self.loose, self.own) {
+            (Some(loose), Some(own)) => own.mix(self.ground, loose.share).recovery_mps,
+            _ => self.ground.recovery_mps,
+        }
+    }
 }
 
 /// How deep a wheel sinks into soft ground ([`sinkage`]).
@@ -1537,6 +1588,13 @@ struct SoftPlan {
     /// The share of its error the sinkage may close in a tick ([`SOFT_FOLLOW_GAIN`] over the
     /// loop's gain, at most all of it).
     follow: f64,
+    /// The share of the loose soil in the ground under the wheel
+    /// ([`LooseStand::share`]); 1 where the wheel stands in one ground.
+    share: f64,
+    /// The surface's own softness under loose soil, for the rut it compacts: its modulus, its
+    /// exponent, the pressure the wheel puts on it and whether the tyre flattens on it; `None`
+    /// over firm ground, and where the wheel stands in one ground.
+    own_work: Option<(f64, f64, f64, bool)>,
 }
 
 /// How much of the distance between its sinkage and the ground's answer a wheel closes in a
@@ -2569,73 +2627,209 @@ impl VehicleModel {
                     };
                     dynamic.soft.rut = Some((stand.cell, entry_m));
                     let diameter = 2.0 * wheel.radius_m;
-                    let modulus = stand.ground.modulus_pa(tyre.width_m);
-                    let sink = sinkage(
-                        dynamic.soft.load_n,
-                        tyre.width_m,
-                        diameter,
-                        tyre.pressure_kpa * 1000.0,
-                        carcass_pressure_pa(dynamic.soft.load_n, diameter),
-                        modulus,
-                        stand.ground.n,
-                    );
-                    // The loop's gain: how the sinkage answers the load, and the load the sinkage.
-                    let answer = |load_n: f64| {
-                        sinkage(
-                            load_n,
-                            tyre.width_m,
-                            diameter,
-                            tyre.pressure_kpa * 1000.0,
-                            carcass_pressure_pa(load_n, diameter),
-                            modulus,
-                            stand.ground.n,
-                        )
-                        .depth_m
-                    };
-                    let per_load = if dynamic.soft.load_n > 0.0 {
-                        (answer(dynamic.soft.load_n * 1.01) - answer(dynamic.soft.load_n * 0.99))
-                            / (0.02 * dynamic.soft.load_n)
-                    } else {
-                        0.0
-                    };
-                    // (The tyre is taken as touching: where it does not, the ground's answer
-                    // waits for the load, and a slower follow costs nothing.)
-                    let stiffness = contact_stiffness(wheel, dynamic.compression_m, true);
-                    let follow = if per_load.is_finite()
-                        && per_load > 0.0
-                        && stiffness.is_finite()
-                        && stiffness > 0.0
-                    {
-                        (SOFT_FOLLOW_GAIN / (per_load * stiffness)).min(1.0)
-                    } else {
-                        1.0
-                    };
-                    let soil = soil_friction(stand.ground, sink.pressure_pa);
-                    let tyre_friction = wheel.grip.friction(dynamic.soft.load_n);
-                    let share_cap = soil
-                        .filter(|_| tyre_friction > 0.0)
-                        .map(|soil| (soil / tyre_friction).max(f64::MIN_POSITIVE));
-                    let depth_m = sink.depth_m.max(stand.depth_m).max(0.0);
-                    if came_now || !dynamic.soft.fresh_m.is_finite() {
-                        dynamic.soft.fresh_m = fresh_ground_m(entry_m, depth_m);
+                    match stand.loose {
+                        None => {
+                            let modulus = stand.ground.modulus_pa(tyre.width_m);
+                            let sink = sinkage(
+                                dynamic.soft.load_n,
+                                tyre.width_m,
+                                diameter,
+                                tyre.pressure_kpa * 1000.0,
+                                carcass_pressure_pa(dynamic.soft.load_n, diameter),
+                                modulus,
+                                stand.ground.n,
+                            );
+                            // The loop's gain: how the sinkage answers the load, and the load the sinkage.
+                            let answer = |load_n: f64| {
+                                sinkage(
+                                    load_n,
+                                    tyre.width_m,
+                                    diameter,
+                                    tyre.pressure_kpa * 1000.0,
+                                    carcass_pressure_pa(load_n, diameter),
+                                    modulus,
+                                    stand.ground.n,
+                                )
+                                .depth_m
+                            };
+                            let per_load = if dynamic.soft.load_n > 0.0 {
+                                (answer(dynamic.soft.load_n * 1.01)
+                                    - answer(dynamic.soft.load_n * 0.99))
+                                    / (0.02 * dynamic.soft.load_n)
+                            } else {
+                                0.0
+                            };
+                            // (The tyre is taken as touching: where it does not, the ground's answer
+                            // waits for the load, and a slower follow costs nothing.)
+                            let stiffness = contact_stiffness(wheel, dynamic.compression_m, true);
+                            let follow = if per_load.is_finite()
+                                && per_load > 0.0
+                                && stiffness.is_finite()
+                                && stiffness > 0.0
+                            {
+                                (SOFT_FOLLOW_GAIN / (per_load * stiffness)).min(1.0)
+                            } else {
+                                1.0
+                            };
+                            let soil = soil_friction(stand.ground, sink.pressure_pa);
+                            let tyre_friction = wheel.grip.friction(dynamic.soft.load_n);
+                            let share_cap = soil
+                                .filter(|_| tyre_friction > 0.0)
+                                .map(|soil| (soil / tyre_friction).max(f64::MIN_POSITIVE));
+                            let depth_m = sink.depth_m.max(stand.depth_m).max(0.0);
+                            if came_now || !dynamic.soft.fresh_m.is_finite() {
+                                dynamic.soft.fresh_m = fresh_ground_m(entry_m, depth_m);
+                            }
+                            Some(SoftPlan {
+                                depth_m,
+                                pressure_pa: sink.pressure_pa,
+                                flat: sink.flat,
+                                modulus_pa: modulus,
+                                n: stand.ground.n,
+                                entry_m,
+                                slip_sinkage_m: stand.ground.slip_sinkage_m,
+                                share_cap,
+                                soil_friction: soil,
+                                soil_gives: share_cap.is_some(),
+                                follow: if follow.is_finite() && follow > 0.0 {
+                                    follow.min(1.0)
+                                } else {
+                                    1.0
+                                },
+                                share: 1.0,
+                                own_work: None,
+                            })
+                        }
+                        Some(loose) => {
+                            // Loose soil of the document lies under the wheel
+                            // (`docs/design/soil.md`, *Loose soil under a wheel*): the wheel
+                            // stands in the loose soil with the loose soil's share and in the
+                            // surface's own under it with the rest, and everything the ground
+                            // answers its load with is the two answers so shared: the sinkage,
+                            // the pressure, the grip the soil leaves, the rut's compaction. A
+                            // wheel sinks no further than the loose soil it lies on, and than
+                            // what the surface under it gives.
+                            let share = if loose.share.is_finite() {
+                                loose.share.clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let load_n = dynamic.soft.load_n;
+                            let answer = |ground: SoftGround, at: f64| {
+                                sinkage(
+                                    at,
+                                    tyre.width_m,
+                                    diameter,
+                                    tyre.pressure_kpa * 1000.0,
+                                    carcass_pressure_pa(at, diameter),
+                                    ground.modulus_pa(tyre.width_m),
+                                    ground.n,
+                                )
+                            };
+                            let own = stand.own.map(|own| answer(own, load_n));
+                            let found = answer(stand.ground, load_n);
+                            let blended = |at: f64| {
+                                let found = answer(stand.ground, at);
+                                match stand.own.map(|own| answer(own, at)) {
+                                    None => Sinkage {
+                                        depth_m: share * found.depth_m,
+                                        pressure_pa: share * found.pressure_pa,
+                                        flat: found.flat,
+                                    },
+                                    Some(own) => Sinkage {
+                                        depth_m: own.depth_m
+                                            + (found.depth_m - own.depth_m) * share,
+                                        pressure_pa: own.pressure_pa
+                                            + (found.pressure_pa - own.pressure_pa) * share,
+                                        flat: found.flat,
+                                    },
+                                }
+                            };
+                            let sink = blended(load_n);
+                            let depth_at = |at: f64| blended(at).depth_m;
+                            let per_load = if load_n > 0.0 {
+                                (depth_at(load_n * 1.01) - depth_at(load_n * 0.99))
+                                    / (0.02 * load_n)
+                            } else {
+                                0.0
+                            };
+                            let stiffness = contact_stiffness(wheel, dynamic.compression_m, true);
+                            let follow = if per_load.is_finite()
+                                && per_load > 0.0
+                                && stiffness.is_finite()
+                                && stiffness > 0.0
+                            {
+                                (SOFT_FOLLOW_GAIN / (per_load * stiffness)).min(1.0)
+                            } else {
+                                1.0
+                            };
+                            let positive = |m: f64| if m.is_finite() { m.max(0.0) } else { 0.0 };
+                            let cap = positive(loose.depth_m)
+                                + own.map_or(0.0, |sunk| positive(sunk.depth_m));
+                            let depth_m = sink.depth_m.min(cap).max(stand.depth_m).max(0.0);
+                            let depth_m = if depth_m.is_finite() { depth_m } else { 0.0 };
+                            let tyre_friction = wheel.grip.friction(load_n);
+                            // What the soil leaves of the tyre's grip, as a friction: the loose
+                            // soil's, shared with the surface's own under it; over firm ground
+                            // the tyre's own peak is what the rest of the ground leaves.
+                            let mu_own = match (stand.own, own) {
+                                (Some(own_ground), Some(sunk)) => {
+                                    soil_friction(own_ground, sunk.pressure_pa)
+                                }
+                                _ => None,
+                            };
+                            let mu_loose = soil_friction(stand.ground, found.pressure_pa);
+                            let soil = match (mu_own, stand.own.is_some()) {
+                                (Some(mu), _) => mu_loose.map(|l| mu + (l - mu) * share),
+                                (None, true) => None,
+                                (None, false) => {
+                                    mu_loose.map(|l| tyre_friction + (l - tyre_friction) * share)
+                                }
+                            };
+                            let share_cap = soil
+                                .filter(|_| tyre_friction > 0.0)
+                                .map(|soil| (soil / tyre_friction).max(f64::MIN_POSITIVE));
+                            let slip_sinkage_m = match stand.own {
+                                Some(own_ground) => {
+                                    own_ground.slip_sinkage_m
+                                        + (stand.ground.slip_sinkage_m - own_ground.slip_sinkage_m)
+                                            * share
+                                }
+                                None => share * stand.ground.slip_sinkage_m,
+                            };
+                            let own_work = match (stand.own, own) {
+                                (Some(own_ground), Some(sunk)) => Some((
+                                    own_ground.modulus_pa(tyre.width_m),
+                                    own_ground.n,
+                                    sunk.pressure_pa,
+                                    sunk.flat,
+                                )),
+                                _ => None,
+                            };
+                            if came_now || !dynamic.soft.fresh_m.is_finite() {
+                                dynamic.soft.fresh_m = fresh_ground_m(entry_m, depth_m);
+                            }
+                            Some(SoftPlan {
+                                depth_m,
+                                pressure_pa: sink.pressure_pa,
+                                flat: sink.flat,
+                                modulus_pa: stand.ground.modulus_pa(tyre.width_m),
+                                n: stand.ground.n,
+                                entry_m,
+                                slip_sinkage_m,
+                                share_cap,
+                                soil_friction: soil,
+                                soil_gives: share_cap.is_some(),
+                                follow: if follow.is_finite() && follow > 0.0 {
+                                    follow.min(1.0)
+                                } else {
+                                    1.0
+                                },
+                                share,
+                                own_work,
+                            })
+                        }
                     }
-                    Some(SoftPlan {
-                        depth_m,
-                        pressure_pa: sink.pressure_pa,
-                        flat: sink.flat,
-                        modulus_pa: modulus,
-                        n: stand.ground.n,
-                        entry_m,
-                        slip_sinkage_m: stand.ground.slip_sinkage_m,
-                        share_cap,
-                        soil_friction: soil,
-                        soil_gives: share_cap.is_some(),
-                        follow: if follow.is_finite() && follow > 0.0 {
-                            follow.min(1.0)
-                        } else {
-                            1.0
-                        },
-                    })
                 }
                 _ => {
                     if let Some(dynamic) = state.wheels.get_mut(i) {
@@ -3220,15 +3414,42 @@ impl VehicleModel {
                                 0.0
                             };
                             dynamic.soft.fresh_m = (fresh - rolled_m).max(0.0);
-                            let rut = compaction_n(
-                                dynamic.soft.sinkage_m,
-                                plan.entry_m,
-                                tyre.width_m,
-                                plan.modulus_pa,
-                                plan.n,
-                                plan.pressure_pa,
-                                plan.flat,
-                            );
+                            let width = tyre.width_m;
+                            let rut = match plan.own_work {
+                                // The wheel stands in two grounds, the loose soil with its share
+                                // and the surface's own under it with the rest: the work of the
+                                // rut is the two's so shared.
+                                Some((own_modulus, own_n, own_pressure, own_flat)) => {
+                                    let own_rut = compaction_n(
+                                        dynamic.soft.sinkage_m,
+                                        plan.entry_m,
+                                        width,
+                                        own_modulus,
+                                        own_n,
+                                        own_pressure,
+                                        own_flat,
+                                    );
+                                    let loose_rut = compaction_n(
+                                        dynamic.soft.sinkage_m,
+                                        plan.entry_m,
+                                        width,
+                                        plan.modulus_pa,
+                                        plan.n,
+                                        plan.pressure_pa,
+                                        plan.flat,
+                                    );
+                                    own_rut + (loose_rut - own_rut) * plan.share
+                                }
+                                None => compaction_n(
+                                    dynamic.soft.sinkage_m,
+                                    plan.entry_m,
+                                    width,
+                                    plan.modulus_pa,
+                                    plan.n,
+                                    plan.pressure_pa,
+                                    plan.flat,
+                                ),
+                            };
                             if rut.is_finite() && rut > 0.0 && paid > 0.0 {
                                 sums_i.compaction += rut * paid * h;
                             }

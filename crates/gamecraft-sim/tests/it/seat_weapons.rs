@@ -93,6 +93,7 @@ fn car(
         let gunner = Seat::at("gunner", GUNNER_SEAT, GUNNER_EXIT).with_role("gunner");
         Seat {
             mount: Some(mount),
+            controls: Vec::new(),
             ..match weapons {
                 Some(weapons) => gunner.with_weapons(weapons),
                 None => gunner,

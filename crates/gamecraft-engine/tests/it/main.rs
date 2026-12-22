@@ -1,4 +1,5 @@
 mod actions;
+mod actuators;
 mod ai_cmds;
 mod aim;
 mod aiming;
@@ -129,6 +130,7 @@ mod terrain_cmds;
 mod throw;
 mod tick_walks;
 mod timer_cmds;
+mod tools;
 mod tourniquet;
 mod transfer;
 mod triggers;

@@ -161,33 +161,48 @@ impl World {
         let firm = ground.field.clone();
         let mut field = (*firm).clone();
         for tile in tiles {
-            let rect = tile_rect(&grid, tile);
-            for (c, r) in rect.samples() {
-                let Some(sample) = soil.get([c as u32, r as u32]) else {
-                    continue;
-                };
-                let Some(base) = firm.sample(c, r) else {
-                    continue;
-                };
-                field.set_sample(c, r, f64::from(base) + sample.rise_m());
-                // The layer the sample wears: that of the loose soil, or of the soil cut out
-                // of the firm ground there.
-                let soil_here = if sample.fill_m > 0.0 {
-                    sample.soil.as_deref()
-                } else {
-                    Some(self.ground_soil(&firm, c, r))
-                };
-                let worn = soil_here.and_then(|name| self.soil_wearing(name));
-                if let Some(layer) = worn.and_then(|name| terrain.layer_index(name)) {
-                    let mut share = [0.0; crate::sculpt::WEIGHT_SLOTS];
-                    crate::sculpt::paint(&mut share, layer, 1.0);
-                    field.set_weight(c, r, crate::sculpt::to_bytes(&share));
+            for (c, r) in tile_rect(&grid, tile).samples() {
+                if let Some(sample) = soil.get([c as u32, r as u32]) {
+                    self.set_soil_sample(&firm, &mut field, sample, c, r);
                 }
             }
         }
         ground.field = Arc::new(field);
         ground.firm = Some(firm);
         Ok(())
+    }
+
+    /// Sets sample `(c, r)` of `field` as the soil layer has it over `firm`, the ground before
+    /// the layer: the firm ground there plus the sample's rise, wearing the layer of the loose
+    /// soil lying there or of the soil cut out of the firm ground.
+    fn set_soil_sample(
+        &self,
+        firm: &HeightField,
+        field: &mut HeightField,
+        sample: &crate::soil::SoilSample,
+        c: usize,
+        r: usize,
+    ) {
+        let Some(base) = firm.sample(c, r) else {
+            return;
+        };
+        field.set_sample(c, r, f64::from(base) + sample.rise_m());
+        // The layer the sample wears: that of the loose soil, or of the soil cut out
+        // of the firm ground there.
+        let soil_here = if sample.fill_m > 0.0 {
+            sample.soil.as_deref()
+        } else {
+            Some(self.ground_soil(firm, c, r))
+        };
+        let worn = soil_here.and_then(|name| self.soil_wearing(name));
+        let Some(terrain) = &self.terrain else {
+            return;
+        };
+        if let Some(layer) = worn.and_then(|name| terrain.layer_index(name)) {
+            let mut share = [0.0; crate::sculpt::WEIGHT_SLOTS];
+            crate::sculpt::paint(&mut share, layer, 1.0);
+            field.set_weight(c, r, crate::sculpt::to_bytes(&share));
+        }
     }
 }
 
@@ -462,6 +477,67 @@ impl World {
         };
         self.apply_soil(&mut ground)?;
         Ok(Some(ground))
+    }
+
+    /// [`Self::rebuild_ground`] for a change of the soil layer alone: the ground of this
+    /// world from `before`, the ground it had when its layer was `previous` (`None`: it had
+    /// none), when the terrain, the soils and every road and river are as they were. The
+    /// tiles over the samples that came, went or changed, with the ring round them, are set
+    /// back to the ground before the layer ([`Ground::firm`]; the ground itself where nothing
+    /// was moved yet) and get the layer applied again over it; every other sample keeps the
+    /// ground it had. That is what the whole rebuild computes again when nothing else
+    /// changed: the bits of [`Self::rebuild_ground`]. A tool's tick moves ground this way
+    /// (`gamecraft_sim`'s `tools`). `None` without a terrain. [`Ground::tiles`] names the
+    /// tiles computed again: none when the layer did not change.
+    pub fn reground_soil(
+        &self,
+        previous: Option<&crate::soil::SoilLayer>,
+        before: &Ground,
+    ) -> Result<Option<Ground>, WorldError> {
+        let Some(terrain) = &self.terrain else {
+            return Ok(None);
+        };
+        let grid = terrain.grid()?;
+        let empty = crate::soil::SoilLayer::default();
+        let soil = self.soil.as_ref().filter(|s| !s.is_empty());
+        let old_soil = previous.filter(|s| !s.is_empty()).unwrap_or(&empty);
+        let now_soil = soil.unwrap_or(&empty);
+        let tiles: Vec<[usize; 2]> = now_soil
+            .changed_tiles(old_soil, &grid)
+            .into_iter()
+            .collect();
+        // The ground before the layer: what the world had, or the ground itself while nothing
+        // was moved. No layer now: the ground is that, and nothing is kept before it.
+        let firm = before.firm.clone().unwrap_or_else(|| before.field.clone());
+        if soil.is_none() {
+            return Ok(Some(Ground {
+                field: firm,
+                natural: before.natural.clone(),
+                firm: None,
+                levelled: before.levelled,
+                tiles,
+                tiles_total: tile_total(&grid),
+            }));
+        };
+        // The ground as it was, the changed tiles back on the firm ground, the layer on them.
+        let mut field = (*before.field).clone();
+        for &tile in &tiles {
+            let rect = tile_rect(&grid, tile);
+            field.copy_tile(&firm, rect);
+            for (c, r) in rect.samples() {
+                if let Some(sample) = now_soil.get([c as u32, r as u32]) {
+                    self.set_soil_sample(&firm, &mut field, sample, c, r);
+                }
+            }
+        }
+        Ok(Some(Ground {
+            field: Arc::new(field),
+            natural: before.natural.clone(),
+            firm: Some(firm),
+            levelled: before.levelled,
+            tiles,
+            tiles_total: tile_total(&grid),
+        }))
     }
 
     /// [`Self::rebuild_ground`] before the soil layer, with `extra` among the tiles computed

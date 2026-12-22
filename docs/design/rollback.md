@@ -485,7 +485,34 @@ is behind the present, and catches up as above: over the relay of the tests (thr
 latency, a tick of jitter, 5 % loss, 5 % duplication) three peers end on one hash at tick 300
 with the joiner sixty ticks late, and two peers play the rollback-seesaw scene to its pinned
 hash `138825fe3854d3c8` (`crates/gamecraft-net/tests/relay.rs`,
-`apps/gamecraft-cli/tests/net_relay.rs`).
+`apps/gamecraft-cli/tests/net_relay.rs`). The replay steps its ticks as a step's handler
+does, nested in a command (`Session::nested`): what the triggers and scripts of a tick emit
+is not refused by the gate of a session of peers, which refuses a command sent from outside,
+and is not journaled (2026-12-21). Before, the replay ran from outside any command, so the
+gate refused every world command a script emitted, and a late joiner of Kindle Isle stood on
+another hash from the first tick its judge was due (tick 6) while the ticks before it matched;
+the walkers' late joins never showed it, as nothing changes their world (`apps/gamecraft/tests/
+kindle_late.rs` through two windows, `apps/gamecraft-cli/tests/kindle_isle_late.rs` through the
+command line).
+
+**Every tick steps inside a command** (2026-12-21, the audit of every path that steps a tick
+or fires a trigger). In the engine a tick steps through one function,
+`play_cmds::step_one_tick`, and every trigger and script fires through `triggers::happen`,
+which the `var` events of a tick (`run_pending`) and its due scripts (`ticking`) call. Their
+callers are the handlers of `sim.start` and `sim.step` (the frame, and the rollback:
+`rollback::prepare` runs in the handler of `sim.step`, so the ticks it steps again are nested
+by construction) and the late join's replay, nested as above; every host, the window, the
+page, the CLI, the server model and the scenario runner, steps through `sim.step`. From
+outside any command, at the host's level, both refuse before anything runs, with a sentence
+that names the path and the depth: `a tick stepped from outside any command (depth 0): nest
+the call in a command (`Session::nested`), as a step's handler and a late join's replay are`.
+An error, in every build, not an assertion: nothing in the engine panics, and a host that
+steps between its own commands gets a sentence it can act on; a peer whose rollback would
+step from there loses its session as any failed rollback does. The audit found no path wrong
+but the late join's replay: two peers with the input delay 0, one of them rolling back five
+times in a world whose judge sets its clock every sixth tick, end on the hash and the clock of
+one session that stepped the same records (`crates/gamecraft-engine/src/rollback.rs`, tests;
+the guard's tests are in `play_cmds.rs` and `triggers.rs`).
 
 **The commands.** `net.open {relay, name}` and `net.join {url, seat, peers, name}` make a
 relay the transport (`NetBackend::peers`); from then `net.send`, `net.receive` and
@@ -560,7 +587,17 @@ real relay:
   its script's records for a few ticks only: the engine keeps the last record for the ticks
   it gave none, and its character walks on with it, never turning. The same peer with
   `--pace 2` keeps the page never behind it, every record is given for its tick, and the
-  character ends where it does in a session of frames at sixty a second.
+  character ends where it does in a session of frames at sixty a second;
+- a page that reaches the tick it holds at stands on it, whatever the length of its frame
+  (`Game::hold_at`): after a quarter of a second in which it framed not at all, while the
+  native peer stepped on within the pace's reach of a page that sends nothing, one frame of
+  that time has four ticks due and ends on the hold, never over it; the page stands there
+  through one more such frame, and the native peer confirms the tick. The long frame's time
+  really passes and the other frames are given in real time, as a browser's are, since the
+  native peer runs in real time beside the page: a wait bounded by a count of frames is a
+  wall-clock bound in disguise (until 2026-12-21 the 120 frames after the long one were given
+  in 26 ms on a fast desktop, before the peer's next packets came, and the page stood on the
+  tick before the hold).
 
 `browser-smoke/relay-smoke.mjs` plays the same two scenes with the page itself in headless
 Chromium on WebGPU (`--software-gpu`: SwiftShader) over the scene files that test keeps in
@@ -706,7 +743,10 @@ the other for three hundred ticks ahead over a relay), and not ticks alone: a pe
 steps none, and would never see a silent one come further. A packet that shows the peer
 stepped less than half a tick per tick of this one's clock over three or more brings its
 rate to nought at once, so a peer that stopped (it steps none while it goes on sending) is
-not taken for one that keeps up while it stands. Until the peer saw a tick of this peer there
+not taken for one that keeps up while it stands. A host that says its frames passed faster
+than they did brings it about too: the page of the hold test, given 120 frames of a sixtieth
+in 26 ms, took its peer for stopped and stood at the pace's edge until the peer's packets said
+it stepped on (2026-12-21). Until the peer saw a tick of this peer there
 is no round trip, its packet's tick stands, and the pace does not hold for it: the window
 decides there, as it always did.
 

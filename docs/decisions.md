@@ -45,6 +45,81 @@ Why: rule 3 (the pins move once, with the reason: a changed plant means a change
 race must be won, not the test), rule 16 (the mechanism is the engine's, the lap is the
 example's).
 
+### 2026-12-21: The trunk of every standing tree stops a round, health or no health
+
+The rule of 2026-11-27 (*A ray hits a plant as a trunk, and only when asked*: the simulation's
+own rays never hit plants, so the hashes stay) is lifted for **rounds in flight**, and the
+opt-in of 2026-12-20 below (a plant opts in by its `health`) with it; the question that entry
+left for the developer is answered: every trunk. Decided by the orchestrator (2026-12-21;
+`design/physics.md`, *Felling and breaking*; the card `alltrunks`):
+
+- **A trunk is cover.** A round stops at the trunk of every standing plant that has a trunk of
+  its own (`felling::trunk_of` gives one: a tree, a conifer, a palm), health or no health, the
+  column `query.raycast` reports with `plants: true` and the body a felling makes. Why:
+  realism; most engines and every realistic shooter do it, and Salvo's rule is realism first.
+- **The hit is against the plant; damage only where there is a `health`.** A plant without
+  `health` (every tree of every example) takes the hit and is not damaged: a `hit` event with
+  the plant as `target`, no material and no depth, and nothing else (no `down`, no
+  `plant_felled`; `Sim::at_stake` notes only what has a `health`). One with a `health` is as on
+  2026-12-20: the hit takes its health down, and the round that uses it up fells it, by the
+  shooter.
+- **Unchanged.** The crown above the trunk's top, leaves, shrubs, grass and hedges (no trunk of
+  their own) and a plant of a species the simulation was not handed let a round through; a
+  felled tree is hit as its stump's `shape` and as the body its trunk became. The rays of sight
+  and hearing pass through every plant as before (what a crown hides is the vegetation's), and
+  the queries still hit plants only with `plants: true`.
+- **No pinned hash moved, so none was re-pinned.** Every pin whose scene has rounds among trees
+  was checked for a round that ends on a trunk: none does. The Skirmish playthrough fires at
+  characters along lines no trunk crosses (0 `hit` events on a plant, 60 s), the directed
+  Skirmish journal and the gm-scenario journal likewise, and Lantern fires no round at all
+  (no launcher in its world). The wasmcheck scenes, the engine's and the sim's pins stand.
+  Why the hashes moved for 679db0e and not now: its trunks also blocked characters and sight
+  and entered the state hash; a trunk that stops a round changes nothing until a round meets
+  one.
+
+### 2026-12-21: An actuator ramps its speed, half a second to it unless the joint gives an acceleration, up and down alike
+
+Hydraulics (Spoilbank's step 2, part a) first drove a joint by commanding its speed in one
+tick. The library's force-based motor then gave its whole torque until the joint was within a
+creep of that speed, so a light joint was at full speed in a tick and whatever lay loose on it
+was thrown: in the `hydraulics` scene a crate left a flat bucket whenever the arm's joints were
+ordered together, and a stick between the boom and the bucket swung the bucket 14 degrees at the
+boom's stop (measured 2026-12-20), which is why the scene had lost its stick. The orchestrator
+decided that actuators get an acceleration limit, as engines give theirs (`design/physics.md`,
+*Actuators*).
+
+- **The data.** `accel_dps2` on a hinge's actuator, `accel_mps2` on a slider's: optional, above
+  0 and at most the top speed in one tick (`JOINT_ACTUATOR_ACCEL_MAX_DPS2`,
+  `JOINT_ACTUATOR_ACCEL_MAX_MPS2` in `limits.rs`). Left out, the actuator ramps to its speed in
+  `ACTUATOR_RAMP_S` (half a second): twice its speed, in degrees (metres) per second squared.
+  Written to the document only when set.
+- **The law** (`gamecraft-sim`'s `actuators`). The speed asked of the joint moves from the last
+  one asked by at most the acceleration over a tick, up and down alike. What the ramp moves
+  toward is what closes on the target in six ticks, at most the actuator's speed, and no more
+  than it can stop from in the way left: from speed *v*, `v² / (2 a)` for an *a* that is the
+  lesser of the ramp and what the joint showed at its limit, a fifth held in reserve. The
+  braking bound of 2026-12-20 stays as the floor for a joint that cannot follow its ramp (a ring
+  of 1000 N·m under a 3 m boom: its test is unchanged). The speed last asked is kept from tick
+  to tick and is in the state hash. A joint is told whenever the ramp carried the speed asked:
+  told only outside the band, a ramp slower than the band never moved (found with 6 degrees a
+  second squared).
+- **Measured** (2026-12-21). A 300 kg boom with 6000 N·m under its load of 4414: 10 degrees a
+  second in its tenth tick, 30 in its thirtieth, 7.5 degrees of the way by then (15 before); it
+  reaches 40 degrees within half a degree at tick 98 to 114 (94 before). The `hydraulics` scene's
+  excavator has its stick back: with the boom and the bucket ordered together the bucket's tilt
+  is at most 0.7 degrees, with the stick and the bucket 0.5, and 2.8 for a moment as the arm
+  wakes at the ring's start; the crate stays on the bucket through the swing, the lift and the
+  curl. The scene's pins moved with it and were re-pinned in one commit; no merged pin moved,
+  actuators being on this branch only.
+- **The cost.** Every arrival is later by the ramp (half a second to the speed, and the slowing
+  down over the way left); the timing oracles say so, and a machine that must start more gently
+  gives its joints a smaller acceleration, as data.
+
+Why: rule 3 (the speed last asked is state and is hashed), rule 8 (the ramp time and the ceilings
+are named constants), rule 11 (the oracles: the closed-form arrival, the bucket's tilt read every
+tick), rule 16 (the mechanism is general and on any joint; the machines are data), rule 17 (the
+picture from beside the arm was looked at).
+
 ### 2026-12-20: A round meets the trunk of a plant that has a `health` component; every other plant stays as it was
 
 The felling events left it open whether a round should meet a standing tree's trunk: the
@@ -66,7 +141,8 @@ a round passes through every trunk. Decided by the orchestrator (2026-12-20;
   so no pinned hash moved (no example and no wasmcheck scene gives a plant a `health`); and a
   tree that can be shot down and a tree that stops bullets are one opt-in, which a pack gives
   with a health a round can use up. A tree is felled by sustained fire only where the pack
-  gives it a low health: data, not an engine default.
+  gives it a low health: data, not an engine default. **Superseded 2026-12-21:** every trunk
+  stops a round, health or no health (*The trunk of every standing tree stops a round*, above).
 - **A trunk hit is a `hit` against the plant, not a new kind of event.** While the tree stands
   its trunk is not an entity but a column derived from its species and growth; the engine does
   the same for a breakable (a `hit` against the crate, then `entity_broken`).
@@ -7844,7 +7920,9 @@ by the engine into one mesh draped on the terrain (`gamecraft-world/src/road.rs`
   so that the rays that must pass through leaves (the sun on a facade, a shot through a
   canopy) keep doing so, and the simulation's own rays (projectiles, perception) never hit
   plants: the hashes stay. The crown is not hit: leaves are see-through to a ray, and a
-  bounding cylinder around a tree would be a wall.
+  bounding cylinder around a tree would be a wall. **Since 2026-12-21** a projectile stops at
+  the trunk of every standing tree (*The trunk of every standing tree stops a round*, at the
+  top); the rays of perception still never hit a plant.
 - **Drawn per terrain chunk and colour,** so thousands of roads are a few dozen items the renderer
   culls by chunk; roughness 0.85, puddles when wet. Roads cast and receive shadows like the
   ground: a 3 cm lift shades a strip a few centimetres wide beside the road's sunny edge.

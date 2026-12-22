@@ -9,8 +9,8 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, nearest, param, spec};
-use gamecraft_world::limits::VEHICLE_SEATS_MAX;
-use gamecraft_world::{EntityId, Seat, Vehicle};
+use gamecraft_world::limits::{SEAT_CONTROLS_MAX, VEHICLE_SEATS_MAX};
+use gamecraft_world::{EntityId, Seat, Vehicle, World};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -26,7 +26,7 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a seat in the parameters' documentation.
-pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye, door, weapons, posture, cushion, feet, mount}";
+pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye, door, weapons, posture, cushion, feet, mount, controls}";
 
 /// The doc of the `seats` parameter of vehicle.add and vehicle.set.
 pub(crate) fn seats_param_doc() -> String {
@@ -63,19 +63,43 @@ pub(crate) fn seats_param_doc() -> String {
          muzzle, launcher, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}}, the \
          nodes of the model that turn, where the cradle's axis and the muzzle are in the \
          entity's own frame, a `launcher` block, the ring's sector and the cradle's limits in \
-         degrees, and their rates in degrees per second (30 and 20). `seats` replaces the whole \
+         degrees, and their rates in degrees per second (30 and 20). `controls` (since \
+         2026-12-20; an array of at most {SEAT_CONTROLS_MAX} {{actuator, axis}}) is what the one \
+         seated here drives of the vehicle's actuators (design/physics.md, *Actuators*): \
+         `actuator` is the entity of a joint below this vehicle with an `actuator`, `axis` the \
+         name of one of the occupant's actions (`actions` of its sim.input, -1 to 1; a pack's \
+         own action, controls.md) whose value moves that actuator's target at its speed every \
+         tick. One actuator once per seat. `seats` replaces the whole \
          list; without seats nobody can enter."
     )
 }
 
 /// A seat of the `seats` parameter at `index`: read by the component's own reader, so its
-/// refusals are the document's; a message names the seat.
-pub(crate) fn seat_of(value: &Value, index: usize) -> Result<Seat, CommandError> {
-    serde_json::from_value::<Seat>(value.clone()).map_err(|e| bad(format!("`seats[{index}]`: {e}")))
+/// refusals are the document's; a message names the seat. A control's `actuator` may be given
+/// by name, as every command names an entity: the document's reader takes ids only, so the
+/// name is resolved here, against `world`.
+pub(crate) fn seat_of(value: &Value, index: usize, world: &World) -> Result<Seat, CommandError> {
+    let mut value = value.clone();
+    if let Some(controls) = value.get_mut("controls").and_then(Value::as_array_mut) {
+        for control in controls {
+            let Some(name) = control.get("actuator").and_then(Value::as_str) else {
+                continue;
+            };
+            let field = format!("`seats[{index}].controls[].actuator`");
+            let id = match name.parse::<u64>() {
+                Ok(number) if world.entity(EntityId(number)).is_some() => EntityId(number),
+                _ => world.find(name).map_err(|e| bad(format!("{field}: {e}")))?,
+            };
+            if let Some(object) = control.as_object_mut() {
+                object.insert("actuator".to_owned(), json!(id.0));
+            }
+        }
+    }
+    serde_json::from_value::<Seat>(value).map_err(|e| bad(format!("`seats[{index}]`: {e}")))
 }
 
 /// The seats of the `seats` parameter, when given: an array of seat objects.
-pub(crate) fn seats_of(p: &Params<'_>) -> Result<Option<Vec<Seat>>, CommandError> {
+pub(crate) fn seats_of(p: &Params<'_>, world: &World) -> Result<Option<Vec<Seat>>, CommandError> {
     let Some(given) = p.value("seats") else {
         return Ok(None);
     };
@@ -87,7 +111,7 @@ pub(crate) fn seats_of(p: &Params<'_>) -> Result<Option<Vec<Seat>>, CommandError
     };
     let mut seats = Vec::with_capacity(list.len());
     for (index, value) in list.iter().enumerate() {
-        seats.push(seat_of(value, index)?);
+        seats.push(seat_of(value, index, world)?);
     }
     Ok(Some(seats))
 }

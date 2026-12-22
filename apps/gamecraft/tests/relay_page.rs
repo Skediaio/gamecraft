@@ -44,6 +44,19 @@ const SEESAW_HASH: &str = "138825fe3854d3c8";
 /// ticks five, the native peer settles ten seconds more).
 const MOST_S: u64 = 90;
 
+/// A quarter of a second: the long frame of the hold test. Its time really passes (the page
+/// frames not at all meanwhile, as on a machine too busy to frame) and is then given as the
+/// frame's time, so the page's clock says what its host lived. The page stands on the hold
+/// for as long again, through one more such frame, with the tick confirmed.
+const A_QUARTER: Duration = Duration::from_millis(250);
+
+/// How long the page of the hold test has to stand on the hold, the native peer confirming
+/// the tick, before the test gives up, saying where it stands: a frame or two are needed on a
+/// quiet machine. The frames are given in real time, as a browser's are, for the native peer
+/// runs in real time beside the page; a wait bounded by a count of frames would be a
+/// wall-clock bound in disguise.
+const HOLD_S: u64 = 30;
+
 /// `gamecraft-cli`, built beside the window's own binary (`cargo test --workspace` builds it
 /// for the command line's tests; alone, `cargo build --locked -p gamecraft-cli` first), or
 /// where `GAMECRAFT_CLI` said at compile time.
@@ -245,6 +258,7 @@ fn seesaw_world() -> (World, u64, u64) {
                     axis: [0.0, 0.0, 1.0],
                     limits_deg: Some([-25.0, 25.0]),
                     motor: None,
+                    actuator: None,
                 }))),
             ],
             ..EntityDraft::default()
@@ -926,8 +940,21 @@ fn a_slow_page_plays_its_script_beside_a_native_peer_at_the_sessions_pace() {
 /// a long frame (a machine too busy to frame for a while) and a catch-up step are up to four
 /// ticks, and the loop used to run over the hold with them, so the hash of the tick was never
 /// read while the page stood (a run of the socket suites under load, 2026-12-19). The page
-/// holds at the tick before first, so that it stands there exactly; then the hold moves one
-/// tick on and one frame of a quarter of a second is given: it must stand on the hold.
+/// holds at the tick before first, so that it stands there exactly. Then the hold moves one
+/// tick on and a quarter of a second passes in which the page frames not at all: the native
+/// peer steps on meanwhile, within the pace's reach of a page that sends nothing. One frame
+/// of that quarter of a second has four ticks due, and the page stands on the hold, never
+/// over it; it stands there through one more such frame, and the native peer confirms the
+/// tick. The time of a long frame really passes and is then given as the frame's time, and
+/// the other frames are given in real time, as a browser's are ([`HOLD_S`]): the native peer
+/// runs in real time beside the page, and its packets are what let a page the pace kept step
+/// on. Until 2026-12-21 the frames after the long one were a fixed 120 of a sixtieth of a
+/// second, each given in a fraction of a millisecond: a frame or two were meant, a
+/// wall-clock bound was written. On a fast desktop they passed in 26 ms, less than the two
+/// of the peer's packets the page waited for, and the page stood on the tick before the hold
+/// (5 of 5 runs, on main too); the page's clock, which ran 120 ticks in that time, also made
+/// the peer out to have stopped, which took from it the credit that lets a page step on with
+/// one packet.
 #[test]
 fn a_page_that_reaches_the_tick_it_holds_at_stands_on_it_whatever_the_length_of_its_frame() {
     let temp = Temp::new("hold");
@@ -955,29 +982,112 @@ fn a_page_that_reaches_the_tick_it_holds_at_stands_on_it_whatever_the_length_of_
     let mut page = page(world, &relay, 1, Some(script('b', None)), hold - 1);
     let (state, told) = play_until(&mut page, hold - 1);
     assert_eq!(state["tick"], hold - 1, "{state}\n  {}", told.join("\n  "));
-    // The hold moves one tick on and one frame of a quarter of a second is given: the most a
-    // frame runs is four ticks.
+    let mut told = told;
+    // The hold moves one tick on, and a quarter of a second passes in which the page frames
+    // not at all: the native peer steps on meanwhile, as far as the pace lets it beside a
+    // page that sends nothing. Then the frame of that time is given: four ticks are due, and
+    // the most a frame runs is four.
     page.hold_at(Some(hold));
-    page.frame(0.25);
+    std::thread::sleep(A_QUARTER);
+    page.frame(A_QUARTER.as_secs_f64());
     let mut state = run(&mut page, "net.state", json!({}));
     println!("after the long frame: {state}\n  {}", told.join("\n  "));
-    // The long frame brought it up with the native peer, which the pace held for it
-    // meanwhile: a frame or two more, in which each steps a tick for the other, and the page
-    // stands on the hold, never over it.
-    for _ in 0..120 {
-        assert!(
-            state["tick"].as_u64().is_some_and(|tick| tick <= hold),
-            "the page ran over the tick it holds at: {state}"
-        );
-        if state["tick"] == hold {
-            break;
-        }
-        page.frame(1.0 / 60.0);
-        state = run(&mut page, "net.state", json!({}));
-    }
-    assert_eq!(
-        state["tick"], hold,
-        "the page did not reach the hold: {state}"
+    assert!(
+        state["tick"].as_u64().is_some_and(|tick| tick <= hold),
+        "the page ran over the tick it holds at: {state}"
     );
+    // Frames as a fast browser's, in real time, until the page stood on the hold with the
+    // native peer's confirmation of the tick for a quarter of a second, through one long
+    // frame more, or [`HOLD_S`] passed: on every frame the page is on the hold or below it,
+    // never over it. Should the long frame have found the native peer too far behind (it
+    // frames in real time too, and under load its packets come late), the page stands on
+    // the tick before until the peer's packets let it step on, as a player's page does.
+    let began = Instant::now();
+    let (mut last, mut frames) = (0.0, 0_u64);
+    let (mut on_hold_since, mut long_again) = (Option::<Instant>::None, true);
+    loop {
+        let Some(_) = page.net_role() else {
+            panic!(
+                "the page is in no session after a frame (it was refused or left):\n  {}",
+                told.join("\n  ")
+            );
+        };
+        let phase = state["phase"].as_str().unwrap_or("");
+        if matches!(phase, "refused" | "failed" | "left") {
+            panic!(
+                "the page's session ended at phase {phase} ({}) after tick {}:\n  {}",
+                state["reason"],
+                state["tick"],
+                told.join("\n  ")
+            );
+        }
+        let tick = state["tick"].as_u64().expect("a tick");
+        let confirmed = state["confirmed_tick"].as_u64();
+        assert!(
+            tick <= hold,
+            "after {frames} frames the page ran over the tick it holds at: {state}"
+        );
+        if tick == hold {
+            if confirmed.is_some_and(|confirmed| confirmed >= hold) {
+                if long_again {
+                    // It stands there, the tick confirmed: one more frame of a quarter of a
+                    // second, really passed, and it stands on the hold still.
+                    std::thread::sleep(A_QUARTER);
+                    page.frame(A_QUARTER.as_secs_f64());
+                    frames += 1;
+                    told.extend(page.take_notices());
+                    if page.net_role().is_none() {
+                        panic!(
+                            "the page is in no session after its long frame (it was refused or \
+                             left):\n  {}",
+                            told.join("\n  ")
+                        );
+                    }
+                    state = run(&mut page, "net.state", json!({}));
+                    long_again = false;
+                    on_hold_since = Some(Instant::now());
+                    assert_eq!(
+                        state["tick"], hold,
+                        "the page left the tick it holds at through a long frame: {state}"
+                    );
+                    continue;
+                }
+                if on_hold_since.is_some_and(|since| since.elapsed() >= A_QUARTER) {
+                    break;
+                }
+            }
+            on_hold_since.get_or_insert_with(Instant::now);
+        } else {
+            on_hold_since = None;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(HOLD_S),
+            "the page did not stand on the hold with it confirmed within {HOLD_S} s ({frames} \
+             frames): {state}\n  {}\nrelay: {}",
+            told.join("\n  "),
+            relay.log.text()
+        );
+        let now = began.elapsed().as_secs_f64();
+        page.frame(now - last);
+        last = now;
+        frames += 1;
+        told.extend(page.take_notices());
+        state = run(&mut page, "net.state", json!({}));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    println!(
+        "on the hold after {frames} frames: {state}\n  {}",
+        told.join("\n  ")
+    );
+    // The page stands on the hold, the native peer told the hash of the tick and it matched
+    // this page's, and no tick they both confirmed differed.
+    assert_eq!(state["tick"], hold, "{state}");
+    assert!(
+        state["confirmed_tick"]
+            .as_u64()
+            .is_some_and(|confirmed| confirmed >= hold),
+        "the native peer did not confirm the tick the page holds at: {state}"
+    );
+    assert_eq!(state["desync"], Value::Null, "{state}");
     drop(native);
 }

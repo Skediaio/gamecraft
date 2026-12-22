@@ -71,6 +71,7 @@ fn door(world: &mut gamecraft_world::World, limits_deg: Option<[f64; 2]>) -> Ent
                 axis: [0.0, 1.0, 0.0],
                 limits_deg,
                 motor: None,
+                actuator: None,
             }))
         }),
     )
@@ -192,6 +193,7 @@ fn a_joint_changed_while_playing_goes_on_measuring_from_the_same_pose() {
                 axis: [0.0, 1.0, 0.0],
                 limits_deg: Some([0.0, 120.0]),
                 motor: None,
+                actuator: None,
             });
         },
         "limits given to a swinging door",

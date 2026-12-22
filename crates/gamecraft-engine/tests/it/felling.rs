@@ -5,7 +5,7 @@
 //! no health breaks by itself; what cannot be felled or broken is refused, naming the
 //! parameter and the nearest valid value; an oak with `health` is shot down at its trunk by
 //! `sim.input` fire and a trigger on its `plant_felled` fires, and one without `health` is
-//! not met by a round.
+//! hit at its trunk all the same and takes nothing.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -1070,14 +1070,20 @@ fn an_oak_with_health_is_shot_down_at_its_trunk_by_sim_input_and_a_trigger_on_it
 }
 
 #[test]
-fn an_oak_without_health_is_not_met_by_a_round_as_it_always_was() {
-    // Every tree of every example: the query still reports its trunk, but a round passes
-    // through it and the oak stands.
+fn an_oak_without_health_is_hit_at_its_trunk_takes_nothing_and_stands() {
+    // Every tree of every example: the query reports its trunk, and a round stops there too,
+    // health or no health (`decisions.md`, 2026-12-21). The hit is against the tree and takes
+    // nothing from it: it has no `health` to lose, it is not felled, and no trigger on
+    // `plant_felled` fires.
     let mut s = oak_range(None);
     let oak = s.run("entity.get", &json!({"id": OAK})).unwrap()["id"]
         .as_u64()
         .unwrap();
+    let scout = s.run("entity.get", &json!({"id": "Scout"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
     assert_eq!(health_of(&mut s, OAK), Value::Null);
+    let trunk = gamecraft_engine::plants::trunk("quercus-robur").expect("the oak has a trunk");
     let hit = s
         .run(
             "query.raycast",
@@ -1090,16 +1096,40 @@ fn an_oak_without_health_is_not_met_by_a_round_as_it_always_was() {
     );
     assert_eq!(hit["plant"]["cylinder"], "trunk", "{hit}");
     s.run("sim.start", &json!({})).unwrap();
-    // A whole magazine, one round every 0.1 s: out over the terrain, and nothing is hit.
+    // A whole magazine, one round every 0.1 s: every round stops in the trunk, on its near
+    // side a trunk's radius short of its axis, in no material and at no depth.
     s.run("sim.input", &json!({"entity": "Scout", "fire": true}))
         .unwrap();
     let step = s.run("sim.step", &json!({"ticks": 150})).unwrap();
+    let hits = events_of(&step, "hit");
+    assert_eq!(hits.len(), 10, "the magazine's rounds: {}", step["events"]);
+    for hit in &hits {
+        assert_eq!(
+            (hit["shooter"].clone(), hit["target"].clone()),
+            (json!(scout), json!(oak)),
+            "{hit}"
+        );
+        assert!(
+            hit.get("material").is_none() && hit.get("depth_m").is_none(),
+            "{hit}"
+        );
+        let point = &hit["point"];
+        assert!(
+            point[0].as_f64().unwrap().abs() < 1e-3
+                && (point[2].as_f64().unwrap() - trunk.radius_m).abs() < 1e-3
+                && point[1].as_f64().unwrap() > 1.5
+                && point[1].as_f64().unwrap() < 1.7,
+            "not on the trunk: {hit}"
+        );
+    }
+    // The tree took nothing: no health, no felling, nothing said of it, no trigger fired.
     assert!(
-        events_of(&step, "hit").is_empty(),
-        "a round met something: {:?}",
-        events_of(&step, "hit")
+        events_of(&step, "plant_felled").is_empty(),
+        "{}",
+        step["events"]
     );
-    assert!(events_of(&step, "plant_felled").is_empty());
+    assert!(events_of(&step, "down").is_empty(), "{}", step["events"]);
+    assert_eq!(health_of(&mut s, OAK), Value::Null);
     assert!(plant_of(&mut s, OAK).get("felled").is_none());
     assert_eq!(
         var(&s, "oaks_shot_down"),
@@ -1112,4 +1142,9 @@ fn an_oak_without_health_is_not_met_by_a_round_as_it_always_was() {
         state["projectiles"]
     );
     assert_eq!(state["problems"], json!([]), "{}", state["problems"]);
+    // Recorded and replayed to the same hash.
+    let journal = s.journal().expect("a journal while playing");
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hash, journal.end.clone().unwrap().hash);
 }

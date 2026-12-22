@@ -2131,6 +2131,18 @@ const JOINT_FIELDS: &[Field] = &[
          its relative to what holds it, pulling with at most `max_torque_nm` newton-metres (up \
          to 1e9). Left out: none. Written only when set.",
     ),
+    field(
+        "actuator",
+        "{speed_dps, max_torque_nm, accel_dps2?} | {speed_mps, max_force_n, accel_mps2?}",
+        None,
+        "Of a hinge (`{speed_dps, max_torque_nm, accel_dps2?}`) or a slider (`{speed_mps, \
+         max_force_n, accel_mps2?}`): driven toward a target by input, as a slewing ring or a \
+         hydraulic cylinder is, at up to `speed_dps` (2700) or `speed_mps` (50), pushing with \
+         at most its torque (1e9 newton-metres) or force (1e8 newtons): it holds its target \
+         under less and stalls under more. Its speed ramps at `accel_dps2` (`accel_mps2`; \
+         above 0, up to 162000, 3000), up and down alike; left out, it reaches its speed in \
+         half a second. Not with `motor`. Left out: none. Written only when set.",
+    ),
 ];
 
 const COLLISION_FIELDS: &[Field] = &[
@@ -2835,6 +2847,21 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "breakable"}),
         example: || json!({"type": "breakable", "count": 12, "seed": 4, "material": "granite"}),
     },
+    Kind {
+        kind: "tool",
+        summary: "A bucket or a blade on the entity's rigid body (`design/soil.md`, *Tools*): \
+                  its cutting edge, the two ends of a line in the entity's own frame. While \
+                  the world plays each tick cuts the ground under the edge's way down to the \
+                  edge, as far as the joints' drives the body hangs from can push; a bucket \
+                  keeps what it cuts as its `load`, up to `capacity_m3`, and lets it go when it \
+                  tilts past `dump_deg`; a blade sets what it cuts down ahead of itself. A \
+                  bucket pushed into rock stalls. tool.add adds one, tool.set changes it, \
+                  tool.remove takes it off, tool.inspect reads what it met. Only on an entity \
+                  with a `body`.",
+        fields: TOOL_FIELDS,
+        minimal: || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]]}),
+        example: || json!({"type": "tool", "kind": "blade", "edge": [[-1.2, 0, -0.6], [1.2, 0, -0.6]]}),
+    },
 ];
 
 /// An example of a component, as the catalog lists it.
@@ -2845,6 +2872,14 @@ type Example = fn() -> Value;
 /// prism's outline and height to its kind), one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
 /// component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
+    // A bucket's capacity and dump angle are not a blade's, whose kind is written: one
+    // example of each.
+    (
+        "tool",
+        &[
+            || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "capacity_m3": 0.8, "dump_deg": 95}),
+        ],
+    ),
     // A burst is not a standing effect's, but the field is the component's: what a material's
     // effect or effect.burst takes.
     (
@@ -2888,6 +2923,10 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
         &[
             || json!({"type": "joint", "kind": "prismatic", "axis": [0.0, 1.0, 0.0], "limits_m": [0.0, 0.6]}),
             || json!({"type": "joint", "kind": "spherical", "cone_deg": 30.0, "axis": [0.0, 1.0, 0.0]}),
+            // A hinge with an actuator, driven toward its target by input: at its speed in
+            // half a second, or at the acceleration it is given.
+            || json!({"type": "joint", "kind": "revolute", "axis": [0.0, 0.0, 1.0], "limits_deg": [-80.0, 60.0], "actuator": {"speed_dps": 30, "max_torque_nm": 6000}}),
+            || json!({"type": "joint", "kind": "revolute", "axis": [0.0, 0.0, 1.0], "actuator": {"speed_dps": 30, "max_torque_nm": 6000, "accel_dps2": 20}}),
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
         ],
     ),
@@ -3374,6 +3413,40 @@ const LOAD_FIELDS: &[Field] = &[
         Some("kg"),
         "What it weighs, above 0. Left out: the soil's density_kg_m3 times volume_m3. A load \
          soil.take filled keeps the mass of what it took, a mix.",
+    ),
+];
+
+const TOOL_FIELDS: &[Field] = &[
+    field(
+        "kind",
+        "string",
+        None,
+        "`bucket` or `blade`. Default bucket. A bucket holds what it cuts and dumps it past \
+         `dump_deg`; a blade sets what it cuts down ahead of itself, as a ridge. Written only \
+         when it is a blade.",
+    ),
+    field(
+        "edge",
+        "[[x, y, z], [x, y, z]]",
+        Some("m"),
+        "Required. The two ends of the cutting edge, each in metres from the entity's base \
+         along its own axes (x right, y up, z back); 0.05 to 16 m apart, such as [[-0.6, 0, \
+         0.6], [0.6, 0, 0.6]] for a 1.2 m bucket whose edge is at the front of its bottom.",
+    ),
+    field(
+        "capacity_m3",
+        "number",
+        Some("m3"),
+        "What a bucket holds, above 0 and at most 1e4. Default 1. Past it the edge pushes \
+         what it cuts ahead, as a blade does. Not for a blade. Written only when it is set.",
+    ),
+    field(
+        "dump_deg",
+        "number",
+        Some("deg"),
+        "How far a bucket tilts before it lets its load go, in degrees between its own up and \
+         the world's: above 0 and at most 180. Default 100. Not for a blade. Written only \
+         when it is not the default.",
     ),
 ];
 

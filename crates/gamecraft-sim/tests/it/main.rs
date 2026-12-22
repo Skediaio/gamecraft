@@ -1,3 +1,4 @@
+mod actuators;
 mod ai;
 mod aim;
 mod aiming;
@@ -20,6 +21,7 @@ mod colliders;
 mod combat;
 #[path = "../common/mod.rs"]
 mod common;
+mod compaction;
 mod concealment;
 mod contact;
 mod convex;
@@ -54,6 +56,7 @@ mod joints;
 mod jump;
 mod limit_circle;
 mod links;
+mod loose_soil;
 mod low_wall;
 mod lower;
 mod models;
@@ -105,6 +108,7 @@ mod tasks;
 mod teams;
 mod throw;
 mod timers;
+mod tools;
 mod tourniquet;
 mod trimesh;
 mod tyre_grip;

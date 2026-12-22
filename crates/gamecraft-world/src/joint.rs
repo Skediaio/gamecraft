@@ -15,8 +15,9 @@ use crate::WorldError;
 use crate::entity::EntityId;
 use crate::error::Ctx;
 use crate::limits::{
-    JOINT_AXIS_UNIT_ERROR, JOINT_CONE_MAX_DEG, JOINT_LIMIT_MAX_DEG, JOINT_MOTOR_SPEED_MAX_DPS,
-    JOINT_MOTOR_TORQUE_MAX_NM, MAX_COORDINATE_M,
+    JOINT_ACTUATOR_ACCEL_MAX_DPS2, JOINT_ACTUATOR_ACCEL_MAX_MPS2, JOINT_ACTUATOR_FORCE_MAX_N,
+    JOINT_ACTUATOR_SPEED_MAX_MPS, JOINT_AXIS_UNIT_ERROR, JOINT_CONE_MAX_DEG, JOINT_LIMIT_MAX_DEG,
+    JOINT_MOTOR_SPEED_MAX_DPS, JOINT_MOTOR_TORQUE_MAX_NM, MAX_COORDINATE_M,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -51,6 +52,106 @@ pub struct JointMotor {
 #[serde(deny_unknown_fields)]
 pub struct Fixed {}
 
+/// The actuator of a hinge, as a slewing ring or a hydraulic cylinder turning one is: driven
+/// toward a target angle by input, at a speed and with at most a torque
+/// (`docs/design/physics.md`, *Actuators*).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RotaryActuator {
+    /// How fast it turns toward its target, degrees per second about the hinge's axis: above
+    /// 0 and at most [`JOINT_MOTOR_SPEED_MAX_DPS`]. It reaches it while what it drives takes
+    /// less than its torque.
+    pub speed_dps: f64,
+    /// The most torque it applies, newton-metres: above 0 and at most
+    /// [`JOINT_MOTOR_TORQUE_MAX_NM`]. It holds its target under less, and yields under more
+    /// (it is then stalled).
+    pub max_torque_nm: f64,
+    /// How fast its speed may change, degrees per second squared: above 0 and at most
+    /// [`JOINT_ACTUATOR_ACCEL_MAX_DPS2`]. The speed asked of it ramps at this, up and down
+    /// alike. Left out: it comes up to its speed in [`crate::limits::ACTUATOR_RAMP_S`]
+    /// ([`RotaryActuator::accel`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel_dps2: Option<f64>,
+}
+
+impl RotaryActuator {
+    /// The acceleration it ramps at: its own, or twice its speed when it was given none.
+    pub fn accel(&self) -> f64 {
+        self.accel_dps2
+            .unwrap_or_else(|| self.speed_dps / crate::limits::ACTUATOR_RAMP_S)
+    }
+}
+
+/// The actuator of a slider, as a hydraulic cylinder is: driven toward a target offset by
+/// input, at a speed and with at most a force (`docs/design/physics.md`, *Actuators*).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinearActuator {
+    /// How fast it moves toward its target, metres per second along the slider's axis: above
+    /// 0 and at most [`JOINT_ACTUATOR_SPEED_MAX_MPS`].
+    pub speed_mps: f64,
+    /// The most force it applies, newtons: above 0 and at most
+    /// [`JOINT_ACTUATOR_FORCE_MAX_N`]. It holds its target under less, and yields under more.
+    pub max_force_n: f64,
+    /// How fast its speed may change, metres per second squared: above 0 and at most
+    /// [`JOINT_ACTUATOR_ACCEL_MAX_MPS2`]. The speed asked of it ramps at this, up and down
+    /// alike. Left out: it comes up to its speed in [`crate::limits::ACTUATOR_RAMP_S`]
+    /// ([`LinearActuator::accel`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel_mps2: Option<f64>,
+}
+
+impl LinearActuator {
+    /// The acceleration it ramps at: its own, or twice its speed when it was given none.
+    pub fn accel(&self) -> f64 {
+        self.accel_mps2
+            .unwrap_or_else(|| self.speed_mps / crate::limits::ACTUATOR_RAMP_S)
+    }
+}
+
+/// An actuator of either kind, as [`Joint::actuator`] gives a joint's.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Actuator {
+    /// A hinge's: its speed in degrees per second, its limit in newton-metres.
+    Rotary(RotaryActuator),
+    /// A slider's: its speed in metres per second, its limit in newtons.
+    Linear(LinearActuator),
+}
+
+impl Actuator {
+    /// How fast it moves toward its target: degrees per second of a hinge, metres per second
+    /// of a slider.
+    pub fn speed(&self) -> f64 {
+        match self {
+            Actuator::Rotary(actuator) => actuator.speed_dps,
+            Actuator::Linear(actuator) => actuator.speed_mps,
+        }
+    }
+
+    /// The most it pushes with: newton-metres of a hinge, newtons of a slider.
+    pub fn limit(&self) -> f64 {
+        match self {
+            Actuator::Rotary(actuator) => actuator.max_torque_nm,
+            Actuator::Linear(actuator) => actuator.max_force_n,
+        }
+    }
+
+    /// How fast its speed may change: degrees per second squared of a hinge, metres per
+    /// second squared of a slider.
+    pub fn accel(&self) -> f64 {
+        match self {
+            Actuator::Rotary(actuator) => actuator.accel(),
+            Actuator::Linear(actuator) => actuator.accel(),
+        }
+    }
+
+    /// Whether it is a hinge's.
+    pub fn is_rotary(&self) -> bool {
+        matches!(self, Actuator::Rotary(_))
+    }
+}
+
 /// A hinge: the two bodies turn about one axis through the anchors, and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +167,10 @@ pub struct Revolute {
     /// Its motor. Left out: nothing turns it but what pushes it. Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motor: Option<JointMotor>,
+    /// Its actuator, driven toward a target by input ([`RotaryActuator`]). Left out: none. It
+    /// cannot be given with `motor`: a hinge has one drive. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actuator: Option<RotaryActuator>,
 }
 
 /// A slider: the two bodies move along one axis through the anchors, and nothing else.
@@ -79,6 +184,10 @@ pub struct Prismatic {
     /// second above the first. Left out: it slides freely. Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits_m: Option<[f64; 2]>,
+    /// Its actuator, driven toward a target by input ([`LinearActuator`]). Left out: none.
+    /// Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actuator: Option<LinearActuator>,
 }
 
 /// A ball joint: the anchors stay together and the two bodies turn freely about them.
@@ -200,6 +309,32 @@ impl Joint {
         }
     }
 
+    /// Its actuator, of either kind; `None` for a joint without one and for every other kind.
+    pub fn actuator(&self) -> Option<Actuator> {
+        match &self.kind {
+            JointKind::Revolute(Revolute {
+                actuator: Some(actuator),
+                ..
+            }) => Some(Actuator::Rotary(*actuator)),
+            JointKind::Prismatic(Prismatic {
+                actuator: Some(actuator),
+                ..
+            }) => Some(Actuator::Linear(*actuator)),
+            _ => None,
+        }
+    }
+
+    /// How far a hinge or a slider moves each way from the pose it was made at: degrees of a
+    /// hinge, metres of a slider, `[min, max]`; `None` when it moves freely and for every
+    /// other kind.
+    pub fn limits(&self) -> Option<[f64; 2]> {
+        match &self.kind {
+            JointKind::Revolute(Revolute { limits_deg, .. }) => *limits_deg,
+            JointKind::Prismatic(Prismatic { limits_m, .. }) => *limits_m,
+            _ => None,
+        }
+    }
+
     /// Its own fields and those of its kind: each within its range.
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         for (axis, &v) in self.anchor.iter().enumerate() {
@@ -228,6 +363,7 @@ impl Joint {
                 axis,
                 limits_deg,
                 motor,
+                actuator,
             }) => {
                 check_axis(ctx, "joint.axis", *axis)?;
                 if let Some(limits) = limits_deg {
@@ -268,9 +404,79 @@ impl Joint {
                         ));
                     }
                 }
+                if let (Some(motor), Some(actuator)) = (motor, actuator) {
+                    return Err(ctx.invalid(
+                        "joint.actuator",
+                        match actuator.accel_dps2 {
+                            Some(accel) => format!(
+                                "{{\"speed_dps\": {}, \"max_torque_nm\": {}, \"accel_dps2\": {}}}",
+                                actuator.speed_dps, actuator.max_torque_nm, accel
+                            ),
+                            None => format!(
+                                "{{\"speed_dps\": {}, \"max_torque_nm\": {}}}",
+                                actuator.speed_dps, actuator.max_torque_nm
+                            ),
+                        },
+                        format!(
+                            "this hinge has a `motor` ({} degrees per second, at most {} \
+                             newton-metres), and a hinge has one drive: leave `actuator` out, or \
+                             set `motor` to null",
+                            motor.target_dps, motor.max_torque_nm
+                        ),
+                    ));
+                }
+                if let Some(actuator) = actuator {
+                    ctx.positive(
+                        "joint.actuator.speed_dps",
+                        actuator.speed_dps,
+                        " degrees per second",
+                    )?;
+                    if actuator.speed_dps > JOINT_MOTOR_SPEED_MAX_DPS {
+                        return Err(ctx.invalid(
+                            "joint.actuator.speed_dps",
+                            actuator.speed_dps,
+                            format!(
+                                "it must be at most {JOINT_MOTOR_SPEED_MAX_DPS} degrees per second"
+                            ),
+                        ));
+                    }
+                    ctx.positive(
+                        "joint.actuator.max_torque_nm",
+                        actuator.max_torque_nm,
+                        " newton-metres",
+                    )?;
+                    if actuator.max_torque_nm > JOINT_MOTOR_TORQUE_MAX_NM {
+                        return Err(ctx.invalid(
+                            "joint.actuator.max_torque_nm",
+                            actuator.max_torque_nm,
+                            format!("it must be at most {JOINT_MOTOR_TORQUE_MAX_NM} newton-metres"),
+                        ));
+                    }
+                    if let Some(accel) = actuator.accel_dps2 {
+                        ctx.positive(
+                            "joint.actuator.accel_dps2",
+                            accel,
+                            " degrees per second squared",
+                        )?;
+                        if accel > JOINT_ACTUATOR_ACCEL_MAX_DPS2 {
+                            return Err(ctx.invalid(
+                                "joint.actuator.accel_dps2",
+                                accel,
+                                format!(
+                                    "it must be at most {JOINT_ACTUATOR_ACCEL_MAX_DPS2} degrees per \
+                                     second squared"
+                                ),
+                            ));
+                        }
+                    }
+                }
                 Ok(())
             }
-            JointKind::Prismatic(Prismatic { axis, limits_m }) => {
+            JointKind::Prismatic(Prismatic {
+                axis,
+                limits_m,
+                actuator,
+            }) => {
                 check_axis(ctx, "joint.axis", *axis)?;
                 if let Some(limits) = limits_m {
                     check_pair(
@@ -281,6 +487,44 @@ impl Joint {
                         MAX_COORDINATE_M,
                         " metres",
                     )?;
+                }
+                if let Some(actuator) = actuator {
+                    ctx.range(
+                        "joint.actuator.speed_mps",
+                        actuator.speed_mps,
+                        f64::NEG_INFINITY,
+                        JOINT_ACTUATOR_SPEED_MAX_MPS,
+                        " metres per second",
+                    )?;
+                    ctx.positive(
+                        "joint.actuator.max_force_n",
+                        actuator.max_force_n,
+                        " newtons",
+                    )?;
+                    if actuator.max_force_n > JOINT_ACTUATOR_FORCE_MAX_N {
+                        return Err(ctx.invalid(
+                            "joint.actuator.max_force_n",
+                            actuator.max_force_n,
+                            format!("it must be at most {JOINT_ACTUATOR_FORCE_MAX_N} newtons"),
+                        ));
+                    }
+                    if let Some(accel) = actuator.accel_mps2 {
+                        ctx.positive(
+                            "joint.actuator.accel_mps2",
+                            accel,
+                            " metres per second squared",
+                        )?;
+                        if accel > JOINT_ACTUATOR_ACCEL_MAX_MPS2 {
+                            return Err(ctx.invalid(
+                                "joint.actuator.accel_mps2",
+                                accel,
+                                format!(
+                                    "it must be at most {JOINT_ACTUATOR_ACCEL_MAX_MPS2} metres per \
+                                     second squared"
+                                ),
+                            ));
+                        }
+                    }
                 }
                 Ok(())
             }

@@ -190,6 +190,7 @@ pub mod text;
 pub mod throw;
 mod tilemap;
 pub mod tiles;
+mod tool;
 mod transfer;
 pub mod treatment;
 pub mod trimesh;
@@ -356,14 +357,16 @@ pub use sculpt::{
 };
 pub use sides::{DEFAULT_RELATION, Relation, SIDE_TAG_PREFIX, Sides};
 pub use sky::Date;
-pub use soil::{Amount, Footprint, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take};
+pub use soil::{
+    Amount, Footprint, LooseSoil, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take, loose_share,
+};
 pub use sound::{Footsteps, Sound};
 pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};
 pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use stock::{Landed, STOCK_COPY_MAX_ENTITIES, Taken};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
-pub use surface::{RAIN_GRIP_LOSS, SoftGround, Surface};
+pub use surface::{RAIN_GRIP_LOSS, SoftGround, SoftGroundEntry, Surface};
 pub use sway::Sway;
 pub use swim::{SWIM_BREATH_DEFAULT_S, SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};
@@ -373,6 +376,7 @@ pub use text::{Still, Text};
 pub use throw::Throw;
 pub use tilemap::{EMPTY_TILE, TileMap, TilePlane};
 pub use tiles::CachedBuild;
+pub use tool::{Tool, ToolKind};
 pub use transfer::{
     Applied, Found, ItemThrow, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport,
     REACH_DEFAULT_M, REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind,
@@ -386,8 +390,8 @@ pub use trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 pub use vault::Vault;
 pub use vehicle::{
     AntiRollBar, ArmourFaces, SEAT_CUSHION_MAX_M, SEAT_FIT_REACH_M, SEAT_HIPS_SHARE, SEAT_ROLES,
-    Seat, SeatFit, SeatPosture, SeatTaken, Steering, TorqueAtHealth, Vehicle, VehicleZone, Wheel,
-    ZoneBox, seated_eye_rise,
+    Seat, SeatControl, SeatFit, SeatPosture, SeatTaken, Steering, TorqueAtHealth, Vehicle,
+    VehicleZone, Wheel, ZoneBox, seated_eye_rise,
 };
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};

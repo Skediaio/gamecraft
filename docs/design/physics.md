@@ -894,6 +894,237 @@ measures and carries. Angles in degrees at the commands, radians in the adapter.
   zero where the bodies then stand. A document-level reference pose (or writing the derived
   frames into the document at `sim.stop {keep}`) is a decision for the orchestrator.
 
+### Actuators (2026-12-20)
+
+An actuator is a joint driven toward a target by input, as a hydraulic cylinder or a slewing
+ring is driven: the boom, the stick and the bucket of an excavator, the arms and the tilt of a
+wheel loader's bucket, the bed of a tipper, the blade of a dozer. It is optional data of the
+joint it is on (`joint.add` and `joint.set`): a hinge's `actuator {speed_dps, max_torque_nm,
+accel_dps2?}`, a slider's `{speed_mps, max_force_n, accel_mps2?}`. A joint without one is as it
+was, and a world without
+one hashes as it did. Not with a `motor`: a hinge has one drive, a motor that turns toward a
+speed of the document or an actuator that goes where input sends it.
+
+- **What it does.** It moves toward its target on a ramp, at its speed once there, no faster;
+  it slows down on a ramp too, so nothing lying loose on what it drives is started or stopped
+  in a tick (2026-12-21, `docs/decisions.md`); it pushes with at most its torque (force); it
+  holds its target under a load that takes less, and yields under one that takes more: it is
+  then *stalled*. The range is the joint's `limits_deg` (`limits_m`):
+  the target is brought within them and the joint stops at them, as any hinge's does.
+- **How.** Each tick, before the physics steps, the simulation works out the speed that closes
+  on what is left of the way in a tenth of a second, `(target - position) / (6 dt)`, clamped
+  to the actuator's speed: the last three degrees (at 30 degrees a second) are run on a
+  curve, so it arrives without swinging past and back, which a load near its limit would
+  make of a stop asked in one tick. And no more than it can stop from: from speed *v* it needs
+  *v*² / (2 *a*) of the way for an acceleration *a* it can hold, a fifth held in reserve
+  (`BRAKE_MARGIN`). What it can hold is its ramp's acceleration, or less once it showed less
+  at its limit: at its limit while it changes its speed toward its target (coming up to
+  speed, or slowing down), the change it managed is kept, half the last step's and half what
+  was kept, never taken under its speed in two seconds (a floor that only keeps a joint from
+  being asked a crawl). A slewing ring of 1000 N·m under a long arm comes up to its speed
+  over a second and, gravity helping it none, needs as long to stop: asked the curve alone it
+  swung 9 degrees past its target and rang (measured 2026-12-20); it is now asked to slow
+  down in time and never passes its target by half a degree. **The ramp.** The speed asked of
+  the joint then moves from the last one asked by at most the actuator's acceleration over a
+  tick, up and down alike: `accel_dps2` (`accel_mps2`) of the joint, or twice its speed when
+  the joint gives none (`ACTUATOR_RAMP_S`: half a second to it). Before the ramp the command
+  was a step and the motor gave its whole torque until the joint was within a creep of it, so
+  a 100 kg bucket was at full speed in a tick and a crate on it was thrown when the arm's
+  joints were ordered together (the `hydraulics` scene, 2026-12-20); two joints with the same
+  speed and acceleration ordered together now move alike from the first tick, and a bucket
+  counter-rotating against its boom stays level. The library's motor is force-based on the joint's axis
+  with that speed as its target and the actuator's limit as its maximum; its damping is the
+  limit over a *creep speed* (half a degree a second for a hinge, a millimetre a second for a
+  slider), so it gives its whole torque at that much speed error. The motor is a spring on the
+  speed error with a finite gain (about a hundred times the inertia it drives, in newton-metres
+  per radian per second), so under a load the joint trails the speed it is asked by the load
+  over that gain: about 4 degrees a second of 30 under half the limit. The simulation measures
+  that droop each tick (what was asked, less what moved) and adds its running estimate to
+  every speed it asks from then on, so the actuator moves at its speed and rests at its target
+  whatever it carries; stalled, nothing can be told and the estimate drains. At the target the
+  speed asked is the droop alone, and the motor carries the load without saturating (the drift
+  oracle: less than 0.1 degree in 3 s under 43 % of the limit); above the limit the motor
+  saturates and the load has its way. `stalled` is read once it has pushed at its limit for 15
+  ticks in a row (a quarter of a second) without gaining a creep's worth on its target: a
+  heavy swing that is still coming up to speed under all it has comes closer every tick and
+  is not stalled (a boom of the sim's tests with 5000 N·m under its 4414 comes up to speed at
+  its limit for half a second, slower than its ramp, and is not stalled); a jib that yields
+  under its load is. The joint is asked again whenever the ramp carried the speed asked, and
+  else only when it changes by more than a quarter of the creep speed, so a joint at rest is
+  left alone and its bodies may sleep (a ramp slower than that band would never move: the
+  joint was told only outside the band, and stayed where it was; found 2026-12-21 with a ramp
+  of 6 degrees a second squared).
+- **What drives it.** Two ways, summed and clamped to -1 to 1. (1) `sim.input` by the id of the
+  body the actuator hangs from: `axes: {<actuator>: -1..1}`, held, moves the target at the
+  actuator's speed every tick; `targets: {<actuator>: deg | m}` sends it there now, within the
+  joint's limits (outside them is refused, the limits named). (2) A seat's `controls:
+  [{actuator, axis}]`: the value of the occupant's action `axis` (`actions` of its `sim.input`,
+  a pack's declared action; `docs/design/controls.md`, *A pack's own actions*) moves that
+  actuator's target at its speed every tick. So a player binds keys to the actions and drives
+  the boom from the seat, and an agent drives the same vehicle with `axes` and `targets`. In a
+  session of peers an input is a record a character carries: `axes` and `targets` are refused
+  there, and the seats' `controls` go through the driver's record.
+- **What it hangs from.** The body at the top of the chain of joints that hold the actuator's
+  entity (`World::actuator_head`): the bucket hangs from the stick, the stick from the boom,
+  the boom from the slew, the slew from the undercarriage, and all are driven by the id of the
+  undercarriage. A chain
+  is at most 32 joints long and may not loop. A seat's `controls` may only name actuators that
+  hang from the seat's own vehicle, and only while the vehicle is jointed below nothing (the
+  check is the world's, at every change).
+- **Take-over.** An actuator is made when the simulation first sees its joint: its target is 0
+  from the pose the joint was made at, or the end of its limits nearest that. It is kept from
+  one take-over to the next while the joint keeps its actuator, going where it was going; a
+  joint that loses it forgets its target and its axes; `joint.set` that keeps the actuator
+  keeps the target. The axes of a body are kept while their actuators are.
+- **The hash.** What an actuator keeps (its target, the speed last asked, its droop estimate,
+  its stall count, what it showed of its braking) is in the state hash under a mark of its
+  own, written only while there is one, and the axes only
+  while any is on: every pinned hash of a world without actuators stayed. The load it pushes
+  with is not hashed: it follows from the poses and the targets, which are.
+- **What is read back.** `joint.inspect` (`actuator`, null without one), `vehicle.inspect`
+  (`actuators`: every one below the vehicle, in id order) and `sim.state` (`actuators`: those
+  that hang from a body that is no vehicle): `{kind, position, target, speed, accel, limit,
+  load, axis, stalled}` in the kind's units (degrees and newton-metres, metres and newtons;
+  `accel` the acceleration it ramps at, its own or twice its speed). The
+  `load` is the motor's impulse in the last substep over that substep, positive the way a
+  positive speed turns or slides: what it carries when it holds still, its limit when stalled.
+  The `axis` is what the body was last given with `sim.input`; what seats add is in the
+  occupant's input, which `sim.state` lists.
+- **What hangs together weighs together.** `body.assembly {entity}` (the `assembly` of
+  `vehicle.inspect` too) is the body with every body jointed below it and what it carries, as
+  the last step left them: `parts` (the
+  head, then the rest in id order), their `mass_kg` and `centre_of_mass`, and `carried`, the
+  dynamic bodies a part pushes up with at least a third of its push on them (more than a ramp
+  of 20 degrees) that move with the part (within 0.5 m/s). A crate in a raised bucket is
+  carried; a crate the bucket rests on is not. A vehicle's centre of mass follows its tools,
+  which is what tips a loader with a full bucket back onto its heels.
+- **Oracles.** `gamecraft-sim`'s unit tests: a boom free of load reaches 30 degrees at 30
+  degrees a second in the closed form (a second, less the start), never faster (half a degree a
+  tick); the same boom under its weight (981 N·m) holds 30 degrees with 2000 N·m (drift under
+  0.1 degree in 3 s, carrying 850 N·m, not at its limit), stalls under the same load with 500
+  N·m (pushing with its limit, never rising), stops at its limits; a slider lifts 100 kg with
+  2000 N and stalls with 500 N. `gamecraft-sim`'s `tests/it/actuators.rs`: a 300 kg boom on an
+  undercarriage ramps to its 30 degrees a second in half a second (a sixth of a degree in its
+  tenth tick, a quarter in its fifteenth, 7.5 degrees of the way in its thirtieth where a
+  step start covers 15), with an acceleration of its own ramps at it, and reaches 40 degrees
+  within half a degree in the closed form and the arrival (98 to 114 ticks: 30 of ramp, 46
+  at its speed, 37 of slowing down), settles within a tenth of a degree a quarter of a
+  second later and carries its load there; a stalled one is said so 15 ticks on and recovers
+  when given its torque back, and one that comes up to speed at its limit is never said so;
+  a slewing ring of 1000 N·m
+  under a boom, ordered round 60 degrees, is never more than half a degree past its target
+  and is within half a degree of it in 120 to 260 ticks, where the curve alone took it 9
+  degrees past;
+  an axis moves the target at the speed and it is kept where it is let go; a chain hangs from
+  its top; a take-over keeps and forgets; the hash, the refusals by name, a seat's controls
+  through its occupant's actions, and the assembly's weights. `gamecraft-engine`'s
+  `tests/it/actuators.rs`: the same through the commands. The dumper of
+  `gamecraft-wasmcheck`'s `hydraulics` scene tips a crate out at `tan phi = mu`, and states
+  the slope that would tip the dumper backwards from its centre of mass before the bed rises
+  and with it up: the raised, loaded bed brings it down by more than half a degree. The
+  excavator of that scene (ring, boom, stick and bucket, each pin 5 cm inside the end of the
+  part it hangs from, so the boxes meet in every pose) swings its arm round by the ring and
+  lifts its crate in three stages, the boom and the bucket ordered together and then the
+  stick and the bucket: the bucket's tilt in the world, the sum of the arm's three joint
+  angles read every tick, is at most 0.7 degrees while the boom rises and 0.5 while the stick
+  comes in (2.8 for a moment as the arm wakes at the ring's start, back within a second),
+  and `body.assembly` carries the crate through all three. Before the ramp the same orders
+  threw the crate (2026-12-20).
+- **Open.** A kept world's actuators start again at 0 where the bodies then stand (as every
+  joint's zero pose is not in the document). The soil a tool on an actuator's body meets is
+  *Tools on bodies* below (2026-12-21), with what was found there about a hinge under a load
+  near its limit. And a limitation of the library's
+  motors, the document's `motor` as much as an actuator: the motor counts the two bodies of
+  its own joint only, so a body that carries a heavier one *bolted* to it behind a second
+  (fixed) joint does not come up to speed: a 150 kg arm with a 400 kg blade bolted to its
+  end stands still under 20 000 N·m, the motor unsaturated (measured 2026-12-20,
+  `gamecraft-sim`'s physics tests, the dozer of the `hydraulics` scene before its blade was
+  welded into its arm). Weld the pair into one body, or hang the load on a hinge, as a real
+  bucket or shovel hangs; whether the solver can count what is bolted behind a joint is the
+  library's question (`docs/decisions.md`).
+
+### Tools on bodies (2026-12-21)
+
+A tool is a cutting edge on a rigid body (`docs/design/soil.md`, *Tools*: the component, the
+commands and the oracles). This is the physics of it, `gamecraft-sim`'s `tools`, which runs
+each tick before the physics steps, after the actuators are told their speeds and before the
+bodies are stepped.
+
+- **Who moves the edge.** The edge is a segment of the body, so it moves as the body does;
+  what decides whether it digs is *who* moves it, and that is read from the chain of joints
+  the body hangs from (`World::actuator_head`, at most 32 links), not from the solver's
+  velocities alone: (1) while a drive of the chain goes somewhere (an actuator with an axis,
+  or with a target further than half a degree or 5 mm from where its joint is, or a motor;
+  on the first tick of an order, when its speed is still zero, the sign of the way to its
+  target), the edge goes the way the drives send it together, each drive's commanded speed
+  through its joint's kinematics (a hinge's turn of the edge about its axis through its
+  anchor, a slider's axis); (2) else, when the body the chain ends at (the head:
+  a machine driving, a falling body) accounts for more than a tenth of the edge's measured
+  speed, it goes as that body does; (3) else, in a chain drives hold, it stands still: what
+  the solver reads of such a chain's speed is its settling (a boom gives a few millimetres
+  under a load), and taken for a way it finds capacity the chain has not (found 2026-12-21:
+  a bucket at rest under a boom was held by its own settling and the boom, told to hold, sank
+  until its edge had dug 20 cm). A chain without a drive goes as it is carried or as it
+  falls, by what is measured.
+- **The resistance** is the soil's `cut_resistance_mpa` over the edge's length by the depth of
+  the edge below the ground, read along the edge and on a line one cell beyond the face (the
+  ground the face is about to reach); loose soil on the way counts for a sixth, for it is
+  broken already.
+- **The capacity** is what the chain can push with along the way, read from the drives'
+  limits and the chain's kinematics: for every actuated joint, its torque (force) limit over
+  the moment arm with which a unit of its own motion moves the edge's midpoint along the way,
+  and together: a drive going somewhere pushes along the way only when its own motion is,
+  and one holding its place with all it has (the least of them held a bucket at the end of
+  its curl by 9 kN with a stick that could push with 140, and both, told to hold, stayed
+  stalled for good). Not the joint's impulse and not a contact impulse: a cutting edge
+  has no contact once the ground ahead of it is cut, and a joint's impulse says what the
+  load *was*, not what the drive *can* hold. So the cut is decided by the drive's limit,
+  whatever it gives this tick.
+- **Cut or hold.** Within the capacity the way is cut and the body's collider meets ground
+  already lowered to the edge. Above it nothing is cut, every actuated joint that moves the
+  edge along the way is told to hold (its motor's target 0, its commanded speed 0, so the
+  actuator's controller does not drive it on), and the tool is *stalled* after a quarter of a
+  second. **The ground's push is not put on the body** when its chain's drives move it: they
+  are told to hold or to go on. A steady force on a joint driven to a speed is not taken well
+  by the solver's velocity motors: a push of nine tenths of a slider's limit against a 50 kg
+  body on it (450 kN of 500 kN) drove the body *forward* at 7 m/s, the motor reading exactly
+  the push (measured 2026-12-21); a tenth under the limit, an equilibrium nothing holds, made
+  the edge creep back and forth. Gravity's own kick is 0.04 m/s a substep on any body and is
+  taken; 37 m/s is not. A chain no drive moves along the way is pushed back with the
+  resistance, or what stops the chain in a tick from its speed (at least 1 m/s when it stands
+  on a free slider), whichever is less: a blade that falls into the ground is stopped by its
+  momentum, a blade carried by a machine loads the machine.
+- **The load's mass** is an additional mass on the body (`Physics::weigh`, the library's
+  `set_additional_mass`, which scales the inertia with it): the assembly is heavier by it and
+  a joint above carries it (a hinge reads a hanging bucket's load to the newton-metre while
+  it holds). It is set at every take-over for a body whose document gives it a load, and
+  every tick a tool's load changes; a body that carries nothing is never touched (set to 0
+  on every body at a take-over, it moved the pins of `bodies-600-ticks`: the library makes
+  a body's mass properties whole again, and a world of bodies that roll is not bit for bit
+  the same after it). A force at a point over one step is `Physics::push_at` (the push back above).
+- **The hash.** What each tool keeps and the soil layer are hashed under a mark of the
+  tool's own, only while there is one.
+- **Found on the way, and open** (for the actuators' owner; all with a boom of 300 kg hinged
+  to the world at one end, its actuator's limit 40 000 N·m): a slow actuator, 2 degrees a
+  second, rests 2.09 degrees below its start under the boom's own weight, and a quick one, 30
+  degrees a second as the tests' actuators are, at 0.00; at rest a hinge reads its load exactly
+  up to some way under its limit (a bucket of 420 kg at 2 m: 11 181 N·m read, 11 183 looked
+  for) and above it (640 kg: 17 462) the boom sinks to -4.42 degrees whatever the load, the
+  island sleeps there and the reading is worth little (-5607). So a boom that holds a bucket
+  digging under it takes the bucket down when the load grows past that share, and the bucket
+  digs deeper as it goes; the tests keep a boom's load under it. A box of a jointed chain
+  resting *exactly on* the terrain surface is not held still in the solver's first ticks (a
+  bucket on a slider under a boom's end was 1.68 m away after one tick, the same with its box
+  5 cm under the surface); the same box 5 cm up is (a world-anchored slider on the same box
+  is, buried or not). The excavator's bucket hangs clear of the ground it cuts by the length
+  of its teeth. A stick ordered in under a laden bucket swings up to 25 degrees past its
+  target and, with the boom, creeps 7 degrees short on its own (a motor counts only its own
+  joint's two bodies). At the end of a curl a bucket's hinge met the friction of its edge
+  scraping the floor it had just cut: the actuator's droop estimate grew and it swung 2
+  degrees past its target (hence the clearance a moving tool cuts under what is in the
+  ground). A boom told to lift a bucket that is held in the ground must not be told to hold
+  with it: a drive pulling back along the way is left going.
+
 ### Vehicles (2026-12-05; the wheel model of step 1, 2026-12-04)
 
 A vehicle is a component on an entity with a `body`, document data like the joint:
@@ -1802,26 +2033,35 @@ what broke had, and a trigger's `target` matches the id or that name, never a ta
 document's validation refuses one, saying why). The events are not state: they are found the
 same way on every target and no pinned hash moved.
 
-**A round meets the trunk of a plant with `health` (2026-12-20).** The trunk a felling makes a
-body of is also what a round stops at, for as long as the tree stands: the projectile's cast
-(`gamecraft-sim/src/combat.rs`, `impact`) gives a standing plant that has a `health` component
-its trunk column, the one `query.raycast` reports with `plants: true` (`trunk_of`: the
-species' trunk radius and crown base, by growth and scale), and nothing of any other plant. So
-a tree is shot down by sustained fire. Each round the trunk stops is a `hit` against the
-plant, by the rule of every hit (its energy times `damage_per_joule`, less `armor`, off the
-`health`), with no material and no depth, as in the ground; the round that brings the health to
-0 fells the tree on its own tick, the way the round was going, and says `plant_felled` with the
-shooter as `who`, after that round's `hit` and the `down` any entity brought to no health
-says.
+**A round meets the trunk of every standing tree (2026-12-20 for a plant with `health`; every
+tree since 2026-12-21).** The trunk a felling makes a body of is also what a round stops at,
+for as long as the tree stands: the projectile's cast (`gamecraft-sim/src/combat.rs`, `impact`)
+gives every standing plant that has a trunk of its own its trunk column, the one
+`query.raycast` reports with `plants: true` (`trunk_of`: the species' trunk radius and crown
+base, by growth and scale), health or no health, and nothing of any other plant. *Why:* a
+trunk is cover. Most engines and every realistic shooter stop a round at a tree's trunk, and
+Salvo's rule is realism first (`decisions.md`, 2026-12-21). Each round the trunk stops is a
+`hit` against the plant, with no material and no depth, as in the ground. A plant with a
+`health` takes the hit by the rule of every hit (its energy times `damage_per_joule`, less
+`armor`, off the `health`), and the round that brings the health to 0 fells the tree on its own
+tick, the way the round was going, and says `plant_felled` with the shooter as `who`, after
+that round's `hit` and the `down` any entity brought to no health says: so a tree is shot down
+by sustained fire where a pack gives it a health. A plant without `health` (every tree of every
+example) takes the hit and is not damaged: the `hit` is all that is said, the tree stands, and
+nothing is queued for it (`Sim::at_stake` notes only what has a `health`). What a round still
+passes through: the crown above the trunk's top, a shrub, grass and a hedge (no trunk of their
+own), a plant of a species the simulation was not handed, and a felled tree, whose stump is hit
+as its `shape` and whose trunk as the body it became. The rays of sight and hearing are not
+part of it: they pass through every plant as before, and what a crown takes from a line of
+sight is the vegetation's (`design/ballistics.md`, *Perception*).
 *Why a `hit` against the plant and no new kind of event:* while the tree stands its trunk is
 not an entity but a column derived from the plant's species and growth, and the trunk entity
 exists only once the felling made it; the engine does the same for a breakable (a round on the
 crate is a `hit` against the crate, then `entity_broken`), and one queue finds both
-(`Sim::at_stake`). *Why only a plant with `health`:* a plant opts in by its health. A round
-passes through every other plant as it always did (`decisions.md`, 2026-11-27), so no world
-without such a plant changes and no pinned hash moved: no example and no wasmcheck scene gives
-a plant a `health`. A tree is felled by sustained fire only where a pack gives it a health a
-round can use up: that is data, and needs no engine default.
+(`Sim::at_stake`). *The pins:* none moved and none was re-pinned: no scene of an example or of
+`gamecraft-wasmcheck` has a round that meets a trunk (the Skirmish playthrough's rounds cross
+no trunk, and Lantern fires none), which the run of 2026-12-21 checked by counting each
+scene's `hit` events on a plant (`decisions.md`, 2026-12-21).
 
 **Breaking.** A `breakable` component (`count` 1 to 64, default 8; `seed`, default 0;
 `material`, optional) on an entity with a `shape` that is a box, a sphere or a cylinder, never
@@ -1862,12 +2102,9 @@ damped is the bodies' velocities.
 
 **Open.** A trunk is a smooth cylinder between its release and its rest, without a crown's
 drag or a real trunk's taper; a breaking's pieces are cubes; the damage a tree takes before it
-falls is the `health` component a pack puts on it (no species gives one), which is also what
-makes its trunk stop a round (2026-12-20); and whether *every* trunk should stop a round,
-health or no health (cover behind trees, a realism a military sandbox wants), is for the
-developer: it reverses the decision of 2026-11-27 for projectiles and moves the Lantern and
-Skirmish golden hashes and the directed Skirmish journal, as 679db0e did. A trunk a round
-stops in names no material, so no round goes through it or bounces off it.
+falls is the `health` component a pack puts on it (no species gives one), while its trunk stops
+a round whatever its health (2026-12-21). A trunk a round stops in names no material, so no
+round goes through it or bounces off it.
 
 ### Performance and limits (2026-12-06)
 

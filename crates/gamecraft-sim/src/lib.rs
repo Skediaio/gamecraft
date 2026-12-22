@@ -246,7 +246,7 @@ use gamecraft_math::{
     DQuat, Orientation, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg, yaw_of,
 };
 use gamecraft_world::layers::{LayerMasks, LayerTable};
-use gamecraft_world::limits::MAX_COORDINATE_M;
+use gamecraft_world::limits::{MAX_COORDINATE_M, SOIL_COMPACT_MIN_SETTLE_M};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Deformation, Entity, EntityId, Factors, FireMode, Ground, HeightField, Launcher, LinkKind,
@@ -259,6 +259,7 @@ use crate::bleed::Bleeding;
 use crate::physics::{MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, TERRAIN_FRICTION};
 use crate::treat::Treatment;
 pub mod actions;
+pub mod actuators;
 pub mod ai;
 pub mod aim;
 pub mod avoid;
@@ -274,6 +275,7 @@ pub mod clips;
 mod clock;
 mod colliders;
 pub mod combat;
+pub mod compaction;
 pub mod cover;
 mod decompose;
 mod dive;
@@ -316,6 +318,7 @@ pub mod sway;
 pub mod tasks;
 pub mod teams;
 pub mod throw;
+pub mod tools;
 mod transfer;
 pub mod treat;
 pub mod vault;
@@ -330,6 +333,10 @@ pub mod wear;
 mod wetness;
 pub mod zones;
 
+pub use actuators::{
+    ActuatorRead, Assembly, CARRIED_SPEED_MAX_MPS, CARRIED_UP_MIN, HASH_MARK_ACTUATOR_AXES,
+    HASH_MARK_ACTUATORS, STALL_TICKS,
+};
 pub use ai::{Ai, CoverPhase, InCover, Knowledge};
 pub use ballistics::{
     Medium, WATER_DENSITY_KG_M3, WATER_RICOCHET_DEG, WATER_RICOCHET_TURN, WATER_SPENT_MPS,
@@ -348,6 +355,10 @@ pub use clips::{
 };
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use compaction::{
+    Compaction, CompactionWork, HASH_MARK_COMPACTION,
+    WRITE_EVERY_TICKS as COMPACTION_WRITE_EVERY_TICKS,
+};
 pub use dive::{
     BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, DROWNED_FLOAT_DEPTH_M,
     Diving,
@@ -383,8 +394,8 @@ pub use mounts::{HASH_MARK_MOUNTS, MountAim, MountAt, MountState};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
-    AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse, JointSpec,
-    JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape, Strike, Touch,
+    Actuator, AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse,
+    JointSpec, JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape, Strike, Touch,
     VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
     pedals,
 };
@@ -410,6 +421,7 @@ pub use throw::{
     HOLD_LOWEST_M, Held, LET_GO_AHEAD_M, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after,
     charge_ticks, direction, hand_point,
 };
+pub use tools::{TOOL_CUT_CLEARANCE_M, TOOL_DUMP_TICKS, ToolRead};
 pub use treat::{
     DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatPhase, TreatSite, Treating,
 };
@@ -1449,6 +1461,11 @@ pub struct Sim {
     /// the document only by [`Sim::into_world`]. Made from the document's cells when the
     /// simulation starts, kept as it is by a take-over between ticks.
     runoff: runoff::Runoff,
+    /// The loose soil the wheels packed since the document's soil layer was last written
+    /// ([`compaction`]): per sample how deep the ruts reached, written into the layer at
+    /// [`COMPACTION_WRITE_EVERY_TICKS`] where it settles the ground enough. State of the
+    /// running world, hashed with it; let go when the layer changes under it.
+    compaction: Compaction,
     tick: u64,
     bodies: BTreeMap<EntityId, Body>,
     inputs: BTreeMap<EntityId, Input>,
@@ -1461,9 +1478,9 @@ pub struct Sim {
     index: SpatialIndex,
     /// The plant species the engine handed over ([`Sim::set_plant_species`]): what the index
     /// holds the plants by, the crowns that hide a character ([`vegetation`]) and the trunk a
-    /// round meets of a standing plant with a `health` component (`combat::trunk_with_health`);
-    /// empty for a simulation on its own, which then sees through every plant and shoots
-    /// through it.
+    /// round meets of a standing plant that has one, health or no health
+    /// (`combat::standing_trunk`]); empty for a simulation on its own, which then sees through
+    /// every plant and shoots through it.
     plants: Arc<BTreeMap<String, PlantSpecies>>,
     /// The water areas of `world`, derived by [`Sim::replace_world`] ([`water`]).
     water: water::Waters,
@@ -1801,6 +1818,20 @@ pub struct Sim {
     /// read by every tick's step, kept from one take-over to the next while the entity is
     /// still a vehicle.
     vehicle_inputs: BTreeMap<EntityId, VehicleInput>,
+    /// What each actuator of the running world keeps ([`actuators`]'s module docs): where it is
+    /// going and how long it has pushed at its limit, by entity, kept from one take-over to
+    /// the next while the joint still has one.
+    actuators: BTreeMap<EntityId, actuators::Kept>,
+    /// The axes the actuators were given by the body they hang from
+    /// ([`Sim::set_actuator_axes`]), by actuator, those that are on: read by every tick's
+    /// step, kept from one take-over to the next while the joint still has its actuator.
+    actuator_axes: BTreeMap<EntityId, f64>,
+    /// The entities with a tool on a body, in id order ([`Sim::sync_tools`]).
+    tool_ids: Vec<EntityId>,
+    /// What each tool of the running world keeps ([`tools`]'s module docs): how long the
+    /// ground held it, its way and what it lets go, by entity, kept from one take-over to
+    /// the next while the entity still has its tool.
+    tools: BTreeMap<EntityId, tools::Kept>,
     /// The presses of the three driver's buttons made between two ticks, by sender (a
     /// vehicle or a seated driver): a button that turned on as its stored input was replaced
     /// reaches the next tick whole, even when the input is replaced again, off, before a tick
@@ -2019,6 +2050,7 @@ impl Sim {
             ruts: Ruts::EMPTY,
             ruts_view: None,
             runoff: Runoff::empty(),
+            compaction: Compaction::new(),
             tick: 0,
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
@@ -2134,6 +2166,10 @@ impl Sim {
             joints: Vec::new(),
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
+            actuators: BTreeMap::new(),
+            actuator_axes: BTreeMap::new(),
+            tool_ids: Vec::new(),
+            tools: BTreeMap::new(),
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
@@ -2190,6 +2226,10 @@ impl Sim {
     /// run leaves in a seat gets `character.seated {vehicle, seat}`, the seat by its id, the
     /// characters in id order, and no character the run leaves on foot has the field.
     pub fn into_world(mut self) -> World {
+        if let Some(world) = self.compacted_world(0.0) {
+            self.world = world;
+        }
+        self.compaction.clear();
         self.world.deformation = self.ruts.document(self.tick);
         let Sim { physics, world, .. } = &mut self;
         for (id, damage, cards) in physics.with_zones() {
@@ -2225,6 +2265,60 @@ impl Sim {
                     seat: id,
                 });
             }
+        }
+    }
+
+    /// What the wheels packed and the document does not say yet: the ruts that reached the
+    /// loose soil since the soil layer was written, per sample ([`compaction`]).
+    pub fn compaction(&self) -> &Compaction {
+        &self.compaction
+    }
+
+    /// How deep the wheels' ruts reached at sample `at` of the terrain since the soil layer
+    /// was written there, metres; 0 where none did or it is written. A wheel that comes now
+    /// finds the sample as if it were written.
+    pub fn unwritten_at(&self, at: [u32; 2]) -> f64 {
+        self.compaction.depth_at(at)
+    }
+
+    /// The running world with the ruts' compaction written into its soil layer where it
+    /// settles the ground by at least `min_settle_m`, and the notes written taken out; the
+    /// world as it is when nothing is. What a write inside a tick and [`Sim::into_world`]
+    /// both use; the latter writes all of it, so a document a run ends on keeps everything
+    /// its wheels packed.
+    fn compacted_world(&mut self, min_settle_m: f64) -> Option<World> {
+        let field = self.heights.as_deref()?;
+        let layer = self.world.soil.as_ref().filter(|s| !s.is_empty())?;
+        let (after, _) = self.compaction.write(layer, min_settle_m, field)?;
+        let mut world = self.world.clone();
+        world.soil = (!after.is_empty()).then_some(after);
+        Some(world)
+    }
+
+    /// Writes the ruts' compaction into the document at the simulation's pace
+    /// ([`COMPACTION_WRITE_EVERY_TICKS`], and only where the ground settles by
+    /// [`gamecraft_world::limits::SOIL_COMPACT_MIN_SETTLE_M`]): a change of the running
+    /// world's soil layer as a `soil.take` is one, so the ground, its collider and the chunks
+    /// are rebuilt where the samples moved and nothing else is, and the notes that settled
+    /// too little to be written stay for the next one. A write the take-over refuses is said
+    /// in `problems` once and its notes are let go.
+    fn write_compaction(&mut self) {
+        if !self.tick.is_multiple_of(COMPACTION_WRITE_EVERY_TICKS) || self.compaction.is_empty() {
+            return;
+        }
+        let Some(world) = self.compacted_world(SOIL_COMPACT_MIN_SETTLE_M) else {
+            return;
+        };
+        // The take-over lets go of the notes when the layer changes under them; the ones it
+        // did not write are still true where they are (their samples did not move).
+        let rest = self.compaction.clone();
+        if let Err(why) = self.replace_world(world) {
+            self.problem(format!(
+                "the compaction of the wheels' ruts was not written into the soil layer: {why}"
+            ));
+            self.compaction.clear();
+        } else {
+            self.compaction = rest;
         }
     }
 
@@ -3929,9 +4023,10 @@ impl Sim {
     /// Hands over the plant library's species (by id: their mature size, where their leaves
     /// begin and how thick these are), so that the index also holds the plants, a query with
     /// `plants: true` finds them while playing, and the crowns hide a character from another
-    /// ([`vegetation`]). The index is built again. The rays of sight never hit plants, and
-    /// neither do rounds, but for the trunk of a standing plant with a `health` component
-    /// (`combat::trunk_with_health`, since 2026-12-20). What a character sees may
+    /// ([`vegetation`]). The index is built again. The rays of sight never hit plants; a round
+    /// stops at the trunk of every standing plant that has one, health or no health
+    /// (`combat::standing_trunk`; since 2026-12-20 for a plant with `health`, 2026-12-21 for
+    /// every tree). What a character sees may
     /// change from its next decision; nothing of the seeing is written into the state hash.
     pub fn set_plant_species(&mut self, plants: Arc<BTreeMap<String, PlantSpecies>>) {
         self.plants = plants;
@@ -6301,6 +6396,8 @@ impl Sim {
                 self.runoff
                     .step(&self.world, self.heights.as_deref(), self.water.areas());
             }
+            // What the wheels packed is written into the document at its pace.
+            self.write_compaction();
             self.detect(&ids);
             for kind in transfers {
                 self.push_event(tick, kind);
@@ -7586,6 +7683,11 @@ impl Sim {
         // whole take-over, a deformation, or (set where the solids are renewed) a `water`
         // that came, moved or left.
         let mut runoff_refresh = true;
+        // Notes of ruts are taken on the soil layer as it was: another layer, and they are
+        // let go (a command that moves ground under a rut decides what is there).
+        if world.soil != running.soil {
+            self.compaction.clear();
+        }
         // The doors: where each panel is on its swing is kept, and written where the panel
         // stands into the world taken over, before anything below reads it.
         self.sync_doors(
@@ -8296,7 +8398,10 @@ impl Sim {
         }
         let riders = self.place_character_colliders();
         self.carry_rigids();
+        self.drive_actuators();
+        self.step_tools();
         self.physics.step();
+        self.read_actuators();
         // What a driver seated in a vehicle asks of it adds itself to the vehicle's own input.
         let drivers = self.driver_inputs();
         let merged;
@@ -8332,6 +8437,7 @@ impl Sim {
             self.heights.as_deref(),
             &mut self.ruts,
             &self.runoff,
+            &mut self.compaction,
             self.tick,
         );
         // The tyres that ran out of air in the step: said once, in this tick.
@@ -8667,6 +8773,8 @@ impl Sim {
         self.sync_joints(before, touched);
         self.sync_fellings(touched);
         self.note_brought_down(touched);
+        self.keep_actuators();
+        self.sync_tools(touched);
         self.sync_vehicles(touched);
         self.keep_seats(before);
         self.keep_mounts(before);
@@ -9533,6 +9641,12 @@ impl Sim {
                 hasher.write_u64(HASH_MARK_RUTS);
                 self.ruts.write_hash(&mut hasher);
             }
+            // What the wheels packed and the document does not say yet, only while there is
+            // any: a world on firm ground, or one whose wheels wrote all, hashes as before.
+            if !self.compaction.is_empty() {
+                hasher.write_u64(HASH_MARK_COMPACTION);
+                self.compaction.write_hash(&mut hasher);
+            }
         }
         // The water on the ground, under a mark of its own, only while it holds any: a
         // world without water on the ground hashes as before.
@@ -9658,6 +9772,8 @@ impl Sim {
         self.hash_rhythms(&mut hasher);
         self.hash_lamps(&mut hasher);
         self.hash_mounts(&mut hasher);
+        self.hash_actuators(&mut hasher);
+        self.hash_tools(&mut hasher);
         self.hash_weapons(&mut hasher);
         self.hash_kits(&mut hasher);
         self.hash_limbs(&mut hasher);
@@ -11138,10 +11254,16 @@ fn joint_spec(joint: &gamecraft_world::Joint) -> JointSpec {
             axis: revolute.axis,
             limits: limits(revolute.limits_deg),
             motor: revolute.motor.as_ref().map(motor),
+            actuator: revolute
+                .actuator
+                .map(|actuator| Actuator::rotary(actuator.max_torque_nm)),
         },
         JointKind::Prismatic(prismatic) => Link::Prismatic {
             axis: prismatic.axis,
             limits: prismatic.limits_m,
+            actuator: prismatic
+                .actuator
+                .map(|actuator| Actuator::linear(actuator.max_force_n)),
         },
         JointKind::Spherical(spherical) => Link::Spherical {
             axis: spherical.axis.unwrap_or([0.0, 1.0, 0.0]),

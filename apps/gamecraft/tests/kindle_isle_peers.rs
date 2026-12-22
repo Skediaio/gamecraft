@@ -12,7 +12,8 @@
 //! and the start menu does not come back; each window plays the character its seat plays (the
 //! first by id would be the other player's for seat 1); the relay knows each peer by the name
 //! typed in its field; once both said hello the relay starts the session, both step the same
-//! ticks, and the round begins by the world's own rules (the judge's clock: `phase` 1) with
+//! ticks (not on the same frame: the session's pace lets a peer lead the other by a few
+//! ticks), and the round begins by the world's own rules (the judge's clock: `phase` 1) with
 //! nobody pressing Play. The relay there is bound in the test, told the project's document;
 //! the second test runs the relay the README names, `gamecraft-cli serve --relay --world
 //! examples/kindle-isle --net ADDR`, the folder both windows open: the host and the joiner
@@ -152,6 +153,81 @@ fn var(game: &Game, name: &str) -> Value {
 
 fn follows(game: &Game, name: &str) -> bool {
     matches!(&game.follows(), Follows::Character { name: followed, .. } if followed.as_str() == name)
+}
+
+/// The tick the world of the window `game` stands on.
+fn tick(game: &Game) -> u64 {
+    game.session().live().map_or(u64::MAX, |sim| sim.tick())
+}
+
+/// The state hash of the tick the world of the window `game` stands on.
+fn hash(game: &Game) -> String {
+    game.session().live().map_or_else(
+        || String::from("none"),
+        |sim| format!("{:016x}", sim.state_hash()),
+    )
+}
+
+/// The session's pace in ticks (`net.open {pace}`, 2 by default): a peer may stand that far
+/// ahead of another, as it takes the other to stand ([`frame_both_paced`]).
+fn pace(game: &mut Game) -> u64 {
+    let state = net_state(game);
+    state["pace_ticks"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no pace in net.state: {state}"))
+}
+
+/// The frames the peer that stands behind gets to reach the other's tick, and both to have
+/// that tick confirmed: a lead is the pace and the credit for a packet's travel, a few ticks.
+const SETTLE_FRAMES: u64 = 60;
+
+/// One frame of both windows at the relay, the relay pumped, with what the pace promises
+/// checked on the way. The ticks the two stand on are not promised to be one at a frame: the
+/// pace lets a peer lead the other by up to its ticks for as long as both step a tick a frame
+/// (`Rollback::pacing_for`: a frame steps nothing while this peer stands *more than* the pace
+/// ahead), and where it takes the other to stand is the other's packet and what it stepped
+/// since that packet travelled (`Rollback::stood`), so a packet that comes sooner than its
+/// foreruns leaves the other a tick further ahead than it stands. What is promised: a window
+/// that stepped a tick takes the other for no more than the pace behind it (before the other
+/// saw this one's clock, `seen`, no round trip is measured and the pace does not hold). Said
+/// back: how many ticks the one ahead stands ahead of the other.
+fn frame_both_paced(
+    host: &mut Game,
+    guest: &mut Game,
+    relay: &mut Relay,
+    now: &mut u64,
+    pace: u64,
+) -> u64 {
+    let (host_was, guest_was) = (tick(host), tick(guest));
+    *now += 1;
+    relay.pump(*now);
+    host.frame(DT);
+    guest.frame(DT);
+    for (who, game, was, other) in [
+        ("host", &mut *host, host_was, 1_usize),
+        ("guest", &mut *guest, guest_was, 0),
+    ] {
+        if tick(game) <= was {
+            continue;
+        }
+        let state = net_state(game);
+        let link = &state["links"][other];
+        // Before the other's packet said it saw this one's clock (`seen`) there is no round
+        // trip: the pace does not hold, and nothing is asked.
+        if !link["seen"].is_number() {
+            continue;
+        }
+        let Some(stood) = link["stood"].as_u64() else {
+            continue;
+        };
+        let lead = tick(game).saturating_sub(stood);
+        assert!(
+            lead <= pace,
+            "{who} stepped to tick {} with the other taken {lead} ticks behind, at tick {stood}: more than the pace {pace}. {state}",
+            tick(game)
+        );
+    }
+    tick(host).abs_diff(tick(guest))
 }
 
 #[test]
@@ -318,37 +394,91 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
         )
     });
     let _ = began;
+    // A second more, both framed alike, with the pace kept ([`frame_both_paced`]). The ticks
+    // the two stand on are not one at a given frame: until 2026-12-22 this compared them
+    // here, and on a slow runner, whose scheduler hands a packet over a frame late, they
+    // stood one apart (231 and 232), which the pace allows.
+    let pace = pace(&mut host);
+    let mut most_lead = 0;
     for _ in 0..120 {
-        now += 1;
-        relay.pump(now);
-        host.frame(DT);
-        guest.frame(DT);
+        most_lead = most_lead.max(frame_both_paced(
+            &mut host, &mut guest, &mut relay, &mut now, pace,
+        ));
     }
+    assert!(
+        tick(&host) > 120 && tick(&guest) > 120,
+        "both played on: host tick {}, guest tick {}",
+        tick(&host),
+        tick(&guest)
+    );
     assert_eq!(
         var(&host, "phase"),
         1.0,
         "the judge's clock began the round on the host"
     );
     assert_eq!(var(&guest, "phase"), 1.0, "and on the guest");
-    assert_eq!(
-        host.session().live().map(|sim| sim.tick()),
-        guest.session().live().map(|sim| sim.tick()),
-        "both peers are on the same tick"
-    );
-    assert!(host.session().live().is_some_and(|sim| sim.tick() > 120));
-    let state = host
-        .control(
-            &json!({"id": 1, "method": "engine.execute", "params": {"command": "net.state", "params": {}}})
-                .to_string(),
+    // Both stand on one tick with one hash: the one behind is framed on its own, the relay
+    // pumped, until it reaches the other. Framing both would not do it: each steps a tick a
+    // frame once the other is within the pace, and a lead stays.
+    let mut together = None;
+    for _ in 0..SETTLE_FRAMES {
+        if tick(&host) == tick(&guest) {
+            together = Some(tick(&host));
+            break;
+        }
+        now += 1;
+        relay.pump(now);
+        if tick(&host) < tick(&guest) {
+            host.frame(DT);
+        } else {
+            guest.frame(DT);
+        }
+    }
+    let together = together.unwrap_or_else(|| {
+        panic!(
+            "the peer behind did not reach the other in {SETTLE_FRAMES} frames: host tick {}, guest tick {}",
+            tick(&host),
+            tick(&guest)
         )
-        .expect("net.state answers");
-    let state: Value = serde_json::from_str(&state).expect("JSON");
-    assert!(
-        state["result"]["hash_matched"]
-            .as_u64()
-            .is_some_and(|n| n > 0),
-        "the peers checked each other's hashes: {state}"
+    });
+    assert_eq!(
+        hash(&host),
+        hash(&guest),
+        "both stand on tick {together} (the most they stood apart on the way: {most_lead})"
     );
+    // And the engine's own oracle of that tick: both framed until each told the other its
+    // hash of it and the other's matched.
+    let mut confirmed = false;
+    for _ in 0..SETTLE_FRAMES {
+        now += 1;
+        relay.pump(now);
+        host.frame(DT);
+        guest.frame(DT);
+        let (host_state, guest_state) = (net_state(&mut host), net_state(&mut guest));
+        let said = |state: &Value| {
+            state["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|at| at >= together)
+        };
+        if said(&host_state) && said(&guest_state) {
+            confirmed = true;
+            break;
+        }
+    }
+    assert!(
+        confirmed,
+        "tick {together} was not confirmed on both in {SETTLE_FRAMES} frames: host {:?}, guest {:?}",
+        net_state(&mut host)["confirmed_tick"],
+        net_state(&mut guest)["confirmed_tick"]
+    );
+    for who in ["host", "guest"] {
+        let state = net_state(if who == "host" { &mut host } else { &mut guest });
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        assert!(
+            state["hash_matched"].as_u64().is_some_and(|n| n > 0),
+            "{who} checked the other's hashes: {state}"
+        );
+    }
 }
 
 fn follows_began(host: &Game, guest: &Game) -> bool {

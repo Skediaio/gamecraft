@@ -326,6 +326,28 @@ struct Built {
     /// same, and brought up to date cell by cell at every sync
     /// ([`WorldRenderer::refresh_tiles`]).
     tile_maps: Vec<BuiltTileMap>,
+    /// The items that hold a prism with its walls on the ground ([`Scene::prisms`]), with the
+    /// entities each merged, in the order they were merged. A change of the ground under a
+    /// corner of one makes the item's mesh again from the same entities, where it stands
+    /// (`WorldRenderer::rebuild_ground`); the items without one are not noted, for they do not
+    /// follow the ground. Cleared with the items and the meshes ([`free`]).
+    prisms: Vec<PrismGroup>,
+}
+
+/// What one item of the prisms draws ([`Built::prisms`]): its mesh, and the entities merged
+/// into it in world coordinates, in the order they were merged.
+struct PrismGroup {
+    mesh: vc::MeshId,
+    entities: Vec<EntityId>,
+}
+
+/// The prisms of one item under construction ([`Scene::prisms`]): what its mesh holds, the
+/// entities merged into it in that order, and whether one of them stands on the ground.
+#[derive(Default)]
+struct MergedPrisms {
+    merged: hlod::Merged,
+    entities: Vec<EntityId>,
+    on_ground: bool,
 }
 
 /// One sprite of the scene: its entity, its component as built, the sheet it shows and the
@@ -11694,6 +11716,7 @@ fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.glows.clear();
     built.sprites.clear();
     built.sprite_list.clear();
+    built.prisms.clear();
     for mut map in built.tile_maps.drain(..) {
         hide_map(r, &mut map);
     }
@@ -12671,6 +12694,20 @@ fn prism_surface(
     ))
 }
 
+/// Merges the walls and the roof of the prism `e` draws into `merged`, where the entity
+/// places them: what an item of the prisms holds ([`Scene::prisms`]), made again where the
+/// ground under its corners moved ([`WorldRenderer::rebuild_ground`]). `None` when the walls
+/// could not be made; else whether they went in (`false` when the mesh is full).
+fn merge_prism(
+    merged: &mut hlod::Merged,
+    e: &Entity,
+    ground: Option<&HeightField>,
+) -> Option<bool> {
+    let shape = e.visible_shape()?;
+    let (mesh, size) = prism_surface(e, shape, ground)?;
+    Some(merged.push_mesh_sized(&mesh, placement_of(e, [1.0; 3]), size))
+}
+
 /// Why `e`'s prism has no walls: the sentence of the surface that could not be made.
 fn prism_problem(e: &Entity, shape: &Shape, ground: Option<&HeightField>) -> String {
     shape
@@ -13198,9 +13235,12 @@ impl Scene<'_> {
     /// in world coordinates ([`prism_surface`]), as a far level merges them: a prism has no
     /// unit mesh to instance. Where the cell's far level takes over, the item draws until a
     /// cell's diagonal past that; otherwise never. A mesh that could not take everything says
-    /// so, and the prisms over it are missing.
+    /// so, and the prisms over it are missing. An item with a prism on the ground is noted with
+    /// what it merged ([`Built::prisms`]): a change of the ground makes its mesh again.
     fn prisms(&mut self, world: &World, ground: Option<&HeightField>, plan: &HlodPlan) {
-        let mut groups: BTreeMap<(hlod::Cell, [u32; 3], u64), hlod::Merged> = BTreeMap::new();
+        // What each item merges, the entities it merged in that order, and whether one of them
+        // stands on the ground.
+        let mut groups: BTreeMap<(hlod::Cell, [u32; 3], u64), MergedPrisms> = BTreeMap::new();
         let mut counts: BTreeMap<(hlod::Cell, [u32; 3], u64), (f64, usize)> = BTreeMap::new();
         for e in world.entities() {
             let Some(s) = e.visible_shape() else {
@@ -13209,16 +13249,6 @@ impl Scene<'_> {
             if s.kind != ShapeKind::Prism {
                 continue;
             }
-            let Some((mesh, size)) = prism_surface(e, s, ground) else {
-                self.problems.push(format!(
-                    "Entity {} (\"{}\") is a prism whose walls could not be made, so it is \
-                     not drawn: {}.",
-                    e.id,
-                    e.name,
-                    prism_problem(e, s, ground)
-                ));
-                continue;
-            };
             let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
             let until = if near.is_finite() {
                 until_of(near)
@@ -13230,13 +13260,33 @@ impl Scene<'_> {
                 s.color.map(f32::to_bits),
                 until.to_bits(),
             );
-            let merged = groups.entry(key).or_default();
-            if !merged.push_mesh_sized(&mesh, placement_of(e, [1.0; 3]), size) {
+            let group = groups.entry(key).or_default();
+            let Some(added) = merge_prism(&mut group.merged, e, ground) else {
+                self.problems.push(format!(
+                    "Entity {} (\"{}\") is a prism whose walls could not be made, so it is \
+                     not drawn: {}.",
+                    e.id,
+                    e.name,
+                    prism_problem(e, s, ground)
+                ));
+                continue;
+            };
+            if !added {
                 let over = counts.entry(key).or_insert((until, 0));
                 over.1 += 1;
             }
+            group.entities.push(e.id);
+            group.on_ground |= !s.base.is_flat();
         }
-        for ((cell, color, until_bits), merged) in groups {
+        for (
+            (cell, color, until_bits),
+            MergedPrisms {
+                merged,
+                entities,
+                on_ground,
+            },
+        ) in groups
+        {
             if merged.positions.is_empty() {
                 continue;
             }
@@ -13263,6 +13313,9 @@ impl Scene<'_> {
                     .add_lod_item(&[(mesh, material, f32::INFINITY)], &[Mat4::IDENTITY])
             };
             self.built.items.push(item);
+            if on_ground {
+                self.built.prisms.push(PrismGroup { mesh, entities });
+            }
             if let Some((_, over)) = counts.get(&(cell, color, until_bits)) {
                 self.problems.push(format!(
                     "The prisms of cell ({}, {}) with one colour hold more than {} vertices \
@@ -15032,12 +15085,12 @@ mod tests {
     }
 
     #[test]
-    fn a_prism_with_its_walls_on_the_ground_near_a_dig_builds_the_scene_whole() {
+    fn a_prism_with_its_walls_on_the_ground_near_a_dig_is_among_the_dirty_and_a_far_one_is_not() {
         let world = site_with_road();
         let after = pit(&world);
         let field = world.build_ground().unwrap().unwrap().field;
         let dirty = DirtyGround::of(&world, &after, &field).unwrap();
-        assert!(!ground::prism_on_ground(&after, dirty.area));
+        assert!(dirty.prisms.is_empty());
         let prism = |on_ground: bool| {
             Component::Shape(Shape {
                 kind: ShapeKind::Prism,
@@ -15051,21 +15104,30 @@ mod tests {
                 ..Shape::default()
             })
         };
-        // A building 30 m from the pit, its walls down to the ground: near enough to be looked
-        // at again only when the dig reaches it.
+        // A building beside the pit, its walls down to the ground: with the box of its
+        // footprint half a metre short of the pit's box with its ring it is not among the
+        // dirty; where the box meets it, it is the only one.
         let mut far = after.clone();
         let building = far
             .add_entity(EntityDraft {
-                position: [56.0 + 30.0, 0.0, 56.0],
+                position: [56.0 + 14.5, 0.0, 56.0],
                 components: vec![prism(true)],
                 ..EntityDraft::default()
             })
             .unwrap();
-        assert!(!ground::prism_on_ground(&far, dirty.area));
+        assert!(
+            DirtyGround::of(&world, &far, &field)
+                .unwrap()
+                .prisms
+                .is_empty()
+        );
         let mut near = far.clone();
         near.entity_mut(building).unwrap().position = [56.0 + 14.0, 0.0, 56.0];
-        assert!(ground::prism_on_ground(&near, dirty.area));
-        // On a flat base a prism reads no ground.
+        assert_eq!(
+            DirtyGround::of(&world, &near, &field).unwrap().prisms,
+            vec![building]
+        );
+        // On a flat base a prism reads no ground, beside the pit or not.
         let mut flat = after.clone();
         flat.add_entity(EntityDraft {
             position: [56.0, 0.0, 56.0],
@@ -15073,7 +15135,85 @@ mod tests {
             ..EntityDraft::default()
         })
         .unwrap();
-        assert!(!ground::prism_on_ground(&flat, dirty.area));
+        assert!(
+            DirtyGround::of(&world, &flat, &field)
+                .unwrap()
+                .prisms
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_prism_item_s_mesh_is_made_again_from_its_entities_over_the_new_ground_or_not_at_all() {
+        let mut world = site_with_road();
+        let field = world.build_ground().unwrap().unwrap().field;
+        let house = world
+            .add_entity(EntityDraft {
+                name: "Crusher house".into(),
+                // Its west corners stand on the samples (64, 52) and (64, 60), inside the pit.
+                position: [56.0 + 12.0, 0.0, 56.0],
+                components: vec![Component::Shape(Shape {
+                    kind: ShapeKind::Prism,
+                    outline: vec![[-4.0, -4.0], [4.0, -4.0], [4.0, 4.0], [-4.0, 4.0]],
+                    height_m: Some(3.0),
+                    base: gamecraft_world::prism::Base::Terrain,
+                    ..Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let yard = world
+            .add_entity(EntityDraft {
+                name: "Yard".into(),
+                position: [0.0, 0.0, -56.0],
+                components: vec![Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [8.0, 0.5, 8.0],
+                    ..Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let lowest = |data: &MeshData| {
+            data.positions
+                .iter()
+                .map(|p| p[1])
+                .fold(f32::INFINITY, f32::min)
+        };
+        let e = world.entity(house).unwrap();
+        let shape = e.visible_shape().unwrap();
+        // Over the flat ground: the house's walls and roof, as many triangles as its surface
+        // holds, their bottom at the ground.
+        let data = ground::prism_group_mesh(&world, &[house], &field).unwrap();
+        assert_eq!(
+            data.triangle_count(),
+            shape
+                .surface(e, Some(&field), false)
+                .unwrap()
+                .triangle_count()
+        );
+        assert_eq!(lowest(&data), 0.0);
+        // The pit under the house's west corners: they go down with the ground and the mesh
+        // still holds as many triangles. It is inset half a percent towards the entity's
+        // origin, as every merged mesh is ([`hlod::SHRINK`]), so not quite three metres.
+        let dug = pit(&world).build_ground().unwrap().unwrap().field;
+        let data = ground::prism_group_mesh(&world, &[house], &dug).unwrap();
+        assert!(
+            (lowest(&data) + 3.0 * 0.995).abs() < 1.0e-4,
+            "the lowest vertex at {}",
+            lowest(&data)
+        );
+        assert_eq!(
+            data.triangle_count(),
+            shape
+                .surface(e, Some(&dug), false)
+                .unwrap()
+                .triangle_count()
+        );
+        // An entity that is gone, or one that draws no prism: no mesh, and the scene is built
+        // whole instead.
+        assert!(ground::prism_group_mesh(&world, &[house, EntityId(9999)], &dug).is_none());
+        assert!(ground::prism_group_mesh(&world, &[yard], &dug).is_none());
     }
 
     /// A lamp: a sprite and a glow on one entity, both shown.

@@ -96,7 +96,11 @@ sccache; 217 MiB of check artifacts) where layers L0 to L4 from an emptied wasm 
 `winit`, `wgpu` and `gilrs` built for the web.
 
 Tests that need a GPU skip themselves, with a line that says so, when no adapter is found. Set
-`GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does. One picture
+`GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does. xtask's tests of
+the export list skip their engine's part the same way when the target directory holds no
+`gamecraft-cli` this tree can use (none, or one older than the tree, as a build folder shared
+between checkouts gives); `GAMECRAFT_REQUIRE_CLI=1` turns that into a failure, and `cargo xtask
+ci` and `ci-fast` set it, since the gate builds the CLI before its tests. One picture
 test (`gamecraft-render`'s `weapon_pose`) dresses a character in the gear of a pack that is not
 in this repository; `GAMECRAFT_EXTERNAL_PACKS` names that pack's `packs/` folder (relative to
 the repository's root, or absolute), and without it the test skips.

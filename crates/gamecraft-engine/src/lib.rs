@@ -41,6 +41,7 @@
 //! `example` must run on [`example_world`] (`tests/examples.rs` checks every one), and the
 //! panic hunt picks the new command up by itself.
 
+mod actuator_cmds;
 mod ai_cmds;
 mod aim_cmds;
 mod ambience_cmds;
@@ -128,6 +129,7 @@ mod terrain_bake_cmds;
 mod terrain_cmds;
 mod throw_cmds;
 mod timer_cmds;
+mod tool_cmds;
 mod triggers;
 pub mod ui_cmds;
 mod vehicle_cmds;

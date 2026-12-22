@@ -111,8 +111,12 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-seats",
             "vehicle-slope",
             "ring-mount",
+            "hydraulics",
+            "tool-dig",
             "vehicle-drivetrain",
             "vehicle-soft-ground",
+            "vehicle-loose-soil",
+            "vehicle-compaction",
             "vehicle-damage",
             "vehicle-wear",
             "handbrake-turn",
@@ -3415,6 +3419,206 @@ fn the_soft_ground_scene_hashes_are_pinned_and_the_car_sinks_drives_and_keeps_it
     assert_eq!(values[13], "", "{}", values[13]);
 }
 
+/// The loose-soil scene's (`vehicle-loose-soil`) hashes: tick 0, tick 60, the throttle and
+/// every 60 of the drive to tick 660.
+const LOOSE_SOIL_HASHES: usize = 13;
+
+/// The native hashes of the loose-soil scene (`vehicle-loose-soil`), pinned 2026-12-21,
+/// the day the scene was written. Re-pinned the same day: a wheel packs the loose soil its
+/// rut goes through, and the ruts noted and not written are state of the running world, in
+/// its hash (`docs/design/soil.md`, *Fewer writes*). Tick 0, tick 60 and the order are those
+/// of before (the truck is on the road); from tick 120 it is in the heap, and what its wheels
+/// packed is in the hash. The scene's readings did not move.
+const LOOSE_SOIL_PINS: [&str; LOOSE_SOIL_HASHES] = [
+    "bc0178509cf9d8cc",
+    "fefa412bcddf677b",
+    "493fe3848f312dbf",
+    "fd46bce3c3273371",
+    "eeb6540f004be664",
+    "4703fd47aac4d8bc",
+    "e711e385541a90de",
+    "b2465ddd14462174",
+    "67dfb27e227d7911",
+    "c8d60d290afa909d",
+    "e400cf9b6c19bd6e",
+    "54377a0f1d10b549",
+    "a7a93b11415d4710",
+];
+
+/// The loose-soil scene (`vehicle-loose-soil`, `docs/design/soil.md`, *Loose soil under a
+/// wheel*): a metre of loose earth lies over 120 m of a road, a loaded dump truck sinks
+/// nothing into the road, reaches the heap, sinks into it to its tyres' bottoms and more,
+/// and goes on along it, leaving ruts.
+#[test]
+fn the_loose_soil_scene_hashes_are_pinned_and_the_truck_sinks_into_the_heap_and_crosses_it() {
+    let o = outcome("vehicle-loose-soil");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(LOOSE_SOIL_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "how deep the earth lies at the heap's centre, thousandths of a metre",
+            "the soil of the heap",
+            "the ground's height at the heap's centre before the run, thousandths of a metre",
+            "how soft loose earth is, as soil.inspect says",
+            "the deepest sinkage of the truck's wheels on the road after a second, thousandths of a metre",
+            "where the truck is after four seconds, north of its start, thousandths of a metre",
+            "the deepest sinkage of the truck's wheels in the heap after four seconds, thousandths of a metre",
+            "the truck's speed after ten seconds, thousandths of a metre per second",
+            "the deepest sinkage of the truck's wheels in the heap after ten seconds, thousandths of a metre",
+            "how far the truck went in ten seconds, thousandths of a metre",
+            "the rut the truck left in the heap 6 m in, thousandths of a metre",
+            "the cells of the layer where the truck drove",
+            "problems",
+        ],
+        "{readings:?}"
+    );
+    let expected: Vec<String> = [
+        "tick 0",
+        "tick 60",
+        "full throttle",
+        "tick 120",
+        "tick 180",
+        "tick 240",
+        "tick 300",
+        "tick 360",
+        "tick 420",
+        "tick 480",
+        "tick 540",
+        "tick 600",
+        "tick 660",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(labels, expected, "{labels:?}");
+    let values: Vec<&str> = o.hashes[LOOSE_SOIL_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    // A metre of earth, a metre high; nothing into the road; into the heap to the tyres'
+    // bottoms and more; across it; ruts; no problems. (The scenario says so too, or it would
+    // have been an error: these are the numbers it read.)
+    assert!(
+        (950..=1100).contains(&values[0].parse::<i64>().unwrap()),
+        "{}",
+        values[0]
+    );
+    assert_eq!(values[1], "earth", "{}", values[1]);
+    assert_eq!(
+        values[2], values[0],
+        "the ground is as high as the earth lies"
+    );
+    assert_eq!(values[4], "0", "{}", values[4]);
+    assert!(values[5].parse::<i64>().unwrap() > 6000, "{}", values[5]);
+    assert!(values[6].parse::<i64>().unwrap() >= 50, "{}", values[6]);
+    assert!(values[6].parse::<i64>().unwrap() <= 300, "{}", values[6]);
+    assert!(values[7].parse::<i64>().unwrap() > 5000, "{}", values[7]);
+    assert!(values[8].parse::<i64>().unwrap() >= 50, "{}", values[8]);
+    assert!(values[8].parse::<i64>().unwrap() <= 300, "{}", values[8]);
+    assert!(values[9].parse::<i64>().unwrap() > 60000, "{}", values[9]);
+    assert!(values[10].parse::<i64>().unwrap() >= 20, "{}", values[10]);
+    assert!(values[11].parse::<u64>().unwrap() >= 6, "{}", values[11]);
+    assert_eq!(values[12], "", "{}", values[12]);
+    let got: Vec<&str> = o.hashes[..LOOSE_SOIL_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    if got != LOOSE_SOIL_PINS || LOOSE_SOIL_PINS[0] == "0000000000000000" {
+        let mut pins = String::new();
+        for h in &got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+}
+
+/// The compaction scene's (`vehicle-compaction`) hashes: tick 0 and the end of each of its
+/// ten passes.
+const COMPACTION_HASHES: usize = 11;
+
+/// The native hashes of the compaction scene (`vehicle-compaction`), pinned 2026-12-21,
+/// the day the scene was written.
+const COMPACTION_PINS: [&str; COMPACTION_HASHES] = [
+    "417c5493a0c9b072",
+    "844902d2a69c6f67",
+    "7b2b01e923c84127",
+    "1f0716414ff2abfa",
+    "db411f3020657c0e",
+    "8e6f71f67b66d028",
+    "abca7b0beb0d031c",
+    "2869a43cfdee43af",
+    "16970521c11c662f",
+    "43a71ae558fd01c7",
+    "17f0b6a59f8763cf",
+];
+
+/// The compaction scene (`vehicle-compaction`, `docs/design/soil.md`, *Compaction by
+/// wheels*): the first pass of the car packs the depth of its ruts, the second a small part
+/// of it, the tenth next to nothing; the run wrote its notes into the document and had no
+/// problems.
+#[test]
+fn the_compaction_scene_hashes_are_pinned_and_each_pass_packs_less_than_the_one_before() {
+    let o = outcome("vehicle-compaction");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(COMPACTION_HASHES);
+    let passes: Vec<String> = (1..=10)
+        .map(|pass| format!("how deep pass {pass} packed the heap's centre, micrometres"))
+        .collect();
+    let mut expected_readings = passes;
+    expected_readings.extend(
+        [
+            "the packed volume of the heap after ten passes, thousandths of a cubic metre",
+            "the writes the run made",
+            "the samples they changed",
+            "the ground they settled, thousandths of a cubic metre",
+            "problems",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(readings, expected_readings, "{readings:?}");
+    let expected: Vec<String> = ["tick 0"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((1..=10).map(|pass| format!("pass {pass}")))
+        .collect();
+    assert_eq!(labels, expected, "{labels:?}");
+    let values: Vec<&str> = o.hashes[COMPACTION_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    // The first pass packs centimetres, the second at most a quarter of it and more than a
+    // tenth of a millimetre, the third less than the second, the tenth next to nothing; the
+    // document keeps a packed volume; no problems. (The scenario says so too, or it would
+    // have been an error: these are the numbers it read.)
+    let depth = |k: usize| values[k].parse::<i64>().unwrap();
+    assert!((30_000..=300_000).contains(&depth(0)), "{}", values[0]);
+    assert!(
+        depth(1) >= 100 && depth(1) * 4 <= depth(0),
+        "{} {}",
+        values[0],
+        values[1]
+    );
+    assert!(depth(2) < depth(1), "{} {}", values[1], values[2]);
+    assert!(depth(9) * 20 < depth(1), "{} {}", values[1], values[9]);
+    assert!(values[10].parse::<i64>().unwrap() > 1000, "{}", values[10]);
+    assert!(values[11].parse::<u64>().unwrap() >= 10, "{}", values[11]);
+    assert!(values[12].parse::<u64>().unwrap() >= 10, "{}", values[12]);
+    assert!(values[13].parse::<i64>().unwrap() > 100, "{}", values[13]);
+    assert_eq!(values[14], "", "{}", values[14]);
+    let got: Vec<&str> = o.hashes[..COMPACTION_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    if got != COMPACTION_PINS || COMPACTION_PINS[0] == "0000000000000000" {
+        let mut pins = String::new();
+        for h in &got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+}
+
 /// The drivetrain scene's (`vehicle-drivetrain`) checkpoints: each car's tick 0, tick 60,
 /// the throttle and every 60 of eight seconds of driving, a tick at a time.
 const DRIVETRAIN_HASHES: usize = 22;
@@ -4220,19 +4424,24 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
 /// the trench, the answers of the soil queries, the document and the document read back, the
 /// ground built in one go, and two crates that come to rest on the heap and in the trench in
 /// two sessions. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm. (A
-/// test that finds other values prints the pins to paste here.) The eighth, `query.ground_height`'s
-/// answer, was re-pinned on 2026-12-21 (batch25): run-water's `runoff_depth_m` and
-/// `runoff_wetness` joined every point of that answer; the other 22 are the branch's own.
+/// test that finds other values prints the pins to paste here.)
+/// Re-pinned 2026-12-21 for the compaction by wheels (`docs/design/soil.md`, *Compaction by
+/// wheels*): `query.soil` says of a sample its `packed_m`, `covered_m`, `compacted_m` and
+/// `unwritten_m`, and `soil.inspect` its `packed_m3`, so the text of those six answers
+/// changed; the ground, the document, the settle, the state hash at every tick and where the
+/// crates lie are what they were.
+/// The eighth, `query.ground_height`'s answer, was re-pinned the same day (batch25):
+/// run-water's `runoff_depth_m` and `runoff_wetness` joined every point of that answer.
 const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "b0a232df6e302635",
     "ca6a8b16c4f699df",
-    "0c858222f49a9799",
-    "44796d40c1b58d2d",
-    "3bf3f5960be9e1aa",
-    "6b95625919199562",
-    "737a2d3d3dab0ea7",
+    "6239f9ec0968d1ae",
+    "e2d1b9b82d5145fa",
+    "7e949a4548d13071",
+    "d67372222ce6e91d",
+    "6f27820e11ee90a8",
     "3902dcc78b220656",
-    "5e2e543bab30907a",
+    "ad3da2fe1266680f",
     "f885dc6454841b94",
     "4781d95430bf5e65",
     "4781d95430bf5e65",
@@ -4515,5 +4724,245 @@ fn the_felling_scene_hashes_are_pinned_the_trunk_fell_and_the_boulder_broke() {
     assert!(
         landed > hung && landed < 720,
         "landed at {landed}, hung {hung}"
+    );
+}
+
+/// The hydraulics scene's (`hydraulics`) checkpoints: tick 0, every 60 ticks and every
+/// mark of its orders.
+const HYDRAULICS_HASHES: usize = 45;
+
+/// The native hashes of the hydraulics scene (`hydraulics`), pinned 2026-12-21 with the
+/// scene: an excavator's slewing ring, boom, stick and bucket, a dumper's bed, a loader's
+/// arms and shovel, a dozer's blade arm and a crane's jib, driven by `sim.input`'s `targets`
+/// on joints whose actuators ramp their speed (half a second to it).
+const HYDRAULICS_PINS: [&str; HYDRAULICS_HASHES] = [
+    "69bc48b374f96927",
+    "f2d297a1f5c90e6e",
+    "13fe8deeddc282b3",
+    "a5ba42e7ed19df34",
+    "6fc43e07593db3a3",
+    "78f529b5b71acb0a",
+    "796aafc30c7ccc81",
+    "0ee7aa3fcb6aa02d",
+    "f5cc9763296a735d",
+    "49a7e513b7958d36",
+    "e5539f9ea752bc89",
+    "2ddebfcf765b6203",
+    "e6d931112e6736e1",
+    "ee028084451ef38a",
+    "949f3d605cbc0b57",
+    "0d98872eb1770347",
+    "0d98872eb1770347",
+    "018b620580127893",
+    "f7b769dff5d7c1d4",
+    "f7b769dff5d7c1d4",
+    "7a0ea416e165bf78",
+    "3d9a5687606faffe",
+    "0ecb6321ee7f8e2f",
+    "68bb9c72a53f6b35",
+    "68bb9c72a53f6b35",
+    "4da9e8d0c8a04105",
+    "7e3ea2e9a4f06774",
+    "adc6b7ce219d088c",
+    "1e42a8b2b3cf7e9a",
+    "bad1f143d4c027a8",
+    "bad1f143d4c027a8",
+    "ca84011c5b0c5d90",
+    "d8d018231bfd4ef1",
+    "505cd04d6b8d5abc",
+    "4aa3883936e321b6",
+    "4aa3883936e321b6",
+    "abe5d7581f2f5bdf",
+    "6621de72f008869a",
+    "758874593f96d7b3",
+    "3d7ac43be7c182a9",
+    "3d7ac43be7c182a9",
+    "bfc5c5f0fdca5d65",
+    "22d1045e38f0af4f",
+    "22d1045e38f0af4f",
+    "9741e173ab3cda3d",
+];
+
+/// The hydraulics scene (`hydraulics`, `docs/design/physics.md`, *Actuators*). The scenario
+/// itself checks that every actuator reached its target, that the dumper's crate stays at 20
+/// degrees and slides off at 40, that the crane stalls and that each assembly weighs what it
+/// should (a failure there is `outcome`'s); here the bits are pinned.
+#[test]
+fn the_hydraulics_scene_hashes_are_pinned() {
+    let o = outcome("hydraulics");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "excavator ordered",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "tick 240",
+            "ring swung",
+            "boom ordered",
+            "tick 300",
+            "tick 360",
+            "tick 420",
+            "boom raised",
+            "stick ordered",
+            "tick 480",
+            "tick 540",
+            "tick 600",
+            "excavator raised",
+            "tick 660",
+            "tick 720",
+            "excavator held",
+            "dumper to 20",
+            "tick 780",
+            "tick 840",
+            "tick 900",
+            "dumper at 20",
+            "dumper to 40",
+            "tick 960",
+            "tick 1020",
+            "tick 1080",
+            "tick 1140",
+            "dumper tipped",
+            "loader ordered",
+            "tick 1200",
+            "tick 1260",
+            "tick 1320",
+            "loader raised",
+            "dozer ordered",
+            "tick 1380",
+            "tick 1440",
+            "tick 1500",
+            "blade lifted",
+            "crane ordered",
+            "tick 1560",
+            "crane stalled",
+            "tick 1620",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got.len(), HYDRAULICS_HASHES, "{got:#?}");
+    assert_eq!(got, HYDRAULICS_PINS, "golden hash changed: {got:#?}");
+}
+
+/// The tool dig (`tool-dig`, `docs/design/soil.md`, *Tools*). The scenario itself checks
+/// that nothing is cut on the way down, that the dig fills the bucket without a stall, that
+/// the boom's hinge reads the load, that the lift and the swing keep it and that the dump
+/// sets down what was carried, with the layer in balance and a heap where the bucket let go
+/// (a failure there is `outcome`'s); here the bits are pinned.
+#[test]
+fn the_tool_dig_scene_hashes_are_pinned() {
+    let o = outcome("tool-dig");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "stick in",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "tick 240",
+            "boom down",
+            "tick 300",
+            "tick 360",
+            "tick 420",
+            "the bucket over the ground",
+            "bucket curling",
+            "tick 480",
+            "tick 540",
+            "tick 600",
+            "tick 660",
+            "tick 720",
+            "tick 780",
+            "the bucket full, the boom laden",
+            "bucket full",
+            "boom lifting",
+            "tick 840",
+            "tick 900",
+            "tick 960",
+            "tick 1020",
+            "arm raised",
+            "ring swinging",
+            "tick 1080",
+            "tick 1140",
+            "tick 1200",
+            "tick 1260",
+            "tick 1320",
+            "tick 1380",
+            "tick 1440",
+            "tick 1500",
+            "ring swung",
+            "bucket opening",
+            "tick 1560",
+            "tick 1620",
+            "tick 1680",
+            "tick 1740",
+            "tick 1800",
+            "tick 1860",
+            "tick 1920",
+            "tick 1980",
+            "the heap where the bucket let go",
+            "load dumped",
+            "tick 2040",
+            "tick 2100",
+            "heap settled",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(
+        got,
+        [
+            "6a67309468916758",
+            "857b70823c237646",
+            "26295f4f067965c5",
+            "b51cf00072ef8c35",
+            "a7362a149a226715",
+            "ff5f5ed7a60bb2e8",
+            "6dbab22726e1abf6",
+            "2e9c13c621ad8b7a",
+            "d6c63a6a25bf90a9",
+            "0d8d22a31165ff8b",
+            "50fdd03ed750f8f1",
+            "61f181e7bd725a6c",
+            "bcf7e38e3441a833",
+            "8329a9e5be2d35ca",
+            "babb2d37cb9ed949",
+            "751265525b6a5bf7",
+            "d2e4d03d3eea1fc1",
+            "e79f2bb3985f5755",
+            "cd1ed1c43ff247a6",
+            "3bcbc6c5d58601dd",
+            "fd82a00d526d2e5d",
+            "a3e07afc3f22d937",
+            "0a44962601f8aa72",
+            "b18d5066161a0e31",
+            "f5681f8bc79cb1df",
+            "f5681f8bc79cb1df",
+            "d99861800ed88871",
+            "338ebe33a1d7d487",
+            "54a0b1b7f2b2be52",
+            "212b9b4c6964046a",
+            "5bee0891f3927114",
+            "a0dc23c09eeabf5e",
+            "6ced9601fbe9a8f8",
+            "df7c715aadd415ad",
+            "c6a165db12f493fd",
+            "c6a165db12f493fd",
+            "2c356df7f4ca934f",
+            "e2a07ecb1ab08e2b",
+            "8190e04a56278b69",
+            "71de152845945a4a",
+            "5e68b86643c9c2f6",
+            "47a6820660a52140",
+            "a7fedd6a2926268f",
+            "00674d4e5cce093a",
+            "9c34b3b2bbfac8d9",
+            "2237ab1d98712cc9",
+            "9c34b3b2bbfac8d9",
+            "e8a757f6daf9e96b",
+            "b6011f7cc71c50b8",
+            "b6011f7cc71c50b8",
+        ],
+        "golden hash changed: {got:#?}"
     );
 }
