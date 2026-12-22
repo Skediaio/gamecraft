@@ -31,6 +31,10 @@ milestone below has a *Done when*. The order:
    Next among them: **Spoilbank** (2026-12-20), heavy machinery on ground that can be moved;
    since 2026-12-21 a game master's sculpt of that ground reaches every client of a served
    world as strokes, and is one hash across rollbacks in the peer mode.
+   Its window built the scene whole at every frame; since 2026-12-22 the shapes of bodies follow
+   them and the generated plants stay from one whole build to the next, so an idle, digging or
+   driving frame builds nothing (`decisions.md`, 2026-12-22; `apps/gamecraft/tests/sbframe_bench.rs`
+   measures it, `view.stats` and F3 say it in the window).
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
 3. **M9, many players**: the model is decided and its first four steps built (2026-12-09);
    then the six other steps of `design/networking.md`, proven by the networked example. For

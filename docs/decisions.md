@@ -275,6 +275,48 @@ with a parking brake and no driver in it, which also holds every stunt car and e
 with the block until something drives it, and moves the pins of scenes that have none of it.
 The developer decides whether a game needs (b).
 
+### 2026-12-22: The shapes of bodies follow them between builds, and the generated plants stay from one whole build to the next
+
+Spoilbank's window was unbearably slow on a strong machine while its simulation was not the
+cost (600 idle ticks in under a second). Measured frame by frame, with the counters of
+`view.stats` and the window's F3 line (AGENTS.md rule 18): **every frame built the scene
+whole**, from the first on, idle included. The world's machines are boxes on bodies and joints,
+the simulation writes where each part stands at every tick, and a change of where a drawn
+entity stands built the scene whole, which generated the world's 560 plants again. On the
+machine measured (one fast desktop processor) a whole build took 9.9 s, 10.1 s of it the
+plants, and the first 19.8 s (9.5 s more for the plan of the far levels).
+
+- **A body's shape rolls.** An entity the simulation moves (a body, and what hangs on it)
+  that draws nothing in its own place but a shape with a unit mesh is drawn by instances that
+  follow it between builds (`moved_by_the_simulation` and `rolls` in `gamecraft-render`): where it stands
+  is not of the scene's key, it takes no part in a cell's far level (as a character does not),
+  the list of its item is made again at every sync (`WorldRenderer::move_shapes`), and with
+  cells streamed it is whole over the view. It moves, and nothing is built; what it draws is a
+  whole build's to the pixel. Anything else it draws (a model, a prism, a plant, a decal) is
+  built where it stood, so a body with a model still builds the scene when it moves: open,
+  below.
+- **Plants are kept.** A whole build frees the meshes of the build before but not the
+  generated plants: a build after a change of what stands generates and uploads none again, as
+  a streamed scene kept them between its parts. Bounded as before (what two builds in a row
+  did not show goes, and the least recently asked for over the cap).
+- **Measured, and kept measurable.** `view.stats` (the control channel and the MCP bridge) and
+  F3 (the window's title) say what the last 240 frames cost, stage by stage, and what they
+  did; `WorldRenderer::foretell` says what a sync would build without building it;
+  `WorldRenderer::last_build_timings` where a whole build's time went;
+  `apps/gamecraft/tests/sbframe_bench.rs` plays Spoilbank's playthrough a frame at a time
+  and prints the three.
+- **After:** an idle frame rebuilds nothing and costs about 3 ms of the main thread (a tick,
+  the scene brought level, the frame's asks); a digging frame rebuilds only the chunks of the
+  ground it moved (33 frames of 686, 3 ms and 33,500 triangles each); a driving frame the
+  same (6 of 1,080). The playthrough's 11,000 frames run in half a minute where every frame
+  before took ten seconds.
+- **Open.** (1) The bodies never rest: their poses differ at every tick while nothing moves, so
+  nine instance lists are given again each frame and every shadow map is drawn again; the
+  simulation should let a body sleep. (2) The first build of Spoilbank still takes 19.8 s: the
+  560 plants generated twice, at the middle level for their own items and at the farthest for
+  the far levels' plan. (3) A body with a model (a vehicle whose cab is a file) still builds
+  the scene when it moves: its rows are built where it stood.
+
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
 
 The merge of feat/run-water (batch25) left two tests of `apps/gamecraft-cli/tests/prototypes.rs`
