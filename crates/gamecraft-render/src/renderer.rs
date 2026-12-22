@@ -73,6 +73,7 @@ use web_time::Instant;
 
 pub(crate) mod far_cache;
 mod ground;
+pub(crate) mod plant_files;
 mod stream_parts;
 use ground::GroundDrawn;
 use stream_parts::{RoadKey, StreamParts, cell_cost_of};
@@ -3388,6 +3389,8 @@ pub struct WorldRenderer {
     /// The cooked far levels of the open project ([`far_cache`]): the host's folder when it
     /// has one, and what became of the levels.
     far_cache: far_cache::FarCache,
+    /// The plants made ahead of a build, and what became of their files ([`plant_files`]).
+    plant_files: plant_files::PlantFiles,
     /// [`WorldRenderer::provide_asset`] calls so far.
     assets_revision: u64,
     /// The models uploaded, by asset path, kept from one rebuild to the next; or why one
@@ -4187,6 +4190,7 @@ impl WorldRenderer {
             font_problems: Vec::new(),
             font_notes: Vec::new(),
             far_cache: far_cache::FarCache::new(),
+            plant_files: plant_files::PlantFiles::default(),
             assets_revision: 0,
             models: BTreeMap::new(),
             surfaces: BTreeMap::new(),
@@ -4343,9 +4347,23 @@ impl WorldRenderer {
     }
 
     /// How many plants were generated since the renderer was made: a count for tests (a
-    /// build after a change of what stands generates none again).
+    /// build after a change of what stands generates none again). The middle level, which
+    /// the plants' own items draw; one read from the host's files is not generated.
     pub fn plants_generated(&self) -> u64 {
         self.plant_meshes.generated()
+    }
+
+    /// How many plants were generated at their farthest level, which the far levels of
+    /// cells merge, since the renderer was made: a count for tests and measurements. One
+    /// read from the host's files is not generated.
+    pub fn far_plants_generated(&self) -> u64 {
+        self.coarsest.generated()
+    }
+
+    /// What became of the plants made ahead of the builds since the host named its folder
+    /// ([`WorldRenderer::set_far_level_cache`]): read from their files, generated, kept.
+    pub fn plant_cache_stats(&self) -> plant_files::PlantCacheStats {
+        self.plant_files.stats
     }
 
     /// Where the time of the last whole build of the scene went ([`BuildTimings`]): for a
@@ -4843,6 +4861,7 @@ impl WorldRenderer {
         problems.extend(self.water_problems.iter().cloned());
         problems.extend(self.cable_problems.iter().cloned());
         problems.extend(self.far_cache.notes());
+        problems.extend(self.plant_files.notes());
         problems.extend(self.font_problems.iter().cloned());
         problems.extend(self.font_notes.iter().cloned());
         problems.extend(self.particle_problems.iter().cloned());
@@ -6224,8 +6243,13 @@ impl WorldRenderer {
     /// and kept otherwise. `None` (the default, and the browser) merges every level and keeps
     /// nothing. The asset files handed over so far are the assets a file is keyed by, and the
     /// counts of [`WorldRenderer::far_level_cache_stats`] start again.
+    ///
+    /// The plants of the world are kept in the same folder ([`plant_files`]): a file per
+    /// recipe and level, read instead of generated at the next open. The counts of
+    /// [`WorldRenderer::plant_cache_stats`] start again too.
     pub fn set_far_level_cache(&mut self, files: Option<Box<dyn far_cache::FarLevelFiles>>) {
         self.far_cache.attach(files, &self.asset_files);
+        self.plant_files.reset();
     }
 
     /// What became of the cooked far levels since the host named its folder.
@@ -10298,6 +10322,16 @@ impl WorldRenderer {
         let build = self.rebuilds.saturating_add(1);
         let mut notes = Vec::new();
         self.coarsest.begin_build();
+        // The plants the plan and the plants' own items will ask for, made in one go: read
+        // from the host's files, or generated side by side. Its time is the plants'.
+        self.plant_files.prepare(
+            world,
+            true,
+            &mut self.coarsest,
+            &mut self.plant_meshes,
+            self.far_cache.folder(),
+        );
+        let plants_ahead_ms = lap.take();
         let plan = HlodPlan::of(
             world,
             &self.models,
@@ -10465,7 +10499,7 @@ impl WorldRenderer {
         scene.characters(world);
         self.build_timings.entities_ms = lap.take();
         scene.plants(world, &plan);
-        self.build_timings.plants_ms = lap.take();
+        self.build_timings.plants_ms = lap.take() + plants_ahead_ms;
         self.timings.plants_ms = self.build_timings.plants_ms;
         scene.decals(world, &self.decal_images);
         scene.glows(world, &mut self.room_atlases);

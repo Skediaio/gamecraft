@@ -244,6 +244,52 @@ impl PlantMeshes {
         }
     }
 
+    /// Whether a build that shows the recipe would generate it: the cache holds no plant
+    /// of it.
+    pub(crate) fn lacks(&self, recipe: &PlantRecipe) -> bool {
+        !self
+            .plants
+            .get(recipe)
+            .is_some_and(|kept| kept.plant.is_some())
+    }
+
+    /// Takes the middle level of a recipe made ahead of the build
+    /// ([`plants::generate_many`], or read from a kept file): `None` for a recipe with
+    /// nothing to draw. `generated` says whether the generator made it now. A recipe whose
+    /// plant the cache holds keeps it.
+    pub(crate) fn put(
+        &mut self,
+        recipe: &PlantRecipe,
+        plant: Option<GeneratedPlant>,
+        generated: bool,
+    ) {
+        if !self.lacks(recipe) {
+            return;
+        }
+        self.tick = self.tick.saturating_add(1);
+        let plant = plant.filter(|plant| !plant.parts.is_empty()).map(Arc::new);
+        if generated && plant.is_some() {
+            self.generated = self.generated.saturating_add(1);
+        }
+        match self.plants.get_mut(recipe) {
+            Some(kept) => {
+                kept.asked = self.tick;
+                kept.plant = plant;
+            }
+            None => {
+                self.plants.insert(
+                    recipe.clone(),
+                    KeptPlant {
+                        plant,
+                        gpu: None,
+                        users: 0,
+                        asked: self.tick,
+                    },
+                );
+            }
+        }
+    }
+
     /// The near meshes of one recipe, or `None` when there is nothing to draw.
     fn generate(recipe: &PlantRecipe, generated: &mut u64) -> Option<GeneratedPlant> {
         let plant = plants::generate(&recipe.species, recipe.seed, f64::from_bits(recipe.growth))

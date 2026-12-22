@@ -204,6 +204,10 @@ const GPU: &[Gpu] = &[
     // Two pictures of 320x180 and five whole builds of six trees, a shed and two boxes: 127 s
     // measured on a software adapter with two tests at a time (2026-12-22).
     gpu("gamecraft-render", "plant_cache", 127),
+    // Eight pictures of 320x180 and nine first builds of twelve plants of four recipes and a
+    // shed, each on a renderer of its own: 951 s measured on a software adapter that other
+    // work loaded heavily, with the far-level and plant tests beside it (2026-12-22).
+    gpu("gamecraft-render", "plant_files", 480),
     // Four pictures of 320x180 and five whole builds of two boxes, a wall and a chimney, half
     // of them with cells streamed: 254 s measured the same way (2026-12-22).
     gpu("gamecraft-render", "body_shapes", 254),

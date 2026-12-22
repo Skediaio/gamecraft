@@ -301,28 +301,28 @@ fn meshes_of(
 }
 
 /// Writes a file: little-endian numbers, then the vertex arrays as they are.
-struct Writer {
-    bytes: Vec<u8>,
+pub(super) struct Writer {
+    pub(super) bytes: Vec<u8>,
 }
 
 impl Writer {
-    fn u8(&mut self, v: u8) {
+    pub(super) fn u8(&mut self, v: u8) {
         self.bytes.push(v);
     }
 
-    fn u32(&mut self, v: u32) {
+    pub(super) fn u32(&mut self, v: u32) {
         self.bytes.extend_from_slice(&v.to_le_bytes());
     }
 
-    fn i64(&mut self, v: i64) {
+    pub(super) fn i64(&mut self, v: i64) {
         self.bytes.extend_from_slice(&v.to_le_bytes());
     }
 
-    fn u64(&mut self, v: u64) {
+    pub(super) fn u64(&mut self, v: u64) {
         self.bytes.extend_from_slice(&v.to_le_bytes());
     }
 
-    fn f32x3(&mut self, v: &[[f32; 3]]) {
+    pub(super) fn f32x3(&mut self, v: &[[f32; 3]]) {
         for p in v {
             for f in p {
                 self.bytes.extend_from_slice(&f.to_le_bytes());
@@ -330,7 +330,7 @@ impl Writer {
         }
     }
 
-    fn f32x2(&mut self, v: &[[f32; 2]]) {
+    pub(super) fn f32x2(&mut self, v: &[[f32; 2]]) {
         for p in v {
             for f in p {
                 self.bytes.extend_from_slice(&f.to_le_bytes());
@@ -338,7 +338,7 @@ impl Writer {
         }
     }
 
-    fn u32s(&mut self, v: &[u32]) {
+    pub(super) fn u32s(&mut self, v: &[u32]) {
         for i in v {
             self.u32(*i);
         }
@@ -428,43 +428,43 @@ fn encode(cell: Cell, block: bool, key: u64, parts: &[Part]) -> Vec<u8> {
 }
 
 /// Reads a file: each number is `None` when the bytes end before it.
-struct Reader<'a> {
-    bytes: &'a [u8],
+pub(super) struct Reader<'a> {
+    pub(super) bytes: &'a [u8],
 }
 
 impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Option<&[u8]> {
+    pub(super) fn take(&mut self, n: usize) -> Option<&[u8]> {
         let (head, rest) = self.bytes.split_at_checked(n)?;
         self.bytes = rest;
         Some(head)
     }
 
-    fn u8(&mut self) -> Option<u8> {
+    pub(super) fn u8(&mut self) -> Option<u8> {
         Some(*self.take(1)?.first()?)
     }
 
-    fn u32(&mut self) -> Option<u32> {
+    pub(super) fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
 
-    fn i64(&mut self) -> Option<i64> {
+    pub(super) fn i64(&mut self) -> Option<i64> {
         Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
-    fn u64(&mut self) -> Option<u64> {
+    pub(super) fn u64(&mut self) -> Option<u64> {
         Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
     /// `n` triplets of f32: taken from the bytes before anything is made.
-    fn f32x3(&mut self, n: usize) -> Option<Vec<[f32; 3]>> {
+    pub(super) fn f32x3(&mut self, n: usize) -> Option<Vec<[f32; 3]>> {
         f32x3(self.take(n.checked_mul(12)?)?)
     }
 
-    fn f32x2(&mut self, n: usize) -> Option<Vec<[f32; 2]>> {
+    pub(super) fn f32x2(&mut self, n: usize) -> Option<Vec<[f32; 2]>> {
         f32x2(self.take(n.checked_mul(8)?)?)
     }
 
-    fn u32s(&mut self, n: usize) -> Option<Vec<u32>> {
+    pub(super) fn u32s(&mut self, n: usize) -> Option<Vec<u32>> {
         let bytes = self.take(n.checked_mul(4)?)?;
         Some(
             bytes
@@ -737,6 +737,12 @@ impl FarCache {
         if self.assets.insert(path.to_string(), hash) != Some(hash) {
             self.assets_hash = None;
         }
+    }
+
+    /// The host's folder, for what else is kept in it (the plants: `plant_files`); `None`
+    /// without one.
+    pub(super) fn folder(&mut self) -> Option<&mut (dyn FarLevelFiles + 'static)> {
+        self.files.as_deref_mut()
     }
 
     /// The hash of the assets together, by path and bytes.

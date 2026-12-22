@@ -200,6 +200,7 @@ pub use mounts::MountPose;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;
+pub use renderer::plant_files::PlantCacheStats;
 pub use reticle::{Dot, dot, drawn_radius_px, radius_px};
 pub use shadows::{DEFAULT_PCSS_MAX_RADIUS_M, DEFAULT_RADIUS_M, ShadowFilter, ShadowFilterKind};
 pub use theme::Theme;
@@ -510,7 +511,8 @@ pub struct FrameTimings {
 pub struct BuildTimings {
     /// The models of the world that were not resident, read and uploaded.
     pub models_ms: f64,
-    /// The plan of the far levels, and the decals' and the sheets' images.
+    /// The plan of the far levels (the plants' farthest levels are made before it and
+    /// counted with the plants), and the decals' and the sheets' images.
     pub plan_ms: f64,
     /// The build before freed, the terrain's layers and the ground's field built where the
     /// host gives none.
@@ -520,7 +522,8 @@ pub struct BuildTimings {
     /// What stands in its own place: shapes, cables, prisms, wheels, models, ponds and
     /// characters.
     pub entities_ms: f64,
-    /// The plants: generated ([`WorldRenderer::plants_generated`]) and uploaded.
+    /// The plants: made ahead of the plan, both levels (read from the host's files or
+    /// generated: [`WorldRenderer::plant_cache_stats`]), and the middle one uploaded.
     pub plants_ms: f64,
     /// Decals, glows and sheets, then the far levels of the cells and of the blocks.
     pub far_ms: f64,

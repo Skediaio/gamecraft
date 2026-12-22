@@ -871,6 +871,15 @@ impl WorldRenderer {
         let build = self.rebuilds.saturating_add(1);
         let mut notes = Vec::new();
         self.coarsest.begin_build();
+        // The farthest levels the plan will ask for, made in one go ([`plant_files`]): the
+        // middle ones are made as their cells come in.
+        self.plant_files.prepare(
+            view,
+            false,
+            &mut self.coarsest,
+            &mut self.plant_meshes,
+            self.far_cache.folder(),
+        );
         let plan = HlodPlan::of(
             view,
             &self.models,
