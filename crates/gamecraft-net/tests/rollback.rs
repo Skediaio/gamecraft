@@ -626,3 +626,74 @@ fn a_frame_of_unchanged_input_is_a_small_packet() {
     let second = frame_a(&mut p);
     assert!(second < 200, "{second} bytes");
 }
+
+/// The long runs over the links of the internet: 120 ms (7 ticks) with a tick of jitter and
+/// five frames in a hundred lost, and a worse one, 200 ms (12 ticks) with a tick of jitter
+/// and a hundred in a thousand lost, over 330 ticks, eight seeds each. Before 2026-12-22 the
+/// first profile parted the peers at tick 300 for seed 1 (`docs/design/rollback.md`, *As
+/// built: a rollback asked for is kept*): a late record that came in a frame the barrier
+/// refused asked for a rollback that was dropped with the refusal, and the tick was never
+/// stepped again. Every run ends on one hash, that of a session alone replaying the log of
+/// what the peers stepped, with no desync and no record beyond the window.
+#[test]
+fn long_runs_over_lossy_links_end_on_one_hash() {
+    let long = [
+        (
+            "120 ms, 5 % lost",
+            Profile {
+                latency_ticks: 7,
+                jitter_ticks: 1,
+                loss_per_mille: 50,
+                duplicate_per_mille: 0,
+            },
+        ),
+        (
+            "200 ms, 10 % lost",
+            Profile {
+                latency_ticks: 12,
+                jitter_ticks: 1,
+                loss_per_mille: 100,
+                duplicate_per_mille: 0,
+            },
+        ),
+    ];
+    let mut parted = Vec::new();
+    for (name, profile) in long {
+        for seed in 1..=8_u64 {
+            let mut p = pair(profile, 2, seed);
+            run(&mut p, 330);
+            let log = p.a.session().rollback().unwrap().log_since(1);
+            let mut expected = reference_of_log(&log, 330);
+            let want = hash_of(&mut expected);
+            let hash_a = hash_of_peer(&mut p.a);
+            let hash_b = hash_of_peer(&mut p.b);
+            let desync_a = p.a.state().unwrap()["desync"].clone();
+            let desync_b = p.b.state().unwrap()["desync"].clone();
+            eprintln!(
+                "{name}, seed {seed}: a {hash_a}, b {hash_b}, the log's {want}; desync a \
+                 {desync_a}, b {desync_b}; rollbacks a {}, b {}; frames {}",
+                counted(&p.a, "rollbacks"),
+                counted(&p.b, "rollbacks"),
+                p.now
+            );
+            let one = hash_a == want && hash_b == want;
+            if one
+                && desync_a.is_null()
+                && desync_b.is_null()
+                && counted(&p.a, "records_beyond_window") == 0
+                && counted(&p.b, "records_beyond_window") == 0
+            {
+                continue;
+            }
+            parted.push(format!(
+                "{name}, seed {seed}: a {hash_a}, b {hash_b}, the log's {want}; desync a \
+                 {desync_a}, b {desync_b}"
+            ));
+        }
+    }
+    assert!(
+        parted.is_empty(),
+        "the peers parted:\n{}",
+        parted.join("\n")
+    );
+}
