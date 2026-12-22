@@ -6435,16 +6435,12 @@ impl Physics {
             .colliders
             .get(collider)
             .and_then(Collider::parent)?;
-        self.world
-            .bodies
-            .get(parent)
-            .and_then(owner)
-            .or_else(|| {
-                self.characters
-                    .iter()
-                    .find(|(_, capsule)| capsule.body == parent)
-                    .map(|(id, _)| *id)
-            })
+        self.world.bodies.get(parent).and_then(owner).or_else(|| {
+            self.characters
+                .iter()
+                .find(|(_, capsule)| capsule.body == parent)
+                .map(|(id, _)| *id)
+        })
     }
 
     /// Checks everything about a new body, then inserts `collider` at `at` on a body for
