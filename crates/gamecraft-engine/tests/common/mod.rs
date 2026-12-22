@@ -6,6 +6,7 @@ use gamecraft_world::World;
 use serde_json::Value;
 
 pub mod mounts;
+pub mod save_site;
 pub mod vehicle_hud;
 
 /// A fresh session of the example world.

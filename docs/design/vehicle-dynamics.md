@@ -581,13 +581,16 @@ our own measurements, never from another engine's code, files or numbers.
     stood in longest ago making room (`sim.state` says how many went). A cell springs back at its
     ground's `recovery_mps`, exactly, and a wheel that stands in a rut keeps it. Hashed under a
     mark of its own only while there are cells; `sim.stop` with `keep` writes them into the
-    document's `deformation`, and a run starts from them (AGENTS.md rule 6). While a run plays
-    the terrain itself is not touched: `query.ground_height` answers `rut_depth_m` and its
-    height less the rut, `world.inspect` the layer's cells and its deepest rut, and the renderer
-    draws the layer over the terrain (`gamecraft-render`'s `ruts`), a dark band per depth, as
-    the host hands it the layer. In a rut that is deeper than its load digs, a wheel stands in
-    ground that was packed before it came: the pressure read is the relation's for its own
-    load's sinkage.
+    document's `deformation`, each cell with how fast it springs back where that is not the
+    engine's mud's (`recovery_mps` of the cell, since 2026-12-21: before, a rut kept on snow
+    or a ploughed field sprang back at the mud's rate in the next run; `design/save.md`, *A
+    site that is saved mid-job*), and a run starts from them (AGENTS.md rule 6). While a run
+    plays the terrain itself is not touched: `query.ground_height` answers `rut_depth_m` and
+    its height less the rut, `world.inspect` the layer's cells and its deepest rut, and the
+    renderer draws the layer over the terrain (`gamecraft-render`'s `ruts`), a dark band per
+    depth, as the host hands it the layer. In a rut that is deeper than its load digs, a wheel
+    stands in ground that was packed before it came: the pressure read is the relation's for
+    its own load's sinkage.
   - **The self-aligning moment.** A tyre's pneumatic trail is 8 % of its radius while it hardly
     slides, and shrinks to nothing at the slip where its sideways force peaks; the moment of the
     trail about the steering axis is `aligning_torque_nm` of `vehicle.inspect`, to the right in a

@@ -1276,7 +1276,8 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   cells of 0.25 m, at most 65 536, the cell stood in longest ago making room, each springing back
   at its ground's rate and kept by a wheel that stands in it) is the simulation's, hashed under
   a mark of its own while it has cells; `Sim::into_world` writes it into the document's
-  `deformation` and a run starts from what the document has. A body on soft ground is not held
+  `deformation`, each cell with how fast it springs back where that is not the engine's mud's
+  (since 2026-12-21), and a run starts from what the document has. A body on soft ground is not held
   at rest for `SOFT_SETTLE_TICKS` (120) after one of its wheels sank further, so that it finds
   its rest in the rut first. On firm ground none of this runs: no cast, no hash and no bit
   moved.

@@ -77,14 +77,15 @@ impl Ruts {
         revision: 0,
     };
 
-    /// The layer a document keeps: its cells as it wrote them, sprung back from the start
-    /// (`recovery_mps` is not written, so they take the engine's mud's). A document without
-    /// a layer gives an empty one.
+    /// The layer a document keeps: its cells as it wrote them, sprung back from the start,
+    /// each at the recovery it kept (since 2026-12-21; a cell without one, as every document
+    /// wrote before, takes the engine's mud's). A document without a layer gives an empty
+    /// one.
     pub fn from_document(deformation: Option<&Deformation>) -> Ruts {
         let Some(deformation) = deformation else {
             return Ruts::EMPTY;
         };
-        let recovery = gamecraft_world::SoftGround::MUD.recovery_mps;
+        let mud = gamecraft_world::SoftGround::MUD.recovery_mps;
         let mut ruts = Ruts::EMPTY;
         for kept in deformation.cells.iter().take(DEFORMATION_CELLS_MAX) {
             ruts.cells.insert(
@@ -93,7 +94,7 @@ impl Ruts {
                     depth_m: kept.depth_m,
                     pressure_pa: kept.pressure_pa,
                     written: 0,
-                    recovery_mps: recovery,
+                    recovery_mps: kept.recovery_mps.unwrap_or(mud),
                 },
             );
         }
@@ -234,19 +235,23 @@ impl Ruts {
         })
     }
 
-    /// The layer as a document keeps it: its cells as they stand at `tick`, `None` where
-    /// none is pressed.
+    /// The layer as a document keeps it: its cells as they stand at `tick`, each with how
+    /// fast it springs back where that is not the engine's mud's (so the next run springs
+    /// back as this one would have), `None` where none is pressed.
     pub fn document(&self, tick: u64) -> Option<Deformation> {
         if self.cells.is_empty() {
             return None;
         }
+        let mud = gamecraft_world::SoftGround::MUD.recovery_mps;
         Some(Deformation {
             cells: self
-                .read(tick)
-                .map(|read| RutCell {
-                    cell: read.cell,
-                    depth_m: read.depth_m,
-                    pressure_pa: read.pressure_pa,
+                .cells
+                .iter()
+                .map(|(cell, live)| RutCell {
+                    cell: *cell,
+                    depth_m: Self::recovered(live, tick),
+                    pressure_pa: live.pressure_pa,
+                    recovery_mps: (live.recovery_mps != mud).then_some(live.recovery_mps),
                 })
                 .collect(),
         })
@@ -349,14 +354,13 @@ mod tests {
         let cells: Vec<[i64; 2]> = document.cells.iter().map(|kept| kept.cell).collect();
         assert_eq!(cells, [[-1, 2], [0, 0], [0, 1], [3, 0]]);
         assert_eq!(Ruts::EMPTY.document(0), None);
-        // Round trip: the document's cells are the layer's, sprung back from the start.
+        // Round trip: the document's cells are the layer's, sprung back from the start, each
+        // at the recovery it was pressed with (0.001 here, the engine's snow; since
+        // 2026-12-21, before every cell took the mud's).
         let back = Ruts::from_document(Some(&document));
         assert_eq!(back.len(), 4);
         assert_eq!(back.depth_at([3, 0], 0), 0.05);
-        assert_eq!(
-            back.depth_at([3, 0], 600),
-            0.05 - gamecraft_world::SoftGround::MUD.recovery_mps * DT * 600.0
-        );
+        assert_eq!(back.depth_at([3, 0], 600), 0.05 - 0.001 * DT * 600.0);
         assert_eq!(back.read(0).next().unwrap().pressure_pa, 100_000.0);
         assert!(Ruts::from_document(None).is_empty());
     }
@@ -407,5 +411,55 @@ mod tests {
         let mut deeper = layer(&[[0, 0], [1, 0]]);
         deeper.press([1, 0], 0.09, 100_000.0, 0.001, 5);
         assert_ne!(hash(&deeper).finish(), a.finish());
+    }
+
+    #[test]
+    fn a_kept_layer_keeps_how_fast_its_cells_spring_back() {
+        // Snow springs back twice as fast as mud. A cell pressed on snow, kept in a document
+        // and read back, goes on springing back as it would have in the run it came from;
+        // the layer writes how fast only where it is not the engine's mud's, so a document
+        // of before reads as it did, and its cells take the mud's.
+        use gamecraft_world::SoftGround;
+        let snow = SoftGround::SNOW.recovery_mps;
+        let mud = SoftGround::MUD.recovery_mps;
+        let mut ruts = Ruts::EMPTY;
+        ruts.press([0, 0], 0.05, 120_000.0, snow, 10);
+        ruts.press([1, 0], 0.05, 120_000.0, mud, 10);
+        let document = ruts.document(10).expect("two cells are pressed");
+        let cells = &document.cells;
+        assert_eq!(cells.first().unwrap().recovery_mps, Some(snow));
+        assert_eq!(
+            cells.get(1).unwrap().recovery_mps,
+            None,
+            "the mud's is left out"
+        );
+        let back = Ruts::from_document(Some(&document));
+        let on = 600;
+        for (cell, recovery) in [([0, 0], snow), ([1, 0], mud)] {
+            let kept = document
+                .cells
+                .iter()
+                .find(|kept| kept.cell == cell)
+                .map_or(0.0, |kept| kept.depth_m);
+            let sprung = kept - recovery * DT * on as f64;
+            let mine = ruts.depth_at(cell, 10 + on);
+            let its = back.depth_at(cell, on);
+            assert!((mine - sprung).abs() < 1e-12, "{cell:?}: {mine} in the run");
+            assert!(
+                (its - sprung).abs() < 1e-12,
+                "{cell:?}: {its} in the new run, {sprung} in the run it came from"
+            );
+        }
+        // A document of before: the cell takes the mud's.
+        let old = Deformation {
+            cells: vec![RutCell {
+                cell: [0, 0],
+                depth_m: 0.05,
+                pressure_pa: 120_000.0,
+                recovery_mps: None,
+            }],
+        };
+        let ruts = Ruts::from_document(Some(&old));
+        assert!((ruts.depth_at([0, 0], 600) - (0.05 - mud * DT * 600.0)).abs() < 1e-12);
     }
 }

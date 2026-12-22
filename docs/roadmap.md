@@ -2997,7 +2997,15 @@ Later examples, each for what the first five do not test (the order follows the 
        tool, a body, holds what a bucket dumps over it and tips it out through its tail past
        its angle, and weighs it, so a laden truck sits lower and accelerates less; the
        `dump-body` scene loads a truck with two bucketfuls, drives it 20 m off and tips a
-       heap, hashed alike natively and as wasm. **What a bucket or a body holds is drawn,
+       heap, hashed alike natively and as wasm.
+       **Saving a changed world proven 2026-12-21** (`design/save.md`, *A site that is saved
+       mid-job*): a site made of data alone (a soil layer with a heap and a hollow, a bucket on
+       a hinge chain with its ring swinging, a laden dumper in its ruts, rain and a spill under
+       way) saved mid-job by `sim.save`, by value, by slot and by path, plays on from
+       `sim.load` to the same hash at every tick as the run it came from; a kept document
+       round-trips and starts a run that reads the same ground and loses no sand; a rut keeps
+       how fast it springs back over a keep since then; the `save-site` scenario hashes alike
+       natively and as wasm. **What a bucket or a body holds is drawn,
        2026-12-21** (`design/soil.md`, *A load is drawn*): a mound of the soil over the
        carrier's opening, as large as the share it is full, in the colour of the ground the
        soil wears; one item and a draw in each pass that draws it, only while there is a

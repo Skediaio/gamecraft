@@ -53,6 +53,7 @@ mod protocol;
 mod reimport;
 mod remote;
 mod render;
+mod save_site;
 mod saves;
 mod seat_keep;
 mod sounds;
