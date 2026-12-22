@@ -1043,8 +1043,10 @@ fn inspect_spec() -> CommandSpec {
          weapon (`weapons`; design/physics.md, *Seats*), and since 2026-12-09 `eye_m`: where \
          the one in it has its eyes while it is taken, as the simulation has them (`Sim::eye`: \
          over a `cushion`, at a seat's `eye`, else a standing body's over the seat), null when \
-         free. With hit zones (design/physics.md, *Vehicle \
-         damage*): each wheel's `flat` (its zone at no health, or a punctured tyre with no air \
+         free. Whether its parking brake is on (`parking_brake`: \
+         design/vehicle-dynamics.md, *The parking brake*), and whether the block gives it one \
+         (`has_parking_brake`, false without a `brakes` block). With hit zones \
+         (design/physics.md, *Vehicle damage*): each wheel's `flat` (its zone at no health, or a punctured tyre with no air \
          left), `engine_runs` (false while an engine zone is at no health or a tank is empty), \
          and its `zones`: each by `name`, what it is for (`part`; `wheel`, the place of the \
          wheel whose tyre it is), whether it is `flat`, its `health` and `health_max`, the share \
@@ -1059,7 +1061,7 @@ fn inspect_spec() -> CommandSpec {
          `parts` and the bodies `carried` (`design/physics.md`, *Actuators*). Each seat's \
          `controls`: the actuators its occupant's actions drive, `{actuator, axis}` pairs.",
         vec![param("entity", T::Entity, "The vehicle: its id or name.").required()],
-        "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, steer_deg, drivetrain: null | \
+        "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, parking_brake, has_parking_brake, steer_deg, drivetrain: null | \
          {engine_rpm, engine_torque_nm, gear, gears, automatic, shifting, clutch, \
          clutch_slipping, clutch_torque_nm, differentials: [{wheels, transfer, locked}]}, \
          wheels: [{index, \
@@ -1255,7 +1257,12 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
     // *Actuators*).
     let actuators = crate::actuator_cmds::actuators_json(sim, id);
     let assembly = crate::actuator_cmds::assembly_json(sim, id);
-    Ok(json!({
+    // The parking brake as the simulation has it, and whether the vehicle has one at all.
+    let parking_brake = sim.parking_brake(id).map_err(failed)?;
+    let has_parking_brake = component
+        .and_then(|vehicle| vehicle.brakes.as_ref())
+        .is_some_and(|brakes| brakes.has_parking_brake());
+    let mut shown = json!({
         "entity": id.0,
         "speed_mps": state.speed_mps,
         "yaw_rate_dps": state.yaw_rate_dps,
@@ -1274,5 +1281,11 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "enter_prompt": component.map(|v| v.enter_prompt.as_str()),
         "actuators": actuators,
         "assembly": assembly,
-    }))
+    });
+    // (One entry more in the macro's list is over Rust's limit of recursion.)
+    if let Some(object) = shown.as_object_mut() {
+        object.insert("parking_brake".to_owned(), json!(parking_brake));
+        object.insert("has_parking_brake".to_owned(), json!(has_parking_brake));
+    }
+    Ok(shown)
 }

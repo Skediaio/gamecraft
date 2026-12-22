@@ -1441,6 +1441,11 @@ fn every_listed_example_runs() {
                 wheel(-0.8, 1.3),
                 wheel(0.8, 1.3),
             ]);
+            // `vehicle.park` sets a parking brake: its example needs a vehicle whose
+            // `brakes` block gives it one, and the simulation running.
+            if id == "vehicle.park" {
+                vehicle.brakes = Some(gamecraft_world::Brakes::default());
+            }
             // `vehicle.repair` mends hit zones: its example needs one to mend, and the
             // simulation running.
             if id == "vehicle.repair" {
@@ -1452,7 +1457,7 @@ fn every_listed_example_runs() {
             }
             crate_.set_component(gamecraft_world::Component::Vehicle(vehicle));
             fresh.session_mut().replace_document(world);
-            if id == "vehicle.inspect" || id == "vehicle.repair" {
+            if matches!(id, "vehicle.inspect" | "vehicle.repair" | "vehicle.park") {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }

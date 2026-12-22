@@ -77,6 +77,7 @@ const OWN: &[(&str, &str, Acts)] = &[
     ("vehicle.enter", "entity", Acts::Character),
     ("vehicle.exit", "entity", Acts::Character),
     ("vehicle.aim", "vehicle", Acts::Vehicle),
+    ("vehicle.park", "entity", Acts::Vehicle),
     ("body.pick_up", "by", Acts::Character),
     ("body.put_down", "entity", Acts::Held),
     ("body.throw", "entity", Acts::Held),
@@ -183,6 +184,7 @@ mod tests {
         assert_eq!(right_of("hud.set", Scope::Play), Right::Local);
         assert_eq!(right_of("sim.state", Scope::Play), Right::Anyone);
         assert_eq!(own_param("vehicle.aim"), Some("vehicle"));
+        assert_eq!(own_target("vehicle.park"), Some(("entity", Acts::Vehicle)));
         assert_eq!(own_param("sim.fire"), Some("entity"));
         assert_eq!(own_param("entity.add"), None);
         // `body.pick_up`'s `entity` is the body: the character that takes it is `by`.

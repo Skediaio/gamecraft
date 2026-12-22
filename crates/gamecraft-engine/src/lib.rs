@@ -93,6 +93,7 @@ mod nav_cmds;
 mod network_cmds;
 mod order_queue;
 mod params;
+mod park_cmds;
 mod parts_cmds;
 mod physics_cmds;
 mod plan_cmds;

@@ -79,6 +79,7 @@ mod order_queue;
 mod orientation;
 mod pace_cmds;
 mod panic_hunt;
+mod park_brake;
 mod parts_cmds;
 mod pause_menu;
 mod penetration;
