@@ -1,73 +1,62 @@
 # Spoilbank
 
 A small quarry and a building site are yours: a game for GameCraft and its first one with
-heavy machines that work as machines do. A 400 by 400 m piece of land holds a pit 7 m deep
-with a gravel stockpile on its floor, a crusher with its hopper and conveyor, a yard with a
-dealer's plate, a building pad with nine stakes and a hollow to fill. You start in the
-excavator on the pit's floor and take jobs from a board: haul 6 m³ of gravel up to the
+heavy machines. A 400 by 400 m piece of land holds a pit 7 m deep with a gravel stockpile on
+its floor, a crusher with its hopper and conveyor, a yard with five machines, a dealer's
+plate, a building pad with nine stakes and a hollow to fill. You start in the yard, get into
+the loader and take jobs from a board: haul 6 m³ of gravel from the stockpile up to the
 crusher, level the building pad round its nine stakes, fill the hollow with 20 m³. Every job
-done pays, and with the money the dealer sells a bigger dumper. The ground is the engine's
-soil layer: the excavator's bucket digs it, a dumper's body carries it and tips it, the
-dozer's blade pushes it, and it stays as you leave it. The name, the site, the machines and
-the rules are this game's own.
+done pays, and with the money the dealer sells a better dumper. The ground is the engine's:
+the bucket lowers it where it digs and raises it where it dumps, and it stays as you leave
+it. The name, the site, the machines and the rules are this game's own.
 
-It is a pack (`pack.json`): terrain and loose soil built by commands, four machines as data
-(bodies, hydraulic joints, tools), twelve scripts in Rhai for the rules, a HUD profile, six
-menus, English and Flemish Dutch words and eleven synthesised sounds. The engine has no code
-for this game: the machines are its vehicles, joints with actuators and tools
-(`docs/design/soil.md`, *Tools* and *Bodies that carry*), and the jobs read the world through
-its expressions (`load`, `loose_soil`, `ground`).
+It is a pack (`pack.json`): terrain built by commands, five vehicles as data, fourteen
+scripts in Rhai for the rules, a HUD profile, six menus, English and Flemish Dutch words and
+eleven synthesised sounds. The engine has no code for this game. Two things of a real machine
+wait for the engine and are marked in the rules (`docs/design/`, the soil and the hydraulics
+steps): the bucket's work is a stand-in (`terrain.sculpt`, a few cubic metres a press), and
+the excavator's boom and the dozer's blade do not move yet: those two machines drive, and
+their tools say so.
 
 ## The site
 
 - **The pit** is in the north-west: level ground drops 7 m over 20 m to a floor 60 m across.
-  On the floor lies the stockpile, 90 m³ of loose gravel, and in its north-east corner a
-  pond. The pit's gravel, loose or in the floor, cuts as a broken gravel bank does
-  (0.8 MPa): a bucket goes through it.
-- **The ring road.** The engine's driver does not reverse, so the haul road is a ring with
-  two halves cut into the wall in five straight pieces of the same grade (7 to 9.5 %): the
-  descent rounds the pit's south and west, the climb its north-west, north and north-east.
-  A dumper comes down the descent and drives on into the floor to the loading place, facing
-  the way it came, so it leaves forwards for the climb.
-- **The loading place.** The excavator stands on the floor beside the dumper, facing the
-  stockpile 10 m ahead: it digs ahead and swings a quarter turn left to the dumper's body.
+  On the floor stand the stockpile (3 m of gravel) and, in its north-east corner, a pond.
+- **The ring road.** A machine cannot reverse under the engine's driver, so the haul road is
+  a ring with two halves, each cut into the wall in five straight pieces of the same grade
+  (7 to 9.5 %): the descent rounds the pit's south and west, the climb its north-west, north
+  and north-east. Between them one leg crosses the floor; the climb's foot is the scoop
+  point, with the stockpile 11 m to the right of the way in. A loaded loader drives on and up.
 - **The crusher** stands on a pad east of the pit, with its hopper, a conveyor and the pile
-  of crushed stone it makes. **The yard** is south-east of it, with the dealer's yellow plate
-  where the Dumper HD stands. **The building site** is further east: a pad of 36 m across
-  with nine stakes round its middle, three of them (the north-south line) under heaps of
-  spoil, and a hollow 1 m deep north of it. The dozer waits west of the pad.
-
-## The machines
-
-They are the engine's vehicles (`docs/design/vehicle-dynamics.md`) with parts on hydraulic
-joints (`docs/design/physics.md`, *Actuators*) and tools (`docs/design/soil.md`, *Tools*),
-drawn from boxes (`tools/machines.py`):
-
-- **The excavator** (22 t): an undercarriage on tracks drawn as four wheels, a house on a
-  slewing ring with the cab and the counterweight, a boom, a stick and a bucket of 2 m³, each
-  on a hinge driven by an actuator. The bucket's edge is the front of its floor: curled
-  through the gravel it digs (the soil's resistance against what the arm's actuators can push
-  with), raised it keeps what it holds, and tipped past 100 degrees it lets it go under itself;
-  over a dumper's body, the body takes it.
-- **The dumper** (12 t, a body of 12 m³) and **the Dumper HD** (19 t, 20 m³, bought at the
-  dealer's): a body hinged at its tail to the chassis and tipped by an actuator. Loaded, the
-  body weighs what it holds and the truck sits lower on its springs; tipped past 35 degrees
-  the load slides out over the tail as a heap behind the truck. The tyres sink into loose
-  soil as the soil layer says, and pack it.
-- **The dozer** (17.5 t): a blade on a slider at its front. Lowered to the ground and driven,
-  its edge cuts what lies above it and pushes it on as a ridge.
+  of crushed stone it makes. **The yard** is south-east of it: the loader's place, the
+  dumper, the excavator, the dozer and the dealer's yellow plate where the Dumper HD stands
+  once it is bought. **The building site** is further east: a pad of 36 m across with nine
+  stakes round its middle, and a hollow 1 m deep beside it.
+- **The machines** are the engine's vehicle dynamics as they are (`docs/design/vehicle-dynamics.md`):
+  a rigid body on four wheels with tyres, springs, anti-roll bars, a diesel with a torque
+  curve, an automatic gearbox of four tall gears, limited-slip differentials on both axles
+  and between them, and brakes. The loader weighs 14 t, the dumper 12 t, the Dumper HD 19 t;
+  the excavator and the dozer are drawn as machines on four wheels (the engine has no tracks
+  yet) and are not meant to be driven far.
 
 ## Rules
 
-- **The jobs** read the ground, not a counter. *Haul 6 m³ of gravel to the crusher* pays
-  €1200: the loose soil lying within 12 m of the crusher's marker counts
-  (`loose_soil(x, z, 12)`). *Level the building pad* pays €900: done when the ground at all
-  nine stakes (`ground(x, z)`) is within 12 cm of the pad's height. *Fill the hollow with
-  20 m³* pays €1800: the loose soil lying within 12 m of the hollow's marker counts.
+- **The jobs.** The board has three. *Haul 6 m³ of gravel to the crusher* pays €1200: every
+  load set down within 12 m of the crusher counts. *Level the building pad* pays €900: with
+  an empty bucket on the pad, each press of F brings the ground within 4 m of the machine
+  60 % closer to the pad's height, and the job is done when the ground at all nine stakes is
+  within 12 cm of it. *Fill the hollow with 20 m³* pays €1800: loads set down within 12 m of
+  the hollow count.
+- **The bucket** (F) does the work where the machine stands: nothing on board, it scoops at
+  the stockpile (within 15 m; the ground sinks 2 m ahead and 5 m to the left, where the
+  stockpile is, by the bucket's volume) or levels on the pad; a load on board, it sets it
+  down where it is, at the crusher, in the hollow or anywhere else, and the ground rises
+  there by what it drops. The loader's bucket holds 3 m³, the dumper's bed 10 m³, the Dumper
+  HD's 16 m³. What is dumped away from the crusher and the hollow is lost ground, not a job.
 - **The shop.** The dealer sells the Dumper HD for €2000. With less money the shop says so
   (`shop_refused`); bought, the machine is yours to get into (`owned_hd`).
-- **A job on hand** can be put back on the board from the board; what was tipped stays where
-  it lies. A job done stays done and shows it.
+- **A job on hand** can be put back on the board from the board; what was hauled, levelled
+  or filled for it is kept. A job done stays done and shows it.
 - **Paid.** A job done is paid at once: the paid card opens by itself (`phase` 2) with the
   pay, the cash and how many of the three jobs are done, and offers the board and the way
   back to work. When all three are done the site is done (`phase` 3): the done card says what
@@ -84,22 +73,17 @@ drawn from boxes (`tools/machines.py`):
 | S, Down arrow, gamepad left stick down | Reverse |
 | A / D, Left / Right arrow, gamepad left stick | Steer |
 | Space, gamepad south button | Brake |
-| Left Shift, gamepad right stick press | Handbrake |
-| R / F, gamepad right stick up and down | Boom (excavator), body (dumper) or blade (dozer) up and down |
-| T / G | The excavator's stick out and in |
-| Y / H | The excavator's bucket open and curled |
-| Z / X, gamepad right stick left and right | Swing the excavator's house left and right |
+| H, Left Shift, gamepad right stick | Handbrake |
 | E, gamepad west button | Get in or out |
+| F, gamepad north button | Scoop, dump or level |
 | J, gamepad east button | The job board |
 | K, gamepad left stick press | The shop |
 | Escape | Pause menu |
 
 They are data, `controls.json`: the engine's driving actions with the pack's keys over the
-engine's, four axes of the pack's own (`tool_lift`, `arm_reach`, `bucket_curl`, `swing`) that
-the machines' seats hand to their actuators (`vehicle.set`'s `controls`), the gears unbound
-(the gearbox is automatic) and nothing of a walker's or a shooter's. A key held moves its
-joint at the actuator's speed; let go, the joint holds where it is. The start screen shows
-the keys and the pause menu lists and rebinds them.
+engine's, the gears unbound (the gearbox is automatic) and nothing of a walker's or a
+shooter's. The camera follows the machine and takes no look; the start screen shows the keys
+and the pause menu's settings rebind them.
 
 ## Screens
 

@@ -14,33 +14,12 @@ touches the ground while the base of the machine stands `BASE_M` over it
 ([`mount`]); the spawn puts the base exactly that height up, so the wheels carry the
 machine's weight from the first tick and nothing drops ([`machine`]).
 
-The tools are the engine's (`docs/design/soil.md`, *Tools* and *Bodies that carry*;
-`docs/design/physics.md`, *Actuators*): bodies of their own hung from the machine by joints
-that hydraulic actuators drive, each a [`part`]. The excavator's house turns on a slewing
-ring and carries a boom, a stick and a bucket that digs; a dumper's body is hinged at its
-tail and tips; the dozer's blade rides on a slider and cuts what it meets. The one in the
-driver's seat drives the actuators with the pack's own actions (`ACTIONS`), and the parts
-of a machine meet the ground but not each other (`MACHINE_LAYER`).
+The excavator and the dozer are drivable placeholders: a seat, a camera and an engine, but
+no working tool until the hydraulics step lands (Spoilbank step 2); their tools are boxes
+that do not move.
 """
 
 import math
-
-MACHINE_LAYER = "machine"        # the collision layer of every machine and its parts
-COLLISION = {"type": "collision", "layer": MACHINE_LAYER, "collides_with": ["default"]}
-# An excavator's arm meets nothing: where it goes into the ground, its bucket's edge cuts the
-# way (the soil's resistance, read through the arm's actuators, is what stops it), and a
-# collider of boxes on the site's 2 m cells would only wedge it or lift the machine.
-GHOST = {"type": "collision", "layer": MACHINE_LAYER, "collides_with": []}
-
-# The pack's own actions that drive the tools from the driver's seat, with their keys: the
-# upper key of each pair raises, reaches out or opens, the lower one lowers, pulls in or
-# curls (`controls.json`, written by tools/generate.py).
-ACTIONS = [
-    ("tool_lift", "Raise or lower the boom, the body or the blade", "KeyR", "KeyF"),
-    ("arm_reach", "Reach out or pull in the stick", "KeyT", "KeyG"),
-    ("bucket_curl", "Open or curl the bucket", "KeyY", "KeyH"),
-    ("swing", "Swing the house left or right", "KeyZ", "KeyX"),
-]
 
 YELLOW = [0.93, 0.70, 0.12]      # the loader and the dozer: the site's yellow
 GREEN = [0.14, 0.36, 0.24]       # the dumper: a dark green
@@ -83,7 +62,7 @@ CORNERING_PER_N = 13.0        # a tyre's cornering stiffness per radian, for eac
 TYRE_PRESSURE_KPA = 250.0     # a working machine's tyres run soft
 
 
-def wheel(x, y, z, radius, rest, steer=False, grip=OFF_HIGHWAY_GRIP, mass_kg=None, carries=1.0):
+def wheel(x, y, z, radius, rest, steer=False, grip=OFF_HIGHWAY_GRIP, mass_kg=None):
     """A wheel: where it hangs, its tyre's size and spring, and `peak_friction` (1 is a road
     tyre on dry asphalt): a working machine's off-highway tyres bite more, so the loader's
     first gear does not spin its wheels on gravel (grip there 0.6: with a road tyre's 1 the
@@ -92,13 +71,9 @@ def wheel(x, y, z, radius, rest, steer=False, grip=OFF_HIGHWAY_GRIP, mass_kg=Non
 
     With `mass_kg` (the machine's) the wheel gets a tyre and the grip numbers of one that
     carries its quarter of the weight: the reference load, and a cornering stiffness to
-    match (`CORNERING_PER_N`). `carries` is what the springs hold over the chassis's own
-    mass, as a share of it (the parts a machine's joints hang on it): the engine's rates are
-    per kilogram of the chassis, so they are raised by it and the machine sags as much as
-    one without parts."""
+    match (`CORNERING_PER_N`)."""
     out = {"position": [r3(x), r3(y), r3(z)], "radius_m": radius, "suspension_m": rest,
-           "stiffness": r3(STIFFNESS * carries), "damping": r3(DAMPING * carries), "drive": True,
-           "steer": steer,
+           "stiffness": STIFFNESS, "damping": DAMPING, "drive": True, "steer": steer,
            "peak_friction": grip}
     if mass_kg is not None:
         load_n = mass_kg * 9.81 / 4.0
@@ -177,7 +152,6 @@ def machine(name, mass_kg, chassis, base_m, wheels, drivetrain, brakes, max_stee
     starts while a driver sits in the seat."""
     components = [
         {"type": "shape", "kind": "box", "size": [r3(v) for v in chassis], "color": colour},
-        COLLISION,
         {"type": "body", "mass_kg": mass_kg, "centre_of_mass_offset_m": [0.0, -0.3, 0.0]},
         # Anti-roll bars on both axles (a third of a spring's rate): on the edge of a road
         # cut into a slope a wheel lifted off the ground, the limited-slip differential fed
@@ -211,76 +185,83 @@ def machine(name, mass_kg, chassis, base_m, wheels, drivetrain, brakes, max_stee
     return entity, children
 
 
-# ---------------------------------------------------------------- parts on joints
+LOADER_MASS_KG = 14_000.0     # a wheel loader with its bucket
+LOADER_BASE_M = 0.42          # the loader's base rests this far over the ground
+LOADER_CAPACITY_M3 = 3.0      # a bucket of the loader
 
 
-def part(name, size, local, colour, mass_kg, joint, tool=None, children=(), com=None,
-         collision=COLLISION):
-    """A body of its own that a joint hangs on the machine or on another part: a box of
-    `size` whose base stands at `local` in the machine's frame (-Z forward, +Y up, from the
-    machine's base) when every joint is at 0. `joint` is `joint.add`'s parameters but the
-    entity (`other` by name); `tool` is `tool.add`'s. `children` are boxes that ride on it
-    and do not collide (`box`), in its own frame. Its collider meets the ground and not the
-    machine's other parts (`MACHINE_LAYER`), unless `collision` says otherwise."""
-    body = {"type": "body", "mass_kg": mass_kg}
-    if com:
-        body["centre_of_mass_offset_m"] = list(com)
-    return {"name": name, "local": [r3(v) for v in local],
-            "components": [{"type": "shape", "kind": "box", "size": [r3(v) for v in size],
-                            "color": colour}, body, collision],
-            "joint": joint, "tool": tool, "children": list(children)}
-
-
-def hinge(other, anchor, other_anchor, limits_deg, speed_dps, torque_nm, axis=(1.0, 0.0, 0.0)):
-    """A hinge driven by a hydraulic actuator (`joint.add`'s parameters): about `axis` of
-    the part's own frame, `anchor` in it meeting `other_anchor` in `other`'s."""
-    return {"kind": "revolute", "other": other, "anchor": [r3(v) for v in anchor],
-            "other_anchor": [r3(v) for v in other_anchor], "axis": list(axis),
-            "limits_deg": list(limits_deg),
-            "actuator": {"speed_dps": speed_dps, "max_torque_nm": torque_nm}}
+def loader():
+    """A wheel loader: four big wheels, the cab at the back over the engine, lift arms
+    reaching forward to a bucket at the front. 3 m3 a bucket."""
+    base, radius, rest, track = LOADER_BASE_M, 0.75, 0.5, 1.45
+    y = mount(radius, rest, base)
+    wheels = [wheel(-track, y, -1.55, radius, rest, steer=True, mass_kg=LOADER_MASS_KG),
+              wheel(track, y, -1.55, radius, rest, steer=True, mass_kg=LOADER_MASS_KG),
+              wheel(-track, y, 1.55, radius, rest, mass_kg=LOADER_MASS_KG),
+              wheel(track, y, 1.55, radius, rest, mass_kg=LOADER_MASS_KG)]
+    drivetrain = diesel([[600, 520], [1000, 980], [1400, 1060], [1800, 1000], [2200, 740]],
+                        3.0, [2.7, 1.95, 1.45, 1.1], 9.0)
+    brakes = {"torque_nm": 13000.0, "bias": 0.55, "handbrake_wheels": [2, 3]}
+    floor = 1.5
+    seat_of = seat([-0.45, floor, 1.25], [-0.45, 3.1, 1.05], [-3.3, 0.0, 0.6],
+                   [0.0, 3.2, 11.5], 2.6)
+    # The lift arms, from the cab's front (high) down and forward to the bucket: 3.7 m
+    # forward, 1.4 m down. Their base is the cab's front, the top of the chassis.
+    arm_pitch = -math.degrees(math.atan2(1.4, 3.7))
+    arm_len = math.hypot(3.7, 1.4)
+    children = [
+        box([2.2, 0.5, 1.2], [0.0, floor, 2.2], YELLOW, name="Loader hood"),
+        box([2.0, 0.12, 2.0], [0.0, floor + 1.85, 1.25], YELLOW, name="Loader roof"),
+        box([0.1, 1.85, 0.1], [-0.95, floor, 0.3], DARK),
+        box([0.1, 1.85, 0.1], [0.95, floor, 0.3], DARK),
+        box([0.1, 1.85, 0.1], [-0.95, floor, 2.2], DARK),
+        box([0.1, 1.85, 0.1], [0.95, floor, 2.2], DARK),
+        box([1.9, 1.1, 0.06], [0.0, floor + 0.6, 0.32], GLASS, name="Loader window"),
+        box([0.26, 0.32, arm_len], [-0.95, floor + 0.9, 0.3], YELLOW, pitch_deg=arm_pitch,
+            name="Loader arm left"),
+        box([0.26, 0.32, arm_len], [0.95, floor + 0.9, 0.3], YELLOW, pitch_deg=arm_pitch,
+            name="Loader arm right"),
+        box([2.7, 1.25, 1.25], [0.0, 0.55, -3.75], DARK, name="Loader bucket"),
+        # the load: a heap of gravel in the bucket, hidden while the bucket is empty
+        box([2.4, 0.6, 1.0], [0.0, 1.5, -3.7], GRAVEL, name="Loader load", visible=False),
+    ]
+    # The steering lock is 28 degrees, less than a loader's wheels give: the engine's driver
+    # steers at full lock from a standstill, and at 40 the front tyres scrubbed against each
+    # other so much that the machine would not start on a slope.
+    return machine("Loader", LOADER_MASS_KG, [2.4, 1.5, 5.6], base, wheels, drivetrain, brakes,
+                   28.0, seat_of, children, YELLOW)
 
 
 # ---------------------------------------------------------------- the dumpers
 
 DUMPER_MASS_KG = 12_000.0
-DUMPER_CAPACITY_M3 = 12.0     # what its body holds: six buckets of the excavator
+DUMPER_CAPACITY_M3 = 10.0     # a bed of gravel
 DUMPER_HD_MASS_KG = 19_000.0
-DUMPER_HD_CAPACITY_M3 = 20.0  # the better dumper's body
+DUMPER_HD_CAPACITY_M3 = 16.0  # the better dumper's bed
 DUMPER_HD_PRICE = 2000
-BODY_TIP_DEG = 50.0           # how far a dumper's body tips: past 35 the load slides out
-DUMPER_BODY_Z = 1.2           # the dumper's body's middle, behind the machine's middle
 
 
 def dumper(name="Dumper", mass_kg=DUMPER_MASS_KG, colour=GREEN, big=False):
-    """A rigid dumper: the cab at the front over the steering axle, the body over the rear
-    axle between two walls, hinged at its tail and tipped by a hydraulic ram (`tool_lift`).
-    The body is a `tool` of the kind `body`: what a bucket lets go over it is its load, and
-    tipped past 35 degrees the load leaves through its tail. The better dumper is longer,
-    heavier and holds more."""
+    """A rigid dumper: the cab at the front over the steering axle, a wide bed over the
+    rear axle between two walls. The better dumper is longer, heavier and faster."""
     if big:
         base, (front_r, rear_r, rest), track = 0.55, (0.9, 1.05, 0.55), 1.5
         z_front, z_rear, chassis, cab, bed_len, bed_w, wall_h, bed_z = (
             -2.3, 2.1, [3.0, 1.6, 7.2], [2.6, 1.9, 1.9], 4.0, 3.3, 1.1, 1.4)
         curve, inertia, brake_nm = ([[600, 700], [1200, 1300], [1800, 1350], [2200, 950]],
                                     4.0, 18000.0)
-        body_kg, capacity = 2500.0, DUMPER_HD_CAPACITY_M3
     else:
         base, (front_r, rear_r, rest), track = 0.45, (0.7, 0.85, 0.5), 1.3
         z_front, z_rear, chassis, cab, bed_len, bed_w, wall_h, bed_z = (
-            -2.1, 1.9, [2.6, 1.3, 6.4], [2.3, 1.75, 1.9], 3.6, 2.9, 0.9, DUMPER_BODY_Z)
+            -2.1, 1.9, [2.6, 1.3, 6.4], [2.3, 1.75, 1.9], 3.6, 2.9, 0.9, 1.2)
         curve, inertia, brake_nm = ([[600, 620], [1200, 1150], [1800, 1180], [2200, 820]],
                                     3.2, 11500.0)
-        body_kg, capacity = 1500.0, DUMPER_CAPACITY_M3
-    chassis_kg = mass_kg - body_kg
-    carries = mass_kg / chassis_kg
     wheels = [wheel(-track, mount(front_r, rest, base), z_front, front_r, rest, steer=True,
-                   mass_kg=mass_kg, carries=carries),
+                   mass_kg=mass_kg),
               wheel(track, mount(front_r, rest, base), z_front, front_r, rest, steer=True,
-                    mass_kg=mass_kg, carries=carries),
-              wheel(-track, mount(rear_r, rest, base), z_rear, rear_r, rest, mass_kg=mass_kg,
-                    carries=carries),
-              wheel(track, mount(rear_r, rest, base), z_rear, rear_r, rest, mass_kg=mass_kg,
-                    carries=carries)]
+                    mass_kg=mass_kg),
+              wheel(-track, mount(rear_r, rest, base), z_rear, rear_r, rest, mass_kg=mass_kg),
+              wheel(track, mount(rear_r, rest, base), z_rear, rear_r, rest, mass_kg=mass_kg)]
     drivetrain = diesel(curve, inertia, [2.5, 1.8, 1.35, 1.15], 9.5)
     brakes = {"torque_nm": brake_nm, "bias": 0.6, "handbrake_wheels": [2, 3]}
     top = chassis[1]
@@ -290,166 +271,80 @@ def dumper(name="Dumper", mass_kg=DUMPER_MASS_KG, colour=GREEN, big=False):
         box(cab, [0.0, top, z_front], colour, name=f"{name} cab"),
         box([2.0, 0.9, 0.06], [0.0, round(top + 0.9, 2), round(z_front - cab[2] / 2 - 0.03, 2)],
             GLASS),
+        box([bed_w, 0.25, bed_len], [0.0, top, bed_z], DARK, name=f"{name} bed"),
+        box([0.12, wall_h, bed_len], [round(-bed_w / 2 + 0.06, 2), round(top + 0.25, 2), bed_z],
+            colour),
+        box([0.12, wall_h, bed_len], [round(bed_w / 2 - 0.06, 2), round(top + 0.25, 2), bed_z],
+            colour),
+        box([bed_w, wall_h, 0.12], [0.0, round(top + 0.25, 2), round(bed_z - bed_len / 2, 2)],
+            colour),
+        # the load: a heap of gravel in the bed, hidden while the bed is empty
+        box([round(bed_w - 0.3, 2), 0.8, round(bed_len - 0.3, 2)], [0.0, round(top + 0.25, 2), bed_z],
+            GRAVEL, name=f"{name} load", visible=False),
     ]
-    # The body: a floor plate that carries, hinged a little inside its tail to the chassis's
-    # rear end, with its walls and its front riding on it. Its edge is its tail: the line
-    # the load leaves through.
-    floor = 0.25
-    half = bed_len / 2.0
-    tail_z = bed_z + half
-    body = part(f"{name} body", [bed_w, floor, bed_len], [0.0, top, bed_z], DARK, body_kg,
-                hinge(name, [0.0, 0.1, half - 0.05], [0.0, top + 0.1, tail_z - 0.05], [0.0, 60.0],
-                      15.0, 60_000.0 if big else 40_000.0),
-                tool={"kind": "body", "edge": [[-bed_w / 2.0, 0.1, half], [bed_w / 2.0, 0.1, half]],
-                      "capacity_m3": capacity},
-                children=[
-                    box([0.12, wall_h, bed_len], [round(-bed_w / 2 + 0.06, 2), floor, 0.0], colour),
-                    box([0.12, wall_h, bed_len], [round(bed_w / 2 - 0.06, 2), floor, 0.0], colour),
-                    box([bed_w, wall_h, 0.12], [0.0, floor, round(-half + 0.06, 2)], colour)])
-    entity, children = machine(name, chassis_kg, chassis, base, wheels, drivetrain, brakes,
-                               28.0 if big else 30.0, seat_of, children, colour)
-    entity["parts"] = [body]
-    entity["controls"] = [(f"{name} body", "tool_lift")]
-    return entity, children
+    return machine(name, mass_kg, chassis, base, wheels, drivetrain, brakes,
+                   28.0 if big else 30.0, seat_of, children, colour)
 
 
-# ---------------------------------------------------------------- the tracked machines
+# ---------------------------------------------------------------- the placeholders
 
-def tracked(name, mass_kg, colour, curve, ratios, children, camera, carries=1.0, eye_z=0.0):
-    """A machine on tracks: two long boxes over four small wheels (drawn inside the tracks;
-    the engine has no tracks yet) under a chassis of 2.6 by 1.1 by 4.6 m, with the driver's
-    seat high on it. `children` are the boxes of its look on the chassis."""
+def tracked(name, mass_kg, colour, house, curve, ratios, extra, camera):
+    """A machine on tracks: two long boxes over four small wheels (drawn inside the
+    tracks), a house on top with the driver's seat. `house` is `[width, height, length, z]`
+    of the house in the machine's frame; `extra` the boxes of its tool."""
     base, radius, rest = 0.06, 0.5, 0.3
     y = mount(radius, rest, base)
-    wheels = [wheel(-1.5, y, -1.4, radius, rest, steer=True, mass_kg=mass_kg, carries=carries),
-              wheel(1.5, y, -1.4, radius, rest, steer=True, mass_kg=mass_kg, carries=carries),
-              wheel(-1.5, y, 1.4, radius, rest, mass_kg=mass_kg, carries=carries),
-              wheel(1.5, y, 1.4, radius, rest, mass_kg=mass_kg, carries=carries)]
+    wheels = [wheel(-1.5, y, -1.4, radius, rest, steer=True, mass_kg=mass_kg),
+              wheel(1.5, y, -1.4, radius, rest, steer=True, mass_kg=mass_kg),
+              wheel(-1.5, y, 1.4, radius, rest, mass_kg=mass_kg),
+              wheel(1.5, y, 1.4, radius, rest, mass_kg=mass_kg)]
     drivetrain = diesel(curve, 3.5, ratios, 15.0)
     brakes = {"torque_nm": 16000.0, "bias": 0.5, "handbrake_wheels": [2, 3]}
+    house_w, house_h, house_len, house_z = house
     floor = 1.4
-    seat_of = seat([-0.6, floor, eye_z + 0.2], [-0.6, round(floor + 1.6, 2), eye_z - 0.2],
+    seat_of = seat([-0.6, floor, round(house_z + 0.2, 2)],
+                   [-0.6, round(floor + 1.6, 2), round(house_z - 0.2, 2)],
                    [-3.0, 0.0, 0.4], [0.0, camera[0], camera[1]], 2.8)
     children = [
         box([0.8, 1.4, 4.6], [-1.9, 0.0, 0.0], DARK, name=f"{name} track left"),
         box([0.8, 1.4, 4.6], [1.9, 0.0, 0.0], DARK, name=f"{name} track right"),
-    ] + list(children)
+        box([house_w, house_h, house_len], [0.0, floor, house_z], colour, name=f"{name} house"),
+    ] + list(extra)
     return machine(name, mass_kg, [2.6, 1.1, 4.6], base, wheels, drivetrain, brakes,
                    35.0, seat_of, children, colour)
 
 
-EXCAVATOR_CAPACITY_M3 = 2.0   # a bucket of the excavator
-EXCAVATOR_CHASSIS_KG = 12_000.0
-EXCAVATOR_PARTS_KG = {"house": 8000.0, "boom": 1000.0, "stick": 500.0, "bucket": 500.0}
-# Each joint's actuator: degrees a second, newton metres.
-# The boom lifts the arm and a full bucket (about 300 kN·m at full reach) with room to
-# spare, and not the machine itself over its front: a bucket caught in the ground holds the
-# boom back rather than tipping the excavator.
-EXCAVATOR_DRIVES = {"house": (40.0, 250_000.0), "boom": (30.0, 500_000.0),
-                    "stick": (35.0, 300_000.0), "bucket": (60.0, 250_000.0)}
-EXCAVATOR_BUCKET = [2.0, 1.0, 1.1]   # width, height, depth of the bucket, metres
-# Which of the arm's parts meet the ground ("solid") and which meet nothing ("ghost").
-# The arm meets nothing: its bucket makes its own way through the ground it digs, and a
-# collider of the arm caught in the soil a dig turns over (a ridge, a heap settling) is
-# thrown out of it.
-EXCAVATOR_ARM_COLLISION = {"boom": "ghost", "stick": "ghost", "bucket": "ghost"}
-TOP = 1.1                     # the undercarriage's top over its base: the ring
-
-
 def excavator():
-    """An excavator on tracks: the undercarriage drives, the house turns on a slewing ring
-    (`swing`), the boom rises from the house's front (`tool_lift`), the stick hangs from the
-    boom's end (`arm_reach`) and the bucket from the stick's (`bucket_curl`). Each pin sits
-    a little inside the end of the part it hangs from, so the boxes meet in every pose; at 0
-    the arm lies straight out ahead at the height of the house's roof. The bucket's edge is
-    the front of its floor: curled through the ground it digs, and tipped past 100 degrees
-    it lets its load go under itself. The house carries the counterweight at its back."""
-    parts_kg = sum(EXCAVATOR_PARTS_KG.values())
-    carries = (EXCAVATOR_CHASSIS_KG + parts_kg) / EXCAVATOR_CHASSIS_KG
-    entity, children = tracked("Excavator", EXCAVATOR_CHASSIS_KG, GREY,
-                               [[600, 700], [1200, 1150], [1800, 1050], [2200, 700]],
-                               [4.0, 2.2], [], (3.4, 12.5), carries=carries)
-    boom_len, stick_len, bucket = 4.2, 2.1, EXCAVATOR_BUCKET
-    arm = {k: GHOST if v == "ghost" else COLLISION for k, v in EXCAVATOR_ARM_COLLISION.items()}
-    drive = EXCAVATOR_DRIVES
-    pin_up = 1.6                               # the boom's pin over the ring
-    boom_z = -(0.4 + boom_len / 2.0)           # the boom's middle: its rear end 0.4 ahead
-    stick_z = boom_z - boom_len / 2.0 + 0.2 - (stick_len / 2.0 - 0.2)  # its pin at the boom's end
-    tip_z = stick_z - stick_len / 2.0 + 0.2    # the bucket's pin
-    house = part("Excavator house", [2.6, 1.3, 3.4], [0.0, TOP, 0.0], GREY,
-                 EXCAVATOR_PARTS_KG["house"],
-                 hinge("Excavator", [0.0, 0.0, 0.0], [0.0, TOP, 0.0], [-180.0, 180.0],
-                       *drive["house"], axis=(0.0, 1.0, 0.0)),
-                 children=[box([1.0, 1.4, 1.3], [-0.75, 1.3, -1.0], GREY, name="Excavator cab"),
-                           box([0.9, 0.9, 0.06], [-0.75, 1.6, -1.67], GLASS),
-                           box([2.6, 0.9, 0.6], [0.0, 0.2, 1.75], DARK,
-                               name="Excavator counterweight")],
-                 com=(0.0, 0.5, 1.2))
-    boom = part("Excavator boom", [0.42, 0.42, boom_len], [0.0, TOP + pin_up - 0.21, boom_z],
-                ORANGE, EXCAVATOR_PARTS_KG["boom"],
-                hinge("Excavator house", [0.0, 0.21, boom_len / 2.0 - 0.2], [0.0, pin_up, -0.6],
-                      [-70.0, 60.0], *drive["boom"]), collision=arm["boom"])
-    stick = part("Excavator stick", [0.38, 0.38, stick_len], [0.0, TOP + pin_up - 0.19, stick_z],
-                 ORANGE, EXCAVATOR_PARTS_KG["stick"],
-                 hinge("Excavator boom", [0.0, 0.19, stick_len / 2.0 - 0.2],
-                       [0.0, 0.21, -boom_len / 2.0 + 0.2], [-150.0, 60.0], *drive["stick"]),
-                 collision=arm["stick"])
-    bucket_part = part("Excavator bucket", bucket,
-                       [0.0, TOP + pin_up - bucket[1], tip_z - bucket[2] / 2.0], DARK,
-                       EXCAVATOR_PARTS_KG["bucket"],
-                       hinge("Excavator stick", [0.0, bucket[1], bucket[2] / 2.0],
-                             [0.0, 0.19, -stick_len / 2.0 + 0.2], [-150.0, 90.0],
-                             *drive["bucket"]),
-                       tool={"kind": "bucket",
-                             "edge": [[-bucket[0] / 2.0, 0.0, -bucket[2] / 2.0],
-                                      [bucket[0] / 2.0, 0.0, -bucket[2] / 2.0]],
-                             "capacity_m3": EXCAVATOR_CAPACITY_M3},
-                       collision=arm["bucket"])
-    entity["parts"] = [house, boom, stick, bucket_part]
-    entity["controls"] = [("Excavator house", "swing"), ("Excavator boom", "tool_lift"),
-                          ("Excavator stick", "arm_reach"), ("Excavator bucket", "bucket_curl")]
-    return entity, children
-
-
-DOZER_CHASSIS_KG = 16_000.0
-DOZER_BLADE_KG = 1500.0
-BLADE = [3.6, 1.1, 0.35]      # the blade: width, height, thickness
-BLADE_UP_M = 0.35             # how high the blade's edge rides over the ground at 0
+    """A tracked excavator: the house, a boom rising forward and a stick hanging from it
+    with a bucket. The boom is a placeholder: it does not move (hydraulics, step 2)."""
+    boom_len, stick_len = math.hypot(3.0, 2.1), math.hypot(1.2, 2.2)
+    top = 1.4 + 1.8
+    extra = [
+        box([0.5, 0.5, boom_len], [0.5, top, -1.3], ORANGE,
+            pitch_deg=round(math.degrees(math.atan2(2.1, 3.0)), 2), name="Excavator boom"),
+        box([0.4, 0.4, stick_len], [0.5, round(top + 2.1, 2), -4.3], ORANGE,
+            pitch_deg=round(-math.degrees(math.atan2(2.2, 1.2)), 2), name="Excavator stick"),
+        box([1.0, 0.9, 1.0], [0.5, 2.2, -6.0], DARK, name="Excavator bucket"),
+    ]
+    return tracked("Excavator", 20_000.0, GREY, (2.6, 1.8, 3.2, 0.3),
+                   [[600, 700], [1200, 1150], [1800, 1050], [2200, 700]], [4.0, 2.2], extra,
+                   (3.4, 12.5))
 
 
 def dozer():
-    """A dozer on tracks with a blade at the front on a slider (`tool_lift` raises and
-    lowers it): driven with the blade down, its edge cuts what lies above it and pushes it
-    on as a ridge, and the ridge falls into the hollows it crosses."""
-    carries = (DOZER_CHASSIS_KG + DOZER_BLADE_KG) / DOZER_CHASSIS_KG
-    entity, children = tracked("Dozer", DOZER_CHASSIS_KG, YELLOW,
-                               [[600, 650], [1200, 1050], [1800, 950], [2200, 650]], [4.0, 2.2],
-                               [box([2.4, 1.5, 2.6], [0.0, 1.1, 0.6], YELLOW, name="Dozer house"),
-                                box([0.25, 0.3, 1.6], [-1.0, 0.4, -2.6], DARK),
-                                box([0.25, 0.3, 1.6], [1.0, 0.4, -2.6], DARK)],
-                               (3.2, 11.5), carries=carries)
-    # The blade at the chassis's front, its base (and edge) BLADE_UP_M over the machine's
-    # base; the slider is upright, from -0.6 (the edge under the ground) to 0.8 m.
-    front = -2.3 - 0.6 - BLADE[2] / 2.0
-    blade = part("Dozer blade", BLADE, [0.0, BLADE_UP_M - 0.06, front], DARK, DOZER_BLADE_KG,
-                 {"kind": "prismatic", "other": "Dozer",
-                  "anchor": [0.0, 0.5, BLADE[2] / 2.0], "other_anchor": [0.0, BLADE_UP_M - 0.06 + 0.5,
-                                                                    front + BLADE[2] / 2.0],
-                  "axis": [0.0, 1.0, 0.0], "limits_m": [-0.6, 0.8],
-                  "actuator": {"speed_mps": 0.3, "max_force_n": 300_000.0}},
-                 tool={"kind": "blade", "edge": [[-BLADE[0] / 2.0, 0.0, -BLADE[2] / 2.0],
-                                                 [BLADE[0] / 2.0, 0.0, -BLADE[2] / 2.0]]})
-    entity["parts"] = [blade]
-    entity["controls"] = [("Dozer blade", "tool_lift")]
-    return entity, children
+    """A tracked dozer with a blade at the front. The blade is a placeholder: it does not
+    move (hydraulics, step 2); the bucket key levels the pad in its place."""
+    extra = [box([3.6, 1.1, 0.35], [0.0, 0.15, -2.95], DARK, name="Dozer blade")]
+    return tracked("Dozer", 16_000.0, YELLOW, (2.4, 1.5, 2.6, 0.6),
+                   [[600, 650], [1200, 1050], [1800, 950], [2200, 650]], [4.0, 2.2], extra,
+                   (3.2, 11.5))
 
 
 def dumper_hd():
     return dumper("Dumper HD", DUMPER_HD_MASS_KG, ORANGE, big=True)
 
 
-MACHINES = {"Excavator": excavator, "Dumper": dumper, "Dumper HD": dumper_hd, "Dozer": dozer}
-TOOL_OF = {"Excavator": "Excavator bucket", "Dumper": "Dumper body",
-           "Dumper HD": "Dumper HD body", "Dozer": "Dozer blade"}
-CAPACITY_M3 = {"Excavator": EXCAVATOR_CAPACITY_M3, "Dumper": DUMPER_CAPACITY_M3,
-               "Dumper HD": DUMPER_HD_CAPACITY_M3, "Dozer": 0.0}
+MACHINES = {"Loader": loader, "Dumper": dumper, "Dumper HD": dumper_hd,
+            "Excavator": excavator, "Dozer": dozer}
+CAPACITY_M3 = {"Loader": LOADER_CAPACITY_M3, "Dumper": DUMPER_CAPACITY_M3,
+               "Dumper HD": DUMPER_HD_CAPACITY_M3, "Excavator": 0.0, "Dozer": 0.0}
