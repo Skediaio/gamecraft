@@ -350,11 +350,14 @@ What is built:
   before, no throttle, no brake pedal, no gear), every wheel that stands on anything stands
   on something that does not move, on firm ground (a wheel may hang in the air, as one of a
   machine across a hollow does), nothing of it leaks, its engine holds its speed (it changes
-  by less than `ENGINE_REST_RAD_S_A_TICK`, so one that spins down to its idle is awaited), the ground is as wet as the tick before, and its
+  by less than `ENGINE_REST_RAD_S_A_TICK`, so one that spins down to its idle is awaited), the
+  ground is as wet as the tick before, and its
   body is slower than `VEHICLE_REST_SPEED_MPS` (2 cm/s) and `VEHICLE_REST_TURN_RAD_S`. After
   `VEHICLE_REST_TICKS` (30, half a second) of that in a row it is no longer kept awake; one
   that anything woke, pushed or loaded rests anew.
-  A handbrake held is no reason to stay awake; a brake pedal is.
+  A handbrake held is no reason to stay awake; a brake pedal is. Nor is the parking brake,
+  while it holds the vehicle where it stands (`docs/design/vehicle-dynamics.md`, *The parking
+  brake*): one past its locked tyres' grip slides, however slowly it sets off, and never sleeps.
 - **An actuator that holds wakes nothing.** One that goes somewhere (an axis given, or a
   target further off than `ACTUATOR_ARRIVED_DEG`, half a degree, or `ACTUATOR_ARRIVED_M`)
   wakes its chain when its motor is told; one that holds its place is told without waking.

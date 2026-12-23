@@ -987,6 +987,50 @@ friction {at_peak:.3})"
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
 
+#[test]
+fn a_parked_vehicle_that_is_held_sleeps_and_one_past_its_grip_slides_and_never_does() {
+    // Held on the slope by its parking brake, it rests and sleeps, and costs nothing more.
+    let slope = slope_at(HELD_SLOPE_SHARE, 1.0);
+    let (mut sim, vehicle, _, _) = parked_on_the_ramp(slope, RAMP_LENGTH_M, None);
+    let mut taken = 0;
+    while !sim.vehicle(vehicle).unwrap().sleeping {
+        sim.step(1);
+        taken += 1;
+        assert!(
+            taken <= PARKED_TICKS,
+            "held by its brake, it does not sleep"
+        );
+    }
+    let slept = pose(&sim, vehicle);
+    for tick in 1..=PARKED_TICKS {
+        sim.step(1);
+        assert_eq!(sim.tick_work().physics.wheel_casts, 0, "tick {tick}");
+        assert_eq!(pose(&sim, vehicle), slept, "tick {tick}: it moved asleep");
+    }
+    assert!(sim.parking_brake(vehicle).unwrap(), "the brake is still on");
+    // Let go, it wakes and rolls off.
+    sim.set_parking_brake(vehicle, false).unwrap();
+    sim.step(1);
+    assert!(!sim.vehicle(vehicle).unwrap().sleeping, "let go, it wakes");
+    ticks(&mut sim, SLIDE_TICKS);
+    assert!(between(slept, pose(&sim, vehicle)).0 > 0.1, "it rolls off");
+
+    // Past its tyres' grip, a little and well over: awake for as long as it slides.
+    for share in [1.05, SLIDING_SLOPE_SHARE] {
+        let slope = slope_at(share, 1.0);
+        let (mut sim, vehicle, _, stood) = parked_on_the_ramp(slope, RAMP_LENGTH_M, None);
+        for tick in 1..=2 * SLIDE_TICKS {
+            sim.step(1);
+            assert!(
+                !sim.vehicle(vehicle).unwrap().sleeping,
+                "{share} of its grip, tick {tick}: it sleeps"
+            );
+        }
+        let moved = between(stood, pose(&sim, vehicle)).0;
+        assert!(moved > 0.1, "{share} of its grip: it slid {moved} m");
+    }
+}
+
 /// The car of the ramp with a load of its own mass bolted to it by a joint, on a layer of
 /// its own so that the two do not touch: what the wheels carry is twice the chassis.
 fn laden_by_a_joint_on_the_ramp(slope_deg: f64) -> (Sim, EntityId, [f64; 3]) {

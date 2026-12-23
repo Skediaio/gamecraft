@@ -2054,6 +2054,8 @@ struct Vehicle {
     asked_before: Option<VehicleInput>,
     /// How wet the ground was at the last step it took: a ground that wets or dries wakes it.
     wetness_before: f64,
+    /// Whether it stood on its parking brake at the last step ([`Physics::step_parked`]).
+    parked: bool,
     /// Whether it slept at the last step it was looked at: one that anything woke since (a
     /// push, a touch, a joint) rests anew before it is left to sleep again.
     slept: bool,
@@ -4914,6 +4916,9 @@ impl Physics {
     /// again where it comes under its creep on ground that holds it; `docs/design/vehicle-
     /// dynamics.md`, *The parking brake*.
     pub fn step_parked(&mut self, parked: &BTreeSet<EntityId>) {
+        for (id, vehicle) in &mut self.vehicles {
+            vehicle.parked = parked.contains(id);
+        }
         let lent: Vec<(RigidBodyHandle, Vector, Vector)> = self
             .vehicles
             .values()
@@ -5190,7 +5195,10 @@ impl Physics {
             // under a wheel wakes it by [`Physics::wake_vehicles_where`]; then it is stepped
             // here as any vehicle.
             let wetness_now = world.environment.ground_wetness();
-            let quiet = !input.asks()
+            // The parking brake is no foot on the pedal: a vehicle it holds may sleep.
+            let on_parking_brake = vehicle.parked;
+            let asks = input.asks() && !(on_parking_brake && input.throttle == 0.0);
+            let quiet = !asks
                 && !input.presses()
                 && vehicle.asked_before == Some(input)
                 && vehicle.wetness_before == wetness_now;
@@ -5234,9 +5242,7 @@ impl Physics {
                     .as_ref()
                     .map(|drivetrain| drivetrain.engine_rad_s);
             }
-            if input.asks()
-                && let Some(body) = self.world.bodies.get_mut(chassis)
-            {
+            if asks && let Some(body) = self.world.bodies.get_mut(chassis) {
                 body.wake_up(true);
             }
             // What hurt zones do ([`crate::vehicle_damage`]): the tanks that leak lose their
@@ -5651,6 +5657,7 @@ impl Physics {
             // A wheel that stands on a body that moves carries the vehicle with it: a
             // vehicle on its parking brake is not held back from that.
             let carried = grounds.iter().any(Option::is_some);
+            let mut held_still = false;
             if let Some(held) = self.held.iter().find(|held| held.chassis == chassis)
                 && !settling
                 && !carried
@@ -5699,12 +5706,15 @@ impl Physics {
                     }
                 }
                 vehicle.landing = Landing::NONE;
+                held_still = true;
             }
             // A body on its springs is kept awake while its wheels have anything to do:
             // asleep, it is not stepped. One that rests ([`VEHICLE_REST_TICKS`]) is not kept
             // awake any longer, and sleeps when the library finds it and what is jointed to
-            // it still.
+            // it still. On its parking brake it rests only while the brake holds it: one past
+            // its tyres' grip slides, however slowly it sets off, and never sleeps.
             let resting = quiet
+                && (held_still || !on_parking_brake)
                 && !leaked
                 && !settling
                 && grounds.iter().all(Option::is_none)
@@ -7284,6 +7294,7 @@ impl Physics {
                 asked_before: None,
                 wetness_before: 0.0,
                 slept: false,
+                parked: false,
                 problem: None,
                 drivetrain: None,
             },
