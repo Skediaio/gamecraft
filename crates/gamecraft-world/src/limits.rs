@@ -1583,6 +1583,10 @@ pub const SWAY_MAX_MRAD: f64 = DISPERSION_MAX_MRAD;
 /// **estimate**: a sprint's heaving breath).
 pub const SWAY_AFTER_RUN: f64 = 2.5;
 pub const SWAY_FADE_S: f64 = 10.0;
+/// What the sway is multiplied by at the walking speed when the `sway` block gives no `moving`
+/// (nothing changes), and the most it may give.
+pub const SWAY_MOVING: f64 = 1.0;
+pub const SWAY_MOVING_MAX: f64 = 10.0;
 /// Largest `character.sway.after_run` and largest `character.sway.fade_s`, seconds.
 pub const SWAY_AFTER_RUN_MAX: f64 = 10.0;
 pub const SWAY_FADE_MAX_S: f64 = 600.0;

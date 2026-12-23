@@ -402,6 +402,7 @@ data is the character's, with **estimates** to be matched by a play test:
 | `stand_mrad`, `crouch_mrad`, `prone_mrad` | The amplitude of the wander in each stance, milliradians, 0 to `DISPERSION_MAX_MRAD` | `SWAY_STAND_MRAD` 2, `SWAY_CROUCH_MRAD` 1.2, `SWAY_PRONE_MRAD` 0.5 |
 | `after_run` | What the amplitude comes to at most once a run has gone on long enough, as a factor, 1 to `SWAY_AFTER_RUN_MAX` (10) | `SWAY_AFTER_RUN` 2.5 |
 | `fade_s` | Over how many seconds the run's share builds up while the character runs and wears off once it stops | `SWAY_FADE_S` 10 |
+| `moving` | What the amplitude comes to at the walking speed, as a factor, 1 to `SWAY_MOVING_MAX` (10); below the walk, in the share of the walking speed moved at (since 2026-12-23) | `SWAY_MOVING` 1: a walk sways as standing does |
 
 A character without the block sways by the engine's numbers; a block of zeros is a rifle
 fixed in a rest. Each field is written only when it is not the engine's own.
@@ -416,7 +417,12 @@ dispersion the character's breath leaves ([`Breath::spread`](#hold-breath): 0.4 
 is held, 1.6 once it is spent), times what the load it carries does to its aim
 ([`inventory.md`](inventory.md)), times the run's factor in the share of it the character
 still carries: the share rises by a `fade_s`'s worth a tick while it moves on the ground
-faster than it walks and falls by the same once it stops. Since 2026-12-08 it is also
+faster than it walks and falls by the same once it stops. A block that says `moving` has one
+factor more, `1 + (moving - 1) x share`, where the share is the speed on the ground over the
+walking speed (its load's, 0 to 1: a run counts as a walk here, and `after_run` is on top of
+it), eased from standing to the walk over `sway::MOVING_EASE_S` 0.2 s, twelve ticks, and back,
+so that a step does not jump the line. Off the ground, swimming, on a vault, on a ladder or in
+a seat the share goes to nothing. Since 2026-12-08 it is also
 multiplied by what the mounts of the weapon in its hands leave of it (`sway_scale` on an
 attachment, [`attachments.md`](attachments.md), *What an attachment changes about its
 weapon*): a 0.5 mount halves the wander exactly, and without such a mount, or with one of 1,
@@ -425,7 +431,9 @@ camera is on the narrowed line as the rounds are.
 
 **Nothing of the wander is kept**: the offset follows from the tick, so no state hash moves
 but through the rounds that fly along it; only the run's share is state, and it is hashed only
-while it is not nothing (`HASH_MARK_WIND`), so a world where nobody ran hashes as it did.
+while it is not nothing (`HASH_MARK_WIND`), so a world where nobody ran hashes as it did. The
+walk's share is state too, kept and hashed (`HASH_MARK_WALK_SHARES`) only for a character whose
+block says a `moving` other than 1.
 Every shot, a character's or a behaviour's, leaves along the look turned by the offset of its
 tick and the kick. `query.aim` takes the kick off its answer (`recoil: false`) but never the
 wander: a launcher's zero is solved for the look. `sim.state` says `sway_mrad: [pitch, yaw]`

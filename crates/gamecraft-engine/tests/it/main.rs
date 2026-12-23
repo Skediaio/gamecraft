@@ -52,6 +52,7 @@ mod ground;
 mod healing;
 mod heightmap;
 mod held;
+mod held_misc;
 mod hierarchy;
 mod hit_zones;
 mod hud_cmds;
