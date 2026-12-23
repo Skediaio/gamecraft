@@ -149,6 +149,16 @@ fn back_leaves_the_menu_from_any_tab_to_where_it_was_opened_from() {
     assert_eq!(screen(&mut h), at("options", "look"));
     act(&mut h, json!({"op": "back"}));
     assert_eq!(screen(&mut h), at("start", "start"));
+    // From that screen to another tab: the steps inside the menu are left with it.
+    act(&mut h, json!({"op": "open", "menu": "options"}));
+    act(&mut h, json!({"op": "activate", "element": "more"}));
+    act(
+        &mut h,
+        json!({"op": "open", "menu": "options", "screen": "keys"}),
+    );
+    assert_eq!(screen(&mut h), at("options", "keys"));
+    act(&mut h, json!({"op": "back"}));
+    assert_eq!(screen(&mut h), at("start", "start"));
     // Opened by nothing, back closes it.
     ok(&mut h, "ui.close", json!({}));
     ok(&mut h, "ui.open", json!({"menu": "options"}));
