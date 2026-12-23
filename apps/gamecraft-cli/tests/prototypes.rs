@@ -1000,9 +1000,9 @@ const RIDGEBACK_WON_HASH: &str = "84d277212fe98a06";
 const RIDGEBACK_WET_HASH: &str = "4e47dfb8b0235f89";
 /// After the script that starts the race and drives nothing, and 242 s in all: the clock
 /// ran out.
-const RIDGEBACK_SLOW_HASH: &str = "6ef9439fbf7d8fb0";
+const RIDGEBACK_SLOW_HASH: &str = "7f56c2c1511c34b5";
 /// After the script that puts the car on its roof and leaves it there, and 13 s in all.
-const RIDGEBACK_ROOFED_HASH: &str = "9a42cba4bae4abb4";
+const RIDGEBACK_ROOFED_HASH: &str = "5652571a49437cd9";
 
 #[test]
 fn ridgeback_run_world_is_what_its_build_script_builds() {

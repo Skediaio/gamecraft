@@ -80,9 +80,9 @@ fn status(state: &Value, id: &str) -> String {
 
 /// The state hash at the end of the playthrough: the first job paid (1200), the third taken,
 /// the shop's refusal standing, the loader back near the crusher pad. A change means the
-/// simulation, the rules' scripts or the world of the example changed. (2026-12-23: an order
-/// that drives plans its stop with the brake the vehicle has.)
-const SPOILBANK_HASH: &str = "73afefc913abc422";
+/// simulation, the rules' scripts or the world of the example changed. (2026-12-23: a vehicle
+/// that rests sleeps.)
+const SPOILBANK_HASH: &str = "24dee2967e1c270f";
 
 fn played(world: &str) -> Value {
     json_of(&[
