@@ -92,6 +92,9 @@ pub(super) struct Menu {
     played: Vec<String>,
     /// What the last load a menu began says it loads ([`Game::loading_begins`]).
     loading: Option<String>,
+    /// How many loads the menus began that were not refused: the view shows its loading
+    /// screen when it goes up ([`Game::menu_loads`]).
+    loads: u64,
 }
 
 impl Game {
@@ -727,22 +730,33 @@ impl Game {
         let Value::Object(map) = &act else {
             return None;
         };
-        if let Some(what) = loads(map) {
-            self.loading_begins(&what);
+        let loading = loads(map);
+        if let Some(what) = &loading {
+            self.loading_begins(what);
         }
         let begun = self.host.menu_press_begin(&target);
         let answer = self.menu_act(map);
+        if loading.is_some() && refused(&answer) {
+            // Nothing loads: no loading screen, and the menu says why under its row.
+            self.menu.loads = self.menu.loads.saturating_sub(1);
+        }
         self.host.menu_press_end(&target, begun, &answer);
         Some(answer)
     }
 
     /// A row of a menu is about to load a world or a session (a saved game, a file, a session
-    /// of peers): the one entry point of the loading screen (`game/loading.rs` on its own
-    /// branch). `what` names it as the command does (`sim.load {"slot":"2"}`). Until the
-    /// loading screen takes it, the window remembers it ([`Game::menu_loading`]) and the busy
-    /// row was the feedback.
+    /// of peers): the one entry point of the loading screen, which the view's next frame shows
+    /// ([`crate::view::GameView::load_step`]), also in the place of a world that is shown
+    /// already. `what` names it as the command does (`sim.load {"slot":"2"}`), kept for a test
+    /// or a tool ([`Game::menu_loading`]).
     pub fn loading_begins(&mut self, what: &str) {
         self.menu.loading = Some(what.to_string());
+        self.menu.loads = self.menu.loads.saturating_add(1);
+    }
+
+    /// How many loads the menus began ([`Game::loading_begins`]) that were not refused.
+    pub(crate) fn menu_loads(&self) -> u64 {
+        self.menu.loads
     }
 
     /// What the last load a menu began said it loads.

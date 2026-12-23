@@ -14,10 +14,11 @@
 //!
 //! The stages ([`Stage`]): `connect` and `snapshot` while a session is joined, `files` while
 //! the world's model files are read, `plan` and `plants` while the plants' levels are made,
-//! `scene` while the scene is built. A first open shows the screen at once; a whole rebuild of
-//! a world that is shown already keeps the old picture for [`SHOW_AFTER_MS`] and shows the
-//! screen only when it takes longer. What loading is, is the window's: `view.loading` reads
-//! it ([`GameView::loading_state`]), never the world's.
+//! `scene` while the scene is built. A first open and a load a menu began
+//! ([`Game::loading_begins`]) show the screen at once; a whole rebuild of a world that is
+//! shown already keeps the old picture for [`SHOW_AFTER_MS`] and shows the screen only when
+//! it takes longer. What loading is, is the window's: `view.loading` reads it
+//! ([`GameView::loading_state`]), never the world's.
 //!
 //! A failure shows its sentence on the screen with a Back button (a click on it, Escape or
 //! Enter, or `view.loading {back: true}`): a join that failed is left, a build that failed is
@@ -217,6 +218,19 @@ impl GameView {
         }
         if self.loader.as_ref().is_some_and(Loader::failed) {
             return LoadStep::Screen;
+        }
+        // A row of a menu loaded a world: the screen comes at once, whatever is shown now. A
+        // session it joined has its own loading.
+        let menu_loads = game.menu_loads();
+        if menu_loads != self.menu_loads {
+            self.menu_loads = menu_loads;
+            if self
+                .loader
+                .as_ref()
+                .is_none_or(|l| l.cause() != Cause::Join)
+            {
+                self.loader = Some(Loader::new(Cause::Open));
+            }
         }
         // The world's files, before anything of it is built: a first open waits for them,
         // so it opens on the whole picture.

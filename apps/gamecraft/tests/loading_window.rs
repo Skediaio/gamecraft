@@ -15,10 +15,13 @@
 )]
 
 use gamecraft::game::Game;
+use gamecraft::input::Key;
 use gamecraft::loading::{Joining, LoadStep, SLICE_MS};
 use gamecraft::view::GameView;
+use gamecraft_project::menu::Target;
 use gamecraft_render::{Quality, headless_gpu};
 use gamecraft_world::{Component, EntityDraft, Plant, Terrain, TerrainLayer, TerrainSource, World};
+use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -144,6 +147,73 @@ fn a_world_with_many_plants_opens_without_holding_the_loop() {
 
     // Nothing loads now: the next frame is a frame.
     assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Idle);
+}
+
+/// Presses the resume row of the open menu as one that opens the world file `path`, and
+/// settles it: the menu's result line after it.
+fn open_by_a_row(game: &mut Game, path: &str) -> serde_json::Value {
+    if !game.menu_open() {
+        game.key(Key::Release, true);
+        game.key(Key::Release, false);
+    }
+    assert!(game.menu_open());
+    let row = Target {
+        element: "resume".into(),
+        row: 0,
+    };
+    let act = json!({"op": "command", "command": "file.open", "params": {"path": path}});
+    game.session_mut().menu_set_busy(Some((row, act)));
+    let _ = game.menu_settle().unwrap();
+    game.menu_state()["result"].clone()
+}
+
+#[test]
+fn a_menu_row_that_loads_a_world_shows_the_screen_and_a_refused_one_comes_back_to_the_menu() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    // A small world is shown already: another build of it would keep its picture a while.
+    let mut game = Game::new(World::new("Empty", 1));
+    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
+    assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Idle);
+    view.advance(&mut game).unwrap();
+    let dir = std::env::temp_dir().join(format!("gamecraft-loading-row-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    game.host_mut().set_access(gamecraft_automation::Access {
+        read_root: Some(dir.clone()),
+        ..Default::default()
+    });
+
+    // A file that is not there: the reason stands under the row, the menu stays, no screen.
+    let refused = open_by_a_row(&mut game, "nowhere.gamecraft");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["element"], "resume");
+    assert!(
+        refused["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "{refused}"
+    );
+    assert!(game.menu_open(), "the menu is still there");
+    assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Idle);
+    assert!(!view.loading());
+
+    // The forest: the frame after the press shows the screen.
+    std::fs::write(dir.join("forest.gamecraft"), forest().to_json().unwrap()).unwrap();
+    let loaded = open_by_a_row(&mut game, "forest.gamecraft");
+    assert_ne!(loaded["ok"], false, "{loaded}");
+    assert_eq!(game.display_world().name, "Forest");
+    assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Screen);
+    let state = view.loading_state(&game);
+    assert_eq!(state["cause"], "open", "{state}");
+    assert_eq!(state["loading"], true, "{state}");
+    let began = Instant::now();
+    while view.load_step(&game, None, (0, 0)) == LoadStep::Screen {
+        assert!(began.elapsed().as_secs() < 600, "loading does not end");
+    }
+    view.advance(&mut game).unwrap();
+    assert!(!view.loading());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

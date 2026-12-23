@@ -132,6 +132,8 @@ pub struct GameView {
     pub(crate) loader: Option<crate::loading::Loader>,
     /// The last loading, as it ended: what `view.loading` says after it.
     pub(crate) last_loading: Option<crate::loading::Loader>,
+    /// The loads the game's menus had begun when a frame last looked ([`Game::menu_loads`]).
+    pub(crate) menu_loads: u64,
     /// The revision of the document whose failed loading was given up (Back): it is built
     /// at once, as before.
     pub(crate) given_up: Option<u64>,
@@ -178,6 +180,7 @@ impl GameView {
             stream_told: None,
             loader: None,
             last_loading: None,
+            menu_loads: 0,
             given_up: None,
         }
     }

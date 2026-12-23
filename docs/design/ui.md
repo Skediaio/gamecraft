@@ -645,7 +645,10 @@ the host marks the row busy, the frame draws it so, and the next frame settles i
 row's operation by the same path an agent's `activate` takes. A slow command (a save, a load,
 joining a session) is therefore never a frozen button. Before a deferred row that loads a world
 (`sim.load`, `file.open`, `net.join`, `net.open`, `project.open`) runs, the window calls
-`Game::loading_begins` with what loads: the one entry point of the loading screen.
+`Game::loading_begins` with what loads: the one entry point of the loading screen
+(`design/hud.md`, *Loading screens*), which the next frame shows at once, also over a world that
+is shown already. A load that is refused shows none: the menu stays, with the reason under the
+row.
 
 **Sound cues.** The session queues `click`, `hover`, `back`, `confirm`, `error`, `open` and
 `notice`; the window plays each as the pack's sound event `ui.<cue>` (or the name the style's
