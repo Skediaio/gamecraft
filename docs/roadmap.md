@@ -3083,9 +3083,10 @@ Later examples, each for what the first five do not test (the order follows the 
        longer thrown: a tool narrower than a cell takes a share of a sample, a tick takes at most a
        bucket's fill rate and a tenth of it as a ridge (a full bucket that cannot carry its ridge is
        held), ridges, dumps and the slump pass keep off the bodies that stand on their own, and the
-       capacity's moment arm has a floor of 0.2 m; the `dig-coarse` scene digs five buckets and
-       loads them into a truck parked beside the excavator with nothing parked moving more than a
-       few centimetres and the volume kept every tick. Not yet: a solid bucket's collider on cells
+       capacity's moment arm has a floor of 0.2 m; the `dig-coarse` scene digs a bucket and
+       loads it into a truck parked beside the excavator with nothing parked moving more than a
+       few centimetres and the volume kept every tick. Not yet: its five buckets, which wait for an
+       actuator that holds its target under its load; a solid bucket's collider on cells
        wider than it (the scene's bucket meets nothing), and ground cut from under a resting body is
        not limited as rising ground is.
        **The pit's ring road is climbed** (2026-12-21, `gamecraft-sim`'s `ramp_climb` test, from
