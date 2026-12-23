@@ -82,7 +82,10 @@ fn status(state: &Value, id: &str) -> String {
 /// the shop's refusal standing, the loader back near the crusher pad. A change means the
 /// simulation, the rules' scripts or the world of the example changed. (2026-12-23: a vehicle
 /// that rests sleeps.)
-const SPOILBANK_HASH: &str = "24dee2967e1c270f";
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
+const SPOILBANK_HASH: &str = "1c027561362c26c4";
 
 fn played(world: &str) -> Value {
     json_of(&[
