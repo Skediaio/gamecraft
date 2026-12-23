@@ -1,7 +1,9 @@
 //! The held weapon's handling as data, through the commands (`docs/design/ballistics.md`, *The
 //! sway of the sight line* and *A rested weapon*): the wander grows with the share of its walk a
 //! character moves at by `character.sway.moving`, eased; a launcher with a `rest` kicks and
-//! sways less while its shooter is still in one of its stances, and `sim.state` says so.
+//! sways less while its shooter is still in one of its stances, and `sim.state` says so; and
+//! `component.list` names every field the parser reads of a launcher and of a character, with
+//! the fields of their blocks.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -16,8 +18,9 @@ use crate::common;
 
 use common::refuse;
 use gamecraft_engine::Session;
-use gamecraft_world::{EntityId, World};
+use gamecraft_world::{Component, EntityId, World};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const TOL: f64 = 1e-9;
 
@@ -247,5 +250,91 @@ fn a_rest_that_cannot_be_is_refused_by_name() {
             json!({"id": "Rifleman", "component": {"type": "launcher", "rest": bad}}),
             &[needle],
         );
+    }
+}
+
+/// The names the parser says it reads where it met `unknown`: serde lists them in the refusal
+/// of an unknown field, in backticks after "expected".
+fn accepted(component: Value) -> BTreeSet<String> {
+    let e = serde_json::from_value::<Component>(component.clone())
+        .expect_err(&format!("{component} holds a field nobody reads"))
+        .to_string();
+    assert!(
+        e.contains("unknown field `no_such_field`"),
+        "{component}: {e}"
+    );
+    let (_, names) = e
+        .split_once("expected ")
+        .unwrap_or_else(|| panic!("no names in `{e}`"));
+    names
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The names in a documented type of a block, `{a, b?: number, c?}|null` or a list of one.
+fn documented_block(ty: &str) -> BTreeSet<String> {
+    let inner = ty
+        .split_once('{')
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map_or("", |(inner, _)| inner);
+    inner
+        .split(',')
+        .filter_map(|part| part.split(':').next())
+        .map(|name| name.trim().trim_end_matches('?').to_owned())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+#[test]
+fn component_list_names_every_field_the_parser_reads_of_a_launcher_and_a_character() {
+    let (mut s, _) = rifleman(json!({}), json!({}));
+    let list = run(&mut s, "component.list", json!({}));
+    for kind in ["launcher", "character"] {
+        let listed = list["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == kind)
+            .unwrap();
+        let fields = listed["fields"].as_array().unwrap();
+        let documented: BTreeSet<String> = fields
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .collect();
+        let read = accepted(json!({"type": kind, "no_such_field": 1}));
+        assert_eq!(
+            documented,
+            read,
+            "{kind}: missing {:?}, unknown to the parser {:?}",
+            read.difference(&documented).collect::<Vec<_>>(),
+            documented.difference(&read).collect::<Vec<_>>()
+        );
+        // The fields of each block (a type written as `{...}`), and of the entries of each list
+        // of blocks: what the type names is what the parser reads.
+        let mut blocks = 0;
+        for field in fields {
+            let (name, ty) = (
+                field["name"].as_str().unwrap(),
+                field["type"].as_str().unwrap(),
+            );
+            let probe = json!({"no_such_field": 1});
+            let value = if ty.starts_with('{') {
+                probe
+            } else if ty.starts_with("[{") {
+                json!([probe])
+            } else {
+                continue;
+            };
+            blocks += 1;
+            assert_eq!(
+                documented_block(ty),
+                accepted(json!({"type": kind, name: value})),
+                "{kind}.{name}: `{ty}`"
+            );
+        }
+        assert!(blocks >= 6, "{kind}: {blocks} blocks compared");
     }
 }
