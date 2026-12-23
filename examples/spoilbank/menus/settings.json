@@ -231,6 +231,9 @@
             {
               "kind": "bindings",
               "id": "controls",
+              "heading": {
+                "key": "menu.controls"
+              },
               "bound_only": true,
               "help": {
                 "key": "sb.help_keys"
