@@ -398,7 +398,7 @@ fn where_nothing_hides_him_he_fights_from_where_he_is() {
             Component::Behaviour(regular("blue", 0.0)),
         ],
     );
-    // He knows of both: the second is told to him by standing in his view first.
+    // He knows of both: he sees all round him.
     let e = w.entity_mut(red).unwrap();
     let mut b = e.behaviour().unwrap().clone();
     b.fov_deg = 360.0;
@@ -414,7 +414,8 @@ fn where_nothing_hides_him_he_fights_from_where_he_is() {
             .filter(|s| s.entity == red && s.fired.fires())
             .count();
         let at = sim.world().entity(red).unwrap().position;
-        walked += ((at[0] - last[0]).powi(2) + (at[2] - last[2]).powi(2)).sqrt();
+        let (dx, dz) = (at[0] - last[0], at[2] - last[2]);
+        walked += (dx * dx + dz * dz).sqrt();
         last = at;
         let now = cover(&sim, red).map(|c| c.at.point);
         if now.is_some() && now != point {
