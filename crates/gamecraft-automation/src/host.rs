@@ -782,6 +782,13 @@ pub struct RenderRequest {
     /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
     pub aiming: bool,
+    /// Whether the world drawn is a running simulation's. In the first person a renderer then
+    /// keeps what the character carries out of the solids in front of its eye and off the
+    /// ground, as the window does and by the same rule
+    /// (`gamecraft_render::obstruct::settled`), and says in its answer what that did (`held`:
+    /// `obstructed_m`, `drawn_back_m`, `raised_deg`, and `lifted_m` where the ground lifted
+    /// it). False draws it as it is held.
+    pub playing: bool,
     /// The magnification the mounts of the weapon of the character the camera follows in the
     /// first person give its aim, while the world plays: the `aim_zoom` of every mount of the
     /// weapon's tree combined (`gamecraft_sim::Sim::aim_zoom`), 1 without such a mount and
@@ -1203,6 +1210,7 @@ fn prefab_request(shot: &PrefabShot) -> RenderRequest {
         natural: None,
         hidden: None,
         aiming: false,
+        playing: false,
         aim_zoom: 1.0,
         reload: None,
         down: None,

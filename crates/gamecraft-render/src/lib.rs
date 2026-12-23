@@ -175,7 +175,7 @@ pub use map::{
     ZOOM_STEP, fit_sheet_zoom, fit_zoom, max_zoom, panned, quads as map_quads, resolve,
     sheet_scale, zoomed,
 };
-pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};
+pub use obstruct::{Ahead, Obstruct, Obstruction, lift, solid_cast, target};
 pub use parts::{
     DrawnPart, HANDOVER_MAX_M, HANDOVER_S, Handover, HeldPart, LOOSE_DRAWN_MAX, LoosePart, Thrown,
     handover,
