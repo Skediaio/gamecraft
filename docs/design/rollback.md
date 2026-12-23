@@ -749,6 +749,12 @@ never let go: it never stands more than the pace behind the present. `gamecraft-
 the window and the page pace themselves as the engine says. `pace: 0` steps on regardless, as
 before this day.
 
+*What was really played.* `gamecraft-cli join --log FILE` writes the records of the confirmed
+ticks, every peer's (`Rollback::log_since`), the empty ones of a peer that fell behind included.
+A session alone that steps them ends on the peers' hash, whatever the machines did; the hash of
+the peers' scripts is only owed when no peer has `ungiven_ticks`. The relay tests ask both
+(`apps/gamecraft-cli/tests/common/peers.rs`).
+
 *Where a peer stands* is not what its last packet says, literally: a packet takes the link's
 delay to come, and over a link of 120 ms two peers that keep up each stood seven ticks behind
 the other by their packets, and paced at two they would have waited for each other for good.
