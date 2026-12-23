@@ -111,6 +111,17 @@ pub const CORNER_ARRIVE_M: f64 = 0.5;
 /// Within this horizontal distance of its cover it steps back to it sideways, facing the
 /// threat (as it stepped out); farther it walks there, round the corners.
 pub const COVER_SIDESTEP_M: f64 = 3.0;
+/// Within this horizontal distance of its cover point it goes no further back, metres: the
+/// step back ends on the point itself, and sight says whether that hides it.
+pub const COVER_SETTLE_M: f64 = 0.05;
+/// Below this share of its health a behaviour is wounded and stays down behind its cover.
+pub const WOUNDED_BELOW: f64 = 0.3;
+/// How often in a row a behaviour that is seen at its cover goes to look for a better one; seen
+/// at the last of them too, it fights from there. Counted anew once a cover hid it.
+pub const MAX_COVER_TRIES: u8 = 2;
+/// An enemy it sees this near, metres, is fought from where it is: it does not leave the cover
+/// it reached for another one with that enemy at its back.
+pub const CLOSE_FIGHT_M: f64 = 20.0;
 /// Seconds it may take to reach a cover before it gives the cover up.
 pub const COVER_MOVE_MAX_S: f64 = 15.0;
 /// How much better another cover must score before it changes cover.
@@ -118,6 +129,9 @@ pub const COVER_SWITCH_MARGIN: f64 = 0.5;
 
 /// Marks what the behaviours know and feel in the state hash (only while any of them does).
 pub const HASH_MARK_AI: u64 = 0x5A11_A151_111E_D0A1;
+/// Marks that a behaviour was seen at rest in its cover in the state hash, only while one is
+/// fighting from there or has left such a cover.
+pub const HASH_MARK_SEEN_IN_COVER: u64 = 0x5EE2_1C0F_E2AC_0B21;
 
 /// A number of 0 to 1 that is not finite, as 1: the best a pack can have meant (the document
 /// refuses such a number; a world built in code may hold one).
@@ -302,13 +316,7 @@ pub(crate) fn keep_or_switch(
                 .find(|c| conceals(c, concealment_weight))
         })
         .copied()?;
-    let moving_to = |at: CoverPoint| InCover {
-        at,
-        via_passed: 0,
-        phase: CoverPhase::Move {
-            left_s: COVER_MOVE_MAX_S,
-        },
-    };
+    let moving_to = InCover::on_the_way;
     let Some(current) = current else {
         return Some(moving_to(best));
     };
@@ -606,9 +614,82 @@ pub struct InCover {
     /// What it does there.
     #[serde(flatten)]
     pub phase: CoverPhase,
+    /// A threat it knows saw it at rest there and no better cover was in reach: it fights from
+    /// where it is while it sees an enemy. False again once nobody sees it there, and with the
+    /// next pause after a peek.
+    pub open: bool,
+}
+
+/// Why a behaviour in cover moves or stays, as `ai.inspect` says it ([`crate::Sim::cover_now`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverWhy {
+    /// On its way to the cover it chose.
+    ToCover,
+    /// Going back to its cover point after a peek, or the last step of the way there.
+    StepBack,
+    /// Down behind its cover until its pause is over.
+    Pause,
+    /// Down: rounds keep passing close ([`SUPPRESSED_AT`]).
+    Suppressed,
+    /// Down: its launcher has no round to fire, a reload under way included.
+    NoRounds,
+    /// Down: it has little health left ([`WOUNDED_BELOW`]).
+    Wounded,
+    /// Down: there is no place to step out to from this cover.
+    NoPeek,
+    /// Hidden in vegetation, where it waits.
+    InLeaves,
+    /// Seen at its cover with no better one in reach: it fights from where it is.
+    NothingHidesIt,
+    /// Stepping out to its peek point.
+    StepOut,
+    /// At its peek point, looking and firing.
+    AtPeek,
+}
+
+impl CoverWhy {
+    /// The name as `ai.inspect` writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            CoverWhy::ToCover => "to_cover",
+            CoverWhy::StepBack => "step_back",
+            CoverWhy::Pause => "pause",
+            CoverWhy::Suppressed => "suppressed",
+            CoverWhy::NoRounds => "no_rounds",
+            CoverWhy::Wounded => "wounded",
+            CoverWhy::NoPeek => "no_peek",
+            CoverWhy::InLeaves => "in_leaves",
+            CoverWhy::NothingHidesIt => "nothing_hides_it",
+            CoverWhy::StepOut => "step_out",
+            CoverWhy::AtPeek => "at_peek",
+        }
+    }
+}
+
+/// What holds of a behaviour in cover now ([`crate::Sim::cover_now`]).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CoverNow {
+    /// The threats it knows that see its eyes or its chest where it is now, each from where it
+    /// was last known to be, best known first.
+    pub seen_by: Vec<EntityId>,
+    /// Why it moves or stays.
+    pub why: CoverWhy,
 }
 
 impl InCover {
+    /// A cover just chosen: on the way to `at`, with [`COVER_MOVE_MAX_S`] to get there.
+    pub(crate) fn on_the_way(at: CoverPoint) -> InCover {
+        InCover {
+            at,
+            via_passed: 0,
+            phase: CoverPhase::Move {
+                left_s: COVER_MOVE_MAX_S,
+            },
+            open: false,
+        }
+    }
+
     /// Whether it hides in vegetation and has no cover: what it has is concealment
     /// ([`crate::cover::MIN_CONCEALMENT`] at least, protection from no threat), so a shot
     /// would show it.
@@ -635,6 +716,9 @@ pub struct Ai {
     pub cover: Option<InCover>,
     /// Ticks until it asks for cover again.
     pub cover_eval_in: u32,
+    /// How many covers in a row it left because it was seen at rest there
+    /// ([`MAX_COVER_TRIES`]).
+    pub cover_tries: u8,
     /// What a patrol remembers ([`crate::patrol`]): the shot it heard, its pause and the
     /// corners it paused at. Hashed under its own mark, only while any patrol has some.
     pub patrol: crate::patrol::Patrol,
@@ -730,6 +814,13 @@ impl Ai {
             None => hasher.write_bool(false),
         }
         hasher.write_u64(u64::from(self.cover_eval_in));
+        // Only when a cover did not hide it: every other fight hashes without them.
+        let open = self.cover.is_some_and(|c| c.open);
+        if open || self.cover_tries > 0 {
+            hasher.write_u64(HASH_MARK_SEEN_IN_COVER);
+            hasher.write_bool(open);
+            hasher.write_u64(u64::from(self.cover_tries));
+        }
     }
 }
 
@@ -1112,6 +1203,7 @@ mod tests {
             at,
             via_passed: 1,
             phase: CoverPhase::Hide { left_s: 1.0 },
+            open: false,
         };
         // The point it stands on scores best of all once it is there: it stays.
         let here = CoverPoint {
@@ -1215,6 +1307,7 @@ mod tests {
             at: bush(1.0, 0.95, Some(true)),
             via_passed: 0,
             phase: CoverPhase::Hide { left_s: 1.0 },
+            open: false,
         };
         // In the bush with only bushes about: kept unless another scores the margin more.
         assert_eq!(
@@ -1229,6 +1322,7 @@ mod tests {
             at: bush(6.0, 0.6, Some(true)),
             via_passed: 0,
             phase: CoverPhase::Hide { left_s: 1.0 },
+            open: false,
         };
         let moved = keep_or_switch(
             Some(far_bush),
@@ -1243,6 +1337,7 @@ mod tests {
             at: wall,
             via_passed: 0,
             phase: CoverPhase::Hide { left_s: 1.0 },
+            open: false,
         };
         assert_eq!(
             keep_or_switch(
@@ -1265,6 +1360,7 @@ mod tests {
             at: bush(2.0, 0.95, Some(true)),
             via_passed: 0,
             phase: CoverPhase::Hide { left_s: 1.0 },
+            open: false,
         };
         let found = [
             bush(2.0, 0.1, Some(true)),

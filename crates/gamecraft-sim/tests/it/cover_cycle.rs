@@ -136,8 +136,14 @@ fn soldier(
 }
 
 /// `scene` with a red soldier who fights from cover and a blue one with the same numbers in
-/// the open, each with `health`.
+/// the open, who keeps his post when he loses sight of red, each with `health`.
 fn duel(scene: Scene, seed: u64, health: f64) -> (World, EntityId, EntityId) {
+    duel_with(scene, seed, health, 0.0)
+}
+
+/// [`duel`] with a blue soldier who, when he loses sight of red, goes to look for him where he
+/// last saw him for `search_s`.
+fn duel_with(scene: Scene, seed: u64, health: f64, search_s: f64) -> (World, EntityId, EntityId) {
     let mut w = street(scene, seed);
     let red = soldier(
         &mut w,
@@ -158,7 +164,10 @@ fn duel(scene: Scene, seed: u64, health: f64) -> (World, EntityId, EntityId) {
         health,
         vec![
             Component::Launcher(rifle()),
-            Component::Behaviour(regular("blue", 0.0)),
+            Component::Behaviour(Behaviour {
+                search_s,
+                ..regular("blue", 0.0)
+            }),
         ],
     );
     (w, red, blue)
@@ -222,39 +231,48 @@ fn count(sim: &mut Sim, red: EntityId, blue: EntityId, seconds: u32) -> Count {
 }
 
 /// The table: per scene, over the seeds, a fight of 40 s between two who do not go down, and
-/// the same fight for life.
+/// the same fight for life, against an enemy who keeps his post and one who comes to look.
 #[test]
 fn the_cycle_measured_over_seeds() {
-    for scene in SCENES {
-        let mut sum = Count::default();
-        let (mut won, mut lost, mut open) = (0, 0, 0);
-        for seed in 1..=SEEDS {
-            let (w, red, blue) = duel(scene, seed, 1e6);
-            let c = count(&mut Sim::new(w).unwrap(), red, blue, 40);
-            sum.fired += c.fired;
-            sum.fired_hidden_phase += c.fired_hidden_phase;
-            sum.given += c.given;
-            sum.taken += c.taken;
-            sum.ticks += c.ticks;
-            sum.seen += c.seen;
-            sum.rays += c.rays;
-            let (w, red, blue) = duel(scene, seed, 100.0);
-            let mut sim = Sim::new(w).unwrap();
-            count(&mut sim, red, blue, 120);
-            let down = |id| sim.world().entity(id).is_none_or(|e| e.is_down());
-            match (down(red), down(blue)) {
-                (false, true) => won += 1,
-                (true, false) => lost += 1,
-                _ => open += 1,
-            }
+    for (search_s, blue_does) in [(0.0, "stays"), (15.0, "comes")] {
+        for scene in SCENES {
+            measure(scene, search_s, blue_does);
         }
-        let share = f64::from(sum.seen) / f64::from(sum.ticks.max(1));
-        println!(
-            "TABLE {scene:?}: fired {} (while hiding {}), given {}, taken {}, in sight {share:.2}, \
-             rays {}, won {won} lost {lost} open {open}",
-            sum.fired, sum.fired_hidden_phase, sum.given, sum.taken, sum.rays
-        );
     }
+}
+
+/// One row of the table.
+fn measure(scene: Scene, search_s: f64, blue_does: &str) {
+    let mut sum = Count::default();
+    let (mut won, mut lost, mut both, mut neither) = (0, 0, 0, 0);
+    for seed in 1..=SEEDS {
+        let (w, red, blue) = duel_with(scene, seed, 1e6, search_s);
+        let c = count(&mut Sim::new(w).unwrap(), red, blue, 40);
+        sum.fired += c.fired;
+        sum.fired_hidden_phase += c.fired_hidden_phase;
+        sum.given += c.given;
+        sum.taken += c.taken;
+        sum.ticks += c.ticks;
+        sum.seen += c.seen;
+        sum.rays += c.rays;
+        let (w, red, blue) = duel_with(scene, seed, 100.0, search_s);
+        let mut sim = Sim::new(w).unwrap();
+        count(&mut sim, red, blue, 120);
+        let down = |id| sim.world().entity(id).is_none_or(|e| e.is_down());
+        match (down(red), down(blue)) {
+            (false, true) => won += 1,
+            (true, false) => lost += 1,
+            (true, true) => both += 1,
+            _ => neither += 1,
+        }
+    }
+    let share = f64::from(sum.seen) / f64::from(sum.ticks.max(1));
+    println!(
+        "TABLE {scene:?}, blue {blue_does}: fired {} (while hiding {}), given {}, taken {}, \
+         in sight {share:.2}, rays {}, won {won}, lost {lost}, \
+         both down {both}, neither {neither}",
+        sum.fired, sum.fired_hidden_phase, sum.given, sum.taken, sum.rays
+    );
 }
 
 /// Puts `tag` on the entity `id`, beside those it has.
@@ -313,7 +331,14 @@ fn he_goes_back_behind_his_cover_between_his_bursts() {
 #[test]
 fn he_does_not_stop_short_of_his_cover_in_the_shooter_s_sight() {
     let mut short = Vec::new();
-    for from in [[-6.0, 1.0], [-3.0, 0.0], [-1.0, 0.0], [0.5, 3.0], [1.0, 0.0], [3.0, 5.0]] {
+    for from in [
+        [-6.0, 1.0],
+        [-3.0, 0.0],
+        [-1.0, 0.0],
+        [0.5, 3.0],
+        [1.0, 0.0],
+        [3.0, 5.0],
+    ] {
         for blue_x in [-20.0, -10.0, -4.0, 0.0] {
             let (mut w, red, blue) = duel(Scene::Corner, 5, 1e6);
             w.entity_mut(red).unwrap().position = [from[0], 0.0, from[1]];
@@ -322,8 +347,8 @@ fn he_does_not_stop_short_of_his_cover_in_the_shooter_s_sight() {
             let (mut hiding, mut at_worst) = (0, 0);
             for _ in 0..60 * 20 {
                 sim.step(1);
-                let hides = cover(&sim, red)
-                    .is_some_and(|c| matches!(c.phase, CoverPhase::Hide { .. }));
+                let hides =
+                    cover(&sim, red).is_some_and(|c| matches!(c.phase, CoverPhase::Hide { .. }));
                 hiding = if hides { hiding + 1 } else { 0 };
                 // Half a second is enough for the last step.
                 at_worst += u32::from(hiding >= 30 && sim.sees(blue, red));
@@ -334,6 +359,27 @@ fn he_does_not_stop_short_of_his_cover_in_the_shooter_s_sight() {
         }
     }
     assert!(short.is_empty(), "ticks seen behind his cover: {short:?}");
+}
+
+/// An enemy who loses sight of him and comes round his cover is fought there, not run from:
+/// over eight seeds he hits him about as often as he is hit.
+#[test]
+fn he_fights_an_enemy_who_comes_round_his_cover() {
+    for scene in SCENES {
+        let mut sum = Count::default();
+        for seed in 1..=8 {
+            let (w, red, blue) = duel_with(scene, seed, 1e6, 15.0);
+            let c = count(&mut Sim::new(w).unwrap(), red, blue, 40);
+            sum.given += c.given;
+            sum.taken += c.taken;
+        }
+        assert!(
+            f64::from(sum.given) >= 0.9 * f64::from(sum.taken),
+            "{scene:?}: given {}, taken {}",
+            sum.given,
+            sum.taken
+        );
+    }
 }
 
 /// Between two enemies on either side of a low wall no place hides him from both: he fights
@@ -386,18 +432,27 @@ fn where_nothing_hides_him_he_fights_from_where_he_is() {
 #[test]
 fn a_wounded_man_stays_behind_his_cover() {
     let (mut w, red, _) = duel(Scene::Corner, 9, 1e6);
-    w.entity_mut(red)
-        .unwrap()
-        .set_component(Component::Health(Health {
-            max: 1e6,
-            current: 2e5,
-            ..Health::default()
-        }));
+    let e = w.entity_mut(red).unwrap();
+    e.set_component(Component::Health(Health {
+        max: 1e6,
+        current: 2e5,
+        ..Health::default()
+    }));
+    // He saw the enemy for a moment only, and does not forget him within the test.
+    let mut b = e.behaviour().unwrap().clone();
+    b.calm_s = 600.0;
+    e.set_component(Component::Behaviour(b));
     let mut sim = Sim::new(w).unwrap();
     let mut there = false;
-    for _ in 0..60 * 30 {
+    // Longer than he searches for an enemy he lost: he does not walk back to his post either.
+    for _ in 0..60 * 50 {
         sim.step(1);
         let phase = cover(&sim, red).map(|c| c.phase);
+        assert!(
+            !there || phase.is_some(),
+            "he left it at tick {}",
+            sim.tick()
+        );
         there |= matches!(phase, Some(CoverPhase::Hide { .. }));
         assert!(
             !matches!(phase, Some(CoverPhase::Peek { .. })),

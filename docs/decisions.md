@@ -8,6 +8,40 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: A soldier goes back behind his cover between his bursts, judged by sight, and an ordered stance does not slow his run to it
+
+Reported by a game built on the engine (requests 115 and 118): a man in cover who once stepped
+out stayed in the shooter's sight for the rest of the fight, the phase going from `hide` to
+`peek` and back while his feet did not move, because the pause let him fight from anywhere
+within 0.7 m of the cover point and a peek point is often nearer; and men ordered to crouch
+walked to their cover at a crouch's pace, under fire (`design/ai.md`, *The cycle*). Decisions:
+
+- **He fires from his peek, not in his pause.** The line that let him fire from the cover dates
+  from requests 74 to 78, when a peek was too short to spot, react and fire. The peek has been
+  as long as those take since 2026-12-06, so the reason is gone and the exception went with it.
+- **He goes back to the point itself, and sight says whether it hides him.** Chosen over
+  stopping at the first step where no threat sees his eyes and chest: that is one hand from
+  being seen again, and it would cast lines on every step. So the lines are cast only once he
+  is down at the point and when the pause ends.
+- **Seen there, he looks for a better cover twice at most, then fights from where he is.** A
+  count and not a timer: it is counted anew only when a cover did hide him, so two places that
+  do not hide him cannot send him to and fro. A member of a team in contact keeps the cover of
+  his bound: who moves when is the team's.
+- **An enemy within 20 m in view is fought, not run from.** Measured: without this a man whose
+  enemy came round the corner ran from cover to cover and fired a third of the rounds he did
+  before.
+- **He stays down with an empty launcher or less than 0.3 of his health**, as he did when
+  suppressed, and as long as he knows an enemy: the walk back to his post after a search that
+  found nothing led him through the enemy's sight. Named constants, not fields: nobody asked to
+  set them.
+- **An ordered stance is the one at rest, in cover and on every other way; on the way to cover
+  in contact he runs.** `stay_low` beside the stance keeps him down there too. Chosen over a
+  second kind of stance (`crouch_always`): the order stays one word, and the exception says
+  what it is about.
+
+Why: what the engine calls hidden must be hidden (rule 4), a mechanism any game with soldiers
+needs (rule 16), and a bound on every search (*Never crash*).
+
 ### 2026-12-22: Menus answer every press, and their look is a style file of the menus folder
 
 Asked for on 2026-12-22: menus and loading screens must give feedback, and a game's developer

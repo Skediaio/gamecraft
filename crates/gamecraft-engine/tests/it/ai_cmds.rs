@@ -292,6 +292,9 @@ fn ai_inspect_shows_the_cover_a_behaviour_chose_and_refuses_what_is_not_a_charac
     assert!(!c.is_null(), "{v}");
     assert_eq!(c["phase"], "move", "{c}");
     assert_eq!(c["protection"], 1.0);
+    // Why it moves, and that the player it runs from sees it on the way.
+    assert_eq!(c["why"], "to_cover", "{c}");
+    assert_eq!(c["seen_by"], json!([PLAYER]), "{c}");
     assert!(
         c["point"][2].as_f64().unwrap() < -17.0,
         "north of the wall: {c}"
