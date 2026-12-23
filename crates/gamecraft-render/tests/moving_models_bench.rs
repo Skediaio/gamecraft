@@ -1,0 +1,198 @@
+//! A measurement, not a gate: a town of 13,900 entities (houses with a model, walls of a plain
+//! shape) and one vehicle that drives through it, without a window. For every frame the world
+//! is synced and a live frame is drawn into a texture; printed are the COUNTS (scene builds,
+//! items, instance lists given, walks of the world by a sync, triangles uploaded) and where
+//! the main thread's time of a frame went (the sync, the part of it that built, the posing,
+//! the recording). The counts prove; the times illustrate, on whatever shares the machine.
+//!
+//! `cargo test -p gamecraft-render --test moving_models_bench -- --ignored --nocapture`
+//!
+//! `GAMECRAFT_BENCH_ENTITIES` sets the number of entities (13,900 unless) and
+//! `GAMECRAFT_BENCH_FRAMES` the frames (60 unless). Skips with one printed line when no GPU
+//! adapter exists (a software one will do).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods
+)]
+
+#[path = "common/glb.rs"]
+mod glb;
+#[path = "common/moving.rs"]
+mod moving;
+
+use gamecraft_render::{Camera, WorldRenderer, headless_gpu};
+use gamecraft_world::{Component, EntityDraft, Model, Shape, ShapeKind, World, entity_walks};
+use std::time::Instant;
+
+/// Metres between two entities of the town.
+const SPACING_M: f64 = 14.0;
+
+fn number(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// `n` entities on a square grid east and south of the yard: two in three a house with a
+/// model, the third a wall of a plain shape.
+fn town(world: &mut World, n: usize) {
+    let side = (n as f64).sqrt().ceil() as usize;
+    for i in 0..n {
+        let position = [
+            30.0 + (i % side) as f64 * SPACING_M,
+            0.0,
+            30.0 + (i / side) as f64 * SPACING_M,
+        ];
+        let component = if i % 3 == 2 {
+            Component::Shape(Shape {
+                visible: true,
+                kind: ShapeKind::Box,
+                size: [5.0, 2.0, 0.4],
+                color: [0.6, 0.58, 0.55],
+                solid: true,
+                ..Shape::default()
+            })
+        } else {
+            Component::Model(Model::of(moving::HOUSE))
+        };
+        world
+            .add_entity(EntityDraft {
+                position,
+                components: vec![component],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+}
+
+fn mean(values: &[f64]) -> f64 {
+    values.iter().sum::<f64>() / values.len().max(1) as f64
+}
+
+fn worst(values: &[f64]) -> f64 {
+    values.iter().copied().fold(0.0, f64::max)
+}
+
+#[test]
+#[ignore = "a measurement: run it with --ignored --nocapture"]
+fn a_vehicle_drives_through_a_town_of_13_900_entities() {
+    let (device, queue) = match headless_gpu() {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            println!("skipping the bench: {e}");
+            return;
+        }
+    };
+    let n = number("GAMECRAFT_BENCH_ENTITIES", 13_900);
+    let frames = number("GAMECRAFT_BENCH_FRAMES", 60);
+    let mut world = moving::earth(2048.0, 16.0);
+    let yard = moving::yard(&mut world, [0.0, 0.0]);
+    town(&mut world, n.saturating_sub(world.entity_count()));
+    let field = world.terrain.as_ref().unwrap().build().unwrap();
+    let mut r = WorldRenderer::new(device.clone(), queue.clone());
+    moving::provide(&mut r);
+    let (width, height) = (640, 360);
+    r.resize(width, height);
+    let target = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    // Behind the car, as a player who follows it.
+    let camera = |at: [f64; 2]| Camera {
+        position: [at[0] - 6.0, 4.0, at[1] - 9.0],
+        target: [at[0] + 20.0, 1.0, at[1] + 20.0],
+        fov_y_deg: 60.0,
+    };
+    let t = Instant::now();
+    let problems = r.sync(&world, Some(&field));
+    println!(
+        "BENCH first sync of {} entities: {:.0} ms, {} items, {} problems; build {}",
+        world.entity_count(),
+        t.elapsed().as_secs_f64() * 1e3,
+        r.item_count(),
+        problems.len(),
+        r.last_build_timings().to_json(),
+    );
+    let mut frame = |r: &mut WorldRenderer, at: [f64; 2], time_s: f64| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        r.draw(&camera(at), time_s, &target, &mut encoder).unwrap();
+        queue.submit([encoder.finish()]);
+    };
+    for _ in 0..3 {
+        frame(&mut r, [0.0, 0.0], 0.0);
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+
+    let start = (
+        r.rebuild_count(),
+        r.item_count(),
+        r.instance_lists(),
+        r.scene_triangles_uploaded(),
+    );
+    let (mut sync, mut build, mut pose, mut encode, mut whole) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut walks = 0;
+    for i in 1..=frames {
+        // Along the diagonal into the town, 0.25 m a frame (15 m/s at 60 frames a second).
+        let at = [i as f64 * 0.18, i as f64 * 0.18];
+        let clock = Instant::now();
+        moving::drive(&mut world, &yard, at, -135.0, 0.0);
+        r.set_wheels(moving::wheels(&yard, i as f64 * 40.0, 0.0));
+        let walked = entity_walks();
+        let _ = r.sync(&world, Some(&field));
+        walks += entity_walks() - walked;
+        frame(&mut r, at, i as f64 / 60.0);
+        whole.push(clock.elapsed().as_secs_f64() * 1e3);
+        let timings = r.last_timings();
+        sync.push(timings.sync_ms);
+        build.push(timings.build_ms);
+        pose.push(timings.pose_ms);
+        encode.push(timings.encode_ms);
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    println!(
+        "BENCH counts over {frames} frames of driving: scene builds {}, items {} -> {}, \
+         instance lists given {} ({:.1} a frame), walks of the world by the syncs {} ({:.1} a \
+         frame), triangles uploaded {}",
+        r.rebuild_count() - start.0,
+        start.1,
+        r.item_count(),
+        r.instance_lists() - start.2,
+        (r.instance_lists() - start.2) as f64 / frames as f64,
+        walks,
+        walks as f64 / frames as f64,
+        r.scene_triangles_uploaded() - start.3,
+    );
+    println!(
+        "BENCH main thread per frame, ms, mean (worst): sync {:.2} ({:.2}), of it build {:.2} \
+         ({:.2}); pose {:.2} ({:.2}); record {:.2} ({:.2}); sync and frame together {:.2} \
+         ({:.2})",
+        mean(&sync),
+        worst(&sync),
+        mean(&build),
+        worst(&build),
+        mean(&pose),
+        worst(&pose),
+        mean(&encode),
+        worst(&encode),
+        mean(&whole),
+        worst(&whole),
+    );
+}
