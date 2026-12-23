@@ -1101,6 +1101,7 @@ impl Menu {
                 text: resolve(&asked.text),
                 yes: word(&asked.yes, "menu.confirm_yes"),
                 no: word(&asked.no, "menu.confirm_no"),
+                look: item.look.clone(),
             })
         });
         // The tint: the colour the variable's value names, else the one for any other value;
@@ -3016,6 +3017,10 @@ pub struct ConfirmView {
     pub yes: String,
     /// The words of the button that calls it off.
     pub no: String,
+    /// The look of the row that asked, which the button that goes on takes too: what is
+    /// dangerous in the menu is so in its dialog. `None`: the style's `primary`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<String>,
 }
 
 /// How an element's words are coloured beyond the plain: a result line's.
@@ -3445,6 +3450,7 @@ impl MenuView {
                 ..Element::blank()
             }
         };
+        let yes_look = confirm.look.as_deref().or(Some("primary"));
         let selected = self
             .selected
             .clone()
@@ -3456,7 +3462,7 @@ impl MenuView {
             widths: vec![1.0],
             columns: vec![vec![line]],
             foot: vec![
-                button("confirm_yes", &confirm.yes, true, Some("primary")),
+                button("confirm_yes", &confirm.yes, true, yes_look),
                 button("confirm_no", &confirm.no, false, None),
             ],
             foot_refusal: false,

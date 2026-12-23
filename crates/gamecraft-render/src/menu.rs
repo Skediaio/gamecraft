@@ -1812,7 +1812,11 @@ fn inks(view: &MenuView, theme: &Theme) -> Inks {
     }
 }
 
-/// A notice (a toast): its words in a pill at the bottom of the picture, in the success's or
+/// Where a notice's top edge is, as a part of the picture's height: over the panel's edge and
+/// beside its title, for a menu's foot holds buttons and a notice must cover none.
+const NOTICE_TOP: f32 = 0.02;
+
+/// A notice (a toast): its words in a pill at the top of the picture, in the success's or
 /// the error's colour over the panel's.
 fn toast(
     painter: &egui::Painter,
@@ -1828,7 +1832,7 @@ fn toast(
     let h = caps * ROW_OVER_CAPS * 1.2;
     let area = Area {
         x: (size[0] - w) * 0.5,
-        y: size[1] * 0.9 - h,
+        y: size[1] * NOTICE_TOP,
         w,
         h,
     };
@@ -5242,10 +5246,8 @@ mod tests {
             fills.contains(&color32([17.0 / 255.0, 34.0 / 255.0, 51.0 / 255.0, 1.0])),
             "the button's fill"
         );
-        assert!(
-            fills.contains(&color32([170.0 / 255.0, 0.0, 0.0, 1.0])),
-            "the danger look"
-        );
+        let red = color32([170.0 / 255.0, 0.0, 0.0, 1.0]);
+        assert!(fills.contains(&red), "the danger look");
         assert!(
             !plain
                 .iter()
@@ -5295,6 +5297,7 @@ mod tests {
             text: "Wipe everything?".into(),
             yes: "Wipe".into(),
             no: "Keep".into(),
+            look: Some("danger".into()),
         });
         view.notice = Some(Notice {
             text: "Saved to slot 2".into(),
@@ -5321,6 +5324,23 @@ mod tests {
         assert!(
             panels >= 2,
             "the menu's panel and the dialog's card over it"
+        );
+        let dangers = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Rect(r) if r.fill == red))
+            .count();
+        assert_eq!(dangers, 2, "the row that asked and the dialog's yes");
+        // The notice is above the first button, so it covers none.
+        let top_of = |words: &str| {
+            shapes.iter().find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == words => Some(t.pos.y),
+                _ => None,
+            })
+        };
+        let (notice, first) = (top_of("Saved to slot 2"), top_of("Save"));
+        assert!(
+            notice.is_some() && notice < first,
+            "{notice:?} above {first:?}"
         );
         // A fading frame is drawn at its opacity.
         let faded = painted_shapes(

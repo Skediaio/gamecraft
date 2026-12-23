@@ -620,7 +620,7 @@ agent sees and does what a player does; the window draws the same view.
 | Disabled | the row's words dim; a press says why under it | `columns[..][..].disabled` | |
 | Result | a line under the row that failed, in the style's `error` colour | `result: {element, ok, text}` | |
 | Confirm | a card over the menu with the question and two buttons, the safe one selected | `confirm: {element, row, text, yes, no}` | `confirm {yes}` |
-| Notice | a toast at the foot of the picture ("Saved in slot 2") for the style's `notice_s` | `notice: {text, ok, seq}` | |
+| Notice | a toast at the top of the picture, over no button, ("Saved in slot 2") for the style's `notice_s` | `notice: {text, ok, seq}` | |
 | Cues | the sounds the window plays | `cues: [cue]`, taken once by the window | |
 
 **Items.** Four optional fields of a `button` (and of a `saves` list, the last two):
@@ -628,7 +628,7 @@ agent sees and does what a player does; the window draws the same view.
 - `enabled`: a condition as `opens` reads it; while it does not hold, the row is drawn dim and
   a press is refused with `menu.disabled` ("{label} cannot be used now") under it.
 - `confirm`: `{"text": words, "yes": words, "no": words}`; a press opens the dialog and only
-  its yes runs the row. `yes` and `no` default to the engine's `menu.confirm_yes` and
+  its yes runs the row; that yes takes the row's `look` (`primary` without one). `yes` and `no` default to the engine's `menu.confirm_yes` and
   `menu.confirm_no`. The engine's pause menu asks before Quit.
 - `done`: words shown as a notice when the row went through.
 - `look`: a named look of the style (`primary`, `danger`, any name the style gives).
