@@ -268,6 +268,7 @@ const GPU: &[Gpu] = &[
     // no picture (2026-12-22, an estimate).
     gpu("gamecraft", "loading_window", 90),
     gpu("gamecraft", "frame_bench", 0),
+    gpu("gamecraft", "sbframe_bench", 0),
     // Three pictures of 960x540 of the game master's badges (near, far, and the same frame
     // without them) in one test, each drawn twice with 125 frames of the world between: 48 to
     // 90 s on the build server's software adapter. An estimate at that; its first gate in CI
