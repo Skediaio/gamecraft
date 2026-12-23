@@ -802,6 +802,11 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// and 120 hashes as it did. The same holds for the seven events of the `material-live` play,
 /// whose last is a bounce (`dc8c960f67843e37`; it was `f70ddfef92381898`), merged from the
 /// other branch on 2026-12-08: every state hash of that play stands.
+/// Pinned again on 2026-12-23, for the rounds a surface turned: they are turned by a draw of
+/// their shooter and shot number, no longer of their id (`docs/decisions.md`). In
+/// `penetration-burst` ticks 60 and 120 and the events (the round that skips off the plate now
+/// comes down on the ground at tick 60: 18 events, not 17); in `material-live` the hashes with a
+/// turned round in flight and the events; in `hit-zones` the events alone (its states stand).
 #[test]
 fn materials_without_wear_hash_as_they_did() {
     let pinned: [(&str, &[&str]); 4] = [
@@ -819,7 +824,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 240",
                 "06bc7e23724b84ff",
                 "13 events",
-                "6dfd42093bd63b84",
+                "65ff7c294447e40b",
                 "limbs",
                 "11bc027cfafc60d1",
             ],
@@ -830,11 +835,11 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 0",
                 "d168b697d9be592f",
                 "tick 60",
-                "f9262678bec508fe",
+                "ae77d3ab962fe322",
                 "tick 120",
-                "97820607121c8857",
-                "17 events",
-                "635219330c480a37",
+                "5c8161e4a15d6e7e",
+                "18 events",
+                "ca9e60afe1573933",
             ],
         ),
         (
@@ -870,33 +875,33 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 0",
                 "11c5431b71a18432",
                 "board through",
-                "2f52ed289f0dced5",
+                "c97ae15acefda72a",
                 "board set",
-                "434969e07231412b",
+                "58bc1b4db96df230",
                 "board stopped",
-                "fc5b0fe61d0e8314",
+                "41a39adc420ae8f8",
                 "plate stopped",
-                "804dfc8bfde8b62b",
+                "1d25640322143249",
                 "plate set",
-                "cdc335c28d308457",
+                "550fdf79dbd0202d",
                 "plate through",
-                "cd4d77f73834c327",
+                "d9cf0c00c88727bd",
                 "ground hit",
                 "390a9750aea84693",
                 "ground set",
                 "2cabf708778ceedd",
                 "ground ricochet",
-                "90775fdbdf43ce44",
+                "0d8946071abf1ae7",
                 "removal refused",
                 "6890d422f8428898",
                 "wood added",
-                "edda00954b44dd6b",
+                "ae6e3bd8236d89b8",
                 "wood removed",
-                "90775fdbdf43ce44",
+                "0d8946071abf1ae7",
                 "materials",
                 "1b5b4c920a8a0dea",
                 "7 events",
-                "dc8c960f67843e37",
+                "96e8acd5006fa4fd",
             ],
         ),
     ];
@@ -2334,7 +2339,7 @@ fn the_penetration_burst_is_hashed_every_second_and_its_events_are_listed() {
     let o = outcome("penetration-burst");
     assert_eq!(
         labels(&o),
-        ["tick 0", "tick 60", "tick 120", "17 events"],
+        ["tick 0", "tick 60", "tick 120", "18 events"],
         "{:?}",
         labels(&o)
     );
@@ -2611,7 +2616,7 @@ fn the_material_live_scenario_changes_what_a_round_meets_between_two_shots() {
     let events = all.split_off(all.len() - 2).to_vec();
     assert_eq!(
         events,
-        ["7 events", "dc8c960f67843e37"],
+        ["7 events", "96e8acd5006fa4fd"],
         "seven events: through, stopped, stopped, through, hit, hit and bounced"
     );
     assert_eq!(

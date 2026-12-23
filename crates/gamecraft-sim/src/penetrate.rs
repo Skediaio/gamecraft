@@ -35,8 +35,9 @@
 //!   its chassis is left out of the solids, and each zone's armour has its own rule, a card
 //!   in millimetres at a reference speed.
 //!
-//! Every draw comes from the world's seed, forked by a label, the round's id and its number of
-//! turns, so a replay gives the same flight on every platform. A round goes on from a surface
+//! Every draw comes from the world's seed, forked by a label, the round's shooter, its
+//! shot number and its number of turns ([`Projectile::draws`]), so a replay gives the same
+//! flight on every platform and nobody else's shot changes it. A round goes on from a surface
 //! [`SURFACE_SKIN_M`] outside it, and meets at most [`MAX_SURFACES_PER_SUBSTEP`] surfaces in one
 //! substep and [`MAX_SURFACES_PER_ROUND`] in its flight: the next stops it, so nothing can loop
 //! and a round's casts are bounded whatever a pack makes its layers.
@@ -80,11 +81,11 @@ pub const LABEL_DEFLECTION: u64 = 0x0DEF_1EC7_0DEF_1EC7;
 /// The label of the ricochet's random stream (forked from the world seed).
 pub const LABEL_RICOCHET: u64 = 0x21C0_CE77_21C0_CE77;
 /// The label of the stream that says whether a round breaks up in a body and where its
-/// fragments go (forked from the world seed, by the round's id and its turns;
+/// fragments go (forked from the world seed, by [`Projectile::draws`];
 /// [`crate::zones`]).
 pub const LABEL_FRAGMENTATION: u64 = 0xF4A6_3E47_F4A6_3E47;
 /// The label of the stream that says where the fragments a plate throws off its back face go
-/// (forked from the world seed, by the round's id and its turns; [`crate::zones`]).
+/// (forked from the world seed, by [`Projectile::draws`]; [`crate::zones`]).
 pub const LABEL_SPALL: u64 = 0x5A41_11AB_5A41_11AB;
 
 /// What a round does in a layer of a material.
@@ -492,10 +493,7 @@ pub(crate) fn segment<'c>(
             }
             let speed_out = speed * share;
             let energy_out = 0.5 * p.mass_kg * speed_out * speed_out;
-            let mut rng = Rng::new(field.world.seed)
-                .fork(LABEL_RICOCHET)
-                .fork(p.id)
-                .fork(u64::from(p.turns));
+            let mut rng = p.draws(field.world.seed, LABEL_RICOCHET);
             let turned = away_from(turn(&mut rng, RICOCHET_SCATTER_MRAD, bounced), normal);
             events.push(EventKind::Ricochet {
                 projectile: p.id,
@@ -531,10 +529,7 @@ pub(crate) fn segment<'c>(
             Passage::Stops { depth_m } => return Some(struck(Some(depth_m))),
             Passage::Exits { energy_out_j } => {
                 let speed_out = (2.0 * energy_out_j / p.mass_kg).sqrt();
-                let mut rng = Rng::new(field.world.seed)
-                    .fork(LABEL_DEFLECTION)
-                    .fork(p.id)
-                    .fork(u64::from(p.turns));
+                let mut rng = p.draws(field.world.seed, LABEL_DEFLECTION);
                 let cone = (material.deflect_mrad_per_m * chord).min(MAX_DEFLECTION_MRAD);
                 let turned = turn(&mut rng, cone, dir);
                 let exit_point = ray::along(pos, dir, exit.distance_m);

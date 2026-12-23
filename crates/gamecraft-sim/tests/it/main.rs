@@ -46,6 +46,7 @@ mod face;
 mod falls;
 mod falls_water;
 mod falls_zones;
+mod far_groups;
 mod felling;
 mod flight_table;
 mod format;
