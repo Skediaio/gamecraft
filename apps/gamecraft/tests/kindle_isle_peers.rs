@@ -684,7 +684,10 @@ fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
     // The host keeps the default name on the host screen and types this relay's address into
     // its field; the guest goes through *Two seats on this machine* to the join screen and
     // types this relay's address into its field too.
+    // Both windows are open before either connects: a peer says its hello on its next frame, and
+    // the relay waits five seconds for it, which opening a window may take on a busy machine.
     let mut host = window(true);
+    let mut guest = window(true);
     press(&mut host, "start", "host");
     type_into(&mut host, "address", &url);
     press(&mut host, "host", "host");
@@ -693,7 +696,6 @@ fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
         Some("peer"),
         "the host is a peer at the relay"
     );
-    let mut guest = window(true);
     press(&mut guest, "start", "two");
     assert_eq!(guest.session().open_menu(), Some(("start", "two")));
     press(&mut guest, "two", "join");
