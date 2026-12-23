@@ -632,6 +632,9 @@ pub struct ShotState {
     /// when the world no longer has a launcher for the entity, and the clip plays as
     /// authored.
     pub cycle: Option<CycleState>,
+    /// The launcher was the mount of the seat `entity` sits on ([`gamecraft_sim::Shots::mount`]):
+    /// `point` is the mount's muzzle, where its flash shows in every view.
+    pub mount: bool,
 }
 
 /// What a launcher did, of what a picture plays (`docs/design/animation.md`, *The shot*): a
@@ -680,6 +683,7 @@ impl ShotState {
                 at_s: shot.tick as f64 * gamecraft_sim::DT,
                 point: shot.point,
                 cycle,
+                mount: shot.mount,
             });
         };
         if shot.fired.fires() {

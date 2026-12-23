@@ -48,7 +48,7 @@ use crate::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
-use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
+use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, Portable, deg_to_rad};
 use gamecraft_project::ViewLook;
 use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
@@ -7777,6 +7777,33 @@ impl WorldRenderer {
         muzzle: [f64; 3],
         cycle: Option<Cycle>,
     ) {
+        self.shot_by(entity, shot, at_s, muzzle, cycle, false);
+    }
+
+    /// [`Self::shot`] of the mount of the vehicle's seat `entity` sits on: `muzzle` is the
+    /// mount's, and its flash shows there in every view, also through the eyes of `entity`,
+    /// whatever weapon it holds or none.
+    pub fn mount_shot(
+        &mut self,
+        entity: EntityId,
+        shot: Shot,
+        at_s: f64,
+        muzzle: [f64; 3],
+        cycle: Option<Cycle>,
+    ) {
+        self.shot_by(entity, shot, at_s, muzzle, cycle, true);
+    }
+
+    /// Both of them.
+    fn shot_by(
+        &mut self,
+        entity: EntityId,
+        shot: Shot,
+        at_s: f64,
+        muzzle: [f64; 3],
+        cycle: Option<Cycle>,
+        mount: bool,
+    ) {
         if !at_s.is_finite() || !muzzle.iter().all(|v| v.is_finite()) {
             return;
         }
@@ -7789,10 +7816,11 @@ impl WorldRenderer {
         });
         if shot == Shot::Fire {
             self.playback.recoil(entity, at_s);
-            let mut flash = playback::Flash::muzzle(at_s, muzzle);
+            let mut flash = playback::Flash::muzzle(at_s, muzzle).of_shot(entity);
             // The flash of a weapon held in the first person shows at its muzzle, wherever
-            // the weapon is held then.
+            // the weapon is held then; a mount's at the mount's.
             flash.held = (Some(entity) == self.hidden).then_some(entity);
+            flash.mount = mount;
             self.playback.flash(flash);
         }
     }
@@ -8852,7 +8880,8 @@ impl WorldRenderer {
     /// the camera. The flash of the held weapon is at that weapon's muzzle, wherever it is
     /// held this frame, and small as the engine's quad looks from
     /// [`playback::FLASH_HELD_DISTANCE_M`] ([`playback::Flash::quad_m`]); with no muzzle
-    /// known it is where the simulation named it and has no quad, its light only.
+    /// known it is where the simulation named it and has no quad, its light only. The flash of
+    /// the mount the view's character serves is at the mount's muzzle, as small.
     fn show_flashes(&mut self, time_s: f64, view: Mat4, eye: Vec3) {
         self.place_dust(view);
         let showing: Vec<&playback::Flash> = self
@@ -8871,6 +8900,10 @@ impl WorldRenderer {
             .map(|f| {
                 let named = DVec3::from_array(f.position.map(f64::from));
                 let own = f.held.filter(|e| Some(*e) == hidden);
+                if own.is_some() && f.mount {
+                    let distance = (named.as_vec3() - eye).length();
+                    return (named, f.quad_m(true, distance));
+                }
                 match own.and(muzzle) {
                     Some(m) => {
                         let m = DVec3::from_array(m);
@@ -8900,8 +8933,11 @@ impl WorldRenderer {
         let instances: Vec<Mat4> = showing
             .iter()
             .zip(placed.iter().copied())
-            .filter_map(|(_, (at, width))| {
+            .filter_map(|(flash, (at, width))| {
                 let s = width?;
+                let (sin, cos) = f64::from(flash.turn_rad).psin_cos();
+                let (sin, cos) = (sin as f32, cos as f32);
+                let (right, up) = (right * cos + up * sin, up * cos - right * sin);
                 Some(Mat4::from_cols(
                     (right * s).extend(0.0),
                     (up * s).extend(0.0),

@@ -934,7 +934,7 @@ fn step_spec() -> CommandSpec {
             "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, bodies: [{BODY_DOC}], \
              problems: [sentences], problems_omitted?, projectiles: [{PROJECTILE_DOC}], \
              shots: [{{entity, tick, at_s, point, shot: [fire?, reload?, dry?, selector?], \
-             mode?, round?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
+             mode?, round?, mount?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
              timer?, projectile?, shooter?, point?, normal?, speed_mps?, energy_j?, material?, \
              depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?, medium?, \
              script?, error?}}], fired: [{{trigger or script, tick, event, ok, error?, turn?}}]}}"
@@ -1320,7 +1320,8 @@ fn undo(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
 
 /// What the launchers did in the steps, for the picture: a weapon's clips, a flash, a kick,
 /// the fire mode its selector lever moved to (`selector`, with `mode`) and the ammunition
-/// each shot named (`round`). Never part of the state hash.
+/// each shot named (`round`), and `mount` (true) for a shot of the mount of the seat `entity`
+/// sits on. Never part of the state hash.
 fn shots_json(shots: &[gamecraft_sim::Shots]) -> Vec<Value> {
     shots
         .iter()
@@ -1355,6 +1356,12 @@ fn shots_json(shots: &[gamecraft_sim::Shots]) -> Vec<Value> {
                 && let Some(object) = row.as_object_mut()
             {
                 object.insert("round".into(), json!(round));
+            }
+            // The mount of its seat fired, not its own weapon.
+            if s.mount
+                && let Some(object) = row.as_object_mut()
+            {
+                object.insert("mount".into(), json!(true));
             }
             row
         })

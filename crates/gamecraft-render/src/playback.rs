@@ -199,6 +199,11 @@ pub struct Flash {
     /// ([`Self::quad_m`]); with no muzzle known, only its light shows, at `position`. `None`
     /// for every other flash.
     pub held: Option<EntityId>,
+    /// The mount of the seat that character sits on fired it, not the weapon it holds: the
+    /// flash stays at `position`, the mount's muzzle, small as the held weapon's is.
+    pub mount: bool,
+    /// How far the quad is turned about the line to the eye, radians ([`Self::of_shot`]).
+    pub turn_rad: f32,
 }
 
 impl Flash {
@@ -212,7 +217,21 @@ impl Flash {
             range_m: FLASH_RANGE_M,
             size_m: FLASH_SIZE_M,
             held: None,
+            mount: false,
+            turn_rad: 0.0,
         }
+    }
+
+    /// The flash of a shot of `entity`: turned any way and [`FLASH_SIZE_SHARES`] of its width,
+    /// both drawn from the shot's tick and who fired it, so that the shots of a burst do not
+    /// show one star, and one shot shows the same star in every picture.
+    pub fn of_shot(mut self, entity: EntityId) -> Flash {
+        let tick = (self.start_s / gamecraft_sim::DT).round() as u64;
+        let mut rng = gamecraft_math::Rng::new(tick).fork(entity.0);
+        self.turn_rad = rng.range(0.0, core::f64::consts::TAU) as f32;
+        let (least, most) = FLASH_SIZE_SHARES;
+        self.size_m *= rng.range(least, most) as f32;
+        self
     }
 
     /// Whether the flash shows in a picture at `t`: from its start for [`FLASH_LIFE_S`],
@@ -518,6 +537,8 @@ pub const FLASH_COLOR: [f32; 3] = [1.0, 0.72, 0.36];
 pub const FLASH_LUMENS: f32 = 6_000.0;
 pub const FLASH_RANGE_M: f32 = 12.0;
 pub const FLASH_SIZE_M: f32 = 0.45;
+/// The least and the most of [`FLASH_SIZE_M`] a shot's flash is wide ([`Flash::of_shot`]).
+pub const FLASH_SIZE_SHARES: (f64, f64) = (0.85, 1.1);
 /// The side of a muzzle flash's image, pixels ([`flash_image`]).
 pub const FLASH_IMAGE_PX: u32 = 64;
 
@@ -899,6 +920,33 @@ mod tests {
             100.0,
             "the earliest ends went"
         );
+    }
+
+    /// A shot's flash is one star, whoever draws it and however often; the shots of a burst
+    /// and two that fire in one tick differ, none beyond the bounds.
+    #[test]
+    fn a_shot_s_flash_is_turned_and_sized_by_its_own_tick() {
+        let star = |tick: u64, entity: u64| {
+            let f =
+                Flash::muzzle(tick as f64 * gamecraft_sim::DT, [0.0; 3]).of_shot(EntityId(entity));
+            (f.turn_rad, f.size_m)
+        };
+        assert_eq!(star(600, 1), star(600, 1));
+        assert_ne!(star(600, 1), star(606, 1));
+        assert_ne!(star(600, 1), star(600, 2));
+        let mut turns = [0_usize; 8];
+        for tick in 0..400 {
+            let (turn, size) = star(tick, 7);
+            assert!((0.0..=core::f32::consts::TAU).contains(&turn), "{turn}");
+            assert!((0.84 * FLASH_SIZE_M..=1.11 * FLASH_SIZE_M).contains(&size));
+            turns[((turn / core::f32::consts::TAU * 8.0) as usize).min(7)] += 1;
+        }
+        assert!(turns.iter().all(|n| *n > 20), "every way: {turns:?}");
+        // A clock from outside is anything.
+        for at in [f64::NAN, f64::INFINITY, -1.0, 1e300] {
+            let f = Flash::muzzle(at, [0.0; 3]).of_shot(EntityId(1));
+            assert!(f.turn_rad.is_finite() && f.size_m.is_finite());
+        }
     }
 
     /// The quad of a flash is the engine's, 0.45 m, at any distance; the flash of the held

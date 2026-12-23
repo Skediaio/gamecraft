@@ -565,16 +565,17 @@ impl GpuPictures {
                     gamecraft_render::Shot::Selector(mode)
                 }
             };
-            gpu.renderer.shot(
-                shot.entity,
-                kind,
-                shot.at_s,
-                shot.point,
-                shot.cycle.map(|c| gamecraft_render::Cycle {
-                    rate_s: c.rate_s,
-                    reload_s: c.reload_s,
-                }),
-            );
+            let cycle = shot.cycle.map(|c| gamecraft_render::Cycle {
+                rate_s: c.rate_s,
+                reload_s: c.reload_s,
+            });
+            if shot.mount {
+                gpu.renderer
+                    .mount_shot(shot.entity, kind, shot.at_s, shot.point, cycle);
+            } else {
+                gpu.renderer
+                    .shot(shot.entity, kind, shot.at_s, shot.point, cycle);
+            }
         }
         let mut scene_ms = None;
         // With cells streamed, where the picture is looked from is said before the scene is

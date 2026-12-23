@@ -1365,6 +1365,10 @@ pub struct Shots {
     /// projectile, a blank or an inert round cycled out); `None` when it names none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<String>,
+    /// The launcher was the mount of the vehicle's seat `entity` sits on, not its own:
+    /// `point` is the mount's muzzle, and what `entity` carries did nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mount: bool,
 }
 
 /// How the substeps of projectiles find the characters they may hit. The two give the same
@@ -2740,21 +2744,24 @@ impl Sim {
         point: [f64; 3],
         round: Option<String>,
     ) {
+        self.record_shots(Shots {
+            entity: id,
+            tick,
+            fired,
+            point,
+            selector: None,
+            round,
+            mount: false,
+        });
+    }
+
+    /// Notes what a launcher did, for the host ([`Self::take_fired`]).
+    fn record_shots(&mut self, shots: Shots) {
         // The latest shot stands for the period, and so does a dry pull that cycles an inert
         // round out (it takes a round off the magazine as a shot does); a pull on an empty
         // magazine is told only while nothing was fired since the host last asked.
-        if fired.fires() || round.is_some() || !self.fired.contains_key(&id) {
-            self.fired.insert(
-                id,
-                Shots {
-                    entity: id,
-                    tick,
-                    fired,
-                    point,
-                    selector: None,
-                    round,
-                },
-            );
+        if shots.fired.fires() || shots.round.is_some() || !self.fired.contains_key(&shots.entity) {
+            self.fired.insert(shots.entity, shots);
         }
     }
 
@@ -2821,6 +2828,7 @@ impl Sim {
             point,
             selector: Some(mode),
             round: None,
+            mount: false,
         }
     }
 
