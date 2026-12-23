@@ -49,12 +49,19 @@ fn parted(a: &HeightField, b: &HeightField) -> Option<String> {
     first.map(|f| format!("{heights} heights and {weights} weights differ, first at {f}"))
 }
 
-/// The ground `s` hands a host is a whole build of the world it shows.
+/// The ground `s` hands a host is a whole build of the world it shows, and so is the ground
+/// before the soil layer, which digging and settling stand on.
 fn assert_whole(s: &Session, step: &str) {
     let got = s.current_ground().unwrap();
     let want = s.current_world().build_ground().unwrap().unwrap();
     if let Some(why) = parted(&got.field, &want.field) {
         panic!("{step}: the ground is not a whole build's: {why}");
+    }
+    assert_eq!(got.firm.is_some(), want.firm.is_some(), "{step}");
+    if let (Some(got), Some(want)) = (&got.firm, &want.firm)
+        && let Some(why) = parted(got, want)
+    {
+        panic!("{step}: the firm ground is not a whole build's: {why}");
     }
 }
 
@@ -126,4 +133,43 @@ fn spoilbank_s_ground_is_a_whole_build_s_at_open_after_edits_and_after_save_and_
     );
     paint(&mut fresh);
     assert_whole(&fresh, "a paint edit after the load");
+}
+
+/// The commands of Spoilbank's build script.
+fn build_script() -> Vec<(String, Value)> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/spoilbank/build.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// What a command makes of a document does not depend on how the session came by it: every
+/// soil command of Spoilbank's build script (a stockpile in one tile, then three heaps on the
+/// building pad in another) gives the session that ran the script so far the same moved
+/// ground as a session opened on the document as it was, and the ground is a whole build's.
+/// Settling stands on the firm ground: one that held the stockpile already let the pile slump
+/// again with every heap put on the pad, 150 m away.
+#[test]
+fn spoilbank_s_build_script_moves_the_ground_as_sessions_opened_on_each_step_do() {
+    let mut s = Session::new(World::new("Spoilbank", 21));
+    let mut puts = 0;
+    for (n, (command, params)) in build_script().into_iter().enumerate() {
+        if command != "soil.put" {
+            run(&mut s, &command, params);
+            continue;
+        }
+        let mut opened = Session::new(s.current_world().clone());
+        run(&mut s, &command, params.clone());
+        run(&mut opened, &command, params);
+        let step = format!("step {n}, {command}");
+        let (ran, fresh) = (s.current_world(), opened.current_world());
+        let moved = |w: &World| -> Vec<gamecraft_world::SoilSample> {
+            w.soil.iter().flat_map(|l| l.iter().cloned()).collect()
+        };
+        assert_eq!(moved(ran), moved(fresh), "{step}");
+        assert_whole(&s, &step);
+        puts += 1;
+    }
+    assert_eq!(puts, 4, "a stockpile and three heaps");
 }
