@@ -1466,6 +1466,11 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    /// How many elements there are: the zones, the interactables and the times, what a copy
+    /// copies when it is not shared.
+    pub(crate) fn count(&self) -> usize {
+        self.zones.len() + self.interactables.len() + self.times.len()
+    }
     /// The `at_s` of every enabled `time` trigger or script of `world`, ascending, each once
     /// ([`Watch::times`]). The zones and the interactables are gathered where the rest is
     /// derived from the entities, in one pass over them ([`Sim::replace_world`]).

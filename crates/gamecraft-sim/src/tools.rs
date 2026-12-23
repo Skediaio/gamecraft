@@ -109,6 +109,7 @@ use gamecraft_world::limits::ACTUATOR_CHAIN_MAX;
 use gamecraft_world::{Component, Entity, EntityId, Footprint, Ground, Soil, SoilLoad, ToolKind};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::derived::Derived;
 use crate::physics::{Pose, Velocity};
 use crate::{DT, GRAVITY_MPS2, Sim, settle_soil_keeping_off};
 
@@ -412,24 +413,26 @@ impl Sim {
                         self.tool_ids.binary_search(&id),
                         self.world.entity(id).map(&tooled),
                     ) {
-                        self.tool_ids.insert(at, id);
+                        self.tool_ids.own().insert(at, id);
                     }
                 }
             }
             None => {
-                self.tool_ids = self
-                    .world
-                    .entities()
-                    .filter(|entity| tooled(entity))
-                    .map(|entity| entity.id)
-                    .collect();
+                self.tool_ids = Derived::new(
+                    self.world
+                        .entities()
+                        .filter(|entity| tooled(entity))
+                        .map(|entity| entity.id)
+                        .collect(),
+                );
             }
         }
-        let ids = std::mem::take(&mut self.tool_ids);
-        self.tool_ids = ids
-            .into_iter()
-            .filter(|id| self.world.entity(*id).is_some_and(&tooled))
-            .collect();
+        let ids = std::mem::take(self.tool_ids.own());
+        self.tool_ids = Derived::new(
+            ids.into_iter()
+                .filter(|id| self.world.entity(*id).is_some_and(&tooled))
+                .collect(),
+        );
         let tools = std::mem::take(&mut self.tools);
         self.tools = tools
             .into_iter()
@@ -512,7 +515,7 @@ impl Sim {
             return;
         }
         hasher.write_u64(HASH_MARK_TOOLS);
-        for id in &self.tool_ids {
+        for id in self.tool_ids.iter() {
             hasher.write_u64(id.0);
             let fresh = Kept::fresh();
             let kept = self.tools.get(id).unwrap_or(&fresh);
@@ -575,7 +578,7 @@ impl Sim {
         let mut weigh: Vec<EntityId> = Vec::new();
         let mut ids: Vec<EntityId> = Vec::new();
         let mut bodies: Vec<EntityId> = Vec::new();
-        for id in &self.tool_ids {
+        for id in self.tool_ids.iter() {
             let body = self
                 .world
                 .entity(*id)

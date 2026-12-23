@@ -36,6 +36,13 @@ const ROADS: usize = 300;
 /// A world of `BOXES` boxes, `LOTS` instances of a prefab with five children and `ROADS` roads,
 /// spread over the square of `SIZE_M`, on flat ground: 300 000 entities.
 pub fn world_at_scale() -> World {
+    world_of(BOXES, LOTS, ROADS)
+}
+
+/// A world of `boxes` boxes, `lots` instances of a prefab with five children and `roads` roads,
+/// spread over the square of [`SIZE_M`], on flat ground ([`world_at_scale`] is the one of
+/// 300 000 entities).
+pub fn world_of(boxes: usize, lots: usize, roads: usize) -> World {
     let mut world = World::new("at scale", 2026);
     world.terrain = Some(Terrain {
         size_m: SIZE_M,
@@ -67,7 +74,7 @@ pub fn world_at_scale() -> World {
     let mut rng = Rng::new(7);
     let half = SIZE_M / 2.0;
     let at = |rng: &mut Rng| [rng.range(-half, half), 0.0, rng.range(-half, half)];
-    for _ in 0..BOXES {
+    for _ in 0..boxes {
         let size = rng.range(4.0, 24.0);
         world
             .add_entity(EntityDraft {
@@ -86,7 +93,7 @@ pub fn world_at_scale() -> World {
             })
             .unwrap();
     }
-    for _ in 0..LOTS {
+    for _ in 0..lots {
         world
             .spawn_prefab(
                 "lot",
@@ -100,7 +107,7 @@ pub fn world_at_scale() -> World {
     }
     // Roads that cross the world: forty segments of 220 m from a scattered start, each turned a
     // little, 6 to 14 m wide.
-    for i in 0..ROADS {
+    for i in 0..roads {
         let mut x = rng.range(-half, half);
         let mut z = if i.is_multiple_of(2) {
             -half

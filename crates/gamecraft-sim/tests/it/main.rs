@@ -25,6 +25,7 @@ mod compaction;
 mod concealment;
 mod contact;
 mod convex;
+mod copies;
 mod cover;
 mod cover_fresh_simulation;
 mod cover_lines;

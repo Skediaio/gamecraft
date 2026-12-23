@@ -34,6 +34,7 @@
 //! All of it is state in the hash, written only where a character has weapon slots.
 
 use crate::combat::Magazine;
+use crate::derived::Derived;
 use crate::events::EventKind;
 use crate::weapons::switch_ticks;
 use crate::{DT, Input, Sim, SimError, parts};
@@ -1052,12 +1053,13 @@ impl Sim {
     /// After a take-over: the lists and what is kept follow the world taken over.
     pub(crate) fn sync_kits(&mut self) {
         let world = &self.world;
-        self.kit_ids = self
-            .characters
-            .iter()
-            .copied()
-            .filter(|id| world.entity(*id).is_some_and(is_kit))
-            .collect();
+        self.kit_ids = Derived::new(
+            self.characters
+                .iter()
+                .copied()
+                .filter(|id| world.entity(*id).is_some_and(is_kit))
+                .collect(),
+        );
         let kit_ids = &self.kit_ids;
         self.kits.retain(|id, _| kit_ids.binary_search(id).is_ok());
         self.item_magazines
@@ -1083,7 +1085,7 @@ impl Sim {
         }
         hasher.write_u64(HASH_MARK_KIT);
         hasher.write_u64(self.kit_ids.len() as u64);
-        for id in &self.kit_ids {
+        for id in self.kit_ids.iter() {
             hasher.write_u64(id.0);
             let held = self
                 .world

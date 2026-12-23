@@ -898,6 +898,23 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    build server, with other work running there: 83 ms a question to 37 ms. What is left is
    the list itself: 260 028 things looked at for their distance. Open: an index of the
    things by cell.
+   **A copy of a simulation shares what it derives** (done 2026-12-22, `decisions.md`): the
+   lists a simulation derives at a take-over (the things, the characters, the solids made
+   once, the spatial index, the children, ...) are behind an `Arc`, copy-on-write: a copy of
+   a simulation is a pointer a list, and a list is copied only by a simulation that changes
+   something in it. Counted on the town (`gamecraft-sim`'s `copies.rs`): a copy copied 1 280
+   309 elements (260 000 things, as many members of the index, 520 000 solids with their
+   owners, 240 000 lists of children), now none; sixty ticks with a copy kept copy nothing, as
+   before. In a release build, one machine and one sitting: a copy of the town 47 ms to
+   0.01 ms; with a dynamic body in the world 59 ms to 29 ms, the rest being the physics,
+   whose world is cloned collider by collider. A change pays for it once while a copy exists:
+   a box moved by hand with a copy kept makes the three lists it is in its own (159 ms against
+   108), a runner moved the characters and the index (146 against 104); with no copy kept,
+   nothing more than before. A peer of the rollback mode still makes two copies a tick (the
+   snapshot its command takes and the one the ring keeps), a client's predictor one and a
+   request of the automation host one; none of them copies a list. Open: the physics of a copy
+   in a world with a dynamic body; a tick that moves a body or a carried child copies the
+   index once while a copy exists.
 9. ~~**Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.~~
    Done 2026-11-26: VisionCraft's shadow filter (`Quality::shadow_filter`, pinned rev
    `41e92ca`): low and medium filter with 4 taps as before, high with 16 taps over 3 cm in the
@@ -2332,8 +2349,9 @@ Ten steps:
   keeps a ring of copies and, when the server's state differs, writes it and steps again. At
   100 ms each way every prediction equals the server's to the bit; a move the client cannot
   foresee is corrected within a round trip; the sweep reports the ticks stepped again. Open:
-  the steering of the lead, the smoothing of a correction, the cost of a copy in Node
-  (`design/networking.md`, *As built: step 4*).
+  the steering of the lead, the smoothing of a correction, the cost of a copy in Node (its
+  lists are shared by the copies since 2026-12-22, `decisions.md`; the physics is still
+  cloned whole) (`design/networking.md`, *As built: step 4*).
 - **Step 5, sockets**: the native half built 2026-12-09. WebSocket framing in
   `gamecraft-net` (pure), `gamecraft-cli serve --net ADDR` (a world played at sixty ticks a
   second and served, stdin still taking the protocol) and `gamecraft-cli join URL` (a headless

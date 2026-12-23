@@ -17,6 +17,7 @@ use std::rc::Rc;
 use gamecraft_engine::rollback::RollbackSettings;
 use gamecraft_engine::{Session, example_world};
 use gamecraft_net::{Counters, Duplex, Link, Loopback, Peer, Profile};
+use gamecraft_sim::{copied_elements, sim_copies};
 use gamecraft_world::{Character, Component, EntityDraft, EntityId, World};
 use serde_json::{Value, json};
 
@@ -695,5 +696,116 @@ fn long_runs_over_lossy_links_end_on_one_hash() {
         parted.is_empty(),
         "the peers parted:\n{}",
         parted.join("\n")
+    );
+}
+
+/// What a frame of two peers makes of a simulation, counted with `gamecraft_sim::sim_copies`
+/// and `copied_elements` (never timed): a peer's frame that steps a tick makes two copies of
+/// its simulation, the snapshot its `sim.step` command takes and the one the ring keeps of
+/// it (`gamecraft-engine`'s `rollback.rs`); a rollback makes one more, for the snapshot it
+/// puts back, and two for every tick it steps again. A command steps through `Session::run`,
+/// which keeps no copy: a host that runs its requests inside a transaction, as the automation
+/// host does, keeps one a request (the engine's `tick_walks.rs` counts that). So a whole run
+/// makes, for each peer, exactly `2 x ticks + rollbacks + 2 x ticks stepped again` copies.
+/// Not one of them copies anything of what the simulation derives from the world.
+#[test]
+fn a_frame_makes_the_copies_a_tick_needs_and_none_copies_a_list() {
+    for (name, profile) in profiles() {
+        for seed in [1_u64, 2] {
+            let mut p = pair(profile, 2, seed);
+            let (copies, copied) = (sim_copies(), copied_elements());
+            run(&mut p, 120);
+            let mut expected = 0;
+            for peer in [&p.a, &p.b] {
+                expected += 2 * peer.tick()
+                    + counted(peer, "rollbacks")
+                    + 2 * counted(peer, "resimulated_ticks");
+            }
+            assert_eq!(
+                sim_copies() - copies,
+                expected,
+                "{name}, seed {seed}: copies of a simulation over 120 ticks"
+            );
+            assert_eq!(
+                copied_elements() - copied,
+                0,
+                "{name}, seed {seed}: elements of what the simulation derives that the copies \
+                 copied"
+            );
+            // Over the link with latency the records come late and the peers roll back; over
+            // the other they never do (as the run of one hash above shows).
+            let late = profile.latency_ticks > 0;
+            assert_eq!(
+                counted(&p.a, "rollbacks") > 0,
+                late,
+                "{name}, seed {seed}: a rolled back"
+            );
+            assert_eq!(
+                counted(&p.b, "rollbacks") > 0,
+                late,
+                "{name}, seed {seed}: b rolled back"
+            );
+        }
+    }
+}
+
+/// One frame at a time, over a link without latency, both peers stepping: the copies of a
+/// frame are the ones its ticks need (two a peer that steps: the snapshot the command takes
+/// and the ring's), a frame that steps nothing makes none, and they copy no list.
+#[test]
+fn a_frame_that_steps_a_tick_makes_two_copies_a_peer_and_copies_no_list() {
+    let (_, profile) = profiles()
+        .into_iter()
+        .next()
+        .expect("the link without latency");
+    let mut p = pair(profile, 2, 1);
+    for at in 1..=12 {
+        let (a, b) = records(at);
+        frame(&mut p, Some(a), b, true, true);
+    }
+    assert_eq!((p.a.tick(), p.b.tick()), (12, 12));
+    assert_eq!(
+        (counted(&p.a, "rollbacks"), counted(&p.b, "rollbacks")),
+        (0, 0)
+    );
+
+    // Without an input: the snapshot the command takes and the one the ring keeps, on each
+    // peer that steps.
+    let (copies, copied) = (sim_copies(), copied_elements());
+    frame(&mut p, None, None, true, true);
+    assert_eq!((p.a.tick(), p.b.tick()), (13, 13));
+    assert_eq!(
+        sim_copies() - copies,
+        4,
+        "a frame that steps a tick makes two copies of the simulation on each peer"
+    );
+    assert_eq!(copied_elements() - copied, 0, "a copy copied a list");
+
+    // With an input on `a`: the input is a command like any other and keeps no copy of its
+    // own; the two a peer that steps are the same.
+    let (copies, copied) = (sim_copies(), copied_elements());
+    let (a, _) = records(14);
+    frame(&mut p, Some(a), None, true, true);
+    assert_eq!((p.a.tick(), p.b.tick()), (14, 14));
+    assert_eq!(
+        sim_copies() - copies,
+        4,
+        "a frame with an input makes two copies on each peer that steps, as a frame without"
+    );
+    assert_eq!(copied_elements() - copied, 0, "a copy copied a list");
+
+    // A frame that steps nothing on `b` (its host waits): no copy there, two on `a`.
+    let (copies, copied) = (sim_copies(), copied_elements());
+    frame(&mut p, None, None, true, false);
+    assert_eq!((p.a.tick(), p.b.tick()), (15, 14));
+    assert_eq!(
+        sim_copies() - copies,
+        2,
+        "a frame that steps nothing makes no copy of the simulation"
+    );
+    assert_eq!(copied_elements() - copied, 0, "a copy copied a list");
+    assert_eq!(
+        (counted(&p.a, "rollbacks"), counted(&p.b, "rollbacks")),
+        (0, 0)
     );
 }

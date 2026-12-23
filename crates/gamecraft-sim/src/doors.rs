@@ -314,7 +314,7 @@ impl Sim {
         from_deg: f64,
         to_deg: f64,
     ) -> Option<EntityId> {
-        for &id in &self.characters {
+        for &id in self.characters.iter() {
             let Some(entity) = self.world.entity(id) else {
                 continue;
             };

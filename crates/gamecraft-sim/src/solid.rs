@@ -17,6 +17,7 @@ use gamecraft_world::{
 };
 
 use crate::STEP_HEIGHT_M;
+use crate::derived::Derived;
 
 /// Below this horizontal distance, metres, two centres count as one point and a push takes the
 /// fixed +X axis instead of the (undefined) direction between them.
@@ -182,11 +183,14 @@ pub(crate) struct Solid {
     footprint: Footprint,
 }
 
-/// Every solid shape and solid model of a world, in id order (an entity's shape before its
-/// model's boxes), each knowing the entity it is on. Shapes and models on character entities are
-/// left out: characters do not collide with each other in M0.
+/// The solids made once at a take-over: the solids of the shapes and models of the world
+/// as it was taken over, in id order, each knowing the entity it is on, and the ground they
+/// were made from. Shared by every copy of the simulation ([`crate::derived`]): a copy copies
+/// a pointer, and a take-over makes them its own again ([`Solids::add`], [`Solids::renew`]).
+/// The panels of the doors and the solids of the moving bodies are the ticks' and are kept
+/// apart, in [`Solids`].
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Solids {
+pub(crate) struct Fixed {
     /// The solids, in id order, an entity's shape before its model.
     solids: Vec<Solid>,
     /// The entity of each solid, in the same order: sorted.
@@ -194,6 +198,44 @@ pub(crate) struct Solids {
     /// The ground the solids of the prisms on it were made from ([`Solids::add`],
     /// [`Solids::set_ground`]).
     ground: Option<Arc<HeightField>>,
+}
+
+impl Fixed {
+    /// How many elements the fixed solids hold: the solids and their owners.
+    pub(crate) fn count(&self) -> usize {
+        self.solids.len() + self.owners.len()
+    }
+
+    /// Adds the solids of `e` to a fresh `Fixed`, where [`Solids::add`] and [`Solids::renew`]
+    /// read them: `false` when there are none. A door's panel is where its swing has it
+    /// ([`Solids::set_door`]), not where the entity was made: a door gets no fixed solid, at
+    /// a whole take-over nor at a listed one.
+    fn filling(&mut self, world: &World, e: &Entity) -> bool {
+        if e.door().is_some() {
+            return false;
+        }
+        let mut added = false;
+        if let Some(solid) = Solid::from_entity(e, self.ground.as_deref()) {
+            self.solids.push(solid);
+            self.owners.push(e.id);
+            added = true;
+        }
+        for solid in Solid::from_model(world, e) {
+            self.solids.push(solid);
+            self.owners.push(e.id);
+            added = true;
+        }
+        added
+    }
+}
+
+/// Every solid shape and solid model of a world, in id order (an entity's shape before its
+/// model's boxes), each knowing the entity it is on. Shapes and models on character entities are
+/// left out: characters do not collide with each other in M0.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Solids {
+    /// The solids made once at a take-over ([`Fixed`]).
+    fixed: Derived<Fixed>,
     /// The panel of each door, where its swing has it ([`crate::doors`]): written every tick
     /// it moves, so it is kept apart from the solids made once.
     doors: BTreeMap<EntityId, Solid>,
@@ -208,19 +250,18 @@ impl Solids {
     /// entities of a world in id order, where the rest is derived from them
     /// ([`Sim::replace_world`]).
     pub(crate) fn add(&mut self, world: &World, e: &Entity) {
-        // A door's panel is where its swing has it ([`Solids::set_door`]), not where the
-        // entity was made.
-        if e.door().is_some() {
+        let mut now = Fixed {
+            ground: self.fixed.ground.clone(),
+            ..Fixed::default()
+        };
+        if !now.filling(world, e) {
             return;
         }
-        if let Some(solid) = Solid::from_entity(e, self.ground.as_deref()) {
-            self.solids.push(solid);
-            self.owners.push(e.id);
-        }
-        for solid in Solid::from_model(world, e) {
-            self.solids.push(solid);
-            self.owners.push(e.id);
-        }
+        // Only now are the solids made this simulation's own: an entity without solids copies
+        // nothing.
+        let fixed = self.fixed.own();
+        fixed.solids.extend(now.solids);
+        fixed.owners.extend(now.owners);
     }
 
     /// The ground the solids are made from: that of the prisms on it is made again when it
@@ -228,7 +269,7 @@ impl Solids {
     /// does not touch it, so nothing is made then). A prism on it stands on the entity's base
     /// until the ground is known.
     pub(crate) fn set_ground(&mut self, ground: Option<Arc<HeightField>>, world: &World) {
-        let same = match (&self.ground, &ground) {
+        let same = match (&self.fixed.ground, &ground) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -236,7 +277,8 @@ impl Solids {
         if same {
             return;
         }
-        for (solid, owner) in self.solids.iter_mut().zip(&self.owners) {
+        let fixed = self.fixed.own();
+        for (solid, owner) in fixed.solids.iter_mut().zip(&fixed.owners) {
             if let Footprint::Prism(prism) = &solid.footprint
                 && prism.on_the_ground
                 && let Some(entity) = world.entity(*owner)
@@ -245,7 +287,7 @@ impl Solids {
                 *solid = now;
             }
         }
-        self.ground = ground;
+        fixed.ground = ground;
     }
 
     /// Brings the solids from the entities they were made for to those of `world` for the
@@ -253,14 +295,38 @@ impl Solids {
     /// in where they belong. The same as adding every entity of `world` in id order, and one
     /// pass over the solids whatever the number of `ids`.
     pub(crate) fn renew(&mut self, world: &World, ids: &[EntityId]) {
-        let mut solids = Vec::with_capacity(self.solids.len());
-        let mut owners = Vec::with_capacity(self.owners.len());
+        // What each entity has now, and whether any of them had a solid. When none did and
+        // none does (a change that touches characters only) there is nothing to renew: checked
+        // before anything is made this simulation's own, so a copy's solids stay shared.
+        let mut had = false;
+        let mut now: Vec<(EntityId, Vec<Solid>)> = Vec::new();
+        for &id in ids {
+            let from = self.fixed.owners.partition_point(|&owner| owner < id);
+            let to = self.fixed.owners.partition_point(|&owner| owner <= id);
+            had |= to > from;
+            if let Some(entity) = world.entity(id) {
+                let mut fixed = Fixed {
+                    ground: self.fixed.ground.clone(),
+                    ..Fixed::default()
+                };
+                if fixed.filling(world, entity) {
+                    now.push((id, fixed.solids));
+                }
+            }
+        }
+        if !had && now.is_empty() {
+            return;
+        }
+        let fixed = self.fixed.own();
+        let mut solids = Vec::with_capacity(fixed.solids.len());
+        let mut owners = Vec::with_capacity(fixed.owners.len());
         // The solids as they stand, taken out whole: each that stays is moved, not copied
         // (a tipped box owns what it holds).
-        let mut old = std::mem::take(&mut self.solids)
+        let mut old = std::mem::take(&mut fixed.solids)
             .into_iter()
-            .zip(std::mem::take(&mut self.owners))
+            .zip(std::mem::take(&mut fixed.owners))
             .peekable();
+        let mut now = now.into_iter().peekable();
         for &id in ids {
             while old.peek().is_some_and(|(_, owner)| *owner < id) {
                 if let Some((solid, owner)) = old.next() {
@@ -270,22 +336,24 @@ impl Solids {
             }
             // The solids the entity had go out; its own come in below.
             while old.peek().is_some_and(|(_, owner)| *owner == id) && old.next().is_some() {}
-            if let Some(entity) = world.entity(id) {
-                let mut now = Solids {
-                    ground: self.ground.clone(),
-                    ..Solids::default()
-                };
-                now.add(world, entity);
-                solids.extend(now.solids);
-                owners.extend(now.owners);
+            if let Some((_, added)) = now.next_if(|&(there, _)| there == id) {
+                let count = added.len();
+                solids.extend(added);
+                owners.extend(std::iter::repeat_n(id, count));
             }
         }
         for (solid, owner) in old {
             solids.push(solid);
             owners.push(owner);
         }
-        self.solids = solids;
-        self.owners = owners;
+        fixed.solids = solids;
+        fixed.owners = owners;
+    }
+
+    /// How many elements the fixed solids hold: the solids and their owners.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.fixed.count()
     }
 
     /// Rebuild the moving colliders of a body that was successfully installed in physics:
@@ -309,7 +377,7 @@ impl Solids {
     /// Puts the panel of door `id` where its entity stands in `world`; away when the entity
     /// is no door with a solid box anymore.
     pub(crate) fn set_door(&mut self, world: &World, id: EntityId) {
-        let ground = self.ground.clone();
+        let ground = self.fixed.ground.clone();
         match world
             .entity(id)
             .filter(|e| e.door().is_some())
@@ -350,12 +418,13 @@ impl Solids {
 
     pub(crate) fn all_including_bodies(&self) -> Vec<&Solid> {
         if self.moving.is_empty() && self.doors.is_empty() {
-            return self.solids.iter().collect();
+            return self.fixed.solids.iter().collect();
         }
         let mut owned: Vec<_> = self
+            .fixed
             .owners
             .iter()
-            .zip(&self.solids)
+            .zip(&self.fixed.solids)
             .chain(
                 self.moving
                     .iter()
@@ -372,10 +441,10 @@ impl Solids {
     pub(crate) fn owned_by(&self, ids: &[EntityId]) -> Vec<(EntityId, &Solid)> {
         let mut out = Vec::with_capacity(ids.len());
         for &id in ids {
-            let from = self.owners.partition_point(|&o| o < id);
-            let to = self.owners.partition_point(|&o| o <= id);
-            let solids = self.solids.get(from..to).into_iter().flatten();
-            let owners = self.owners.get(from..to).into_iter().flatten();
+            let from = self.fixed.owners.partition_point(|&o| o < id);
+            let to = self.fixed.owners.partition_point(|&o| o <= id);
+            let solids = self.fixed.solids.get(from..to).into_iter().flatten();
+            let owners = self.fixed.owners.get(from..to).into_iter().flatten();
             for (solid, owner) in solids.zip(owners) {
                 out.push((*owner, solid));
             }
@@ -396,9 +465,9 @@ impl Solids {
     pub(crate) fn of_ids<'a>(&'a self, ids: &[EntityId]) -> Vec<&'a Solid> {
         let mut out = Vec::with_capacity(ids.len());
         for &id in ids {
-            let from = self.owners.partition_point(|&o| o < id);
-            let to = self.owners.partition_point(|&o| o <= id);
-            out.extend(self.solids.get(from..to).into_iter().flatten());
+            let from = self.fixed.owners.partition_point(|&o| o < id);
+            let to = self.fixed.owners.partition_point(|&o| o <= id);
+            out.extend(self.fixed.solids.get(from..to).into_iter().flatten());
             out.extend(self.moving.get(&id).into_iter().flatten());
             out.extend(self.doors.get(&id));
         }
@@ -409,7 +478,7 @@ impl Solids {
     /// entity it is on, in id order: what a cover query looks around
     /// ([`crate::cover`]).
     pub(crate) fn with_owners(&self) -> impl Iterator<Item = (EntityId, &Solid)> {
-        self.owners.iter().copied().zip(&self.solids)
+        self.fixed.owners.iter().copied().zip(&self.fixed.solids)
     }
 }
 
@@ -2198,6 +2267,7 @@ fn push_from_rect(lx: f64, lz: f64, hx: f64, hz: f64, radius: f64) -> Option<(f6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_world::{Component, Door, EntityDraft, Shape};
 
     #[test]
     fn rect_push_from_a_face_and_a_corner() {
@@ -2811,5 +2881,57 @@ mod tests {
         // anyway, it answers for what its corners are: the point lies on them.
         let line = [[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
         assert_eq!(distance_to_triangle([1.0, 0.0, 0.0], line), Some(0.0));
+    }
+
+    /// A door's panel is no fixed solid, at a whole take-over nor at a listed one: both
+    /// leave its entity out ([`Fixed::filling`]), so an open door stays open for a walker
+    /// after a change. A listed take-over that gave it one blocked every open door.
+    #[test]
+    fn a_door_gets_no_fixed_solid_at_a_whole_take_over_nor_at_a_listed_one() {
+        let mut world = World::new("door", 1);
+        let door = world
+            .add_entity(EntityDraft {
+                name: "Door".into(),
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size: [0.9, 2.0, 0.04],
+                        ..Shape::default()
+                    }),
+                    Component::Door(Door::default()),
+                ],
+                ..EntityDraft::default()
+            })
+            .expect("a valid door");
+        let wall = world
+            .add_entity(EntityDraft {
+                name: "Wall".into(),
+                position: [3.45, 0.0, 0.0],
+                components: vec![Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [6.0, 3.0, 0.3],
+                    ..Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .expect("a valid wall");
+        let mut solids = Solids::default();
+        for entity in world.entities() {
+            solids.add(&world, entity);
+        }
+        assert_eq!(
+            solids.owned_by(&[wall]).len(),
+            1,
+            "the wall is a fixed solid"
+        );
+        assert!(
+            solids.of_ids(&[door]).is_empty(),
+            "a door's panel is where its swing has it, not a fixed solid"
+        );
+        for ids in [&[door][..], &[door, wall][..]] {
+            solids.renew(&world, ids);
+            let owners: Vec<EntityId> = solids.with_owners().map(|(owner, _)| owner).collect();
+            assert_eq!(owners, vec![wall], "a listed take-over of {ids:?}");
+        }
     }
 }

@@ -34,6 +34,7 @@ use gamecraft_world::limits::{MAX_COORDINATE_M, MAX_HIERARCHY_DEPTH};
 use gamecraft_world::{Entity, EntityId, PrefabChild, Scale, World};
 
 use crate::Sim;
+use crate::derived::Derived;
 
 /// The mark of the carried children in the state hash.
 pub(crate) const HASH_MARK_CARRIED: u64 = 0xCA77_1ED0_C411_D202;
@@ -188,38 +189,52 @@ impl Sim {
     pub(crate) fn sync_carries(&mut self, before: &World, touched: Option<&[EntityId]>) {
         match touched {
             None => {
-                self.children.clear();
+                // Made again: a fresh list, which copies nothing of the old.
+                self.children = Derived::default();
+                let children = self.children.own();
                 for entity in self.world.entities() {
                     if let Some(parent) = entity.parent {
-                        self.children.entry(parent).or_default().push(entity.id);
+                        children.entry(parent).or_default().push(entity.id);
                     }
                 }
             }
             Some(touched) => {
                 for &id in touched {
-                    // Out of the list of the parent it had.
+                    // Out of the list of the parent it had. A list it is not in is left as
+                    // it is: a copy's list is made this simulation's own only where it changes.
                     if let Some(parent) = before.entity(id).and_then(|e| e.parent)
-                        && let Some(list) = self.children.get_mut(&parent)
+                        && self
+                            .children
+                            .get(&parent)
+                            .is_some_and(|list| list.contains(&id))
+                        && let Some(list) = self.children.own().get_mut(&parent)
                         && let Ok(at) = list.binary_search(&id)
                     {
                         list.remove(at);
                     }
                     // Into the list of the parent it has now.
-                    if let Some(parent) = self.world.entity(id).and_then(|e| e.parent) {
-                        let list = self.children.entry(parent).or_default();
+                    if let Some(parent) = self.world.entity(id).and_then(|e| e.parent)
+                        && self
+                            .children
+                            .get(&parent)
+                            .is_none_or(|list| list.binary_search(&id).is_err())
+                    {
+                        let list = self.children.own().entry(parent).or_default();
                         if let Err(at) = list.binary_search(&id) {
                             list.insert(at, id);
                         }
                     }
                 }
-                self.children.retain(|_, list| !list.is_empty());
+                if self.children.values().any(Vec::is_empty) {
+                    self.children.own().retain(|_, list| !list.is_empty());
+                }
             }
         }
         // The levels: the children of the movers nothing carries (no mover above them), then
         // theirs, a mover that is a child itself included: every entity once, each level in id
         // order. A child is placed after its parent was, so a chain rides rigidly within one
         // tick, and a child of a mover that hangs below another one is not placed before it.
-        self.carried_levels.clear();
+        self.carried_levels = Derived::default();
         let movers: Vec<EntityId> = self
             .bodies
             .keys()
@@ -249,10 +264,10 @@ impl Sim {
             }
             seen.extend(level.iter().copied());
             above.clone_from(&level);
-            self.carried_levels.push(level);
+            self.carried_levels.own().push(level);
         }
         let mut carries = BTreeMap::new();
-        for level in &self.carried_levels {
+        for level in self.carried_levels.iter() {
             for &id in level {
                 let Some(entity) = self.world.entity(id) else {
                     continue;
@@ -299,8 +314,8 @@ impl Sim {
         if self.carries.is_empty() {
             return;
         }
-        let levels = std::mem::take(&mut self.carried_levels);
-        for level in &levels {
+        let levels = self.carried_levels.clone();
+        for level in levels.iter() {
             for &id in level {
                 let Some(carry) = self.carries.get(&id).copied() else {
                     continue;
@@ -367,7 +382,6 @@ impl Sim {
                 }
             }
         }
-        self.carried_levels = levels;
     }
 
     /// Puts the carried child `id` where its parent's frame puts it (`at`), the parent
@@ -407,7 +421,7 @@ impl Sim {
         }
         // The index: where it is found from now on.
         if let Some(entity) = self.world.entity(id) {
-            self.index.insert(&self.world, entity);
+            self.index.own().insert(&self.world, entity);
         }
     }
 
@@ -536,7 +550,7 @@ mod tests {
             )
             .expect("a child below a body");
         let mut sim = Sim::new(world).expect("a valid world");
-        assert_eq!(sim.carried_levels, vec![vec![mirror]]);
+        assert_eq!(sim.carried_levels.to_vec(), vec![vec![mirror]]);
         assert_eq!(sim.carries.len(), 1);
         assert!(!sim.carries.get(&mirror).expect("measured").slot.is_some());
         let start = sim.world().entity(car).expect("the car").position;
@@ -727,7 +741,7 @@ mod tests {
         world.validate().expect("a valid world");
         let mut sim = Sim::new(world).expect("a valid world");
         // Two levels: the rider below the walker, the bag below the rider.
-        assert_eq!(sim.carried_levels, vec![vec![rider], vec![bag]]);
+        assert_eq!(sim.carried_levels.to_vec(), vec![vec![rider], vec![bag]]);
         sim.set_input(
             walker,
             Input {
