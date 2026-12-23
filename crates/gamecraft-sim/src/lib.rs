@@ -405,7 +405,9 @@ pub use runoff::{
     RunoffError, RunoffRead, RunoffView, RunoffViewCell, Work,
 };
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
-pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose, SeatedBody};
+pub use seats::{
+    EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPlace, SeatPose, SeatedBody,
+};
 pub use soil::{Settled, settle as settle_soil};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};

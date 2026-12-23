@@ -79,6 +79,9 @@ pub struct BodyMotion {
     /// A body in its hands ([`crate::carry`]): which, in one hand or both, and where the
     /// simulation holds it. `None` with empty hands.
     pub carry: Option<gamecraft_sim::Carry>,
+    /// The seat it is in, whose document may name a clip that poses it, and where its hands go
+    /// there ([`gamecraft_sim::Sim::seat_place`]). `None` on foot.
+    pub place: Option<gamecraft_sim::SeatPlace>,
 }
 
 impl Default for BodyMotion {
@@ -101,6 +104,7 @@ impl Default for BodyMotion {
             under_water: false,
             life: crate::downpose::Life::Up,
             carry: None,
+            place: None,
         }
     }
 }

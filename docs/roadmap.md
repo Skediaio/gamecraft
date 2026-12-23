@@ -1337,7 +1337,10 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   roof, with the occupant's eyes and its own shots over the cushion, and `posture: "stand"`
   puts a gunner standing in its ring; since a follow-up of the same day perception, cover and
   sound take those eyes from where the seat puts them, through `Sim::eye`, and `entity.get`
-  and `vehicle.inspect` report them as `eye_m`; seats without them are as before, no hash moved);
+  and `vehicle.inspect` report them as `eye_m`; seats without them are as before, no hash moved;
+  and since 2026-12-23 a seat names a `clip` of its occupant's own, points for its `hands` on the
+  vehicle, its mount or its `steering_wheel`, which turns with the wheels, and a still's gait
+  follows from the ticks, `animation.md`);
 - hit zones with armour from data (**done 2026-12-08**): each wheel, the engine, the fuel tank
   and the cabin, a round's penetration card against the armour along its path, a flat tyre that
   pulls to its side, a dead engine that coasts, a tank that leaks, `vehicle.repair`, the events

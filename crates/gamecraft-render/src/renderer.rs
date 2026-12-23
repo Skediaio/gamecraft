@@ -2353,6 +2353,39 @@ fn send_at_level(
     }
 }
 
+/// The steering wheels of `vehicle`'s seats that name a node of its model, each node once.
+fn steering_nodes(
+    vehicle: &gamecraft_world::Vehicle,
+) -> Vec<(&gamecraft_world::SteeringWheel, &str)> {
+    let mut out: Vec<(&gamecraft_world::SteeringWheel, &str)> = Vec::new();
+    for wheel in vehicle
+        .seats
+        .iter()
+        .filter_map(|s| s.steering_wheel.as_ref())
+    {
+        if let Some(node) = wheel.node.as_deref()
+            && !out.iter().any(|(_, had)| *had == node)
+        {
+            out.push((wheel, node));
+        }
+    }
+    out
+}
+
+/// The turn of a steering wheel by `deg` degrees about its axis through its centre, in the
+/// vehicle's own frame: where [`gamecraft_world::SteeringWheel::carried`] puts each point.
+fn steering_frame(wheel: &gamecraft_world::SteeringWheel, deg: f64) -> DMat4 {
+    let to = |p: [f64; 3]| DVec3::from_array(wheel.carried(deg, p));
+    let [x, y, z] = wheel.at;
+    let at = DVec3::from_array(wheel.at);
+    DMat4::from_cols(
+        (to([x + 1.0, y, z]) - at).extend(0.0),
+        (to([x, y + 1.0, z]) - at).extend(0.0),
+        (to([x, y, z + 1.0]) - at).extend(0.0),
+        at.extend(1.0),
+    ) * DMat4::from_translation(-at)
+}
+
 /// Puts `value` in `map` for `id`, or takes what is there out for `None`.
 fn keep<T>(map: &mut BTreeMap<EntityId, T>, id: EntityId, value: Option<T>) {
     match value {
@@ -7022,6 +7055,39 @@ impl WorldRenderer {
                 // still after the revive) blended the body to the prone pose it is leaving.
                 let starts_rising = showing == downpose::Showing::Rises && !rising.contains_key(id);
                 let mut stepped: Option<crate::locomotion::State> = None;
+                // The clip its seat names for it, of this body's model ([`crate::seated`]).
+                let seat_clip = body
+                    .place
+                    .filter(|_| seated)
+                    .and_then(|place| {
+                        let vehicle = world?.entity(place.vehicle)?;
+                        let seat = vehicle.vehicle()?.seats.get(place.index)?;
+                        Some((vehicle, seat.id.as_str(), seat.clip.as_deref()?))
+                    })
+                    .and_then(|(vehicle, seat, name)| {
+                        let clip = clips.iter().find(|c| c.name == name);
+                        if clip.is_none() {
+                            let note = format!(
+                                "Seat \"{seat}\" of `{}` poses its occupant by the clip \
+                                 \"{name}\", which the model `{}` does not hold: the engine's own \
+                                 pose is drawn",
+                                if vehicle.name.is_empty() {
+                                    vehicle.id.0.to_string()
+                                } else {
+                                    vehicle.name.clone()
+                                },
+                                row.asset
+                            );
+                            if !notes.contains(&note) {
+                                notes.push(note);
+                            }
+                        }
+                        clip
+                    });
+                let asked = crate::seated::Asked::of(
+                    body.place.as_ref().filter(|_| seated),
+                    seat_clip.is_some(),
+                );
                 let mut drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
                     (Some(set), Some(state)) if !seated => {
                         if (starts_rising && gaits.is_none()) || got_up {
@@ -7031,7 +7097,13 @@ impl WorldRenderer {
                         stepped = Some(pose.state);
                         pose.drawn
                     }
-                    _ => rig.skeleton.stance(&rig.stance, &motion),
+                    _ => match seat_clip {
+                        Some(clip) => {
+                            let pose = crate::pose::Pose::looped(&rig.skeleton.rig, clip, time_s);
+                            rig.skeleton.in_posture(&pose, &motion)
+                        }
+                        None => rig.skeleton.stance(&rig.stance, &motion),
+                    },
                 };
                 // The get-up as the pack's clip plays it ([`crate::getup`]): a body that comes
                 // up to its feet (the locomotion's band is standing), out of a seat and of the
@@ -7131,7 +7203,7 @@ impl WorldRenderer {
                     && let Some(e) = world.and_then(|w| w.entity(*id))
                     && !e.is_down()
                 {
-                    rig.skeleton.sits(&mut drawn, &motion);
+                    rig.skeleton.sits_as(&mut drawn, &motion, &asked);
                 }
                 // A body in its hands ([`crate::carry`]): the wrists go onto it where the
                 // simulation holds it, over the legs' clip, blended in and out over
@@ -7187,6 +7259,7 @@ impl WorldRenderer {
                     && let Some(e) = w.entity(*id)
                     && corrects
                     && !e.is_down()
+                    && !asked.holds()
                     && let Some((kit, note)) = hold_kit(w, e, hands, &rig.skeleton, models)
                 {
                     if let Some(note) = note
@@ -8376,6 +8449,49 @@ impl WorldRenderer {
             }
             if !hidden.is_empty() {
                 left_out.push((vehicle.entity, hidden));
+            }
+        }
+        // The steering wheels the seats name, turned with the wheels they steer: about their
+        // own axis, as the hands on them go ([`gamecraft_world::SteeringWheel`]).
+        for e in world.entities() {
+            let (Some(vehicle), Some(m)) = (e.vehicle(), e.visible_model()) else {
+                continue;
+            };
+            let steer_deg = vehicle
+                .wheels
+                .iter()
+                .position(|w| w.steer)
+                .and_then(|index| wheels.get(&e.id)?.get(index))
+                .map_or(0.0, |pose| pose.steer_deg);
+            let mut hidden = Vec::new();
+            for (wheel, node) in steering_nodes(vehicle) {
+                let Some(item) = built
+                    .wheel_nodes
+                    .iter()
+                    .find(|i| i.asset == m.asset && i.node == node)
+                else {
+                    continue;
+                };
+                let deg = wheel.turned_deg(steer_deg, vehicle.max_steer_deg);
+                let origin = item.from_node.inverse().transform_point3(DVec3::ZERO);
+                let frame = steering_frame(wheel, deg) * DMat4::from_translation(origin);
+                groups
+                    .entry((m.asset.clone(), node.to_owned()))
+                    .or_default()
+                    .push(
+                        crate::wheels::node_frame(
+                            e,
+                            frame,
+                            model_size(e, m),
+                            item.from_node,
+                            item.axes,
+                        )
+                        .as_mat4(),
+                    );
+                hidden.push(node.to_owned());
+            }
+            if !hidden.is_empty() {
+                left_out.push((e.id, hidden));
             }
         }
         // The ring mounts of the seats: their `ring` and `cradle` nodes where the file has
@@ -10231,6 +10347,14 @@ impl WorldRenderer {
                 want(self, &model.asset, &mount.cradle);
             }
         }
+        for e in world.entities() {
+            let (Some(vehicle), Some(model)) = (e.vehicle(), e.visible_model()) else {
+                continue;
+            };
+            for (_, node) in steering_nodes(vehicle) {
+                want(self, &model.asset, node);
+            }
+        }
     }
 
     /// How many far levels were built since the renderer was made, one per cell: a cell's
@@ -10616,6 +10740,7 @@ fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<Strin
                     nodes.push(mount.ring.clone());
                     nodes.push(mount.cradle.clone());
                 }
+                nodes.extend(seat.steering_wheel.as_ref().and_then(|w| w.node.clone()));
             }
         }
         if let Some(launcher) = e.launcher() {

@@ -522,6 +522,11 @@ pub struct BodyState {
     /// picture puts the hands on it (`docs/design/characters.md`, *Carrying a body*). `None`
     /// with empty hands.
     pub carry: Option<gamecraft_sim::Carry>,
+    /// The seat it is in and where its hands go there, as the simulation has them
+    /// ([`gamecraft_sim::Sim::seat_place`]): a picture puts the hands there and poses the body
+    /// by the seat's `clip` (`docs/design/animation.md`, *Hands on the vehicle*). `None` on
+    /// foot.
+    pub place: Option<gamecraft_sim::SeatPlace>,
 }
 
 /// Where a character sits, as the simulation has it for a picture
@@ -993,6 +998,14 @@ pub struct HandsState {
     pub active: usize,
     /// Slot put away, slot drawn, and progress from zero to one.
     pub switching: Option<(usize, usize, f64)>,
+}
+
+impl HandsState {
+    /// No slot in the hands: every weapon is where it is stowed.
+    pub const EMPTY: HandsState = HandsState {
+        active: usize::MAX,
+        switching: None,
+    };
 }
 
 /// `view.render`'s `follow.map` (`docs/design/map.md`): a picture of the map screen over a

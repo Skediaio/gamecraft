@@ -1916,7 +1916,7 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "seats",
-        "[{id, role, position, exit, yaw_deg, camera, eye, door, mount}]",
+        "[{id, role, position, exit, yaw_deg, camera, eye, door, weapons, posture, cushion, feet, clip, hands, steering_wheel, mount, controls}]",
         None,
         "0 to 16. Where characters sit: `id` names the seat to vehicle.enter; `role` is \
          driver, gunner, passenger or a pack's own (passenger), and only a driver's seat \
@@ -1929,7 +1929,16 @@ const VEHICLE_FIELDS: &[Field] = &[
          stands there; left out, a standing eye over `position`); `door` (true) says the seat \
          is entered from outside, through its door at `exit`: the nearest free one with a door \
          is taken, and one without (a gunner's on the roof) from inside, by sim.input's \
-         `seat_next`; `mount` is the ring mount the one seated here serves, a gunner's \
+         `seat_next`; `posture` (sit) is `sit` or `stand`; `cushion` and `feet` are [x, y, z] \
+         in the entity's frame, where the hips' joints rest (above 0 to 1.5 m over the floor) \
+         and where the soles do; `clip` (1 to 200 characters) names a clip of the occupant's \
+         model that poses it instead of the engine's pose; `hands` {left?, right?} is where \
+         its palms go, each {at, on?}: `at` in the entity's frame with every part at rest (at \
+         most 4 m from `position`), `on` vehicle (the default), ring, cradle or \
+         steering_wheel, the part that carries it; `steering_wheel` {at, axis, turn_deg?, \
+         node?} is the wheel's centre, the axis out of it towards the driver, its turn at \
+         full lock (0 to 1440 degrees, 360) and the model's node that turns; `mount` is the \
+         ring mount the one seated here serves, a gunner's \
          (design/physics.md, *A ring mount*): {ring, cradle, trunnion, muzzle, launcher, \
          ring_axis, traverse, elevation, traverse_deg_s, elevation_deg_s}, the nodes of the \
          model that turn, where the cradle's pivot, the muzzle and (left out: the trunnion's) \

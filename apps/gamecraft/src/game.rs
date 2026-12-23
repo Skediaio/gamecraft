@@ -2536,6 +2536,8 @@ impl Game {
                         life,
                         // A body in its hands (`gamecraft_render::carry`).
                         carry: live.and_then(|sim| sim.carry(id)),
+                        // The seat's own clip and its points for the hands.
+                        place: live.and_then(|sim| sim.seat_place(id)),
                     },
                 ))
             })

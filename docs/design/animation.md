@@ -505,6 +505,33 @@ the engine's mannequin on the low seat under that roof; and on the GPU the
 stills `seat-poses-evidence/low-seat-today.png`, `low-seat-fitted.png` and
 `standing-gunner.png`.
 
+### Hands on the vehicle, and a seat's own clip (2026-12-23)
+
+A seat says two more things of the picture (`physics.md`, *Seats*), read from
+`BodyMotion::place` (`Sim::seat_place`) and solved after the seated pose (`Skeleton::sits_as`):
+
+- **`clip`**: the occupant is posed by that clip of its own model, looped on the picture's
+  time, instead of the stance. The engine then folds nothing by itself: with a `cushion` the
+  whole body moves until its hips are there, and with a `feet` point too the legs are folded to
+  it, each ankle as high over the floor as the clip has it over the base. A model without the clip is said once and takes the engine's pose.
+- **`hands`**: each palm goes to its point, sitting, standing or posed by a clip. The arm is
+  solved by the two-bone solver from the shoulder, never stretched, the wrist 0.08 m short of
+  the point along the arm and the hand in line with it; the miss is in the report. A hand
+  without a point is where the pose has it. The point is given with every part at rest and the
+  simulation says where it is now: carried by the mount's ring or cradle as they stand, or by
+  the seat's `steering_wheel`, whose rim takes the hand at most 75 degrees round either way and
+  slides through it beyond. One with a hand on the vehicle holds no weapon: what it carries is
+  drawn where it is stowed.
+
+The `steering_wheel`'s `node` is drawn turned about its axis by `turn_deg` times the share of
+the full lock its vehicle's wheels are steered to, so the wheel and the hands go round together.
+
+**Checked.** `seated`: a body with its hips 0.25 m over the floor is under a roof of 1.153 m by
+its own skin, its soles on the floor; a clip's pose kept and only moved to the cushion; the
+palms on their points standing, sitting and fitted, at several turns, nothing but the arms
+moved. The sim's `seat_poses`: the points follow the muzzle, the ring and the wheel. Stills in
+`out/seat-poses-evidence/`: `low-cabin.png` and `ring-gunner.png`.
+
 ### In the water (2026-12-09)
 
 A body in deep water is drawn as a body in the water: a swimmer lies forward about the level it

@@ -2227,6 +2227,7 @@ impl Host {
                                 down_alive: sim.downed(id).is_some_and(|downed| !downed.is_dead()),
                                 up_since_tick: sim.up_since_tick(id),
                                 carry: sim.carry(id),
+                                place: sim.seat_place(id),
                             },
                         ))
                     })
@@ -2243,6 +2244,10 @@ impl Host {
             .map(|sim| {
                 sim.carried_weapons()
                     .map(|(id, carried)| {
+                        // Hands that are on the vehicle hold no weapon: every slot is stowed.
+                        if sim.seat_place(id).is_some_and(|place| place.holds()) {
+                            return (id, crate::host::HandsState::EMPTY);
+                        }
                         (
                             id,
                             crate::host::HandsState {

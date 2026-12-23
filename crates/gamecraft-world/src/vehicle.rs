@@ -1483,6 +1483,23 @@ pub struct Seat {
     /// as far as the legs fold.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feet: Option<[f64; 3]>,
+    /// The clip of the occupant's own model that poses it here (since 2026-12-23), by name, in
+    /// place of the engine's sitting or standing pose: a loop with its base at `position`,
+    /// its hips moved onto the `cushion` of a seat that has one. A model without the clip is
+    /// posed by the engine, and the picture says so. For the picture alone: the simulation
+    /// keeps the body the `posture`, the `cushion` and the `eye` say. Left out: the engine's
+    /// pose. 1 to 200 characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
+    /// Where the occupant's hands go (since 2026-12-23): points of the vehicle, each on a part
+    /// that may turn ([`crate::HandPoint`]). It holds no weapon of its own then: that one is
+    /// drawn where it is stowed. For the picture alone. Left out: the pose's own hands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hands: Option<crate::SeatHands>,
+    /// The steering wheel before this seat (since 2026-12-23), turned with the vehicle's
+    /// steering ([`crate::SteeringWheel`]). For the picture alone. Left out: none is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steering_wheel: Option<crate::SteeringWheel>,
     /// The ring mount a gunner seated here traverses and fires (`docs/design/physics.md`,
     /// *A ring mount*): the nodes of the model that turn, the launcher, the limits and the
     /// rates. Left out: nobody seated here serves a weapon.
@@ -1600,6 +1617,9 @@ struct SeatFields {
     posture: SeatPosture,
     cushion: Option<[f64; 3]>,
     feet: Option<[f64; 3]>,
+    clip: Option<String>,
+    hands: Option<crate::SeatHands>,
+    steering_wheel: Option<crate::SteeringWheel>,
     #[serde(default)]
     mount: Option<crate::RingMount>,
     #[serde(default)]
@@ -1670,6 +1690,9 @@ impl<'de> Deserialize<'de> for Seat {
             posture: fields.posture,
             cushion: fields.cushion,
             feet: fields.feet,
+            clip: fields.clip,
+            hands: fields.hands,
+            steering_wheel: fields.steering_wheel,
             mount: fields.mount,
             controls: fields.controls,
         })
@@ -1692,6 +1715,9 @@ impl Seat {
             posture: SeatPosture::Sit,
             cushion: None,
             feet: None,
+            clip: None,
+            hands: None,
+            steering_wheel: None,
             mount: None,
             controls: Vec::new(),
         }
@@ -1831,6 +1857,17 @@ impl Seat {
         }
         ctx.range(at("yaw_deg"), self.yaw_deg, -180.0, 180.0, " degrees")?;
         self.validate_fit(ctx, &at)?;
+        if let Some(clip) = &self.clip {
+            ctx.id(at("clip"), clip)?;
+        }
+        crate::seat_hands::validate(
+            self.hands.as_ref(),
+            self.steering_wheel.as_ref(),
+            self.mount.as_ref(),
+            self.position,
+            ctx,
+            &at,
+        )?;
         // Every mode of a camera block (`docs/design/camera.md`, *A camera per seat*): a
         // following or top-down block follows the entity it names, else the vehicle of the
         // seat, so its target may be left out; it is checked as one that names an entity.

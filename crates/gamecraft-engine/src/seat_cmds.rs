@@ -26,7 +26,7 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a seat in the parameters' documentation.
-pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye, door, weapons, posture, cushion, feet, mount, controls}";
+pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye, door, weapons, posture, cushion, feet, clip, hands, steering_wheel, mount, controls}";
 
 /// The doc of the `seats` parameter of vehicle.add and vehicle.set.
 pub(crate) fn seats_param_doc() -> String {
@@ -58,6 +58,17 @@ pub(crate) fn seats_param_doc() -> String {
          seat has an `eye`. `feet` ([x, y, z], only with `cushion`, at most 1.5 m from it along \
          the floor) is the point on the floor between the soles; left out, the floor at \
          `position`'s height, ahead as far as the legs fold. Left out: today's seated pose. \
+         `clip` (since 2026-12-23) names a clip of the occupant's own model that poses it here \
+         instead of the engine's pose, looped, sitting or standing: with a `cushion` its hips go \
+         there, and with `feet` its legs fold there too; a model without it takes the engine's \
+         pose. `hands` (since 2026-12-23) says where the palms go: {{left?, right?}}, each {{at, \
+         on?}}, `at` [x, y, z] in the entity's own frame with every part at rest, at most 4 m \
+         from `position`, `on` the part that carries it as it turns: vehicle (the default), \
+         ring or cradle (the seat's `mount`) or steering_wheel; the weapon it carries of its own \
+         is then drawn stowed. `steering_wheel` (since 2026-12-23) is {{at, axis, turn_deg?, \
+         node?}}: its centre and the axis out of it towards the driver in the entity's own \
+         frame, how far it turns at full lock (0 to 1440 degrees, 360) and the node of the model \
+         drawn turned with it. All three are for the picture alone. \
          `mount` is the ring mount the one seated here \
          serves, a gunner's (design/physics.md, *A ring mount*): {{ring, cradle, trunnion, \
          muzzle, launcher, ring_axis?, traverse?, elevation?, traverse_deg_s?, \

@@ -245,6 +245,7 @@ impl GpuPictures {
                             state.up_since_tick,
                         ),
                         carry: state.carry,
+                        place: state.place,
                     },
                 ))
             })

@@ -8,6 +8,25 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: How bodies sit, stand and run is said by the seat and the graph; a picture's gait follows the tick
+
+Decided by the orchestrator's brief for Salvo's requests 114 and 119 and its animation findings:
+
+- **A still replays the gait from the ticks.** The alternative, keeping each picture's gait
+  apart per camera, still makes the pose depend on which pictures were asked for. The track is
+  bounded, is no simulation state and is not hashed. Stills of a walking body may show another
+  phase of the same gait than before: it now runs from the first tick, not the first picture.
+- **A low seat needs no new field.** `cushion` and `feet` put a body under a roof of 1.153 m
+  over its floor (tested by its skin). A pack that wants another way of sitting names a `clip`.
+- **Hands are points with a carrier**, not named sockets of the model: the simulation reads no
+  model, and the mount's own points (`trunnion`, `muzzle`) are written the same way. The points
+  are given at rest, so one number serves every bearing, elevation and steering angle.
+- **A clip and hands are the picture's alone.** The simulation's body in a seat stays the one
+  of its posture; a pose from a model's file may not decide what a round hits.
+- **`aiming` is a parameter of the graph and `sprint` an optional state of it.** The engine
+  gives the value and the speed at which the state is entered; the clip and its declared pace
+  are the pack's, and a graph or a model without them plays as before.
+
 ### 2026-12-22: A seat's mount is the weapon of the one in it, whatever he holds; the ring turns about its own axis
 
 Salvo's requests 110 to 113 (the M1114's ring mount): a gunner with a weapon in his hands fired

@@ -657,6 +657,13 @@ impl Pose {
         }
     }
 
+    /// The pose of `clip` at `t_s`, played again and again.
+    pub fn looped(rig: &Rig, clip: &Clip, t_s: f64) -> Pose {
+        Pose {
+            locals: keyframes::sample(rig, clip, t_s, true),
+        }
+    }
+
     /// The model-space matrix of every node of `rig` under this pose.
     pub fn globals(&self, rig: &Rig) -> Vec<Mat4> {
         rig.space(&self.locals)
