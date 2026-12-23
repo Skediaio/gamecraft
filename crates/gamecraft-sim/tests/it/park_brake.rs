@@ -987,6 +987,84 @@ friction {at_peak:.3})"
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
 
+/// The car of the ramp with a load of its own mass bolted to it by a joint, on a layer of
+/// its own so that the two do not touch: what the wheels carry is twice the chassis.
+fn laden_by_a_joint_on_the_ramp(slope_deg: f64) -> (Sim, EntityId, [f64; 3]) {
+    use gamecraft_world::{Collision, DEFAULT_LAYER, Joint, JointKind, Layers};
+    let (sim, vehicle, downhill) = ramp_scene(slope_deg, RAMP_LENGTH_M, None);
+    let mut world = sim.world().clone();
+    world.physics = Some(Layers {
+        layers: vec!["machine".to_owned()],
+        ..Layers::default()
+    });
+    let machine = Collision {
+        layer: Some("machine".to_owned()),
+        collides_with: Some(vec![DEFAULT_LAYER.to_owned()]),
+    };
+    let car = world.entity_mut(vehicle).unwrap();
+    car.components.push(Component::Collision(machine.clone()));
+    let at = car.position;
+    world
+        .add_entity(EntityDraft {
+            name: "Load".into(),
+            position: at,
+            rotation_y_deg: 180.0,
+            pitch_deg: -slope_deg,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: HOUSE,
+                    ..Shape::default()
+                }),
+                Component::Body(Body {
+                    centre_of_mass_offset_m: [0.0, -RAMP_CAR_MASS_LOW_M, 0.0],
+                    ..Body::of_mass(MASS_KG)
+                }),
+                Component::Collision(machine),
+                Component::Joint(Joint {
+                    anchor: [0.0; 3],
+                    other_anchor: Some([0.0; 3]),
+                    ..Joint::to_entity(JointKind::Fixed(gamecraft_world::joint::Fixed {}), vehicle)
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    sim.set_parking_brake(vehicle, true).unwrap();
+    land(&mut sim, vehicle);
+    (sim, vehicle, downhill)
+}
+
+/// The slope pulls everything the wheels carry, not the chassis alone: with a load of the
+/// car's own mass jointed to it, the pull and the grip both double, so the car slides where
+/// it slides without the load and stands where it stands without it.
+#[test]
+fn a_parked_vehicle_with_a_jointed_load_slides_and_holds_as_one_without() {
+    let slope = slope_at(SLIDING_SLOPE_SHARE, 1.0);
+    let (mut sim, vehicle, downhill) = laden_by_a_joint_on_the_ramp(slope);
+    let stood = pose(&sim, vehicle);
+    let (speed, moved, _) = slide_for_a_second(&mut sim, vehicle, downhill, stood);
+    assert!(
+        moved > 1.0 && speed > 1.0,
+        "over its tyres' grip the laden car slid {moved} m in a second, to {speed} m/s"
+    );
+    assert!(sim.parking_brake(vehicle).unwrap(), "the brake is still on");
+
+    let slope = slope_at(HELD_SLOPE_SHARE, 1.0);
+    let (mut sim, vehicle, _) = laden_by_a_joint_on_the_ramp(slope);
+    // Twice the weight on the same springs: twice the time to settle.
+    ticks(&mut sim, 4 * SETTLE_TICKS);
+    let stood = pose(&sim, vehicle);
+    stays_where_it_was_left(
+        &mut sim,
+        vehicle,
+        stood,
+        &format!("laden, on a slope of {slope:.1} degrees, under its tyres' grip"),
+    );
+}
+
 #[test]
 fn a_parked_vehicle_slides_on_ice_at_a_slope_dry_ground_holds_and_is_held_where_it_stops() {
     // The slope of the first oracle, which dry ground holds.

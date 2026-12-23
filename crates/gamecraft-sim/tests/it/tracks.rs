@@ -629,6 +629,51 @@ fn the_brakes_hold_a_tracked_vehicle_on_a_20_degree_slope() {
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
 
+/// The tracked vehicle on its parking brake on the slope, once it stands on its bands and
+/// has settled on its springs for half a second, and how far it goes down in the second
+/// after.
+fn parked_goes_down_m(slope_deg: f64) -> f64 {
+    let (mut sim, tracked, up) = on_slope(slope_deg, None);
+    let mut world = sim.world().clone();
+    for component in &mut world.entity_mut(tracked).unwrap().components {
+        if let Component::Vehicle(vehicle) = component {
+            vehicle.brakes = Some(gamecraft_world::Brakes {
+                torque_nm: Some(BRAKE_N * SPROCKET_M / (2 * STATIONS) as f64),
+                ..gamecraft_world::Brakes::default()
+            });
+        }
+    }
+    sim = Sim::new(world).unwrap();
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    sim.set_parking_brake(tracked, true).unwrap();
+    sim.step(30);
+    let before = sim.rigid_body(tracked).unwrap().position;
+    sim.step(60);
+    assert!(sim.parking_brake(tracked).unwrap(), "the brake is still on");
+    -up_slope(sim.rigid_body(tracked).unwrap().position, before, up)
+}
+
+/// The parking brake holds a tracked vehicle by what its bands give, not by a tyre's
+/// friction: under the angle whose tangent is the bands' friction it stands, over it (where
+/// a tyre of the default friction would still hold) it slides on its locked bands, at
+/// `g (sin a - mu cos a)`.
+#[test]
+fn the_parking_brake_holds_a_tracked_vehicle_only_while_its_bands_can() {
+    let held = parked_goes_down_m(20.0);
+    assert!(held.abs() < 0.02, "under its bands' grip it went {held} m");
+    let slope_deg: f64 = 42.0;
+    let angle = slope_deg.to_radians();
+    let pull = G * (angle.psin() - MU * angle.pcos());
+    assert!(pull > 0.5, "over the bands' grip by {pull} m/s2");
+    let slid = parked_goes_down_m(slope_deg);
+    assert!(
+        slid > 0.25 * pull,
+        "over its bands' grip it slid {slid} m in a second; from rest the closed form \
+         gives {}",
+        0.5 * pull
+    );
+}
+
 #[test]
 fn a_30_degree_slope_is_climbed_where_the_grip_holds_and_refused_where_it_does_not() {
     // Oracle 5. A slope of 30 degrees pulls `W sin 30` = 147 kN, the rolling resistance

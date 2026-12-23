@@ -3332,8 +3332,9 @@ struct Footing {
 /// Whether the locked tyres of a vehicle on its parking brake hold it against what pulls it
 /// along the ground (Coulomb's rule; `docs/design/vehicle-dynamics.md`, *The parking
 /// brake*): the pull is no more than what they give. `pull`, newtons on the world axes, is
-/// what the step knows works on the body besides the ground and its own wheels: gravity,
-/// and a tool's push held for the step ([`Physics::push_at`]). The ground is the planes its
+/// what the step knows works on the vehicle besides the ground and its own wheels: gravity
+/// on it and on all that is jointed to it, what rests on it, and a tool's push held for the
+/// step ([`Physics::push_at`]). The ground is the planes its
 /// wheels stand on (`standing`), each by the load its wheel carries; where no wheel carries
 /// anything yet, `up` (the body's own) stands for it. What the tyres give is each wheel's
 /// load times the friction of its tyre where it stands, and a wheel that carries nothing
@@ -3364,13 +3365,19 @@ fn locked_tyres_hold(pull: [f64; 3], standing: &[Footing], up: [f64; 3]) -> bool
 /// curves have on the ground under it ([`GripModel::on_surface`]: the surface's share, the
 /// rain and a flat tyre included) at the load its wheel gave the ground
 /// ([`WheelTick::normal_force_n`]), and on soft ground no more than the soil's shear
-/// strength ([`WheelTick::soil_friction`]).
+/// strength ([`WheelTick::soil_friction`]). A band's road wheel has the friction of its band
+/// ([`crate::tracks`]).
 fn tyres_hold(physics: &Physics, id: EntityId, vehicle: &Vehicle) -> bool {
     let Some(body) = physics.world.bodies.get(vehicle.chassis) else {
         return false;
     };
     let gravity = physics.world.gravity;
-    let mut pull = scale([gravity.x, gravity.y, gravity.z], body.mass());
+    // Its wheels carry the chassis with all that is jointed to it and what rests on it, so
+    // the slope pulls all of that too.
+    let mut pull = add(
+        scale([gravity.x, gravity.y, gravity.z], vehicle.carried.mass_kg),
+        vehicle.resting.force,
+    );
     for push in physics.pushes.iter().filter(|push| push.body == id) {
         pull = add(pull, push.force);
     }
@@ -3391,10 +3398,14 @@ fn tyres_hold(physics: &Physics, id: EntityId, vehicle: &Vehicle) -> bool {
                 .get(i)
                 .zip(vehicle.asked.get(i))
                 .map_or(0.0, |(wheel, asked)| {
-                    wheel
-                        .grip
-                        .on_surface(asked.grip_friction)
-                        .friction(tick.normal_force_n)
+                    let share = asked.grip_friction;
+                    match wheel.band.and_then(|band| vehicle.model.bands.get(band)) {
+                        Some(band) => band.grip.on_surface(share).peak_friction,
+                        None => wheel
+                            .grip
+                            .on_surface(share)
+                            .friction(tick.normal_force_n),
+                    }
                 });
             Footing {
                 load_n: tick.normal_force_n,

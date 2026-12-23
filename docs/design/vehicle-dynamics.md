@@ -972,12 +972,14 @@ and 0 m in a second, where a locked-wheel slide makes 5.3 and 4.1 m/s.
 
 **The rule.** The brake holds a vehicle only while its locked tyres can: what pulls it along
 the ground is no more than what they give (Coulomb's). The pull is what the step knows works on
-the body besides the ground and its own wheels, gravity and a tool's push held for the step
-(`Physics::push_at`), less what presses into the ground; the ground is the plane each wheel
-stands on, by the load its wheel carries. What the tyres give is that load times the friction
+the vehicle besides the ground and its own wheels: gravity on it and on all that is jointed to
+it, what rests on it, and a tool's push held for the step (`Physics::push_at`), less what
+presses into the ground; the ground is the plane each wheel stands on, by the load its wheel
+carries. What the tyres give is that load times the friction
 of its tyre on the ground under it, as the wheel model's curves have it
 (`GripModel::on_surface` and `GripModel::friction`: the surface's share, the rain and a flat
-tyre included), and on soft ground no more than the soil's shear strength. A wheel that carries
+tyre included), and on soft ground no more than the soil's shear strength; a band's road wheel
+gives its load times the band's friction (*Tracks*). A wheel that carries
 nothing gives nothing. So a vehicle stands on a slope under the angle whose tangent is its
 tyres' friction, and slides on a steeper one, on dry ground and on ice alike. Over what the
 tyres give, the step does not hold it at any speed: it slides on its locked wheels as the
