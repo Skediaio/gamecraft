@@ -8,7 +8,8 @@
 //!
 //! Plain numbers, as [`crate::PartsState`] and the shots are: never hashed, never written, and
 //! nothing of the simulation reads them. A body that keeps moving as it did costs nothing more:
-//! equal ticks are one [`GaitRun`]. The notes are bounded ([`GAIT_RUNS_MAX`] a character).
+//! equal ticks are one [`GaitRun`]. The notes are bounded ([`GAIT_RUNS_MAX`] a character), and
+//! taken only for a host that asked for them ([`crate::Session::keep_gaits`]).
 
 use gamecraft_sim::Sim;
 use gamecraft_world::EntityId;

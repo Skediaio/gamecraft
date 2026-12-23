@@ -504,6 +504,8 @@ pub struct Session {
     /// The records of the player's runs beside the world: the player's own, outside the
     /// document, the hash and the journal (`record_cmds`).
     pub(crate) records: crate::record_cmds::Records,
+    /// Whether every tick is noted for [`Self::gaits`] ([`Self::keep_gaits`]).
+    keeps_gaits: bool,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -566,6 +568,7 @@ impl Session {
             ui: crate::ui_cmds::Screen::default(),
             locale: crate::locale_cmds::Locale::default(),
             records: crate::record_cmds::Records::default(),
+            keeps_gaits: false,
         }
     }
 
@@ -812,8 +815,11 @@ impl Session {
     /// session's steps through its own without copying a world, as a client's window shows
     /// its prediction (`gamecraft-net`'s `Predictor`): the other steps, and this session is
     /// handed what it stepped each time. Neither document, journal nor history moves. Not a
-    /// command: nothing of the world changes, and whether anybody asks changes nothing.
+    /// command: nothing of the world changes, and whether anybody asks changes nothing. The
+    /// other notes the gaits from now on if this session, the one shown, does
+    /// ([`Self::keep_gaits`]).
     pub fn swap_running(&mut self, other: &mut Session) {
+        other.keeps_gaits = self.keeps_gaits;
         std::mem::swap(&mut self.live, &mut other.live);
         std::mem::swap(&mut self.play, &mut other.play);
         self.view_revision = self.view_revision.saturating_add(1);
@@ -823,6 +829,7 @@ impl Session {
     /// for a host whose own simulation is stale (the other made itself a new one) and shows
     /// the other's from now on, exchanging it each tick ([`Session::swap_running`]).
     pub fn take_running_from(&mut self, other: &mut Session) {
+        other.keeps_gaits = self.keeps_gaits;
         self.live = other.live.take();
         self.play = std::mem::take(&mut other.play);
         self.view_revision = self.view_revision.saturating_add(1);
@@ -865,7 +872,8 @@ impl Session {
     /// on ([`crate::GaitTrack`]): what a host without a window hands its renderer with a
     /// picture, so that where a walking body is in its stride follows from the tick and not
     /// from the pictures taken before (`docs/design/animation.md`, *The gait follows the
-    /// tick*). Empty while nothing plays. Nothing of it is hashed.
+    /// tick*). Empty while nothing plays, and every track is empty unless the host asked for
+    /// them ([`Self::keep_gaits`]). Nothing of it is hashed.
     pub fn gaits(&self) -> BTreeMap<gamecraft_world::EntityId, crate::GaitTrack> {
         self.live
             .as_ref()
@@ -873,9 +881,28 @@ impl Session {
             .unwrap_or_default()
     }
 
-    /// Notes the tick that just ended for [`Self::gaits`].
+    /// Notes from now on how every character moves on every tick ([`Self::gaits`]), or no
+    /// longer: for a host that takes stills of a running world, which says so once, before
+    /// play. A window steps its gaits by its frames and a server draws nothing, so neither
+    /// pays for the notes. Not a command: nothing of the world, the hash or the journal
+    /// depends on it.
+    pub fn keep_gaits(&mut self, on: bool) {
+        self.keeps_gaits = on;
+        if !on {
+            self.play.gaits = crate::gait::Gaits::default();
+        }
+    }
+
+    /// Whether the gaits are noted ([`Self::keep_gaits`]).
+    pub fn keeps_gaits(&self) -> bool {
+        self.keeps_gaits
+    }
+
+    /// Notes the tick that just ended for [`Self::gaits`], if a host asked for them.
     pub(crate) fn note_gaits(&mut self) {
-        if let Some(sim) = &self.live {
+        if self.keeps_gaits
+            && let Some(sim) = &self.live
+        {
             self.play.gaits.note(sim);
         }
     }

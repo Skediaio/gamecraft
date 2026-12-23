@@ -1777,13 +1777,16 @@ impl Host {
 
     /// The same host, drawing pictures with `pictures`.
     pub fn with_pictures(mut self, pictures: Box<dyn Pictures>) -> Host {
-        self.pictures = Some(pictures);
+        self.set_pictures(pictures);
         self
     }
 
     /// The same host, drawing pictures with `pictures` from now on ([`Host::with_pictures`]
-    /// as a change: a host made without a renderer that gets one).
+    /// as a change: a host made without a renderer that gets one). Pictures that draw a world
+    /// on request ([`Pictures::draws_worlds`]) have the session note how its bodies move, tick
+    /// by tick ([`Session::keep_gaits`]); a window's do not, and pay nothing for it.
     pub fn set_pictures(&mut self, pictures: Box<dyn Pictures>) {
+        self.session.keep_gaits(pictures.draws_worlds());
         self.pictures = Some(pictures);
     }
 
