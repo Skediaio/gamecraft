@@ -552,12 +552,21 @@ fn sight_spec() -> CommandSpec {
 }
 
 fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    sight_over(session, p, false)
+}
+
+/// [`sight`], looking at the things around the eye (the simulation's cells:
+/// [`Sim::things_near`]) or, with `every_thing`, at every thing of the simulation
+/// ([`Sim::things`]), as the question did before the things were kept by cell. The answer is
+/// the same; the tests hold the one against the other.
+fn sight_over(session: &Session, p: Params<'_>, every_thing: bool) -> Result<Value, CommandError> {
     // While nothing plays, the document as the simulation sees it, with its plants hiding as
     // they do while playing: the session keeps one simulation of the document from question to
     // question, built again when the document changed (`Session::perception_world`). The
     // question then reads what a running one reads: the simulation's bodies for the
     // characters ([`bodies_of`]) and its list of things for the shapes, zones, interactables
-    // and lights ([`Sim::things`]), so it walks the world never.
+    // and lights, so it walks the world never; and of the things it looks at those in the
+    // cells its range covers ([`Sim::things_near`]), not at all of them.
     let kept;
     let sim = match session.live() {
         Some(sim) => sim,
@@ -622,7 +631,14 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let forward = yaw_forward(looking_deg);
     let half = (fov / 2.0).to_radians().pcos();
     let mut things: Vec<(f64, &Entity, &str)> = Vec::new();
-    for o in sim.things() {
+    // Every thing within the range is among the things near the eye, and each is measured
+    // below as it always was, so the list that comes out is the one every thing gave.
+    let candidates: Box<dyn Iterator<Item = &Entity> + '_> = if every_thing {
+        Box::new(sim.things())
+    } else {
+        Box::new(sim.things_near(eye, range))
+    };
+    for o in candidates {
         // An item in a slot has no place in the world: nobody sees it. The list keeps it; the
         // world says so here.
         if world.is_stowed(o.id) {
@@ -1881,5 +1897,329 @@ mod tests {
         }
         assert_eq!(differences.len(), 1, "{differences:#?}");
         things_are_the_document_s(&s, "after a kept run");
+    }
+
+    /// A generated field of 2 km by day: things of every kind scattered over it, a third of
+    /// them in a village around the origin (walls among them, which hide what stands
+    /// behind), signs a looker does not see, cubes with a body up in the air, and lookers
+    /// with a view range from 3 m to 3 km and a field of view from 30 to 360 degrees, facing
+    /// anywhere. The lookers, the things and the cubes, by id.
+    fn generated(seed: u64, things: usize) -> (Session, Vec<u64>, Vec<u64>, Vec<u64>) {
+        let mut s = Session::new(World::new("generated", seed));
+        ok(
+            &mut s,
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 2048, "cell_m": 8}),
+        );
+        ok(
+            &mut s,
+            "environment.set",
+            json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+        );
+        let mut rng = gamecraft_math::Rng::new(seed);
+        let place = |rng: &mut gamecraft_math::Rng, village: bool| {
+            let half = if village { 60.0 } else { 900.0 };
+            [rng.range(-half, half), 0.0, rng.range(-half, half)]
+        };
+        let id = |v: Value| v["id"].as_u64().unwrap();
+        let mut listed = Vec::new();
+        for i in 0..things {
+            let at = place(&mut rng, i % 3 == 0);
+            let components = match rng.below(8) {
+                0 => json!([{"type": "tags", "tags": ["sign"]}]),
+                1 | 2 => json!([{"type": "shape", "kind": "box", "solid": true,
+                    "size": [rng.range(0.5, 6.0), rng.range(0.5, 4.0), rng.range(0.5, 6.0)]}]),
+                3 => json!([{"type": "shape", "kind": "sphere", "size": [0.5, 0.5, 0.5],
+                    "solid": false}]),
+                4 | 5 => json!([{"type": "zone", "radius_m": 3.0}]),
+                6 => json!([{"type": "interactable"}]),
+                _ => json!([{"type": "light"}]),
+            };
+            listed.push(id(ok(
+                &mut s,
+                "entity.add",
+                json!({"name": format!("Thing {i}"), "position": at, "components": components}),
+            )));
+        }
+        let mut cubes = Vec::new();
+        for i in 0..10 {
+            let at = place(&mut rng, i % 2 == 0);
+            cubes.push(id(ok(
+                &mut s,
+                "entity.add",
+                json!({"name": format!("Cube {i}"),
+                    "position": [at[0], rng.range(3.0, 25.0), at[2]],
+                    "components": [
+                        {"type": "shape", "kind": "box", "size": [1, 1, 1], "solid": true},
+                        {"type": "body", "mass_kg": 10}]}),
+            )));
+        }
+        let mut lookers = Vec::new();
+        for i in 0..16 {
+            let at = place(&mut rng, i % 2 == 0);
+            let range = match i % 6 {
+                0 => 3.0,
+                1 => rng.range(5.0, 40.0),
+                2 => rng.range(40.0, 150.0),
+                3 => 300.0,
+                4 => rng.range(300.0, 1200.0),
+                _ => 3000.0,
+            };
+            let fov = if i % 4 == 0 {
+                360.0
+            } else {
+                rng.range(30.0, 200.0)
+            };
+            lookers.push(id(ok(
+                &mut s,
+                "entity.add",
+                json!({"name": format!("Looker {i}"), "position": at,
+                    "rotation_y_deg": rng.range(0.0, 360.0),
+                    "components": [
+                        {"type": "character"},
+                        {"type": "health"},
+                        {"type": "behaviour", "mode": "guard", "team": "red",
+                         "view_range_m": range, "fov_deg": fov}]}),
+            )));
+        }
+        (s, lookers, listed, cubes)
+    }
+
+    /// The id of the entity a command just added.
+    fn id_of_new(added: Value) -> u64 {
+        added["id"].as_u64().unwrap()
+    }
+
+    /// For every looker still there: `gm.sight` is, as JSON, the answer that measures every
+    /// thing of the simulation against the eye. How many things the answers list in all.
+    fn the_answers_are_those_of_every_thing(s: &mut Session, lookers: &[u64], what: &str) -> usize {
+        let mut seen = 0;
+        for &from in lookers {
+            if s.current_world().entity(EntityId(from)).is_none() {
+                continue;
+            }
+            let p = json!({"from": from});
+            let answer = ok(s, "gm.sight", p.clone());
+            let every = sight_over(s, Params::new(p.as_object()), true)
+                .unwrap_or_else(|e| panic!("{what}: looker {from}: {e}"));
+            assert_eq!(
+                answer, every,
+                "{what}: looker {from}: the things around the eye and every thing give \
+                 another answer"
+            );
+            seen += answer["entities"].as_array().unwrap().len();
+        }
+        seen
+    }
+
+    /// Changes `rounds` times a few things at random and compares the answers after each: a
+    /// thing moved, by a step or across the field, removed, added; a sign that becomes a
+    /// thing and a thing that stops being one (its component taken, or made a character); a
+    /// looker moved and turned.
+    fn changed_at_random(
+        s: &mut Session,
+        rng: &mut gamecraft_math::Rng,
+        lookers: &[u64],
+        things: &mut Vec<u64>,
+        rounds: usize,
+        what: &str,
+    ) -> usize {
+        let mut seen = 0;
+        for round in 0..rounds {
+            for _ in 0..1 + rng.below(3) {
+                let at = things[rng.below(things.len() as u64) as usize];
+                let Some(entity) = s.current_world().entity(EntityId(at)).cloned() else {
+                    continue;
+                };
+                match rng.below(7) {
+                    0 => {
+                        let p = entity.position;
+                        ok(
+                            s,
+                            "entity.set",
+                            json!({"id": at, "position":
+                            [p[0] + rng.range(-50.0, 50.0), p[1], p[2] + rng.range(-50.0, 50.0)]}),
+                        );
+                    }
+                    1 => {
+                        ok(
+                            s,
+                            "entity.set",
+                            json!({"id": at, "position":
+                            [rng.range(-900.0, 900.0), 0.0, rng.range(-900.0, 900.0)]}),
+                        );
+                    }
+                    2 => {
+                        ok(s, "entity.remove", json!({"id": at}));
+                    }
+                    3 => {
+                        let new = ok(
+                            s,
+                            "entity.add",
+                            json!({
+                            "name": format!("{what} {round}"),
+                            "position": [rng.range(-80.0, 80.0), 0.0, rng.range(-80.0, 80.0)],
+                            "components": [{"type": "zone", "radius_m": 2.0}]}),
+                        );
+                        things.push(new["id"].as_u64().unwrap());
+                    }
+                    // A sign becomes a thing; a zone, a switch or a lamp stops being one.
+                    4 => match thing_kind(&entity) {
+                        None => {
+                            ok(
+                                s,
+                                "entity.set_component",
+                                json!({"id": at, "component":
+                                {"type": "light"}}),
+                            );
+                        }
+                        Some(kind) if kind != "shape" => {
+                            ok(
+                                s,
+                                "entity.remove_component",
+                                json!({"id": at, "type": kind}),
+                            );
+                        }
+                        Some(_) => {}
+                    },
+                    // A thing made a character: a character from then on, no thing.
+                    5 if thing_kind(&entity).is_some() => {
+                        ok(
+                            s,
+                            "entity.set_component",
+                            json!({"id": at, "component":
+                            {"type": "character"}}),
+                        );
+                    }
+                    _ => {
+                        let who = lookers[rng.below(lookers.len() as u64) as usize];
+                        if s.current_world().entity(EntityId(who)).is_some() {
+                            ok(
+                                s,
+                                "entity.set",
+                                json!({"id": who,
+                                "position": [rng.range(-200.0, 200.0), 0.0, rng.range(-200.0, 200.0)],
+                                "rotation_y_deg": rng.range(0.0, 360.0)}),
+                            );
+                        }
+                    }
+                }
+            }
+            seen += the_answers_are_those_of_every_thing(s, lookers, &format!("{what} {round}"));
+        }
+        seen
+    }
+
+    /// Equal answers (the oracle of the things by cell): on a generated world, for lookers
+    /// with every range, `gm.sight` answers what it answered when it measured every thing of
+    /// the simulation, as JSON: the same things in the same order with the same numbers.
+    /// While editing and after edits; while playing, as the ticks move things (cubes that
+    /// fall and are thrown across the field) with no take-over in between; and after
+    /// commands on the running world (listed take-overs) that move things, remove and add
+    /// them and make an entity a thing or stop it being one.
+    #[test]
+    fn the_answers_are_those_of_measuring_every_thing() {
+        for seed in [11, 12] {
+            let (mut s, lookers, mut things, cubes) = generated(seed, 260);
+            let mut rng = gamecraft_math::Rng::new(seed ^ 0x5157);
+            let mut seen = the_answers_are_those_of_every_thing(&mut s, &lookers, "the document");
+            assert!(
+                seen > 100,
+                "the lookers see {seen} things in all: too few to tell"
+            );
+            seen += changed_at_random(&mut s, &mut rng, &lookers, &mut things, 6, "edit");
+            ok(&mut s, "sim.start", json!({}));
+            seen += the_answers_are_those_of_every_thing(&mut s, &lookers, "started");
+            // The cubes are thrown: they cross the field while they fall.
+            for cube in &cubes {
+                ok(
+                    &mut s,
+                    "body.set_velocity",
+                    json!({"entity": cube, "velocity_mps":
+                    [rng.range(-40.0, 40.0), rng.range(0.0, 10.0), rng.range(-40.0, 40.0)]}),
+                );
+            }
+            let before: Vec<[f64; 3]> = cubes
+                .iter()
+                .map(|id| s.current_world().entity(EntityId(*id)).unwrap().position)
+                .collect();
+            for round in 0..5 {
+                ok(&mut s, "sim.step", json!({"ticks": 20}));
+                seen += the_answers_are_those_of_every_thing(
+                    &mut s,
+                    &lookers,
+                    &format!("after {round} rounds of ticks"),
+                );
+            }
+            let moved = cubes
+                .iter()
+                .zip(&before)
+                .filter(|(id, was)| {
+                    horizontal(
+                        s.current_world().entity(EntityId(**id)).unwrap().position,
+                        **was,
+                    ) > 32.0
+                })
+                .count();
+            assert!(
+                moved >= 5,
+                "{moved} of the cubes crossed a cell while they fell"
+            );
+            // A thing the simulation moves with no take-over, from far outside the cells a
+            // looker's range covers to right beside it: the watcher stands alone in a corner
+            // of the field and sees 25 m all around. The cube put 4 m from it is the one thing
+            // it sees, and gone again when the cube is put back.
+            let watcher = id_of_new(ok(
+                &mut s,
+                "entity.add",
+                json!({"name": "Watcher", "position": [980.0, 0.0, 980.0], "components": [
+                    {"type": "character"},
+                    {"type": "behaviour", "mode": "guard", "team": "red",
+                     "view_range_m": 25.0, "fov_deg": 360.0}]}),
+            ));
+            let cube = cubes[0];
+            let was = s.current_world().entity(EntityId(cube)).unwrap().position;
+            assert!(horizontal(was, [980.0, 0.0, 980.0]) > 100.0, "{was:?}");
+            let alone = the_answers_are_those_of_every_thing(&mut s, &[watcher], "alone");
+            assert_eq!(alone, 0, "the watcher sees nothing in its corner");
+            ok(
+                &mut s,
+                "body.teleport",
+                json!({"entity": cube, "position": [984.0, 0.0, 980.0], "still": true}),
+            );
+            for (ticks, what) in [(0, "the cube put beside it"), (3, "and after ticks")] {
+                if ticks > 0 {
+                    ok(&mut s, "sim.step", json!({"ticks": ticks}));
+                }
+                let answer = ok(&mut s, "gm.sight", json!({"from": watcher}));
+                assert_eq!(
+                    answer["entities"].as_array().unwrap().len(),
+                    1,
+                    "{what}: {answer}"
+                );
+                assert_eq!(answer["entities"][0]["id"], json!(cube), "{what}: {answer}");
+                the_answers_are_those_of_every_thing(&mut s, &[watcher], what);
+            }
+            ok(
+                &mut s,
+                "body.teleport",
+                json!({"entity": cube, "position": was, "still": true}),
+            );
+            let back = the_answers_are_those_of_every_thing(&mut s, &[watcher], "put back");
+            assert_eq!(back, 0, "the cube is back where it lay");
+            // Commands on the running world, ticks in between.
+            for round in 0..6 {
+                seen += changed_at_random(&mut s, &mut rng, &lookers, &mut things, 1, "play");
+                ok(&mut s, "sim.step", json!({"ticks": 5}));
+                seen += the_answers_are_those_of_every_thing(
+                    &mut s,
+                    &lookers,
+                    &format!("play {round}, after ticks"),
+                );
+            }
+            ok(&mut s, "sim.stop", json!({}));
+            seen += the_answers_are_those_of_every_thing(&mut s, &lookers, "stopped");
+            assert!(seen > 2_000, "{seen}");
+        }
     }
 }

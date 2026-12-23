@@ -18,7 +18,7 @@
 
 use gamecraft_engine::Session;
 use gamecraft_sim::Sim;
-use gamecraft_sim::perception::thing_kind;
+use gamecraft_sim::perception::{thing_kind, things_visited};
 use gamecraft_world::{Entity, EntityId, Heightmap, World, entity_walks};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -204,6 +204,57 @@ fn ten_questions_while_editing_build_one_simulation() {
     for answer in &answers {
         assert_eq!(answer, &first);
     }
+}
+
+/// Most things a question may look at on the town: twice the share of the `things` that a
+/// square of the sight range around the eye, grown by two cells of the simulation's grid on
+/// every side, holds when they stand evenly over the town (they do: `tick_walks::town`), and
+/// a few. A bound that follows from the range and the density, never from the number of
+/// things alone.
+fn most_visited(things: usize, range_m: f64) -> u64 {
+    let side = 2.0 * range_m + 4.0 * gamecraft_sim::index::CELL_M;
+    let share = (side * side) / (crate::tick_walks::SIZE_M * crate::tick_walks::SIZE_M);
+    (2.0 * things as f64 * share).ceil() as u64 + 64
+}
+
+/// The work oracle for what is left of a question (AGENTS.md rule 18): it looks at the
+/// things in the cells its sight range covers, not at every thing of the world. On the town
+/// of 8 028 things the guard sees 300 m: a question while editing and one while playing each
+/// look at the couple of hundred around it at most. A question that measured every thing against
+/// the eye looked at 8 028.
+#[test]
+fn a_question_looks_at_the_things_around_the_eye() {
+    let (mut s, guard) = town_with_guard(3_000, 1_000, 50);
+    let things = 3_000 + 5 * 1_000 + 8 * 3 + 4;
+    let first = sight(&mut s, guard.0);
+    let range = first["range_m"].as_f64().unwrap();
+    assert_eq!(range, 300.0, "{first}");
+    let most = most_visited(things, range);
+    assert!(most < 200, "the bound is a small share of the town: {most}");
+    let before = things_visited();
+    let again = sight(&mut s, guard.0);
+    let visited = things_visited() - before;
+    assert_eq!(again, first);
+    println!("a question while editing looked at {visited} of the {things} things");
+    assert!(
+        visited <= most,
+        "a question while editing looked at {visited} of the {things} things; the cells its \
+         {range} m cover hold {most} at most"
+    );
+    // While playing, after the runners ran: the same bound, the things the ticks moved (none
+    // here) and the same entities.
+    ok(&mut s, "sim.start", json!({}));
+    ok(&mut s, "sim.step", json!({"ticks": 10}));
+    let before = things_visited();
+    let playing = sight(&mut s, guard.0);
+    let visited = things_visited() - before;
+    assert_eq!(playing["entities"], first["entities"], "{playing}");
+    println!("a question while playing looked at {visited} of the {things} things");
+    assert!(
+        visited <= most,
+        "a question while playing looked at {visited} of the {things} things; the cells its \
+         {range} m cover hold {most} at most"
+    );
 }
 
 /// What `gm.sight` answered while editing on 2026-12-21, when it built a simulation of the
@@ -673,6 +724,12 @@ fn counts_on_three_hundred_thousand_entities() {
     let answers: Vec<Value> = (0..9).map(|_| sight(&mut s, guard.0)).collect();
     let next_walked = entity_walks() - before;
     let next_ms = t.elapsed().as_secs_f64() * 1000.0 / 9.0;
+    let before = things_visited();
+    let one_more = sight(&mut s, guard.0);
+    let visited = things_visited() - before;
+    assert_eq!(one_more, first);
+    let things = 60_000 + 5 * 40_000 + 8 * 3 + 4;
+    let most = most_visited(things, first["range_m"].as_f64().unwrap());
     for answer in &answers {
         assert_eq!(answer, &first);
     }
@@ -685,5 +742,47 @@ fn counts_on_three_hundred_thousand_entities() {
         "  the first question: {first_ms:.0} ms, the world walked {first_walked} times; the \
          next nine: {next_ms:.1} ms each, the world walked {next_walked} times in all"
     );
+    println!(
+        "  a question looked at {visited} of the {things} things (the cells its range covers \
+         hold {most} at most)"
+    );
+    // The part of a question that changed, in one sitting, on the simulation the session
+    // builds of the document: every thing measured against the eye, as a question did, and
+    // the things the cells give for its range, measured the same way.
+    let sim = Sim::with_ground(s.document().clone(), s.current_ground()).unwrap();
+    let eye = [
+        first["eye"][0].as_f64().unwrap(),
+        first["eye"][1].as_f64().unwrap(),
+        first["eye"][2].as_f64().unwrap(),
+    ];
+    let range = first["range_m"].as_f64().unwrap();
+    let within = |e: &Entity| {
+        let to = gamecraft_sim::aim::aim_point(e);
+        let (dx, dy, dz) = (to[0] - eye[0], to[1] - eye[1], to[2] - eye[2]);
+        (dx * dx + dy * dy + dz * dz).sqrt() <= range
+    };
+    const ROUNDS: usize = 20;
+    let t = Instant::now();
+    let mut every = 0;
+    for _ in 0..ROUNDS {
+        every = sim.things().filter(|e| within(e)).count();
+    }
+    let every_ms = t.elapsed().as_secs_f64() * 1000.0 / ROUNDS as f64;
+    let t = Instant::now();
+    let mut near = 0;
+    for _ in 0..ROUNDS {
+        near = sim.things_near(eye, range).filter(|e| within(e)).count();
+    }
+    let near_ms = t.elapsed().as_secs_f64() * 1000.0 / ROUNDS as f64;
+    assert_eq!(near, every);
+    println!(
+        "  finding the {every} things within {range} m: {every_ms:.3} ms over every thing, \
+         {near_ms:.3} ms over the things of the cells"
+    );
     println!("{}", serde_json::to_string_pretty(&first).unwrap());
+    assert!(
+        visited <= most,
+        "a question looked at {visited} of the {things} things; the cells its range covers \
+         hold {most} at most"
+    );
 }

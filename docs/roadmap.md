@@ -896,8 +896,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    simulation (`Sim::things`), the same answers. Counted on the town: 57 walks for ten
    questions (2 a question after the first) to 39, the build alone. In a release build on the
    build server, with other work running there: 83 ms a question to 37 ms. What is left is
-   the list itself: 260 028 things looked at for their distance. Open: an index of the
-   things by cell.
+   the list itself: 260 028 things looked at for their distance.
+   **A question looks at the things around the eye** (done 2026-12-22, `decisions.md`): the
+   simulation keeps its things by cell (`Sim::things_near`), and a question visits the cells
+   its range covers; what the ticks moved since the last take-over it takes as it stands, so
+   nothing that moves an entity has to tell the cells. The same answers, as JSON. Counted on
+   the town (`perception::things_visited`): 260 028 things looked at per question to 1 597
+   (1 084 of them within the guard's 300 m). In a release build on the build server, with
+   much other work running there: 65.6 ms a question to 12.9 ms; in one sitting, finding the
+   things within the range took 37.9 ms over every thing and 0.26 ms over the things of the
+   cells. What is left of a question is the sight lines to the things in range.
    **A copy of a simulation shares what it derives** (done 2026-12-22, `decisions.md`): the
    lists a simulation derives at a take-over (the things, the characters, the solids made
    once, the spatial index, the children, ...) are behind an `Arc`, copy-on-write: a copy of

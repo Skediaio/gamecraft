@@ -86,7 +86,8 @@
 //! zones, the interactables and the lights, and nothing else ([`thing_kind`]). Which entities
 //! they are is a list of the simulation ([`crate::Sim::things`]), made when the world is taken
 //! over as its characters are; whether a looker sees one is asked of the world when the
-//! question is put.
+//! question is put. The question looks at the things around the eye, not at the list: the
+//! simulation keeps them by cell ([`crate::thing_cells`], [`crate::Sim::things_near`]).
 
 use std::collections::BTreeMap;
 
@@ -369,6 +370,25 @@ pub(crate) fn best_line(s: &Sight, a: &Entity, b: &Entity) -> Option<SightLine> 
         visibility,
         under_water_m: best.under_water_m,
     })
+}
+
+thread_local! {
+    /// The things handed to whoever asked for them on this thread ([`things_visited`]).
+    static THINGS_VISITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many things the simulations of this thread handed to whoever asked for them since it
+/// started ([`crate::Sim::things`] and [`crate::Sim::things_near`]: every thing looked up
+/// counts once): a measure for tests that assert a question of who sees what costs work in
+/// proportion to what stands around the eye and not to the number of things (AGENTS.md
+/// rule 18). It never affects a world and is not part of any state.
+pub fn things_visited() -> u64 {
+    THINGS_VISITED.with(std::cell::Cell::get)
+}
+
+/// Counts one thing handed out.
+pub(crate) fn visited_thing() {
+    THINGS_VISITED.with(|visited| visited.set(visited.get().saturating_add(1)));
 }
 
 /// The kind of a thing a looker sees by its middle besides the characters, `None` for what is
