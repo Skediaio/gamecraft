@@ -356,6 +356,23 @@ pub struct Chassis {
     /// given from the body's own centre of mass. Nothing for a chassis that carries nothing
     /// jointed to it.
     pub offset: V3,
+    /// What rests on it without a joint pushes it with, newtons in the world: the force of
+    /// the contacts between the bodies of the copy and the dynamic bodies that touch them (a
+    /// crate in a bed), as the library's last step solved them. The copy feels it on every
+    /// substep, as it feels its weight; the library's body already does, through those
+    /// contacts. Nothing where nothing rests on it.
+    pub load: V3,
+    /// The moment of that force about the copy's centre of mass, newton-metres in the world:
+    /// a load behind the middle presses the rear struts more.
+    pub load_torque: V3,
+}
+
+impl Chassis {
+    /// Whether anything rests on it ([`Chassis::load`]). A chassis without a load steps to
+    /// the bit as one did before loads were counted.
+    fn loaded(&self) -> bool {
+        self.load != [0.0; 3] || self.load_torque != [0.0; 3]
+    }
 }
 
 /// What a wheel keeps of soft ground from tick to tick (step 4): how far it has sunk, the
@@ -628,6 +645,13 @@ pub fn library_landing(
     let mut w = chassis.angular;
     let mut p = chassis.position;
     let mut q = chassis.rotation;
+    // What rests on the body pushes the library's body through its contacts, as it pushed
+    // the copy ([`Chassis::load`]).
+    let (force, torque) = if chassis.loaded() {
+        (add(force, chassis.load), add(torque, chassis.load_torque))
+    } else {
+        (force, torque)
+    };
     for _ in 0..substeps {
         let acceleration = add(scale(force, inv_mass), gravity);
         v = add(v, scale(acceleration, h));
@@ -2588,6 +2612,8 @@ impl VehicleModel {
             || !finite(chassis.velocity)
             || !finite(chassis.angular)
             || !finite(chassis.offset)
+            || !finite(chassis.load)
+            || !finite(chassis.load_torque)
             || !finite(gravity)
             || !chassis
                 .inverse_inertia
@@ -2608,6 +2634,7 @@ impl VehicleModel {
             return Err(DynamicsError::NotFinite);
         }
         // The copy.
+        let loaded = chassis.loaded();
         let mut p = chassis.position;
         let mut q = q0;
         let mut v = chassis.velocity;
@@ -3333,8 +3360,14 @@ impl VehicleModel {
             // the body feels sideways, and a wheel stepped without it would take its mount
             // for accelerating in a roll or a pitch that is not there, and the two struts of
             // an axle would share their tyre's load wrongly (`tests/it/limit_circle.rs`).
-            let a_c = scale(add(force, scale(gravity, chassis.mass)), inv_mass);
-            let alpha = mat_vec(chassis.inverse_inertia, torque);
+            // What rests on the copy pushes it as its weight does ([`Chassis::load`]).
+            let (pushed, turned) = if loaded {
+                (add(force, chassis.load), add(torque, chassis.load_torque))
+            } else {
+                (force, torque)
+            };
+            let a_c = scale(add(pushed, scale(gravity, chassis.mass)), inv_mass);
+            let alpha = mat_vec(chassis.inverse_inertia, turned);
             // The dampers of the wheels with a tyre, solved for the end of the substep, and
             // every wheel's share of the tick.
             for (i, wheel) in self.wheels.iter().enumerate() {
@@ -3506,9 +3539,16 @@ impl VehicleModel {
                 model.settle(drivetrain, &spins, h, &mut drivetrain_sums);
             }
             // The copy's step: what the wheels gave it and its weight.
-            let total = add(force, scale(gravity, chassis.mass));
+            // What rests on it, too; the library's body feels that through its contacts, so
+            // the copy gives back only what the wheels gave.
+            let (pushed, turned) = if loaded {
+                (add(force, chassis.load), add(torque, chassis.load_torque))
+            } else {
+                (force, torque)
+            };
+            let total = add(pushed, scale(gravity, chassis.mass));
             let v_new = add(v, scale(total, h * inv_mass));
-            let w_new = add(w, scale(mat_vec(chassis.inverse_inertia, torque), h));
+            let w_new = add(w, scale(mat_vec(chassis.inverse_inertia, turned), h));
             p = add(p, scale(v_new, h));
             let Some(q_new) = integrate(q, w_new, h) else {
                 return Err(DynamicsError::NotFinite);
@@ -3949,6 +3989,8 @@ mod tests {
                 [0.0, 0.0, 1.0e-12],
             ],
             offset: [0.0; 3],
+            load: [0.0; 3],
+            load_torque: [0.0; 3],
         }
     }
 
@@ -4428,6 +4470,75 @@ mod tests {
             "{} vs {fallen}",
             rest[1]
         );
+    }
+
+    #[test]
+    fn a_load_resting_on_the_copy_sags_its_spring_by_the_load() {
+        // Something of 100 kg rests on the body: the library's body feels its weight through
+        // their contact, and the copy is given it as its load. The spring carries both, the
+        // tyre both and the wheel, and the body lands where the copy did, so nothing is lent.
+        const LOAD_KG: f64 = 100.0;
+        let model = quarter(8, 6000.0, 6000.0, 220.0, 200.0);
+        let mut state = model.new_state();
+        let mut body = chassis(Y0, 0.0);
+        body.load = [0.0, -LOAD_KG * G, 0.0];
+        let ground = [flat(0.0)];
+        let mut last = None;
+        for _ in 0..900 {
+            let tick = model
+                .step(&mut state, &body, &ground, &QUIET[..1], GRAVITY, DT)
+                .unwrap();
+            let lent = landing(&body, &tick, GRAVITY, 4, DT);
+            body.velocity = add(body.velocity, lent.linear);
+            let pushed = add(tick.force, body.load);
+            library(&mut body, pushed, tick.torque);
+            body.velocity = sub(body.velocity, lent.linear);
+            last = Some((tick, lent));
+        }
+        let (tick, lent) = last.unwrap();
+        let carried = (M_S + LOAD_KG) * G;
+        let sag = carried / K_W;
+        assert!(
+            (tick.wheels[0].compression_m - sag).abs() < 1.0e-3 * sag.max(1.0),
+            "{} vs {sag}",
+            tick.wheels[0].compression_m
+        );
+        assert!((tick.wheels[0].strut_force_n - carried).abs() < 0.01 * carried);
+        let on_tyre = carried + M_U * G;
+        assert!((tick.wheels[0].normal_force_n - on_tyre).abs() < 0.01 * on_tyre);
+        // What the wheels give back is what holds the body and its load up.
+        assert!((tick.force[1] - carried).abs() < 0.01 * carried);
+        assert!(norm(lent.linear) < 1.0e-4, "{lent:?}");
+        // The landing's own arithmetic counts the load: a body at rest under its load and
+        // nothing else falls faster by the load over its mass.
+        let mut still = chassis(Y0, 0.0);
+        still.load = [0.0, -LOAD_KG * G, 0.0];
+        let (fallen, _) = library_landing(&still, [0.0; 3], [0.0; 3], GRAVITY, 4, DT);
+        let drop = 10.0 * (DT / 4.0) * (DT / 4.0) * G * (M_S + LOAD_KG) / M_S;
+        assert!((Y0 - fallen[1] - drop).abs() < 1.0e-12, "{fallen:?}");
+    }
+
+    #[test]
+    fn a_load_that_is_not_finite_is_refused() {
+        let model = quarter(8, 6000.0, 6000.0, 220.0, 200.0);
+        let mut state = model.new_state();
+        let ground = [flat(0.0)];
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut body = chassis(Y0, 0.0);
+            body.load = [0.0, bad, 0.0];
+            assert!(
+                model
+                    .step(&mut state, &body, &ground, &QUIET[..1], GRAVITY, DT)
+                    .is_err()
+            );
+            let mut body = chassis(Y0, 0.0);
+            body.load_torque = [bad, 0.0, 0.0];
+            assert!(
+                model
+                    .step(&mut state, &body, &ground, &QUIET[..1], GRAVITY, DT)
+                    .is_err()
+            );
+        }
     }
 
     /// Whether every number of a tick is finite.

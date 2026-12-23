@@ -1059,9 +1059,12 @@ fn inspect_spec() -> CommandSpec {
          one. And its `assembly`: the vehicle with every body jointed below it and what it \
          carries, as the last step left them, its `mass_kg` and its `centre_of_mass`, with the \
          `parts` and the bodies `carried` (`design/physics.md`, *Actuators*). Each seat's \
-         `controls`: the actuators its occupant's actions drive, `{actuator, axis}` pairs.",
+         `controls`: the actuators its occupant's actions drive, `{actuator, axis}` pairs. Its \
+         `load_n`: what rested on it without a joint pushed it with in the last step, newtons \
+         on the world axes (a crate in its bed pushes down with its weight, which its wheels \
+         carry; design/vehicle-dynamics.md, *A resting load*).",
         vec![param("entity", T::Entity, "The vehicle: its id or name.").required()],
-        "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, parking_brake, has_parking_brake, steer_deg, drivetrain: null | \
+        "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, parking_brake, has_parking_brake, steer_deg, load_n, drivetrain: null | \
          {engine_rpm, engine_torque_nm, gear, gears, automatic, shifting, clutch, \
          clutch_slipping, clutch_torque_nm, differentials: [{wheels, transfer, locked}]}, \
          wheels: [{index, \
@@ -1272,6 +1275,7 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "problem": state.problem,
         "input": input,
         "steer_deg": state.steer_deg,
+        "load_n": state.load_n,
         "wheels": wheels,
         "drivetrain": drivetrain,
         "seats": seats,

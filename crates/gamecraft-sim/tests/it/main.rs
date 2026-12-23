@@ -7,6 +7,7 @@ mod attachment_effects;
 mod ballistics;
 mod ballistics_rounds;
 mod barrel;
+mod bed_load;
 mod behaviour_graph;
 mod bleed_out;
 mod bleed_walk;

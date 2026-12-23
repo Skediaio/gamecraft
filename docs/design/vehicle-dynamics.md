@@ -1027,6 +1027,79 @@ of the weight on each wheel; before the change in brackets.
   push along the ground pulls with gravity and one into the ground does not; where no wheel
   carries anything the body's own up stands for the ground; what is not finite holds nothing.
 
+## A resting load
+
+Most of what a vehicle carries is not jointed to it. A crate stands in a truck's bed, a loose
+body lies on a flatbed, a log leans on a trailer's stakes: each is held by its weight and its
+friction alone. The library carries such a body on the vehicle through their contacts, so
+the chassis body feels it; the wheel model's copy of the chassis did not. Until 2026-12-22 the
+copy was pushed by its struts and pulled by its own weight and nothing else, so its struts
+held the truck while the truck held the crate: they did not sink under the load, the tyres
+did not carry it, and what the copy's springs settled to was the empty truck's.
+
+**The rule.** The copy is pushed by what rests on it as its own body is: the force of the
+contacts between the vehicle's bodies and the dynamic bodies that touch them, at the points
+where they touch. A real truck is loaded that way: the bed takes the crate's weight where it
+stands, the frame hands it on to the springs, and each axle takes its share by the lever.
+
+**As built (2026-12-22)** (`physics.rs`, `Physics::resting_on`; `vehicle_dynamics.rs`,
+`Chassis::load` and `Chassis::load_torque`):
+
+- **What counts.** The contacts of every collider of the vehicle's bodies (the chassis and all
+  it carries by joints, *A vehicle's jointed bodies*) with a dynamic body that is not one of
+  them. The ground, fixed bodies and characters (whose bodies the engine moves itself) are
+  not loads; a body that a joint holds is carried as mass, not as a load. Another vehicle
+  that touches it, or a machine that pushes it, is a load like any other body: the copy
+  feels what the body feels.
+- **What the library gives.** For each contact point the normal impulse of the whole step,
+  over its substeps; for each manifold the friction impulse of its last substep, in the
+  world (the engine's world solves the library's simplified friction: one friction
+  constraint and a twist per manifold). The step's friction is that one scaled as the step's
+  normal impulse is to that of its last substep, at most `SUBSTEPS` times it, which in a
+  steady state is exactly the step's. Both act at the point the normal impulses weigh to. The
+  twist (a turn about the contact's normal) is left out: it does not load a strut.
+- **The copy.** The sum is a force on the copy and its moment about the copy's centre of
+  mass, held over the tick as its weight is: in every substep, in the frame its wheels are
+  stepped in, and in the library's landing (`library_landing`), since the library's body is
+  pushed by the same contacts. What the wheels give back to the body is still only what the
+  wheels gave; the load reaches the body through its contacts, as it always did. It is the
+  last step's contact, one tick behind, as every reading of the contacts is.
+- **The tyres roll under it.** The rolling resistance, the drag of a flat tyre and the
+  compaction of a rut count the weight of the load (its force along gravity, as mass) with
+  the vehicle's: the tyres carry it. A force that lifts weighs nothing.
+- **Bounded and the same on every run.** At most `RESTING_MANIFOLDS_MAX` (256) manifolds a
+  vehicle a tick; they are summed in the order of their colliders' handles. A manifold whose
+  numbers are not finite is left out, and a sum that is not finite is no load. A copy given a
+  load that is not finite is refused, as one with a position that is not.
+- **Nothing hidden.** `VehicleState::load_n` (and so `vehicle.inspect`) says what rested on the
+  vehicle in the last step.
+- **A vehicle that carries nothing steps as it did, to the bit.** The load is added only when
+  there is one.
+
+**What it measured** (`gamecraft-sim`'s `bed_load` test: a flatbed of 6 t on four struts of
+180 kN/m, tyres at 500 kPa, and a loose box of 2 t on its deck, friction 0.8).
+
+- **Before** (the same engine with the load left out of the copy). The struts did sink, by
+  27.2 mm as the closed form says: the copy starts each tick where the body is, and the body
+  sank under the crate. But they did not hold it the way the copy took them to: pushed up
+  by struts that held 2 t more than it weighed, the copy rose in every tick, and the tyres
+  read 83.7 kN for a flatbed that weighs 82.4 with its wheels and its load (1.6 percent
+  over). Set 2 m behind the middle the load put 19.4 kN on the rear axle where the lever
+  gives 17.7 (9.6 percent over) and 1.6 on the front where it gives 2.0. The tyres rolled
+  under the truck alone: with a rolling resistance of 0.08 the laden flatbed took 8.95 s to
+  coast from 10 to 5 m/s where its mass and its weight give 6.69 (the empty one 6.82 against
+  6.80). The copy read no load.
+- **After.** The tyres read 82.40 kN against 82.40; each strut sags 27.3 mm against 27.2;
+  the rear axle takes 17.9 kN against 17.7 and the front 1.7 against 2.0 (a tenth of the
+  load); the laden flatbed coasts 6.72 s against 6.69; the copy reads 19 620 N down, the
+  load's weight, and less than a newton across. Lifted off, the struts stand within
+  0.03 mm of where they stood empty.
+- **What did not change.** The brakes are a force, so the library stopped the whole mass
+  before as after: from 10 m/s the laden flatbed stops in 16.8 m against 16.7 (the empty one
+  12.9 against 12.8), and the load, on a deck with a friction of 0.8, slides 1.6 cm under
+  3 m/s². Within a tick the copy now leans into the stop with the load's friction on the
+  deck as the body does.
+
 ## Later
 
 - **Bodies that deform** (`soft-body-vehicles.md`). A vehicle body as a mesh of masses and beams that bend and break,

@@ -12436,6 +12436,65 @@ tests before the fix, on the old engine with the tests as they stand: 13.4 s aga
 Spoilbank case), and the rule to bound recursion (the walk is at most 32 joints, each body
 once, and a world without a joint makes no walk at all).
 
+### 2026-12-22: A body that rests on a vehicle without a joint loads its wheel model through the contact the library solved
+
+The joint-load entry of 2026-12-21 left one load out (its item 3): a body that only rests on
+a vehicle, a crate in a truck's bed or a loose body on a flatbed. The library carried it on the
+chassis through their contacts, but the wheel model's copy of the chassis never saw it: its
+struts held the empty truck while the truck held the crate. Now the copy is pushed by what
+rests on it (`design/vehicle-dynamics.md`, *A resting load*).
+
+- **The decision.** The load reaches the copy as the force the library's last step gave the
+  vehicle's bodies through their contacts with dynamic bodies that are not among them, at the
+  points where they touch: an external force on the copy and its moment about the copy's
+  centre, in every substep and in the landing. Not as added mass: a resting body is not held
+  rigidly, it slides, tips and lifts off, and what it presses with is what the contact says.
+  A body held by a joint stays carried as mass; the ground, fixed bodies and characters are
+  not loads.
+- **Reading the library.** The library keeps the normal impulse of the whole step for each
+  contact point, and for each manifold the friction impulse of its last substep only (the
+  simplified friction the engine's world solves). The friction of the step is that one scaled
+  as the step's normal impulse is to the last substep's, at most `SUBSTEPS` times; in a steady
+  state that is exact. The twist impulse is left out: it does not load a strut. The contact is
+  the last step's, one tick behind, as every reading of contacts is.
+- **The tyres roll under it.** Rolling resistance, flat-tyre drag and rut compaction count the
+  load's weight (its force along gravity, as mass) with the vehicle's.
+- **Bounded, deterministic, free of panics.** At most 256 manifolds a vehicle a tick
+  (`RESTING_MANIFOLDS_MAX`), summed in the order of their colliders' handles; a manifold or a
+  sum that is not finite is no load; a copy given a load that is not finite is refused by the
+  model. A vehicle with nothing resting on it steps to the bit as before: the load is added
+  only when there is one.
+- **Nothing hidden.** `vehicle.inspect` answers `load_n`, what rested on the vehicle in the last
+  step.
+
+- **Measured** (`gamecraft-sim`'s `bed_load`: a flatbed of 6 t on four struts of 180 kN/m
+  and a loose box of 2 t on its deck). Before, with the load left out of the copy, the struts
+  did sink by the closed form's 27.2 mm (the copy starts each tick where the sunk body is),
+  so the brief's premise that the copy showed no change did not hold here; what was wrong was
+  the rest: the tyres read 1.6 percent over the weight (83.7 kN against 82.4), a load 2 m
+  behind the middle put 9.6 percent too much on the rear axle (19.4 kN against 17.7), the
+  tyres rolled under the truck alone (coasting from 10 to 5 m/s at a rolling resistance of
+  0.08: 8.95 s against 6.69), and the copy read no load. After: 82.40 kN against 82.40, the
+  rear axle 17.9 kN against 17.7, coasting 6.72 s against 6.69, the copy reading the load's
+  19 620 N. Braking from 10 m/s stops the laden flatbed in 16.8 m against 16.7 before and
+  after (the brakes are a force, and the library stopped the whole mass), the load sliding
+  1.6 cm; lifted off, the struts come back within 0.03 mm.
+- **The oracles are tighter than the brief's.** The brief's 2 percent on the tyres' sum and
+  10 percent on the lever both held on the old engine (1.6 and 9.6); the tests ask what the
+  copy that feels the load achieves, half a percent and five, and add the rolling
+  resistance, which the old engine missed by a third.
+- **Not changed.** A vehicle that stands on another by its wheels (a car on a transporter's
+  deck) does not push the body it stands on at all: the wheels give no reaction to a dynamic
+  body under them, so neither the transporter nor its copy carries the car. That is the
+  wheels' open item, not this one. Characters standing in a bed are moved by the engine, not
+  by contacts, and weigh nothing on it.
+
+Why: rule 4 (the copy and the library now see the same vehicle, and the load is readable),
+rule 3 (contacts in a fixed order, f64, and a vehicle without a load keeps its bits), rule 11
+(the four `bed_load` tests were red on the engine with the load switched off and are green
+with it), rule 16 (the mechanism is general: any vehicle and anything that rests on it), and
+the rule to bound iteration (a cap on the manifolds counted).
+
 ### 2026-12-21: While nothing plays, the session keeps one simulation of the document for the game master's questions
 
 - **`gm.sight` reads the simulation's own perception** (`Sim::sees`, `Sim::sight_line`, the
