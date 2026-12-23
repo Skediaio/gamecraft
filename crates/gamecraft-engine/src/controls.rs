@@ -3948,6 +3948,21 @@ mod tests {
         (a - b).abs() < 1e-9
     }
 
+    /// The controls list shows an action by its words in the person's language: every built-in
+    /// one has them in each language of the engine, never the name of the key.
+    #[test]
+    fn every_action_has_its_words_in_the_engine_s_languages() {
+        use gamecraft_project::locale::{Catalog, Fallback};
+        let texts = Catalog::engine();
+        for lang in ["en", "nl-BE"] {
+            for action in ACTIONS.iter() {
+                let key = format!("action.{}", action.id);
+                let from = texts.text(lang, &key, &|_| None).1;
+                assert_eq!(from, Fallback::Language, "{lang}: no words for {key}");
+            }
+        }
+    }
+
     /// A key a window keeps to itself is free until a layer binds it: F3 is by default (the
     /// built-ins do not use it), and a user file that binds it makes it the game's.
     #[test]
