@@ -882,7 +882,7 @@ impl ApplicationHandler for App {
                 let started = async {
                     crate::web::wait_for_webgpu().await?;
                     let (mut world, game_name) = crate::web::load_world().await?;
-                    let mut files = crate::web::load_assets(&mut world).await;
+                    let (mut files, late) = crate::web::load_assets(&mut world).await;
                     // The bundled game's fonts, beside its models (`design/ui.md`, *Fonts*).
                     files.extend(crate::web::load_bundle_fonts().await);
                     // The world's music tracks, fetched like the models, and the samples of
@@ -1068,6 +1068,7 @@ impl ApplicationHandler for App {
                     }
                     game.session_mut().set_settings(settings);
                     game.provide_assets(files);
+                    game.fetch_late_files(late);
                     // The page's Web Audio; a browser that gives none is told on the console.
                     let bank = match &sounds {
                         Some((named, files)) => crate::audio::bank_of(named, |path| {

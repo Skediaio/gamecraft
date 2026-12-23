@@ -1079,6 +1079,6 @@ impl Host {
             }
         }
         self.provided.remove(model_asset);
-        self.handed = None;
+        self.looks.forget();
     }
 }

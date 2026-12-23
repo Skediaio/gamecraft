@@ -3430,10 +3430,11 @@ fn a_picture_after_an_echo_shows_the_surfaces_the_sound_found() {
     assert!(s.finish());
 }
 
-/// A weapon as a glTF file for the pixel count below: one magenta box 0.9 m long along -Z, its
+/// A weapon as a glTF file for the pixel count below: one orange box 0.9 m long along -Z, its
 /// origin 0.2 m from its rear, with the `muzzle` socket in the middle of its front face and one
-/// for the left hand. No other thing in the scene is magenta.
-fn magenta_gun_glb() -> Vec<u8> {
+/// for the left hand. No other thing in the scene is orange, and a model that is not there is
+/// drawn magenta: the two are told apart ([`is_stand_in`]).
+fn orange_gun_glb() -> Vec<u8> {
     let (min, max) = ([-0.02_f32, 0.05, -0.7], [0.02_f32, 0.11, 0.2]);
     let corner = |i: usize| {
         [
@@ -3474,7 +3475,7 @@ fn magenta_gun_glb() -> Vec<u8> {
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2,
                                     "material": 0}]}],
         "materials": [{"name": "gun", "pbrMetallicRoughness": {
-            "baseColorFactor": [0.9, 0.02, 0.9, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9}}],
+            "baseColorFactor": [0.9, 0.2, 0.01, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9}}],
         "buffers": [{"byteLength": bin.len()}],
         "bufferViews": [
             {"buffer": 0, "byteOffset": 0, "byteLength": p},
@@ -3490,8 +3491,14 @@ fn magenta_gun_glb() -> Vec<u8> {
     gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
-/// Whether a pixel is the magenta of [`magenta_gun_glb`], lit or in shadow.
-fn is_magenta(p: &[u8; 4]) -> bool {
+/// Whether a pixel is the orange of [`orange_gun_glb`], lit or in shadow.
+fn is_orange(p: &[u8; 4]) -> bool {
+    let (r, g, b) = (u32::from(p[0]), u32::from(p[1]), u32::from(p[2]));
+    r > 24 && r * 2 > g * 3 && r > b * 2
+}
+
+/// Whether a pixel is the magenta of the box drawn for a model that cannot be.
+fn is_stand_in(p: &[u8; 4]) -> bool {
     let (r, g, b) = (u32::from(p[0]), u32::from(p[1]), u32::from(p[2]));
     r > 24 && b > 24 && r * 2 > g * 3 && b * 2 > g * 3
 }
@@ -3513,6 +3520,8 @@ fn at_the_slab(s: &mut Server, dir: &Temp, name: &str) -> (Value, (u32, u32, Vec
     std::fs::create_dir_all(&out).unwrap();
     let _ = std::fs::copy(dir.path(&file), out.join(&file));
     let rgba = decode_rgba(&std::fs::read(dir.path(&file)).unwrap());
+    let stand_in = rgba.2.as_chunks::<4>().0.iter().filter(|p| is_stand_in(p));
+    assert_eq!(stand_in.count(), 0, "{name}: a stand-in is drawn");
     (answer, rgba)
 }
 
@@ -3527,11 +3536,11 @@ fn a_picture_keeps_the_held_weapon_out_of_a_slab_as_the_window_does() {
     let Some((dir, mut s)) = dressed_server("held-slab", json!([])) else {
         return;
     };
-    std::fs::write(dir.path("downloads/magenta.glb"), magenta_gun_glb()).unwrap();
+    std::fs::write(dir.path("downloads/orange.glb"), orange_gun_glb()).unwrap();
     s.ok(
         "asset.import",
-        json!({"file": "downloads/magenta.glb", "to": "magenta.glb", "license": "CC0-1.0",
-               "author": "GameCraft", "source_url": "https://example.org/", "title": "magenta.glb"}),
+        json!({"file": "downloads/orange.glb", "to": "orange.glb", "license": "CC0-1.0",
+               "author": "GameCraft", "source_url": "https://example.org/", "title": "orange.glb"}),
     );
     let slab = |visible: bool| {
         json!({"type": "shape", "kind": "box", "size": [3.0, 3.0, 0.1],
@@ -3576,12 +3585,12 @@ fn a_picture_keeps_the_held_weapon_out_of_a_slab_as_the_window_does() {
     }
     s.ok("sim.stop", json!({}));
 
-    // The magenta weapon, which first comes into the world here, after pictures were drawn, in
+    // The orange weapon, which first comes into the world here, after pictures were drawn, in
     // a weapon slot alone: how much of it the slab hides.
     s.ok(
         "entity.set_component",
         json!({"id": "Gunner", "component": {"type": "weapons", "slots": [
-            {"name": "rifle", "launcher": {}, "model": "magenta.glb",
+            {"name": "rifle", "launcher": {}, "model": "orange.glb",
              "held_socket": "hand_r", "stowed_socket": "back"}]}}),
     );
     let mut shown = Vec::new();
@@ -3596,20 +3605,20 @@ fn a_picture_keeps_the_held_weapon_out_of_a_slab_as_the_window_does() {
         s.ok("sim.stop", json!({}));
         shown.push((answer["held"].clone(), picture));
     }
-    let magenta: Vec<Vec<bool>> = shown
+    let orange: Vec<Vec<bool>> = shown
         .iter()
-        .map(|(_, (_, _, px))| px.as_chunks::<4>().0.iter().map(is_magenta).collect())
+        .map(|(_, (_, _, px))| px.as_chunks::<4>().0.iter().map(is_orange).collect())
         .collect();
-    let whole = magenta[1].iter().filter(|m| **m).count();
+    let whole = orange[1].iter().filter(|m| **m).count();
     // A pixel on the weapon's outline is blended with what is behind it, the slab in one
     // picture and the sky in the other: what lies inside the outline is the weapon's alone.
     let (w, h) = SLAB_SHOT;
     let inside = |i: usize| {
         let (x, y) = (i % w, i / w);
         (y.saturating_sub(1)..=(y + 1).min(h - 1))
-            .all(|y| (x.saturating_sub(1)..=(x + 1).min(w - 1)).all(|x| magenta[1][y * w + x]))
+            .all(|y| (x.saturating_sub(1)..=(x + 1).min(w - 1)).all(|x| orange[1][y * w + x]))
     };
-    let beyond = (0..w * h).filter(|i| inside(*i) && !magenta[0][*i]).count();
+    let beyond = (0..w * h).filter(|i| inside(*i) && !orange[0][*i]).count();
     println!("the weapon covers {whole} pixels, {beyond} of them beyond the slab's face");
     assert!(whole > 1500, "the weapon is in the picture: {whole}");
     assert_eq!(beyond, 0, "of the weapon's {whole} pixels");

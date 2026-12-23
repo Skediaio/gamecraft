@@ -3217,6 +3217,9 @@ pub struct WorldRenderer {
     /// the first time a part of it is loose, freed with the scene at the next build
     /// ([`Self::place_loose`]).
     loose_items: Vec<NodeItem>,
+    /// The nodes that came loose of a model that was resident without them as parts of their
+    /// own ([`Self::bring_part`]), as `held_separable` lists them.
+    loose_separable: Vec<(String, Vec<String>)>,
     /// The clock of the picture before, for how far a character's clips ran.
     last_time_s: Option<f64>,
     /// The moon of the last environment set ([`light::moon_light`]): `None` below the horizon.
@@ -3977,6 +3980,7 @@ impl WorldRenderer {
             loose: Vec::new(),
             out: BTreeMap::new(),
             loose_items: Vec::new(),
+            loose_separable: Vec::new(),
             held_frame: None,
             view_eye: DVec3::ZERO,
             handovers: BTreeMap::new(),
@@ -4049,6 +4053,8 @@ impl WorldRenderer {
         // the world without them (borrowed as it is when no item sits in a slot), with the
         // item a character holds mounted on its hand ([`crate::held_item`]).
         self.held_separable = crate::held_item::separable(world);
+        self.held_separable
+            .extend(self.loose_separable.iter().cloned());
         let mounted = &*crate::held_item::mounted(world, world.without_stowed());
         // What differs from the last synced world, listed without visiting the entities the two
         // share: in a normal frame the characters that moved. `None` when every entity has to
@@ -4322,6 +4328,7 @@ impl WorldRenderer {
     /// next [`WorldRenderer::sync`] looks at everything again and rebuilds the scene.
     pub fn release_world(&mut self) {
         self.last_world = None;
+        self.loose_separable.clear();
         self.light_spots = None;
         self.lamps.clear();
         self.lamp_look = None;
@@ -8671,9 +8678,15 @@ impl WorldRenderer {
                 .loose_items
                 .iter()
                 .any(|i| &i.asset == asset && &i.node == node);
-            if !made && let Some(item) = self.node_item(asset, node) {
-                self.loose_items.push(item);
+            if made {
+                continue;
             }
+            let mut item = self.node_item(asset, node);
+            if item.is_none() {
+                self.bring_part(asset, node);
+                item = self.node_item(asset, node);
+            }
+            self.loose_items.extend(item);
         }
         for ((asset, node), frames) in groups {
             let Some(item) = self
@@ -8683,7 +8696,14 @@ impl WorldRenderer {
             else {
                 continue;
             };
-            let from_node = item.from_node;
+            // A part's pose is a place and a turn: what its node is scaled by is put back, as
+            // `from_node` takes it out.
+            let (scale, _, _) = item.axes.to_scale_rotation_translation();
+            let from_node = if scale.abs_diff_eq(DVec3::ONE, 1e-5) {
+                item.from_node
+            } else {
+                DMat4::from_scale(scale) * item.from_node
+            };
             let instances: Vec<Mat4> = frames
                 .iter()
                 .map(|frame| (*frame * from_node).as_mat4())
@@ -8691,6 +8711,48 @@ impl WorldRenderer {
             if item.instances != instances {
                 self.renderer.set_instances(item.item, &instances);
                 item.instances = instances;
+            }
+        }
+    }
+
+    /// Has the model `asset` resident with its node `node` as a part of its own, for a loose
+    /// part of it that [`Self::node_item`] cannot draw yet. A round's case is a model no entity shows. The build of a scene that names
+    /// the round uploads it ([`upload_missing`]); one the scene does not name (the round is in a
+    /// stowed magazine, or its catalog came later) is uploaded here, once, when its first case
+    /// flies. A model that is drawn already, whole, is read again with the node apart by the
+    /// next sync, which builds the scene for it once.
+    fn bring_part(&mut self, asset: &str, node: &str) {
+        match self.models.get(asset) {
+            Some(Ok(m)) if !m.separable.iter().any(|n| n == node) => {
+                let part = (asset.to_string(), vec![node.to_string()]);
+                if !self.loose_separable.contains(&part) {
+                    self.loose_separable.push(part);
+                    self.synced = None;
+                }
+            }
+            Some(_) => {}
+            None => {
+                let mut parts = self
+                    .last_world
+                    .as_ref()
+                    .and_then(|world| separable_of(world, &self.held_separable).remove(asset))
+                    .unwrap_or_default();
+                if !parts.iter().any(|n| n == node) {
+                    parts.push(node.to_string());
+                }
+                let made = upload_model(
+                    &mut self.renderer,
+                    asset,
+                    &self.asset_files,
+                    &mut self.model_textures,
+                    &parts,
+                    &self.models_ahead,
+                );
+                self.models_ahead.models.remove(asset);
+                if made.is_ok() {
+                    self.model_uploads += 1;
+                }
+                self.models.insert(asset.to_string(), made);
             }
         }
     }
@@ -10503,6 +10565,10 @@ fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<Strin
             top_round(&mut out, asset);
         }
     }
+    // A round's own case comes loose of its own model.
+    for (asset, nodes) in round_cases(world) {
+        out.entry(asset).or_default().extend(nodes);
+    }
     // The nodes a reload by hand moves, where the file has them: the magazine's and the
     // charging handle's ([`crate::reload`]), for a weapon without a clip for it.
     for nodes in out.values_mut() {
@@ -10629,14 +10695,29 @@ fn missing_room(
     room
 }
 
+/// The models of the spent cases of the rounds `world`'s entities fire and hold
+/// ([`gamecraft_world::named::visit_cases`]), each with the nodes that come loose of it.
+fn round_cases(world: &World) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for component in world.entities().flat_map(|e| &e.components) {
+        gamecraft_world::named::visit_cases(world, component, &mut |_, case, ejected| {
+            let nodes = out.entry(case.asset.clone()).or_default();
+            nodes.extend(case.node.as_deref().or(ejected).map(str::to_string));
+        });
+    }
+    out
+}
+
 /// Uploads every model the world shows that is not resident yet (one upload per asset, and
 /// again after its files change), its images as shared textures of `textures`, and builds how
 /// each is drawn with the nodes hidden by the mounts on it ([`ResidentModel::shown`]), once per
 /// set of names. A model with `visible: false` is not shown: its asset is uploaded by the
-/// rebuild that shows it. Before the first upload, the room of all of them is asked for once
-/// ([`missing_room`]; VisionCraft's `Renderer::reserve_meshes`), so that no arena of the
-/// renderer grows by copy while a world opens; `reserved` tells what was asked for. Returns a
-/// sentence for each set of nodes that could not be hidden (they are drawn then).
+/// rebuild that shows it. The cases of the rounds the world names ([`round_cases`]) go with
+/// them, though no entity shows one: a shot throws it at once. Before the first upload, the
+/// room of all of them is asked for once ([`missing_room`]; VisionCraft's
+/// `Renderer::reserve_meshes`), so that no arena of the renderer grows by copy while a world
+/// opens; `reserved` tells what was asked for. Returns a sentence for each set of nodes that
+/// could not be hidden (they are drawn then).
 // The held items' nodes are one more input of the uploads, beside the world they are not in.
 #[allow(clippy::too_many_arguments)]
 fn upload_missing(
@@ -10686,6 +10767,9 @@ fn upload_missing(
                 }
             }
         }
+    }
+    for asset in round_cases(world).into_keys() {
+        wanted.entry(asset).or_default().insert(Vec::new());
     }
     let separable = separable_of(world, held);
     let mut problems = Vec::new();

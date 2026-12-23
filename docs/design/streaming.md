@@ -525,7 +525,9 @@ window did both on the frame that first showed it. Now its frames do neither.
   list: each file by where it lies (`AssetWant`), in the order of the hand-over, with the
   asset it belongs to; nothing is read. After the first list only the entities that changed
   since the last one are looked at (`Host::asset_looks` counts them: one character that walked
-  is one look). What an entity names is said in one place, `gamecraft_world::named::visit_named`,
+  is one look); all of them once when a sheet, a round or a marking kind of the catalogs
+  changed, as an entity that did not change then names another file
+  (`gamecraft_world::named::Looks`). What an entity names is said in one place, `gamecraft_world::named::visit_named`,
   for that look, the look over the whole world, the prefabs, an export and `asset.list` alike:
   models, mounts, gear, weapon slots with their mounts, the cases of the rounds a launcher or a
   magazine names, decals, a road's material, wall and markings, sheets, icons and a vehicle's
@@ -567,10 +569,20 @@ window did both on the frame that first showed it. Now its frames do neither.
   ahead made from other bytes, or before its file was there, is not used
   (`apps/gamecraft`: `asset_reader`, `tests`, `offscreen`; `gamecraft-render`: `models`).
 
+- **A page fetches what comes late** (2026-12-23). It loads what its world names, its prefabs'
+  included, before its first frame. From then on each frame looks at the world as the native
+  window does (`Looks`), asks for every file named for the first time (`apps/gamecraft`,
+  `late`), and takes what has arrived, ask by ask in the order asked (`InOrder`): it neither
+  fetches nor waits. A file that cannot be had is told once on the console and not asked for
+  again; the stand-in stays. **What came late is for the picture alone**: the simulation gets
+  no bounds, collision parts or sockets of it, as the moment it arrives depends on the network
+  and a run must not (rule 3). A native host measures its pack when it opens; for a page to
+  know as much, an export has to write the measurements beside the world *(planned)*.
+
 Not done here: a model's images are decoded by the build that uploads it, and a model with
 nodes left out or with parts apart is read by its build (the thread does not know them); the
-browser fetches every file before its first frame, as before, so no frame of a page reads a
-file but nothing arrives while it draws either; and the cells' own files of a project opened
+files a page fetches while it runs are read as models by the frame that uploads them, as it has
+no thread; and the cells' own files of a project opened
 with `near` are still read by the first command that needs the rest.
 
 ## Step 2 *(planned)*

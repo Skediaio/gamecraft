@@ -23,6 +23,18 @@ than the list of the look over the world. It was the second time (attachments we
   cases, walls, markings) the first look and an export did not have either.
 - **The look over the changes stays**: one character that walked is one entity looked at, counted
   by `Host::asset_looks`.
+- **Which entities to look at is said once too** (`named::Looks`), for the host and for a page:
+  what changed, and all of them once when the sheets, the rounds or the marking kinds did, since
+  an entity then names another file without having changed.
+- **The licence check of a font's image asks there as well** (`check_font_uses`), so a weapon
+  slot's views, a road's wall and markings, a sheet and an item's icon are checked; each named
+  file comes with the field that names it, for the sentence. Only a held view's `font` may be
+  one.
+- **A round's own case is uploaded with the scene that names the round**, though no entity shows
+  it, and otherwise at its first shot.
+- **A page fetches late files for the picture only.** Giving the running simulation their
+  measurements when they arrive would make a run depend on the network. The way to give a page
+  what a native host knows is to export the measurements with the world: planned, not built.
 
 ### 2026-12-23: A picture settles the held weapon by the window's rule, a rest is a stance, and shares stop at a tenth
 

@@ -60,58 +60,15 @@ where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, String>>,
 {
-    let mut out = Loaded::default();
-    // Each model's bytes and the files it refers to, by asset.
-    let mut models: BTreeMap<String, (Vec<u8>, Vec<String>)> = BTreeMap::new();
-    for asset in &assets {
-        let got = match fetch(asset.clone()).await {
-            Ok(bytes) => match fetch_plan(asset, &bytes) {
-                Ok(files) => Some((bytes, files)),
-                Err(why) => {
-                    out.failed.push((asset.clone(), why));
-                    None
-                }
-            },
-            Err(why) => {
-                out.failed.push((asset.clone(), why));
-                None
-            }
-        };
-        if let Some(got) = got {
-            models.insert(asset.clone(), got);
-        }
-    }
-    // Every file the models refer to, fetched once however many models use it.
-    let wanted: BTreeSet<String> = models
-        .values()
-        .flat_map(|(_, files)| files.iter().cloned())
-        .collect();
-    let mut fetched: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut unfetched: BTreeMap<String, String> = BTreeMap::new();
-    for path in wanted {
-        match fetch(path.clone()).await {
-            Ok(bytes) => {
-                fetched.insert(path, bytes);
-            }
-            Err(why) => {
-                unfetched.insert(path, why);
-            }
-        }
-    }
+    let (models, failed) = fetch_models(assets, &mut fetch).await;
+    let mut out = Loaded {
+        failed,
+        ..Loaded::default()
+    };
+    let FetchedModels { models, files } = models;
     let mut used: BTreeSet<String> = BTreeSet::new();
-    for (asset, (bytes, files)) in models {
-        // The first of its files that could not be had names why it is left out.
-        if let Some((path, why)) = files
-            .iter()
-            .find_map(|path| unfetched.get(path).map(|why| (path, why)))
-        {
-            out.failed.push((
-                asset,
-                format!("its file `{path}` could not be fetched: {why}"),
-            ));
-            continue;
-        }
-        match measure(&asset, &bytes, &fetched) {
+    for (asset, (bytes, refers)) in models {
+        match measure(&asset, &bytes, &files) {
             Ok(summary) => {
                 out.bounds.insert(asset.clone(), summary.bounds);
                 out.materials
@@ -151,15 +108,96 @@ where
                         })
                         .collect(),
                 );
-                used.extend(files);
+                used.extend(refers);
                 out.files.push((asset, bytes));
             }
             Err(why) => out.failed.push((asset, why)),
         }
     }
     out.files
-        .extend(fetched.into_iter().filter(|(path, _)| used.contains(path)));
+        .extend(files.into_iter().filter(|(path, _)| used.contains(path)));
     out
+}
+
+/// Models fetched with the files they refer to ([`fetch_models`]).
+#[derive(Debug, Default)]
+pub struct FetchedModels {
+    /// Each model's bytes and the files it refers to, by asset: every one of them was had.
+    models: BTreeMap<String, (Vec<u8>, Vec<String>)>,
+    /// The files they refer to, by path, each once.
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl FetchedModels {
+    /// The files to hand to the renderer: each model, then each file they refer to.
+    pub fn into_files(self) -> Vec<(String, Vec<u8>)> {
+        self.models
+            .into_iter()
+            .map(|(asset, (bytes, _))| (asset, bytes))
+            .chain(self.files)
+            .collect()
+    }
+}
+
+/// Fetches the models `assets` and the files they refer to, each file once however many models
+/// use it, and why a model could not be had: one whose file, buffer or texture cannot be
+/// fetched is left out, with a sentence that names the file.
+pub async fn fetch_models<F, Fut>(
+    assets: BTreeSet<String>,
+    fetch: &mut F,
+) -> (FetchedModels, Vec<(String, String)>)
+where
+    F: FnMut(String) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    let mut out = FetchedModels::default();
+    let mut failed = Vec::new();
+    let mut models: BTreeMap<String, (Vec<u8>, Vec<String>)> = BTreeMap::new();
+    for asset in assets {
+        let got = match fetch(asset.clone()).await {
+            Ok(bytes) => fetch_plan(&asset, &bytes).map(|files| (bytes, files)),
+            Err(why) => Err(why),
+        };
+        match got {
+            Ok(got) => {
+                models.insert(asset, got);
+            }
+            Err(why) => failed.push((asset, why)),
+        }
+    }
+    let wanted: BTreeSet<String> = models
+        .values()
+        .flat_map(|(_, files)| files.iter().cloned())
+        .collect();
+    let mut unfetched: BTreeMap<String, String> = BTreeMap::new();
+    for path in wanted {
+        match fetch(path.clone()).await {
+            Ok(bytes) => {
+                out.files.insert(path, bytes);
+            }
+            Err(why) => {
+                unfetched.insert(path, why);
+            }
+        }
+    }
+    for (asset, (bytes, files)) in models {
+        // The first of its files that could not be had names why it is left out.
+        match files
+            .iter()
+            .find_map(|path| unfetched.get(path).map(|why| (path, why)))
+        {
+            Some((path, why)) => failed.push((
+                asset,
+                format!("its file `{path}` could not be fetched: {why}"),
+            )),
+            None => {
+                out.models.insert(asset, (bytes, files));
+            }
+        }
+    }
+    let used: BTreeSet<&String> = out.models.values().flat_map(|(_, files)| files).collect();
+    out.files.retain(|path, _| used.contains(path));
+    (out, failed)
 }
 
 /// The files to fetch beside the model `asset`, whose bytes are `model`: those its glTF

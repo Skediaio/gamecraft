@@ -605,6 +605,12 @@ pub struct Game {
     shots: Vec<WeaponShot>,
     /// Asset files waiting for the view ([`Game::take_assets`]): what the browser fetched.
     assets: Vec<(String, Vec<u8>)>,
+    /// What the page fetches while it runs, and what came of it; `None` for a page that has no
+    /// assets to fetch.
+    #[cfg(target_arch = "wasm32")]
+    late: Option<crate::late::LateFiles>,
+    #[cfg(target_arch = "wasm32")]
+    arrived: crate::web::Arrived,
     /// How many frames read a file of the project themselves ([`Game::poll_assets`]): a count
     /// of work, zero while the reader's threads do the reading.
     frames_reading: u64,
@@ -1091,6 +1097,10 @@ impl Game {
                 Zones::none(gamecraft_world::ENVIRONMENT_DEFAULT),
             ),
             assets: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            late: None,
+            #[cfg(target_arch = "wasm32")]
+            arrived: crate::web::Arrived::default(),
             frames_reading: 0,
             #[cfg(not(target_arch = "wasm32"))]
             reader: crate::asset_reader::AssetReader::new(
@@ -1259,7 +1269,7 @@ impl Game {
             files
         }
         #[cfg(target_arch = "wasm32")]
-        std::mem::take(&mut self.assets)
+        self.fetched_assets()
     }
 
     /// The asset files that are ready for the view at a live frame: those handed over, and
@@ -1282,7 +1292,35 @@ impl Game {
             files
         }
         #[cfg(target_arch = "wasm32")]
-        std::mem::take(&mut self.assets)
+        self.fetched_assets()
+    }
+
+    /// Has the page fetch what the world comes to name while it runs ([`crate::late`]).
+    #[cfg(target_arch = "wasm32")]
+    pub fn fetch_late_files(&mut self, late: Option<crate::late::LateFiles>) {
+        self.late = late;
+    }
+
+    /// The files handed over, and those of the running page that arrived; what the world came
+    /// to name since the last frame is asked for. It never waits.
+    #[cfg(target_arch = "wasm32")]
+    fn fetched_assets(&mut self) -> Vec<(String, Vec<u8>)> {
+        let mut files = std::mem::take(&mut self.assets);
+        let Some(late) = &mut self.late else {
+            return files;
+        };
+        if let Some((number, wanted)) = late.ask(self.host.session().current_world()) {
+            crate::web::fetch_late(number, wanted, self.arrived.clone());
+        }
+        for (number, fetched) in self.arrived.take() {
+            late.arrive(number, fetched);
+        }
+        let ready = late.ready();
+        for (path, why) in ready.failed {
+            crate::web::console(&format!("The asset {path} is not loaded: {why}"));
+        }
+        files.extend(ready.files);
+        files
     }
 
     /// Asks the reader for what the host wants handed over now, one batch of a job per asset.
@@ -1341,12 +1379,12 @@ impl Game {
     }
 
     /// How many files the reader was asked for and the view has not been given yet: the
-    /// models still on their way (always zero in the browser).
+    /// models still on their way (in the browser: how many asks of a frame are).
     pub fn assets_on_their_way(&self) -> u64 {
         #[cfg(not(target_arch = "wasm32"))]
         return self.reader.outstanding();
         #[cfg(target_arch = "wasm32")]
-        0
+        self.late.as_ref().map_or(0, |late| late.on_their_way())
     }
 
     /// The host the window drives: its session, its controls and its files.

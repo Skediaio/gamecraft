@@ -2746,6 +2746,61 @@ fn a_prefab_s_weapon_is_handed_over_before_it_is_spawned_while_playing() {
     assert!(files_of_a_picture(&mut h, &given).is_empty());
 }
 
+/// A round or a marking kind the catalogs change names its file while no entity changed: the
+/// next picture has it.
+#[test]
+fn a_catalog_that_changes_hands_over_what_its_users_name_now() {
+    for playing in [false, true] {
+        let (_dir, mut h, given) = late_project("late-catalogs");
+        ok(
+            &mut h,
+            "entity.add",
+            json!({"name": "Armed", "position": [0, 0, 4], "components": [
+                {"type": "model", "asset": "models/rifle.glb"},
+                {"type": "launcher", "ammo": "blank"}]}),
+        );
+        ok(
+            &mut h,
+            "entity.add",
+            json!({"name": "Street", "position": [0, 0, 0], "components": [
+                {"type": "road", "points": [[0, 0], [10, 0]], "markings": [{"kind": "arrow"}]}]}),
+        );
+        if playing {
+            ok(&mut h, "sim.start", json!({}));
+        }
+        let first = files_of_a_picture(&mut h, &given);
+        assert!(first.contains("models/case.glb"), "{first:?}");
+        assert!(first.contains("images/arrow.png"), "{first:?}");
+        h.session_mut()
+            .set_ammo_catalog(blanks_with("models/case2.glb"));
+        assert_eq!(
+            files_of_a_picture(&mut h, &given),
+            BTreeSet::from(["models/case2.glb".to_string()]),
+            "a round, playing: {playing}"
+        );
+        h.session_mut()
+            .set_marking_catalog(arrows_with("images/wall.png"));
+        assert_eq!(
+            files_of_a_picture(&mut h, &given),
+            BTreeSet::from(["images/wall.png".to_string()]),
+            "a marking, playing: {playing}"
+        );
+    }
+}
+
+/// An ammunition catalog of a blank whose case is `asset`.
+fn blanks_with(asset: &str) -> Vec<gamecraft_world::Ammo> {
+    let blank = json!({"id": "blank", "name": "Blank", "calibre": "standard", "fires": "blank",
+                       "case": {"asset": asset}});
+    vec![serde_json::from_value(blank).unwrap()]
+}
+
+/// A catalog of a marking kind `arrow` drawn with `image`.
+fn arrows_with(image: &str) -> Vec<gamecraft_world::MarkingKind> {
+    let arrow = json!({"id": "arrow", "image": image, "width_m": 0.5});
+    vec![serde_json::from_value(arrow).unwrap()]
+}
+
 /// What the look over the changes is for: a frame in which one character walked looks at that
 /// character alone, however many entities stand in the world.
 #[test]
@@ -2784,4 +2839,14 @@ fn a_picture_looks_at_the_entities_that_changed_only() {
         json!({"id": "Rock 7", "component": {"type": "model", "asset": "models/spawned.glb"}}),
     );
     assert_eq!(looks(&mut h), 1, "the rock that got a model");
+    // A catalog that changed may name a file for any entity: every one, once.
+    h.session_mut()
+        .set_ammo_catalog(blanks_with("models/spawned.glb"));
+    assert_eq!(looks(&mut h), 201, "the rounds changed");
+    assert_eq!(looks(&mut h), 0, "and are looked after");
+    h.session_mut()
+        .set_marking_catalog(arrows_with("images/wall.png"));
+    assert_eq!(looks(&mut h), 201, "the markings changed");
+    ok(&mut h, "sim.step", json!({"ticks": 1}));
+    assert_eq!(looks(&mut h), 1, "the one who walks, again");
 }

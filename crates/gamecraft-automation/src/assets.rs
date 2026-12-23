@@ -36,8 +36,8 @@ use gamecraft_world::held::LENS_MAGNIFICATION_MIN;
 use gamecraft_world::held::Lens;
 use gamecraft_world::named::{Named, visit_named};
 use gamecraft_world::{
-    Component, Entity, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, ModelCollider,
-    ModelHulls, ModelMeshes, Socket, World, is_image_path, is_model_path,
+    Component, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, ModelCollider, ModelHulls,
+    ModelMeshes, Socket, World, is_image_path, is_model_path,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -675,10 +675,10 @@ pub(crate) fn layer_images(world: &World) -> BTreeMap<String, Vec<String>> {
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
     for e in world.entities() {
-        visit_named(world, &e.components, &mut |named, path| {
+        visit_named(world, &e.components, &mut |file| {
             // An item's icon is the inventory screen's, not shown by the entity.
-            if named != Named::Icon {
-                count(&mut out, inside(named, path), e.id);
+            if file.kind != Named::Icon {
+                count(&mut out, file.inside(), e.id);
             }
         });
     }
@@ -688,35 +688,15 @@ fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     out
 }
 
-/// The path of a named file inside `assets/`, as the catalog lists it: a sound is named with
-/// the folder in front.
-fn inside(named: Named, path: &str) -> &str {
-    match named {
-        Named::Sound => path.strip_prefix("assets/").unwrap_or(path),
-        Named::Model | Named::Image | Named::Icon => path,
-    }
-}
-
-/// Every file an entity names that a renderer is handed, into `out`: what both looks of
-/// [`Host::wanted_assets`] take from it, the whole one and the one over what changed.
-fn wanted_of(world: &World, entity: &Entity, out: &mut BTreeSet<String>) {
-    visit_named(world, &entity.components, &mut |named, path| {
-        let path = inside(named, path);
-        if !out.contains(path) {
-            out.insert(path.to_string());
-        }
-    });
-}
-
 /// Levels of prefabs inside prefabs whose assets are handed over.
 const PREFAB_ASSET_NESTING: usize = 4;
 
 /// What the components of a prefab (its own, a child's) show, into `out`: all they name but
 /// the sounds, which a picture of it does not play.
 fn take(world: &World, components: &[Component], out: &mut BTreeSet<String>) {
-    visit_named(world, components, &mut |named, path| {
-        if named != Named::Sound {
-            out.insert(path.to_string());
+    visit_named(world, components, &mut |file| {
+        if file.kind != Named::Sound {
+            out.insert(file.path.to_string());
         }
     });
 }
@@ -1216,8 +1196,9 @@ impl Host {
     /// Nothing without an open project or a world file's pack.
     ///
     /// After the first hand-over only the entities that changed since the last one are
-    /// looked at, each for everything it names ([`gamecraft_world::named::visit_named`], the
-    /// one place that says what that is, for the whole look and for this one). A model that
+    /// looked at ([`gamecraft_world::named::Looks`]), each for everything it names
+    /// ([`gamecraft_world::named::visit_named`]), and all of them once when a sheet, a round
+    /// or a marking kind changed. A model that
     /// only an attachment or a weapon slot names is handed over by nobody else, so one that
     /// comes after a picture gets its file at the next picture. (Twice the look over what
     /// changed knew less than the whole one: on showcase.8 it had not the attachments' models,
@@ -1233,7 +1214,7 @@ impl Host {
     /// How many entities [`Host::wanted_assets`] has looked at for the files they name since
     /// the host was made: a count of work, for a test that a frame looks at what changed only.
     pub fn asset_looks(&self) -> u64 {
-        self.asset_looks
+        self.looks.count()
     }
 
     /// What [`Host::hand_over_assets`] would hand over now, listed and not read: each file by
@@ -1247,41 +1228,18 @@ impl Host {
         let world = self.session.current_world();
         // Only what changed since the last hand-over can name a model not handed over yet: a
         // frame in which one character walked looks at that character, not at every entity.
-        let sheets_changed = self
-            .handed
-            .as_ref()
-            .is_some_and(|before| before.sheets != world.sheets);
-        let changed = self
-            .handed
-            .as_ref()
-            .and_then(|before| world.changed_entities_since(before))
-            .filter(|_| !sheets_changed);
-        // Everything: the first hand-over, one that cannot list what changed, or a sheet that
-        // came or got another image (it names an image no changed entity shows). Either way
-        // what an entity names is `wanted_of`'s to say.
-        let whole = changed.is_none();
-        let entities: Vec<&Entity> = match changed {
-            Some(changed) => changed
-                .into_iter()
-                .filter_map(|id| world.entity(id))
-                .collect(),
-            None => world.entities().collect(),
-        };
+        let look = self.looks.look(world);
         let mut assets = BTreeSet::new();
-        for entity in &entities {
-            wanted_of(world, entity, &mut assets);
-        }
+        look.visit(&mut |file| {
+            if !assets.contains(file.inside()) {
+                assets.insert(file.inside().to_string());
+            }
+        });
         // The terrain's layers are no entity: when they changed, their images go with the rest.
-        let layers_before = self
-            .handed
-            .as_ref()
-            .and_then(|before| before.terrain.as_ref().map(|t| &t.layers));
-        if whole || world.terrain.as_ref().map(|t| &t.layers) != layers_before {
+        if look.whole || look.layers {
             assets.extend(layer_images(world).into_keys());
         }
         let mut wanted: Vec<String> = assets.into_iter().collect();
-        self.asset_looks = self.asset_looks.saturating_add(entities.len() as u64);
-        self.handed = Some(world.clone());
         // The map sheets' images, whenever the project declares sheets (`docs/design/map.md`):
         // handed over once, like a model's files.
         // What the prefabs show, placed or not: a picture of one alone (`prefab.picture`,
@@ -2011,7 +1969,7 @@ impl Host {
             },
         );
         self.provided.remove(to);
-        self.handed = None;
+        self.looks.forget();
         let all = bounds(&self.assets);
         self.session.set_model_bounds(all);
         self.session.set_model_parts(
