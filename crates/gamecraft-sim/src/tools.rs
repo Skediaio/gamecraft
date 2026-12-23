@@ -204,6 +204,13 @@ pub const TOOL_DUMP_STRIP_M: f64 = 1.0;
 /// slope that way passes its angle of repose: half a second, as a bucket's dump.
 pub const TOOL_SPILL_TICKS: f64 = 30.0;
 
+/// Over how long the push on a load is read, seconds: loose soil slides only while it is
+/// pushed past its friction, so one tick's jolt (a wheel that touches down takes half a metre
+/// per second from the body in a tick, some 3 g) moves it a centimetre or two and lets
+/// nothing go, while a steady push is read as it is a few ticks later. An estimate: a block
+/// under one g on ground of 35 degrees slides that far in about as long.
+pub const TOOL_PRESS_S: f64 = 0.1;
+
 /// How much further than its foot a heap the slump passes stands from what it must stay
 /// clear of, metres: the pass flattens a heap a cell or two wide at its foot, and the load
 /// is poured that much further out, so none of it comes to lie under the body that dropped
@@ -306,10 +313,10 @@ pub(crate) struct Kept {
     /// What the heap above the walls lets go each tick while it spills, cubic metres; `None`
     /// while it spills nothing.
     pub spilling: Option<f64>,
-    /// The body's velocity at the end of the step before the last one, metres per second:
-    /// what it changed by over a step is its acceleration, the push on its load. Not hashed:
-    /// it follows from the steps.
-    pub last_velocity: Option<[f64; 3]>,
+    /// The velocity the body's load has come up to, metres per second: it follows the body's
+    /// own over [`TOOL_PRESS_S`], and what it lacks is the push on the load. Not hashed: it
+    /// follows from the steps.
+    pub load_velocity: Option<[f64; 3]>,
     /// The last tick's readings.
     pub read: Option<ToolRead>,
 }
@@ -360,18 +367,20 @@ impl Kept {
             dumping: None,
             received: 0.0,
             spilling: None,
-            last_velocity: None,
+            load_velocity: None,
             read: None,
         }
     }
 
-    /// The body's horizontal acceleration over the last step, metres per second squared,
-    /// from the velocity it had at the end of the step before: none before the first step.
-    fn acceleration(&self, velocity: &Velocity) -> [f64; 3] {
-        self.last_velocity.map_or([0.0; 3], |was| {
-            let change = sub(velocity.linear, was);
-            [change[0] / DT, 0.0, change[2] / DT]
-        })
+    /// The horizontal push on the load of a body that now moves at `velocity`, metres per
+    /// second squared: the body's acceleration as its load feels it, over [`TOOL_PRESS_S`]
+    /// (a first-order lag, exact for a steady acceleration). None before the first step.
+    fn press_push(&mut self, velocity: &Velocity) -> [f64; 3] {
+        let now = velocity.linear;
+        let was = self.load_velocity.unwrap_or(now);
+        let push = scale(sub(now, was), 1.0 / TOOL_PRESS_S);
+        self.load_velocity = Some(add(was, scale(push, DT)));
+        [push[0], 0.0, push[2]]
     }
 }
 
@@ -627,9 +636,8 @@ impl Sim {
                 // way the body was drawn, -z.
                 let facing = unit(xz_flat(sub(middle, pose.position)))
                     .or_else(|| unit(xz_flat(rotate(turn, [0.0, 0.0, -1.0]))));
-                let press =
-                    facing.map(|facing| press_of(turn, kept.acceleration(&velocity), facing));
-                kept.last_velocity = Some(velocity.linear);
+                let push = kept.press_push(&velocity);
+                let press = facing.map(|facing| press_of(turn, push, facing));
                 // The tail is the low side: it stands below the body's base, as a bed hinged
                 // at its tail does once its front rises. Tipped the other way, the tip angle
                 // lets nothing go; the soil's slope may.
@@ -797,8 +805,8 @@ impl Sim {
             let (struck, wall_m) = self.struck_of(id, &tool);
             let facing = unit(xz_flat(sub(middle, pose.position)))
                 .or_else(|| unit(xz_flat(rotate(turn, [0.0, 0.0, -1.0]))));
-            let press = facing.map(|facing| press_of(turn, kept.acceleration(&velocity), facing));
-            kept.last_velocity = Some(velocity.linear);
+            let push = kept.press_push(&velocity);
+            let press = facing.map(|facing| press_of(turn, push, facing));
             // Whether the tool has room for more: a full one digs no more (the face before
             // it is left; what its edge and body make room for is pushed on before it).
             let room = tool.capacity_m3.unwrap_or(f64::INFINITY) - load_now > 1e-9;

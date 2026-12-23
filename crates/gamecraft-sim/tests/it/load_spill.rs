@@ -687,6 +687,45 @@ fn a_brake_of_one_g_with_a_heaped_load_spills_it_over_the_front_or_the_tail_by_g
 }
 
 #[test]
+fn one_ticks_jolt_toward_the_tail_lets_no_load_go() {
+    // A laden bed that comes up to speed in a tick or two and rolls on: more than one g
+    // toward its tail, where friction holds two thirds of one, but over no longer than that,
+    // as when a truck's tyres touch down. A load that friction holds slides a centimetre or
+    // two in that time: none of it leaves.
+    const LOAD: f64 = 1.0;
+    let mut world = sand_world(Soil::SAND.repose_deg);
+    let bed = body_in(
+        &mut world,
+        "Bed",
+        [0.0, 2.0, 0.0],
+        BodySpec {
+            load: Some(SoilLoad::new(LOAD, "sand", None)),
+            capacity_m3: LOAD,
+            hinge: Some(slider([0.0, 0.0, -1.0], 0.35, 30.0)),
+            ..BodySpec::default()
+        },
+    );
+    world.validate().unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    sim.set_actuator_targets(bed, BTreeMap::from([(bed, 10.0)]))
+        .unwrap();
+    let mut z = sim.world().entity(bed).unwrap().position[2];
+    let mut speed = 0.0;
+    let mut jolt: f64 = 0.0;
+    for tick in 1..=60 {
+        sim.step(1);
+        let now = sim.world().entity(bed).unwrap().position[2];
+        let moves = (now - z) * 60.0;
+        jolt = jolt.max((moves - speed).abs() * 60.0);
+        (z, speed) = (now, moves);
+        assert_eq!(load_of(&sim, bed), LOAD, "tick {tick}: the load stays");
+    }
+    assert!(jolt > GRAVITY_MPS2, "a jolt of {jolt} m/s2");
+    assert!(sim.world().soil.is_none(), "nothing reached the ground");
+}
+
+#[test]
 fn a_tipped_load_lands_as_a_heap_at_repose_taller_than_the_strip_it_was() {
     // A body of 1.2 m³ of sand (a repose of 34), hinged to the world at its tail and tipped
     // by its actuator to 50. Past the soil's slope its load leaves through the tail over a

@@ -717,8 +717,9 @@ box, on the ground's plane, is the footprint soil can land in.
   through. (Since 2026-12-21; before, a body was a plate with a capacity.)
 - **Pressing and spilling** (since 2026-12-21, *loadspill*). The load is loose soil in a
   box that tilts and accelerates. In the body's own frame it lies under an effective gravity:
-  gravity less the body's horizontal acceleration (the body's velocity's change over the
-  tick, `DT`), turned into the body's frame. Its share along the floor over its share across
+  gravity less the body's horizontal acceleration as the load feels it, over a tenth of a
+  second (`TOOL_PRESS_S`: a steady push is read as it is a few ticks later, and one tick's
+  jolt, a laden truck whose tyres touch down, lets nothing go), turned into the body's frame. Its share along the floor over its share across
   it is the **slope** the load lies on: the floor's tilt and the lateral acceleration over
   gravity together (`press_of`: a bed on a slope of 33° and a bed braked at 0.66 g read the
   same). A free surface of loose soil holds while that slope is at most the tangent of its
