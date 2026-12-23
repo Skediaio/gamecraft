@@ -140,7 +140,7 @@ use crate::vehicle_damage::{
     ZoneRead,
 };
 use crate::vehicle_dynamics::{
-    Chassis, ContactPlane, Dynamics, LOCKED_SLIDE_MIN_MPS, Landing, LooseStand, ModelError,
+    Chassis, ContactPlane, Dynamics, LOCKED_SLIDE_MIN_MPS, Landing, LooseStand, ModelError, Place,
     STOP_RATIO, SoftStand, SteeringAsk, TyreAsk, TyreModel, VehicleModel, VehicleTick,
     WheelDynamic, WheelFrame, WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
 };
@@ -153,6 +153,9 @@ const HASH_MARK_DRIVETRAIN: u64 = 0xD81E_7A11_D0A1_FF01;
 const HASH_MARK_STEERING: u64 = 0x57EE_2121_5EE2_0001;
 /// The mark of what a vehicle's wheels keep of soft ground, in the state hash.
 const HASH_MARK_SOFT_GROUND: u64 = 0x50F7_62D0_D15A_1704;
+/// The mark of where a vehicle's held tyres reckon it stands ([`Dynamics::place`]), in the
+/// state hash.
+const HASH_MARK_HELD_TYRES: u64 = 0x8E1D_7B2E_57A7_0001;
 
 /// Solver substeps a tick: the library's default (four solver iterations, each integrating the
 /// positions once), as the physics spike ran them (`docs/design/physics.md`).
@@ -3239,75 +3242,30 @@ pub const ENGINE_REST_RAD_S_A_TICK: f64 = 0.005;
 /// and some.
 pub const VEHICLE_WAKE_REACH_M: f64 = 0.5;
 
-/// A vehicle at rest over a step: its chassis, where the library had it before the step,
-/// and what its wheels kept (how far each spring is compressed, how fast each spins and the
-/// slip each tyre has stored), with why it is held ([`Hold`]).
+/// A vehicle at rest over a step ([`REST_SPEED_MPS`]): its chassis, where the library had it
+/// before the step, and what its wheels kept (how far each spring is compressed, how fast
+/// each spins and the slip each tyre has stored).
 struct Held {
     chassis: RigidBodyHandle,
     pose: LibraryPose,
     wheels: Vec<WheelDynamic>,
-    hold: Hold,
     /// On its parking brake and at rest for as long as the library waits before a body
     /// sleeps ([`parked_long_enough_to_sleep`]).
     rested: bool,
 }
 
-/// Why a vehicle is held where it stood over a step ([`REST_SPEED_MPS`]): at rest, or on its
-/// parking brake and still under a locked tyre's slow creep
-/// (`docs/design/vehicle-dynamics.md`, *The parking brake*; [`parked_hold`]).
-#[derive(Clone, Copy)]
-enum Hold {
-    /// At rest by [`REST_SPEED_MPS`] and [`REST_TURN_RAD_S`], as ever.
-    Rest,
-    /// On its parking brake: held while it goes no faster than `speed_mps` and turns no
-    /// faster than `turn_rad_s`, and nothing that moves touches it ([`pushed`]).
-    Parked { speed_mps: f64, turn_rad_s: f64 },
-}
-
-impl Held {
-    /// Whether the body is still by the hold's rule.
-    fn holds(&self, body: &RigidBody) -> bool {
-        self.hold.holds(body)
-    }
-}
-
-impl Hold {
-    /// Whether the body is still by this rule.
-    fn holds(&self, body: &RigidBody) -> bool {
-        match *self {
-            Hold::Rest => at_rest(body),
-            Hold::Parked {
-                speed_mps,
-                turn_rad_s,
-            } => {
-                squared(body.linvel()) < speed_mps * speed_mps
-                    && squared(body.angvel()) < turn_rad_s * turn_rad_s
-            }
-        }
-    }
-}
-
-/// How a vehicle on its parking brake may be moving, at the start and at the end of a step,
-/// and still be held where it stood: no faster over the ground than a locked tyre's slow
-/// creep ([`LOCKED_SLIDE_MIN_MPS`]), under which its tyres hold as a spring does, and
-/// turning no faster than that at the wheel furthest from its centre
-/// ([`VehicleModel::reach_m`]). Under it nothing gets it going, the reaction of an arm
-/// swinging over it, a push under its tyres' grip: a tyre answers any of those under its
-/// peak with a spring, and the step makes that exact where the tyre's own blend would let
-/// it creep. A slope counts only while its pull is no more than the locked tyres give
-/// ([`tyres_hold`]): over that, the step does not hold the vehicle at any speed, and it
-/// slides on its locked wheels until it comes under its creep again where the ground holds
-/// it. Over the creep the vehicle goes, and is held again where it comes under it.
-fn parked_hold(vehicle: &Vehicle) -> Hold {
+/// Whether a vehicle creeps no faster over the ground than a locked tyre may and still hold
+/// ([`LOCKED_SLIDE_MIN_MPS`]), and turns no faster than that at the wheel furthest from its
+/// centre ([`VehicleModel::reach_m`]).
+fn creeping(vehicle: &Vehicle, body: &RigidBody) -> bool {
     let reach_m = vehicle.model.reach_m();
-    Hold::Parked {
-        speed_mps: LOCKED_SLIDE_MIN_MPS,
-        turn_rad_s: if reach_m.is_finite() && reach_m > 0.0 {
-            LOCKED_SLIDE_MIN_MPS / reach_m
-        } else {
-            0.0
-        },
-    }
+    let turn_rad_s = if reach_m.is_finite() && reach_m > 0.0 {
+        LOCKED_SLIDE_MIN_MPS / reach_m
+    } else {
+        0.0
+    };
+    squared(body.linvel()) < LOCKED_SLIDE_MIN_MPS * LOCKED_SLIDE_MIN_MPS
+        && squared(body.angvel()) < turn_rad_s * turn_rad_s
 }
 
 /// Whether a vehicle its parking brake holds has rested ([`VEHICLE_REST_TICKS`]) and then
@@ -3318,58 +3276,6 @@ fn parked_hold(vehicle: &Vehicle) -> Hold {
 fn parked_long_enough_to_sleep(vehicle: &Vehicle) -> bool {
     let waited = vehicle.rest_ticks.saturating_sub(VEHICLE_REST_TICKS);
     f64::from(waited) * DT >= RigidBodyActivation::default_time_until_sleep()
-}
-
-/// Whether something that moves touches the body `chassis` of a vehicle the physics holds,
-/// other than a body its own joints tie to it: a collider of it has an active contact with a
-/// collider of another body that is dynamic or kinematic and is not joined to it. What
-/// touches a vehicle on its parking brake may push it, so the brake holds it only while
-/// nothing does ([`Physics::step_parked`]); its own parts, a house or an arm on a joint, are
-/// part of it.
-fn pushed(physics: &Physics, chassis: RigidBodyHandle) -> bool {
-    let world = &physics.world;
-    let Some(body) = world.bodies.get(chassis) else {
-        return false;
-    };
-    body.colliders().iter().any(|collider| {
-        world
-            .narrow_phase
-            .contact_pairs_with(*collider)
-            .any(|pair| {
-                if !pair.has_any_active_contact() {
-                    return false;
-                }
-                let other = if pair.collider1 == *collider {
-                    pair.collider2
-                } else {
-                    pair.collider1
-                };
-                let Some(parent) = world.colliders.get(other).and_then(Collider::parent) else {
-                    return false;
-                };
-                parent != chassis
-                    && world
-                        .bodies
-                        .get(parent)
-                        .is_some_and(RigidBody::is_dynamic_or_kinematic)
-                    && !joined(physics, chassis, parent)
-            })
-    })
-}
-
-/// Whether a joint of the world the physics holds ties the bodies `first` and `second`
-/// together.
-fn joined(physics: &Physics, first: RigidBodyHandle, second: RigidBodyHandle) -> bool {
-    physics.joints.values().any(|handle| {
-        physics
-            .world
-            .impulse_joints
-            .get(*handle)
-            .is_some_and(|joint| {
-                (joint.body1() == first && joint.body2() == second)
-                    || (joint.body1() == second && joint.body2() == first)
-            })
-    })
 }
 
 /// Whether `vehicle`, on its parking brake this step, is a vehicle the brake holds: its
@@ -3398,8 +3304,7 @@ struct Footing {
 /// along the ground (Coulomb's rule; `docs/design/vehicle-dynamics.md`, *The parking
 /// brake*): the pull is no more than what they give. `pull`, newtons on the world axes, is
 /// what the step knows works on the vehicle besides the ground and its own wheels: gravity
-/// on it and on all that is jointed to it, what rests on it, and a tool's push held for the
-/// step ([`Physics::push_at`]). The ground is the planes its
+/// on it and on all that is jointed to it, and what rests on it. The ground is the planes its
 /// wheels stand on (`standing`), each by the load its wheel carries; where no wheel carries
 /// anything yet, `up` (the body's own) stands for it. What the tyres give is each wheel's
 /// load times the friction of its tyre where it stands, and a wheel that carries nothing
@@ -3425,27 +3330,20 @@ fn locked_tyres_hold(pull: [f64; 3], standing: &[Footing], up: [f64; 3]) -> bool
     pull_n.is_finite() && hold_n.is_finite() && pull_n <= hold_n
 }
 
-/// Whether the locked tyres of the vehicle `id` hold it where it stands, as its last step
-/// read it ([`locked_tyres_hold`]): the friction of each tyre is the one the wheel model's
-/// curves have on the ground under it ([`GripModel::on_surface`]: the surface's share, the
+/// Whether the locked tyres of `vehicle`, whose chassis is `body`, hold it where it stands,
+/// as its last step read it ([`locked_tyres_hold`]): what pulls it is its weight and what
+/// rests on it, and the friction of each tyre is the one the wheel model's curves have on the ground under it ([`GripModel::on_surface`]: the surface's share, the
 /// rain and a flat tyre included) at the load its wheel gave the ground
 /// ([`WheelTick::normal_force_n`]), and on soft ground no more than the soil's shear
 /// strength ([`WheelTick::soil_friction`]). A band's road wheel has the friction of its band
 /// ([`crate::tracks`]).
-fn tyres_hold(physics: &Physics, id: EntityId, vehicle: &Vehicle) -> bool {
-    let Some(body) = physics.world.bodies.get(vehicle.chassis) else {
-        return false;
-    };
-    let gravity = physics.world.gravity;
+fn tyres_hold(gravity: [f64; 3], body: &RigidBody, vehicle: &Vehicle) -> bool {
     // Its wheels carry the chassis with all that is jointed to it and what rests on it, so
     // the slope pulls all of that too.
-    let mut pull = add(
-        scale([gravity.x, gravity.y, gravity.z], vehicle.carried.mass_kg),
+    let pull = add(
+        scale(gravity, vehicle.carried.mass_kg),
         vehicle.resting.force,
     );
-    for push in physics.pushes.iter().filter(|push| push.body == id) {
-        pull = add(pull, push.force);
-    }
     let up = vector_to_array(body.rotation().mul_vec3(vector([0.0, 1.0, 0.0])));
     let standing: Vec<Footing> = vehicle
         .ticks
@@ -4915,19 +4813,16 @@ impl Physics {
     /// ([`Physics::step_vehicles`]) is on it for the step and off again after it, so nothing
     /// else sees it. The force and the torque the wheels gave are held over the step, as the
     /// library keeps a force until it is reset, and cleared after it. Without parking brakes:
-    /// the simulation steps with them by [`Physics::step_parked`], which holds a vehicle on
-    /// its parking brake where it stands.
+    /// the simulation steps with them by [`Physics::step_parked`].
     pub fn step(&mut self) {
         self.step_parked(&BTreeSet::new());
     }
 
-    /// [`Physics::step`] with `parked` the vehicles on their parking brake this tick: one
-    /// that stands on all its wheels, creeps no faster than a locked tyre's slow creep
-    /// ([`parked_hold`]) and is not pulled along the ground by more than its locked tyres
-    /// give ([`tyres_hold`]) is held where it stands, as one at rest is ([`REST_SPEED_MPS`]).
-    /// Over what the tyres give it is not held: it slides on its locked wheels, and is held
-    /// again where it comes under its creep on ground that holds it; `docs/design/vehicle-
-    /// dynamics.md`, *The parking brake*.
+    /// [`Physics::step`] with `parked` the vehicles on their parking brake this tick. Their
+    /// tyres hold them, as those of any vehicle on its brakes do; what the parking brake adds
+    /// is that such a vehicle may sleep, as long as its locked tyres give no less than what
+    /// pulls it along the ground ([`tyres_hold`]; `docs/design/vehicle-dynamics.md`, *The
+    /// parking brake*).
     pub fn step_parked(&mut self, parked: &BTreeSet<EntityId>) {
         for (id, vehicle) in &mut self.vehicles {
             vehicle.parked = parked.contains(id);
@@ -4978,34 +4873,23 @@ impl Physics {
         }
         // What the vehicles that stand on all their wheels and are still had before the step:
         // those still after it are held there ([`Physics::step_vehicles`]). A vehicle on its
-        // parking brake is held by the wider rule of its creep ([`parked_hold`]), as long as
-        // what pulls it along the ground is no more than its locked tyres give ([`tyres_hold`]).
+        // brakes is held by its tyres, which the wheel step steps, and rests as any other does.
         self.held = self
             .vehicles
             .iter()
             .filter(|(_, vehicle)| vehicle.ticks.iter().all(|tick| tick.contact))
             .filter_map(|(id, vehicle)| {
                 let body = self.world.bodies.get(vehicle.chassis)?;
-                let brake = parked.contains(id)
-                    && has_parking_brake(vehicle)
-                    && !pushed(self, vehicle.chassis)
-                    && tyres_hold(self, *id, vehicle);
-                let hold = if brake {
-                    parked_hold(vehicle)
-                } else {
-                    Hold::Rest
-                };
-                let held = Held {
+                at_rest(body).then(|| Held {
                     chassis: vehicle.chassis,
                     pose: *body.position(),
                     wheels: vehicle.state.wheels.clone(),
-                    hold,
-                    rested: brake
+                    rested: vehicle.parked
+                        && has_parking_brake(vehicle)
                         && !body.is_sleeping()
                         && !self.pushes.iter().any(|push| push.body == *id)
                         && parked_long_enough_to_sleep(vehicle),
-                };
-                held.holds(body).then_some(held)
+                })
             })
             .collect();
         for push in &self.pushes {
@@ -5057,14 +4941,9 @@ impl Physics {
             }
         }
         // A vehicle still after the step, that stood on all its wheels and was still before
-        // it, is at rest: the wheel step of the tick puts its body back where it was. One on
-        // its parking brake is still by its grip's rule.
-        self.held.retain(|held| {
-            self.world
-                .bodies
-                .get(held.chassis)
-                .is_some_and(|body| held.holds(body))
-        });
+        // it, is at rest: the wheel step of the tick puts its body back where it was.
+        self.held
+            .retain(|held| self.world.bodies.get(held.chassis).is_some_and(at_rest));
         // What the step did, counted ([`Work`]); the wheel casts of the tick add themselves in
         // `step_vehicles`.
         self.work = self.counted();
@@ -5118,13 +4997,13 @@ impl Physics {
 
     /// Whether the body of the vehicle `id` creeps: no faster than a locked tyre's slow creep
     /// and turning no faster than that at the wheel furthest from its centre
-    /// ([`parked_hold`]), the speed a vehicle may have when the last driver gets out of it
+    /// ([`creeping`]), the speed a vehicle may have when the last driver gets out of it
     /// and its parking brake still comes on (`Sim::park_after`). `None` when the physics
     /// holds no body for it.
     pub fn creeps(&self, id: EntityId) -> Option<bool> {
         let vehicle = self.vehicles.get(&id)?;
         let body = self.world.bodies.get(vehicle.chassis)?;
-        Some(parked_hold(vehicle).holds(body))
+        Some(creeping(vehicle, body))
     }
 
     /// How long the library waits, seconds, before the vehicles that rested long enough on
@@ -5664,8 +5543,7 @@ impl Physics {
             // At rest ([`Physics::step`]): the body goes back to where it was, to the bit, and
             // its wheels keep what they had, so the state holds still.
             // Only when what this step gave it (the tyres' grip, the engine, the brakes) leaves
-            // it at rest too, or, on its parking brake, under its creep. Soft ground: a wheel
-            // that sank further this step leaves the body to find its rest in the rut for a
+            // it at rest too. Soft ground: a wheel that sank further this step leaves the body to find its rest in the rut for a
             // while ([`SOFT_SETTLE_TICKS`]) before it is held still.
             let sinkage_moved = vehicle
                 .ticks
@@ -5687,15 +5565,10 @@ impl Physics {
             // A wheel that stands on a body that moves carries the vehicle with it: a
             // vehicle on its parking brake is not held back from that.
             let carried = grounds.iter().any(Option::is_some);
-            let mut held_still = false;
             if let Some(held) = self.held.iter().find(|held| held.chassis == chassis)
                 && !settling
                 && !carried
-                && self
-                    .world
-                    .bodies
-                    .get(chassis)
-                    .is_some_and(|body| held.holds(body))
+                && self.world.bodies.get(chassis).is_some_and(at_rest)
                 && let Some(body) = self.world.bodies.get_mut(chassis)
             {
                 body.set_translation(held.pose.translation, false);
@@ -5736,15 +5609,21 @@ impl Physics {
                     }
                 }
                 vehicle.landing = Landing::NONE;
-                held_still = true;
+                if let Some(place) = &mut vehicle.state.place {
+                    let own = body.center_of_mass();
+                    let q = body.rotation();
+                    *place = Place {
+                        position: [own.x, own.y, own.z],
+                        rotation: [q.x, q.y, q.z, q.w],
+                    };
+                }
             }
             // A body on its springs is kept awake while its wheels have anything to do:
             // asleep, it is not stepped. One that rests ([`VEHICLE_REST_TICKS`]) is not kept
             // awake any longer, and sleeps when the library finds it and what is jointed to
-            // it still. On its parking brake it rests only while the brake holds it: one past
-            // its tyres' grip slides, however slowly it sets off, and never sleeps.
+            // it still. On its parking brake it rests only while its tyres hold it: one past
+            // their grip slides, however slowly it sets off, and never sleeps.
             let resting = quiet
-                && (held_still || !on_parking_brake)
                 && !leaked
                 && !settling
                 && grounds.iter().all(Option::is_none)
@@ -5763,7 +5642,11 @@ impl Physics {
                             (drivetrain.engine_rad_s - before).abs() < ENGINE_REST_RAD_S_A_TICK
                         })
                 })
-                && self.world.bodies.get(chassis).is_some_and(slow);
+                && self.world.bodies.get(chassis).is_some_and(|body| {
+                    slow(body)
+                        && (!on_parking_brake
+                            || has_parking_brake(vehicle) && tyres_hold(gravity_xyz, body, vehicle))
+                });
             vehicle.rest_ticks = if resting {
                 vehicle.rest_ticks.saturating_add(1)
             } else {
@@ -6172,6 +6055,10 @@ impl Physics {
         };
         body.set_translation(vector(pose.position), true);
         body.set_rotation(rotation(pose.rotation), true);
+        // Its tyres stand somewhere else now: the way there wound none of them.
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            vehicle.state.place = None;
+        }
         if !still {
             return Ok(());
         }
@@ -6830,6 +6717,14 @@ impl Physics {
                         hasher.write_f64(wheel.soft.load_n);
                     }
                 }
+                // Where a braked vehicle's tyres reckon it stands, under a mark of its own,
+                // only while a brake holds one of them.
+                if let Some(place) = vehicle.state.place {
+                    hasher.write_u64(HASH_MARK_HELD_TYRES);
+                    for v in place.position.into_iter().chain(place.rotation) {
+                        hasher.write_f64(v);
+                    }
+                }
                 // What its steering keeps, under a mark of its own, only while it has a
                 // `steering` block: two runs that agree on the bodies must agree on where
                 // the wheels point too, or they part at the next tick. A world without the
@@ -7303,6 +7198,7 @@ impl Physics {
                     drivetrain: None,
                     steer_rad: 0.0,
                     steer_rate_rad_s: 0.0,
+                    place: None,
                 },
                 ticks: vec![WheelTick::quiet(); count],
                 frames,
