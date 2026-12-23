@@ -47,6 +47,9 @@ use std::sync::Arc;
 pub const IDLE: &str = "idle";
 pub const WALK: &str = "walk";
 pub const RUN: &str = "run";
+/// A run faster than the plain one (from [`SPRINT_MPS`]), optional: without the clip the run
+/// plays at every speed.
+pub const SPRINT: &str = "sprint";
 pub const CROUCH_IDLE: &str = "crouch_idle";
 pub const CROUCH_WALK: &str = "crouch_walk";
 pub const PRONE_IDLE: &str = "prone_idle";
@@ -100,6 +103,11 @@ pub const IDLE_SPEED_MPS: f32 = 0.05;
 /// in one tick, so the host hands a turn rate over a few ticks.
 pub const TURN_RATE_DPS: f32 = 60.0;
 pub const TURN_STOP_DPS: f32 = 30.0;
+/// A character that runs at this speed or faster, metres per second, sprints when its file
+/// holds the clip, and goes on until it runs slower than [`SPRINT_STOP_MPS`]: two transitions
+/// of the built-in graph with these thresholds.
+pub const SPRINT_MPS: f32 = 4.0;
+pub const SPRINT_STOP_MPS: f32 = 3.5;
 /// How many states may still be fading out at once; the oldest is dropped beyond, its share
 /// spread over the others ([`gamecraft_world::statemachine::MAX_LAYERS`]).
 pub const MAX_LAYERS: usize = graph::MAX_LAYERS;
@@ -192,6 +200,8 @@ pub enum Mode {
     Move,
     /// Moving at its running speed: `run`, standing only.
     Run,
+    /// Running fast, with a clip of its own: `sprint`, standing only.
+    Sprint,
     /// Turning in place to the left.
     TurnLeft,
     /// Turning in place to the right.
@@ -211,6 +221,7 @@ impl Mode {
             Mode::Idle => "idle",
             Mode::Move => "walk",
             Mode::Run => "run",
+            Mode::Sprint => "sprint",
             Mode::TurnLeft => "turn left",
             Mode::TurnRight => "turn right",
             Mode::Air => "jump",
@@ -260,6 +271,7 @@ impl State {
             IDLE => Some(State::new(Band::Stand, Mode::Idle)),
             WALK => Some(State::new(Band::Stand, Mode::Move)),
             RUN => Some(State::new(Band::Stand, Mode::Run)),
+            SPRINT => Some(State::new(Band::Stand, Mode::Sprint)),
             CROUCH_IDLE => Some(State::new(Band::Crouch, Mode::Idle)),
             CROUCH_WALK => Some(State::new(Band::Crouch, Mode::Move)),
             PRONE_IDLE => Some(State::new(Band::Prone, Mode::Idle)),
@@ -278,6 +290,7 @@ impl State {
             (Band::Stand, Mode::Idle) => Some(IDLE),
             (Band::Stand, Mode::Move) => Some(WALK),
             (Band::Stand, Mode::Run) => Some(RUN),
+            (Band::Stand, Mode::Sprint) => Some(SPRINT),
             (Band::Crouch, Mode::Idle) => Some(CROUCH_IDLE),
             (Band::Crouch, Mode::Move) => Some(CROUCH_WALK),
             (Band::Prone, Mode::Idle) => Some(PRONE_IDLE),
@@ -1663,9 +1676,9 @@ mod tests {
         );
     }
 
-    /// The built-in graph is the old one: every state's chain starts with its band's own clip,
-    /// the optional ones (turns, jump, land) have a single clip, only the idles end in the
-    /// stance pose, the eleven clips are distinct, and the thresholds are the constants
+    /// The built-in graph is the old one and, since 2026-12-23, the sprint: every state's chain
+    /// starts with its band's own clip, the optional ones (turns, jump, land, sprint) have a
+    /// single clip, only the idles end in the stance pose, the twelve clips are distinct, and the thresholds are the constants
     /// above, to the bit.
     #[test]
     fn the_builtin_graph_is_the_old_one() {
@@ -1679,7 +1692,7 @@ mod tests {
             assert_eq!(own.id(), Some(chain[0]), "{}", state.id);
             let optional = matches!(
                 own.mode,
-                Mode::Air | Mode::Land | Mode::TurnLeft | Mode::TurnRight
+                Mode::Air | Mode::Land | Mode::TurnLeft | Mode::TurnRight | Mode::Sprint
             );
             // Only the idles fall back to the stance pose: a gait, a turn, a jump or a
             // landing without a clip of its chain is never entered, as before.
@@ -1711,8 +1724,8 @@ mod tests {
         }
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 11, "eleven distinct clips");
-        assert_eq!(machine.states.len(), 11);
+        assert_eq!(names.len(), 12, "twelve distinct clips");
+        assert_eq!(machine.states.len(), 12);
         assert_eq!(State::LAND.name(), "land");
         assert_eq!(State::new(Band::Prone, Mode::Move).name(), "prone crawl");
         assert_eq!(State::new(Band::Crouch, Mode::Idle).name(), "crouch idle");
@@ -1745,6 +1758,16 @@ mod tests {
         };
         assert_eq!(turn(TURN_LEFT), f64::from(TURN_RATE_DPS));
         assert_eq!(turn(TURN_RIGHT), -f64::from(TURN_RATE_DPS));
+        let sprint = |from: &str| {
+            machine
+                .transitions
+                .iter()
+                .find(|t| t.to == SPRINT && t.from == from)
+                .and_then(|t| t.when.iter().find(|c| c.param == SPEED_MPS))
+                .and_then(|c| c.value.number())
+        };
+        assert_eq!(sprint(graph::ANY), Some(f64::from(SPRINT_MPS)));
+        assert_eq!(sprint(SPRINT), Some(f64::from(SPRINT_STOP_MPS)));
         assert_eq!(machine.fade_s, FADE_S);
     }
 }

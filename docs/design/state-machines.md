@@ -185,16 +185,17 @@ picture taken before the graph was data is a picture taken after, to the bit).
   host's motion does not carry; a pack graph may declare them and a host feeds them with
   `LocomotionState::step_with`, as the tests do.
 - **States**: `idle`, `walk`, `run` (standing), `crouch_idle`, `crouch_walk`, `prone_idle`,
-  `crawl`, `turn_l`, `turn_r`, `jump`, `land`, each with the chain, the band and the rate rule
+  `crawl`, `turn_l`, `turn_r`, `jump`, `land` and, since 2026-12-23, `sprint`, each with the chain, the band and the rate rule
   of `animation.md`'s table. The idles end in the stance pose; a gait without a clip of its
   chain is never entered, so a crouched body without `crouch_walk` walks with the `walk` clip,
-  and one without that either stands in its band's idle. The turns, the jump and the landing
-  are `optional`.
+  and one without that either stands in its band's idle. The turns, the jump, the landing
+  and the sprint are `optional`.
 - **Transitions**: `jump` when off the ground (priority 20, interrupting anything, a landing
   included) and `land` on the edge back onto it (priority 20), both with a least time of 0; the
   turn in place that holds while the rate stays above 30 (priority 10) and is entered above 60;
   then by speed and band: `crawl` below the prone boundary (0.325), `crouch_walk` below the
-  crouch boundary (0.725), `run` when the input asks to, `walk`; and the idles, each for its
+  crouch boundary (0.725), `sprint` when the input asks to run and the speed is 4 m/s or more
+  (3.5 once in it), `run` when the input asks to, `walk`; and the idles, each for its
   band, with `idle` as the fall-through. The landing's own `min_time_s` is `"clip"`: it plays
   for as long as the clip lasts.
 

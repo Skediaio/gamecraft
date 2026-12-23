@@ -192,6 +192,7 @@ keeps the clips and the blending; the format, the evaluator and the pack's side 
   |---|---|---|
   | `idle` | stands still | stand |
   | `walk`, `run` | walks, runs | stand (running is standing only) |
+  | `sprint` (optional, since 2026-12-23) | runs at 4 m/s or faster | stand |
   | `crouch_idle`, `crouch_walk` | is crouched, still or walking | crouch |
   | `prone_idle`, `crawl` | is prone, still or crawling | prone |
   | `turn_l`, `turn_r` (optional) | turns in place to its left, its right | stand |
@@ -227,9 +228,9 @@ keeps the clips and the blending; the format, the evaluator and the pack's side 
   | prone crawl | `crawl`, `prone_idle`, the stance pose |
 
   A clip of another band stands or crouches where the simulation has the body lower; the
-  sentence says so. The optional clips (`optional: true`: the turns, `jump`, `land`) have no
-  fallback and no sentence: without them a turning character plays its idle, and one in the
-  air what it played on the ground.
+  sentence says so. The optional clips (`optional: true`: the turns, `jump`, `land`,
+  `sprint`) have no fallback and no sentence: without them a turning character plays its idle,
+  one in the air what it played on the ground, and one that runs fast its `run`.
 - **Said once per asset** (`LocomotionClips::sentences`, for `asset.list`): a clip that is not
   well-formed (it is not played), a `speed_mps` that is not a positive number (ignored), the
   nodes a clip moves that carry no joint of the skin (their channels are left out; the root
@@ -256,7 +257,8 @@ what it comes to. Each step:
    own bands): **idle** below 0.05 m/s (the simulation's `MOVING_SPEED_MPS`), **turning in
    place** when still and the facing turns faster than 60 degrees a second, going on until it
    turns slower than 30 (standing, with the clips: hysteresis, two transitions), **running**
-   when the simulation lets it run and its input asks to, else **moving**. A gait, a turn, a
+   when the simulation lets it run and its input asks to (**sprinting** from 4 m/s, down to 3.5
+   once it does, with the clip: below), else **moving**. A gait, a turn, a
    jump or a landing without a clip of its chain is never entered (`last_resort: "none"`); an
    idle without one plays the stance pose.
 2. **The crossfade.** A new state fades in over `FADE_S`, 0.2 s, over all that still played;
@@ -274,7 +276,12 @@ what it comes to. Each step:
 4. **The rate.** A moving state's clock runs at the simulation's speed over the clips'
    declared `speed_mps` (weighed by their shares), clamped to 0.5 and 2. A clip that does not
    say, an idle, a turn, a jump and a landing play at 1. Walking and running are two states,
-   so the crossfade between them is the speed axis of the blend.
+   so the crossfade between them is the speed axis of the blend. A clip far from the speed it
+   was captured at keeps its feet on the ground but not its stride: a jog of 2.8 m/s played for
+   5 m/s is 1.79 times as fast and as long as it was, short quick steps. Give such a file a
+   `sprint` with its own `speed_mps`: it plays from 4 m/s, at the speed over its own, and the
+   foot on the ground goes back as fast as the body goes on (tested on a clip whose foot is
+   planted). A pack that wants another threshold changes it in its own graph.
 5. **The posture.** The blended clips go through `Skeleton::in_posture`: the lean and the look
    as the stance pose takes them, a lying body's eyes at the simulation's `reach`, the model
    scaled to the character's height. Nothing is shifted up or down and no foot is planted: the
