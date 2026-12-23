@@ -95,7 +95,7 @@ alone. The window's own tracers start at that drawn muzzle too, and come onto th
 simulation's path over `TRACER_CONVERGE_M` (15 m), as a view model's do in other engines
 (`decisions.md`, 2026-12-02); everybody else's start where the simulation puts them. Seen from
 behind, the eye a few tens of centimetres from the muzzle, that quad is small: it spans what
-the engine's 0.35 m quad spans at `FLASH_HELD_DISTANCE_M` 4 m (5 degrees), as every other
+the engine's 0.45 m quad spans at `FLASH_HELD_DISTANCE_M` 4 m (6 degrees), as every other
 flash looks from there, and it is depth-tested like anything else, so the weapon's own body
 hides what of it lies behind the receiver (2026-11-29, from a play test: the engine's quad
 62 cm from the eye filled the view behind the optic). The near plane of a view through the

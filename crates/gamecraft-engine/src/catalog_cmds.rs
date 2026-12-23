@@ -1931,8 +1931,9 @@ const VEHICLE_FIELDS: &[Field] = &[
          is taken, and one without (a gunner's on the roof) from inside, by sim.input's \
          `seat_next`; `mount` is the ring mount the one seated here serves, a gunner's \
          (design/physics.md, *A ring mount*): {ring, cradle, trunnion, muzzle, launcher, \
-         traverse, elevation, traverse_deg_s, elevation_deg_s}, the nodes of the model that turn, \
-         where the cradle's axis and the muzzle are in the entity's own frame, a `launcher` \
+         ring_axis, traverse, elevation, traverse_deg_s, elevation_deg_s}, the nodes of the \
+         model that turn, where the cradle's pivot, the muzzle and (left out: the trunnion's) \
+         the ring's axis are in the entity's own frame, a `launcher` \
          block, the ring's sector and the cradle's limits in degrees and their rates in degrees \
          per second; its occupant turns it with its look (sim.input) or vehicle.aim, and fires it \
          with `fire`. Left out: nobody can enter. Not written while empty.",

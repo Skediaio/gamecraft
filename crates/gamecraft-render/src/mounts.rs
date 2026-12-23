@@ -3,8 +3,8 @@
 //! `ring` and `cradle` nodes are drawn with, from the document (the nodes' names, the
 //! `trunnion`) and from what the simulation says of the mount ([`MountPose`]: the ring's
 //! bearing and the cradle's elevation, `gamecraft_sim::MountState`). The ring turns about the
-//! vehicle's own up through the trunnion and the cradle about the ring's own forward-lateral
-//! axis through it, with the same turns the simulation gives the bore
+//! vehicle's own up through its axis (`ring_axis`, else the trunnion) and the cradle about the
+//! ring's own lateral axis through the trunnion it carries, with the same turns the simulation gives the bore
 //! ([`gamecraft_world::RingMount::orientation`]), so the muzzle the picture draws is the
 //! muzzle the round leaves. The GPU-free half, as [`crate::wheels`]: the frames are worked out
 //! here and in unit tests, and `renderer.rs` hands them to the renderer.
@@ -87,22 +87,23 @@ pub fn vehicles_of(world: &World) -> Vec<VehicleMounts> {
 }
 
 /// The frame of the mount's `ring` node in the entity's own frame: the ring's turn about the
-/// entity's up through the `trunnion`.
+/// entity's up through the ring's own axis ([`RingMount::axis`]). Everything the ring's node
+/// carries beside the cradle turns with it.
 pub fn ring_frame(mount: &RingMount, pose: &MountPose) -> DMat4 {
     about(
-        mount.trunnion,
+        mount.axis(),
         DQuat::from_rotation_y(deg_to_rad(pose.bearing_deg)),
     )
 }
 
-/// The frame of the mount's `cradle` node in the entity's own frame: with the ring's turn,
-/// and raised by the elevation about the ring's own axis through the `trunnion`.
+/// The frame of the mount's `cradle` node in the entity's own frame: raised by the elevation
+/// about the ring's lateral axis through the `trunnion`, then carried with the ring's turn.
 pub fn cradle_frame(mount: &RingMount, pose: &MountPose) -> DMat4 {
-    about(
-        mount.trunnion,
-        DQuat::from_rotation_y(deg_to_rad(pose.bearing_deg))
-            * DQuat::from_rotation_x(deg_to_rad(pose.elevation_deg)),
-    )
+    ring_frame(mount, pose)
+        * about(
+            mount.trunnion,
+            DQuat::from_rotation_x(deg_to_rad(pose.elevation_deg)),
+        )
 }
 
 /// A turn about `at` in the entity's own frame, in metres.
@@ -114,6 +115,7 @@ fn about(at: [f64; 3], turn: DQuat) -> DMat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_math::Portable;
 
     fn mount() -> RingMount {
         serde_json::from_value(serde_json::json!({
@@ -150,6 +152,42 @@ mod tests {
             // The ring turns about its own axis: the trunnion stays where it is.
             let stayed = at(ring_frame(&m, &pose), [0.0, 1.1, 0.2]);
             assert!((stayed[1] - 1.1).abs() < 1e-9, "{stayed:?}");
+        }
+    }
+
+    /// A weapon on a pintle ahead of the ring's axis (request 111): the ring's frame turns its
+    /// collar about the ring's own axis, so the collar stays on the hatch's ring at every
+    /// bearing, and the cradle's frame still puts the muzzle where the round leaves.
+    #[test]
+    fn a_ring_with_its_own_axis_keeps_its_collar_on_the_hatch() {
+        let mut m = mount();
+        m.trunnion = [0.0, 1.84, -0.365];
+        m.muzzle = [0.0, 1.9, -1.6];
+        m.ring_axis = Some([0.0, 1.495, 0.1]);
+        let at =
+            |frame: DMat4, p: [f64; 3]| frame.transform_point3(DVec3::from_array(p)).to_array();
+        let collar = [-0.43, 1.52, 0.1];
+        for bearing in [0.0, 90.0, 113.0, 270.0] {
+            for elevation in [0.0, 25.0] {
+                let pose = MountPose {
+                    bearing_deg: bearing,
+                    elevation_deg: elevation,
+                };
+                let drawn = at(ring_frame(&m, &pose), collar);
+                let off = drawn[0].phypot(drawn[2] - 0.1);
+                assert!(
+                    (off - 0.43).abs() < 1e-9 && (drawn[1] - 1.52).abs() < 1e-9,
+                    "{bearing}: the collar drawn at {drawn:?}, {off} m from the axis"
+                );
+                let muzzle = at(cradle_frame(&m, &pose), m.muzzle);
+                let fired = m.muzzle_at(bearing, elevation);
+                for k in 0..3 {
+                    assert!(
+                        (muzzle[k] - fired[k]).abs() < 1e-9,
+                        "{bearing}/{elevation}: drawn {muzzle:?} vs fired {fired:?}"
+                    );
+                }
+            }
         }
     }
 

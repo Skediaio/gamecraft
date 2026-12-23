@@ -730,7 +730,7 @@ fn a_still_one_frame_after_a_shot_shows_the_flash_and_none_half_a_second_on() {
     // ground, facing -Z and seen from 1.5 m to the side. The launcher's `muzzle_height_m` is
     // the height of its barrel above the model's origin, 13 cm: the muzzle the simulation
     // names, where a round leaves and its flash shows, is on the barrel above the receiver,
-    // at the centre of the picture. The flash is the engine's quad of 0.35 m there.
+    // at the centre of the picture. The flash is the engine's quad of 0.45 m there.
     s.ok(
         "entity.add",
         json!({"name": "Gun", "position": [0, 0.1, 0], "components": [

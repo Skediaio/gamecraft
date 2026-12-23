@@ -145,13 +145,15 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      was empty; only while one is: `design/held-weapon.md`, *A visible reload*), \
      weapon_down?: {by, raising_s, raise_s} (its weapon is down: by `lowered` on a toggle, \
      by `run` while it runs or by `seat` while it sits in a seat whose `weapons` is false, \
-     since 2026-12-09; `raising_s` is the time until it is up, 0 while it stays down, \
+     since 2026-12-09, or at a ring mount it serves, since 2026-12-22; `raising_s` is the time until it is up, 0 while it stays down, \
      over the whole `raise_s`; nothing fires until then; only while it is: \
      `design/held-weapon.md`, *Lowered on a toggle*), \
-     seated?: {vehicle, seat, role, weapons, throttle, steer, brake, handbrake?, clutch?, \
-     gear_up?, gear_down?, diff_lock?} (only while it sits in a seat of a \
+     seated?: {vehicle, seat, role, weapons, active_weapon, throttle, steer, brake, \
+     handbrake?, clutch?, gear_up?, gear_down?, diff_lock?} (only while it sits in a seat of a \
      vehicle: which, whether the seat lets it use its own weapon (`weapons`: false keeps it \
-     quiet while it sits there, since 2026-12-09), and what its input asks of the vehicle, \
+     quiet while it sits there, since 2026-12-09), which weapon its `fire` acts on \
+     (`active_weapon`: `mount` at a seat's ring mount whatever it holds, `own`, or `none`; \
+     since 2026-12-22), and what its input asks of the vehicle, \
      which drives it from a driver's seat; `design/physics.md`, *Seats*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
@@ -406,6 +408,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
                     "seat": seat.id,
                     "role": seat.role,
                     "weapons": seat.weapons,
+                    "active_weapon": active_weapon(sim, id),
                     "throttle": input.map_or(0.0, |i| i.throttle),
                     "steer": input.map_or(0.0, |i| i.steer),
                     "brake": input.map_or(0.0, |i| i.brake),
@@ -2891,6 +2894,20 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
         }
     }
     work
+}
+
+/// Which weapon `fire` acts on for the seated character `id` (`sim.state`'s
+/// `seated.active_weapon`; design/physics.md, *Seats* and *A ring mount*): `mount` in a seat
+/// with a ring mount (its own weapon down, whatever it holds), `own` in a seat that lets it use
+/// its own, `none` in one whose `weapons` is false.
+fn active_weapon(sim: &gamecraft_sim::Sim, id: gamecraft_world::EntityId) -> &'static str {
+    if sim.mount_at(id).is_some() {
+        "mount"
+    } else if sim.may_use_own_weapon(id) {
+        "own"
+    } else {
+        "none"
+    }
 }
 
 #[cfg(test)]
