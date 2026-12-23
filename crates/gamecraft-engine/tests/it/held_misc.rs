@@ -1,6 +1,7 @@
 //! The held weapon's handling as data, through the commands (`docs/design/ballistics.md`, *The
-//! sway of the sight line*): the wander grows with the share of its walk a character moves at by
-//! `character.sway.moving`, eased.
+//! sway of the sight line* and *A rested weapon*): the wander grows with the share of its walk a
+//! character moves at by `character.sway.moving`, eased; a launcher with a `rest` kicks and
+//! sways less while its shooter is still in one of its stances, and `sim.state` says so.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -148,6 +149,103 @@ fn a_moving_factor_out_of_its_bounds_is_refused_by_name() {
             "entity.set_component",
             json!({"id": "Rifleman", "component": {"type": "character", "sway": {"moving": bad}}}),
             &["character.sway.moving"],
+        );
+    }
+}
+
+/// A rest on the ground: two fifths of the kick and half of the sway, prone.
+fn rest() -> Value {
+    json!({"rest": {"stances": ["prone"], "recoil_scale": 0.4, "sway_scale": 0.5}})
+}
+
+/// The kick up of one shot of the rifleman, milliradians, back to nothing after it.
+fn kick(s: &mut Session) -> f64 {
+    run(s, "sim.fire", json!({"entity": "Rifleman"}));
+    let up = state(s)["kick_mrad"][0].as_f64().unwrap();
+    run(s, "sim.step", json!({"ticks": 20}));
+    up
+}
+
+#[test]
+fn a_rested_weapon_kicks_and_sways_its_share_and_the_state_says_it() {
+    let (mut s, id) = rifleman(json!({"stand_mrad": 3, "prone_mrad": 1}), rest());
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 10}));
+    // Standing is not one of its stances: the shoulder's figures.
+    assert_eq!(state(&mut s)["rested"], json!(false));
+    assert_eq!(amplitude(&s, id), 3.0);
+    assert_eq!(kick(&mut s), 2.0);
+    // Prone and still: the rest's shares.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "stance": "prone"}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 180}));
+    assert_eq!(state(&mut s)["rested"], json!(true));
+    assert_eq!(amplitude(&s, id), 1.0 * 0.5);
+    assert_eq!(kick(&mut s), 2.0 * 0.4);
+    // Crawling: not at rest, and again once it lies still.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "stance": "prone", "forward": 1}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 30}));
+    assert_eq!(state(&mut s)["rested"], json!(false));
+    assert_eq!(amplitude(&s, id), 1.0);
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "stance": "prone", "forward": 0}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 30}));
+    assert_eq!(state(&mut s)["rested"], json!(true));
+}
+
+#[test]
+fn a_launcher_without_a_rest_says_nothing_of_it() {
+    let (mut s, _) = rifleman(json!({}), json!({}));
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "stance": "prone"}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 180}));
+    assert!(state(&mut s).get("rested").is_none());
+    assert_eq!(kick(&mut s), 2.0);
+}
+
+#[test]
+fn a_rest_that_cannot_be_is_refused_by_name() {
+    let (mut s, _) = rifleman(json!({}), json!({}));
+    for (bad, needle) in [
+        (json!({"stances": []}), "launcher.rest.stances"),
+        (
+            json!({"stances": ["prone", "prone"]}),
+            "launcher.rest.stances",
+        ),
+        (json!({"stances": ["kneeling"]}), "kneeling"),
+        (
+            json!({"stances": ["prone"], "recoil_scale": 0}),
+            "launcher.rest.recoil_scale",
+        ),
+        (
+            json!({"stances": ["prone"], "recoil_scale": 1.5}),
+            "launcher.rest.recoil_scale",
+        ),
+        (
+            json!({"stances": ["prone"], "sway_scale": -1}),
+            "launcher.rest.sway_scale",
+        ),
+        (json!({"stances": ["prone"], "deploy": true}), "deploy"),
+    ] {
+        refuse(
+            &mut s,
+            "entity.set_component",
+            json!({"id": "Rifleman", "component": {"type": "launcher", "rest": bad}}),
+            &[needle],
         );
     }
 }

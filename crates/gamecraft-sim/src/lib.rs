@@ -250,7 +250,8 @@ use gamecraft_world::limits::{MAX_COORDINATE_M, SOIL_COMPACT_MIN_SETTLE_M};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Deformation, Entity, EntityId, Factors, FireMode, Ground, HeightField, Launcher, LinkKind,
-    LoadFactors, Part, PartRole, PartStates, Relation, SeatTaken, Task, WalkStyle, World,
+    LoadFactors, Part, PartRole, PartStates, Relation, Rest, RestStance, SeatTaken, Task,
+    WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -625,6 +626,9 @@ const HASH_MARK_RHYTHM: u64 = 0x7D17_4C0C_7D17_0001;
 /// Marks how much of a run's extra sway the characters still carry in the state hash (only
 /// while anybody does).
 const HASH_MARK_WIND: u64 = 0x7A11_41A7_7A11_0001;
+/// How fast a character may still move over the ground with its weapon rested
+/// ([`Sim::rested`]), metres per second: a body that settles, not one that crawls.
+pub const REST_SPEED_MPS: f64 = 0.05;
 /// Marks how much of its walk each character sways by in the state hash (only while anybody
 /// whose `sway` block says `moving` does).
 const HASH_MARK_WALK_SHARES: u64 = 0x57A1_41D3_57A1_0001;
@@ -4386,7 +4390,7 @@ impl Sim {
         let elevation_deg = self.cached_elevation(zero);
         let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
         let sway = self.sway_mrad(id);
-        let factors = self.weapon_factors(id);
+        let [recoil_scale, _] = self.handling_of(id);
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         if kit::is_kit(entity) || (entity.item().is_some() && entity.launcher().is_some()) {
             return Err(SimError::NotReady(format!(
@@ -4539,14 +4543,15 @@ impl Sim {
             weapons::is_fresh(&magazine, capacity),
         );
         // A round that left kicked the aim where the launcher has recoil ([`weapon::Kick`]),
-        // by the share the mounts of the weapon leave of it ([`Sim::weapon_factors`]).
+        // by the share the mounts of the weapon and its rest leave of it
+        // ([`Sim::handling_of`]).
         if fired.fires()
             && let Some(recoil) = recoil
         {
             let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
             self.kicks.entry(id).or_default().kicked(
-                up * factors.recoil_scale,
-                side * factors.recoil_scale,
+                up * recoil_scale,
+                side * recoil_scale,
                 recoil.recovery_s,
             );
         }
@@ -5155,7 +5160,7 @@ impl Sim {
             let elevation_deg = self.cached_elevation(zero);
             let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
             let sway = self.sway_mrad(id);
-            let factors = self.weapon_factors(id);
+            let [recoil_scale, _] = self.handling_of(id);
             let Some(keeping) = self.acting_slot(id) else {
                 continue;
             };
@@ -5357,14 +5362,15 @@ impl Sim {
                 self.record(id, self.tick.saturating_add(1), fired, point, round.clone());
                 // The shot kicked the shooter's aim where its launcher has recoil: the next
                 // leaves along it, and it comes back from now ([`weapon::Kick`]), by the
-                // share the mounts of the weapon leave of it ([`Sim::weapon_factors`]).
+                // share the mounts of the weapon and its rest leave of it
+                // ([`Sim::handling_of`]).
                 if fired.fires()
                     && let Some(recoil) = recoil
                 {
                     let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
                     self.kicks.entry(id).or_default().kicked(
-                        up * factors.recoil_scale,
-                        side * factors.recoil_scale,
+                        up * recoil_scale,
+                        side * recoil_scale,
                         recoil.recovery_s,
                     );
                 }
@@ -5760,6 +5766,48 @@ impl Sim {
         Factors::of(mounts)
     }
 
+    /// The rest of the weapon in the hands of the character `id` while it is rested
+    /// ([`gamecraft_world::Rest`]; `docs/design/ballistics.md`, *A rested weapon*): the `rest`
+    /// of the launcher that acts for it, while the character is on foot on the ground in one of
+    /// its stances and does not move (at most [`REST_SPEED_MPS`] over the ground). `None`
+    /// otherwise, for a launcher without a `rest`, and for a gunner serving a ring mount.
+    /// Nothing of it is kept: it follows from the document and the body.
+    pub fn rested(&self, id: EntityId) -> Option<&Rest> {
+        if self.mount_at(id).is_some() {
+            return None;
+        }
+        let rest = self.launcher_of(id)?.rest.as_deref()?;
+        let body = self.bodies.get(&id)?;
+        let [vx, _, vz] = body.velocity;
+        let still = body.grounded
+            && !body.swimming
+            && body.vaulting.is_none()
+            && body.climbing.is_none()
+            && body.seated.is_none()
+            && (vx * vx + vz * vz).sqrt() <= REST_SPEED_MPS;
+        let stance = match body.posture.stance() {
+            Stance::Stand => RestStance::Stand,
+            Stance::Crouch => RestStance::Crouch,
+            Stance::Prone => RestStance::Prone,
+        };
+        (still && rest.stances.contains(&stance)).then_some(rest)
+    }
+
+    /// What is left of the kick of a shot and of the sway of the sight line of the entity `id`,
+    /// `[recoil, sway]`: what the mounts of its weapon leave ([`Sim::weapon_factors`]) and, at
+    /// rest, what the rest leaves of that ([`Sim::rested`], [`Rest::share`]). Exactly the
+    /// mounts' own while nothing is rested.
+    fn handling_of(&self, id: EntityId) -> [f64; 2] {
+        let mounts = self.weapon_factors(id);
+        match self.rested(id) {
+            Some(rest) => [
+                Rest::share(mounts.recoil_scale, rest.recoil_scale),
+                Rest::share(mounts.sway_scale, rest.sway_scale),
+            ],
+            None => [mounts.recoil_scale, mounts.sway_scale],
+        }
+    }
+
     /// The magnification of the first-person view while the entity `id` aims through the
     /// weapon in its hands: the `aim_zoom` of the mounts of its weapon, combined
     /// ([`Sim::weapon_factors`]); 1 without such a mount, and for anything that carries no
@@ -5772,7 +5820,8 @@ impl Sim {
     /// The amplitude of the sway of the sight line of the character `id`, milliradians: its
     /// `sway` by the stance it is in, times what its load does to its aim, the share of
     /// its dispersion its breath leaves, the run it took, the walk it is at ([`Sim::moving`])
-    /// and what the mounts of its weapon leave of it ([`sway`] docs; [`Sim::weapon_factors`]).
+    /// and what the mounts of its weapon and its rest leave of it ([`sway`] docs;
+    /// [`Sim::weapon_factors`], [`Sim::rested`]).
     /// 0 for anything that is not a character with a body, or with its sway set to nothing.
     pub fn sway_amplitude_mrad(&self, id: EntityId) -> f64 {
         let Some(body) = self.bodies.get(&id) else {
@@ -5791,9 +5840,9 @@ impl Sim {
         // After a run the sway is greater by the run's factor, in the share of it the
         // character still carries ([`Sim::after_run`]).
         let after_run = 1.0 + (sway.after_run - 1.0) * self.after_run(id);
-        // What the mounts of the weapon in the hands leave of the sway: 1 without such a
-        // mount, and then the product is the one it was, bit for bit.
-        let sway_scale = self.weapon_factors(id).sway_scale;
+        // What the mounts of the weapon in the hands and its rest leave of the sway: 1 without
+        // either, and then the product is the one it was, bit for bit.
+        let [_, sway_scale] = self.handling_of(id);
         // At a walk the sway is greater by the block's `moving`, in the share of the walk the
         // character moves at: exactly 1 without it.
         let moving = sway::moving_factor(sway.moving, self.moving(id));

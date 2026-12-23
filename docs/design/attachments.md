@@ -252,6 +252,9 @@ naming the parameter.
   or not above 0 is skipped, so a world built in code cannot poison a shot. A mount that
   declares nothing, or a factor of exactly 1, leaves every number it touches as it was, to the
   bit: no pinned hash of a world without such a mount moves.
+- **With a rest.** A launcher's own `rest` ([`ballistics.md`](ballistics.md), *A rested
+  weapon*) multiplies the kick and the sway once more while it is rested, the product no less
+  than a tenth; the factors said here stay the mounts' own.
 - **Whose weapon.** The tree is that of the launcher that acts for the shooter
   (`Sim::launcher_of`): the mounts on the shooter's own `model` when it shoots its own
   launcher, those on the `weapons` slot in its hands, or those on the `model` of the kit item

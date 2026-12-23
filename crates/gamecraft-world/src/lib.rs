@@ -241,8 +241,8 @@ pub use combat::{
     Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DEFAULT_CONCEALED_FIRE_RANGE_M,
     DEFAULT_WARY_S, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Incapacitation,
     Launcher, MAX_GRAPH_ID_CHARS, MAX_QUEUED_ORDERS, OWN_BEHAVIOUR_GRAPH, Part, PartRole,
-    PartStates, Parts, Penetration, QueuedOrder, Recoil, Select, SelectorPart, TOP_ROUND_NODE,
-    TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons, is_event_name,
+    PartStates, Parts, Penetration, QueuedOrder, Recoil, Rest, RestStance, Select, SelectorPart,
+    TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,

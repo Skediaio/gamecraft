@@ -482,6 +482,41 @@ when nothing kicked the aim, for a gun test). The window's camera turns with it,
 it is where the next round goes; the picture's own kick of the held model (2 degrees up, 5 cm
 back; [`held-weapon.md`](held-weapon.md)) stays and is still dropped by reduced motion.
 
+### A rested weapon
+
+A launcher with a `rest` block kicks and sways less while whoever holds it is still in one of
+the block's stances: a machine gun fired prone from its bipod (since 2026-12-23, the sandbox
+game's request 108).
+
+| Field of `launcher.rest` | Meaning | Range |
+|---|---|---|
+| `stances` | The stances it is rested in, any of `stand`, `crouch`, `prone`, each once | 1 to 3 of them, required |
+| `recoil_scale` | The share of the launcher's `recoil` a shot gives at rest | `MOUNT_FACTOR_MIN` 0.1 to `REST_FACTOR_MAX` 1, left out 1 |
+| `sway_scale` | The share of the sway of the sight line that stays at rest | the same |
+
+`{"stances": ["prone"], "recoil_scale": 0.4, "sway_scale": 0.3}` is a bipod under a machine gun
+(an **estimate**, to settle in play). A launcher without the block handles in every stance as it
+did.
+
+- **At rest** (`Sim::rested`) is on foot on the ground, in one of the stances, at no more than
+  `REST_SPEED_MPS` (0.05 m/s) over it: not crawling, swimming, on a vault, on a ladder or in a
+  seat. A gunner serving a ring mount shoots the mount's launcher, whose `rest` is not read: the
+  cradle holds it. It follows from the document and the body, so nothing of it is kept and
+  nothing is hashed but the shots it changes. The stance is the body's own, so a character on
+  its way down is rested from the tick its posture is that stance.
+- **With the weapon's mounts** (`recoil_scale` and `sway_scale` of an attachment,
+  [`attachments.md`](attachments.md)) the shares multiply, and the product stops at a tenth
+  (`Rest::share`): a foregrip of 0.8 on a gun rested at 0.4 leaves 0.32 of the kick, and two
+  shares of 0.2 leave 0.1, not 0.04. Mounts that alone leave less than a tenth keep what they
+  leave: a rest never makes a weapon worse. `attachment_factors` in the state stays what the
+  mounts say.
+- **The state says it**: `sim.state` has `rested`, true or false, for a character whose
+  launcher has a `rest`, and nothing for any other.
+- **Left for later: a deliberate deployment.** The engine does not look for what the weapon
+  stands on, and nothing is pressed: the stance is the whole rule. A bipod set down by an input,
+  on a wall or a sill, with a limited arc, is a field of its own beside `stances` in this block
+  (`deploy`), which the parser refuses today, so a document of now keeps its meaning then.
+
 ### A reload
 
 `sim.input {reload: true}` is a press, spent in the tick it is tried. It reloads whatever
