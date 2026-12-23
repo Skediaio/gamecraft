@@ -173,3 +173,50 @@ fn spoilbank_s_build_script_moves_the_ground_as_sessions_opened_on_each_step_do(
     }
     assert_eq!(puts, 4, "a stockpile and three heaps");
 }
+
+/// A settle that finds everything at rest changes nothing: not the ground, and its answer
+/// tells the range of the ground with the moved soil on it. The scene of `gamecraft-wasmcheck`'s
+/// `soil-dig-dump`: one tile, no road, a trench, a dump and a heap of clay. A rebuild of no
+/// tile gave back the ground before the soil layer; the session kept its own, but the answer
+/// said that the ground lay between 0 and 0 m, over a trench of -0.5 m and heaps of 1 m.
+#[test]
+fn a_settle_of_ground_at_rest_leaves_the_trench_and_the_heaps_where_they_are() {
+    const POINTS: [[f64; 2]; 3] = [[8.0, -10.0], [-30.0, 20.0], [40.0, 40.0]];
+    let mut s = Session::new(World::new("soil", 1));
+    for (command, params) in [
+        (
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 128, "cell_m": 2, "height_m": 0}),
+        ),
+        (
+            "soil.take",
+            json!({"at": [8, -10], "radius_m": 4, "depth_m": 0.5}),
+        ),
+        (
+            "soil.put",
+            json!({"at": [40, 40], "volume_m3": 38, "soil": "earth", "spread_m": 3}),
+        ),
+        (
+            "soil.put",
+            json!({"at": [-30, 20], "volume_m3": 16, "soil": "clay"}),
+        ),
+    ] {
+        run(&mut s, command, params);
+    }
+    let settle = json!({"at": [40, 40], "radius_m": 12});
+    run(&mut s, "soil.settle", settle.clone());
+    let heights = |s: &Session| {
+        let ground = s.current_ground().unwrap();
+        POINTS.map(|[x, z]| ground.field.height_at(x, z).unwrap())
+    };
+    let whole = s.current_world().build_ground().unwrap().unwrap();
+    let want = POINTS.map(|[x, z]| whole.field.height_at(x, z).unwrap());
+    assert!(want[0] < -0.4 && want[1] > 1.0 && want[2] > 0.5, "{want:?}");
+    let answer = run(&mut s, "soil.settle", settle);
+    assert_eq!(answer["moves"], 0, "{answer}");
+    assert_eq!(heights(&s), want, "{answer}");
+    let (lo, hi) = whole.field.height_range();
+    assert_eq!(answer["min_height_m"], json!(f64::from(lo)), "{answer}");
+    assert_eq!(answer["max_height_m"], json!(f64::from(hi)), "{answer}");
+    assert_whole(&s, "a settle at rest");
+}
