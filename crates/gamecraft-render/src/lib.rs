@@ -343,6 +343,11 @@ pub struct PictureStats {
     /// the same distances and scale show it), in order of asset path, then of the first
     /// entity that shows it. Empty without models.
     pub models: Vec<ModelStats>,
+    /// How far the view's field keeps a model's detail, as a multiple of the distances of
+    /// [`ModelStats::until_m`], which are metres of the reference view of 60 degrees: a level
+    /// that ends at `until_m` ends in this picture at `until_m * detail_scale` metres from the
+    /// eye. 1 at 60 degrees, about 4.7 at 14 and 13 at 5.
+    pub detail_scale: f32,
     /// What the far levels of cells drew.
     pub hlod: HlodStats,
     /// The water surfaces that were in view and how each was reflected ([`WaterStats`]), the

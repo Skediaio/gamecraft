@@ -766,6 +766,9 @@ impl GpuPictures {
                         "kicks": drawn.kicks,
                         "clips": drawn.clips,
                     },
+                    // The levels' `until_m` times this are metres of this picture: a narrow
+                    // field keeps a model's detail as far as it magnifies.
+                    "detail_scale": picture.stats.detail_scale,
                     "models": picture.stats.models.iter().map(|m| {
                         json!({
                             "asset": m.asset,

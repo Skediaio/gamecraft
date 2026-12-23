@@ -9385,6 +9385,7 @@ impl WorldRenderer {
                 instances: u64::from(stats.instances),
                 forward_triangles,
                 models,
+                detail_scale: field,
                 hlod,
                 water,
                 water_areas: self.water_areas,
