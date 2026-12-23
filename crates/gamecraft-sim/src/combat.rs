@@ -126,6 +126,10 @@ pub struct Projectile {
     pub id: u64,
     /// The entity whose launcher fired it.
     pub shooter: EntityId,
+    /// Its shooter's shot number: with the shooter it numbers the round's random draws
+    /// ([`Self::draws`]), so what others fire changes nothing of its flight. Not part of the
+    /// state hash (it follows from the shot, which a journal replays).
+    pub number: u64,
     /// World position, metres.
     pub position: [f64; 3],
     /// Velocity, metres per second.
@@ -199,6 +203,18 @@ pub struct Streak {
 }
 
 impl Projectile {
+    /// The random stream of what happens to the round at the surface it meets now: the world's
+    /// `seed` forked by `label`, the shooter, its shot number and the round's turns so far.
+    /// Never by [`Self::id`], which counts the rounds of the whole world: a shot anywhere would
+    /// change every later round (2026-12-23).
+    pub(crate) fn draws(&self, seed: u64, label: u64) -> Rng {
+        Rng::new(seed)
+            .fork(label)
+            .fork(self.shooter.0)
+            .fork(self.number)
+            .fork(u64::from(self.turns))
+    }
+
     /// The streak a picture draws of it `ahead_s` seconds from its last tick (between two
     /// ticks, as the characters are drawn), `streak_s` of flight long at most: the round's
     /// tracer between its ignition and its burnout, measured in a straight line from the
@@ -716,6 +732,7 @@ pub(crate) fn launch(
     Projectile {
         id: shot.id,
         shooter: shot.shooter,
+        number: shot.number,
         position: shot.from,
         // Bit for bit the velocity it always was when nothing is inherited (a -0.0 would
         // turn into a 0.0 under an added zero).
@@ -1306,10 +1323,7 @@ pub(crate) fn fly(
                             speed_mps: speed_in,
                         });
                         let (bounced, _speed_kept) = penetrate::skip(way, SURFACE_UP);
-                        let mut rng = Rng::new(world.seed)
-                            .fork(penetrate::LABEL_RICOCHET)
-                            .fork(p.id)
-                            .fork(u64::from(p.turns));
+                        let mut rng = p.draws(world.seed, penetrate::LABEL_RICOCHET);
                         let turned = penetrate::away_from(
                             penetrate::turn(&mut rng, penetrate::RICOCHET_SCATTER_MRAD, bounced),
                             SURFACE_UP,

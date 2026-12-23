@@ -11967,3 +11967,22 @@ what a run left), rule 3 (the hash is the oracle, and nothing moves for a world 
 data), rule 4 (nothing is hidden: the torque left and the air left are in `vehicle.inspect`),
 rule 8 (shares and kilopascals, limits in `limits.rs`), rule 16 (a mechanism: any pack's
 engine, tyre and tank).
+
+### 2026-12-23: What happens to a round at a surface is drawn by its shooter and shot number, never by the round's id; a fight far away changes no round here
+
+- **The draws of a round** (deflection, ricochet, the skip off water, break-up, spall, armour)
+  come from the world's seed, forked by their label, the shooter, its launcher's shot number and
+  the round's `turns` (`Projectile::draws`), as the dispersion, the aim error and the kick always
+  were. They were forked by the round's id, which counts the rounds of the whole world: one shot
+  more anywhere gave every later round other draws, so two fights 800 m apart touched each other
+  from the first round that went through a board (`far_groups`, `gamecraft-sim`: red at tick 52).
+- **What moves.** The hash of a scene whose rounds meet a material, a body with zones, water at a
+  grazing angle or armour, and a recorded play of one: the same journal gives another course from
+  the first such round. A scene without them hashes as before; `Projectile::number` is not hashed
+  (it follows from the shot). Pinned again: `penetration-burst`, `material-live` and the events
+  of `hit-zones` (`gamecraft-wasmcheck`), and two numbers of `body_walk` (`gamecraft-sim`).
+- **Left as it is:** the ways over the mesh, at most 4 planned in a tick, the lowest ids first
+  (`navigation.md`): a fifth asker anywhere waits a tick. That budget is a choice of cost.
+
+Why: rule 3 (seeded randomness, and a result nobody can explain from what a character sees and
+hears is not one a game master or a test can use).

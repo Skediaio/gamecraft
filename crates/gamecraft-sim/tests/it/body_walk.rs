@@ -439,11 +439,13 @@ fn a_ceramic_side_plate_over_the_abdomen_stops_a_round_that_comes_out_of_the_arm
  * The pins of `a_shot_from_30_degrees_that_passes_beside_the_arm_meets_the_plate_as_it_always_did`
  * on the walk before it met a plate within a zone's chord (`f570a8e`, 2026-12-01): the round
  * goes through the 6.35 mm steel side plate and through the abdomen and on into the ground.
- * The same shot gives the same three numbers to a billionth after the change.
+ * The same shot gives the same three numbers to a billionth after the change. The health is of
+ * 2026-12-23 (94.77367569610031 before): the plate turns the round by a draw of its shooter and
+ * shot number, no longer of its id, so its way through the abdomen is another by a hair.
  */
 const BESIDE_IN_J: f64 = 1670.144336332282;
 const BESIDE_PLATE_OUT_J: f64 = 211.64114315530438;
-const BESIDE_HEALTH: f64 = 94.77367569610031;
+const BESIDE_HEALTH: f64 = 94.77366785364359;
 
 #[test]
 fn a_shot_from_30_degrees_that_passes_beside_the_arm_meets_the_plate_as_it_always_did() {
@@ -999,11 +1001,12 @@ fn a_fragment_s_energy_is_left_in_the_zones_it_went_through_or_carried_out_of_th
             f64::from(fragments) * each
         );
         if fragments == 1 {
-            // The one fragment (a seeded turn) leaves the arm's side after 8.27 cm, into a
-            // part of the capsule no zone holds, and carries the rest out: 204.39 J, which
-            // the walk before lost.
+            // The one fragment (a seeded turn) leaves the arm's side after 7.73 cm, into a
+            // part of the capsule no zone holds, and carries the rest out: 233.69 J, which
+            // the walk before lost. (8.27 cm and 204.39 J until 2026-12-23, when the turn was
+            // drawn by the round's id and not by its shooter and shot number.)
             assert_eq!(zones[0], ["arm_right"]);
-            assert!(nearly(exit_j[0], 204.38821850394476), "{exit_j:?}");
+            assert!(nearly(exit_j[0], 233.69394028154642), "{exit_j:?}");
         }
     }
 }

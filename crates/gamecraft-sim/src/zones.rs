@@ -88,7 +88,7 @@
 //! every platform. A round meets at most [`MAX_BODY_SURFACES`] zones and plates in one body,
 //! and so does each of its fragments.
 
-use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
+use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::{
     Character, Entity, EntityId, Fragmentation, HitZone, Limb, Material, PLATE_SIDE_EPSILON, Plate,
     PlateFacing, PlateSides, Spall,
@@ -127,8 +127,8 @@ const SAME_POINT_M: f64 = 1e-9;
 const DRAW_BREAK: u64 = 1;
 /// Base of the fork of a fragment's direction: this, plus the fragment's number.
 const DRAW_FRAGMENT: u64 = 2;
-/// Base of the fork of a spall fragment's direction ([`LABEL_SPALL`], the round's id and its
-/// turns): this, plus the fragment's number.
+/// Base of the fork of a spall fragment's direction ([`LABEL_SPALL`],
+/// `Projectile::draws`): this, plus the fragment's number.
 const DRAW_SPALL: u64 = 1;
 
 /// Where a hit landed on a plate, in the body's own frame ([`crate::wear`]): so that the
@@ -1573,10 +1573,7 @@ pub(crate) fn meet(
                         let (bounced, share) = bounce(dir, normal);
                         if share > 0.0 {
                             let speed_out = speed * share;
-                            let mut rng = Rng::new(field.world.seed)
-                                .fork(LABEL_RICOCHET)
-                                .fork(p.id)
-                                .fork(u64::from(p.turns));
+                            let mut rng = p.draws(field.world.seed, LABEL_RICOCHET);
                             let turned =
                                 away_from(turn(&mut rng, RICOCHET_SCATTER_MRAD, bounced), normal);
                             events.push(EventKind::Ricochet {
@@ -1702,10 +1699,7 @@ pub(crate) fn meet(
                                 }
                                 penetrate::Passage::Exits { energy_out_j } => {
                                     let speed_out = (2.0 * energy_out_j / p.mass_kg).sqrt();
-                                    let mut rng = Rng::new(field.world.seed)
-                                        .fork(LABEL_DEFLECTION)
-                                        .fork(p.id)
-                                        .fork(u64::from(p.turns));
+                                    let mut rng = p.draws(field.world.seed, LABEL_DEFLECTION);
                                     let cone = (material.deflect_mrad_per_m * chord)
                                         .min(MAX_DEFLECTION_MRAD);
                                     let turned = turn(&mut rng, cone, dir);
@@ -1842,10 +1836,7 @@ pub(crate) fn meet(
                     {
                         let into = (f.after_depth_m - tissue).max(0.0);
                         if into < stop_at {
-                            let drawn = Rng::new(field.world.seed)
-                                .fork(LABEL_FRAGMENTATION)
-                                .fork(p.id)
-                                .fork(u64::from(p.turns));
+                            let drawn = p.draws(field.world.seed, LABEL_FRAGMENTATION);
                             if drawn.fork(DRAW_BREAK).unit() < chance_of(&f, entry_speed) {
                                 let before = energy * into / left.unwrap_or(chord);
                                 wound.hit(zone, before, into, left);
@@ -2020,7 +2011,7 @@ pub(crate) fn meet(
 /// the round's way meets it, each with the mass and the speed of the block, so the energy
 /// `1/2 m v^2`; never more in all than the round left in the plate, so a round that barely
 /// slowed takes less material with it. Each is turned by its own draw (the world's seed,
-/// [`LABEL_SPALL`], the round's id and its turns, the fragment's number) in a cone of
+/// [`LABEL_SPALL`], `Projectile::draws`, the fragment's number) in a cone of
 /// `cone_deg` about the round's `dir`, and is walked from the back of the plate through the
 /// zones of the body for `depth_m` of tissue, as a fragment of a round that broke up is
 /// ([`walk_fragment`]): the zone behind the plate, and whatever lies further along its way,
@@ -2071,10 +2062,7 @@ fn spall(
         rule.speed_mps
     };
     let cone_mrad = deg_to_rad(rule.cone_deg) * 1000.0;
-    let drawn = Rng::new(field.world.seed)
-        .fork(LABEL_SPALL)
-        .fork(p.id)
-        .fork(u64::from(p.turns));
+    let drawn = p.draws(field.world.seed, LABEL_SPALL);
     let mut gone: Vec<Vec<String>> = Vec::with_capacity(count as usize);
     let mut exit_j: Vec<f64> = Vec::with_capacity(count as usize);
     for i in 0..count {
