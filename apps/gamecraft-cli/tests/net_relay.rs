@@ -25,8 +25,9 @@ use gamecraft_world::{
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The hash every peer and one session of the scene end on at tick 180
 /// (`docs/design/rollback.md`, *As built*).
@@ -217,6 +218,7 @@ fn two_peers_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash() {
     let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
     let script_a = temp.write("a.json", &script('a', ann));
     let script_b = temp.write("b.json", &script('b', bob));
+    let log = temp.path("log.json");
     // Every forwarded frame takes three to five ticks, a tenth is lost and a fiftieth comes
     // twice: the records of a peer come late, the others predict them and step again.
     let relay = Relay::start(
@@ -236,6 +238,8 @@ fn two_peers_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash() {
             "60",
             "--script",
             script_a.to_str().unwrap(),
+            "--log",
+            log.to_str().unwrap(),
         ],
     );
     let b = peer(
@@ -258,10 +262,6 @@ fn two_peers_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash() {
         assert!(ok, "{who} did not end well: {said}");
         assert_eq!(report["ended"], Value::Null, "{who}: {report}");
         assert_eq!(report["ticks"], 180, "{who}: {report}");
-        assert_eq!(
-            report["hash"], SEESAW_HASH,
-            "{who} ended on another hash than one session of the scene"
-        );
         let net = &report["net"];
         assert_eq!(net["role"], "peer", "{who}: {net}");
         assert_eq!(net["mode"], "relay", "{who}: {net}");
@@ -279,6 +279,13 @@ fn two_peers_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash() {
             "{who} received too few packets: {net}"
         );
     }
+    peers::assert_end_as_one(
+        &file,
+        &peers::log_of(&log),
+        END_TICKS,
+        SEESAW_HASH,
+        [&a, &b],
+    );
     // The relay's card says who was present at a peer's welcome: whichever peer said hello
     // second found the first one there, and the first found nobody.
     let present = |report: &Value| {
@@ -300,6 +307,72 @@ fn two_peers_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash() {
     );
     assert!(log.contains("The session starts with peers 0, 1"), "{log}");
     assert!(!log.contains("refused"), "{log}");
+}
+
+/// A peer the machine holds up for half a second misses ticks: the round is another than the
+/// scripts', and both peers still end on the hash of a session alone on the records they gave.
+/// A log with one record changed gives another hash, so the log is what decides.
+#[cfg(unix)]
+#[test]
+fn peers_of_which_one_is_held_up_end_on_the_hash_of_the_records_they_gave() {
+    let temp = Temp::new("net-relay-held-up");
+    let (world, ann, bob) = seesaw_world();
+    let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
+    let log = temp.path("log.json");
+    let relay = Relay::start(file.to_str().unwrap(), &[]);
+    // Without a pace the other steps on, as far as the rollback window lets it.
+    let start = |seat: &str, script: &Path, log: &Path| {
+        peer(
+            &relay,
+            file.to_str().unwrap(),
+            seat,
+            &[
+                "--ticks",
+                "180",
+                "--settle",
+                "60",
+                "--pace",
+                "0",
+                "--script",
+                script.to_str().unwrap(),
+                "--log",
+                log.to_str().unwrap(),
+            ],
+        )
+    };
+    let a = start("0", &temp.write("a.json", &script('a', ann)), &log);
+    let b = start(
+        "1",
+        &temp.write("b.json", &script('b', bob)),
+        &temp.path("other.json"),
+    );
+    let started = Instant::now();
+    while !relay.log.text().contains("The session starts") {
+        assert!(started.elapsed() < Duration::from_secs(60), "no start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    peers::hold_up(&b, Duration::from_millis(500));
+    let (a, a_said, a_ok) = report(a);
+    let (b, b_said, b_ok) = report(b);
+    println!("a: {a}\nb: {b}");
+    assert!(a_ok && b_ok, "{a_said}{b_said}");
+    for report in [&a, &b] {
+        assert_eq!(report["ticks"], END_TICKS, "{report}");
+        assert_eq!(report["net"]["confirmed_tick"], END_TICKS, "{report}");
+        assert_eq!(report["net"]["desync"], Value::Null, "{report}");
+    }
+    assert!(peers::ungiven(&b) > 0, "it missed nothing: {b}");
+    let mut log = peers::log_of(&log);
+    peers::assert_end_as_one(&file, &log, END_TICKS, SEESAW_HASH, [&a, &b]);
+    // One record of the log changed: Ann stands still from a tick on which she walked.
+    let changed = log
+        .iter_mut()
+        .flat_map(|changes| changes.records.iter_mut())
+        .find(|record| record.entity.0 == ann && record.input.forward != 0.0)
+        .unwrap();
+    changed.input.forward = 0.0;
+    assert_ne!(json!(peers::alone(&file, &log, END_TICKS)), a["hash"]);
 }
 
 #[test]

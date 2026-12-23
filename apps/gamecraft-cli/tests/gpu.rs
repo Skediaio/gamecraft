@@ -2703,6 +2703,86 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
+/// A PNG of one colour.
+fn plain_png(rgb: [u8; 3]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 8, 8);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&rgb.repeat(64)).unwrap();
+    writer.finish().unwrap();
+    out
+}
+
+/// A menu's style with a backdrop image and a panel image: `view.render` names no problem and
+/// shows the backdrop's blue at the picture's edge and the panel's green inside the panel.
+#[test]
+fn view_render_draws_the_images_of_a_menu_s_style() {
+    let dir = Temp::new("menu-images");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-write-root",
+            &root,
+            "--automation-read-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hud-demo");
+    let game = dir.path("hud-demo");
+    copy_tree(&demo, &game);
+    for (name, rgb) in [("back", [20, 40, 220]), ("panel", [20, 200, 40])] {
+        let file = game.join(format!("assets/ui/{name}.png"));
+        std::fs::write(&file, plain_png(rgb)).unwrap();
+        std::fs::write(
+            game.join(format!("assets/ui/{name}.png.license.json")),
+            json!({"license": "CC0-1.0", "author": "Ada", "source_url": "https://example.org"})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        game.join("menus/pictured.json"),
+        json!({"gamecraft_menu": 1, "id": "pictured",
+               "style": {"backdrop_image": "ui/back.png", "panel_image": "ui/panel.png",
+                         "panel_rect": [0.25, 0.25, 0.5, 0.5]},
+               "screens": [{"title": "Pictured", "columns": [{"items": [
+                   {"kind": "button", "id": "resume", "text": "Resume",
+                    "act": {"op": "resume"}}]}]}]})
+        .to_string(),
+    )
+    .unwrap();
+    s.ok("project.open", json!({"path": "hud-demo"}));
+    s.ok("ui.open", json!({"menu": "pictured"}));
+    let drawn = s.reply(
+        "view.render",
+        json!({"width": 640, "height": 360, "path": "menu.png", "ui": "pictured"}),
+    );
+    if drawn["ok"] != true && !has_gpu(drawn["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(drawn["ok"], true, "{drawn}");
+    assert_eq!(drawn["result"]["problems"], json!([]), "{drawn}");
+    let (w, _, rgba) = decode_rgba(&std::fs::read(dir.path("menu.png")).unwrap());
+    let at = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]].map(i32::from)
+    };
+    // Bottom corners: nothing of the menu is written there.
+    let [r, g, b] = at(8, 350);
+    assert!(
+        b > 150 && b > r + 80 && b > g + 80,
+        "the backdrop: {r} {g} {b}"
+    );
+    let [r, g, b] = at(440, 240);
+    assert!(
+        g > 130 && g > r + 80 && g > b + 80,
+        "the panel: {r} {g} {b}"
+    );
+}
+
 /// Pixels of a rectangle that are darker than the same pixel of `other`.
 fn dimmed(
     a: &(u32, u32, Vec<u8>),

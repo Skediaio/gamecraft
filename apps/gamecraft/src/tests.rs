@@ -5523,6 +5523,39 @@ fn game_with_a_map(tag: &str, controls: Option<&str>) -> (std::path::PathBuf, Ga
     (tmp, game)
 }
 
+/// The pictures of the menus' styles are among the files the view gets before a menu is
+/// drawn: the first menu shown has them.
+#[test]
+fn the_view_gets_the_images_of_the_menus_styles_before_a_menu_is_open() {
+    let (tmp, game) = game_with_a_map("menu-images", None);
+    drop(game);
+    std::fs::create_dir_all(tmp.join("menus")).unwrap();
+    std::fs::create_dir_all(tmp.join("assets/ui")).unwrap();
+    for image in ["back", "panel"] {
+        for ending in ["png", "png.license.json"] {
+            std::fs::copy(
+                tmp.join(format!("assets/maps/sheet.{ending}")),
+                tmp.join(format!("assets/ui/{image}.{ending}")),
+            )
+            .unwrap();
+        }
+    }
+    std::fs::write(
+        tmp.join("menus/default.json"),
+        json!({"gamecraft_menu_style": 1, "id": "default",
+               "backdrop_image": "ui/back.png", "panel_image": "ui/panel.png"})
+        .to_string(),
+    )
+    .unwrap();
+    let mut game = Game::from_project(&tmp, &play()).unwrap();
+    assert!(!game.menu_open());
+    let paths: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
+    for image in ["ui/back.png", "ui/panel.png"] {
+        assert!(paths.contains(&image.to_string()), "{image}: {paths:?}");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 fn sheet_pixels(image: &str) -> Option<(u32, u32)> {
     (image == "maps/sheet.png").then_some((200, 150))
 }

@@ -22,6 +22,11 @@
     clippy::disallowed_methods
 )]
 
+// What peers must end on, on any machine: the command line's relay tests ask the same.
+#[path = "../../gamecraft-cli/tests/common/peers.rs"]
+#[allow(dead_code)]
+mod peers;
+
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -443,6 +448,7 @@ fn a_page_and_a_cli_peer_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash()
     keep("b.json", &script('b', None).to_string());
     let script_a = temp.write("a.json", &script_a.to_string());
     let script_b = script('b', None);
+    let session_log = temp.0.join("log.json");
     // Every forwarded frame takes three to five ticks, a tenth is lost and a fiftieth comes
     // twice. The session waits for the page: it says hello once its frames run steady, a
     // minute or two into a software adapter's first frame.
@@ -474,6 +480,8 @@ fn a_page_and_a_cli_peer_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash()
             "36000",
             "--script",
             script_a.to_str().unwrap(),
+            "--log",
+            session_log.to_str().unwrap(),
         ],
     );
     let mut page = page(world, &relay, 1, Some(script_b), 180);
@@ -491,7 +499,6 @@ fn a_page_and_a_cli_peer_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash()
     println!("native: {native}\n  {said}\nrelay: {}", relay.log.text());
     assert!(ok, "the native peer did not end well: {said}");
     assert_eq!(native["ended"], Value::Null, "{native}");
-    assert_eq!(native["hash"], SEESAW_HASH, "{native}");
     assert_eq!(native["net"]["confirmed_tick"], 180, "{native}");
     assert_eq!(native["net"]["desync"], Value::Null, "{native}");
     assert!(
@@ -523,13 +530,22 @@ fn a_page_and_a_cli_peer_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash()
     assert_eq!(brief["peer"]["phase"], "running", "{brief}");
     assert_eq!(brief["peer"]["tick"], 180, "{brief}");
     assert_eq!(brief["peer"]["holding"], true, "{brief}");
-    assert_eq!(brief["peer"]["hash"], SEESAW_HASH, "{brief}");
+    peers::assert_end_as_one(
+        &file,
+        &peers::log_of(&session_log),
+        180,
+        SEESAW_HASH,
+        [
+            &native,
+            &json!({"hash": brief["peer"]["hash"], "net": state}),
+        ],
+    );
     assert_eq!(brief["script"]["done"], true, "{brief}");
     assert_eq!(
         page.session()
             .live()
             .map(|sim| format!("{:016x}", sim.state_hash())),
-        Some(SEESAW_HASH.to_string()),
+        native["hash"].as_str().map(str::to_string),
         "the hash of the world the page shows while it holds"
     );
     let log = relay.log.text();

@@ -72,9 +72,9 @@ impl Host {
         out
     }
 
-    /// Adds to the engine's answer to `menu.check` what only a host knows: an image of the
-    /// menu that no open pack has, and what does not fit on a picture of 1280x720 at the text
-    /// size in use, when this host's pictures can measure ([`crate::Pictures::menu_problems`]).
+    /// Adds to the engine's answer to `menu.check` what only a host knows: what does not fit
+    /// on a picture of 1280x720 at the text size in use, when this host's pictures can measure
+    /// ([`crate::Pictures::menu_problems`]).
     pub(crate) fn check_menu_pictures(&mut self, params: &Value, answer: &mut Value) {
         let session = self.session();
         let mut catalog = session.menus().clone();
@@ -100,24 +100,12 @@ impl Host {
         let rows = session.menu_rows(self.controls());
         let views = session.menu_views(&menu, &catalog, Some(&rows));
         let ui_scale = session.settings().ui_scale;
-        let mut problems = Vec::new();
-        #[cfg(not(target_arch = "wasm32"))]
-        for view in &views {
-            for path in view.images() {
-                let problem = format!(
-                    "menu {}: the image {path:?} is in no assets/ folder of the open packs",
-                    menu.id
-                );
-                if !self.assets.contains_key(&path) && !problems.contains(&problem) {
-                    problems.push(problem);
-                }
-            }
-        }
         let fonts = self.menu_fonts();
-        if let Some(pictures) = self.pictures.as_mut() {
-            let fonts = [fonts.0.as_deref(), fonts.1.as_deref()];
-            problems.extend(pictures.menu_problems(&views, ui_scale, fonts));
-        }
+        let Some(pictures) = self.pictures.as_mut() else {
+            return;
+        };
+        let fonts = [fonts.0.as_deref(), fonts.1.as_deref()];
+        let problems = pictures.menu_problems(&views, ui_scale, fonts);
         if problems.is_empty() {
             return;
         }

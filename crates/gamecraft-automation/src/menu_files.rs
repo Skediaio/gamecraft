@@ -192,7 +192,9 @@ impl Host {
         files.stamps = files.stamps_now();
         let again = files.read(cap);
         self.session.set_locale_tables(&again.tables);
-        let menus = self.with_commands_checked(again.menus);
+        let menus = self
+            .with_commands_checked(again.menus)
+            .with_assets(self.assets.keys().cloned().collect());
         self.session.set_menus(menus);
         Some(again.unread)
     }

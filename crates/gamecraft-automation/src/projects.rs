@@ -2656,12 +2656,14 @@ impl Host {
         // each menu as `menus/<id>.json`, with the text its file has in its pack, and the
         // manifest beside the file names the profiles and the one a window starts with. The
         // page fetches them, and a native host finds them through the pack the folder stands
-        // for. The images a profile names are copied with the models' files.
+        // for. The images a profile or a menu names are copied with the models' files.
         let interface = match with_assets {
             true => open.project.interface_files(),
             false => gamecraft_project::InterfaceFiles::default(),
         };
-        for image in open.project.hud_catalog().images() {
+        let hud_images = open.project.hud_catalog().images();
+        let menu_images = open.project.menu_catalog().images().into_keys();
+        for image in hud_images.into_iter().chain(menu_images) {
             if with_assets && let Some(asset) = self.assets.get(&image) {
                 pack_files.insert(
                     format!("{}/{image}", gamecraft_project::ASSETS_DIR),

@@ -541,7 +541,7 @@ pub fn join(raw: &[String]) -> Res {
         raw,
         &[
             "--file", "--pack", "--name", "--role", "--ticks", "--walk", "--plan", "--peers",
-            "--seat", "--settle", "--wait", "--delay", "--script", "--pace",
+            "--seat", "--settle", "--wait", "--delay", "--script", "--pace", "--log",
         ],
         &[],
     )?;
@@ -723,8 +723,23 @@ fn give_records(
     Ok(())
 }
 
+/// `--log FILE`: what the session stepped its confirmed ticks on, as this peer holds it
+/// (`Rollback::log_since`): a JSON list of `{tick, records: [{entity, input}]}`, a tick for
+/// each on which a character's record changed, the empty records of a peer that fell behind
+/// included. A session alone that takes these records ends on the peers' hash.
+fn write_log(host: &Host, path: &str) -> Res {
+    let log = host
+        .session()
+        .rollback()
+        .map_or_else(Vec::new, |rollback| rollback.log_since(0));
+    let text = serde_json::to_string(&log)
+        .map_err(|e| CliError::Failed(format!("the log cannot be written as JSON: {e}")))?;
+    std::fs::write(path, text)
+        .map_err(|e| CliError::Failed(format!("cannot write the log {path}: {e}")))
+}
+
 /// `gamecraft-cli join ws://RELAY/ --file WORLD --peers N --seat S [--pack DIR] [--name NAME]
-/// [--ticks N] [--settle N] [--delay D] [--pace N] [--script FILE | --walk YAW]`: a headless
+/// [--ticks N] [--settle N] [--delay D] [--pace N] [--script FILE | --walk YAW] [--log FILE]`: a headless
 /// peer of a
 /// session of peers at the relay (`docs/design/rollback.md`, *The relay*). It opens the
 /// world, starts it, opens the session (seat 0) or joins it (seat 1 or more) at the relay
@@ -737,7 +752,8 @@ fn give_records(
 /// confirmed, and one JSON object is printed: the peer's `net.state` (with the rollbacks and
 /// the last confirmed tick), the `hash` of the world at the end (every peer and one session
 /// of the same records end on it), the `ticks` stepped and `ended`, when the relay refused
-/// this peer or the connection went (exit code 1 then).
+/// this peer or the connection went (exit code 1 then). `log` names a file that gets the
+/// records of the confirmed ticks ([`write_log`]).
 fn peer(url: &str, file: &str, a: &Args) -> Res {
     let number = |flag: &str, default: u64| -> Result<u64, CliError> {
         match a.value(flag)? {
@@ -1046,6 +1062,9 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
         .session()
         .live()
         .map(|sim| format!("{:016x}", sim.state_hash()));
+    if let Some(path) = a.value("--log")? {
+        write_log(&host, path)?;
+    }
     commands::print_json(&json!({
         "net": state,
         "hash": hash,

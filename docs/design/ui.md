@@ -653,8 +653,9 @@ and `lang/` folders are read again within half a second of being written, and th
 drawn from them on the screen it shows. A file that cannot be read leaves the last one that
 could be, and the window says over the picture which file and what is wrong (`ui.state`'s
 `file_problem`) until it can be read. `menu.reload` reads them at once, for an agent and for a
-host without a window. The world is not touched. A page of the browser has no files to read
-again.
+host without a window. The world is not touched. An image of the open packs is drawn as soon as a
+menu names it; an image file that is new on the disk is known after `project.open`. A page of the
+browser has no files to read again.
 
 ## The window
 
@@ -757,7 +758,7 @@ Every field is optional:
 | `panel_radius` | the panel's corner, a share of a line's height |
 | `confirm_panel`, `notice_panel` | the fill of the confirm dialog's card and of a notice; left out, the panel's colour made opaque |
 | `value_rows` | `true`: a slider and a one-row choice are one row, name left, value right (*A row with its value*) |
-| `panel_image`, `backdrop_image` | a pack's PNG drawn over the panel, and over the whole picture |
+| `panel_image`, `backdrop_image` | a pack's PNG drawn over the panel, and over the whole picture (a path inside `assets/`, handed to the renderer when the project opens; one no pack has is a problem of `project.open` and `menu.check`) |
 | `title_align` | `left` or `center` |
 | `title_size`, `text_size` | the title's size in lines, and a factor of every word (0.5 to 2) |
 | `focus_width` | the ring's width in pixels of a 720-pixel picture |

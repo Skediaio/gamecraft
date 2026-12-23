@@ -669,6 +669,187 @@ fn a_pack_s_menu_replaces_the_engine_s_and_a_command_button_the_host_lacks_is_a_
     assert_eq!(pressed["result"]["ok"], json!(false), "{pressed}");
 }
 
+/// The project of [`project_with_menus`] with a picture behind its pause menu and one on its
+/// panel, both of a style file, and a menu `own` whose second screen has a backdrop of its
+/// own that no pack has.
+fn project_with_pictured_menus() -> (common::TempDir, Host) {
+    let (dir, h) = project_with_menus(None);
+    let game = dir.join("game");
+    fs::create_dir_all(game.join("assets/ui")).unwrap();
+    for image in ["back", "panel"] {
+        let file = game.join(format!("assets/ui/{image}.png"));
+        fs::write(&file, common::PNG_1X1).unwrap();
+        fs::write(
+            game.join(format!("assets/ui/{image}.png.license.json")),
+            json!({"license": "CC0-1.0", "author": "Ada", "source_url": "https://example.org"})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let screen = |id: &str, style: Value| {
+        json!({"id": id, "title": id, "style": style, "columns": [{"items": [
+            {"kind": "button", "id": "resume", "text": "Resume", "act": {"op": "resume"}}
+        ]}]})
+    };
+    for (id, text) in [
+        (
+            "default",
+            json!({"gamecraft_menu_style": 1, "id": "default",
+                   "backdrop_image": "ui/back.png", "panel_image": "ui/panel.png"}),
+        ),
+        (
+            "own",
+            json!({"gamecraft_menu": 1, "id": "own", "screens": [
+                screen("first", json!({})),
+                screen("second", json!({"backdrop_image": "ui/gone.png"})),
+            ]}),
+        ),
+    ] {
+        fs::write(game.join(format!("menus/{id}.json")), text.to_string()).unwrap();
+    }
+    (dir, h)
+}
+
+/// The pictures of the menus' styles reach the renderer with the project's first hand-over,
+/// before any menu is open, and are listed as used.
+#[test]
+fn the_images_of_the_menus_styles_are_handed_over_before_a_menu_opens() {
+    let (_dir, mut h) = project_with_pictured_menus();
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    let mut handed = Vec::new();
+    h.hand_over_assets(&mut |path, bytes| handed.push((path.to_string(), bytes)));
+    for image in ["ui/back.png", "ui/panel.png"] {
+        assert!(
+            handed
+                .iter()
+                .any(|(path, bytes)| path == image && bytes == common::PNG_1X1),
+            "{image}: {:?}",
+            handed.iter().map(|(path, _)| path).collect::<Vec<_>>()
+        );
+    }
+    let list = ok(&mut h, "asset.list", json!({}));
+    for image in ["ui/back.png", "ui/panel.png"] {
+        let row = list["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["path"] == json!(image))
+            .unwrap_or_else(|| panic!("{image}: {list}"));
+        assert_eq!(
+            row["used_by_menus"],
+            json!(["game/menus/default.json"]),
+            "{row}"
+        );
+    }
+}
+
+/// An image no pack has is named by the check of the menu that draws it, and by the opening
+/// of the project; a menu whose images are there has no problem.
+#[test]
+fn a_menu_image_no_pack_has_is_a_problem_of_the_menu_that_draws_it() {
+    let (_dir, mut h) = project_with_pictured_menus();
+    let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert!(
+        opened["warnings"].to_string().contains("ui/gone.png"),
+        "{opened}"
+    );
+    let check = ok(&mut h, "menu.check", json!({"id": "own"}));
+    assert_eq!(check["ok"], json!(false), "{check}");
+    let problems = check["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{check}");
+    let problem = problems[0].as_str().unwrap();
+    assert!(
+        problem.contains("game/menus/own.json") && problem.contains("`ui/gone.png`"),
+        "{problem}"
+    );
+    let check = ok(&mut h, "menu.check", json!({"id": "pause"}));
+    assert_eq!(check["ok"], json!(true), "{check}");
+}
+
+/// A menu file that is read again and now has an `image` item and a screen with a backdrop of
+/// its own: both reach the renderer with the next hand-over, and one no pack has is said.
+#[test]
+fn the_images_of_a_menu_read_again_are_handed_over_too() {
+    let (dir, mut h) = project_with_pictured_menus();
+    let game = dir.join("game");
+    for name in ["map", "night"] {
+        for end in ["png", "png.license.json"] {
+            fs::copy(
+                game.join(format!("assets/ui/back.{end}")),
+                game.join(format!("assets/ui/{name}.{end}")),
+            )
+            .unwrap();
+        }
+    }
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    let mut handed = Vec::new();
+    h.hand_over_assets(&mut |path, _| handed.push(path.to_string()));
+    assert!(!handed.contains(&"ui/map.png".to_string()), "{handed:?}");
+    let menu = |map: &str| {
+        json!({"gamecraft_menu": 1, "id": "own", "screens": [{"id": "first", "title": "Own",
+            "style": {"backdrop_image": "ui/night.png"},
+            "columns": [{"items": [{"kind": "image", "id": "map", "image": map}]}]}]})
+        .to_string()
+    };
+    fs::write(game.join("menus/own.json"), menu("ui/map.png")).unwrap();
+    let again = ok(&mut h, "menu.reload", json!({}));
+    assert_eq!(again["problems"], json!([]), "{again}");
+    let mut handed = Vec::new();
+    h.hand_over_assets(&mut |path, _| handed.push(path.to_string()));
+    handed.sort();
+    assert_eq!(handed, ["ui/map.png", "ui/night.png"]);
+    fs::write(game.join("menus/own.json"), menu("ui/lost.png")).unwrap();
+    let again = ok(&mut h, "menu.reload", json!({}));
+    assert!(
+        again["problems"].to_string().contains("`ui/lost.png`"),
+        "{again}"
+    );
+    let check = ok(&mut h, "menu.check", json!({"id": "own"}));
+    assert!(
+        check["problems"].to_string().contains("`ui/lost.png`"),
+        "{check}"
+    );
+}
+
+/// An export with its assets takes the menus' pictures and their records along, and the world
+/// file opened beside them hands them over as the project does.
+#[test]
+fn an_export_with_its_assets_takes_the_menus_images_along() {
+    let (dir, mut h) = project_with_pictured_menus();
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    fs::create_dir_all(dir.join("out")).unwrap();
+    let with = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/village.gamecraft", "with_assets": true}),
+    );
+    for image in ["back", "panel"] {
+        for file in [
+            format!("assets/ui/{image}.png"),
+            format!("assets/ui/{image}.png.license.json"),
+        ] {
+            assert!(dir.join("out").join(&file).is_file(), "{file}: {with}");
+        }
+    }
+    let mut h = host_in(&dir);
+    ok(
+        &mut h,
+        "file.open",
+        json!({"path": "out/village.gamecraft"}),
+    );
+    let mut handed = Vec::new();
+    h.hand_over_assets(&mut |path, _| handed.push(path.to_string()));
+    assert!(
+        handed.contains(&"ui/back.png".to_string()) && handed.contains(&"ui/panel.png".to_string()),
+        "{handed:?}"
+    );
+    let check = ok(&mut h, "menu.check", json!({"id": "own"}));
+    assert!(
+        check["problems"].to_string().contains("ui/gone.png"),
+        "{check}"
+    );
+}
+
 /// A broken menu file of a pack (2026-12-22): the project opens, the engine's menu of that id
 /// is shown, and `project.open`, `menu.list` and `menu.check` say the file and the field.
 #[test]

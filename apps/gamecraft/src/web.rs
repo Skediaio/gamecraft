@@ -640,6 +640,18 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
         .flat_map(|m| gamecraft_world::held_view::views_of(m))
         .flat_map(|view| view.images().map(str::to_string))
         .collect();
+    files.extend(load_images(images).await);
+    files
+}
+
+/// Fetches `images` (paths inside `assets/`) from [`assets_base`], for the view
+/// ([`crate::Game::provide_assets`]): those of a bundled game's HUD and menus, and of what a
+/// world's models declare. One that cannot be fetched is told on the console and left out.
+pub async fn load_images(images: impl IntoIterator<Item = String>) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let Some(base) = assets_base() else {
+        return files;
+    };
     for image in images {
         match fetch_bytes(&format!("{base}{image}")).await {
             Ok(bytes) => files.push((image, bytes)),
