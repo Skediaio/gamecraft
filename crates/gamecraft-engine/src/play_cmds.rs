@@ -1104,6 +1104,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if in_rollback {
         crate::rollback::prepare(session, ticks, frame_ticks)?;
     }
+    gamecraft_sim::profile::mark("engine: the command's start");
     triggers::begin_report(session);
     triggers::run_pending(session, start)?;
     let mut shots = Vec::new();
@@ -1121,7 +1122,9 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let mut result = Map::new();
     result.insert("tick".into(), json!(sim.tick()));
     result.insert("time_s".into(), json!(sim.time_s()));
+    gamecraft_sim::profile::mark("engine: before the answer");
     put_hash(&mut result, sim, &p)?;
+    gamecraft_sim::profile::mark("engine: the answer's state hash");
     result.insert("characters".into(), json!(characters(sim)));
     result.insert("bodies".into(), json!(bodies_json(sim)));
     put_problems(&mut result, sim);
@@ -1131,6 +1134,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if ticks > 0 {
         session.bump_view();
     }
+    gamecraft_sim::profile::mark("engine: the answer");
     Ok(Value::Object(result))
 }
 
@@ -1215,6 +1219,7 @@ pub(crate) fn step_one_tick(
     } else {
         Vec::new()
     };
+    gamecraft_sim::profile::mark("engine: before the tick");
     sim.step(1);
     let tick = sim.tick();
     let events = sim.take_events();
@@ -1237,12 +1242,14 @@ pub(crate) fn step_one_tick(
             .note_shots(&fired, tick as f64 * gamecraft_sim::DT);
         shots.extend(fired);
     }
+    gamecraft_sim::profile::mark("engine: marks, effects, HUD notes");
     for event in events {
         triggers::happen(session, event.tick, Happening::Sim(event.kind))?;
     }
     triggers::run_pending(session, tick)?;
     triggers::ticking(session, tick)?;
     triggers::expire_messages(session, tick);
+    gamecraft_sim::profile::mark("engine: triggers and scripts");
     // A character whose order is done takes the next one of its queue.
     crate::order_queue::sync(session, tick);
     // The ways towards what moves, asked for by this tick's decisions, are planned over
@@ -1251,6 +1258,7 @@ pub(crate) fn step_one_tick(
     // A character the last ticks held back by something the mesh does not know gets a way
     // round it, or its order fails and says why.
     crate::held::sync(session);
+    gamecraft_sim::profile::mark("engine: orders and ways");
     // A world that steps on its input keeps the tick that just ended as a turn: the
     // simulation as it stands now is what sim.undo gives back for it. The first one
     // keeps where it started too.

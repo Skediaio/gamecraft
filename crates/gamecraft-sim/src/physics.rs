@@ -84,7 +84,7 @@
 //! them into the world, and takes such a body out.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use gamecraft_math::{Portable, StateHasher, deg_to_rad, rad_to_deg};
@@ -194,6 +194,21 @@ pub const TERRAIN_FRICTION: f64 = 0.5;
 const CHARACTER_PUSH_MASS_KG: f64 = 100.0;
 /// Upper bound on the force a blocked walking character applies to a body.
 const CHARACTER_PUSH_FORCE_N: f64 = 250.0;
+
+thread_local! {
+    /// Walks over every body of a physics world on this thread.
+    static BODY_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times something walked over every body of a physics world on this thread since
+/// it started: every entity with a collider has a body, fixed or dynamic, so a walk costs in
+/// proportion to the world and not to what moves in it. A measure for tests that assert a
+/// tick and a state hash cost what moves (AGENTS.md rule 18). It never affects a world and
+/// is not part of any state.
+pub fn body_walks() -> u64 {
+    BODY_WALKS.with(std::cell::Cell::get)
+}
+
 /// Who may push a body, in its collision groups: a character's capsule (kinematic) meets
 /// pushable bodies only. A body too heavy to push is on a second copy of the layer bits, the
 /// upper half of the groups ([`HIGH`]), which the capsule's filter never names: the library
@@ -2975,8 +2990,10 @@ pub struct Physics {
     /// again when they are set, and a world of bodies that roll is not bit for bit the
     /// same after it; 2026-12-21).
     weighed: BTreeMap<EntityId, f64>,
-    /// How many of `bodies` are dynamic.
-    dynamic: usize,
+    /// The entities of `bodies` whose body is dynamic, in id order: what a tick settles and
+    /// a state hash reads, without a walk of the fixed ones. A body is dynamic or fixed from
+    /// the day it is made to the day it is taken out.
+    dynamic: BTreeSet<EntityId>,
     /// The work of the last step ([`Physics::last_work`]): counted when the step is over.
     work: Work,
     /// How many height samples the terrain's shape was built from since the physics was
@@ -3008,7 +3025,7 @@ impl fmt::Debug for Physics {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Physics")
             .field("bodies", &self.bodies.len())
-            .field("dynamic", &self.dynamic)
+            .field("dynamic", &self.dynamic.len())
             .field("mounted", &self.mounted_count())
             .field("grounds", &self.grounds.len())
             .field("terrain", &self.terrain.is_some())
@@ -3224,7 +3241,7 @@ impl Clone for Physics {
             held: Vec::new(),
             pushes: Vec::new(),
             weighed: BTreeMap::new(),
-            dynamic: self.dynamic,
+            dynamic: self.dynamic.clone(),
             work: self.work,
             terrain_samples: self.terrain_samples,
             #[cfg(test)]
@@ -3258,7 +3275,7 @@ impl Physics {
             held: Vec::new(),
             pushes: Vec::new(),
             weighed: BTreeMap::new(),
-            dynamic: 0,
+            dynamic: BTreeSet::new(),
             work: Work::ZERO,
             terrain_samples: 0,
             #[cfg(test)]
@@ -3349,7 +3366,7 @@ impl Physics {
             colliders.push(collider);
         }
         // One fixed body at the origin of the world: each box is where its pose puts it.
-        let handle = self.world.insert_body(fixed_body(rest()));
+        let handle = self.world.insert_body(owned(fixed_body(rest()), id));
         for collider in colliders {
             self.world.insert_collider(collider, Some(handle));
         }
@@ -3409,7 +3426,7 @@ impl Physics {
         }
         // One fixed body at the origin of the world: each hull is where the world axes put
         // it, each box where its pose does.
-        let handle = self.world.insert_body(fixed_body(rest()));
+        let handle = self.world.insert_body(owned(fixed_body(rest()), id));
         for collider in colliders {
             self.world.insert_collider(collider, Some(handle));
         }
@@ -3486,7 +3503,7 @@ impl Physics {
         }
         // One fixed body at the origin of the world: each mesh is where the world axes put
         // it, each box where its pose does.
-        let handle = self.world.insert_body(fixed_body(rest()));
+        let handle = self.world.insert_body(owned(fixed_body(rest()), id));
         for collider in colliders {
             self.world.insert_collider(collider, Some(handle));
         }
@@ -3561,7 +3578,7 @@ impl Physics {
         collider.set_friction(material.friction);
         collider.set_restitution(material.restitution);
         // One fixed body at the origin of the world: the surface is where its pose puts it.
-        let handle = self.world.insert_body(fixed_body(rest()));
+        let handle = self.world.insert_body(owned(fixed_body(rest()), id));
         self.world.insert_collider(collider, Some(handle));
         self.bodies.insert(id, handle);
         Ok(())
@@ -3639,8 +3656,7 @@ impl Physics {
 
     /// How many colliders are mounted on a body besides its own.
     fn mounted_count(&self) -> usize {
-        self.bodies
-            .iter()
+        self.every_body()
             .filter_map(|(id, handle)| {
                 let colliders = self.world.bodies.get(*handle)?.colliders().len();
                 let own = self.own_colliders.get(id).copied().unwrap_or(colliders);
@@ -3976,10 +3992,10 @@ impl Physics {
             joined.extend(more);
         }
         let mut mass_kg = 0.0;
-        for handle in self.bodies.values() {
-            if joined.contains(handle)
+        for id in &self.dynamic {
+            if let Some(handle) = self.bodies.get(id)
+                && joined.contains(handle)
                 && let Some(body) = self.world.bodies.get(*handle)
-                && body.is_dynamic()
             {
                 mass_kg += body.mass();
             }
@@ -4237,7 +4253,7 @@ impl Physics {
                     .insert(id, (vehicle.state, vehicle.spin, vehicle.spec.zones));
             }
             if was_dynamic {
-                self.dynamic = self.dynamic.saturating_sub(1);
+                self.dynamic.remove(&id);
             }
             return true;
         }
@@ -4301,33 +4317,32 @@ impl Physics {
         self.kind(id).map(|k| k == Kind::Dynamic)
     }
 
+    /// Every body of an entity, fixed or dynamic, in id order: a walk of all of them,
+    /// counted ([`body_walks`]). A town's fixed colliders are bodies too, so nothing a tick
+    /// or a state hash does goes through here.
+    fn every_body(&self) -> impl Iterator<Item = (&EntityId, &RigidBodyHandle)> {
+        BODY_WALKS.with(|walks| walks.set(walks.get().saturating_add(1)));
+        self.bodies.iter()
+    }
+
     /// Whether the world holds a dynamic body: something the step moves.
     pub fn has_dynamic(&self) -> bool {
-        self.dynamic > 0
+        !self.dynamic.is_empty()
     }
 
     /// How many dynamic bodies the world holds.
     pub fn dynamic_count(&self) -> usize {
-        self.dynamic
+        self.dynamic.len()
     }
 
     /// The entities with a dynamic body, in id order.
     pub fn dynamic_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.bodies
-            .iter()
-            .filter(|(_, handle)| {
-                self.world
-                    .bodies
-                    .get(**handle)
-                    .is_some_and(RigidBody::is_dynamic)
-            })
-            .map(|(id, _)| *id)
+        self.dynamic.iter().copied()
     }
 
     /// The entities with a fixed collider, in id order.
     pub fn fixed_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.bodies
-            .iter()
+        self.every_body()
             .filter(|(_, handle)| {
                 self.world
                     .bodies
@@ -4609,7 +4624,7 @@ impl Physics {
         }
         Work {
             awake_bodies: counted(awake),
-            sleeping_bodies: counted(self.dynamic.saturating_sub(awake)),
+            sleeping_bodies: counted(self.dynamic.len().saturating_sub(awake)),
             contact_pairs: counted(pairs),
             touching_pairs: counted(touching),
             joints: counted(self.joints.len()),
@@ -5957,10 +5972,6 @@ impl Physics {
     /// out, as are the capsules of characters. Sorted by the entities, the terrain after any
     /// entity.
     pub fn touching(&self) -> Vec<Touch> {
-        let mut owners: HashMap<RigidBodyHandle, EntityId> = HashMap::new();
-        for (id, handle) in &self.bodies {
-            owners.insert(*handle, *id);
-        }
         let capsules: HashSet<RigidBodyHandle> = self
             .characters
             .values()
@@ -5972,7 +5983,7 @@ impl Physics {
             let found = self.world.colliders.get(collider)?;
             match found.parent() {
                 Some(parent) if capsules.contains(&parent) => None,
-                Some(parent) => owners.get(&parent).copied().map(Some),
+                Some(parent) => self.world.bodies.get(parent).and_then(owner).map(Some),
                 None if self.terrain == Some(collider) => Some(None),
                 None => None,
             }
@@ -6080,9 +6091,14 @@ impl Physics {
     /// rotation, linear velocity, angular velocity and sleeping flag. Fixed bodies and grounds
     /// are left out: they are document data. A world without dynamic bodies feeds nothing.
     pub fn write_state(&self, hasher: &mut StateHasher) {
-        for (id, handle) in &self.bodies {
-            // The map is kept in step with the library's set, so a stale handle cannot happen.
-            let Some(body) = self.world.bodies.get(*handle) else {
+        for id in &self.dynamic {
+            // The list and the map are kept in step with the library's set, so a stale
+            // handle cannot happen.
+            let Some(body) = self
+                .bodies
+                .get(id)
+                .and_then(|handle| self.world.bodies.get(*handle))
+            else {
                 continue;
             };
             if !body.is_dynamic() {
@@ -7012,16 +7028,12 @@ impl Physics {
             .colliders
             .get(collider)
             .and_then(Collider::parent)?;
-        self.bodies
-            .iter()
-            .find(|(_, handle)| **handle == parent)
-            .map(|(id, _)| *id)
-            .or_else(|| {
-                self.characters
-                    .iter()
-                    .find(|(_, capsule)| capsule.body == parent)
-                    .map(|(id, _)| *id)
-            })
+        self.world.bodies.get(parent).and_then(owner).or_else(|| {
+            self.characters
+                .iter()
+                .find(|(_, capsule)| capsule.body == parent)
+                .map(|(id, _)| *id)
+        })
     }
 
     /// Checks everything about a new body, then inserts `collider` at `at` on a body for
@@ -7097,13 +7109,13 @@ impl Physics {
                 "entity {id} has a shape without a collider; a body needs one"
             )));
         };
-        let (handle, _) = self.world.insert(body, first);
+        let (handle, _) = self.world.insert(owned(body, id), first);
         for collider in own {
             self.world.insert_collider(collider, Some(handle));
         }
         self.bodies.insert(id, handle);
         if dynamic.is_some() {
-            self.dynamic += 1;
+            self.dynamic.insert(id);
         }
         Ok(())
     }
@@ -8173,6 +8185,21 @@ fn fixed_body(pose: Pose) -> RigidBody {
         .build();
     body.set_rotation(rotation(pose.rotation), false);
     body
+}
+
+/// `body` as the body of entity `id`: the entity is written on it (the library keeps a
+/// number of the user's on every body and reads it nowhere), so that what a contact or a
+/// cast found is known by its entity without a search of every body ([`owner`]).
+fn owned(mut body: RigidBody, id: EntityId) -> RigidBody {
+    body.user_data = u128::from(id.0).saturating_add(1);
+    body
+}
+
+/// The entity `body` is the body of ([`owned`]): `None` for a body that is no entity's (a
+/// character's capsule, the anchor of the joints).
+fn owner(body: &RigidBody) -> Option<EntityId> {
+    let id = body.user_data.checked_sub(1)?;
+    u64::try_from(id).ok().map(EntityId)
 }
 
 /// A dynamic body at `pose`, moving with `velocity`.

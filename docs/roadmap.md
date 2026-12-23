@@ -923,6 +923,23 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    request of the automation host one; none of them copies a list. Open: the physics of a copy
    in a world with a dynamic body; a tick that moves a body or a carried child copies the
    index once while a copy exists.
+   **A tick with bodies that move does not walk the bodies** (done 2026-12-22,
+   `decisions.md`): the town itself has no body that moves, and there a tick was cheap
+   already; with four cars in it every tick went through the body of every house three
+   times (the settling of the poses, the answer's hash, the journal's). The physics now
+   keeps the dynamic bodies as a list and writes on each body whose it is. On the town of
+   `tick_walks.rs` with twenty characters and four cars (300 352 entities; release, the
+   build server, 600 ticks of the `sim.step` command, before to after): the cars standing
+   62 to 718 ticks per second (16.07 to 1.39 ms a tick), the cars driving 41 to 525 (24.15
+   to 1.91 ms); the simulation alone 4.04 to 0.42 ms and 8.66 to 0.59 ms a tick;
+   `state_hash` 3.30 to 0.009 ms and 7.29 to 0.010 ms. By stage, the cars driving: the
+   settling of the poses 8.12 to 0.12 ms, the answer's hash 7.12 to 0.05 ms, the journal
+   7.01 to 0.03 ms; unchanged are the answer 0.71 and 0.65 ms, the wheels 0.39 and
+   0.40 ms, the physics' step 0.16 and 0.15 ms, the characters 0.16 and 0.12 ms. Without
+   the cars nothing changed: idle 1502 and 1496 ticks per second, twenty walking 1399 and
+   1423. No hash moved. Open: the answer of `sim.step` is now the largest part of every
+   tick (0.44 ms of 0.67 idle: some thirty fields per character, each tick), and four
+   cars' wheels cost 0.4 ms.
 9. ~~**Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.~~
    Done 2026-11-26: VisionCraft's shadow filter (`Quality::shadow_filter`, pinned rev
    `41e92ca`): low and medium filter with 4 taps as before, high with 16 taps over 3 cm in the

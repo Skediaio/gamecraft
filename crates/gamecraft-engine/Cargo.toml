@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Stage marks in a tick that a test can time (`gamecraft_sim::profile`): off, a mark is
+# nothing.
+profile = ["gamecraft-sim/profile"]
+
 [dependencies]
 gamecraft-math = { workspace = true }
 gamecraft-project = { workspace = true }

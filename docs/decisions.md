@@ -12204,6 +12204,35 @@ data), rule 4 (nothing is hidden: the torque left and the air left are in `vehic
 rule 8 (shares and kilopascals, limits in `limits.rs`), rule 16 (a mechanism: any pack's
 engine, tyre and tank).
 
+### 2026-12-22: The physics keeps its dynamic bodies as a list and writes on each body whose it is; a tick and a hash cost what moves
+
+Every entity with a collider has a body in the physics, a house's fixed one too, and they
+were kept in one map. Three things a tick does looked for the few that move by going through
+all of them: the settling of the poses, the state hash (twice per `sim.step`: the answer's
+and the journal's), and, where bodies touch or a wheel stands on a collider, the search for
+the entity a body belongs to. On a town of 300 000 entities with four cars that was 91 % of
+a tick.
+
+- **The dynamic bodies are a set of ids beside the map**, kept where a body is made and
+  where it is taken out: a body is dynamic or fixed for as long as it exists. The hash reads
+  the same bodies in the same id order and writes the same numbers, so no hash moves.
+- **Each body carries its entity** in the number the library keeps for its user on every
+  body and reads nowhere. A contact or a cast names its entity in one look; a character's
+  capsule and the joints' anchor carry none, and read as before.
+- **The work is counted**: `physics::body_walks` counts walks over every body, and
+  `a_tick_with_vehicles_does_not_walk_the_bodies` holds a tick, its `sim.step` and a
+  `sim.state` to none (three per `sim.step` before).
+- **The stages of a tick can be timed without a clock in the core**: `gamecraft_sim::profile`
+  marks where a stage ends, and a test that turns the `profile` feature on hears the marks
+  and reads the clock itself. Off, a mark is nothing.
+- **Not done:** the answer of `sim.step` lists some thirty fields per character each tick
+  and is now the largest part of a tick. What a host may leave out of it is a change of the
+  answer, and so not a change without a result.
+
+Why: rule 3 (the hash is the oracle: same algorithm, same order, every pin unchanged), rule
+9 (no clock below the hosts: the test reads it), rule 11 (a counter test that failed before),
+rule 18 (work counted, before and after recorded in `roadmap.md`).
+
 ### 2026-12-22: A rollback a late record asked for outlives a refused frame, the window stays 8 ticks, and a parting is said at once
 
 Two peers over a link of 120 ms (7 ticks), a tick of jitter and 5 % loss parted at tick 300
