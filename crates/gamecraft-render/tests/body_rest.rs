@@ -37,13 +37,15 @@ fn gpu() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
     }
 }
 
-/// Spoilbank's Dumper HD (675 to 681) and Dozer (682 to 688), the real machines of its own
-/// document, on flat bare earth: the two stand on ground at height 0 already, and the rest of
-/// the world (plants, scripts, the pit's machines, the soil) is left out to keep a software
-/// adapter quick.
+/// Spoilbank's Dumper HD (675 to 681) and Dozer (682 to 688), as they were on 2026-12-22 (the
+/// site of the simulation's `body_sleep`), on flat bare earth: the two stand on ground at
+/// height 0 already, and the rest of the site (the pit's machines, the soil) is left out to
+/// keep a software adapter quick.
 fn machines() -> World {
-    let mut doc: serde_json::Value =
-        serde_json::from_str(include_str!("../../../examples/spoilbank/world.gamecraft")).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../gamecraft-sim/tests/fixtures/four_machines.gamecraft"
+    ))
+    .unwrap();
     let entities = doc["entities"].as_array().unwrap().clone();
     let kept: Vec<_> = entities
         .into_iter()

@@ -639,6 +639,8 @@ fn parked_goes_down_m(slope_deg: f64) -> f64 {
         if let Component::Vehicle(vehicle) = component {
             vehicle.brakes = Some(gamecraft_world::Brakes {
                 torque_nm: Some(BRAKE_N * SPROCKET_M / (2 * STATIONS) as f64),
+                // It steers with its bands: no wheel is a front one, so the brakes are even.
+                bias: Some(0.5),
                 ..gamecraft_world::Brakes::default()
             });
         }

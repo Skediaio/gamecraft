@@ -1,5 +1,5 @@
 //! Bodies at rest cost nothing (AGENTS.md rule 18, `docs/design/physics.md`, *Bodies that
-//! rest*). Spoilbank's machines are boxes on bodies and joints, on wheels: left alone they
+//! rest*). A quarry's machines are boxes on bodies and joints, on wheels: left alone they
 //! settle, sleep, and from then on no pose is written, no wheel is cast, no actuator is told
 //! anything and nothing of their state changes, to the bit. Every cause the engine has to
 //! move one wakes it: an input, an actuator's axis or target, a push, a touch, a change to
@@ -30,7 +30,10 @@ use gamecraft_world::{
 };
 use serde_json::{Value, json};
 
-const SPOILBANK: &str = include_str!("../../../../examples/spoilbank/world.gamecraft");
+/// A quarry with four machines on bodies, joints and wheels, as Spoilbank's were when this
+/// was measured (2026-12-22): its ground, its soils and its machines, without the plants, the
+/// scripts and what else stands there. A copy, so that the game may change its machines.
+const SITE: &str = include_str!("../fixtures/four_machines.gamecraft");
 
 /// The entities of `world` with a `body`, in id order, with their names.
 fn bodies(world: &World) -> Vec<(EntityId, String)> {
@@ -57,20 +60,20 @@ fn distance(a: &Pose, b: &Pose) -> f64 {
     d.sqrt()
 }
 
-/// Spoilbank's heavy dumper and its tipping body, the machine the wake tests use: the
+/// The site's heavy dumper and its tipping body, the machine the wake tests use: the
 /// chassis on four wheels, and the body on a hinge with an actuator.
 const DUMPER: EntityId = EntityId(675);
 const DUMPER_BODY: EntityId = EntityId(678);
 /// The ids of the heavy dumper's entities, its children with it.
 const DUMPER_PARTS: std::ops::RangeInclusive<u64> = 675..=681;
-/// Within how many ticks a machine left alone sleeps: ten seconds. Measured: Spoilbank's
-/// four, starting from where its generator puts them, at tick 240.
+/// Within how many ticks a machine left alone sleeps: ten seconds. Measured: the
+/// site's four, starting from where its generator puts them, at tick 240.
 const ASLEEP_WITHIN: u32 = 600;
 
-/// A yard: Spoilbank's document with its ground made level and bare (no sculpting, no loose
+/// A yard: the site's document with its ground made level and bare (no sculpting, no loose
 /// soil, no scripts), holding only the entities of `keep`, and `more` entities beside them.
 fn yard(keep: std::ops::RangeInclusive<u64>, more: Vec<Value>) -> World {
-    let mut doc: Value = serde_json::from_str(SPOILBANK).unwrap();
+    let mut doc: Value = serde_json::from_str(SITE).unwrap();
     let layers = doc["terrain"]["layers"].clone();
     doc["terrain"] = json!({
         "size_m": 400.0,
@@ -154,10 +157,10 @@ fn kept(sim: &Sim, ids: &[(EntityId, String)]) -> Kept {
 }
 
 #[test]
-fn spoilbank_left_alone_sleeps_and_from_then_on_nothing_of_its_machines_changes_or_is_stepped() {
-    // The world as committed: the excavator and a dumper in the pit, the heavy dumper and
+fn a_site_left_alone_sleeps_and_from_then_on_nothing_of_its_machines_changes_or_is_stepped() {
+    // The site as it is: the excavator and a dumper in the pit, the heavy dumper and
     // the dozer in the yard. Eleven bodies, seven actuators, sixteen wheels.
-    let world = World::from_json(SPOILBANK).unwrap();
+    let world = World::from_json(SITE).unwrap();
     let ids = bodies(&world);
     assert_eq!(ids.len(), 11, "{ids:?}");
     let mut sim = Sim::new(world).unwrap();
@@ -174,7 +177,7 @@ fn spoilbank_left_alone_sleeps_and_from_then_on_nothing_of_its_machines_changes_
         "{first:?}"
     );
     let slept_at = 1 + sleep(&mut sim);
-    println!("idle Spoilbank sleeps at tick {slept_at}");
+    println!("the idle site sleeps at tick {slept_at}");
     assert!(
         slept_at > VEHICLE_REST_TICKS,
         "a vehicle rests for {VEHICLE_REST_TICKS} ticks before it sleeps, not {slept_at}"
@@ -605,10 +608,10 @@ fn a_vehicle_held_on_a_slope_by_its_handbrake_sleeps_there_and_rolls_off_when_it
     );
 }
 
-/// Spoilbank's document with `change` applied to each entity's components (the list of a
+/// The site's document with `change` applied to each entity's components (the list of a
 /// machine's parts; `None` takes the entity out).
 fn variant(change: &dyn Fn(&mut Vec<Value>) -> bool) -> Option<World> {
-    let mut doc: Value = serde_json::from_str(SPOILBANK).unwrap();
+    let mut doc: Value = serde_json::from_str(SITE).unwrap();
     let entities = doc["entities"].as_array_mut().unwrap();
     let mut gone: Vec<u64> = Vec::new();
     entities.retain_mut(|entity| {
@@ -751,13 +754,13 @@ fn measure(label: &str, world: Option<World>, trace: bool) {
     }
 }
 
-/// The measurement of the brief, printed: over 600 idle ticks of Spoilbank, which bodies
+/// The measurement of the brief, printed: over 600 idle ticks of the site, which bodies
 /// move, by how much a tick, and which sleep; and the same without the tools, with the
 /// joints welded, and with the machines' bases alone, to see what keeps them awake.
 #[test]
-#[ignore = "a measurement: prints what each body of idle Spoilbank does over 600 ticks"]
-fn measure_what_keeps_spoilbank_awake() {
-    measure("as committed", World::from_json(SPOILBANK).ok(), true);
+#[ignore = "a measurement: prints what each body of the idle site does over 600 ticks"]
+fn measure_what_keeps_a_site_awake() {
+    measure("as committed", World::from_json(SITE).ok(), true);
     measure(
         "without the tools",
         variant(&|components| {
