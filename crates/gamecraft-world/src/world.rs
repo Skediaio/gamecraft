@@ -30,6 +30,7 @@ use crate::sound::Sound;
 use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
 use crate::surface::Surface;
+use crate::terrain::Shared;
 use crate::{
     Ammo, Component, Entity, EntityDraft, EntityId, Environment, HeightField, Heightmap, Inside,
     MarkingKind, ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain,
@@ -114,10 +115,12 @@ pub struct World {
     /// The scenario's timers, in the order given; ids unique. Named countdowns that commands
     /// start and the simulation runs down.
     pub timers: Vec<Timer>,
-    /// The scenario's triggers, in the order given (the order they run in); ids unique.
-    pub triggers: Vec<Trigger>,
+    /// The scenario's triggers, in the order given (the order they run in); ids unique. A
+    /// list the copies of the world share until one of them changes it ([`Shared`]), like
+    /// the scripts and the prefabs: a copy of a world costs none of them.
+    pub triggers: Shared<Trigger>,
     /// The scenario's scripts, identified by id.
-    pub scripts: Vec<Script>,
+    pub scripts: Shared<Script>,
     /// How sound travels: what may be heard, and what a step and an impact sound like
     /// (`sound`, `docs/design/sound.md`). `None`: a shot is heard within its launcher's
     /// `sound_range_m` and nothing else sounds, as every world did before.
@@ -129,7 +132,7 @@ pub struct World {
     /// The prefabs entities are placed from, in the order given; ids unique. Change them
     /// with [`World::put_prefab`] and [`World::remove_prefab`], which keep the instances in
     /// step.
-    pub prefabs: Vec<Prefab>,
+    pub prefabs: Shared<Prefab>,
     /// Where a sound is heard: the environment outside every `audio_zone` and the window's
     /// HDR mix (`audio_environment`, `docs/design/sound.md`, *Zones*). `None`: the defaults,
     /// and the file writes none.
@@ -522,14 +525,14 @@ impl World {
             vars: BTreeMap::new(),
             objectives: Vec::new(),
             timers: Vec::new(),
-            triggers: Vec::new(),
-            scripts: Vec::new(),
+            triggers: Shared::default(),
+            scripts: Shared::default(),
             sound: None,
             network: None,
             audio_environment: None,
             audio: None,
             physics: None,
-            prefabs: Vec::new(),
+            prefabs: Shared::default(),
             materials: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             soils: BTreeMap::new(),
@@ -3787,14 +3790,14 @@ impl World {
                 self.environment.clone()
             },
             view: self.view.clone(),
-            prefabs: self.prefabs.clone(),
+            prefabs: self.prefabs.to_vec(),
             next_entity_id: Some(self.next_entity_id),
             derived_children: derived,
             entities,
             vars: self.vars.clone(),
             objectives: self.objectives.clone(),
-            triggers: self.triggers.clone(),
-            scripts: self.scripts.clone(),
+            triggers: self.triggers.to_vec(),
+            scripts: self.scripts.to_vec(),
             timers: self.timers.clone(),
             materials: self.materials.clone(),
             surfaces: self.surfaces.clone(),
@@ -3998,9 +4001,9 @@ impl World {
             vars: document.vars,
             objectives: document.objectives,
             timers: document.timers,
-            triggers: document.triggers,
-            scripts: document.scripts,
-            prefabs: document.prefabs,
+            triggers: document.triggers.into(),
+            scripts: document.scripts.into(),
+            prefabs: document.prefabs.into(),
             materials: document.materials,
             surfaces: document.surfaces,
             soils: document.soils,

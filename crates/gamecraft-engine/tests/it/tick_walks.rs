@@ -81,7 +81,7 @@ pub fn town(boxes: usize, lots: usize, roads: usize) -> (World, Vec<EntityId>) {
                 })],
             })
             .collect(),
-    }];
+    }].into();
     let mut rng = Rng::new(7);
     let half = SIZE_M / 2.0;
     // Nothing stands in the walkers' row, so that each of them runs its course whatever the
