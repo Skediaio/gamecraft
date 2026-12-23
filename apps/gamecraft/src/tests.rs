@@ -3877,6 +3877,73 @@ fn a_window_frame_walks_no_entity_however_big_the_world() {
     }
 }
 
+/// A window's frame copies the world several times (the world as shown, the world the assets
+/// were last handed over for, the world its navigation was made for) and compares it as
+/// often; none of it writes or reads what the host measured of the model assets, here 60 000
+/// collision triangles, whether the player walks or stands. A copy of a world that copied
+/// them wrote them all, several times a frame, and a frame in which nobody moved compared
+/// them all.
+#[test]
+fn a_window_frame_copies_and_reads_nothing_the_host_measured() {
+    use gamecraft_world::{ModelMesh, ModelMeshes, TriMesh};
+    let mut world = town(400);
+    let triangles = 60_000_u32;
+    let positions = (0..triangles + 2)
+        .map(|i| [f64::from(i % 64) * 0.1, f64::from(i % 2), f64::from(i / 64) * 0.1])
+        .collect();
+    let indices = (0..triangles).flat_map(|i| [i, i + 1, i + 2]).collect();
+    world.set_model_meshes(BTreeMap::from([(
+        "models/hall.glb".to_string(),
+        ModelMeshes {
+            meshes: vec![ModelMesh {
+                name: "Hall".into(),
+                material: None,
+                mesh: TriMesh::new(positions, indices),
+            }],
+            notes: Vec::new(),
+        },
+    )]));
+    let bytes = world.measured().bytes();
+    assert!(bytes > 60_000 * 12, "{bytes} bytes handed over");
+    let mut game = Game::new(world);
+    // The first frames settle: the hand-over of assets takes its baseline once.
+    frames(&mut game, 3);
+    let _ = game.take_assets();
+    assert_eq!(
+        game.session().current_world().measured().bytes(),
+        bytes,
+        "the running world has what the document was handed"
+    );
+    for walking in [true, false] {
+        game.key(Key::Forward, walking);
+        frames(&mut game, 2);
+        let _ = game.take_assets();
+        let copies = gamecraft_world::world_copies();
+        let written = gamecraft_world::measured_bytes_written();
+        let compared = gamecraft_world::measured_bytes_compared();
+        for _ in 0..10 {
+            game.frame(DT);
+            let _ = game.take_assets();
+            let shown = game.display_world();
+            let _ = game.camera(1.5);
+            drop(shown);
+        }
+        assert!(
+            gamecraft_world::world_copies() - copies >= 10,
+            "a frame shows a copy of the world"
+        );
+        assert_eq!(
+            (
+                gamecraft_world::measured_bytes_written() - written,
+                gamecraft_world::measured_bytes_compared() - compared
+            ),
+            (0, 0),
+            "ten frames (walking: {walking}) wrote and read what the host measured \
+             ({bytes} bytes handed over)"
+        );
+    }
+}
+
 #[test]
 fn the_window_follows_the_first_character_and_keeps_no_hashes() {
     let mut game = Game::new(town(30));

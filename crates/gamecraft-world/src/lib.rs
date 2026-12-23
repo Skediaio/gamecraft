@@ -155,6 +155,7 @@ pub mod limits;
 mod load;
 pub mod marking;
 mod material;
+pub mod measured;
 pub mod mixer;
 mod model;
 pub mod nav_link;
@@ -321,6 +322,9 @@ pub use marking::{
     DEFAULT_MARKING_EDGE_IN_M, DEFAULT_MARKING_WIDTH_M, MarkingFrom, MarkingKind, MarkingPaint,
     MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,
     validate_marking_kinds,
+};
+pub use measured::{
+    Measure, Measured, measured_bytes_compared, measured_bytes_written, world_copies,
 };
 pub use material::{MadeOf, Material, MaterialUsers, Spall, Wear, is_material_name};
 pub use mixer::{
