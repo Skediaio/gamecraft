@@ -2495,3 +2495,293 @@ fn an_import_for_a_vehicle_says_what_its_model_has_and_refuses_nothing() {
     assert!(e.contains("`vehicle.wheels` is empty"), "{e}");
     assert!(!dir.join("game/assets/vehicles/third.glb").exists());
 }
+
+// ------------------------------------------------------------------------ late assets
+
+/// A project whose pack has a file for every way an entity can name one, a rifle in the world,
+/// and pictures that remember what they are handed.
+fn late_project(tag: &str) -> (TempDir, Host, Handed) {
+    let (dir, mut h) = rifle_and_sight(tag);
+    let (wood, _) = demo_images();
+    for name in ["slot", "gear", "spawned", "case", "case2"] {
+        let file = format!("downloads/{name}.glb");
+        fs::write(dir.join(&file), glb_with_image(&wood, name)).unwrap();
+        import(&mut h, &file, &format!("models/{name}.glb"));
+    }
+    fs::write(dir.join("downloads/image.png"), PNG_1X1).unwrap();
+    for name in ["decal", "road", "wall", "arrow", "town", "icon", "overlay"] {
+        import(&mut h, "downloads/image.png", &format!("images/{name}.png"));
+    }
+    fs::write(
+        dir.join("game/markings.json"),
+        r#"{"markings": [{"id": "arrow", "image": "images/arrow.png", "width_m": 0.5}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("game/ammo.json"),
+        r#"{"ammo": [
+            {"id": "blank", "name": "Blank", "calibre": "standard", "fires": "blank",
+             "case": {"asset": "models/case.glb"}},
+            {"id": "other", "name": "Other", "calibre": "standard", "fires": "blank",
+             "case": {"asset": "models/case2.glb"}}]}"#,
+    )
+    .unwrap();
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    ok(
+        &mut h,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    ok(
+        &mut h,
+        "sheet.add",
+        json!({"name": "town", "image": "images/town.png", "grid": [1, 1]}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Soldier", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "model", "asset": "models/rifle.glb"}]}),
+    );
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let h = h.with_pictures(Box::new(Keeper {
+        given: given.clone(),
+    }));
+    (dir, h, given)
+}
+
+/// One picture; every file handed over for it but the shared textures of the models.
+fn files_of_a_picture(h: &mut Host, given: &Handed) -> BTreeSet<String> {
+    let before = given.borrow().len();
+    ok(h, "view.render", json!({"width": 32, "height": 32}));
+    given
+        .borrow()
+        .iter()
+        .skip(before)
+        .map(|(path, _)| path.clone())
+        .filter(|path| !path.starts_with("textures/"))
+        .collect()
+}
+
+/// A weapon slot with a model and a sight mounted on it.
+fn weapon() -> Value {
+    json!({"type": "weapons", "slots": [{
+        "name": "rifle", "launcher": {}, "model": "models/slot.glb", "held_socket": "hand_r",
+        "attachments": [{"socket": "top", "asset": "models/sight.glb"}]}]})
+}
+
+/// Every way an entity names a file of the pack, as the components that do, with the files.
+fn ways() -> Vec<(&'static str, Value, Vec<&'static str>)> {
+    let on_rifle = |more: Value| {
+        let mut model = json!({"type": "model", "asset": "models/rifle.glb"});
+        for (key, value) in more.as_object().unwrap() {
+            model[key] = value.clone();
+        }
+        model
+    };
+    let road = |more: Value| {
+        let mut road = json!({"type": "road", "points": [[0, 0], [10, 0]]});
+        for (key, value) in more.as_object().unwrap() {
+            road[key] = value.clone();
+        }
+        json!([road])
+    };
+    vec![
+        (
+            "a model",
+            json!([{"type": "model", "asset": "models/spawned.glb"}]),
+            vec!["models/spawned.glb"],
+        ),
+        (
+            "attachments, one on another",
+            json!([on_rifle(
+                json!({"attachments": [{"socket": "top", "asset": "models/sight.glb",
+                "attachments": [{"socket": "eye", "asset": "models/lens.glb"}]}]})
+            )]),
+            vec!["models/sight.glb", "models/lens.glb"],
+        ),
+        (
+            "an attachment's held view",
+            json!([on_rifle(
+                json!({"attachments": [{"socket": "top", "asset": "models/sight.glb",
+                "held_view": {"zoom": 2, "overlay": "images/overlay.png"}}]})
+            )]),
+            vec!["models/sight.glb", "images/overlay.png"],
+        ),
+        (
+            "gear",
+            json!([{"type": "character"}, on_rifle(json!({"wears": [
+                {"id": "vest", "slot": "armour", "mesh": "models/gear.glb"}]}))]),
+            vec!["models/gear.glb"],
+        ),
+        (
+            "a weapon slot with a mount",
+            json!([{"type": "character"}, on_rifle(json!({})), weapon()]),
+            vec!["models/slot.glb", "models/sight.glb"],
+        ),
+        (
+            "the cases of a launcher's rounds",
+            json!([on_rifle(json!({})), {"type": "launcher", "ammo": "blank",
+                "pattern": [{"ammo": "other", "n": 1}]}]),
+            vec!["models/case.glb", "models/case2.glb"],
+        ),
+        (
+            "the cases of a magazine's rounds",
+            json!([{"type": "item"}, {"type": "magazine", "capacity": 5,
+                "rounds": [{"ammo": "other", "n": 5}]}]),
+            vec!["models/case2.glb"],
+        ),
+        (
+            "an item's icon and model",
+            json!([{"type": "item", "icon": "images/icon.png"},
+                {"type": "model", "asset": "models/spawned.glb"}]),
+            vec!["images/icon.png", "models/spawned.glb"],
+        ),
+        (
+            "a decal",
+            json!([{"type": "decal", "image": "images/decal.png", "size_m": [1, 1]}]),
+            vec!["images/decal.png"],
+        ),
+        (
+            "a road's material",
+            road(json!({"material": {"base": "images/road.png"}})),
+            vec!["images/road.png"],
+        ),
+        (
+            "a road's wall",
+            road(json!({"flatten": {"shoulder_m": 2, "wall": {"above_m": 0.5,
+                "material": {"base": "images/wall.png"}}}})),
+            vec!["images/wall.png"],
+        ),
+        (
+            "a road's marking",
+            road(json!({"markings": [{"kind": "arrow"}]})),
+            vec!["images/arrow.png"],
+        ),
+        (
+            "a sprite",
+            json!([{"type": "sprite", "sheet": "town", "size_m": [1, 1]}]),
+            vec!["images/town.png"],
+        ),
+    ]
+}
+
+/// The bug of 2026-12-23: a weapon given through `weapons` after a picture was drawn as a
+/// magenta box, its file never handed over.
+#[test]
+fn a_weapon_given_after_a_picture_is_handed_over_edited_or_playing() {
+    for playing in [false, true] {
+        let (_dir, mut h, given) = late_project("late-weapon");
+        if playing {
+            ok(&mut h, "sim.start", json!({}));
+        }
+        let first = files_of_a_picture(&mut h, &given);
+        assert!(!first.contains("models/slot.glb"), "{first:?}");
+        ok(
+            &mut h,
+            "entity.set_component",
+            json!({"id": "Soldier", "component": weapon()}),
+        );
+        assert_eq!(
+            files_of_a_picture(&mut h, &given),
+            BTreeSet::from(["models/slot.glb".into(), "models/sight.glb".into()]),
+            "playing: {playing}"
+        );
+        assert!(files_of_a_picture(&mut h, &given).is_empty(), "once");
+    }
+}
+
+/// Whatever way an entity names a file, one that comes after a picture has it handed over at
+/// the next, and one that was there before the first picture too: the look over what changed
+/// and the look over the world find the same.
+#[test]
+fn every_way_an_entity_names_a_file_is_found_late_and_at_the_first_look() {
+    let mut wrong = Vec::new();
+    for (way, components, files) in ways() {
+        let expected: BTreeSet<String> = files.iter().map(|f| f.to_string()).collect();
+        let entity = json!({"name": "Late", "position": [0, 0, 4], "components": components});
+        let (_dir, mut h, given) = late_project("late-ways");
+        files_of_a_picture(&mut h, &given);
+        ok(&mut h, "entity.add", entity.clone());
+        let late = files_of_a_picture(&mut h, &given);
+        let (_dir, mut h, given) = late_project("late-ways-first");
+        ok(&mut h, "entity.add", entity);
+        let mut first = files_of_a_picture(&mut h, &given);
+        first.remove("models/rifle.glb");
+        for (look, got) in [("late", late), ("first", first)] {
+            if got != expected {
+                wrong.push(format!("{way}, {look}: {got:?} for {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A prefab's weapon is handed over with the prefab, so spawning one while playing needs
+/// nothing more.
+#[test]
+fn a_prefab_s_weapon_is_handed_over_before_it_is_spawned_while_playing() {
+    let (_dir, mut h, given) = late_project("late-prefab");
+    files_of_a_picture(&mut h, &given);
+    ok(
+        &mut h,
+        "prefab.add",
+        json!({"id": "guard", "components": [{"type": "character"},
+            {"type": "model", "asset": "models/spawned.glb"}, weapon()]}),
+    );
+    assert_eq!(
+        files_of_a_picture(&mut h, &given),
+        BTreeSet::from([
+            "models/slot.glb".into(),
+            "models/sight.glb".into(),
+            "models/spawned.glb".into(),
+        ])
+    );
+    ok(&mut h, "sim.start", json!({}));
+    ok(
+        &mut h,
+        "prefab.spawn",
+        json!({"prefab": "guard", "at": [4, 0]}),
+    );
+    assert!(files_of_a_picture(&mut h, &given).is_empty());
+}
+
+/// What the look over the changes is for: a frame in which one character walked looks at that
+/// character alone, however many entities stand in the world.
+#[test]
+fn a_picture_looks_at_the_entities_that_changed_only() {
+    let (_dir, mut h, given) = late_project("late-looks");
+    for i in 0..200 {
+        ok(
+            &mut h,
+            "entity.add",
+            json!({"name": format!("Rock {i}"), "position": [i % 20, 0, 10 + i / 20],
+                   "components": [{"type": "shape", "kind": "box", "size": [1, 1, 1]}]}),
+        );
+    }
+    ok(&mut h, "sim.start", json!({}));
+    files_of_a_picture(&mut h, &given);
+    // The soldier and the rocks.
+    assert_eq!(h.asset_looks(), 201, "the first look is over the world");
+    let looks = |h: &mut Host| {
+        let before = h.asset_looks();
+        files_of_a_picture(h, &given);
+        h.asset_looks() - before
+    };
+    assert_eq!(looks(&mut h), 0, "nothing changed");
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "Soldier", "forward": 1}),
+    );
+    for _ in 0..5 {
+        ok(&mut h, "sim.step", json!({"ticks": 1}));
+        assert_eq!(looks(&mut h), 1, "the one who walked");
+    }
+    ok(
+        &mut h,
+        "entity.set_component",
+        json!({"id": "Rock 7", "component": {"type": "model", "asset": "models/spawned.glb"}}),
+    );
+    assert_eq!(looks(&mut h), 1, "the rock that got a model");
+}

@@ -1505,6 +1505,9 @@ pub struct Host {
     /// `provided` is, since a changed catalog may now provide what was missing.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) handed: Option<gamecraft_world::World>,
+    /// How many entities the hand-overs looked at ([`Host::asset_looks`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) asset_looks: u64,
     /// The folder of the pack whose assets are open: the open project's root pack, or the
     /// pack of the open world file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1585,6 +1588,8 @@ impl Host {
             provided: std::collections::BTreeSet::new(),
             #[cfg(not(target_arch = "wasm32"))]
             handed: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            asset_looks: 0,
             #[cfg(not(target_arch = "wasm32"))]
             pack: None,
             #[cfg(not(target_arch = "wasm32"))]

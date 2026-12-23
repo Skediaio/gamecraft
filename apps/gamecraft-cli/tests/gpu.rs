@@ -3576,12 +3576,8 @@ fn a_picture_keeps_the_held_weapon_out_of_a_slab_as_the_window_does() {
     }
     s.ok("sim.stop", json!({}));
 
-    // The magenta weapon: how much of it the slab hides. A spare lies behind the Gunner: its
-    // `model` has the file handed to the renderer.
-    s.ok(
-        "entity.add",
-        json!({"name": "Spare", "at": [0, 20], "components": [{"type": "model", "asset": "magenta.glb"}]}),
-    );
+    // The magenta weapon, which first comes into the world here, after pictures were drawn, in
+    // a weapon slot alone: how much of it the slab hides.
     s.ok(
         "entity.set_component",
         json!({"id": "Gunner", "component": {"type": "weapons", "slots": [

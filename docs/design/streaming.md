@@ -523,7 +523,14 @@ window did both on the frame that first showed it. Now its frames do neither.
 
 - **The host lists, the window's threads read.** `Host::wanted_assets` is the hand-over as a
   list: each file by where it lies (`AssetWant`), in the order of the hand-over, with the
-  asset it belongs to; nothing is read. `Host::hand_over_assets` is that list read on the
+  asset it belongs to; nothing is read. After the first list only the entities that changed
+  since the last one are looked at (`Host::asset_looks` counts them: one character that walked
+  is one look). What an entity names is said in one place, `gamecraft_world::named::visit_named`,
+  for that look, the look over the whole world, the prefabs, an export and `asset.list` alike:
+  models, mounts, gear, weapon slots with their mounts, the cases of the rounds a launcher or a
+  magazine names, decals, a road's material, wall and markings, sheets, icons and a vehicle's
+  sounds (since 2026-12-23; before, a weapon given through `weapons` after a picture never got
+  its file). `Host::hand_over_assets` is that list read on the
   spot, as before, and is what the command line's pictures use. The window
   (`apps/gamecraft/src/asset_reader.rs`) asks its reader for the list, one job per asset, and
   the reader's threads (`READER_THREADS` = 2, the window's own, joined when the game ends)

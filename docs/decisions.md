@@ -8,6 +8,22 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: What an entity names of a pack is said in one place, component by component
+
+A weapon given through `weapons` after a picture was drawn as a magenta box: the look over the
+entities that changed (`Host::wanted_assets`) had its own list of what an entity names, shorter
+than the list of the look over the world. It was the second time (attachments were the first).
+
+- **One function, `gamecraft_world::named::visit_named`**, used by both looks, the prefabs, an
+  export, `asset.list` and the browser's page. It matches every kind of component by name, so a
+  new kind does not compile until somebody says what it names.
+- **A test table goes through every way** an entity names a file, once added after a picture and
+  once before the first. It found six more the late look went past (slot mounts, the cases of a
+  round, decals, a road's material, wall and marking images), and four of those (slot mounts,
+  cases, walls, markings) the first look and an export did not have either.
+- **The look over the changes stays**: one character that walked is one entity looked at, counted
+  by `Host::asset_looks`.
+
 ### 2026-12-23: A picture settles the held weapon by the window's rule, a rest is a stance, and shares stop at a tenth
 
 The sandbox game asked four things of the held weapon (its requests 106 to 109).

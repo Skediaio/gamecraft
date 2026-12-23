@@ -3201,6 +3201,36 @@ fn a_walk_reads_no_file_on_a_frame_and_hands_over_what_a_read_on_the_spot_does()
     assert!(game.take_assets().is_empty(), "handed over once");
 }
 
+/// A weapon given while the window plays: its model, which only the slot names, reaches the
+/// view through the window's reader, by a picture on demand and by the live frames alike.
+#[test]
+fn a_weapon_given_while_playing_reaches_the_view() {
+    let tmp = pack_with_a_world_file("late-weapon");
+    let file = tmp.join("demo/loose.gamecraft");
+    let give = json!({"id": 1, "method": "engine.execute", "params": {
+        "command": "entity.set_component",
+        "params": {"id": "Walker", "component": {"type": "weapons", "slots": [
+            {"name": "rifle", "launcher": {}, "model": "models/fence.glb"}]}}}})
+    .to_string();
+    for live in [false, true] {
+        let mut game = Game::from_world_file(&file, None, &play()).unwrap();
+        game.frame(1.0 / 60.0);
+        let first: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
+        assert_eq!(first, ["models/crate.glb"]);
+        let reply: Value = serde_json::from_str(&game.control(&give).unwrap()).unwrap();
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+        let mut given = Vec::new();
+        if live {
+            game.frame(1.0 / 60.0);
+            given.extend(game.poll_assets());
+        }
+        given.extend(game.take_assets());
+        let paths: Vec<&str> = given.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["models/fence.glb"], "live: {live}");
+        assert_eq!(game.frames_that_read_files(), 0, "no frame read a file");
+    }
+}
+
 #[test]
 fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     let tmp = pack_with_a_world_file("world-file");

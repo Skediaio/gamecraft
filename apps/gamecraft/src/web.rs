@@ -586,31 +586,22 @@ fn assets_base() -> Option<String> {
     })
 }
 
-/// Fetches the files of every model `world` shows, its attachments included (a `.gltf` with the
-/// files it refers to, and the textures of the pack's store a `.glb` or a `.gltf` refers to by
-/// `../textures/...`, each once) from [`assets_base`], through [`crate::assets::load`], which
-/// also measures each model and gives `world` their bounding boxes, collision parts and
-/// sockets, as a native host does from a project (so solid models collide in the browser too).
-/// A model that cannot be fetched or read is told on the console and left out: the renderer
-/// draws its stand-in.
+/// Fetches the files of every model `world` names, attachments, gear and weapon slots included
+/// ([`gamecraft_world::named::visit_named`]; a `.gltf` with the files it refers to, and the
+/// textures of the pack's store a `.glb` or a `.gltf` refers to by `../textures/...`, each once)
+/// from [`assets_base`], through [`crate::assets::load`], which also measures each model and
+/// gives `world` their bounding boxes, collision parts and sockets, as a native host does from a
+/// project (so solid models collide in the browser too). A model that cannot be fetched or read
+/// is told on the console and left out: the renderer draws its stand-in.
 pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
-    let used: std::collections::BTreeSet<String> = world
-        .entities()
-        .flat_map(|e| {
-            let models = e.model().into_iter().flat_map(|m| {
-                std::iter::once(m.asset.clone()).chain(
-                    gamecraft_world::attachments::shown(m)
-                        .into_iter()
-                        .map(|a| a.asset.clone()),
-                )
-            });
-            let slots = e
-                .weapons()
-                .into_iter()
-                .flat_map(|w| w.slots.iter().filter_map(|s| s.model.clone()));
-            models.chain(slots)
-        })
-        .collect();
+    let mut used = std::collections::BTreeSet::new();
+    for e in world.entities() {
+        gamecraft_world::named::visit_named(world, &e.components, &mut |named, path| {
+            if named == gamecraft_world::named::Named::Model {
+                used.insert(path.to_string());
+            }
+        });
+    }
     let Some(base) = assets_base().filter(|_| !used.is_empty()) else {
         return Vec::new();
     };
