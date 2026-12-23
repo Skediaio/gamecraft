@@ -194,7 +194,10 @@ found these gaps, now part of the milestones named:
   the step holds the vehicle where it is, on a slope and under the swing of an arm over it;
   it goes with a driver's throttle or the handbrake, and `vehicle.park` sets it; in the state
   hash under its own mark, so no pinned hash moves (`design/vehicle-dynamics.md`, *The
-  parking brake*).
+  parking brake*). **It holds only while its tyres can (2026-12-22)**: over what its locked
+  tyres give, on a steep slope or on ice, a parked vehicle slides on its locked wheels at the
+  speed of a handbrake slide and is held again where it stops
+  (`design/vehicle-dynamics.md`, *The slide of a parked vehicle*).
   **A wet surface that dries is done (2026-12-09)**: the `wetness` of the ground, one number
   of the world's environment that every wheel's grip reads in place of the rain, stepped on
   the fixed tick towards the rain at a wetting and a drying rate (the world's data; a minute

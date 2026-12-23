@@ -3100,9 +3100,12 @@ impl Hold {
 /// creep ([`LOCKED_SLIDE_MIN_MPS`]), under which its tyres hold as a spring does, and
 /// turning no faster than that at the wheel furthest from its centre
 /// ([`VehicleModel::reach_m`]). Under it nothing gets it going, the reaction of an arm
-/// swinging over it, a slope, a push: a tyre answers any of those under its peak with a
-/// spring, and the step makes that exact where the tyre's own blend would let it creep.
-/// Over it the vehicle goes, and is held again where it comes under it.
+/// swinging over it, a push under its tyres' grip: a tyre answers any of those under its
+/// peak with a spring, and the step makes that exact where the tyre's own blend would let
+/// it creep. A slope counts only while its pull is no more than the locked tyres give
+/// ([`tyres_hold`]): over that, the step does not hold the vehicle at any speed, and it
+/// slides on its locked wheels until it comes under its creep again where the ground holds
+/// it. Over the creep the vehicle goes, and is held again where it comes under it.
 fn parked_hold(vehicle: &Vehicle) -> Hold {
     let reach_m = vehicle.model.reach_m();
     Hold::Parked {
@@ -3175,6 +3178,97 @@ fn has_parking_brake(vehicle: &Vehicle) -> bool {
         .brakes
         .as_ref()
         .is_some_and(|brakes| brakes.has_parking_brake())
+}
+
+/// Where a wheel of a vehicle on its parking brake stands, as its last step read it, for
+/// [`locked_tyres_hold`] ([`tyres_hold`]).
+#[derive(Clone, Copy)]
+struct Footing {
+    /// The load its wheel gave the ground, newtons; nothing in the air.
+    load_n: f64,
+    /// The normal of the plane it stands on, out of the ground, of length 1.
+    normal: [f64; 3],
+    /// The friction of its tyre on the ground under it at that load.
+    friction: f64,
+}
+
+/// Whether the locked tyres of a vehicle on its parking brake hold it against what pulls it
+/// along the ground (Coulomb's rule; `docs/design/vehicle-dynamics.md`, *The parking
+/// brake*): the pull is no more than what they give. `pull`, newtons on the world axes, is
+/// what the step knows works on the body besides the ground and its own wheels: gravity,
+/// and a tool's push held for the step ([`Physics::push_at`]). The ground is the planes its
+/// wheels stand on (`standing`), each by the load its wheel carries; where no wheel carries
+/// anything yet, `up` (the body's own) stands for it. What the tyres give is each wheel's
+/// load times the friction of its tyre where it stands, and a wheel that carries nothing
+/// gives nothing. So a vehicle stands on a slope under the angle whose tangent is its
+/// tyres' friction, and slides on a steeper one, whatever its brakes. What is not finite
+/// holds nothing.
+fn locked_tyres_hold(pull: [f64; 3], standing: &[Footing], up: [f64; 3]) -> bool {
+    let mut ground = [0.0; 3];
+    let mut hold_n = 0.0;
+    for wheel in standing {
+        let load_n = wheel.load_n;
+        if !(load_n.is_finite() && load_n > 0.0) {
+            continue;
+        }
+        ground = add(ground, scale(wheel.normal, load_n));
+        hold_n += wheel.friction * load_n;
+    }
+    let Some(normal) = unit(ground).or_else(|| unit(up)) else {
+        return false;
+    };
+    let along = sub(pull, scale(normal, dot(pull, normal)));
+    let pull_n = length(along);
+    pull_n.is_finite() && hold_n.is_finite() && pull_n <= hold_n
+}
+
+/// Whether the locked tyres of the vehicle `id` hold it where it stands, as its last step
+/// read it ([`locked_tyres_hold`]): the friction of each tyre is the one the wheel model's
+/// curves have on the ground under it ([`GripModel::on_surface`]: the surface's share, the
+/// rain and a flat tyre included) at the load its wheel gave the ground
+/// ([`WheelTick::normal_force_n`]), and on soft ground no more than the soil's shear
+/// strength ([`WheelTick::soil_friction`]).
+fn tyres_hold(physics: &Physics, id: EntityId, vehicle: &Vehicle) -> bool {
+    let Some(body) = physics.world.bodies.get(vehicle.chassis) else {
+        return false;
+    };
+    let gravity = physics.world.gravity;
+    let mut pull = scale([gravity.x, gravity.y, gravity.z], body.mass());
+    for push in physics.pushes.iter().filter(|push| push.body == id) {
+        pull = add(pull, push.force);
+    }
+    let up = vector_to_array(body.rotation().mul_vec3(vector([0.0, 1.0, 0.0])));
+    let standing: Vec<Footing> = vehicle
+        .ticks
+        .iter()
+        .enumerate()
+        .map(|(i, tick)| {
+            let normal = vehicle
+                .planes
+                .get(i)
+                .and_then(|found| found.as_ref())
+                .map_or([0.0, 1.0, 0.0], |(plane, _)| plane.normal);
+            let friction = vehicle
+                .model
+                .wheels
+                .get(i)
+                .zip(vehicle.asked.get(i))
+                .map_or(0.0, |(wheel, asked)| {
+                    wheel
+                        .grip
+                        .on_surface(asked.grip_friction)
+                        .friction(tick.normal_force_n)
+                });
+            Footing {
+                load_n: tick.normal_force_n,
+                normal,
+                friction: tick
+                    .soil_friction
+                    .map_or(friction, |soil| friction.min(soil)),
+            }
+        })
+        .collect();
+    locked_tyres_hold(pull, &standing, up)
 }
 
 /// A force on a body at a point, over one step ([`Physics::push_at`]).
@@ -4473,9 +4567,12 @@ impl Physics {
     }
 
     /// [`Physics::step`] with `parked` the vehicles on their parking brake this tick: one
-    /// that stands on all its wheels and creeps no faster than a locked tyre's slow creep
-    /// ([`parked_hold`]) is held where it stands, as one at rest is ([`REST_SPEED_MPS`]);
-    /// `docs/design/vehicle-dynamics.md`, *The parking brake*.
+    /// that stands on all its wheels, creeps no faster than a locked tyre's slow creep
+    /// ([`parked_hold`]) and is not pulled along the ground by more than its locked tyres
+    /// give ([`tyres_hold`]) is held where it stands, as one at rest is ([`REST_SPEED_MPS`]).
+    /// Over what the tyres give it is not held: it slides on its locked wheels, and is held
+    /// again where it comes under its creep on ground that holds it; `docs/design/vehicle-
+    /// dynamics.md`, *The parking brake*.
     pub fn step_parked(&mut self, parked: &BTreeSet<EntityId>) {
         let lent: Vec<(RigidBodyHandle, Vector, Vector)> = self
             .vehicles
@@ -4518,7 +4615,8 @@ impl Physics {
         }
         // What the vehicles that stand on all their wheels and are still had before the step:
         // those still after it are held there ([`Physics::step_vehicles`]). A vehicle on its
-        // parking brake is held by the wider rule of its creep ([`parked_hold`]).
+        // parking brake is held by the wider rule of its creep ([`parked_hold`]), as long as
+        // what pulls it along the ground is no more than its locked tyres give ([`tyres_hold`]).
         self.held = self
             .vehicles
             .iter()
@@ -4527,7 +4625,8 @@ impl Physics {
                 let body = self.world.bodies.get(vehicle.chassis)?;
                 let brake = parked.contains(id)
                     && has_parking_brake(vehicle)
-                    && !pushed(self, vehicle.chassis);
+                    && !pushed(self, vehicle.chassis)
+                    && tyres_hold(self, *id, vehicle);
                 let hold = if brake {
                     parked_hold(vehicle)
                 } else {
@@ -8161,6 +8260,26 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// `a . b`.
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The length of `a`: not finite when a part of it is not.
+fn length(a: [f64; 3]) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// `a` of length 1; `None` when it has no length (or none that is finite).
+fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+    let length = length(a);
+    if length.is_finite() && length > 0.0 {
+        Some(scale(a, 1.0 / length))
+    } else {
+        None
+    }
+}
+
 /// `a x b`.
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
@@ -10895,5 +11014,96 @@ mod tests {
         assert!(!carried.jointed);
         assert!(near(carried.mass_kg, 10.0), "{}", carried.mass_kg);
         assert_eq!(physics.carried_bodies(first), vec![first]);
+    }
+
+    /// A car of 1200 kg on four wheels that each carry a quarter of its weight on a slope of
+    /// `slope_deg`, on ground that leaves its tyres `friction`: where its wheels stand, and
+    /// what pulls it (its weight).
+    fn on_a_slope(slope_deg: f64, friction: f64) -> (Vec<Footing>, [f64; 3]) {
+        use gamecraft_math::Portable;
+        let angle = deg_to_rad(slope_deg);
+        let normal = [0.0, angle.pcos(), angle.psin()];
+        let load_n = 1200.0 * GRAVITY_MPS2 * angle.pcos() / 4.0;
+        let standing = vec![
+            Footing {
+                load_n,
+                normal,
+                friction,
+            };
+            4
+        ];
+        let pull = scale([0.0, -GRAVITY_MPS2, 0.0], 1200.0);
+        (standing, pull)
+    }
+
+    #[test]
+    fn locked_tyres_hold_while_what_pulls_is_no_more_than_what_they_give() {
+        use gamecraft_math::{Portable, rad_to_deg};
+        let up = [0.0, 1.0, 0.0];
+        // On the flat nothing pulls along the ground, whatever the tyres.
+        let (standing, pull) = on_a_slope(0.0, 0.1);
+        assert!(locked_tyres_hold(pull, &standing, up));
+        // Under the angle whose tangent is the tyres' friction a slope holds, just under it
+        // too; just over it, on dry ground, on gravel and on ice alike, it does not.
+        for friction in [1.0, 0.6, 0.1] {
+            let angle = rad_to_deg(friction.patan());
+            let (standing, pull) = on_a_slope(0.99 * angle, friction);
+            assert!(
+                locked_tyres_hold(pull, &standing, up),
+                "{friction} at {} degrees",
+                0.99 * angle
+            );
+            let (standing, pull) = on_a_slope(1.01 * angle, friction);
+            assert!(
+                !locked_tyres_hold(pull, &standing, up),
+                "{friction} at {} degrees",
+                1.01 * angle
+            );
+        }
+        // Two wheels on ice and two on dry ground: what the four give together.
+        for slope_deg in [20.0, 35.0] {
+            let (mut standing, pull) = on_a_slope(slope_deg, 1.0);
+            for wheel in &mut standing[..2] {
+                wheel.friction = 0.1;
+            }
+            assert_eq!(
+                locked_tyres_hold(pull, &standing, up),
+                slope_deg < 28.8,
+                "half on ice at {slope_deg} degrees"
+            );
+        }
+        // A wheel that carries nothing gives nothing: on a slope a fourth of the grip is
+        // the difference for tyres of 0.2.
+        let (standing, pull) = on_a_slope(10.0, 0.2);
+        assert!(locked_tyres_hold(pull, &standing, up));
+        let (mut standing, pull) = on_a_slope(10.0, 0.2);
+        standing[3].load_n = 0.0;
+        assert!(!locked_tyres_hold(pull, &standing, up));
+        // A push along the ground pulls with gravity, and one into the ground does not.
+        let (standing, _) = on_a_slope(0.0, 1.0);
+        let push = |force: [f64; 3]| {
+            locked_tyres_hold(
+                add([0.0, -1200.0 * GRAVITY_MPS2, 0.0], force),
+                &standing,
+                up,
+            )
+        };
+        assert!(push([10_000.0, 0.0, 0.0]), "under the tyres' grip");
+        assert!(!push([13_000.0, 0.0, 0.0]), "over it");
+        assert!(push([0.0, -50_000.0, 0.0]), "pressed into the ground");
+        // Nothing carried yet: the body's own up stands for the ground.
+        let (mut standing, pull) = on_a_slope(10.0, 1.0);
+        for wheel in &mut standing {
+            wheel.load_n = 0.0;
+        }
+        assert!(!locked_tyres_hold(pull, &standing, standing[0].normal));
+        assert!(locked_tyres_hold(pull, &standing, up));
+        // What is not finite holds nothing.
+        let (standing, _) = on_a_slope(0.0, 1.0);
+        assert!(!locked_tyres_hold([f64::NAN, 0.0, 0.0], &standing, up));
+        let (mut standing, pull) = on_a_slope(0.0, 1.0);
+        standing[0].friction = f64::NAN;
+        assert!(!locked_tyres_hold(pull, &standing, up));
+        assert!(!locked_tyres_hold(pull, &[], [0.0; 3]));
     }
 }

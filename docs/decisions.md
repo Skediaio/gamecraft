@@ -12749,7 +12749,8 @@ answers a small slip with less than its peak.
   and the step puts the body back where it found it as long as it creeps under
   `LOCKED_SLIDE_MIN_MPS`, turns no faster than that at its furthest wheel, stands on all its
   wheels, nothing that moves touches it (but its own jointed parts), and no wheel stands on a
-  body that moves.
+  body that moves. Since the entry below it also asks whether the locked tyres can hold the
+  vehicle at all.
 - **Chosen over** (a) only keeping the brake and the handbrake on when the driver leaves:
   measured, that holds on a slope but not under a sideways push (0.13 m, 5.7 degrees in ten
   seconds) nor under a swinging house (3 to 20 cm a cycle): a braked vehicle still creeps;
@@ -12772,3 +12773,42 @@ left, so it is derived state and not of the document), rule 3 (it is in the stat
 its own mark, and a world where none is on hashes as it did), rule 4 (`parking_brake` in
 `vehicle.inspect` and `sim.state`), rule 11 (the oracles: closed scenes, before and after),
 rule 16 (a mechanism: any pack's machine), rule 17 (the numbers above are measured).
+
+### 2026-12-22: The parking brake holds only while the locked tyres can: over their grip a parked vehicle slides on its locked wheels, and is held again where it stops
+
+The hold of the parking brake (the entry above) was by speed alone: a parked body that crept
+under `LOCKED_SLIDE_MIN_MPS` was put back where the step found it, and a step from rest never
+reaches 0.5 m/s. A parked vehicle never slid, whatever the slope and the grip: a truck parked
+on ice at 45 degrees stayed put.
+
+- **The rule.** A vehicle on its parking brake is held only while what pulls it along the
+  ground is no more than its locked tyres give (Coulomb's). The pull is gravity and a tool's
+  push held for the step, less what presses into the ground; the ground is the plane each wheel
+  stands on, by the load its wheel carries. What the tyres give is each wheel's load times the
+  friction of its tyre where it stands, as the wheel model's curves have it (the surface's
+  share, the rain, a flat tyre, and on soft ground no more than the soil's shear strength).
+  Over it the step holds the vehicle at no speed: it slides on its locked wheels, the
+  handbrake slide of step 8, and is held again where it comes under its creep on ground that
+  holds it.
+- **Chosen over** (a) a lower creep bound: a step from rest gives any speed under it, so no
+  bound holds a slope and lets a slide go; (b) a hold bound to what the tyres give over one
+  step (option (c) of the entry above), which held nothing because a tyre near a standstill
+  answers with a spring and not with its peak: this rule asks whether the pull is over the
+  peak the tyres could give at the loads they carry, which the last step read and no copy has
+  to step; (c) a slide speed at which the hold lets go: a parked car would still stand on any
+  slope until something set it moving.
+- **The closed form** of the oracle is `g (sin t - keeps mu cos t)` with `keeps` the share of
+  its peak a locked tyre keeps at a slip of -1 (0.64 at the default friction), not the peak:
+  that is what the tyre model gives a locked wheel in a full slide.
+- **Cost.** A vehicle set down on its wheels creeps a few centimetres down a slope its tyres
+  hold while its springs take its weight (3.2 cm on the test car), for a tyre holds what it
+  carries; from then it is held to the bit. A vehicle parked by its driver, or by
+  `vehicle.park`, stands on its springs already.
+- **Proven by** the three oracles of the slide in `tests/it/park_brake.rs` of `gamecraft-sim`
+  (under the grip, over it, on ice and held again where it stops; 0 m/s and 0 m before, 4.90
+  and 3.86 m/s against closed forms of 5.31 and 4.06 after) and `locked_tyres_hold` in
+  `physics.rs`; no pinned hash moves.
+
+Why: rule 3 (f64 arithmetic over what the last step read, in the order of the wheels, and no
+transcendental function), rule 11 (closed forms, red before green), rule 16 (a mechanism: any
+pack's parked vehicle), rule 18 (four loads and four planes read a tick).

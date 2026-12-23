@@ -3,7 +3,9 @@
 //! get out puts it on, and the vehicle stays where it was left: on a slope, under a
 //! sideways push under its grip, and under the swing of a house on a ring over it, as the
 //! reaction of an excavator's arm is. It goes when a driver gives throttle or works the
-//! handbrake, by `set_parking_brake`, and is part of the state hash.
+//! handbrake, by `set_parking_brake`, and is part of the state hash. The brake holds only
+//! while its tyres can: over the slope their friction gives, on dry ground or on ice, the
+//! vehicle slides as one on locked wheels, and is held again where it stops.
 
 // Integration tests are compiled as their own crate, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -15,12 +17,15 @@
 )]
 
 use crate::common;
-use gamecraft_math::{Orientation, Portable, deg_to_rad, wrap_deg_signed};
+use gamecraft_math::{Orientation, Portable, deg_to_rad, rad_to_deg, wrap_deg_signed};
 use gamecraft_sim::{DT, GRAVITY_MPS2, Input, Sim, SimError};
-use gamecraft_world::limits::TYRE_PEAK_FRICTION_DEFAULT;
+use gamecraft_world::limits::{
+    TYRE_LOAD_SENSITIVITY_DEFAULT, TYRE_LONGITUDINAL_SHAPE_DEFAULT, TYRE_PEAK_FRICTION_DEFAULT,
+    TYRE_REFERENCE_LOAD_DEFAULT_N, TYRE_SLIP_STIFFNESS_DEFAULT,
+};
 use gamecraft_world::{
-    Body, Brakes, Component, EntityDraft, EntityId, Seat, SeatPosture, Shape, ShapeKind, Vehicle,
-    Wheel,
+    Body, Brakes, Component, EntityDraft, EntityId, MadeOf, Material, Seat, SeatPosture, Shape,
+    ShapeKind, Surface, Vehicle, Wheel,
 };
 
 /// The spring of the tests' wheels: the defaults, a rest length of 0.3 m and a radius of
@@ -78,6 +83,36 @@ fn car(
     pitch_deg: f64,
     brakes: Option<Brakes>,
 ) -> EntityId {
+    car_facing(world, position, 0.0, pitch_deg, brakes)
+}
+
+/// [`car`], turned by `yaw_deg` about the up before it is pitched.
+fn car_facing(
+    world: &mut gamecraft_world::World,
+    position: [f64; 3],
+    yaw_deg: f64,
+    pitch_deg: f64,
+    brakes: Option<Brakes>,
+) -> EntityId {
+    car_on_body(
+        world,
+        position,
+        yaw_deg,
+        pitch_deg,
+        Body::of_mass(MASS_KG),
+        brakes,
+    )
+}
+
+/// [`car_facing`] with the car's body given.
+fn car_on_body(
+    world: &mut gamecraft_world::World,
+    position: [f64; 3],
+    yaw_deg: f64,
+    pitch_deg: f64,
+    body: Body,
+    brakes: Option<Brakes>,
+) -> EntityId {
     let front = |x: f64| Wheel {
         steer: true,
         tyre_pressure_kpa: Some(220.0),
@@ -92,6 +127,7 @@ fn car(
         .add_entity(EntityDraft {
             name: "Car".into(),
             position,
+            rotation_y_deg: yaw_deg,
             pitch_deg,
             components: vec![
                 Component::Shape(Shape {
@@ -99,7 +135,7 @@ fn car(
                     size: CAR,
                     ..Shape::default()
                 }),
-                Component::Body(Body::of_mass(MASS_KG)),
+                Component::Body(body),
                 Component::Vehicle(Vehicle {
                     wheels: vec![front(-0.8), front(0.8), rear(-0.8), rear(0.8)],
                     seats: vec![seat("driver", "driver", DRIVER_SEAT, DRIVER_EXIT)],
@@ -164,9 +200,12 @@ fn slope_scene(brakes: Option<Brakes>) -> (Sim, EntityId, EntityId) {
         .map(|entity| entity.id)
         .unwrap();
     let turned = world.entity(hill).unwrap().orientation();
-    // The hill's own up, through the middle of its top face.
+    // The hill's own up, through the middle of its top face: a box stands on its base, so
+    // its top is the box's height above where the entity stands. (Until 2026-12-22 this took
+    // half of it, and the car was set 0.2 m inside the hill: its wheels' first step threw it
+    // out at 15 m/s, and the oracles held it wherever it came down.)
     let up = turned.turn([0.0, 1.0, 0.0]);
-    let top = turned.turn([0.0, 0.5 * HILL[1], 0.0]);
+    let top = turned.turn([0.0, HILL[1], 0.0]);
     let through = [
         HILL_CENTRE[0] + top[0],
         HILL_CENTRE[1] + top[1],
@@ -581,6 +620,9 @@ fn a_vehicle_without_a_parking_brake_goes_as_it_did() {
     assert!(!sim.parking_brake(vehicle).unwrap());
     ticks(&mut sim, PARKED_TICKS);
     let (moved, _) = between(stood, pose(&sim, vehicle));
+    eprintln!(
+        "with the flag off the car rolled {moved} m in ten seconds on the slope of ten degrees"
+    );
     assert!(
         moved > PARKED_MOVE_M,
         "without a parking brake the car rolled {moved} m, as it did"
@@ -601,6 +643,9 @@ fn a_vehicle_without_a_parking_brake_goes_as_it_did() {
     assert!(!sim.parking_brake(vehicle).unwrap());
     ticks(&mut sim, PARKED_TICKS);
     let (moved, _) = between(stood, pose(&sim, vehicle));
+    eprintln!(
+        "without a `brakes` block the car rolled {moved} m in ten seconds on the slope of ten degrees"
+    );
     assert!(
         moved > PARKED_MOVE_M,
         "without a `brakes` block the car rolled {moved} m, as it did"
@@ -630,6 +675,377 @@ fn a_parking_brake_set_by_command_holds_a_vehicle_and_lets_it_go() {
     ticks(&mut sim, PARKED_TICKS);
     let (moved, _) = between(from, pose(&sim, vehicle));
     assert!(moved > PARKED_MOVE_M, "let go, the car rolled {moved} m");
+}
+
+// ---- The slide: the brake holds only while its tyres can (2026-12-22) -------------------
+
+/// How far the face of a ramp runs along the slope, metres, and how thick the ramp is.
+const RAMP_LENGTH_M: f64 = 14.0;
+const RAMP_THICKNESS_M: f64 = 0.4;
+/// How deep the low end of a ramp's face is under the flat ground, metres: a vehicle that
+/// slides down the ramp runs onto the ground there, not off an edge.
+const RAMP_BURIED_M: f64 = 0.3;
+/// Where the ramps stand.
+const RAMP_AT_Z: f64 = 100.0;
+/// How far a car is set below the top of a ramp, to the middle of its wheels, metres.
+const RAMP_START_M: f64 = 3.0;
+/// How far the mass of the ramp scenes' car sits below the middle of its box, metres: 0.48 m
+/// above the ground, where a racing saloon's is. With its mass in the middle of the box, 0.87 m
+/// up, a car tips over the axle downhill of it beyond `atan(1.3 m / 0.87 m)`, 56 degrees; the
+/// slope over its tyres' grip is 61.
+const RAMP_CAR_MASS_LOW_M: f64 = 0.4;
+/// Of the angle whose tangent is the tyres' friction: under it a slope holds the car, over
+/// it the car slides.
+const HELD_SLOPE_SHARE: f64 = 0.6;
+const SLIDING_SLOPE_SHARE: f64 = 1.3;
+/// How long a slide is given before its speed is read: a second, from the tick the car stood
+/// on its wheels.
+const SLIDE_TICKS: u32 = 60;
+/// How long a car set down on its wheels is given to settle on its springs before the slope
+/// it holds is read: half a second. Its tyres carry almost nothing in the first ticks, and a
+/// tyre holds what it carries: on a slope its tyres can hold it creeps a few centimetres
+/// until the springs take its weight ([`SETTLE_CREEP_M`]), and from then stands still to the
+/// bit.
+const SETTLE_TICKS: u32 = 30;
+/// How far the car may creep down a slope its tyres hold while its springs take its weight.
+const SETTLE_CREEP_M: f64 = 0.1;
+/// How far the slide's speed may be from the closed form, a share of it. The closed
+/// form is a locked tyre's slide at full slip from a standstill; the real one starts from
+/// tyres that wind up like springs over their first few millimetres, and under 1 m/s a
+/// tyre's slip is measured against 1 m/s (`SLIP_SPEED_MIN_MPS`), so it gives more than the
+/// slide's share: both make it a little slower than the form.
+const SLIDE_TOLERANCE: f64 = 0.15;
+
+/// The friction of the tests' car's tyres where each of its four wheels carries a quarter of
+/// its weight on a slope of `slope_deg`, on a surface that leaves them `share` of their grip
+/// (`GripModel::friction`): the peak at the reference load, more under it by the load
+/// sensitivity.
+fn friction_on(slope_deg: f64, share: f64) -> f64 {
+    let load_n = MASS_KG * GRAVITY_MPS2 * deg_to_rad(slope_deg).pcos() / 4.0;
+    let over = (load_n / TYRE_REFERENCE_LOAD_DEFAULT_N - 1.0).clamp(-1.0, 2.0);
+    share * TYRE_PEAK_FRICTION_DEFAULT * (1.0 - TYRE_LOAD_SENSITIVITY_DEFAULT * over)
+}
+
+/// The slope, degrees, at `k` times the angle whose tangent is the friction of the tests'
+/// car's tyres on a surface that leaves them `share` of their grip. The friction follows the
+/// load and the load follows the slope, so it is stepped into place.
+fn slope_at(k: f64, share: f64) -> f64 {
+    let mut slope = rad_to_deg(k * (share * TYRE_PEAK_FRICTION_DEFAULT).patan());
+    for _ in 0..8 {
+        slope = rad_to_deg(k * friction_on(slope, share).patan());
+    }
+    slope
+}
+
+/// The share of its peak a locked tyre of the tests' car keeps in a full slide: its force
+/// curve at a slip of -1, the Magic Formula with the default shape and no curvature, its
+/// stiffness the slip stiffness over the shape times its friction (`ForceCurve::new`).
+fn slide_share(friction: f64) -> f64 {
+    let stiffness = TYRE_SLIP_STIFFNESS_DEFAULT / (TYRE_LONGITUDINAL_SHAPE_DEFAULT * friction);
+    (TYRE_LONGITUDINAL_SHAPE_DEFAULT * (-stiffness).patan())
+        .psin()
+        .abs()
+}
+
+/// The speed a locked-wheel slide down a slope of `slope_deg` gains in a second, m/s, with
+/// the tyres giving `keeps` of their friction: `g (sin t - keeps mu cos t)`.
+fn slide_mps(slope_deg: f64, friction: f64, keeps: f64) -> f64 {
+    let angle = deg_to_rad(slope_deg);
+    GRAVITY_MPS2 * (angle.psin() - keeps * friction * angle.pcos()) * f64::from(SLIDE_TICKS) * DT
+}
+
+/// The scene of the slide oracles: a ramp, a box `length_m` along a slope of `slope_deg` (up
+/// the slope is towards -z) whose face runs under the flat ground before its low end, made of
+/// `material` when given; and the car set down on its wheels near the top, level with the
+/// slope and its nose down it, so that it slides as a car brakes locked: nose first, which is
+/// the stable way (tail first, a car with its rear wheels locked swings them round). The
+/// simulation, not yet stepped; the car; and the way down the slope.
+fn ramp_scene(slope_deg: f64, length_m: f64, material: Option<&str>) -> (Sim, EntityId, [f64; 3]) {
+    let angle = deg_to_rad(slope_deg);
+    let uphill = [0.0, angle.psin(), -angle.pcos()];
+    let over = [0.0, angle.pcos(), angle.psin()];
+    let through = [
+        0.0,
+        0.5 * length_m * angle.psin() - RAMP_BURIED_M,
+        RAMP_AT_Z,
+    ];
+    let downhill = [-uphill[0], -uphill[1], -uphill[2]];
+    let mut world = common::flat_world(0.0);
+    let mut ramp = vec![Component::Shape(Shape {
+        kind: ShapeKind::Box,
+        size: [4.0, RAMP_THICKNESS_M, length_m],
+        solid: true,
+        ..Shape::default()
+    })];
+    if let Some(material) = material {
+        ramp.push(Component::Material(MadeOf {
+            material: material.to_owned(),
+        }));
+        world.materials.insert(
+            material.to_owned(),
+            Material {
+                resistance_mpa: 5.0,
+                hard: false,
+                ricochet_deg: 0.0,
+                deflect_mrad_per_m: 0.0,
+                density_kg_m3: None,
+                spall: None,
+                wear: None,
+                effect: None,
+            },
+        );
+    }
+    world
+        .add_entity(EntityDraft {
+            name: "Ramp".into(),
+            // A box stands on its base: its top face is the box's thickness above it.
+            position: [
+                through[0] - RAMP_THICKNESS_M * over[0],
+                through[1] - RAMP_THICKNESS_M * over[1],
+                through[2] - RAMP_THICKNESS_M * over[2],
+            ],
+            pitch_deg: slope_deg,
+            components: ramp,
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let height = REST_M + RADIUS_M;
+    // Up the face from its middle: half the face less the distance below its top.
+    let from_middle = 0.5 * length_m - RAMP_START_M;
+    let at = [
+        through[0] + uphill[0] * from_middle + over[0] * height,
+        through[1] + uphill[1] * from_middle + over[1] * height,
+        through[2] + uphill[2] * from_middle + over[2] * height,
+    ];
+    let body = Body {
+        centre_of_mass_offset_m: [0.0, -RAMP_CAR_MASS_LOW_M, 0.0],
+        ..Body::of_mass(MASS_KG)
+    };
+    let vehicle = car_on_body(&mut world, at, 180.0, -slope_deg, body, Some(brakes()));
+    let turned = world.entity(vehicle).unwrap().orientation();
+    let up = turned.turn([0.0, 1.0, 0.0]);
+    let nose = turned.turn([0.0, 0.0, -1.0]);
+    let square = up[0] * over[0] + up[1] * over[1] + up[2] * over[2];
+    let facing = nose[0] * downhill[0] + nose[1] * downhill[1] + nose[2] * downhill[2];
+    assert!(
+        square > 1.0 - 1.0e-9 && facing > 1.0 - 1.0e-9,
+        "the car stands square on the slope ({square}) with its nose down it ({facing})"
+    );
+    (Sim::new(world).unwrap(), vehicle, downhill)
+}
+
+/// How fast the vehicle moves along `way`, m/s: negative up it.
+fn speed_along(sim: &Sim, vehicle: EntityId, way: [f64; 3]) -> f64 {
+    let v = sim.rigid_body(vehicle).unwrap().velocity_mps;
+    v[0] * way[0] + v[1] * way[1] + v[2] * way[2]
+}
+
+/// Whether every wheel of the vehicle stands on something.
+fn on_all_wheels(sim: &Sim, vehicle: EntityId) -> bool {
+    sim.vehicle(vehicle).unwrap().wheels[..]
+        .iter()
+        .all(|wheel| wheel.contact)
+}
+
+/// Steps until the vehicle stands on all its wheels, as a car set down does: how many ticks
+/// it took.
+fn land(sim: &mut Sim, vehicle: EntityId) -> u32 {
+    let mut taken = 0;
+    while !on_all_wheels(sim, vehicle) {
+        sim.step(1);
+        taken += 1;
+        assert!(taken < 120, "the car never landed on its wheels");
+    }
+    taken
+}
+
+/// Sets the car on its parking brake from before the first tick and lets it land, a second
+/// before anything is read of its slide: the pose it had once it stood on its wheels.
+fn parked_on_the_ramp(
+    slope_deg: f64,
+    length_m: f64,
+    material: Option<&str>,
+) -> (Sim, EntityId, [f64; 3], ([f64; 3], Orientation)) {
+    let (mut sim, vehicle, downhill) = ramp_scene(slope_deg, length_m, material);
+    sim.set_parking_brake(vehicle, true).unwrap();
+    assert!(sim.parking_brake(vehicle).unwrap());
+    let taken = land(&mut sim, vehicle);
+    eprintln!(
+        "on a slope of {slope_deg} degrees, on its wheels after {taken} tick(s), at {:.3} m/s down it",
+        speed_along(&sim, vehicle, downhill)
+    );
+    let stood = pose(&sim, vehicle);
+    (sim, vehicle, downhill, stood)
+}
+
+/// Steps a second from where the vehicle stood, reading the slide every ten ticks, and hands
+/// over its speed down the slope at the end of it, how far it went and how it turned.
+fn slide_for_a_second(
+    sim: &mut Sim,
+    vehicle: EntityId,
+    downhill: [f64; 3],
+    stood: ([f64; 3], Orientation),
+) -> (f64, f64, f64) {
+    for _ in 0..SLIDE_TICKS / 10 {
+        ticks(sim, 10);
+        let now = pose(sim, vehicle);
+        eprintln!(
+            "  {speed:.3} m/s down the slope, {moved:.3} m from where it stood",
+            speed = speed_along(sim, vehicle, downhill),
+            moved = between(stood, now).0
+        );
+    }
+    let (moved, turned) = between(stood, pose(sim, vehicle));
+    (speed_along(sim, vehicle, downhill), moved, turned)
+}
+
+#[test]
+fn a_parked_vehicle_stays_on_a_slope_its_tyres_can_hold() {
+    let slope = slope_at(HELD_SLOPE_SHARE, 1.0);
+    // The pull along the slope against what the tyres give, for each kilogram: about half
+    // (0.5; the angle is 0.6 of the friction's, and a tangent does not shrink with its
+    // angle: `tan(0.6 atan(mu)) / mu`).
+    let angle = deg_to_rad(slope);
+    let pull = GRAVITY_MPS2 * angle.psin();
+    let hold = friction_on(slope, 1.0) * GRAVITY_MPS2 * angle.pcos();
+    assert!(
+        pull < 0.55 * hold && pull > 0.45 * hold,
+        "a slope of {slope} degrees pulls {pull} against {hold}"
+    );
+    let (mut sim, vehicle, _, landed) = parked_on_the_ramp(slope, RAMP_LENGTH_M, None);
+    // It landed as any car does, on springs that carry nothing yet: until they take its
+    // weight it creeps, and no further than a car settling does.
+    ticks(&mut sim, SETTLE_TICKS);
+    let crept = between(landed, pose(&sim, vehicle)).0;
+    eprintln!(
+        "on a slope of {slope:.1} degrees it crept {crept} m while its springs took its weight"
+    );
+    assert!(
+        crept < SETTLE_CREEP_M,
+        "on a slope its tyres hold it crept {crept} m while its springs took its weight"
+    );
+    // From where it stands then it stays.
+    let stood = pose(&sim, vehicle);
+    stays_where_it_was_left(
+        &mut sim,
+        vehicle,
+        stood,
+        &format!("on a slope of {slope:.1} degrees, under its tyres' grip"),
+    );
+}
+
+#[test]
+fn a_parked_vehicle_slides_down_a_slope_over_its_tyres_grip() {
+    let slope = slope_at(SLIDING_SLOPE_SHARE, 1.0);
+    let friction = friction_on(slope, 1.0);
+    let keeps = slide_share(friction);
+    // The pull over what the tyres give, for each kilogram: well over (1.68: the angle is
+    // 1.3 times the friction's, and its tangent grows faster than the angle:
+    // `tan(1.3 atan(mu)) / mu`).
+    let angle = deg_to_rad(slope);
+    let pull = GRAVITY_MPS2 * angle.psin();
+    let hold = friction * GRAVITY_MPS2 * angle.pcos();
+    assert!(
+        pull > 1.6 * hold && pull < 1.75 * hold,
+        "a slope of {slope} degrees pulls {pull} against {hold}"
+    );
+    // The closed form: a locked tyre slides with the share of its peak its curve gives a slip
+    // of -1 (0.64 of it), not with its peak: that is the locked slide of step 2.
+    let closed = slide_mps(slope, friction, keeps);
+    let at_peak = slide_mps(slope, friction, 1.0);
+    assert!(keeps > 0.5 && keeps < 0.8, "{keeps}");
+    let (mut sim, vehicle, downhill, stood) = parked_on_the_ramp(slope, RAMP_LENGTH_M, None);
+    let (speed, moved, turned) = slide_for_a_second(&mut sim, vehicle, downhill, stood);
+    eprintln!(
+        "slope {slope:.2} degrees, friction {friction:.4}: {speed:.3} m/s a second after it \
+stood on its wheels; the closed form {closed:.3} with a slide keeping {keeps:.3} of the peak, \
+{at_peak:.3} at the peak"
+    );
+    assert!(
+        moved > 1.0,
+        "over its tyres' grip the parked car slid {moved} m in a second"
+    );
+    assert!(
+        (speed - closed).abs() <= SLIDE_TOLERANCE * closed,
+        "a parked car on a slope of {slope:.1} degrees went {speed:.3} m/s a second after it \
+stood on its wheels; the locked-wheel slide of the closed form {closed:.3} (the peak's \
+friction {at_peak:.3})"
+    );
+    // A locked-wheel slide: on its wheels, nose first along the slope, its brake still on.
+    assert!(on_all_wheels(&sim, vehicle), "it slid on its wheels");
+    let v = sim.rigid_body(vehicle).unwrap().velocity_mps;
+    let across = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    assert!(
+        speed > 0.98 * across,
+        "it slid along the slope: {speed} of {across} m/s"
+    );
+    assert!(
+        turned < 5.0,
+        "nose first it slid straight: it turned {turned} degrees"
+    );
+    assert!(sim.parking_brake(vehicle).unwrap(), "the brake is still on");
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_parked_vehicle_slides_on_ice_at_a_slope_dry_ground_holds_and_is_held_where_it_stops() {
+    // The slope of the first oracle, which dry ground holds.
+    let slope = slope_at(HELD_SLOPE_SHARE, 1.0);
+    let ice = Surface::named("ice").unwrap();
+    let friction = friction_on(slope, ice.friction);
+    let closed = slide_mps(slope, friction, slide_share(friction));
+    let angle = deg_to_rad(slope);
+    let pull = GRAVITY_MPS2 * angle.psin();
+    let dry = friction_on(slope, 1.0) * GRAVITY_MPS2 * angle.pcos();
+    let on_ice = friction * GRAVITY_MPS2 * angle.pcos();
+    assert!(
+        pull < 0.55 * dry && pull > 4.0 * on_ice && closed > 1.0,
+        "ice at {slope} degrees: the pull {pull}, dry ground holds {dry}, ice {on_ice}; closed \
+form {closed}"
+    );
+    // The same ramp as the other oracles, of ice: the car slides its second on it, then runs
+    // off its foot onto the dry ground below.
+    let (mut sim, vehicle, downhill, stood) = parked_on_the_ramp(slope, RAMP_LENGTH_M, Some("ice"));
+    let (speed, moved, _) = slide_for_a_second(&mut sim, vehicle, downhill, stood);
+    eprintln!(
+        "ice, slope {slope:.2} degrees, friction {friction:.4}: {speed:.3} m/s a second after it \
+stood on its wheels; the closed form {closed:.3}"
+    );
+    assert!(
+        moved > 0.5,
+        "on ice the parked car slid {moved} m in a second down a slope dry ground holds"
+    );
+    assert!(
+        (speed - closed).abs() <= SLIDE_TOLERANCE * closed,
+        "on ice, a slope of {slope:.1} degrees, the parked car went {speed:.3} m/s a second \
+after it stood on its wheels; the locked-wheel slide of the closed form {closed:.3}"
+    );
+    // Onto the dry ground: its locked tyres stop it, and where it stops it is held again.
+    let foot = pose(&sim, vehicle).0[1];
+    let mut taken = 0;
+    while speed_along(&sim, vehicle, downhill).abs() > 1.0e-3
+        || !on_all_wheels(&sim, vehicle)
+        || pose(&sim, vehicle).0[1] > FLAT_AT[1] + 0.02
+    {
+        sim.step(1);
+        taken += 1;
+        assert!(taken < 600, "the car did not stop on the flat ground");
+    }
+    let rested = pose(&sim, vehicle);
+    eprintln!(
+        "stopped on the flat ground {taken} ticks later, {:.3} m below where it stood on the ice",
+        foot - rested.0[1]
+    );
+    assert!(
+        sim.parking_brake(vehicle).unwrap(),
+        "the brake is still on where it stopped"
+    );
+    stays_where_it_was_left(
+        &mut sim,
+        vehicle,
+        rested,
+        "on the dry ground at the foot of an icy slope",
+    );
 }
 
 /// The push of the test over the creep a parked tyre holds under, newtons: eight times the
