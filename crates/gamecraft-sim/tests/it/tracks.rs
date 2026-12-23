@@ -629,8 +629,13 @@ fn the_brakes_hold_a_tracked_vehicle_on_a_20_degree_slope() {
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
 
-/// The tracked vehicle on its parking brake on the slope, once it stands on its bands and
-/// has settled on its springs, stopped there, and how far it goes down in the second after.
+/// The friction of the worn bands of the parking brake's test: under what a tyre of the
+/// default friction keeps at a road wheel's load here (0.8, by its load sensitivity).
+const WORN_MU: f64 = 0.5;
+
+/// The tracked vehicle, its bands worn, on its parking brake on the slope: how far it goes
+/// down in a second, once it stands on its bands, has settled on its springs and is stopped
+/// there.
 fn parked_goes_down_m(slope_deg: f64) -> f64 {
     let (mut sim, tracked, up) = on_slope(slope_deg, None);
     let mut world = sim.world().clone();
@@ -642,6 +647,9 @@ fn parked_goes_down_m(slope_deg: f64) -> f64 {
                 bias: Some(0.5),
                 ..gamecraft_world::Brakes::default()
             });
+            let tracks = vehicle.tracks.as_mut().unwrap();
+            tracks.left.peak_friction = Some(WORN_MU);
+            tracks.right.peak_friction = Some(WORN_MU);
         }
     }
     sim = Sim::new(world).unwrap();
@@ -666,9 +674,9 @@ fn parked_goes_down_m(slope_deg: f64) -> f64 {
 fn the_parking_brake_holds_a_tracked_vehicle_only_while_its_bands_can() {
     let held = parked_goes_down_m(20.0);
     assert!(held.abs() < 0.02, "under its bands' grip it went {held} m");
-    let slope_deg: f64 = 42.0;
+    let slope_deg: f64 = 32.0;
     let angle = slope_deg.to_radians();
-    let pull = G * (angle.psin() - MU * angle.pcos());
+    let pull = G * (angle.psin() - WORN_MU * angle.pcos());
     assert!(pull > 0.5, "over the bands' grip by {pull} m/s2");
     let slid = parked_goes_down_m(slope_deg);
     assert!(
