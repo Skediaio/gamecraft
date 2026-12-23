@@ -2913,4 +2913,3 @@ mod tests {
         assert_eq!(session.live().unwrap().tick(), 1);
     }
 }
-

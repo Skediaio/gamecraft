@@ -17,8 +17,7 @@
 )]
 
 use gamecraft_render::{
-    Camera, MountPose, Picture, PictureRequest, Shot, WorldRenderer, encode_png, headless_gpu,
-    mesh,
+    Camera, MountPose, Picture, PictureRequest, Shot, WorldRenderer, encode_png, headless_gpu, mesh,
 };
 mod common;
 
@@ -506,7 +505,11 @@ fn hatch_glb() -> Vec<u8> {
         block(2, rel(LUG, AXIS), [0.15, 0.1, 0.15]),
         // 6: the cradle at the trunnion; 7: the barrel to the muzzle; 8: the breech.
         serde_json::json!({ "translation": trunnion, "children": [7, 8] }),
-        block(1, [0.0, muzzle[1], muzzle[2] / 2.0 + 0.15], [0.12, 0.12, -muzzle[2] + 0.3]),
+        block(
+            1,
+            [0.0, muzzle[1], muzzle[2] / 2.0 + 0.15],
+            [0.12, 0.12, -muzzle[2] + 0.3],
+        ),
         block(1, [0.0, 0.0, 0.3], [0.25, 0.25, 0.4]),
     ];
     let mut roots = vec![0, 2];
@@ -738,7 +741,11 @@ fn a_ring_on_its_own_axis_draws_its_shield_and_a_flash_that_is_no_square() {
          pixels in its square, {corners} in its corners"
     );
 
-    assert_eq!(rest_found, (true, true, true), "at rest: collar, lug, shield");
+    assert_eq!(
+        rest_found,
+        (true, true, true),
+        "at rest: collar, lug, shield"
+    );
     assert_eq!(
         turned_found,
         (true, true, true, true),

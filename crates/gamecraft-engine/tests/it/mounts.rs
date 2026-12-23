@@ -608,7 +608,12 @@ fn fired(step: &Value) -> Vec<(Value, String)> {
         .unwrap()
         .iter()
         .filter(|s| s["shot"] == json!(["fire"]))
-        .map(|s| (s["entity"].clone(), s["round"].as_str().unwrap_or("").to_owned()))
+        .map(|s| {
+            (
+                s["entity"].clone(),
+                s["round"].as_str().unwrap_or("").to_owned(),
+            )
+        })
         .collect()
 }
 
@@ -643,13 +648,20 @@ fn a_gunner_with_a_rifle_in_his_hands_fires_the_mount_and_the_rifle_once_out() {
         .unwrap();
     assert!(pressed.get("note").is_none(), "{pressed}");
     let stepped = step(&mut s, 1);
-    assert_eq!(fired(&stepped), vec![(id.clone(), String::new())], "{stepped}");
+    assert_eq!(
+        fired(&stepped),
+        vec![(id.clone(), String::new())],
+        "{stepped}"
+    );
     assert_eq!(mount(&mut s)["magazine"]["left"], json!(99));
     // Held on: the mount goes on at its rate, the rifle never fires.
     let stepped = step(&mut s, 12);
     let shots = fired(&stepped);
     assert!(
-        !shots.is_empty() && shots.iter().all(|(who, round)| *who == id && round.is_empty()),
+        !shots.is_empty()
+            && shots
+                .iter()
+                .all(|(who, round)| *who == id && round.is_empty()),
         "{stepped}"
     );
     let left = mount(&mut s)["magazine"]["left"].as_u64().unwrap();
@@ -673,6 +685,10 @@ fn a_gunner_with_a_rifle_in_his_hands_fires_the_mount_and_the_rifle_once_out() {
     )
     .unwrap();
     let stepped = step(&mut s, 1);
-    assert_eq!(fired(&stepped), vec![(id, "ball_a".to_owned())], "{stepped}");
+    assert_eq!(
+        fired(&stepped),
+        vec![(id, "ball_a".to_owned())],
+        "{stepped}"
+    );
     assert_eq!(mount(&mut s)["magazine"]["left"], json!(left));
 }

@@ -916,7 +916,10 @@ mod tests {
             [image[i], image[i + 1], image[i + 2], image[i + 3]]
         };
         let middle = at(n / 2, n / 2);
-        assert!(middle.iter().all(|&c| c > 240), "white-hot core: {middle:?}");
+        assert!(
+            middle.iter().all(|&c| c > 240),
+            "white-hot core: {middle:?}"
+        );
         // A tongue along a side reaches far out; between it and the next, nothing at that
         // distance; and the corners are clear.
         let tip = at(n / 2, n / 2 + n * 7 / 16);
@@ -925,7 +928,13 @@ mod tests {
         let between = at(n / 2 + n * 3 / 8, n / 2 + n * 5 / 32);
         assert!(tip[3] > 20 && tip[0] > tip[2], "an orange tongue: {tip:?}");
         assert_eq!(between[3], 0, "clear between the tongues: {between:?}");
-        for (x, y) in [(0, 0), (n - 1, 0), (0, n - 1), (n - 1, n - 1), (n / 8, n / 8)] {
+        for (x, y) in [
+            (0, 0),
+            (n - 1, 0),
+            (0, n - 1),
+            (n - 1, n - 1),
+            (n / 8, n / 8),
+        ] {
             assert_eq!(at(x, y)[3], 0, "a clear corner at {x}, {y}");
         }
     }
