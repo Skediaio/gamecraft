@@ -926,24 +926,15 @@ turned 5.7 degrees; under a house of 400 kg swinging on a ring over it, 3 to 20 
   it did: the brake is for a vehicle that was parked, not a way to stop one. A vehicle nobody
   ever drove starts without it (see *Not built*).
 - **The hold.** While it is on, the input the wheels take has its brake and its handbrake at
-  full, and the step holds the vehicle where it stands by a wider rest hold: a body on all its
-  wheels that creeps no faster than `LOCKED_SLIDE_MIN_MPS` and turns no faster than that at the
-  wheel furthest from its centre (`VehicleModel::reach_m`) is put back where the step found it,
-  as a body at rest is, from one tick to the next. Under that speed nothing gets it going: a
-  tyre answers any load under its peak with a spring, and the hold makes that exact where the
-  tyre's own blend from the spring to the slide would let it creep. It holds only while nothing
-  that moves touches the vehicle (an active contact with a body that is dynamic or kinematic and
-  not joined to it: a boulder, another vehicle, a character walking into it) and no wheel stands
-  on a body that moves (a ferry carries it along). Its own parts, a house or an arm on a joint,
-  are part of it and do not count. And only while its locked tyres can hold it against what
-  pulls it along the ground (*The slide of a parked vehicle*, below). Over that speed, or
-  over what the tyres give, it goes, and is held again where it comes under it.
-- **What it means in play.** A parked vehicle stays where it was left, to the bit, on a slope
-  its tyres hold and under the swing of an arm over it, and slides down a slope they cannot,
-  on its locked wheels. A touch by something that moves pushes it as ever. A push without a
-  contact that in one tick gives it more than 0.5 m/s moves it (72 kN for a tick
-  on the car of 1200 kg); a smaller one does not, however long it lasts: a parked vehicle is not
-  towed or winched until its brake is let go. Let go, the vehicle steps as its input asks.
+  full, and the vehicle stands on its tyres, as one with a foot on the brake does (*A braked
+  tyre holds its place*, below). Until 2026-12-23 the step put a parked vehicle that crept
+  under `LOCKED_SLIDE_MIN_MPS` back where it had stood, a switch that held it whole for one
+  tick and let it go whole at the next; that is gone.
+- **What it means in play.** A parked vehicle stays where it was left on a slope its tyres
+  hold, gives by hundredths of a degree under the swing of an arm over it and comes back, and
+  slides down a slope they cannot hold, on its locked wheels. A touch or a push under its grip
+  winds its tyres and lets go; one over it slides the vehicle. Let go, it steps as its input
+  asks.
 - **Oracles** (`tests/it/park_brake.rs`; before the change in brackets). On the slope of ten
   degrees, pulled by 2044 N: under 2 cm and under 0.2 degrees in 600 ticks (17.6 m); under the
   push of 1000 N a tick: the same (0.13 m, 5.7 degrees); under the house swinging 1409 degrees:
@@ -969,6 +960,10 @@ turned 5.7 degrees; under a house of 400 kg swinging on a ring over it, 3 to 20 
 at 45 degrees stayed put. Measured on the oracles' car before the change, with its parking
 brake on from before the first tick: on a slope of 61 degrees, and on ice at 28 degrees, 0 m/s
 and 0 m in a second, where a locked-wheel slide makes 5.3 and 4.1 m/s.
+
+(Since 2026-12-23 the tyres hold a parked vehicle themselves, and slide where they cannot. The
+rule below decides only whether a parked vehicle may sleep: one past its tyres' grip never
+does. Where it says that the step holds, read that the vehicle may rest.)
 
 **The rule.** The brake holds a vehicle only while its locked tyres can: what pulls it along
 the ground is no more than what they give (Coulomb's). The pull is what the step knows works on
@@ -1029,6 +1024,73 @@ of the weight on each wheel; before the change in brackets.
   gives nothing (on ten degrees, tyres of 0.2 hold a car on four wheels and not on three); a
   push along the ground pulls with gravity and one into the ground does not; where no wheel
   carries anything the body's own up stands for the ground; what is not finite holds nothing.
+
+## A braked tyre holds its place (2026-12-23)
+
+**The problem.** A heavy vehicle on its brakes did not stand still. A machine of 28 t on four
+tyres, its belly clear of the ground, on a slope of ten degrees with its pedals held, rocked by
+6 to 13 mm for as long as it was watched and went 43 mm down the slope in a minute (109 mm
+across twenty degrees); a truck of 12 t went 36 mm; a car of 1.2 t stood. The parking brake
+hid it by putting the vehicle back at every tick, which had faults of its own: a truck parked
+on a slope a fifth over its grip never slid, because the hold caught it in the first ticks, on
+springs that were still bouncing, and kept it there.
+
+**The cause, by trace.** The wheels did not turn (their spin was zero to the bit) and the
+vehicle swung along the ground at 10 to 11 Hz, which is the machine on the springs of its four
+tyres' stored slip: `sqrt(k / m)`, with `k = slip_stiffness x load /
+LONGITUDINAL_RELAXATION_M`, 27 MN/m a tyre. Two things did it:
+
+- **The spring was stepped from the start of each substep.** Its force came from the slip
+  stored at the start and the slip was wound with the velocity at the start: the forward Euler
+  step, which gives a spring energy at each step. It is still only while the tyre's damping
+  takes more: `SLIP_DAMPING_N_S_PER_M > k h`. Over four stiffnesses and three counts of
+  substeps the machine came to rest wherever `k h` was 7200 N s/m or less and rocked for ever
+  wherever it was 14 300 or more; the damping is 10 000. The truck is over it (12 300), the car
+  under it (2500). `k` grows with the load, so every heavy vehicle was over it.
+- **A held tyre forgot its place.** The stored slip relaxed by how far the contact moved, as a
+  rolling tyre's does. A tyre that rolls lays fresh rubber; one that is held stands on the
+  same rubber, and rocking there made it forget, each swing a little further down the slope.
+
+**What was built** (`vehicle_dynamics.rs`). One law for every wheel, by how much its brake holds
+it (`held_share`): 1 for a rim and a contact that stand still, nothing for a rim that turns at
+`LOCKED_RIM_SHARE` of its contact's speed or a contact that slides at `LOCKED_SLIDE_MIN_MPS`,
+smooth steps between. The second is the step by which the slide of a locked wheel sets in, so
+what is not yet a slide is held and nothing falls between the two.
+
+- **Its spring and its damping are those of the end of the substep** (`hold_back`): the
+  backward step, six equations for the body with all its held tyres at once, stable at any
+  stiffness and any count of substeps. The slip is wound with the velocity that moved the body.
+- **It forgets only where it slides** (`held_renewal`): up to `HELD_STICKS_SHARE` of what it can
+  store, both directions together, it keeps its slip; from there to the limit it passes to a
+  slide. This is the elasto-plastic friction of Dupont, Hayward, Armstrong and Altpeter (2002),
+  made so that a load that shakes does not walk a contact.
+- **It remembers its place from tick to tick** (`Dynamics::place`). The copy of the chassis
+  knows nothing of the drive of a joint or of a push, so the body ends a tick elsewhere than
+  the copy did: under a house of 5 t swinging on its ring an undercarriage turned by a few
+  thousandths of a degree a tick while its tyres believed they stood. What the body moved
+  besides is wound into the held tyres at the next tick. The place is state: it is in the
+  state hash under a mark of its own, only while a brake holds a tyre, and goes with the
+  wheels' state everywhere. A miss under `PLACE_STILL_MPS` is a body at rest and winds nothing.
+- **A wheel nothing brakes is stepped as ever, to the bit**, and so is a braked wheel that
+  rolls and a locked one that slides at 0.5 m/s or more: a vehicle that brakes at speed goes
+  as it did until it comes to a stand. A band's road wheel keeps its own law (*Tracks*).
+
+**Oracles** (`tests/it/brake_hold.rs`), each asserting that the ground touches nothing but the
+tyres. The car, the truck and the machine, along and across 5, 10 and 20 degrees, on the
+parking brake and on the pedals: after two seconds of settling none moves a millimetre in a
+minute (the machine 0.55 mm, the end of its bounce; the others under 0.01 mm), in the last five
+seconds none moves a micrometre, and on the parking brake each sleeps. At a friction of 0.3 on
+twenty degrees all three slide at the closed form's acceleration within 2 %. An undercarriage
+under a mass of 5 t on a ring driven with 150 kN m turns by 0.011 degrees and comes back to
+within 0.001, on the flat and across five degrees, and is never held for one tick and let go
+at the next.
+
+**Not here.** The copy still reckons with everything a joint holds as one rigid body
+(*A vehicle's jointed bodies*): a turn of the undercarriage alone is stopped as if the house
+turned with it. A machine of 26 t with an arm that swings out and 1.5 t in its bucket, its belly
+clear of the ground, lifts off its tyres within two seconds, braked or not. It did so before
+this change too, but on the parking brake the put-back kept it down in three of the four cases
+tried, and nothing does now. Its cause is not traced.
 
 ## A resting load
 
