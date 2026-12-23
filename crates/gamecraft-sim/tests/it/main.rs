@@ -29,6 +29,7 @@ mod contact;
 mod convex;
 mod copies;
 mod cover;
+mod cover_cycle;
 mod cover_fresh_simulation;
 mod cover_lines;
 mod cover_plants;

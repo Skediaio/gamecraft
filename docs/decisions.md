@@ -2446,7 +2446,6 @@ Why: what an agent can see and hash it can test (rules 4 and 11); the mechanism 
 engine's and its numbers are named constants until a pack measures them (rule 16); the
 `fall-into-water` scenario of `gamecraft-wasmcheck` plays it natively and as wasm.
 
-
 ### 2026-12-08: A hedge is a species flag and a slab of leaves; a fallen trunk is a lying cylinder, and a cover says the stance its place was weighed in
 
 Roadmap M7, *Cover that knows a hedge as a wall and a fallen trunk* (`design/ai.md`, *A
