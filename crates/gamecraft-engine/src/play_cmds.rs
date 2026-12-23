@@ -1238,6 +1238,7 @@ pub(crate) fn step_one_tick(
             .play_mut()
             .note_shots(&fired, tick as f64 * gamecraft_sim::DT);
         shots.extend(fired);
+        session.note_gaits();
     }
     for event in events {
         triggers::happen(session, event.tick, Happening::Sim(event.kind))?;
@@ -1310,6 +1311,7 @@ fn undo(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // journal's end is the restored state's, as `record` writes it after this command.
     session.play_mut().pending_vars.clear();
     session.play_mut().script_operations = None;
+    session.play_mut().gaits.back_to(tick);
     let mut result = Map::new();
     result.insert("tick".into(), json!(tick));
     result.insert("hash".into(), json!(hash));

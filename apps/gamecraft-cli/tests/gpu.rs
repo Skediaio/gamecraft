@@ -2330,9 +2330,12 @@ fn a_worn_helmet_stays_on_the_head_through_an_aim_and_a_look() {
 type Walked = ([f64; 3], [f64; 3], f64, Vec<String>, Vec<Shot>);
 
 /// The soldier walks ([`Walked`]): a second of play with the renderer's clock run every
-/// sixth, as the window draws frames, one more step, then where `attachment.posed` says its
-/// `head` socket is, and two pictures a camera that is not its eye takes: a third-person `follow` three
-/// metres behind it, and one by its place, from its front right.
+/// sixth, as the window draws frames, one more step to tick 84, then where `attachment.posed`
+/// says its `head` socket is, and two pictures a camera that is not its eye takes: a
+/// third-person `follow` three metres behind it, and one by its place, from its front right.
+/// At tick 84 the stride has the head at its lowest, 8 cm under its rest place, so a helmet on
+/// the one is told from a helmet on the other. (At tick 70, where this measured while the gait
+/// still ran by the pictures and so began late, the head is at its highest, 3.5 cm under it.)
 fn walked(s: &mut Server, dir: &Temp, prefix: &str) -> Walked {
     s.ok("sim.start", json!({}));
     s.ok("sim.input", json!({"entity": "Gunner", "forward": 1}));
@@ -2340,7 +2343,7 @@ fn walked(s: &mut Server, dir: &Temp, prefix: &str) -> Walked {
         s.ok("sim.step", json!({"ticks": 10}));
         settle(s, "Gunner");
     }
-    s.ok("sim.step", json!({"ticks": 10}));
+    s.ok("sim.step", json!({"ticks": 24}));
     let state = s.ok("sim.state", json!({"for": "Gunner"}));
     let character = &state["characters"][0];
     let (vx, vz) = (
@@ -2489,6 +2492,58 @@ fn a_walking_player_wears_its_helmet_in_a_third_person_picture() {
     for (file, bare_file) in files.iter().zip(&bare_files) {
         let _ = std::fs::copy(dir.path(file), out.join(file));
         let _ = std::fs::copy(bare_dir.path(bare_file), out.join(bare_file));
+    }
+}
+
+/// The gait at a tick follows from the ticks before it, never from which pictures were asked
+/// for: a soldier that walks for 1.3 seconds is in the same place of its stride, with its head
+/// and its hands in the same place, whether no picture was taken on the way, one through its
+/// own eyes, or four from beside it. Until 2026-12-23 the clips ran by the pictures: a still
+/// without one before it stood at the start of its stride, and a first-person picture (which
+/// follows the character, so the scene is built again) put every later one back there.
+#[test]
+fn a_gait_is_where_its_tick_has_it_whatever_pictures_were_taken_before() {
+    let side = json!({"camera": {"position": [4.0, 1.5, -2.0], "target": [0.0, 1.0, -2.0]}});
+    let eyes = json!({"follow": {"entity": "Gunner", "view": "first_person"}});
+    let runs: [(&str, Vec<(u64, &Value)>); 3] = [
+        ("no picture", vec![]),
+        ("a first person", vec![(40, &eyes)]),
+        (
+            "four from the side",
+            vec![(20, &side), (30, &side), (50, &side), (70, &side)],
+        ),
+    ];
+    let mut found: Vec<(&str, Value, Value)> = Vec::new();
+    for (tag, pictures) in &runs {
+        let Some((_dir, mut s)) = dressed_server("gait-tick", json!([])) else {
+            return;
+        };
+        s.ok("sim.start", json!({}));
+        s.ok("sim.input", json!({"entity": "Gunner", "forward": 1}));
+        let mut tick = 0;
+        for (at, camera) in pictures {
+            s.ok("sim.step", json!({"ticks": at - tick}));
+            tick = *at;
+            let mut params = (*camera).clone();
+            params["width"] = json!(64);
+            params["height"] = json!(64);
+            params["path"] = json!("before.png");
+            s.ok("view.render", params);
+        }
+        s.ok("sim.step", json!({"ticks": 78 - tick}));
+        let posed = s.ok("attachment.posed", json!({"entity": "Gunner"}));
+        let graph = s.ok("graph.state", json!({"entity": "Gunner"}));
+        println!("{tag}: {}", graph["layers"]);
+        assert!(s.finish());
+        found.push((tag, posed["sockets"].clone(), graph["layers"].clone()));
+    }
+    let (_, posed, layers) = &found[0];
+    assert!(posed.as_object().is_some_and(|s| !s.is_empty()), "{posed}");
+    let clock = layers[0]["time_s"].as_f64().unwrap();
+    assert!(clock > 0.05, "the walk runs on: {layers}");
+    for (tag, sockets, playing) in &found[1..] {
+        assert_eq!(playing, layers, "{tag} moved the stride");
+        assert_eq!(sockets, posed, "{tag} moved the pose");
     }
 }
 

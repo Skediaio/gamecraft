@@ -848,6 +848,12 @@ pub struct RenderRequest {
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
     /// out stands tall and still.
     pub bodies: Vec<(EntityId, BodyState)>,
+    /// How each character moved, tick by tick, up to `tick`
+    /// ([`gamecraft_engine::Session::gaits`]); empty when nothing plays. A renderer applies it
+    /// as `gamecraft_render::WorldRenderer::set_gaits`, so that where a walking body is in its
+    /// stride follows from the tick and not from the pictures taken before. A window's frames
+    /// do that for it.
+    pub gaits: std::collections::BTreeMap<EntityId, gamecraft_engine::GaitTrack>,
     /// The ruts the wheels of the run left in soft ground ([`gamecraft_sim::Sim::ruts`]), as
     /// the layer stands at `tick`; `None` when nothing plays or no wheel sank. A renderer
     /// applies them as `gamecraft_render::WorldRenderer::set_ruts`.
@@ -1217,6 +1223,7 @@ fn prefab_request(shot: &PrefabShot) -> RenderRequest {
         downs: Vec::new(),
         plays: Vec::new(),
         bodies: Vec::new(),
+        gaits: Default::default(),
         wheels: Vec::new(),
         mounts: Vec::new(),
         ruts: None,

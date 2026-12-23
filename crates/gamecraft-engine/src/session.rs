@@ -861,6 +861,25 @@ impl Session {
         &self.play.shots
     }
 
+    /// How each character of the running world moved, tick by tick, up to the tick it stands
+    /// on ([`crate::GaitTrack`]): what a host without a window hands its renderer with a
+    /// picture, so that where a walking body is in its stride follows from the tick and not
+    /// from the pictures taken before (`docs/design/animation.md`, *The gait follows the
+    /// tick*). Empty while nothing plays. Nothing of it is hashed.
+    pub fn gaits(&self) -> BTreeMap<gamecraft_world::EntityId, crate::GaitTrack> {
+        self.live
+            .as_ref()
+            .map(|sim| self.play.gaits.of(sim))
+            .unwrap_or_default()
+    }
+
+    /// Notes the tick that just ended for [`Self::gaits`].
+    pub(crate) fn note_gaits(&mut self) {
+        if let Some(sim) = &self.live {
+            self.play.gaits.note(sim);
+        }
+    }
+
     /// Whether a simulation runs.
     pub fn is_playing(&self) -> bool {
         self.live.is_some()

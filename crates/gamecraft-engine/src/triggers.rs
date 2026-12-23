@@ -357,6 +357,9 @@ pub(crate) struct PlayLog {
     /// ([`crate::Session::take_shots`]): the window plays a shot as it comes, and takes it
     /// from the same list a picture is taken from. Let go of with the rest. Never hashed.
     pub(crate) shots_fresh: Vec<gamecraft_sim::Shots>,
+    /// How each character moved, tick by tick, for the gait of a host without a window
+    /// ([`crate::Session::gaits`]). Never hashed.
+    pub(crate) gaits: crate::gait::Gaits,
     /// The last [`crate::report_cmds::REPORTS_KEPT`] `report` events, oldest first, as they
     /// were raised with their words by key and without a `text` (resolved when listed, in the
     /// language in use: `ai.reports`). Never hashed.

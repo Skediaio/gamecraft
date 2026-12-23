@@ -712,6 +712,20 @@ the bit. The stills: `get-up-0-lying.png` to `get-up-7-stand.png`.
   2026-12-09. A sequence of poses, for a pack that has no clip, and a get-up that ends in a
   crouch are not built. A `down` clip is read by name only.
 
+### The gait follows the tick (2026-12-23)
+
+The pose of a body follows from the state and the tick, never from which pictures were asked
+for. A still was drawn with a gait advanced by the time since the still before it, and one
+that followed another character (a first-person picture) rebuilt the scene and began every gait
+again. Now the session notes what a gait needs of every tick (`gamecraft-engine`'s `gait.rs`:
+runs of ticks with the same speed, posture, turning, aim, water and load, at most 2048 a body,
+the oldest dropped), and a still replays that track from its first run (`gamecraft-render`'s
+`gait.rs`), so what eases, blends and steps is where the tick has it. `sim.undo` takes the
+track back with the tick. A window still advances its gait frame by frame, and keeps it over a
+rebuild of its scene. **Checked** by the CLI's
+`a_gait_is_where_its_tick_has_it_whatever_pictures_were_taken_before`. **Open**: the pose a
+body gets up from is still the one the last picture had it lying in.
+
 ## Playing a clip by name
 
 A character plays a clip of its model **by name** while the world is played: `anim.play`,

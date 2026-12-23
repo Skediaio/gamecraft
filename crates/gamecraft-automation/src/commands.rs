@@ -2074,6 +2074,7 @@ impl Host {
             downs: self.live_downs(),
             plays: self.live_plays(),
             bodies,
+            gaits: self.session.gaits(),
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),
             ruts: self.live_ruts(),
@@ -2801,6 +2802,7 @@ impl Host {
             // Through its eyes a lying body rests what it carries at the height of its sight.
             lying,
             bodies,
+            gaits: self.session.gaits(),
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),
             ruts: self.live_ruts(),

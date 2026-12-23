@@ -1325,6 +1325,41 @@ impl LocomotionState {
         self.step_with(set, skeleton, motion, &[], dt_s)
     }
 
+    /// One step of the machine alone, no pose taken: a tick that is not drawn
+    /// ([`crate::gait`]).
+    pub(crate) fn run(&mut self, set: &LocomotionClips, motion: &Motion, dt_s: f64) {
+        self.advance(set, &motion.sane(), &[], dt_s);
+    }
+
+    /// Runs the machine for `dt_s` on a sane motion ([`Self::step_with`]): what plays now.
+    fn advance(
+        &mut self,
+        set: &LocomotionClips,
+        m: &Motion,
+        extra: &[(&str, graph::Value)],
+        dt_s: f64,
+    ) -> Active {
+        if !self
+            .machine
+            .as_ref()
+            .is_some_and(|mine| Arc::ptr_eq(mine, &set.machine))
+        {
+            *self = LocomotionState {
+                machine: Some(Arc::clone(&set.machine)),
+                ..LocomotionState::default()
+            };
+        }
+        let mut params = set.params_of(m);
+        for (name, value) in extra {
+            params.set(&set.machine, name, *value);
+        }
+        let player = Player { set, motion: m };
+        let active = self.instance.step(&set.machine, &player, &params, dt_s);
+        self.last = Some(set.state_at(active.current().unwrap_or(0)));
+        self.params = Some(params);
+        active
+    }
+
     /// [`Self::step`] with values for parameters of a pack's graph the motion does not carry
     /// (`wounded`, say), set by name over what the motion gives; a name the machine does not
     /// declare changes nothing.
@@ -1337,24 +1372,8 @@ impl LocomotionState {
         dt_s: f64,
     ) -> LocomotionPose {
         let m = motion.sane();
-        if !self
-            .machine
-            .as_ref()
-            .is_some_and(|mine| Arc::ptr_eq(mine, &set.machine))
-        {
-            *self = LocomotionState {
-                machine: Some(Arc::clone(&set.machine)),
-                ..LocomotionState::default()
-            };
-        }
-        let mut params = set.params_of(&m);
-        for (name, value) in extra {
-            params.set(&set.machine, name, *value);
-        }
-        let player = Player { set, motion: &m };
-        let active = self.instance.step(&set.machine, &player, &params, dt_s);
+        let active = self.advance(set, &m, extra, dt_s);
         let current = active.current().unwrap_or(0);
-        self.last = Some(set.state_at(current));
 
         // What each state that counts plays; the pose, blended oldest first.
         let mut weights: Vec<Weight> = Vec::new();
@@ -1403,7 +1422,6 @@ impl LocomotionState {
             .map_or(1.0, |l| set.blend_at(l.state, &m).rate);
         let state = set.state_at(current);
         self.active = Some(active);
-        self.params = Some(params);
         self.shown = Some((rate, fading));
         LocomotionPose {
             drawn,

@@ -532,6 +532,7 @@ impl Host {
             downs: Vec::new(),
             plays: Vec::new(),
             bodies: Vec::new(),
+            gaits: Default::default(),
             wheels: Vec::new(),
             mounts: Vec::new(),
             ruts: None,

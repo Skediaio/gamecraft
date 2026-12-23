@@ -2353,18 +2353,25 @@ fn send_at_level(
     }
 }
 
+/// Puts `value` in `map` for `id`, or takes what is there out for `None`.
+fn keep<T>(map: &mut BTreeMap<EntityId, T>, id: EntityId, value: Option<T>) {
+    match value {
+        Some(value) => {
+            map.insert(id, value);
+        }
+        None => {
+            map.remove(&id);
+        }
+    }
+}
+
 /// The motion to pose the character `id` of the last synced `world` with: what the host hands
 /// over of its body ([`WorldRenderer::set_bodies`]) under its measures and facing; standing
 /// tall and still for a character the host says nothing of, or that the world no longer has.
-fn motion_of(
-    world: Option<&World>,
-    id: EntityId,
-    bodies: &BTreeMap<EntityId, BodyMotion>,
-) -> Motion {
+fn motion_of(world: Option<&World>, id: EntityId, body: BodyMotion) -> Motion {
     let Some(e) = world.and_then(|w| w.entity(id)) else {
         return Motion::default();
     };
-    let body = bodies.get(&id).copied().unwrap_or_default();
     e.character()
         .map_or(Motion::default(), |c| body.motion(c, e.rotation_y_deg))
 }
@@ -3179,6 +3186,12 @@ pub struct WorldRenderer {
     /// What the water drew of each character in the frames before, so that a change of pose
     /// in it is eased ([`crate::swim`]).
     waters: BTreeMap<EntityId, crate::swim::WaterState>,
+    /// How each character moved tick by tick, for a host without frames, and the clock of
+    /// the last of those ticks ([`Self::set_gaits`]); `None` for a window.
+    gaits: Option<(f64, BTreeMap<EntityId, gamecraft_engine::GaitTrack>)>,
+    /// What those ticks left of a body, by entity and model ([`crate::gait`]): worked out
+    /// once for the poses of a picture.
+    eased: BTreeMap<(EntityId, String), crate::gait::Eased>,
     /// How far each character's weapon is down, by entity ([`Self::set_down`]).
     downs: BTreeMap<EntityId, hold::Down>,
     /// The pose each character down and alive was last drawn lying in, by entity: what it
@@ -3989,6 +4002,8 @@ impl WorldRenderer {
             reloads: BTreeMap::new(),
             plays: BTreeMap::new(),
             waters: BTreeMap::new(),
+            gaits: None,
+            eased: BTreeMap::new(),
             downs: BTreeMap::new(),
             lying: BTreeMap::new(),
             rising: BTreeMap::new(),
@@ -4243,6 +4258,10 @@ impl WorldRenderer {
             // (`renderer/stream_parts.rs`): a whole build makes them, and a change of the
             // resident cells with the world as it was adds the parts of the cells that came
             // in and drops those of the cells that left.
+            // What plays of each character's locomotion goes on over the build: only the items
+            // that draw it are new. (Until 2026-12-23 each build put every gait back at the
+            // start of its stride.)
+            let playing = self.take_locomotion();
             // The cells a live frame brought in by its budgets, built by the sync after the
             // frame ([`Self::stream_at`]): its change is the frame's.
             let budgeted = budgeted || self.stream_budgeted;
@@ -4298,6 +4317,7 @@ impl WorldRenderer {
                 self.rebuilds += 1;
             }
             self.stream_budgeted = false;
+            self.give_locomotion(playing);
             self.synced = Some(GeometryKey::of(world, heights, self.assets_revision));
             self.move_characters(world);
             self.move_cables(world);
@@ -4358,6 +4378,47 @@ impl WorldRenderer {
         // Nothing plays in a world that is closed: another opened starts at rest.
         self.playback.clear();
         self.posed.clear();
+        self.take_locomotion();
+        self.gaits = None;
+        self.eased.clear();
+    }
+
+    /// What plays of each character's locomotion, by entity and model, out of the groups that
+    /// draw them, which are left with new ones ([`Self::give_locomotion`]).
+    fn take_locomotion(&mut self) -> BTreeMap<(EntityId, String), LocomotionState> {
+        let models = &self.built.models;
+        let mut playing = BTreeMap::new();
+        for group in &mut self.built.characters {
+            let Some(row) = group.model.and_then(|i| models.get(i)) else {
+                continue;
+            };
+            for (id, state) in group.ids.iter().zip(&mut group.locomotion) {
+                let state = std::mem::take(state);
+                if state.state().is_some() {
+                    playing.entry((*id, row.asset.clone())).or_insert(state);
+                }
+            }
+        }
+        playing
+    }
+
+    /// Hands what [`Self::take_locomotion`] took to the groups that draw those characters on
+    /// that model now. A model that was read again has other clips: its locomotion starts anew
+    /// at the next step, as with any other machine.
+    fn give_locomotion(&mut self, mut playing: BTreeMap<(EntityId, String), LocomotionState>) {
+        // What was worked out from the ticks may be of clips that were read again.
+        self.eased.clear();
+        let models = &self.built.models;
+        for group in &mut self.built.characters {
+            let Some(row) = group.model.and_then(|i| models.get(i)) else {
+                continue;
+            };
+            for (id, state) in group.ids.iter().zip(&mut group.locomotion) {
+                if let Some(played) = playing.remove(&(*id, row.asset.clone())) {
+                    *state = played;
+                }
+            }
+        }
     }
 
     /// Streams cells near the viewer from now on (`docs/design/streaming.md`): the scene
@@ -6490,6 +6551,21 @@ impl WorldRenderer {
         self.bodies = bodies;
     }
 
+    /// How each character moved, tick by tick, up to the clock `at_s` seconds, for a host that
+    /// takes pictures without frames between them ([`gamecraft_engine::Session::gaits`],
+    /// `docs/design/animation.md`, *The gait follows the tick*): what eases of a body (where
+    /// it is in its stride, how far its weapon is raised, how it lies in the water) and how
+    /// fast it turns then follow from those ticks, and not from which pictures were taken
+    /// before. A picture later than `at_s` runs on from there, by a quarter of a second at the
+    /// most. `None`, as at first: a window, whose frames are the history.
+    pub fn set_gaits(
+        &mut self,
+        gaits: Option<(f64, BTreeMap<EntityId, gamecraft_engine::GaitTrack>)>,
+    ) {
+        self.gaits = gaits;
+        self.eased.clear();
+    }
+
     /// The ground under the characters' feet for the frames and pictures to come
     /// ([`FootGround`]), by entity: for each leg of the skeleton's roles, the height of the
     /// ground over the entity's position and its normal in world axes, as the host finds it
@@ -6834,6 +6910,8 @@ impl WorldRenderer {
             plays,
             downs,
             waters,
+            gaits,
+            eased,
             holds,
             lying,
             rising,
@@ -6893,8 +6971,30 @@ impl WorldRenderer {
                     body.velocity.get(1).copied().unwrap_or(0.0) as f32,
                     down,
                 );
+                // Without frames between its pictures, what eases of the body and how fast
+                // it turns are what its ticks left ([`crate::gait`]), and the time that
+                // passed is what the picture is past the last of them.
+                let mut turned = body;
+                let mut dt = dt;
+                let mut got_up = false;
+                if let Some((at_s, tracks)) = gaits.as_ref()
+                    && let Some(track) = tracks.get(id)
+                {
+                    let past = eased
+                        .entry((*id, row.asset.clone()))
+                        .or_insert_with(|| crate::gait::run(track, rig.locomotion.as_ref(), clips));
+                    dt = (time_s - at_s).clamp(0.0, POSE_DT_MAX_S);
+                    turned.turn_rate_deg = past.turn_rate_deg;
+                    got_up = past.down && !down;
+                    if let Some(state) = group.locomotion.get_mut(at) {
+                        *state = past.locomotion.clone();
+                    }
+                    keep(raised, *id, past.raised);
+                    keep(carrying, *id, past.carrying);
+                    keep(waters, *id, past.water.clone());
+                }
                 let played = waters.entry(*id).or_default().step(water, clips, dt);
-                let host = motion_of(world, *id, bodies);
+                let host = motion_of(world, *id, turned);
                 let motion = if body.swimming && down {
                     crate::swim::carried(host)
                 } else {
@@ -6924,7 +7024,7 @@ impl WorldRenderer {
                 let mut stepped: Option<crate::locomotion::State> = None;
                 let mut drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
                     (Some(set), Some(state)) if !seated => {
-                        if starts_rising {
+                        if (starts_rising && gaits.is_none()) || got_up {
                             state.restart();
                         }
                         let pose = state.step(set, &rig.skeleton, &motion, playing);
