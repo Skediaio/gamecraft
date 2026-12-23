@@ -455,7 +455,8 @@ Built 2026-12-04 (M7). A door is an entity with a `door` component
 its thickness, y its height), standing upright, and the entity's pose is the panel's **closed
 pose**. Its data: `open`, `locked`, `open_s` (the time the swing takes, 0.05 to 60 s, 1),
 `swing_deg` (how far the panel turns from the closed pose, -180 to 180 and never 0; positive
-into the entity's front, -z; 90), `hinge` (the vertical edge that stays: `left`, the panel's -x
+into the entity's front, -z, on a `left` hinge and into its back, +z, on a `right` hinge, and
+negative the other way; 90), `hinge` (the vertical edge that stays: `left`, the panel's -x
 edge seen from its own front, or `right`), `key` (the item that unlocks it: an entity with
 an `item` component, which a character holds when the item is inside a container it holds) and
 `close_after_s` (how long after it stood open it closes by itself, 0.05 to 3600 s; left out, it
@@ -481,6 +482,12 @@ and while nothing plays the session's queries (`query.raycast`, `query.line_of_s
 same around a door. While a world plays a panel on its way is answered where the tick put it.
 The document keeps the closed pose: `entity.get`, `world.inspect`, a saved file and the
 static hash.
+
+**A picture follows the standing angle too** (2026-12-22): while nothing plays, `view.render`,
+the window and its streamed cells draw a door that stands open where it stands, as a running
+world started from the document draws it at its first tick, from the world the engine hands a
+renderer, `Session::picture_world` (`docs/decisions.md`, 2026-12-22); until that day the
+picture drew the panel across the doorway, where the queries no longer met it.
 
 **The simulation** (`gamecraft_sim::doors`). Closed, the panel is a fixed collider like any
 solid: it stops walkers, rays, lines of sight and shots, and it is in the spatial index over

@@ -1067,8 +1067,13 @@ pub struct PoseAnswer {
 
 /// Draws pictures for a [`Host`] (the CLI's is `gamecraft-render` on a headless GPU device).
 pub trait Pictures {
-    /// Draws `world` with its height field (`None` without terrain). `view_revision` changes
-    /// whenever the world shown changes: a cache key.
+    /// Draws `world` with its height field (`None` without terrain). `world` is the world a
+    /// picture shows: a host hands [`gamecraft_engine::Session::picture_world`], the running
+    /// world while one plays and else the document with every door that stands open where its
+    /// panel stands, so what a picture draws is what the queries meet and what a running world
+    /// will show (since 2026-12-22; before, the document as it is written, which poses a door's
+    /// panel at its closed pose always). `view_revision` changes whenever the world shown
+    /// changes: a cache key.
     fn render(
         &mut self,
         world: &World,

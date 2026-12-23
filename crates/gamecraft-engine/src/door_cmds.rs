@@ -67,7 +67,7 @@ pub(crate) fn door_json(door: &Door) -> Value {
 const DOOR_SHAPE: &str = "{open, locked, open_s, swing_deg, hinge, key, close_after_s}";
 
 const OPEN_S_DOC: &str = "How long the swing takes, 0.05 to 60 s. Left out, 1.";
-const SWING_DOC: &str = "How far the panel turns from its closed pose, -180 to 180 and never 0: positive swings into the entity's front (-z), negative into its back. Left out, 90.";
+const SWING_DOC: &str = "How far the panel turns from its closed pose, -180 to 180 and never 0: positive swings into the entity's front (-z) on a left hinge and into its back (+z) on a right hinge, negative the other way. Left out, 90.";
 const HINGE_DOC: &str = "Which vertical edge of the panel stays: `left` (its -x edge, seen from the entity's own front) or `right`. Left out, `left`.";
 const KEY_DOC: &str = "The item that unlocks it while it is locked: the id of an entity with an `item` component, which a character holds when the item is inside a container it holds. Left out, nothing unlocks it but door.unlock; `null` takes the key off.";
 const CLOSE_AFTER_DOC: &str = "How long after it stood open the door closes by itself, the same swing back: 0.05 to 3600 s. It never closes on a character standing where the panel sweeps, nor before a behaviour that opened it on its way has passed it. Left out in door.add, it stays open until somebody closes it; `null` in door.set takes the time off.";

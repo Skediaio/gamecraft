@@ -284,6 +284,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "attachment_textures", 80),
     gpu("gamecraft-cli", "courier_pictures", 125),
     gpu("gamecraft-cli", "debug_draw", 50),
+    // Eight stills of 640x360 of a doorway, a door that stands open while editing, playing
+    // and streamed, and closed again: 92 s on a software rasteriser.
+    gpu("gamecraft-cli", "door_pictures", 100),
     gpu("gamecraft-cli", "geodata_picture", 115),
     gpu("gamecraft-cli", "gpu", 810),
     gpu("gamecraft-cli", "guide", 90),
