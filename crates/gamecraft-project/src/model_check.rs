@@ -298,12 +298,16 @@ pub struct VehicleShape {
     pub seats: Vec<String>,
 }
 
+/// Most nodes under a vehicle's wheels that are not drawn a check names; the rest it counts.
+pub const MAX_LEFT_OF_WHEELS: usize = 16;
+
 /// The nodes of one wheel of a vehicle's model, as [`vehicle_check`] found them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WheelNodes {
     /// The wheel's index among the component's wheels.
     pub index: usize,
-    /// The node that steers and spins with the wheel, when the file has it; `None` and the
+    /// The node that steers and spins with the wheel, and everything under it, when the file
+    /// has it: `wheel_<i>`, else its first level of detail (`wheel_<i>_LOD<n>`); `None` and the
     /// picture draws a cylinder.
     pub wheel: Option<String>,
     /// The node it hangs in, which steers and does not spin; `None` when the wheel steers and
@@ -333,8 +337,8 @@ pub struct VehicleCheck {
     /// collider reads them. Empty when the file has none (the body then collides as the
     /// model's bounding box, said in `notes`).
     pub colliders: Vec<String>,
-    /// What is wrong: a wheel without its node, a seat without its socket, a node or a socket
-    /// that looks like one and is none. One sentence each, naming the file and the nearest
+    /// What is wrong: a wheel without its node, a node under a wheel that is not drawn with
+    /// it, a seat without its socket, a node or a socket that looks like one and is none. One sentence each, naming the file and the nearest
     /// valid name. The report's verdict is `drawn_with_problems` while there is any.
     pub problems: Vec<String>,
     /// What is worth knowing and changes nothing: a wheel without a hub, a seat without a
@@ -353,6 +357,19 @@ pub struct VehicleCheck {
 pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -> VehicleCheck {
     use gamecraft_world::vehicle_nodes as names;
     let nodes: Vec<&str> = summary.nodes.iter().map(String::as_str).collect();
+    // A node by its name, else the first of its levels of detail: a picture takes either.
+    let base = |name: &str| {
+        crate::lod::lod_name(name)
+            .map_or(name, |(base, _)| base)
+            .to_owned()
+    };
+    let node_of = |wanted: &str| {
+        nodes
+            .iter()
+            .find(|name| **name == wanted)
+            .or_else(|| nodes.iter().find(|name| base(name) == wanted))
+            .map(|name| (*name).to_string())
+    };
     // The sockets by their nodes' names: the summary lists them by the name after `socket_`.
     let socket_names: Vec<String> = summary
         .sockets
@@ -414,15 +431,15 @@ pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -
     for index in 0..wheels {
         let wheel = names::wheel_node(index);
         let hub = names::hub_node(index);
-        let has_wheel = nodes.contains(&wheel.as_str());
-        let has_hub = nodes.contains(&hub.as_str());
-        if !has_wheel {
+        let wheel_found = node_of(&wheel);
+        let hub_found = node_of(&hub);
+        if wheel_found.is_none() {
             found.problems.push(format!(
                 "{file} has no node `{wheel}` for wheel {index} of the vehicle: the picture \
                  draws that wheel as a plain cylinder; name the wheel's node `{wheel}`, its \
                  origin at the wheel's centre and its axle along the vehicle's own x"
             ));
-        } else if !has_hub {
+        } else if hub_found.is_none() {
             found.notes.push(format!(
                 "{file}: `{wheel}` has no `{hub}`: the wheel steers and spins as one (a \
                  `{hub}` node, its parent, steers with the wheel and does not spin)"
@@ -430,12 +447,32 @@ pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -
         }
         found.wheels.push(WheelNodes {
             index,
-            wheel: has_wheel.then_some(wheel),
-            hub: has_hub.then_some(hub),
+            wheel: wheel_found,
+            hub: hub_found,
         });
     }
+    // What hangs under a wheel is drawn with it; what is not is said, the first few by name.
+    let left: Vec<&crate::lod::LeftOfWheel> = summary
+        .left_of_wheels
+        .iter()
+        .filter(|left| names::is_wheel_name(&left.wheel, wheels))
+        .collect();
+    for left in left.iter().take(MAX_LEFT_OF_WHEELS) {
+        found.problems.push(format!(
+            "{file}: `{}` under `{}` {}",
+            left.node, left.wheel, left.why
+        ));
+    }
+    if left.len() > MAX_LEFT_OF_WHEELS {
+        found.problems.push(format!(
+            "{file}: {} more nodes under the wheels are not drawn with them",
+            left.len() - MAX_LEFT_OF_WHEELS
+        ));
+    }
     for name in &nodes {
-        if !names::is_stray_wheel_name(name, wheels) {
+        // A level of detail of a wheel is that wheel.
+        let named = base(name);
+        if crate::lod::is_collider_name(name) || !names::is_stray_wheel_name(&named, wheels) {
             continue;
         }
         if wheels == 0 {
@@ -446,7 +483,7 @@ pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -
             continue;
         }
         // A wheel's own name with a number the vehicle has no wheel for points at its last.
-        let over = name
+        let over = named
             .rsplit_once('_')
             .and_then(|(_, number)| number.parse::<usize>().ok())
             .filter(|number| *number >= wheels);
@@ -457,7 +494,7 @@ pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -
             Some(_) if name.starts_with(names::HUB_NODE_PREFIX) => {
                 Some(names::hub_node(wheels - 1))
             }
-            _ => gamecraft_world::statemachine::nearest(name, &valid_refs).map(str::to_string),
+            _ => gamecraft_world::statemachine::nearest(&named, &valid_refs).map(str::to_string),
         };
         let mut sentence = format!(
             "{file} has a node `{name}`, which is no wheel of this vehicle (a vehicle of \
