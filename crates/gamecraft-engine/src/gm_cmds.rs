@@ -13,10 +13,10 @@ use crate::nav_cmds::{character_agent, standing_place};
 use crate::params::Params;
 use crate::play_cmds::{STANCES, posture_of};
 use crate::session::{Edit, Handler, Registration, Session};
-use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
+use crate::spec::{CommandSpec, ParamSpec, ParamType as T, excerpt, param, spec};
 use gamecraft_math::{Portable, yaw_forward, yaw_of};
 use gamecraft_sim::aim::aim_point;
-use gamecraft_sim::behaviour::{STANCE_TAG_PREFIX, team_of};
+use gamecraft_sim::behaviour::{STANCE_TAG_PREFIX, STAY_LOW_TAG, team_of};
 use gamecraft_sim::perception::{
     DEFAULT_FOV_DEG, DEFAULT_VIEW_RANGE_M, effective_range_m, light_factor, thing_kind,
     visibility_m,
@@ -715,8 +715,10 @@ fn order_spec() -> CommandSpec {
          column) each character gets its own place around the point, or around every point of \
          the patrol's route. A character that is fighting or searching finishes that first and \
          then follows the order; one an agent took over follows it after sim.release. With \
-         `stance` the characters also keep that stance, walking, standing and fighting alike: \
-         it is a tag `stance:<name>` on each (`gm.order` with `stand` takes it off). With \
+         `stance` the characters also keep that stance, walking, standing and in cover alike: \
+         it is a tag `stance:<name>` on each (`gm.order` with `stand` takes it off). In contact \
+         they run to their cover as they would without it and are down again when they are \
+         there; `stay_low: true` keeps them down on that way too. With \
          `path: \"nav\"` the characters walk the navigation mesh: a patrol's way is planned \
          from where they stand when the order is given, they walk round walls and through \
          gates, and an edit on the way plans it again; a patrol with no way holds and says why \
@@ -792,6 +794,7 @@ fn order_spec() -> CommandSpec {
                  tick); \"stand\" takes such an order off. Left out, nothing changes.",
             )
             .allowed(&STANCES),
+            stay_low_param(),
             param(
                 "queue",
                 T::Boolean,
@@ -804,7 +807,7 @@ fn order_spec() -> CommandSpec {
             )
             .default(json!(false)),
         ],
-        "{ordered: [{id, name, mode, route, path, queue?, stance?, walk?}]}",
+        "{ordered: [{id, name, mode, route, path, queue?, stance?, stay_low?, walk?}]}",
         json!({"entity": "Scout", "order": "move", "point": [10, -20]}),
     )
 }
@@ -1029,6 +1032,8 @@ pub(crate) struct Asked<'a> {
     pub spacing_m: f64,
     /// The stance the characters keep, when given.
     pub stance: Option<&'a str>,
+    /// Whether they keep that stance on their way to cover in contact too.
+    pub stay_low: bool,
     /// Whether the order waits behind the ones the characters have.
     pub queue: bool,
     /// How they walk, when the order says.
@@ -1094,9 +1099,33 @@ impl Asked<'_> {
     }
 }
 
+/// `stay_low` as `gm.order` and `gm.group` declare it.
+pub(crate) fn stay_low_param() -> ParamSpec {
+    param(
+        "stay_low",
+        T::Boolean,
+        "With `stance` crouch or prone: true keeps the characters in it on their way to cover in \
+         contact too (a tag `stay_low` on each). Left out or false, they run to their cover as \
+         they would without the stance and take it again there.",
+    )
+    .default(json!(false))
+}
+
+/// Reads `stay_low`, which is for an order that says `crouch` or `prone`.
+pub(crate) fn stay_low_of(p: &Params<'_>, stance: Option<&str>) -> Result<bool, CommandError> {
+    let stay_low = p.bool("stay_low")?.unwrap_or(false);
+    if stay_low && !matches!(stance, Some("crouch" | "prone")) {
+        return Err(bad(
+            "`stay_low` keeps a stance on the way to cover; give it with `stance` crouch or \
+             prone, or leave it out",
+        ));
+    }
+    Ok(stay_low)
+}
+
 /// Reads and checks the parameters of an order as `gm.order` takes them (`order`, `route`,
-/// `point`, `formation`, `spacing_m`, `facing_deg`, `stance`, `queue`, `path`) and names its
-/// characters ([`order_targets`]). Every refusal names the parameter.
+/// `point`, `formation`, `spacing_m`, `facing_deg`, `stance`, `stay_low`, `queue`, `path`) and names
+/// its characters ([`order_targets`]). Every refusal names the parameter.
 pub(crate) fn asked<'p>(world: &World, p: &Params<'p>) -> Result<Asked<'p>, CommandError> {
     let what = p.str("order")?.ok_or_else(|| bad("missing `order`"))?;
     let route = route_param(p)?;
@@ -1105,6 +1134,7 @@ pub(crate) fn asked<'p>(world: &World, p: &Params<'p>) -> Result<Asked<'p>, Comm
     let facing_deg = p.f64("facing_deg")?;
     let spacing_m = p.f64("spacing_m")?.unwrap_or(DEFAULT_SPACING_M);
     let stance = p.str("stance")?;
+    let stay_low = stay_low_of(p, stance)?;
     let queue = p.bool("queue")?.unwrap_or(false);
     if formation.is_none() && (p.has("spacing_m") || facing_deg.is_some()) {
         return Err(bad(
@@ -1169,6 +1199,7 @@ pub(crate) fn asked<'p>(world: &World, p: &Params<'p>) -> Result<Asked<'p>, Comm
         facing_deg,
         spacing_m,
         stance,
+        stay_low,
         queue,
         style,
         targets,
@@ -1346,18 +1377,24 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             let mut tags = Tags {
                 tags: had
                     .iter()
-                    .filter(|t| !t.starts_with(STANCE_TAG_PREFIX))
+                    .filter(|t| !t.starts_with(STANCE_TAG_PREFIX) && *t != STAY_LOW_TAG)
                     .cloned()
                     .collect(),
             };
             if stance != "stand" {
                 tags.tags.push(format!("{STANCE_TAG_PREFIX}{stance}"));
             }
+            if asked.stay_low {
+                tags.tags.push(STAY_LOW_TAG.into());
+            }
             if tags.tags != had {
                 entity.set_component(Component::Tags(tags));
             }
             if let Some(object) = summary.as_object_mut() {
                 object.insert("stance".into(), json!(stance));
+                if asked.stay_low {
+                    object.insert("stay_low".into(), json!(true));
+                }
             }
         }
         entity

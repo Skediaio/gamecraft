@@ -5,12 +5,12 @@
 //! that takes a tag, and a save, a journal and a second game master all see the same groups.
 
 use crate::error::{CommandError, bad, failed};
-use crate::gm_cmds::order_targets;
+use crate::gm_cmds::{order_targets, stay_low_of, stay_low_param};
 use crate::params::Params;
 use crate::play_cmds::STANCES;
 use crate::session::{Edit, Handler, Registration};
 use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
-use gamecraft_sim::behaviour::STANCE_TAG_PREFIX;
+use gamecraft_sim::behaviour::{STANCE_TAG_PREFIX, STAY_LOW_TAG};
 use gamecraft_world::{Component, Entity, Tags};
 use serde_json::{Value, json};
 
@@ -44,7 +44,8 @@ fn group_spec() -> CommandSpec {
          `tag:group:<name>` orders it as one (gm.order, ai.set, gm.waypoint); an empty name \
          takes the characters out of their group. `formation` is the formation the group is \
          sent in when an order names none (the tag `formation:<name>`, read by the window's \
-         game master; `none` takes it off). `stance` is the stance they keep, as gm.order's. \
+         game master; `none` takes it off). `stance` is the stance they keep, as gm.order's, and \
+         `stay_low` whether on their way to cover in contact too. \
          gm.overview lists `group` and `formation` with each character. Works on the running \
          world as on the document.",
         vec![
@@ -64,8 +65,9 @@ fn group_spec() -> CommandSpec {
             param("formation", T::String, "The formation the group keeps.")
                 .allowed(&GROUP_FORMATIONS),
             param("stance", T::String, "The stance the characters keep.").allowed(&STANCES),
+            stay_low_param(),
         ],
-        "{grouped: [{id, name, group, formation, stance}]}",
+        "{grouped: [{id, name, group, formation, stance, stay_low?}]}",
         json!({"entity": "Scout", "group": "alpha", "formation": "wedge"}),
     )
 }
@@ -74,6 +76,7 @@ fn group(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let name = p.str("group")?;
     let formation = p.str("formation")?;
     let stance = p.str("stance")?;
+    let stay_low = stay_low_of(&p, stance)?;
     if name.is_none() && formation.is_none() && stance.is_none() {
         return Err(bad(
             "give at least one of `group` (its name), `formation` and `stance`",
@@ -115,6 +118,10 @@ fn group(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         if let Some(stance) = stance {
             put(STANCE_TAG_PREFIX, (stance != "stand").then_some(stance));
+            tags.retain(|t| t != STAY_LOW_TAG);
+            if stay_low {
+                tags.push(STAY_LOW_TAG.into());
+            }
         }
         if tags != had {
             entity.set_component(Component::Tags(Tags { tags }));
@@ -122,13 +129,19 @@ fn group(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                 .validate()
                 .map_err(|e| bad(format!("entity {id} (\"{}\"): {e}", entity.name)))?;
         }
-        grouped.push(json!({
+        let mut said = json!({
             "id": id.0,
             "name": entity.name,
             "group": tagged(entity, GROUP_TAG_PREFIX),
             "formation": tagged(entity, FORMATION_TAG_PREFIX),
             "stance": tagged(entity, STANCE_TAG_PREFIX).unwrap_or("stand"),
-        }));
+        });
+        if entity.tags().iter().any(|t| t == STAY_LOW_TAG)
+            && let Some(object) = said.as_object_mut()
+        {
+            object.insert("stay_low".into(), json!(true));
+        }
+        grouped.push(said);
     }
     Ok(json!({"grouped": grouped}))
 }

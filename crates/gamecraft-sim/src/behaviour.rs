@@ -157,6 +157,10 @@ pub const TEAM_TAG_PREFIX: &str = "team:";
 /// The tag prefix that orders a character's behaviour into a stance: `stance:crouch`,
 /// `stance:prone` (any other name, and no tag, is standing).
 pub const STANCE_TAG_PREFIX: &str = "stance:";
+/// The tag beside a `stance:<name>` that keeps a character in that stance on its way to cover
+/// in contact too. Without it an ordered stance is the one at rest, in cover and on every
+/// other way, and the character runs to cover as it would without the order.
+pub const STAY_LOW_TAG: &str = "stay_low";
 /// A follower of a team runs to its place behind the leader from farther than this, metres,
 /// and walks the rest.
 pub const FOLLOW_RUN_M: f64 = 2.0;
@@ -178,6 +182,12 @@ pub fn ordered_stance(e: &Entity) -> Option<Stance> {
         .iter()
         .find_map(|t| t.strip_prefix(STANCE_TAG_PREFIX))
         .and_then(Stance::parse)
+}
+
+/// Whether a character ordered into a stance keeps it on its way to cover in contact
+/// ([`STAY_LOW_TAG`]).
+pub fn stays_low(e: &Entity) -> bool {
+    e.tags().iter().any(|t| t == STAY_LOW_TAG)
 }
 
 /// The input `input` in `stance` instead of the stance it was written in: the notch a name
@@ -1307,6 +1317,25 @@ impl Mind<'_> {
         input
     }
 
+    /// The input of its way to cover at the pace of its own behaviour: standing and running,
+    /// whatever stance it was ordered to keep at rest, unless it was ordered to stay low on the
+    /// way as well ([`STAY_LOW_TAG`]). On a link (`link`) or standing still it is as it was.
+    fn dash(&self, input: Input, link: bool) -> Input {
+        if link
+            || (input.forward == 0.0 && input.right == 0.0)
+            || ordered_stance(self.me).is_none()
+            || stays_low(self.me)
+        {
+            return input;
+        }
+        Input {
+            stance: Stance::Stand,
+            stance_height: Stance::Stand.default_height(),
+            run: true,
+            ..input
+        }
+    }
+
     /// Fights from cover ([`crate::cover`]): chooses, keeps or drops a cover and gives the
     /// input of its phase and whether it steers on the mesh; `None` when it has no threat to
     /// hide from, and then it has no cover. It fires from the peek point and goes back behind
@@ -1375,6 +1404,7 @@ impl Mind<'_> {
         // other way it walks.
         let walking = |to: [f64; 3], steer: Option<&mut Steer>, wanted: &mut Option<[f64; 3]>| {
             let (input, link) = self.head_for(to, true, steer, wanted);
+            let input = self.dash(input, link.is_some());
             let steering = b.path == WalkStyle::Nav
                 && (input.forward != 0.0 || input.right != 0.0)
                 && link.is_none();
@@ -1888,6 +1918,7 @@ impl Mind<'_> {
         let mesh = b.path == WalkStyle::Nav;
         let walking = |to: [f64; 3], steer: Option<&mut Steer>, wanted: &mut Option<[f64; 3]>| {
             let (input, link) = self.head_for(to, true, steer, wanted);
+            let input = self.dash(input, link.is_some());
             let steering = mesh && (input.forward != 0.0 || input.right != 0.0) && link.is_none();
             (input, steering)
         };
