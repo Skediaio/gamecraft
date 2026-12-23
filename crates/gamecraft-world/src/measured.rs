@@ -6,8 +6,12 @@
 //! It is large (the collision triangles of every model of every pack) and it changes only
 //! when a host measures an asset anew, while a world is copied and compared all the time: a
 //! command works on a copy, a window keeps the world it drew last, the simulation the world
-//! its navigation was made for. [`Measured`] holds each kind as one piece ([`Kept`]), and the
-//! counters of this module say what the copies and the comparisons of a thread cost
+//! its navigation was made for. [`Measured`] holds each kind as one piece ([`Kept`]) that a
+//! world and its copies share: a copy of a world copies none of it, two worlds that share a
+//! piece are told equal without reading it, and a world made apart takes the pieces of
+//! another as they are (`World::share_measured`). A piece is never changed in place: a host
+//! that measures an asset anew hands over a new piece, and the copies made before keep
+//! theirs. The counters of this module say what the copies and the comparisons of a thread cost
 //! ([`world_copies`], [`measured_bytes_written`], [`measured_bytes_compared`]): a measure for
 //! tests that assert a frame or a tick costs what changed and not what the packs hold
 //! (AGENTS.md rule 18). The counters never affect a world and are part of no state.
@@ -55,7 +59,8 @@ pub fn world_copies() -> u64 {
 /// How many bytes of what hosts measured (the kinds of [`Measure`]) were written into new
 /// pieces on this thread since it started ([`Weigh`], an underestimate of what the allocator
 /// handed out): by a hand-over of a host, which makes a piece of what it is handed, and by
-/// every copy of a piece that is not the piece itself.
+/// every copy of a piece that is not the piece itself. A copy of a world writes none
+/// (2026-12-23); until then it wrote every triangle of every model of its packs.
 pub fn measured_bytes_written() -> u64 {
     BYTES_WRITTEN.with(Cell::get)
 }
@@ -239,18 +244,21 @@ where
     }
 }
 
-impl<T: Clone + Weigh> Clone for Kept<T> {
-    /// A copy of the piece, value by value: a new piece, every byte of it counted
-    /// ([`measured_bytes_written`]).
+impl<T> Clone for Kept<T> {
+    /// The same piece once more: nothing of it is copied.
     fn clone(&self) -> Self {
-        Kept::new(T::clone(&self.0))
+        Kept(Arc::clone(&self.0))
     }
 }
 
 impl<T: PartialEq + Weigh> PartialEq for Kept<T> {
-    /// Whether the two hold equal values, read value by value: what is read is counted
-    /// ([`measured_bytes_compared`]).
+    /// Whether the two hold equal values: the same piece first, which a world and its copies
+    /// share; two pieces handed over apart are read value by value, and what is read is
+    /// counted ([`measured_bytes_compared`]).
     fn eq(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
         add(&BYTES_COMPARED, bytes(self.0.heap().min(other.0.heap())));
         *self.0 == *other.0
     }

@@ -6,7 +6,7 @@ use crate::params::Params;
 use crate::save::{SAVE_FORMAT, Save};
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
-use gamecraft_world::World;
+use gamecraft_world::{Measure, World};
 use serde_json::{Value, json};
 
 pub(crate) const SPECS: &[Registration] = &[
@@ -151,19 +151,22 @@ fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), 
     }
 
     let mut world = prefix.world.clone();
-    world.set_model_bounds(host.all_model_bounds().clone());
-    world.set_model_parts(
-        host.all_model_parts().clone(),
-        host.all_model_part_materials().clone(),
-    );
-    world.set_model_hulls(host.all_model_hulls().clone());
-    world.set_model_meshes(host.all_model_meshes().clone());
-    world.set_model_decompositions(host.all_model_decompositions().clone());
-    world.set_model_defaults(host.all_model_defaults().clone());
-    world.set_model_sockets(host.all_model_sockets().clone());
-    world.set_model_holds(host.all_model_held().clone());
-    world.set_model_nodes(host.all_model_nodes().clone());
-    world.set_model_clips(host.all_model_clips().clone());
+    // What the host measured of the model assets, as the host's world has it: the pieces
+    // themselves, not a copy of every triangle.
+    for what in [
+        Measure::Bounds,
+        Measure::Parts,
+        Measure::Hulls,
+        Measure::Meshes,
+        Measure::Decompositions,
+        Measure::Defaults,
+        Measure::Sockets,
+        Measure::Holds,
+        Measure::Nodes,
+        Measure::Clips,
+    ] {
+        world.share_measured(what, host.measured());
+    }
     world.set_ammo_catalog(prefix.ammo.clone());
     world.set_effect_presets(prefix.presets.clone());
     if let Some(tiles) = host.heightmap()
