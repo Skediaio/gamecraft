@@ -50,7 +50,7 @@
 //!   it runs there (round the corners of the solid in the way), stays down [`HIDE_S`], steps
 //!   to its peek point and fires there for as long as it takes to spot its enemy, to react and
 //!   to fire ([`peek_s`]: at least [`PEEK_FIRE_S`]), and goes back down; from a stress of
-//!   [`SUPPRESSED_AT`] it stays down.
+//!   [`SUPPRESSED_AT`], with an empty launcher or a wound ([`WOUNDED_BELOW`]) it stays down.
 
 use std::collections::BTreeMap;
 

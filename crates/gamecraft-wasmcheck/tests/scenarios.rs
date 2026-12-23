@@ -1215,7 +1215,7 @@ fn the_centre_of_mass_scenario_hashes_its_ticks_the_change_and_the_bodies() {
 }
 
 /// The native hashes of `ai-low-wall` (`docs/design/ai.md`, *A low wall*), pinned on
-/// 2026-12-11: the place on the document, 20 s of the cover cycle every half second, the
+/// 2026-12-23: the place on the document, 20 s of the cover cycle every half second, the
 /// cycle's stance at each checkpoint, and the cover queries' work. They move when the
 /// simulation changes on purpose (`docs/decisions.md`): re-pin them then, natively and in
 /// CI's `wasm-hash` job.
@@ -1274,7 +1274,7 @@ const AI_LOW_WALL_HASHES: [&str; 51] = [
 ];
 
 /// The native hashes of `ai-relief-bound` (`docs/design/ai.md`, *Teams*), pinned on
-/// 2026-12-11: 150 s of a bound over three crests every half second, the folds of every
+/// 2026-12-23: 150 s of a bound over three crests every half second, the folds of every
 /// soldier, and the cover queries' work. They move when the simulation changes on purpose
 /// (`docs/decisions.md`): re-pin them then, natively and in CI's `wasm-hash` job.
 const AI_RELIEF_BOUND_HASHES: [&str; 314] = [

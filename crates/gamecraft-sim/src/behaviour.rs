@@ -61,10 +61,12 @@
 //! the solid in the way, stays down [`ai::HIDE_S`], steps to its peek point and fires there
 //! for as long as it takes to spot its enemy, to react and to fire ([`ai::peek_s`]: a peek
 //! was a fixed 2.5 s until 2026-12-06, too short to spot and react, so a soldier in cover
-//! never fired), and goes back down; from a stress of [`ai::SUPPRESSED_AT`] it stays down.
-//! It fights from where it stands whenever it sees its enemy from the cover or the peek
-//! point, and gives a cover up that it cannot reach in [`ai::COVER_MOVE_MAX_S`]. Hidden in
-//! vegetation (concealment, no cover) it does not step out to peek, holds its fire until the
+//! never fired), and goes back to the point itself; from a stress of [`ai::SUPPRESSED_AT`],
+//! with an empty launcher or a wound ([`ai::WOUNDED_BELOW`]) it stays down. Down at the point
+//! it does not fire. Seen there it looks for a better cover, [`ai::MAX_COVER_TRIES`] times at
+//! most, and then fights from where it is, as it does when its enemy is in view within
+//! [`ai::CLOSE_FIGHT_M`]. It gives a cover up that it cannot reach in
+//! [`ai::COVER_MOVE_MAX_S`]. Hidden in vegetation (concealment, no cover) it does not step out to peek, holds its fire until the
 //! enemy is within `concealed_fire_range_m` or engages it, and is not drawn out by a shot it
 //! hears or by an enemy it still knows but cannot see; once what it knew of it has faded it
 //! searches as anyone does. Behind a fallen trunk, whose place hides only a crouched or lying
