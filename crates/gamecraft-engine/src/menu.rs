@@ -97,6 +97,12 @@ impl Session {
         self.menus = catalog;
     }
 
+    /// Every image the menus draw, open or not, each once
+    /// ([`gamecraft_project::menu::Catalog::images`]): what a host hands its renderer.
+    pub fn menu_images(&self) -> Vec<String> {
+        self.menus.images().into_keys().collect()
+    }
+
     /// Hands over the saved games of the host's slots, newest first, for the `saves` items of
     /// its menus (the host lists them where it keeps a game's saves,
     /// `gamecraft_automation::Host::menu_view`; `sim.saves` answers the same). A host hands

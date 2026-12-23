@@ -1017,6 +1017,9 @@ impl ApplicationHandler for App {
                     // (`design/hud.md`, *A bundle*): the page draws the game's own interface,
                     // as a native window of the bundle does through `file.open`.
                     if let Some((hud, menus)) = crate::web::load_bundle_interface().await {
+                        // Their images first, so that the start menu is drawn with its own.
+                        let images = hud.images().into_iter().chain(menus.images().into_keys());
+                        game.provide_assets(crate::web::load_images(images).await);
                         game.set_bundle_interface(hud, menus);
                     }
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value

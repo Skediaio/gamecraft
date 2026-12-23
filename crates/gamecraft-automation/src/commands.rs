@@ -3685,8 +3685,11 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                // What is wrong with the pack's menu files: another menu is shown instead.
-                let menus = self.with_commands_checked(menus);
+                // What is wrong with the pack's menu files: another menu is shown instead, or
+                // a colour for an image it lacks.
+                let menus = self
+                    .with_commands_checked(menus)
+                    .with_assets(catalog.keys().cloned().collect());
                 if !menus.problems.is_empty()
                     && let Some(object) = described.as_object_mut()
                 {

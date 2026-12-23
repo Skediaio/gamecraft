@@ -815,6 +815,7 @@ fn two_models_with_the_same_image_share_one_texture_file() {
                 "used_by": ["models/a.glb", "models/b.glb"],
                 "used_by_roads": [],
                 "used_by_layers": [],
+                "used_by_menus": [],
             }]),
             "{list}"
         );

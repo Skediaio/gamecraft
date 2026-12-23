@@ -681,7 +681,7 @@ Every field is optional:
 | `panel`, `panel_edge`, `backdrop` | colours of the panel, its edge and what lies over the world behind it |
 | `panel_rect` | `[x, y, w, h]` of the panel, shares of the picture (0 to 1) |
 | `panel_radius` | the panel's corner, a share of a line's height |
-| `panel_image`, `backdrop_image` | a pack's PNG drawn over the panel, and over the whole picture |
+| `panel_image`, `backdrop_image` | a pack's PNG drawn over the panel, and over the whole picture (a path inside `assets/`, handed to the renderer when the project opens; one no pack has is a problem of `project.open` and `menu.check`) |
 | `title_align` | `left` or `center` |
 | `title_size`, `text_size` | the title's size in lines, and a factor of every word (0.5 to 2) |
 | `focus_width` | the ring's width in pixels of a 720-pixel picture |

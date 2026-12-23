@@ -1042,6 +1042,7 @@ impl Project {
                 .collect::<Vec<_>>(),
         )
         .linked()
+        .with_assets(self.assets.keys().cloned().collect())
     }
 
     /// What is wrong with the project's languages, as sentences (`locale: ...`): keys of `en` a

@@ -1562,6 +1562,27 @@ pub struct Catalog {
     /// The sentence of [`Self::problems`] for each menu whose last file could not be read, by
     /// the menu's id.
     unread: BTreeMap<String, String>,
+    /// The files under `assets/` of the project's packs, for [`Self::missing_images`]; `None`
+    /// where they are not known (the menus of a bundle, a host without a project).
+    assets: Option<Arc<BTreeSet<String>>>,
+}
+
+/// The images of the marks of a screen's scores, paths inside `assets/`.
+fn score_images(screen: &Screen) -> impl Iterator<Item = String> + '_ {
+    Menu::items(screen)
+        .filter_map(|item| match &item.kind {
+            Kind::Score { lit, dark, .. } => Some([lit.clone(), dark.clone()]),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// The sentence for an image `file` draws that no pack has.
+fn missing_image(file: &str, image: &str) -> String {
+    format!(
+        "{file}: draws the image `{image}`, which no pack has under assets/; add it with its \
+         licence record (it is not drawn until then)"
+    )
 }
 
 /// A menu and where it came from.
@@ -1808,6 +1829,68 @@ impl Catalog {
             }
         }
         out
+    }
+
+    /// Every image the menus may draw (paths inside `assets/`), each with the files that name
+    /// it: the backdrop and the panel of the style files and of the menus' and the screens'
+    /// own styles, and the marks of the scores. All of them, whichever menu is open: a host
+    /// hands them over before the first one is.
+    pub fn images(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for entry in &self.menus {
+            let menu = &entry.menu;
+            let styles = menu
+                .defines
+                .as_deref()
+                .into_iter()
+                .chain(menu.style.as_ref())
+                .chain(menu.screens.iter().filter_map(|s| s.style.as_ref()));
+            let marks = menu.screens.iter().flat_map(score_images);
+            for image in styles.flat_map(Style::images).chain(marks) {
+                let files = out.entry(image).or_default();
+                let file = entry.file();
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        }
+        out
+    }
+
+    /// The catalog with the files its project's packs have under `assets/`: an image a menu or
+    /// a style file names that is none of them is among its problems, by the file that names
+    /// it. Such a menu stays, and the colour stands in for the image.
+    pub fn with_assets(mut self, assets: BTreeSet<String>) -> Catalog {
+        for (image, files) in self.images() {
+            if !assets.contains(&image) {
+                self.problems
+                    .extend(files.iter().map(|file| missing_image(file, &image)));
+            }
+        }
+        self.assets = Some(Arc::new(assets));
+        self
+    }
+
+    /// The images the menu `menu` draws, with its screens' whole styles, that no pack of the
+    /// project has, as sentences naming the menu's file. None when the packs' files are not
+    /// known ([`Self::with_assets`]).
+    pub fn missing_images(&self, menu: &str) -> Vec<String> {
+        let (Some(entry), Some(assets)) = (self.get(menu), &self.assets) else {
+            return Vec::new();
+        };
+        let images: BTreeSet<String> = entry
+            .menu
+            .screens
+            .iter()
+            .flat_map(|screen| {
+                let style = self.style_of(menu, Some(&screen.id));
+                style.images().into_iter().chain(score_images(screen))
+            })
+            .collect();
+        images
+            .difference(assets)
+            .map(|image| missing_image(&entry.file(), image))
+            .collect()
     }
 
     /// The keys of the language files the menus name. What `locale.check` counts as used.
@@ -6368,6 +6451,58 @@ mod tests {
         // `menu.get` writes the style back as it was given.
         let own = catalog.get("own").unwrap();
         assert_eq!(own.menu.to_json()["style"], json!("look"));
+    }
+
+    /// The images of every style a screen can come to have, and of the scores' marks, by the
+    /// files that name them; of a catalog that knows its packs' files, those that lack.
+    #[test]
+    fn the_images_of_the_styles_and_the_scores_are_listed_and_the_missing_ones_named() {
+        let look = parsed(
+            json!({"gamecraft_menu_style": 1, "id": "look", "panel_image": "ui/panel.png"}),
+            "game/menus/look.json",
+        );
+        let own = parsed(
+            json!({"gamecraft_menu": 1, "id": "own",
+            "style": {"extends": "look", "backdrop_image": "ui/back.png"},
+            "screens": [
+                {"id": "a", "title": "A", "columns": [{"items": [
+                    {"kind": "score", "id": "s", "of": 3, "lit": "ui/lit.png",
+                     "dark": "ui/dark.png", "sides": [
+                        {"name": "West", "color": [1, 0, 0], "bind": "var.w"}]}]}]},
+                {"id": "b", "title": "B", "style": {"backdrop_image": "ui/b.png"},
+                 "columns": [{"items": [{"kind": "text", "text": "y"}]}]}
+            ]}),
+            "game/menus/own.json",
+        );
+        let catalog = Catalog::of_packs(&[("game", &[look, own])]);
+        let images = catalog.images();
+        let paths: Vec<&str> = images.keys().map(String::as_str).collect();
+        assert_eq!(
+            paths,
+            [
+                "ui/b.png",
+                "ui/back.png",
+                "ui/dark.png",
+                "ui/lit.png",
+                "ui/panel.png"
+            ]
+        );
+        assert_eq!(images["ui/panel.png"], ["game/menus/look.json"]);
+        assert_eq!(images["ui/lit.png"], ["game/menus/own.json"]);
+        assert!(
+            catalog.missing_images("own").is_empty(),
+            "not known: not said"
+        );
+        let have = ["ui/back.png", "ui/dark.png", "ui/lit.png"];
+        let catalog = catalog.with_assets(have.map(String::from).into());
+        let missing = catalog.missing_images("own").join("\n");
+        assert!(
+            missing.contains("`ui/b.png`") && missing.contains("`ui/panel.png`"),
+            "{missing}"
+        );
+        assert!(!missing.contains("ui/back.png"), "{missing}");
+        assert_eq!(catalog.problems.len(), 2, "{:?}", catalog.problems);
+        assert!(catalog.missing_images("pause").is_empty());
     }
 
     #[test]
