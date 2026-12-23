@@ -8,6 +8,41 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-22: The held check lists the characters by cell once a tick, and its work is counted outside `sim.state`
+
+Rule 18 asked what a character that keeps pushing into a wall costs a tick. Counted, with 1, 10
+and 100 characters in a world full of walls for 600 ticks (`held_cost.rs` of the simulation's
+`it` suite): nothing grew with time, but the held check (`gamecraft-sim/src/held_back.rs`,
+`Sim::touching`) walked every character of the running world for each character that made no
+progress: 1, 10 and 100 looks a held character a tick, ten thousand a tick for a hundred
+players at their walls.
+
+- **The characters are listed by cell, once a tick, the first time the question is asked**
+  (`held_back::Nearby`: cells of 2 m; a character whose reach touches more than 64 cells is
+  found in every cell). Chosen over a list kept from tick to tick, which would cost every tick
+  of every world to serve the ticks in which somebody is held: a tick where nobody stalls pays
+  nothing, a tick where somebody does pays one look at every character, and each stalled
+  character looks at those in the cells around it: 2 a held character a tick, whatever their
+  number. **The answer does not change**: the same filters, the nearest by the same distance,
+  the lowest id on a tie, as the walk in id order kept the first; two discs that touch lie in
+  squares of reach that share a cell (a unit test looks at twenty thousand pairs and the exact
+  touches). The walk stays as the reference (`HeldLookup`, `Sim::set_held_lookup`, as
+  `CharacterLookup` is for the projectiles), and `held_cells.rs` plays one crowd through both:
+  the same holds tick by tick, the same hash. No state hash moved.
+- **The work is `TickWork::held_looks` and `TickWork::held_solid_tests`** of a tick, and the
+  sums of the run (`Sim::held_looks`, `Sim::held_solid_tests`), **not in `sim.state`'s
+  `work`.** Listing them always moves the three pins that compare the whole `work` object and
+  the text of every answer that carries it; listing them only in a tick that looked moves the
+  pinned text of a `sim.state` answer read while somebody is held (the `held-back` scenario's
+  arrival). `Sim::layers_crossed` is the precedent for a count outside `sim.state`. If an agent
+  is to read them there, it is one place (`work_json` in the engine's `play_cmds.rs`) and the
+  pins.
+- **What is bounded is pinned**: 4 looks, 200 solid tests and 100 members of the index and
+  solids a held character a tick (2, 136 and 68 measured at most), the same constants for 1,
+  10 and 100 held; the last 60 of the 600 ticks cost no more than the first 60; `nav.held`
+  once a hold, however long it lasts. The step's own cost is the walls the spatial index finds
+  in its 32 m cells around the character: a number of the place, not of the hold.
+
 ### 2026-12-21, afternoon: Ridgeback Run's driver brakes for the jump only; the lap is 122.7 s in the rain
 
 The card *softening by ground* (`design/run-water.md`, *How much a soaked ground gives way*)

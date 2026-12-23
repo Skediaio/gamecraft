@@ -56,6 +56,20 @@
 //! Holds and chains are in the state hash under marks of their own, and only while there are
 //! any; the stalls are not (a count of ticks without progress, reset by every good tick): a
 //! world where nobody is held back hashes as it did.
+//!
+//! **What it costs, counted** (AGENTS.md rule 18; 2026-12-22). A character that made no
+//! progress is asked who touches it. The answer is looked for in the characters **by cell**
+//! of the tick ([`Nearby`]): listed once a tick, the first time the question is asked, so a
+//! tick where nobody stalls pays nothing and a tick where somebody does pays one look at
+//! every character; each stalled character then looks only at the characters in the cells
+//! around its reach. Before, every stalled character was answered by a walk over every
+//! character of the world: a hundred players each pushing into a wall cost ten thousand looks
+//! a tick. The walk is kept as the reference the list is checked against
+//! ([`HeldLookup`], [`Sim::set_held_lookup`]): both give the same hold, by the same character,
+//! so no state hash depends on which is used. The work is [`crate::TickWork::held_looks`] and
+//! [`crate::TickWork::held_solid_tests`] of a tick, and the sums of the run are [`Sim::held_looks`]
+//! and [`Sim::held_solid_tests`]. What a held character costs a tick is held to in
+//! `tests/it/held_cost.rs`.
 
 use crate::avoid::{AVOID_CLEARANCE_M, Crowd, Intent};
 use crate::events::EventKind;
@@ -64,6 +78,7 @@ use crate::steer::Steer;
 use crate::{DT, Sim, SimError, TICK_HZ};
 use gamecraft_math::StateHasher;
 use gamecraft_world::{EntityId, HeldRule};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The mark of what is held back ([`HASH_MARK_HELD_BACK`]).
@@ -90,6 +105,145 @@ pub const MAX_CHAIN_BLOCKERS: usize = 8;
 /// Most links of waiting followed to say whether a character is on its way: a queue is
 /// shorter than any world's list of characters, and the chain only ever goes down in id.
 const MAX_WAY_DEPTH: usize = 256;
+
+/// The side of a cell of the list of characters by cell ([`Nearby`]), metres. Two discs that
+/// touch lie in squares of reach that share a cell, so a look takes the four cells around a
+/// character at most: a squad's, not a town's.
+pub const NEARBY_CELL_M: f64 = 2.0;
+/// Most cells the square of reach of a character may touch before it is found in every cell,
+/// and before a look at the cells of such a reach gives up and walks every character: with
+/// cells of 2 m, a character whose radius is under 7 m. A larger one is a giant among the
+/// characters, and few.
+pub const NEARBY_MAX_CELLS: usize = 64;
+/// How much the square of reach of a character grows beyond the share of the touching
+/// distance that is its own, metres: the cells of a box are found in floating point, and a
+/// touch that is exact to the last bit still lands both squares in a shared cell.
+const NEARBY_MARGIN_M: f64 = 0.01;
+
+/// How the held check finds the characters around a character that made no progress
+/// ([`Sim::held_lookup`], [`Sim::set_held_lookup`]). The two give the same holds, by the same
+/// characters, so no state hash depends on which is used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeldLookup {
+    /// Through the list by cell of the tick ([`Nearby`]): the characters in the cells around
+    /// the one that stalled, and those found in every cell.
+    #[default]
+    Cells,
+    /// By a walk over every character of the running world: what the check did before
+    /// 2026-12-22, kept as the reference the list is checked against. It costs, for each
+    /// character that made no progress, a look at every character.
+    Walk,
+}
+
+/// The characters of the running world by cell, for the held check of one tick.
+///
+/// Every character is entered in each cell of a uniform grid ([`NEARBY_CELL_M`]) that the
+/// square around its disc touches, the disc grown by its share of the distance at which two
+/// discs count as touching ([`AVOID_CLEARANCE_M`] and [`HELD_TOUCH_M`], half each) and by
+/// [`NEARBY_MARGIN_M`]. A character whose square is not finite or touches more than
+/// [`NEARBY_MAX_CELLS`] cells is found in every cell. A look for a character takes the entries
+/// of the cells its own square touches, and those found everywhere: every character whose
+/// disc touches its own is among them, since two squares that overlap share a cell, and a
+/// touch means the squares overlap (each coordinate of the difference is at most the
+/// distance). The rest is the same choice the walk made, so the answer is the same to the bit.
+///
+/// The list is made once a tick, the first time the question is asked ([`Sim::note_held_back`]),
+/// and lives only as long as that tick: the characters move every tick.
+///
+/// Deterministic: entries sorted by cell and by character, no hash map.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Nearby {
+    /// Every character once for each cell its square touches: the cell and the character,
+    /// sorted by cell, then by character.
+    entries: Vec<([i64; 2], EntityId)>,
+    /// The characters found in every cell, in id order.
+    everywhere: Vec<EntityId>,
+    /// How many characters were looked at to make the list: every one of the running world.
+    looked: u64,
+}
+
+/// The cells that the square of reach around (`x`, `z`) of a character whose disc has
+/// `radius` touches, from and to, inclusive: [`Nearby`]. `None` when it is not finite or
+/// touches more than [`NEARBY_MAX_CELLS`] cells.
+fn cells_of_reach(x: f64, z: f64, radius: f64) -> Option<([i64; 2], [i64; 2])> {
+    let half = radius + (AVOID_CLEARANCE_M + HELD_TOUCH_M) / 2.0 + NEARBY_MARGIN_M;
+    let (lo_x, lo_z, hi_x, hi_z) = (x - half, z - half, x + half, z + half);
+    if ![half, lo_x, lo_z, hi_x, hi_z].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let cell = |v: f64| i64::try_from((v / NEARBY_CELL_M).floor() as i128).ok();
+    let (from, to) = ([cell(lo_x)?, cell(lo_z)?], [cell(hi_x)?, cell(hi_z)?]);
+    let side = |a: i64, b: i64| (b as i128 - a as i128).max(0) as u128;
+    let count = side(from[0], to[0])
+        .saturating_add(1)
+        .saturating_mul(side(from[1], to[1]).saturating_add(1));
+    (count <= NEARBY_MAX_CELLS as u128).then_some((from, to))
+}
+
+impl Nearby {
+    /// The list of one tick: every character of the running world where it stands now.
+    fn of(sim: &Sim) -> Nearby {
+        let mut entries = Vec::new();
+        let mut everywhere = Vec::new();
+        let mut looked = 0u64;
+        for &id in &sim.characters {
+            looked = looked.saturating_add(1);
+            let Some(entity) = sim.world.entity(id) else {
+                continue;
+            };
+            let Some(character) = entity.character() else {
+                continue;
+            };
+            let [x, _, z] = entity.position;
+            match cells_of_reach(x, z, character.radius_m) {
+                Some((from, to)) => {
+                    for cx in from[0]..=to[0] {
+                        for cz in from[1]..=to[1] {
+                            entries.push(([cx, cz], id));
+                        }
+                    }
+                }
+                None => everywhere.push(id),
+            }
+        }
+        entries.sort_unstable();
+        Nearby {
+            entries,
+            everywhere,
+            looked,
+        }
+    }
+
+    /// The characters the check looks at for `w`: every character entered in a cell the square
+    /// of reach of `w` touches, each once and in id order, and every character found in every
+    /// cell; in `out`, emptied first. `false` when that square is not finite or touches more
+    /// than [`NEARBY_MAX_CELLS`] cells: the caller walks every character then, as slow and as
+    /// exact.
+    fn around(&self, w: &Walked, out: &mut Vec<EntityId>) -> bool {
+        out.clear();
+        let Some((from, to)) = cells_of_reach(w.from[0], w.from[1], w.radius) else {
+            return false;
+        };
+        for cx in from[0]..=to[0] {
+            for cz in from[1]..=to[1] {
+                let cell = [cx, cz];
+                // The entries are sorted by cell, then by character: the run of the cell
+                // begins where the cells stop being smaller, and ends with the cell.
+                let mut at = self.entries.partition_point(|&(at, _)| at < cell);
+                while let Some(&(at_cell, id)) = self.entries.get(at)
+                    && at_cell == cell
+                {
+                    out.push(id);
+                    at = at.saturating_add(1);
+                }
+            }
+        }
+        out.extend(self.everywhere.iter().copied());
+        out.sort_unstable();
+        out.dedup();
+        true
+    }
+}
 
 /// A character held back: since when, by what and where ([`crate::held_back`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -414,11 +568,21 @@ impl Sim {
         if walked.is_empty() {
             return raised;
         }
+        // The work of the check, counted as it goes (AGENTS.md rule 18;
+        // [`crate::TickWork::held_looks`], [`crate::TickWork::held_solid_tests`]): the characters it looked
+        // at, and the members of the index and the solids it tried.
+        let looks = Cell::new(0u64);
+        let solid_tests = Cell::new(0u64);
+        // The characters by cell, listed the first time this tick the question of who touches
+        // a stalled character is asked ([`Nearby`]); and room for the list's answers.
+        let mut nearby: Option<Nearby> = None;
+        let mut around: Vec<EntityId> = Vec::new();
         let mut way = OnTheWay {
             progresses,
             crowd,
             speeds: BTreeMap::new(),
             known: BTreeMap::new(),
+            looks: &looks,
         };
         for w in walked {
             let Some(entity) = self.world.entity(w.id) else {
@@ -435,7 +599,18 @@ impl Sim {
             let (held_tick, by) = match (w.intent.waiting, w.intent.waits_for) {
                 (true, Some(other)) => (true, Some(other)),
                 _ if !stalled => (false, None),
-                _ => (true, self.touching(w).or_else(|| self.solid_against(w))),
+                _ => {
+                    if self.held_lookup == HeldLookup::Cells && nearby.is_none() {
+                        let made = Nearby::of(self);
+                        looks.set(looks.get().saturating_add(made.looked));
+                        nearby = Some(made);
+                    }
+                    (
+                        true,
+                        self.touching(w, nearby.as_ref(), &mut around, &looks)
+                            .or_else(|| self.solid_against(w, &solid_tests)),
+                    )
+                }
             };
             if !held_tick {
                 self.stalls.remove(&w.id);
@@ -486,16 +661,45 @@ impl Sim {
                 held.progress = 0;
             }
         }
+        self.held_looks = self.held_looks.saturating_add(looks.get());
+        self.held_solid_tests = self.held_solid_tests.saturating_add(solid_tests.get());
         raised
     }
 
     /// The character with the right of way over `w` whose disc touches the disc of `w` (within
     /// the avoidance's clearance and [`HELD_TOUCH_M`]), on its layer: the nearest, the lowest
-    /// id of two as near. `None` when none does.
-    fn touching(&self, w: &Walked) -> Option<EntityId> {
+    /// id of two as near. `None` when none does. Every character it looks at is counted
+    /// ([`crate::TickWork::held_looks`]).
+    ///
+    /// The characters are taken from the list by cell of the tick (`nearby`, [`Nearby`] when
+    /// the lookup is [`HeldLookup::Cells`]) when its square of reach is one the list answers
+    /// for; else every character of the running world is looked at.
+    fn touching(
+        &self,
+        w: &Walked,
+        nearby: Option<&Nearby>,
+        around: &mut Vec<EntityId>,
+        looks: &Cell<u64>,
+    ) -> Option<EntityId> {
+        match nearby.filter(|nearby| nearby.around(w, around)) {
+            Some(_) => self.touching_among(w, around.iter().copied(), looks),
+            None => self.touching_among(w, self.characters.iter().copied(), looks),
+        }
+    }
+
+    /// [`Sim::touching`] over `candidates`: the same choice for the same candidates, however
+    /// they were gathered. In a tie on the distance the lowest id wins, as the walk in id
+    /// order kept the first.
+    fn touching_among(
+        &self,
+        w: &Walked,
+        candidates: impl Iterator<Item = EntityId>,
+        looks: &Cell<u64>,
+    ) -> Option<EntityId> {
         let (mine, top) = (w.radius, w.feet + w.height);
         let mut best: Option<(f64, EntityId)> = None;
-        for &other in &self.characters {
+        for other in candidates {
+            looks.set(looks.get().saturating_add(1));
             if other == w.id {
                 continue;
             }
@@ -517,7 +721,7 @@ impl Sim {
             let d = (dx * dx + dz * dz).sqrt();
             if d.is_finite()
                 && d <= mine + character.radius_m + AVOID_CLEARANCE_M + HELD_TOUCH_M
-                && best.is_none_or(|(d0, _)| d < d0)
+                && best.is_none_or(|(d0, id0)| d < d0 || (d == d0 && other < id0))
             {
                 best = Some((d, other));
             }
@@ -525,9 +729,25 @@ impl Sim {
         best.map(|(_, id)| id)
     }
 
+    /// How the held check finds the characters around a character that made no progress
+    /// ([`HeldLookup`]): through the list by cell unless [`Sim::set_held_lookup`] said
+    /// otherwise.
+    pub fn held_lookup(&self) -> HeldLookup {
+        self.held_lookup
+    }
+
+    /// How the held check finds the characters around a character that made no progress from
+    /// the next tick on ([`HeldLookup`]). The holds are the same either way, by the same
+    /// characters, so no state hash changes: it is for the tests that compare the two.
+    pub fn set_held_lookup(&mut self, lookup: HeldLookup) {
+        self.held_lookup = lookup;
+    }
+
     /// The first solid the step `w` set out to take was pushed out of, in id order of their
-    /// entities: what the collision says holds it. `None` when none does.
-    fn solid_against(&self, w: &Walked) -> Option<EntityId> {
+    /// entities: what the collision says holds it. `None` when none does. The members of the
+    /// index it looked at, the solids it gathered and each it tried are counted
+    /// ([`crate::TickWork::held_solid_tests`]).
+    fn solid_against(&self, w: &Walked, tests: &Cell<u64>) -> Option<EntityId> {
         let (vx, vz) = (
             w.intent.dir.0 * w.intent.speed,
             w.intent.dir.1 * w.intent.speed,
@@ -536,16 +756,25 @@ impl Sim {
         if !wanted.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let ids = self.index.near(wanted, w.radius);
-        self.solids
-            .owned_by(&ids)
-            .into_iter()
-            .find(|(_, solid)| {
-                solid
-                    .push(wanted, w.radius, w.feet, w.height)
-                    .is_some_and(|out| (wanted[0] - out[0]) * vx + (wanted[1] - out[1]) * vz > 0.0)
-            })
-            .map(|(id, _)| id)
+        let counted = |n: usize| {
+            tests.set(
+                tests
+                    .get()
+                    .saturating_add(u64::try_from(n).unwrap_or(u64::MAX)),
+            )
+        };
+        let (ids, looked) = self.index.near_counted(wanted, w.radius);
+        counted(looked);
+        let solids = self.solids.owned_by(&ids);
+        counted(solids.len());
+        for (id, solid) in solids {
+            counted(1);
+            let out = solid.push(wanted, w.radius, w.feet, w.height);
+            if out.is_some_and(|out| (wanted[0] - out[0]) * vx + (wanted[1] - out[1]) * vz > 0.0) {
+                return Some(id);
+            }
+        }
+        None
     }
 }
 
@@ -560,6 +789,8 @@ struct OnTheWay<'a> {
     speeds: BTreeMap<EntityId, f64>,
     /// What was settled, by character.
     known: BTreeMap<EntityId, bool>,
+    /// The characters looked at so far: the work, counted ([`crate::TickWork::held_looks`]).
+    looks: &'a Cell<u64>,
 }
 
 impl OnTheWay<'_> {
@@ -611,6 +842,7 @@ impl OnTheWay<'_> {
         let mut at = id;
         let verdict;
         loop {
+            self.looks.set(self.looks.get().saturating_add(1));
             if let Some(known) = self.known.get(&at) {
                 verdict = *known;
                 break;
@@ -652,8 +884,12 @@ impl OnTheWay<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chain, MAX_CHAIN_BLOCKERS, after_ticks, check_chain, write_chain};
-    use gamecraft_math::StateHasher;
+    use super::{
+        Chain, HELD_TOUCH_M as TOUCH, Intent, MAX_CHAIN_BLOCKERS, Nearby, Walked, after_ticks,
+        cells_of_reach, check_chain, write_chain,
+    };
+    use crate::avoid::AVOID_CLEARANCE_M;
+    use gamecraft_math::{Portable, Rng, StateHasher, deg_to_rad};
     use gamecraft_world::{EntityId, HELD_TRIES_DEFAULT, HeldRule};
 
     #[test]
@@ -716,5 +952,159 @@ mod tests {
         );
         write_chain(&mut with, &Chain::default().tried(Some(EntityId(2)), 9));
         assert_ne!(bare.finish(), with.finish());
+    }
+    /// A character of the list as the test places it: where it stands and the radius of its
+    /// disc.
+    fn reach(x: f64, z: f64, radius: f64) -> Option<([i64; 2], [i64; 2])> {
+        cells_of_reach(x, z, radius)
+    }
+
+    /// Whether the two ranges of cells overlap, axis by axis.
+    fn share_a_cell(a: ([i64; 2], [i64; 2]), b: ([i64; 2], [i64; 2])) -> bool {
+        a.0[0] <= b.1[0] && b.0[0] <= a.1[0] && a.0[1] <= b.1[1] && b.0[1] <= a.1[1]
+    }
+
+    #[test]
+    fn two_discs_that_count_as_touching_share_a_cell_of_the_list() {
+        // The distance at which the two discs count as touching.
+        let touching = |r1: f64, r2: f64| r1 + r2 + AVOID_CLEARANCE_M + TOUCH;
+        let mut cases = 0;
+        // Exact touches, on the axes and on the diagonals, over the lines between cells and
+        // beside them, for discs of many sizes (a child's, a man's, a giant's).
+        for r1 in [0.15, 0.3, 1.0, 3.0, 6.5] {
+            for r2 in [0.15, 0.3, 0.7, 2.0] {
+                let d = touching(r1, r2);
+                let diagonal = d / 2.0f64.sqrt();
+                for (dx, dz) in [
+                    (d, 0.0),
+                    (-d, 0.0),
+                    (0.0, d),
+                    (0.0, -d),
+                    (diagonal, diagonal),
+                    (-diagonal, diagonal),
+                    (d * 0.5, d * 0.25),
+                ] {
+                    for (x, z) in [
+                        (0.0, 0.0),
+                        (2.0, 0.0),
+                        (-2.0, 2.0),
+                        (0.13, -1.87),
+                        (3.999_999_999_999_999, 2.0),
+                        (-1e-9, 1e-9),
+                        (1234.5678, -8765.4321),
+                    ] {
+                        let (Some(a), Some(b)) = (reach(x, z, r1), reach(x + dx, z + dz, r2))
+                        else {
+                            continue;
+                        };
+                        assert!(
+                            share_a_cell(a, b),
+                            "({x}, {z}) of {r1} m and ({}, {}) of {r2} m touch at a                              distance {d}: {:?} and {:?}",
+                            x + dx,
+                            z + dz,
+                            a,
+                            b
+                        );
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        // And anywhere: twenty thousand pairs, the second within the touching distance of the
+        // first, where a seeded random puts them.
+        let mut rng = Rng::new(2026);
+        for _ in 0..20_000 {
+            let (r1, r2) = (rng.range(0.05, 6.5), rng.range(0.05, 6.5));
+            let (x, z) = (rng.range(-500.0, 500.0), rng.range(-500.0, 500.0));
+            let (d, yaw) = (
+                rng.range(0.0, 1.0) * touching(r1, r2),
+                rng.range(0.0, 360.0),
+            );
+            let (sin, cos) = deg_to_rad(yaw).psin_cos();
+            let (Some(a), Some(b)) = (reach(x, z, r1), reach(x + d * cos, z + d * sin, r2)) else {
+                continue;
+            };
+            assert!(
+                share_a_cell(a, b),
+                "({x}, {z}) of {r1} m and a disc of {r2} m {d} m away share no cell: {a:?} {b:?}"
+            );
+            cases += 1;
+        }
+        assert!(cases > 20_000, "{cases} pairs looked at");
+    }
+
+    #[test]
+    fn a_reach_too_wide_or_nowhere_is_found_in_every_cell() {
+        // A man: the four cells around where it stands.
+        assert_eq!(cells_of_reach(0.0, 0.0, 0.3), Some(([-1, -1], [0, 0])));
+        assert_eq!(cells_of_reach(3.0, 0.0, 0.3), Some(([1, -1], [1, 0])));
+        // The most a reach may be and still be listed: 8 cells of 2 m a side, 64, from the
+        // origin (a disc of 6.5 m, and one of 6.8 m with the margin still inside them).
+        for radius in [6.5, 6.8] {
+            assert_eq!(
+                cells_of_reach(0.0, 0.0, radius),
+                Some(([-4, -4], [3, 3])),
+                "{radius} m"
+            );
+        }
+        // A giant, and a character that stands nowhere: found in every cell, and a look at
+        // their reach walks every character.
+        assert_eq!(cells_of_reach(0.0, 0.0, 10.0), None);
+        assert_eq!(cells_of_reach(f64::NAN, 0.0, 0.3), None);
+        assert_eq!(cells_of_reach(0.0, f64::INFINITY, 0.3), None);
+        assert_eq!(cells_of_reach(0.0, 0.0, f64::NAN), None);
+    }
+
+    #[test]
+    fn a_look_takes_the_characters_of_its_cells_once_and_those_found_everywhere() {
+        let walked = |x: f64, z: f64, radius: f64| Walked {
+            id: EntityId(7),
+            from: [x, z],
+            intent: Intent {
+                speed: 1.0,
+                dir: (0.0, 1.0),
+                waiting: false,
+                waits_for: None,
+            },
+            walks_the_mesh: false,
+            feet: 0.0,
+            height: 1.8,
+            radius,
+        };
+        let list = Nearby {
+            // Sorted by cell, then by character, as the list is made.
+            entries: vec![
+                ([0, 0], EntityId(5)),
+                ([0, 0], EntityId(3)),
+                ([0, 0], EntityId(9)),
+                ([0, 1], EntityId(2)),
+                ([1, 0], EntityId(4)),
+            ],
+            everywhere: vec![EntityId(1)],
+            looked: 6,
+        };
+        let mut out = vec![EntityId(100)];
+        assert!(list.around(&walked(0.5, 0.5, 0.3), &mut out));
+        assert_eq!(
+            out,
+            vec![EntityId(1), EntityId(3), EntityId(5), EntityId(9)]
+        );
+        // Over the line between two cells: both, each character once.
+        assert!(list.around(&walked(1.9, 0.5, 0.3), &mut out));
+        assert_eq!(
+            out,
+            vec![
+                EntityId(1),
+                EntityId(3),
+                EntityId(4),
+                EntityId(5),
+                EntityId(9)
+            ]
+        );
+        // A giant's reach, and nowhere: the list does not answer; the caller walks.
+        assert!(!list.around(&walked(0.5, 0.5, 10.0), &mut out));
+        assert!(out.is_empty());
+        assert!(!list.around(&walked(f64::NAN, 0.5, 0.3), &mut out));
+        assert_eq!(list.looked, 6);
     }
 }

@@ -1419,6 +1419,20 @@ pub struct TickWork {
     /// The cells of the terrain the rain's sweep visited in the tick, at most
     /// [`runoff::RAIN_VISITS_PER_STEP`] in a step.
     pub runoff_visits: u64,
+    /// How many characters the held check looked at in the tick ([`held_back`]): for each
+    /// character that set out to walk and made no progress, the characters it looked through
+    /// to find the one with the right of way whose disc touches its own, and those it followed
+    /// to say whether that one is on its way. Through the list by cell of the tick
+    /// ([`held_back::Nearby`]) that is one look at every character the first time the question
+    /// is asked in the tick, then the characters around each stalled one; by the walk
+    /// ([`held_back::HeldLookup::Walk`]) every character, for each. Nothing in a tick nobody
+    /// stalled in (2026-12-22).
+    pub held_looks: u64,
+    /// How many members of the index the held check looked at and how many solids it tested
+    /// in the tick ([`held_back`]): for each such character, those around the step it wanted,
+    /// for the first solid it was pushed out of. Nothing in a tick nobody stalled in
+    /// (2026-12-22).
+    pub held_solid_tests: u64,
 }
 
 impl TickWork {
@@ -1432,6 +1446,8 @@ impl TickWork {
         cover_weighs: 0,
         runoff_cells: 0,
         runoff_visits: 0,
+        held_looks: 0,
+        held_solid_tests: 0,
     };
 }
 
@@ -1522,6 +1538,9 @@ pub struct Sim {
     character_cells: cells::CharacterCells,
     /// How projectiles find the characters they may hit ([`Sim::character_lookup`]).
     character_lookup: CharacterLookup,
+    /// How the held check finds the characters around a character that made no progress
+    /// ([`Sim::held_lookup`]).
+    held_lookup: held_back::HeldLookup,
     /// The entities of the running world with a `health` component, in id order: what
     /// [`Sim::state_hash`] reads of the world besides the characters, so it never walks
     /// the world.
@@ -1539,6 +1558,12 @@ pub struct Sim {
     cover_rays: u64,
     /// The places those queries have weighed so far: the work ([`Sim::cover_weighs`]).
     cover_weighs: u64,
+    /// How many characters the held check has looked at so far: the work
+    /// ([`Sim::held_looks`]).
+    held_looks: u64,
+    /// How many members of the index the held check has looked at, and how many solids it has
+    /// tested, so far: the work ([`Sim::held_solid_tests`]).
+    held_solid_tests: u64,
     /// The work of the last tick stepped ([`Sim::tick_work`]).
     tick_work: TickWork,
     /// The work of the physics of every tick since the start, summed tick by tick
@@ -2090,12 +2115,15 @@ impl Sim {
             things: Vec::new(),
             character_cells: cells::CharacterCells::default(),
             character_lookup: CharacterLookup::default(),
+            held_lookup: held_back::HeldLookup::default(),
             healths: Vec::new(),
             team_entities: Vec::new(),
             solid_tests: 0,
             character_tests: 0,
             cover_rays: 0,
             cover_weighs: 0,
+            held_looks: 0,
+            held_solid_tests: 0,
             tick_work: TickWork::ZERO,
             physics_work: physics::Work::ZERO,
             layers_crossed: 0,
@@ -4149,9 +4177,9 @@ impl Sim {
 
     /// The work of the last tick stepped ([`TickWork`]): the solids the characters' steps
     /// tested, the characters the projectiles' substeps tested, the tasks the workers looked
-    /// at, the rays the cover queries cast and the places they weighed in that tick, and what
-    /// the physics' step of it did. All zero before the first tick. The same for two runs
-    /// that agree, as the hash is (AGENTS.md rule 18).
+    /// at, the rays the cover queries cast and the places they weighed in that tick, what the
+    /// held check looked at, and what the physics' step of it did. All zero before the first
+    /// tick. The same for two runs that agree, as the hash is (AGENTS.md rule 18).
     pub fn tick_work(&self) -> TickWork {
         self.tick_work
     }
@@ -4169,6 +4197,20 @@ impl Sim {
     /// [`TickWork::cover_weighs`] added up.
     pub fn cover_weighs(&self) -> u64 {
         self.cover_weighs
+    }
+
+    /// How many characters the held check has looked at in the ticks since the start
+    /// ([`TickWork::held_looks`]): the work of a run, for a test that divides by its ticks,
+    /// as [`Sim::solid_tests`] is read. Not in any hash and not listed by `sim.state`.
+    pub fn held_looks(&self) -> u64 {
+        self.held_looks
+    }
+
+    /// How many members of the index the held check has looked at, and how many solids it
+    /// has tested, in the ticks since the start ([`TickWork::held_solid_tests`]): the work of
+    /// a run. Not in any hash and not listed by `sim.state`.
+    pub fn held_solid_tests(&self) -> u64 {
+        self.held_solid_tests
     }
 
     /// How many height samples the terrain collider was built from since the simulation was
@@ -5902,6 +5944,7 @@ impl Sim {
             let (solids_before, characters_before) = (self.solid_tests, self.character_tests);
             let looks_before = self.task_looks;
             let (rays_before, weighs_before) = (self.cover_rays, self.cover_weighs);
+            let (held_looks_before, held_tests_before) = (self.held_looks, self.held_solid_tests);
             // The tick being stepped. A clock that counts to it downs its character first,
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
@@ -6549,6 +6592,8 @@ impl Sim {
                 } else {
                     0
                 },
+                held_looks: self.held_looks.saturating_sub(held_looks_before),
+                held_solid_tests: self.held_solid_tests.saturating_sub(held_tests_before),
             };
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
         }
