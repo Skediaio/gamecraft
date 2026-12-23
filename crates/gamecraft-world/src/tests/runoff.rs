@@ -553,7 +553,7 @@ fn the_engine_s_rows_say_how_the_ground_takes_water() {
 #[test]
 fn a_source_is_a_component_named_among_the_ones_the_engine_lists() {
     assert!(Component::KINDS.contains(&"runoff_source"));
-    assert_eq!(Component::KINDS.len(), 42);
+    assert_eq!(Component::KINDS.len(), 43);
     let source = Component::RunoffSource(RunoffSource {
         rate_m3_per_s: 20.0,
     });
