@@ -85,6 +85,20 @@
     "sb.loaded": "Site geladen",
     "sb.saved_in_slot": "Opgeslagen in sleuf {n}",
     "sb.yes_new": "Nieuwe site",
-    "sb.yes_quit": "Verlaten"
+    "sb.yes_quit": "Verlaten",
+    "sb.tab_game": "Spel",
+    "sb.tab_picture": "Beeld",
+    "sb.tab_sound": "Geluid",
+    "sb.tab_keys": "Toetsen",
+    "sb.help_language": "De taal van elk woord in het spel. Ze verandert meteen.",
+    "sb.help_hud": "Wat er over het beeld staat terwijl je werkt: de kas, de klus op handen en de lading.",
+    "sb.help_text_size": "Hoe groot de woorden zijn, in de menu's en over het beeld. Druk voor de volgende grootte.",
+    "sb.help_colours": "De kleuren die de dingen uit elkaar houden. Hoog contrast leest het makkelijkst in de zon.",
+    "sb.help_motion": "Laat weg wat beweegt zonder dat het nodig is: menu's die infaden en een camera die wiegt.",
+    "sb.help_master": "Alles wat je hoort, samen. Links en rechts verzetten het.",
+    "sb.help_music": "Alleen de muziek.",
+    "sb.help_effects": "De machines, het grind en de grond.",
+    "sb.help_ui": "De klikken van de menu's en de bel van een betaalde klus.",
+    "sb.help_keys": "Druk op een rij en dan op de toets die je ervoor wil. Escape blaast het af."
   }
 }

@@ -1,0 +1,259 @@
+{
+  "gamecraft_menu": 1,
+  "id": "settings",
+  "tabs": [
+    "game",
+    "picture",
+    "sound",
+    "keys"
+  ],
+  "style": {
+    "panel_rect": [
+      0.2,
+      0.04,
+      0.6,
+      0.92
+    ],
+    "value_rows": true,
+    "panel": "#1d1b17d9",
+    "confirm_panel": "#2b2924",
+    "button": {
+      "hover": "#f2b400",
+      "text_hover": "#1b1810",
+      "selected_fill": "#ffcb2e",
+      "text_selected": "#1b1810"
+    },
+    "looks": {
+      "tab": {
+        "text": "#bdb29c",
+        "hover": "#403c33",
+        "text_hover": "#f4efe6"
+      },
+      "tab_open": {
+        "fill": "#2b2924",
+        "text": "#ffcc1a"
+      }
+    }
+  },
+  "screens": [
+    {
+      "id": "game",
+      "title": {
+        "key": "menu.settings"
+      },
+      "tab": {
+        "key": "sb.tab_game"
+      },
+      "help": "foot",
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "choice",
+              "id": "language",
+              "setting": "language",
+              "heading": {
+                "key": "menu.language"
+              },
+              "help": {
+                "key": "sb.help_language"
+              }
+            },
+            {
+              "kind": "choice",
+              "id": "hud_profile",
+              "setting": "hud_profile",
+              "heading": {
+                "key": "menu.hud_profile"
+              },
+              "help": {
+                "key": "sb.help_hud"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "back",
+            "text": {
+              "key": "menu.back"
+            },
+            "act": {
+              "op": "back"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "picture",
+      "title": {
+        "key": "menu.settings"
+      },
+      "tab": {
+        "key": "sb.tab_picture"
+      },
+      "help": "foot",
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "choice",
+              "id": "text_size",
+              "setting": "text_size",
+              "heading": {
+                "key": "menu.text_size"
+              },
+              "help": {
+                "key": "sb.help_text_size"
+              }
+            },
+            {
+              "kind": "choice",
+              "id": "palette",
+              "setting": "palette",
+              "heading": {
+                "key": "menu.colours"
+              },
+              "help": {
+                "key": "sb.help_colours"
+              }
+            },
+            {
+              "kind": "choice",
+              "id": "reduce_motion",
+              "setting": "reduce_motion",
+              "heading": {
+                "key": "menu.reduce_motion"
+              },
+              "help": {
+                "key": "sb.help_motion"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "back",
+            "text": {
+              "key": "menu.back"
+            },
+            "act": {
+              "op": "back"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "sound",
+      "title": {
+        "key": "menu.settings"
+      },
+      "tab": {
+        "key": "sb.tab_sound"
+      },
+      "help": "foot",
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "slider",
+              "id": "master",
+              "bus": "master",
+              "help": {
+                "key": "sb.help_master"
+              }
+            },
+            {
+              "kind": "slider",
+              "id": "music",
+              "bus": "music",
+              "help": {
+                "key": "sb.help_music"
+              }
+            },
+            {
+              "kind": "slider",
+              "id": "effects",
+              "bus": "effects",
+              "help": {
+                "key": "sb.help_effects"
+              }
+            },
+            {
+              "kind": "slider",
+              "id": "ui",
+              "bus": "ui",
+              "help": {
+                "key": "sb.help_ui"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "back",
+            "text": {
+              "key": "menu.back"
+            },
+            "act": {
+              "op": "back"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "keys",
+      "title": {
+        "key": "menu.settings"
+      },
+      "tab": {
+        "key": "sb.tab_keys"
+      },
+      "help": "foot",
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "bindings",
+              "id": "controls",
+              "bound_only": true,
+              "help": {
+                "key": "sb.help_keys"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "back",
+            "text": {
+              "key": "menu.back"
+            },
+            "act": {
+              "op": "back"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

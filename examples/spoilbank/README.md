@@ -11,7 +11,7 @@ the bucket lowers it where it digs and raises it where it dumps, and it stays as
 it. The name, the site, the machines and the rules are this game's own.
 
 It is a pack (`pack.json`): terrain built by commands, five vehicles as data, fourteen
-scripts in Rhai for the rules, a HUD profile, six menus, English and Flemish Dutch words and
+scripts in Rhai for the rules, a HUD profile, seven menus, English and Flemish Dutch words and
 eleven synthesised sounds. The engine has no code for this game. Two things of a real machine
 wait for the engine and are marked in the rules (`docs/design/`, the soil and the hydraulics
 steps): the bucket's work is a stand-in (`terrain.sculpt`, a few cubic metres a press), and
@@ -132,7 +132,7 @@ tyres on gravel and on grass.
   commands (`terrain.set` and a hundred `terrain.sculpt`, the layers and the paint, the two
   roads and the pond, the plants and the scatter, the machines, the markers, the camera, the
   variables, the three objectives and the fourteen scripts), and the pack's files:
-  `pack.json`, `controls.json`, `hud/spoilbank.json`, the six menus and the two languages.
+  `pack.json`, `controls.json`, `hud/spoilbank.json`, the seven menus and the two languages.
   `tools/make_sounds.py` writes the sounds.
 - **Scripts** (Rhai, `tools/rules/`): `start` seats the player in the loader at `phase` 1 and
   welcomes them; `seated` and `left` keep `machine` and `capacity`; `bucket` is the bucket

@@ -85,6 +85,20 @@
     "sb.loaded": "Site loaded",
     "sb.saved_in_slot": "Saved in slot {n}",
     "sb.yes_new": "Start a new site",
-    "sb.yes_quit": "Leave"
+    "sb.yes_quit": "Leave",
+    "sb.tab_game": "Game",
+    "sb.tab_picture": "Picture",
+    "sb.tab_sound": "Sound",
+    "sb.tab_keys": "Keys",
+    "sb.help_language": "The language of every word in the game. It changes at once.",
+    "sb.help_hud": "What stands over the picture while you work: the cash, the job on hand and the load.",
+    "sb.help_text_size": "How large the words are, in the menus and over the picture. Press to go to the next size.",
+    "sb.help_colours": "The colours that tell things apart. High contrast is the easiest to read in the sun.",
+    "sb.help_motion": "Leaves out what moves without need: menus that fade in and a camera that sways.",
+    "sb.help_master": "Everything you hear, together. Left and Right move it.",
+    "sb.help_music": "The music alone.",
+    "sb.help_effects": "The machines, the gravel and the ground.",
+    "sb.help_ui": "The clicks of the menus and the bell of a job that is paid.",
+    "sb.help_keys": "Press a row, then the key you want for it. Escape calls it off."
   }
 }
