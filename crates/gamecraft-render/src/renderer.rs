@@ -277,10 +277,10 @@ struct Built {
     /// plain cylinders ([`crate::wheels`]), when the world has any: its instances are placed
     /// again before every frame and picture ([`WorldRenderer::place_wheels`]).
     wheel_cylinders: Option<WheelItem>,
-    /// The items that draw the nodes `wheel_<i>` and `hub_<i>` of the models of vehicles,
-    /// where the files have them, as the simulation has those wheels
+    /// Per model a vehicle shows, the nodes the simulation moves (`wheel_<i>`, `hub_<i>`, a
+    /// mount's ring and cradle) and which parts of the model's rows hang under them
     /// ([`WorldRenderer::place_wheels`]).
-    wheel_nodes: Vec<NodeItem>,
+    carriers: Vec<Carrier>,
     /// The model items, for the count of what a frame drew ([`WorldRenderer::render`]).
     models: Vec<ModelItem>,
     /// The rows among [`Built::models`] whose asset declares reticles
@@ -3386,9 +3386,8 @@ impl StreamingCounts {
 }
 
 /// The item that draws one node of a model apart from its row, and the instances it had at
-/// the last frame: the loose parts of the node ([`crate::parts::LoosePart`]), or a wheel of a
-/// vehicle as the simulation has it ([`WorldRenderer::place_wheels`]). Made the first time it
-/// is needed, with the node's mesh at every level of detail the model draws, and freed with
+/// the last frame: the loose parts of the node ([`crate::parts::LoosePart`]). Made the first
+/// time it is needed, with the node's mesh at every level of detail the model draws, and freed with
 /// the scene at the next build ([`WorldRenderer::node_item`]).
 struct NodeItem {
     asset: String,
@@ -3396,11 +3395,85 @@ struct NodeItem {
     /// World space from the node's own axes, as the model rests: an instance is the loose
     /// part's frame ([`crate::parts::LoosePart::frame`]) after it.
     from_node: DMat4,
-    /// The node's rest turn: its rest matrix with its place left out. A wheel's node is drawn
-    /// scaled and turned by it after the wheel's frame ([`crate::wheels::node_frame`]).
-    axes: DMat4,
     item: vc::ItemId,
     instances: Vec<Mat4>,
+}
+
+/// The nodes of a vehicle's model that the simulation moves, and what hangs under each: read
+/// once per build, so that a frame places a vehicle's parts without a look at the file's nodes.
+struct Carrier {
+    asset: String,
+    /// The nodes the model's vehicles name that the file has.
+    nodes: Vec<CarrierNode>,
+    /// By the node a row's item moves with ([`RowItem::mover`]): the nodes (indices into
+    /// `nodes`) it is or hangs under, at any depth, the nearest first.
+    under: BTreeMap<usize, Vec<usize>>,
+}
+
+/// One node of a [`Carrier`].
+struct CarrierNode {
+    /// Its base name, as the vehicle names it.
+    name: String,
+    /// The node's own frame from model space, as the model rests.
+    from_node: DMat4,
+    /// The node's rest turn: its rest matrix with its place left out
+    /// ([`crate::wheels::node_frame`]).
+    axes: DMat4,
+}
+
+impl Carrier {
+    /// The nodes `names` of the model `asset`, by base name. Of the nodes of one name (a node
+    /// and its levels of detail) the outermost is the one that moves.
+    fn of(asset: String, names: &BTreeSet<String>, animation: &model::Animation) -> Carrier {
+        let base = |i: usize| animation.names.get(i).map(|name| parts::base_name(name));
+        let space = animation.rig.rest_space();
+        let mut nodes: Vec<CarrierNode> = Vec::new();
+        for at in 0..animation.names.len() {
+            let Some(name) = base(at).filter(|name| names.contains(*name)) else {
+                continue;
+            };
+            if nodes.iter().any(|node| node.name == name)
+                || animation.up_from(at).skip(1).any(|i| base(i) == Some(name))
+            {
+                continue;
+            }
+            let rest = space.get(at).copied().unwrap_or(Mat4::IDENTITY);
+            let rest = DMat4::from_cols_array(&rest.to_cols_array().map(f64::from));
+            nodes.push(CarrierNode {
+                name: name.to_owned(),
+                from_node: rest.inverse(),
+                axes: rest_axes(rest),
+            });
+        }
+        let mut under = BTreeMap::new();
+        for &mover in animation.animated.union(&animation.separable) {
+            let mut over: Vec<usize> = animation
+                .up_from(mover)
+                .filter_map(|i| {
+                    let name = base(i)?;
+                    nodes.iter().position(|node| node.name == name)
+                })
+                .collect();
+            // A node and its level are one name.
+            over.dedup();
+            if !over.is_empty() {
+                under.insert(mover, over);
+            }
+        }
+        Carrier {
+            asset,
+            nodes,
+            under,
+        }
+    }
+
+    /// The node `name` (a base name) and its place among [`Self::nodes`].
+    fn node(&self, name: &str) -> Option<(usize, &CarrierNode)> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .find(|(_, node)| node.name == name)
+    }
 }
 
 /// The asset of the weapon `entity` carries at `mount` ([`Mount`]): its own model's, the
@@ -8215,12 +8288,14 @@ impl WorldRenderer {
 
     /// Places the wheels of every vehicle before the frame or the picture: as the simulation
     /// last said of them ([`Self::set_wheels`]), else as the document has them. A wheel whose
-    /// model has the node for it (`wheel_<i>`) is that node, drawn where the wheel is, turned
-    /// by its steer and spun by its rolling; its hub (`hub_<i>`) is turned with it; in the
-    /// entity's own row both are left out for it, as a loose part's node is, until the next
-    /// frame puts them back ([`Self::restore_poses`]). A wheel without a node is a plain
-    /// cylinder, unless the model has the node and cannot part with it: then what it draws at
-    /// rest stays. An unchanged set uploads nothing.
+    /// model has the node for it (`wheel_<i>`) is that node with everything under it, moved
+    /// in the entity's own row as a clip moves a door's node: where the wheel is, turned by
+    /// its steer and spun by its rolling, at the level of detail of the rest of the vehicle;
+    /// its hub (`hub_<i>`) is turned with it and not spun. A part under both goes with the
+    /// nearer one. The next frame puts them back first ([`Self::restore_poses`]). A wheel
+    /// without a node is a plain cylinder, unless the model has the node and cannot part with
+    /// it: then what it draws at rest stays. The ring mounts of the seats, their `ring` and
+    /// `cradle` nodes, are moved the same way (`crate::mounts`).
     fn place_wheels(&mut self) {
         let Some(world) = self.last_world.take() else {
             return;
@@ -8228,7 +8303,6 @@ impl WorldRenderer {
         let Self {
             renderer,
             built,
-            models,
             wheels,
             mounts,
             posed,
@@ -8236,175 +8310,125 @@ impl WorldRenderer {
             ..
         } = self;
         let mut cylinders: Vec<Mat4> = Vec::new();
-        let mut groups: BTreeMap<(String, String), Vec<Mat4>> = BTreeMap::new();
-        let mut left_out: Vec<(EntityId, Vec<String>)> = Vec::new();
-        // Per vehicle with a drawn mount: its frame in the world and the turn of each mount node
-        // in its own frame, for the parts under such a node that its item does not draw.
-        let mut carried: BTreeMap<EntityId, (DMat4, Vec<(String, DMat4)>)> = BTreeMap::new();
+        // Per vehicle whose model has a node the simulation moves: the model's carrier, and
+        // where each of its nodes puts what hangs under it, the world from model space.
+        let mut moved: BTreeMap<EntityId, (&Carrier, Vec<Option<DMat4>>)> = BTreeMap::new();
+        let carriers = &built.carriers;
+        let carrier_of = |model: Option<&Model>| {
+            let asset = &model?.asset;
+            carriers.iter().find(|carrier| carrier.asset == *asset)
+        };
         for vehicle in crate::wheels::vehicles_of(&world) {
             let Some(e) = world.entity(vehicle.entity) else {
                 continue;
             };
             let poses = wheels.get(&vehicle.entity);
-            let mut hidden = Vec::new();
-            let model = vehicle.model.as_ref().and_then(|m| {
-                models
-                    .get(&m.asset)
-                    .and_then(|m| m.as_ref().ok())
-                    .map(|resident| (m, resident))
-            });
+            let carrier = carrier_of(vehicle.model.as_ref());
+            let size = vehicle
+                .model
+                .as_ref()
+                .map_or([1.0; 3], |m| model_size(e, m));
+            let mut places = vec![None; carrier.map_or(0, |c| c.nodes.len())];
             for (index, wheel) in vehicle.wheels.iter().enumerate() {
                 let pose = poses
                     .and_then(|p| p.get(index).copied())
                     .unwrap_or_else(|| WheelPose::at_rest(wheel))
                     .settled(wheel);
-                let wheel_node = gamecraft_world::vehicle_nodes::wheel_node(index);
-                let hub_node = gamecraft_world::vehicle_nodes::hub_node(index);
-                let mut drawn = false;
-                let mut stuck = false;
-                if let Some((m, resident)) = &model {
-                    for (frame, node) in [
-                        (crate::wheels::wheel_frame(wheel, &pose), &wheel_node),
-                        (crate::wheels::hub_frame(wheel, &pose), &hub_node),
-                    ] {
-                        if let Some(item) = built
-                            .wheel_nodes
-                            .iter()
-                            .find(|i| i.asset == m.asset && i.node == *node)
-                        {
-                            groups
-                                .entry((m.asset.clone(), node.clone()))
-                                .or_default()
-                                .push(
-                                    crate::wheels::node_frame(
-                                        e,
-                                        frame,
-                                        model_size(e, m),
-                                        item.from_node,
-                                        item.axes,
-                                    )
-                                    .as_mat4(),
-                                );
-                            hidden.push(node.clone());
-                            drawn |= *node == wheel_node;
-                        }
+                let mut place = |name: &str, frame: DMat4| {
+                    let Some((at, node)) = carrier.and_then(|c| c.node(name)) else {
+                        return false;
+                    };
+                    if let Some(slot) = places.get_mut(at) {
+                        *slot = Some(crate::wheels::node_frame(
+                            e,
+                            frame,
+                            size,
+                            node.from_node,
+                            node.axes,
+                        ));
                     }
-                    // The file has the wheel's node but the model cannot part with it (it was
-                    // in the world as a plain model before it was a vehicle's): what it draws
-                    // at rest stays, and no cylinder is put over it.
-                    stuck = !drawn
-                        && resident
-                            .animation
-                            .as_ref()
-                            .is_some_and(|a| node_of(a, &wheel_node).is_some());
-                }
-                if !drawn && !stuck {
+                    true
+                };
+                place(
+                    &gamecraft_world::vehicle_nodes::hub_node(index),
+                    crate::wheels::hub_frame(wheel, &pose),
+                );
+                let has_node = place(
+                    &gamecraft_world::vehicle_nodes::wheel_node(index),
+                    crate::wheels::wheel_frame(wheel, &pose),
+                );
+                if !has_node {
                     cylinders.push(crate::wheels::cylinder_frame(e, wheel, &pose).as_mat4());
                 }
             }
-            if !hidden.is_empty() {
-                left_out.push((vehicle.entity, hidden));
+            if let Some(carrier) = carrier {
+                moved.insert(vehicle.entity, (carrier, places));
             }
         }
-        // The ring mounts of the seats: their `ring` and `cradle` nodes where the file has
-        // them, turned as the simulation has them (`crate::mounts`); a mount at its rest
-        // draws its nodes as the row would. The node's triangles and those of every node
-        // under it that no other part moves are its mover's (`model::Animation::mover_of`).
+        // The ring mounts of the seats, turned as the simulation has them: a turn in the
+        // entity's own frame, so at its rest a mount is where the row has it.
         for vehicle in crate::mounts::vehicles_of(&world) {
-            let Some(e) = world.entity(vehicle.entity) else {
+            let (Some(e), Some(model)) = (world.entity(vehicle.entity), &vehicle.model) else {
                 continue;
             };
-            let Some(model) = vehicle.model.as_ref().and_then(|m| {
-                models
-                    .get(&m.asset)
-                    .and_then(|m| m.as_ref().ok())
-                    .map(|resident| (m, resident))
-            }) else {
+            let Some(carrier) = carrier_of(Some(model)) else {
                 continue;
             };
-            let mut hidden = Vec::new();
-            let mut turns = Vec::new();
+            let (_, places) = moved
+                .entry(vehicle.entity)
+                .or_insert_with(|| (carrier, vec![None; carrier.nodes.len()]));
+            let scale = DMat4::from_scale(DVec3::from_array(model_size(e, model)));
             for (index, mount) in vehicle.mounts.iter().enumerate() {
                 let pose = mounts
                     .get(&vehicle.entity)
                     .and_then(|p| p.get(index).copied())
                     .unwrap_or(MountPose::AT_REST)
                     .sane();
-                for (turn, node) in [
-                    (crate::mounts::ring_frame(mount, &pose), mount.ring.as_str()),
-                    (
-                        crate::mounts::cradle_frame(mount, &pose),
-                        mount.cradle.as_str(),
-                    ),
+                for (name, turn) in [
+                    (&mount.ring, crate::mounts::ring_frame(mount, &pose)),
+                    (&mount.cradle, crate::mounts::cradle_frame(mount, &pose)),
                 ] {
-                    if let Some(item) = built
-                        .wheel_nodes
-                        .iter()
-                        .find(|i| i.asset == model.0.asset && i.node == node)
+                    if let Some((at, _)) = carrier.node(name)
+                        && let Some(slot) = places.get_mut(at)
                     {
-                        // The node's parts are in model space, brought into the node's own
-                        // frame by `from_node`: the node's origin, turned about the trunnion,
-                        // puts them back where the file has them at rest, and turned with the
-                        // ring and the cradle otherwise, whatever the node's origin is.
-                        let origin = item.from_node.inverse().transform_point3(DVec3::ZERO);
-                        let frame = turn * DMat4::from_translation(origin);
-                        groups
-                            .entry((model.0.asset.clone(), node.to_owned()))
-                            .or_default()
-                            .push(
-                                crate::wheels::node_frame(
-                                    e,
-                                    frame,
-                                    model_size(e, model.0),
-                                    item.from_node,
-                                    item.axes,
-                                )
-                                .as_mat4(),
-                            );
-                        hidden.push(node.to_owned());
-                        turns.push((node.to_owned(), turn));
+                        *slot = Some(crate::wheels::entity_frame(e) * turn * scale);
                     }
                 }
             }
-            if !hidden.is_empty() {
-                left_out.push((vehicle.entity, hidden));
-                carried.insert(vehicle.entity, (crate::wheels::entity_frame(e), turns));
-            }
         }
-        // The wheels' nodes out of the entities' own rows. A part under a mount's node that
-        // the node's item does not draw (what the ring's node carries beside a level of its
-        // own: a shield, a pintle, the ring's drive) turns with the node instead, in the row.
-        for (entity, nodes) in &left_out {
+        // Every part of the vehicle's own row goes with the nearest node over it that moves.
+        for (entity, (carrier, places)) in &moved {
             for row in built.rows_of(
                 *entity,
                 true,
                 true,
                 picture_slot(Some(&world), hands, *entity),
             ) {
-                let Some(Ok(m)) = models.get(row.asset) else {
+                if row.asset != carrier.asset {
                     continue;
-                };
+                }
                 for item in row.items {
-                    let Some(mover) = mover_of(m, item) else {
+                    let Some(now) = item
+                        .mover
+                        .and_then(|mover| carrier.under.get(&mover))
+                        .and_then(|over| {
+                            over.iter()
+                                .find_map(|&at| places.get(at).copied().flatten())
+                        })
+                        .map(|place| place.as_mat4())
+                        .filter(|place| place.is_finite())
+                    else {
                         continue;
                     };
-                    if !mover_is(m, mover, nodes) {
-                        continue;
-                    }
                     let (Some(&index), Some(&rest)) =
                         (item.order.get(row.at), row.instances.get(row.at))
                     else {
                         continue;
                     };
-                    let turned = carried.get(entity).and_then(|(frame, turns)| {
-                        carried_turn(m, mover, nodes, turns)
-                            .map(|turn| (*frame * turn * frame.inverse()).as_mat4() * rest)
-                    });
-                    let now = turned
-                        .filter(|t| t.is_finite())
-                        .unwrap_or_else(|| rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)));
-                    renderer.set_instance(item.item, index as usize, now);
-                    posed.push((item.item, index, rest));
+                    if now != rest {
+                        renderer.set_instance(item.item, index as usize, now);
+                        posed.push((item.item, index, rest));
+                    }
                 }
             }
         }
@@ -8419,16 +8443,6 @@ impl WorldRenderer {
         {
             renderer.set_instances(item.item, wanted);
             item.instances = wanted.to_vec();
-        }
-        // The nodes' items: one per (asset, node), made at the build.
-        for item in &mut built.wheel_nodes {
-            let now = groups
-                .get(&(item.asset.clone(), item.node.clone()))
-                .map_or(&[][..], Vec::as_slice);
-            if item.instances != now {
-                renderer.set_instances(item.item, now);
-                item.instances = now.to_vec();
-            }
         }
         self.last_world = Some(world);
     }
@@ -8869,7 +8883,6 @@ impl WorldRenderer {
             asset: asset.to_string(),
             node: node.to_string(),
             from_node,
-            axes: rest_axes(rest),
             item,
             instances: Vec::new(),
         })
@@ -10068,7 +10081,7 @@ impl WorldRenderer {
             self.colour_materials.remove(&color);
             self.renderer.remove_material(id);
         }
-        self.wheel_nodes(world);
+        self.find_carriers(world);
         // A glowing variant no far level shows any more goes with this build too.
         let stale: Vec<GlowKey> = self
             .glow_materials
@@ -10129,45 +10142,40 @@ impl WorldRenderer {
         self.problems = problems;
     }
 
-    /// The items that draw the wheels of the vehicles' models as the simulation has them
-    /// ([`Self::place_wheels`]): for every wheel of every vehicle with a model, the item of
-    /// its `wheel_<i>` and of its `hub_<i>` where the file has the node (a part of the model
-    /// since the upload read it so, [`separable_of`]), each made once. A wheel without its
-    /// node is drawn as a plain cylinder. The ring mounts of the seats' `ring` and `cradle`
-    /// nodes are made here too (`crate::mounts`).
-    fn wheel_nodes(&mut self, world: &World) {
-        let want = |this: &mut Self, asset: &str, node: &str| {
-            let had = this
-                .built
-                .wheel_nodes
-                .iter()
-                .any(|i| i.asset == asset && i.node == node);
-            if !had && let Some(item) = this.node_item(asset, node) {
-                this.built.wheel_nodes.push(item);
-            }
-        };
+    /// Finds, in the models the vehicles show, the nodes the simulation moves
+    /// ([`Self::place_wheels`]): every wheel's `wheel_<i>` and `hub_<i>` and every seat
+    /// mount's `ring` and `cradle`, with the parts that hang under them (parts of the model
+    /// since the upload read it so, [`separable_of`]).
+    fn find_carriers(&mut self, world: &World) {
+        let mut wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for vehicle in crate::wheels::vehicles_of(world) {
-            let Some(model) = &vehicle.model else {
+            let Some(model) = vehicle.model else {
                 continue;
             };
+            let names = wanted.entry(model.asset).or_default();
             for index in 0..vehicle.wheels.len() {
-                for node in [
-                    gamecraft_world::vehicle_nodes::wheel_node(index),
-                    gamecraft_world::vehicle_nodes::hub_node(index),
-                ] {
-                    want(self, &model.asset, &node);
-                }
+                names.insert(gamecraft_world::vehicle_nodes::wheel_node(index));
+                names.insert(gamecraft_world::vehicle_nodes::hub_node(index));
             }
         }
         for vehicle in crate::mounts::vehicles_of(world) {
-            let Some(model) = &vehicle.model else {
+            let Some(model) = vehicle.model else {
                 continue;
             };
-            for mount in &vehicle.mounts {
-                want(self, &model.asset, &mount.ring);
-                want(self, &model.asset, &mount.cradle);
+            let names = wanted.entry(model.asset).or_default();
+            for mount in vehicle.mounts {
+                names.insert(mount.ring);
+                names.insert(mount.cradle);
             }
         }
+        self.built.carriers = wanted
+            .into_iter()
+            .filter_map(|(asset, names)| {
+                let model = self.models.get(&asset)?.as_ref().ok()?;
+                let animation = model.animation.as_ref()?;
+                Some(Carrier::of(asset, &names, animation))
+            })
+            .collect();
     }
 
     /// How many far levels were built since the renderer was made, one per cell: a cell's
@@ -11536,45 +11544,16 @@ pub(crate) fn playing_node(
     })
 }
 
-/// The mover an item's parts move with, among the model's; `None` for the parts at rest, a
-/// skinned prim, or a mover the model has not (a variant that leaves its node out).
-/// A node's rest turn: its rest matrix with its place left out ([`WorldRenderer::node_item`]).
+/// A node's rest turn: its rest matrix with its place left out ([`CarrierNode::axes`]).
 fn rest_axes(rest: DMat4) -> DMat4 {
     DMat4::from_cols(rest.x_axis, rest.y_axis, rest.z_axis, glam::DVec4::W)
 }
 
+/// The mover an item's parts move with, among the model's; `None` for the parts at rest, a
+/// skinned prim, or a mover the model has not (a variant that leaves its node out).
 fn mover_of<'a>(m: &'a ResidentModel, item: &RowItem) -> Option<&'a Mover> {
     let node = item.mover?;
     m.movers.iter().find(|mover| mover.node == node)
-}
-
-/// The turn, in the entity's own frame, of a mover under a mount's node that the node's own
-/// item does not draw ([`WorldRenderer::node_item`] takes the first node of the name): the
-/// turn of the nearest node of `turns` it hangs under, itself first. `None` for the mover a
-/// node's item draws, and for one under no node of `turns` (it is left out, as before).
-fn carried_turn(
-    m: &ResidentModel,
-    mover: &Mover,
-    nodes: &[String],
-    turns: &[(String, DMat4)],
-) -> Option<DMat4> {
-    let animation = m.animation.as_ref()?;
-    if nodes
-        .iter()
-        .any(|name| node_of(animation, name) == Some(mover.node))
-    {
-        return None;
-    }
-    std::iter::once(mover.node)
-        .chain(mover.chain.iter().rev().copied())
-        .find_map(|i| {
-            let name = animation.names.get(i)?;
-            let base = parts::base_name(name);
-            turns
-                .iter()
-                .find(|(node, _)| node == base)
-                .map(|(_, turn)| *turn)
-        })
 }
 
 /// Whether a mover draws a node among `nodes` (by base name): its own node, or a node under
@@ -11796,7 +11775,7 @@ fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.characters.clear();
     built.cables.clear();
     built.wheel_cylinders = None;
-    built.wheel_nodes.clear();
+    built.carriers.clear();
     built.models.clear();
     // The rows that declared reticles are gone with the rows: kept, each rebuild would count
     // a red dot once more (its dot drawn as many times, `tests/slots.rs`).
