@@ -3247,6 +3247,9 @@ struct Held {
     pose: LibraryPose,
     wheels: Vec<WheelDynamic>,
     hold: Hold,
+    /// On its parking brake and at rest for as long as the library waits before a body
+    /// sleeps ([`parked_long_enough_to_sleep`]).
+    rested: bool,
 }
 
 /// Why a vehicle is held where it stood over a step ([`REST_SPEED_MPS`]): at rest, or on its
@@ -3305,6 +3308,16 @@ fn parked_hold(vehicle: &Vehicle) -> Hold {
             0.0
         },
     }
+}
+
+/// Whether a vehicle its parking brake holds has rested ([`VEHICLE_REST_TICKS`]) and then
+/// waited as long as the library has any body wait before it sleeps. The library cannot
+/// count that by itself for a tyred vehicle on a slope: its held wheels do not balance the
+/// slope to the bit, so each step it is put back where it stood, and a body that is put
+/// somewhere begins its wait anew.
+fn parked_long_enough_to_sleep(vehicle: &Vehicle) -> bool {
+    let waited = vehicle.rest_ticks.saturating_sub(VEHICLE_REST_TICKS);
+    f64::from(waited) * DT >= RigidBodyActivation::default_time_until_sleep()
 }
 
 /// Whether something that moves touches the body `chassis` of a vehicle the physics holds,
@@ -4987,6 +5000,10 @@ impl Physics {
                     pose: *body.position(),
                     wheels: vehicle.state.wheels.clone(),
                     hold,
+                    rested: brake
+                        && !body.is_sleeping()
+                        && !self.pushes.iter().any(|push| push.body == *id)
+                        && parked_long_enough_to_sleep(vehicle),
                 };
                 held.holds(body).then_some(held)
             })
@@ -4998,7 +5015,9 @@ impl Physics {
                 body.add_force_at_point(vector(push.force), vector(push.at), true);
             }
         }
+        self.set_rested_wait(0.0);
         self.world.step();
+        self.set_rested_wait(RigidBodyActivation::default_time_until_sleep());
         // What the wheels gave was over this step. A vehicle that sleeps keeps it: whatever
         // wakes it within a step (a touch, a joint) finds the body held up as its last step
         // left it, and not falling a tick's worth before its wheels are stepped again.
@@ -5106,6 +5125,17 @@ impl Physics {
         let vehicle = self.vehicles.get(&id)?;
         let body = self.world.bodies.get(vehicle.chassis)?;
         Some(parked_hold(vehicle).holds(body))
+    }
+
+    /// How long the library waits, seconds, before the vehicles that rested long enough on
+    /// their parking brake ([`Held::rested`]) sleep: 0 over its step, which lets them sleep
+    /// there. What is jointed to one still decides with it: they sleep together or not at all.
+    fn set_rested_wait(&mut self, wait_s: f64) {
+        for held in self.held.iter().filter(|held| held.rested) {
+            if let Some(body) = self.world.bodies.get_mut(held.chassis) {
+                body.activation_mut().time_until_sleep = wait_s;
+            }
+        }
     }
 
     /// Steps every vehicle's wheels ([`Physics::sync_vehicle`]) with the input its entity

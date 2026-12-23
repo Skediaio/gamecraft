@@ -358,6 +358,8 @@ What is built:
   A handbrake held is no reason to stay awake; a brake pedal is. Nor is the parking brake,
   while it holds the vehicle where it stands (`docs/design/vehicle-dynamics.md`, *The parking
   brake*): one past its locked tyres' grip slides, however slowly it sets off, and never sleeps.
+  The brake puts such a vehicle back each tick, which the library takes for a change and
+  begins its wait anew; so the engine counts that wait itself, as long as the library's.
 - **An actuator that holds wakes nothing.** One that goes somewhere (an axis given, or a
   target further off than `ACTUATOR_ARRIVED_DEG`, half a degree, or `ACTUATOR_ARRIVED_M`)
   wakes its chain when its motor is told; one that holds its place is told without waking.

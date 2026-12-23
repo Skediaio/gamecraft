@@ -630,8 +630,7 @@ fn the_brakes_hold_a_tracked_vehicle_on_a_20_degree_slope() {
 }
 
 /// The tracked vehicle on its parking brake on the slope, once it stands on its bands and
-/// has settled on its springs for half a second, and how far it goes down in the second
-/// after.
+/// has settled on its springs, and how far it goes down in the second after.
 fn parked_goes_down_m(slope_deg: f64) -> f64 {
     let (mut sim, tracked, up) = on_slope(slope_deg, None);
     let mut world = sim.world().clone();
@@ -648,7 +647,8 @@ fn parked_goes_down_m(slope_deg: f64) -> f64 {
     sim = Sim::new(world).unwrap();
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
     sim.set_parking_brake(tracked, true).unwrap();
-    sim.step(30);
+    // Set down, it bounces: the time the test of its brakes gives it too.
+    sim.step(180);
     let before = sim.rigid_body(tracked).unwrap().position;
     sim.step(60);
     assert!(sim.parking_brake(tracked).unwrap(), "the brake is still on");

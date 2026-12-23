@@ -1095,6 +1095,17 @@ fn a_parked_vehicle_with_a_jointed_load_slides_and_holds_as_one_without() {
         "over its tyres' grip the laden car slid {moved} m in a second, to {speed} m/s"
     );
     assert!(sim.parking_brake(vehicle).unwrap(), "the brake is still on");
+    // Stopped halfway, its tyres loaded, nothing keeps it there: it is under a locked tyre's
+    // creep now, where the brake holds what its tyres can hold.
+    sim.set_body_velocity(vehicle, [0.0; 3], [0.0; 3]).unwrap();
+    let load = EntityId(vehicle.0 + 1);
+    sim.set_body_velocity(load, [0.0; 3], [0.0; 3]).unwrap();
+    let stood = pose(&sim, vehicle);
+    let (speed, moved, _) = slide_for_a_second(&mut sim, vehicle, downhill, stood);
+    assert!(
+        moved > 0.5 && speed > 1.0,
+        "stopped over its tyres' grip, the laden car slid {moved} m in a second, to {speed} m/s"
+    );
 
     let slope = slope_at(HELD_SLOPE_SHARE, 1.0);
     let (mut sim, vehicle, _) = laden_by_a_joint_on_the_ramp(slope);
