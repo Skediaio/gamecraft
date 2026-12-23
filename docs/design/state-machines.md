@@ -177,8 +177,9 @@ picture taken before the graph was data is a picture taken after, to the bit).
 - **Parameters** the host feeds from the motion (`gamecraft_render::locomotion::locomotion_params`):
   `speed_mps` (how fast the character moves over the ground), `move_dir_deg` (where it moves
   towards from its facing), `turn_rate_deg` (how fast its facing turns, over a few ticks),
-  `upright` (how upright the body is, a share of the standing height), `grounded`, and `run`
-  (the input asks to run). The renderer also reads `lean` of the motion for the posture, but
+  `upright` (how upright the body is, a share of the standing height), `grounded`, `run`
+  (the input asks to run) and, since 2026-12-23, `aiming` (the input holds `aiming`, whatever
+  is in the hands; the engine's own states do not use it). The renderer also reads `lean` of the motion for the posture, but
   the graph has no parameter for it: a pack adds `lean` to a graph of its own. **Not exposed
   today**: wounded or bleeding, which the simulation has (a character's `Health`) but the
   host's motion does not carry; a pack graph may declare them and a host feeds them with
@@ -196,6 +197,26 @@ picture taken before the graph was data is a picture taken after, to the bit).
   crouch boundary (0.725), `run` when the input asks to, `walk`; and the idles, each for its
   band, with `idle` as the fall-through. The landing's own `min_time_s` is `"clip"`: it plays
   for as long as the clip lasts.
+
+### An aimed gait
+
+A pack whose model has a gait for a raised weapon copies the built-in graph (`graph.get`) and
+adds a state and the transitions to it, with a priority over the plain walk:
+
+```json
+{"id": "aim_walk", "clip": "aim_walk", "fallback": ["walk"], "last_resort": "none",
+ "rate": "speed_over_declared", "band": "stand"}
+```
+
+```json
+{"from": "*", "to": "aim_walk", "priority": 5, "when": [
+  {"param": "aiming", "op": "==", "value": true},
+  {"param": "speed_mps", "op": ">=", "value": 0.05},
+  {"param": "upright", "op": ">=", "value": 0.725}]}
+```
+
+The arms are the hold's as ever (`held-weapon.md`): the clip gives the legs, the hips and the
+trunk under them. The stride goes on where the walk was, as between any two gaits.
 
 ## A pack's graph
 

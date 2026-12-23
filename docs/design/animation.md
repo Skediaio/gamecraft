@@ -249,7 +249,7 @@ what it comes to. Each step:
 
 1. **The state the motion asks for**, as the machine's transitions say on the parameters of
    the motion (`locomotion_params`: `speed_mps`, `move_dir_deg`, `turn_rate_deg`, `upright`,
-   `grounded`, `run`). In the air, `jump`, when the file has it. Landing, for
+   `grounded`, `run`, `aiming`). In the air, `jump`, when the file has it. Landing, for
    as long as the `land` clip lasts (`min_time_s: "clip"`), when the character is back on the
    ground after a step off it (the edge `grounded` was false). Otherwise in the **band** of the
    posture (`upright`: prone below 0.325, crouch below 0.725, standing above, the simulation's
@@ -282,7 +282,7 @@ what it comes to. Each step:
    simulation has them is in the report, and said at load beyond 0.2 m.
 
 `Motion` carries what the graph needs: `speed_mps`, `move_dir_deg`, `turn_rate_deg`,
-`grounded` and `run`. The host fills them from the simulation; `Motion::direction_of` gives
+`grounded`, `run` and `aiming`. The host fills them from the simulation; `Motion::direction_of` gives
 the speed and the direction of a velocity for a facing, `Motion::turn_rate` the turn rate of
 two facings a step apart. The simulation turns a character in one tick, so a turn rate taken
 over one tick is a spike: the window should average it over a few ticks, or turns in place

@@ -1134,7 +1134,7 @@ fn the_host_s_numbers_follow_the_simulation_and_it_never_hears() {
                 turn_rate_deg: Motion::turn_rate(yaw as f32, yaw_before as f32, DT as f32),
                 grounded: body.grounded,
                 run: running,
-
+                aiming: false,
                 seat: gamecraft_render::seated::Seat::None,
             };
             yaw_before = yaw;
@@ -1341,4 +1341,68 @@ fn counts_of_a_step() {
         sk.len()
     );
     assert!(alone < 4000.0 && fading < 8000.0, "{alone} {fading}");
+}
+
+/// A pack's graph may have a gait for a raised weapon: `aiming` is a parameter of the graph,
+/// and a state with a condition on it plays while the input holds it, at the simulation's
+/// speed over the clip's own. The engine's own graph declares the parameter and plays the same
+/// with it either way.
+#[test]
+fn a_packs_graph_has_a_gait_for_aiming() {
+    let mut text: serde_json::Value =
+        serde_json::from_str(gamecraft_project::builtin_locomotion_text()).unwrap();
+    text["states"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "aim_walk", "clip": "aim_walk", "fallback": ["walk"], "last_resort": "none",
+            "rate": "speed_over_declared", "band": "stand"
+        }));
+    text["transitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "from": "*", "to": "aim_walk", "priority": 5, "when": [
+                {"param": "aiming", "op": "==", "value": true},
+                {"param": "speed_mps", "op": ">=", "value": 0.05},
+                {"param": "upright", "op": ">=", "value": 0.725}
+            ]
+        }));
+    let machine =
+        gamecraft_world::statemachine::Machine::parse(&text.to_string(), "aimed").unwrap();
+    let sk = common::skeleton();
+    let mut clips = common::clips();
+    clips.extend(locomotion_clips());
+    let mut aimed = walk();
+    aimed.name = "aim_walk".to_string();
+    clips.push(aimed);
+    let mut info = clip_infos(&clips);
+    info.push((
+        "aim_walk".to_string(),
+        ClipInfo {
+            speed_mps: Some(1.0),
+            ..ClipInfo::default()
+        },
+    ));
+    let stance = stance_clips(&sk.rig, &common::clips());
+    let pack = LocomotionClips::from_clips_with(&sk, &stance, &clips, &info, &machine);
+    let own = LocomotionClips::from_clips(&sk, &stance, &clips, &info);
+    let playing = |set: &LocomotionClips, aiming: bool| {
+        let mut locomotion = LocomotionState::default();
+        let motion = Motion {
+            aiming,
+            ..moving(1.2)
+        };
+        let out = locomotion.step(set, &sk, &motion, DT_TEST);
+        let report = locomotion.report(set).unwrap();
+        let clip = report.layers.last().unwrap().clip.clone().unwrap();
+        (clip, out.rate, bits(&out.palette(&sk)))
+    };
+    let (clip, rate, _) = playing(&pack, true);
+    assert_eq!(clip, "aim_walk");
+    assert!((rate - 1.2).abs() < 1e-6, "{rate}");
+    let (clip, rate, _) = playing(&pack, false);
+    assert_eq!(clip, WALK);
+    assert!((rate - 1.2 / WALK_SPEED).abs() < 1e-6, "{rate}");
+    assert_eq!(playing(&own, true), playing(&own, false));
 }

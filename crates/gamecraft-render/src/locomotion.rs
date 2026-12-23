@@ -66,6 +66,7 @@ pub const UPRIGHT: &str = "upright";
 pub const LEAN: &str = "lean";
 pub const GROUNDED: &str = "grounded";
 pub const RUN_FLAG: &str = "run";
+pub const AIMING: &str = "aiming";
 
 /// The eight-direction variants of a moving clip: the suffix of the clip's name and where it
 /// moves towards, in degrees from the facing (0 ahead, positive counter-clockwise, so 90 is
@@ -443,6 +444,7 @@ pub fn locomotion_params(machine: &Machine, m: &Motion) -> Params {
     p.set_number(machine, LEAN, f64::from(m.lean));
     p.set_flag(machine, GROUNDED, m.grounded);
     p.set_flag(machine, RUN_FLAG, m.run);
+    p.set_flag(machine, AIMING, m.aiming);
     p
 }
 

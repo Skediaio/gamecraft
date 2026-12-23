@@ -125,6 +125,7 @@ impl BodyMotion {
             turn_rate_deg: self.turn_rate_deg,
             grounded: self.grounded,
             run: self.run,
+            aiming: self.aiming,
             seat: self.seat,
         }
         .sane()

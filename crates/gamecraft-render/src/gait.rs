@@ -63,6 +63,7 @@ fn motion_at(tick: &GaitTick, turn_rate_deg: f32) -> Motion {
         turn_rate_deg,
         grounded: tick.grounded,
         run: tick.run,
+        aiming: tick.aiming,
         ..Motion::default()
     }
 }

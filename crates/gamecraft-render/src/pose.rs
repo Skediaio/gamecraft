@@ -228,6 +228,9 @@ pub struct Motion {
     pub grounded: bool,
     /// The simulation lets the character run and its input asks to: running is standing only.
     pub run: bool,
+    /// Its input holds `aiming`: for a pack's graph with a gait of its own for it
+    /// (`crate::locomotion`). The weapon's raise is the hold's ([`crate::hold`]).
+    pub aiming: bool,
     /// Where the character sits ([`crate::seated`]): in no seat, or in a seat, the driver's
     /// or another. A seated body takes the stance pose and sits; it plays no locomotion clip.
     pub seat: crate::seated::Seat,
@@ -249,6 +252,7 @@ impl Default for Motion {
             turn_rate_deg: 0.0,
             grounded: true,
             run: false,
+            aiming: false,
             seat: crate::seated::Seat::None,
         }
     }
@@ -290,6 +294,7 @@ impl Motion {
             turn_rate_deg: finite_or_zero(self.turn_rate_deg),
             grounded: self.grounded,
             run: self.run,
+            aiming: self.aiming,
             seat: self.seat,
         }
     }
@@ -1961,6 +1966,7 @@ mod tests {
             turn_rate_deg: f32::NEG_INFINITY,
             grounded: false,
             run: true,
+            aiming: false,
             seat: crate::seated::Seat::None,
         };
         assert_eq!(
@@ -1978,6 +1984,7 @@ mod tests {
                 turn_rate_deg: 0.0,
                 grounded: false,
                 run: true,
+                aiming: false,
                 seat: crate::seated::Seat::None,
             }
         );

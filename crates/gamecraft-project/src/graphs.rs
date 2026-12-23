@@ -167,7 +167,8 @@ mod tests {
                 "turn_rate_deg",
                 "upright",
                 "grounded",
-                "run"
+                "run",
+                "aiming"
             ]
         );
         let report = machine.check().expect("valid");

@@ -2,7 +2,7 @@
   "gamecraft_graph": 1,
   "id": "locomotion",
   "name": "Locomotion",
-  "summary": "A character's locomotion: which clip plays for how the simulation has its body move. The host feeds the parameters from the simulation each frame (speed_mps, move_dir_deg, turn_rate_deg, upright, grounded, run); every state plays a clip family with the eight-direction variants a file holds, and the clips the file lacks are stood in for along the state's chain. A pack replaces this machine by giving graphs/locomotion.json with the same id and its own states and transitions.",
+  "summary": "A character's locomotion: which clip plays for how the simulation has its body move. The host feeds the parameters from the simulation each frame (speed_mps, move_dir_deg, turn_rate_deg, upright, grounded, run, aiming); every state plays a clip family with the eight-direction variants a file holds, and the clips the file lacks are stood in for along the state's chain. A pack replaces this machine by giving graphs/locomotion.json with the same id and its own states and transitions.",
   "fade_s": 0.2,
   "start": "idle",
   "parameters": [
@@ -44,6 +44,12 @@
       "kind": "bool",
       "default": false,
       "doc": "Whether the input asks to run (and the simulation lets a standing body)."
+    },
+    {
+      "name": "aiming",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether the input holds `aiming`, whatever is in the hands. The engine's own states do not use it: a pack that has an aimed gait adds its states and conditions on it."
     }
   ],
   "states": [

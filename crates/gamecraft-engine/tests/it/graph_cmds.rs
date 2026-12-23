@@ -67,7 +67,7 @@ fn the_graphs_there_are_are_listed() {
     assert_eq!(graphs[0]["pack"], Value::Null);
     assert_eq!(graphs[0]["states"], 11);
     assert_eq!(graphs[0]["transitions"], 13);
-    assert_eq!(graphs[0]["parameters"], 6);
+    assert_eq!(graphs[0]["parameters"], 7);
     assert_eq!(graphs[0]["behaviour"], false, "clips are not doings");
     assert!(graphs[0]["summary"].as_str().is_some_and(|t| !t.is_empty()));
     assert_eq!(graphs[1]["id"], "behaviour");
