@@ -72,6 +72,17 @@ pub struct ButtonLook {
     /// The words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<Color>,
+    /// The words under the pointer (2026-12-23): dark ones on a light `hover`. `None`: as at
+    /// rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_hover: Option<Color>,
+    /// The words of the row the keys or the pad have selected. `None`: as at rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_selected: Option<Color>,
+    /// The fill of the row the keys or the pad have selected, within its ring. `None`: as at
+    /// rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_fill: Option<Color>,
     /// The words of a disabled button.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_disabled: Option<Color>,
@@ -94,6 +105,9 @@ impl ButtonLook {
             disabled: self.disabled.or(base.disabled),
             edge: self.edge.or(base.edge),
             text: self.text.or(base.text),
+            text_hover: self.text_hover.or(base.text_hover),
+            text_selected: self.text_selected.or(base.text_selected),
+            selected_fill: self.selected_fill.or(base.selected_fill),
             text_disabled: self.text_disabled.or(base.text_disabled),
             radius: self.radius.or(base.radius),
             edge_width: self.edge_width.or(base.edge_width),
@@ -167,6 +181,18 @@ pub struct Style {
     /// size).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_size: Option<f64>,
+    /// The fill of the confirm dialog's card (2026-12-23); `None`: the panel's, made opaque,
+    /// for a question must be read over the rows it lies on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm_panel: Option<Color>,
+    /// The fill of a notice; `None`: the panel's, made opaque.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice_panel: Option<Color>,
+    /// Whether a slider and a `choice` of one row are drawn as one row with their name at the
+    /// left and their value at the right (2026-12-23); `None`: not, the name is a band over
+    /// the value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_rows: Option<bool>,
     /// The selected row's ring, in pixels at 720 lines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus_width: Option<f64>,
@@ -241,6 +267,9 @@ impl Style {
             title_align: self.title_align.or(base.title_align),
             title_size: self.title_size.or(base.title_size),
             text_size: self.text_size.or(base.text_size),
+            confirm_panel: self.confirm_panel.or(base.confirm_panel),
+            notice_panel: self.notice_panel.or(base.notice_panel),
+            value_rows: self.value_rows.or(base.value_rows),
             focus_width: self.focus_width.or(base.focus_width),
             button: self.button.over(&base.button),
             looks,
@@ -258,6 +287,17 @@ impl Style {
             Some(named) => named.over(&self.button),
             None => self.button.clone(),
         }
+    }
+
+    /// The fill of a card or a notice that lies over a menu: `own`, else the panel's colour
+    /// made opaque, so its words are read over what is under them. `None`: the engine's panel
+    /// (the style gives none, or one that is not there at all).
+    pub fn opaque_panel(&self, own: Option<Color>) -> Option<Color> {
+        own.or_else(|| {
+            self.panel
+                .filter(|[_, _, _, a]| *a > 0.0)
+                .map(|[r, g, b, _]| [r, g, b, 1.0])
+        })
     }
 
     /// The pack's sound event the menu's event `cue` plays: the style's, else `ui.<cue>`.
@@ -380,9 +420,15 @@ pub const STYLE_FIELDS: [&str; 21] = [
     "sounds",
 ];
 /// The rest of a style object's fields.
-const MORE_FIELDS: [&str; 2] = ["fade_s", "notice_s"];
+const MORE_FIELDS: [&str; 5] = [
+    "confirm_panel",
+    "notice_panel",
+    "value_rows",
+    "fade_s",
+    "notice_s",
+];
 /// The fields of a button look.
-pub const LOOK_FIELDS: [&str; 10] = [
+pub const LOOK_FIELDS: [&str; 13] = [
     "fill",
     "hover",
     "pressed",
@@ -391,6 +437,9 @@ pub const LOOK_FIELDS: [&str; 10] = [
     "edge",
     "text",
     "text_disabled",
+    "text_hover",
+    "text_selected",
+    "selected_fill",
     "radius",
     "edge_width",
 ];
@@ -503,6 +552,9 @@ fn read_look(
             "edge" => colour(&mut look.edge, problem),
             "text" => colour(&mut look.text, problem),
             "text_disabled" => colour(&mut look.text_disabled, problem),
+            "text_hover" => colour(&mut look.text_hover, problem),
+            "text_selected" => colour(&mut look.text_selected, problem),
+            "selected_fill" => colour(&mut look.selected_fill, problem),
             "radius" => match number_in(value, 0.0, 4.0) {
                 Ok(n) => look.radius = Some(n),
                 Err(why) => problem(path, why),
@@ -543,6 +595,15 @@ fn read_style(map: &Map<String, Value>, out: &mut Style, problem: &mut dyn FnMut
             "panel" => colour(&mut out.panel),
             "panel_edge" => colour(&mut out.panel_edge),
             "backdrop" => colour(&mut out.backdrop),
+            "confirm_panel" => colour(&mut out.confirm_panel),
+            "notice_panel" => colour(&mut out.notice_panel),
+            "value_rows" => match value.as_bool() {
+                Some(on) => out.value_rows = Some(on),
+                None => problem(
+                    key.to_string(),
+                    format!("must be true or false, got {}", short(value)),
+                ),
+            },
             "extends" => match value.as_str() {
                 Some(id) if is_plain_name(id) => out.extends = Some(id.to_string()),
                 _ => problem(

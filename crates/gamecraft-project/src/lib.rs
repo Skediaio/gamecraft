@@ -158,6 +158,7 @@ pub use model::{
 };
 pub use pack::{
     MAX_LAYERS, PREFAB_FILE_FORMAT, PREFAB_KEY, PREFAB_VERSION, PackSource, check_layer_file,
+    languages_of, menus_of,
 };
 pub use palette::{CONTRAST_MIN, Chrome, Kind, MACHADO, Palette, Role, contrast, simulate};
 pub use paths::{

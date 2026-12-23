@@ -16,7 +16,7 @@
 use crate::controls::{ActionMap, Binding, Listed, Owner, Source};
 use crate::session::Session;
 use gamecraft_project::menu::{
-    ActionRow, Catalog, Kind, MixRow, Notice, Outcome, ProfileRow, SaveRow, Target, Values,
+    ActionRow, Catalog, Kind, MixRow, Notice, Outcome, ProfileRow, SaveRow, TabTo, Target, Values,
 };
 use gamecraft_world::{CameraLook, Condition, WorldCamera};
 use serde_json::{Value, json};
@@ -60,6 +60,9 @@ pub(crate) struct OpenMenu {
     pub(crate) selected: Option<Target>,
     /// The row under the pointer, as the window last said.
     pub(crate) hover: Option<Target>,
+    /// The row a person is on: the last one selected or under the pointer, whichever came
+    /// last. Its help is the one shown.
+    pub(crate) attention: Option<Target>,
     /// The row whose operation waits to run, with that operation (`ui.act` with `defer`).
     pub(crate) busy: Option<(Target, Value)>,
     /// The row whose confirm dialog is open, with the operation its yes runs.
@@ -95,6 +98,22 @@ impl Session {
             menu.focus = None;
         }
         self.menus = catalog;
+        // The open menu may have another file, or none: at a screen it still has, else at its
+        // first; a menu that is gone closes.
+        if let Some(open) = self.ui.menu.as_mut() {
+            match self.menus.get(&open.id).map(|entry| &entry.menu) {
+                Some(menu) if menu.screen(Some(&open.screen)).is_some() => {}
+                Some(menu) if menu.screen(None).is_some() => {
+                    let first = menu.screen(None).map(|s| s.id.clone()).unwrap_or_default();
+                    *open = OpenMenu {
+                        id: open.id.clone(),
+                        screen: first,
+                        ..OpenMenu::default()
+                    };
+                }
+                _ => self.ui.menu = None,
+            }
+        }
     }
 
     /// Hands over the saved games of the host's slots, newest first, for the `saves` items of
@@ -136,9 +155,12 @@ impl Session {
             ));
         };
         let shown = screen.id.clone();
+        let menus = &entry.menu;
         if push
             && let Some(now) = &self.ui.menu
             && (now.id != menu || now.screen != screen.id)
+            // From tab to tab is no step of `back`, whoever asks for it.
+            && !(now.id == menu && menus.is_tab(&now.screen) && menus.is_tab(&screen.id))
             && self.ui.menu_stack.len() < MAX_MENU_STACK
         {
             self.ui
@@ -155,9 +177,76 @@ impl Session {
         Ok(())
     }
 
+    /// The place of the open menu's stack `back` returns to: the last menu replaced; from a
+    /// tab, the last of another menu, for the tabs are left as one (2026-12-23).
+    fn back_at(&self) -> Option<usize> {
+        let on_a_tab = self.open_tab().is_some();
+        let open = self.ui.menu.as_ref().map(|m| m.id.as_str());
+        self.ui
+            .menu_stack
+            .iter()
+            .rposition(|(menu, _)| !on_a_tab || Some(menu.as_str()) != open)
+    }
+
+    /// The open menu's file and the place of the open screen among its tabs; `None` when no
+    /// menu is open or its screen is no tab.
+    fn open_tab(&self) -> Option<(std::sync::Arc<gamecraft_project::menu::Menu>, usize)> {
+        let open = self.ui.menu.as_ref()?;
+        let menu = self.menus.get(&open.id)?.menu.clone();
+        let at = menu
+            .tab_screens()
+            .iter()
+            .position(|s| s.id == open.screen)?;
+        Some((menu, at))
+    }
+
+    /// Whether the open screen is one of its menu's tabs.
+    pub fn menu_on_tab(&self) -> bool {
+        self.open_tab().is_some()
+    }
+
+    /// Opens another tab of the open menu (`ui.act` with `tab`): no step of `back`. The row
+    /// the keys had selected gives way to none (a host selects the first of the new tab).
+    /// The error names the tabs there are.
+    pub fn menu_tab(&mut self, to: &TabTo) -> Result<(), String> {
+        let Some((menu, at)) = self.open_tab() else {
+            return Err(match self.open_menu() {
+                Some((menu, screen)) => {
+                    format!("the screen {screen} of the menu {menu} has no tabs")
+                }
+                None => "no menu is open: ui.open one first".to_string(),
+            });
+        };
+        let tabs = menu.tab_screens();
+        let n = tabs.len().max(1);
+        let next = match to {
+            TabTo::Next => tabs.get((at + 1) % n),
+            TabTo::Prev => tabs.get((at + n - 1) % n),
+            TabTo::Screen(id) => tabs.iter().find(|s| s.id == *id),
+        };
+        let Some(next) = next else {
+            let ids: Vec<&str> = tabs.iter().map(|s| s.id.as_str()).collect();
+            return Err(format!(
+                "`screen` is not a tab of the menu {}; its tabs are {}",
+                menu.id,
+                ids.join(", ")
+            ));
+        };
+        if tabs.get(at).is_some_and(|now| now.id == next.id) {
+            return Ok(());
+        }
+        let (menu, screen) = (menu.id.clone(), next.id.clone());
+        self.show_menu(&menu, Some(&screen), false)
+    }
+
     /// Back to the menu this one was opened from, at the screen it showed; closes it when
-    /// there was none (`ui.act` with `back`).
+    /// there was none (`ui.act` with `back`). From a tab it leaves the menu, whichever tabs
+    /// were looked at.
     pub fn menu_back(&mut self) {
+        match self.back_at() {
+            Some(at) => self.ui.menu_stack.truncate(at + 1),
+            None => self.ui.menu_stack.clear(),
+        }
         while let Some((menu, screen)) = self.ui.menu_stack.pop() {
             if self.show_menu(&menu, Some(&screen), false).is_ok() {
                 return;
@@ -168,7 +257,7 @@ impl Session {
 
     /// Whether `back` returns to a menu this one was opened from (else it closes the menu).
     pub fn menu_can_go_back(&self) -> bool {
-        !self.ui.menu_stack.is_empty()
+        self.back_at().is_some()
     }
 
     /// The action whose key the menu waits for; `None` when no rebind is under way.
@@ -226,6 +315,7 @@ impl Session {
     /// Selects a row of the open menu (`None`: none), as the keys and the pad move it.
     pub fn menu_select(&mut self, target: Option<Target>) {
         if let Some(menu) = self.ui.menu.as_mut() {
+            menu.attention = target.clone().or_else(|| menu.hover.clone());
             menu.selected = target;
         }
     }
@@ -245,6 +335,7 @@ impl Session {
             return false;
         }
         let cue = target.is_some();
+        menu.attention = target.clone().or_else(|| menu.selected.clone());
         menu.hover = target;
         if cue {
             self.menu_cue("hover");
@@ -618,6 +709,8 @@ impl Session {
             focus: self.ui.menu.as_ref().and_then(|m| m.focus.clone()),
             selected: self.ui.menu.as_ref().and_then(|m| m.selected.clone()),
             hover: self.ui.menu.as_ref().and_then(|m| m.hover.clone()),
+            attention: self.ui.menu.as_ref().and_then(|m| m.attention.clone()),
+            file_problem: self.menus.shown_problem.clone(),
             busy: self
                 .ui
                 .menu
@@ -681,12 +774,44 @@ impl Session {
                 entry.menu.screen_ids().join(", ")
             ));
         };
+        Ok(self.view_of_menu(&entry.menu, &self.menus, screen, actions, adjust))
+    }
+
+    /// What every screen of `menu` shows at rest, with the styles of `catalog`: a menu of the
+    /// project or one a file is about to hold (`menu.check`).
+    pub fn menu_views(
+        &self,
+        menu: &gamecraft_project::menu::Menu,
+        catalog: &Catalog,
+        actions: Option<&[ActionRow]>,
+    ) -> Vec<gamecraft_project::menu::MenuView> {
+        menu.screens
+            .iter()
+            .map(|screen| {
+                self.view_of_menu(menu, catalog, screen, actions, &|values| {
+                    values.scroll = 0;
+                    values.refusal = None;
+                    values.confirm = None;
+                    values.file_problem = None;
+                })
+            })
+            .collect()
+    }
+
+    fn view_of_menu(
+        &self,
+        menu: &gamecraft_project::menu::Menu,
+        catalog: &Catalog,
+        screen: &gamecraft_project::menu::Screen,
+        actions: Option<&[ActionRow]>,
+        adjust: &dyn Fn(&mut Values),
+    ) -> gamecraft_project::menu::MenuView {
         let mut values = self.menu_values();
         if !self
             .ui
             .menu
             .as_ref()
-            .is_some_and(|m| m.id == menu && m.screen == screen.id)
+            .is_some_and(|m| m.id == menu.id && m.screen == screen.id)
         {
             values.rebinding = None;
             values.refusal = None;
@@ -696,25 +821,24 @@ impl Session {
             values.focus = None;
             values.selected = None;
             values.hover = None;
+            values.attention = None;
             values.busy = None;
             values.confirm = None;
             values.result = None;
         }
-        values.style = self.menus.style_of(menu, Some(&screen.id));
+        values.style = catalog.style_of(&menu.id, Some(&screen.id));
         adjust(&mut values);
         let texts = self.texts();
         // An item's `when` reads the world as a menu's `opens` does; one that does not hold
         // is not shown (a result's line for a win, or for a draw).
         let holds = |condition: &gamecraft_world::Condition| {
-            let what = format!("the {} menu's item's `when`", entry.menu.id);
+            let what = format!("the {} menu's item's `when`", menu.id);
             self.condition_holds(&what, condition).unwrap_or(false)
         };
-        let mut view = entry
-            .menu
-            .view_when(screen, &values, actions, &texts, &holds);
+        let mut view = menu.view_when(screen, &values, actions, &texts, &holds);
         view.texts = values.words.clone();
-        view.pause = entry.menu.pause;
-        Ok(view)
+        view.pause = menu.pause;
+        view
     }
 
     /// `ui.state`'s answer for the open menu: its view, and `open` false when none is.
@@ -739,7 +863,8 @@ impl Session {
     /// does not take (`docs/design/camera.md`, *Look*): a game's list is what the game uses
     /// (`docs/decisions.md`, 2026-12-05), and since 2026-12-06 the camera says whether the
     /// look is used, where a pack used to unbind it. `look_x` and `free_look` are left out
-    /// when the camera takes no heading, `look_y` when it takes no tilt.
+    /// when the camera takes no heading, `look_y` when it takes no tilt. The two actions of a
+    /// menu's tabs are left out while no menu of the project has any (2026-12-23).
     pub fn menu_rows(&self, map: &ActionMap) -> Vec<ActionRow> {
         let look = self
             .current_world()
@@ -748,6 +873,10 @@ impl Session {
             .as_ref()
             .map_or(CameraLook::Free, WorldCamera::look);
         let mut rows = action_rows(map, &|key, _| self.locale_text(key, &[]).0);
+        // The keys of the tabs are listed by a game that has a menu with tabs.
+        if !self.menus.has_tabs() {
+            rows.retain(|row| !crate::controls::is_menu_action(&row.id));
+        }
         if look != CameraLook::Free {
             rows.retain(|row| match row.id.as_str() {
                 "look_x" | "free_look" => look.takes_yaw(),

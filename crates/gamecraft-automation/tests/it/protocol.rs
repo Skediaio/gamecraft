@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const HOST_COMMANDS: [&str; 52] = [
+const HOST_COMMANDS: [&str; 53] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -43,6 +43,7 @@ const HOST_COMMANDS: [&str; 52] = [
     "journal.epoch",
     "journal.save",
     "map.list",
+    "menu.reload",
     "model.check",
     "net.host",
     "net.join",

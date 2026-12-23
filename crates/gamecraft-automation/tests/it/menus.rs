@@ -66,7 +66,8 @@ fn a_button_opens_another_menu_and_back_returns_to_the_one_it_replaced() {
     assert_eq!(answer["screen"], json!("settings"));
     assert_eq!(
         answer["actions"].as_array().unwrap().len(),
-        h.controls().listed().len()
+        // Every one but the keys of a menu's tabs, which no menu here has (2026-12-23).
+        h.controls().listed().len() - 2
     );
     assert_eq!(h.session().open_menu(), Some(("settings", "settings")));
     let e = err(&mut h, "ui.act", json!({"op": "open", "menu": "nope"}));
@@ -396,7 +397,8 @@ fn a_picture_of_any_menu_is_view_render_with_its_id() {
     assert_eq!(menu.view.rebinding, None, "closed: at rest");
     assert_eq!(
         menu.view.actions.as_ref().unwrap().len(),
-        h.controls().listed().len()
+        // Every one but the keys of a menu's tabs, which no menu here has (2026-12-23).
+        h.controls().listed().len() - 2
     );
     // Open with a rebind waiting: the picture of that menu shows it, another's does not.
     ok(&mut h, "ui.open", json!({"menu": "settings"}));

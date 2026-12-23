@@ -144,6 +144,8 @@
     "action.map": "Open or close the map screen (the pack's paper map)",
     "action.map_erase": "Erase the last line drawn or marker put on the map",
     "action.map_tool": "The map's next tool: none, the ruler, the protractor, the pencil, the marker",
+    "action.menu_tab_next": "In a menu with tabs: the next tab",
+    "action.menu_tab_prev": "In a menu with tabs: the tab before",
     "action.move_forward": "Walk forward",
     "action.move_right": "Strafe right",
     "action.mute": "Mute or unmute the sound",

@@ -144,6 +144,8 @@
     "action.map": "Het kaartscherm openen of sluiten (de papieren kaart van het pack)",
     "action.map_erase": "De laatste getekende lijn of geplaatste marker van de kaart wissen",
     "action.map_tool": "Het volgende gereedschap van de kaart: geen, de liniaal, de gradenboog, het potlood, de marker",
+    "action.menu_tab_next": "In een menu met tabbladen: het volgende tabblad",
+    "action.menu_tab_prev": "In een menu met tabbladen: het vorige tabblad",
     "action.move_forward": "Vooruit lopen",
     "action.move_right": "Naar rechts stappen",
     "action.mute": "Het geluid dempen of aan zetten",
