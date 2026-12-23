@@ -8,6 +8,27 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: A wheel is moved in its vehicle's own row, with everything under it
+
+Salvo's request 120 (the M1114's rims were not drawn) and what was left of its request 113.
+Decided by the orchestrator's agent (2026-12-23):
+
+- **One way to move a node.** A wheel, a hub and a mount's ring and cradle had items of their
+  own, each drawing the first node of its name in the file; the rest under the node was taken out
+  of the vehicle's row and drawn by nothing, or, for a mount, turned there by a second rule.
+  They are now posed in the row, as a clip poses a door: each part of the model goes with the
+  nearest node over it that the simulation moves. A wheel's levels of detail and distances are
+  its vehicle's. Chosen over an item per part under a wheel: that is one more draw for each part
+  and a second set of levels to keep in step.
+- **`stats.detail_scale`.** The levels of a vehicle were chosen and counted rightly: the far
+  pictures in question were taken through fields of 14 and 5 degrees, which keep the detail 4.7
+  and 13 times as far. The figures did not say so; now they do.
+- **A shot says whether the mount fired it** (`mount` in `sim.step`'s `shots`), so a host lights
+  its flash at the mount's muzzle in the first person. The first person's own tracers start at
+  the held weapon's muzzle, so the rounds of a mount are drawn where they fly instead.
+- **A flash is turned and sized by its shot's tick**, 0.85 to 1.1 of its width: bounded, so that
+  a small flash stays one and the image's tongues never reach the quad's corners.
+
 ### 2026-12-22: A seat's mount is the weapon of the one in it, whatever he holds; the ring turns about its own axis
 
 Salvo's requests 110 to 113 (the M1114's ring mount): a gunner with a weapon in his hands fired
