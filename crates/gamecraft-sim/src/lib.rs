@@ -323,6 +323,7 @@ pub mod teams;
 pub mod thing_cells;
 pub mod throw;
 pub mod tools;
+pub mod tracks;
 mod transfer;
 pub mod treat;
 pub mod vault;
@@ -11613,6 +11614,7 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
                 )
             })
             .collect(),
+        tracks: vehicle.tracks.clone(),
     }
 }
 

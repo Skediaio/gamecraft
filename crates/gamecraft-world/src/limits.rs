@@ -1358,6 +1358,52 @@ pub const STEER_DAMPING_DEFAULT_NM_S: f64 = 200.0;
 pub const STEER_DAMPING_MIN_NM_S: f64 = 0.0;
 /// Largest damping of a steering, the same units.
 pub const STEER_DAMPING_MAX_NM_S: f64 = 1.0e5;
+/// The length of a band on the ground, metres, when a `tracks` block gives none: a band of
+/// a twenty-tonne machine (`docs/design/vehicle-dynamics.md`, *Tracks*).
+pub const TRACK_LENGTH_DEFAULT_M: f64 = 4.0;
+/// Least length of a band, metres.
+pub const TRACK_LENGTH_MIN_M: f64 = 0.2;
+/// Largest length of a band, metres.
+pub const TRACK_LENGTH_MAX_M: f64 = 20.0;
+/// The width of a band, metres, when its block gives none.
+pub const TRACK_WIDTH_DEFAULT_M: f64 = 0.4;
+/// Least width of a band, metres.
+pub const TRACK_WIDTH_MIN_M: f64 = 0.05;
+/// Largest width of a band, metres.
+pub const TRACK_WIDTH_MAX_M: f64 = 2.0;
+/// The radius of the sprocket a band runs on, metres, when its block gives none: the band's
+/// speed over the ground is the sprocket's turn times it.
+pub const TRACK_SPROCKET_RADIUS_DEFAULT_M: f64 = 0.25;
+/// Least radius of a sprocket, metres.
+pub const TRACK_SPROCKET_RADIUS_MIN_M: f64 = 0.02;
+/// Largest radius of a sprocket, metres.
+pub const TRACK_SPROCKET_RADIUS_MAX_M: f64 = 2.0;
+/// The peak friction of a band on the ground, as a share of its load, when its block gives
+/// none: between a steel shoe and a rubber pad on firm ground, an estimate within what the
+/// literature gives for tracks (Wong, *Theory of Ground Vehicles*, 2008, chapter 6).
+pub const TRACK_PEAK_FRICTION_DEFAULT: f64 = 0.8;
+/// Least peak friction of a band.
+pub const TRACK_PEAK_FRICTION_MIN: f64 = 0.01;
+/// Largest peak friction of a band.
+pub const TRACK_PEAK_FRICTION_MAX: f64 = 5.0;
+/// How far a band must slide over the ground before its grip is whole, metres, when its
+/// block gives none: the shear displacement of the terramechanics at full strength, a few
+/// millimetres on firm ground (the band's own give and the grousers' bite), where a soil
+/// shears over centimetres. A band this stiff holds half its turning moment within a tenth
+/// of a degree.
+pub const TRACK_SHEAR_DEFAULT_M: f64 = 0.002;
+/// Least shear displacement of a band, metres.
+pub const TRACK_SHEAR_MIN_M: f64 = 0.0001;
+/// Largest shear displacement of a band, metres.
+pub const TRACK_SHEAR_MAX_M: f64 = 0.05;
+/// How far a band rolls before its shear follows a new slip, metres, when its block gives
+/// none: with the shear displacement above it is Wong's thrust-slip curve of a band on a
+/// firm loam (the soil's shear deformation parameter, 2.8 cm over a 4.2 m band).
+pub const TRACK_RELAXATION_LENGTH_DEFAULT_M: f64 = 0.3;
+/// Least relaxation length of a band, metres.
+pub const TRACK_RELAXATION_LENGTH_MIN_M: f64 = 0.01;
+/// Largest relaxation length of a band, metres.
+pub const TRACK_RELAXATION_LENGTH_MAX_M: f64 = 5.0;
 /// Most points an engine's torque curve has (`docs/design/vehicle-dynamics.md`, *Step 3*).
 pub const ENGINE_CURVE_POINTS_MAX: usize = 32;
 /// Least engine speed a torque curve names, rpm.

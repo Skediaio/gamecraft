@@ -1625,6 +1625,9 @@ pub struct VehicleSpec {
     /// Its hit zones, in the order the document lists them ([`crate::vehicle_damage`]): what
     /// each is for and its health whole. Empty: the vehicle is a wall to a round, as before.
     pub zones: Vec<ZoneCard>,
+    /// Its tracks, when the component has a `tracks` block ([`crate::tracks`]): the two bands
+    /// and the road wheels they bind. `None`: a vehicle on wheels.
+    pub tracks: Option<gamecraft_world::Tracks>,
 }
 
 /// The drivetrain as the simulation hands it over ([`VehicleSpec::drivetrain`]).
@@ -1958,6 +1961,10 @@ pub struct VehicleState {
     pub steer_deg: f64,
     /// Its wheels, in the order the document lists them.
     pub wheels: Vec<WheelState>,
+    /// Its bands, left then right, when the component has a `tracks` block
+    /// ([`crate::tracks`]): each one's sprocket speed, slip, load, sinkage and pressure; empty
+    /// on wheels.
+    pub bands: Vec<crate::vehicle_dynamics::BandTick>,
     /// Its drivetrain, when the component has a `drivetrain` block: the engine, the clutch
     /// and the gear as the last step left them.
     pub drivetrain: Option<DrivetrainStateRead>,
@@ -2070,6 +2077,9 @@ impl Vehicle {
         } else {
             0.0
         };
+        // The same, for the steering of a tracked vehicle below (the closure `share` hides
+        // it).
+        let turning = share;
         let asked = share * self.spec.max_steer;
         self.released = false;
         let angle = match self.spec.steering {
@@ -2100,6 +2110,67 @@ impl Vehicle {
         let share = |force: f64, over: usize| {
             if over == 0 { 0.0 } else { force / over as f64 }
         };
+        // What the engine's force is shared over at each wheel, what share of it a band
+        // takes, and what the steering brakes. A tracked vehicle steers by its bands, by a
+        // speed difference between the two (skid steering): the engine's force goes over the
+        // driven bands and each band's driven road wheels, and the steering takes the inner
+        // band's share down (the left turning left, the right turning right): `1 - 2 x |steer|`
+        // of it, so that at half a steer the inner band is undriven and from there it is
+        // driven backwards, until at a full steer the two bands counter-rotate and the vehicle
+        // pivots about its centre, as a tank or a skid-steer loader does. With a `drivetrain`
+        // block the engine's torque is the drivetrain's to share, and the steering holds the
+        // inner band with the service brake instead, by the steer's share: a steering brake.
+        let mut drive_over: Vec<usize> = vec![driven; wheels];
+        let mut drive_cut: Vec<f64> = vec![1.0; wheels];
+        let mut steering_brake: Vec<f64> = vec![0.0; wheels];
+        if !self.model.bands.is_empty() {
+            let driven_bands = self
+                .model
+                .bands
+                .iter()
+                .filter(|band| {
+                    band.stations.iter().any(|station| {
+                        self.spec
+                            .wheels
+                            .get(*station)
+                            .is_some_and(|wheel| wheel.drive)
+                    })
+                })
+                .count();
+            for band in &self.model.bands {
+                let inner = turning != 0.0 && (band.name == "left") == (turning > 0.0);
+                let driven_here = band
+                    .stations
+                    .iter()
+                    .filter(|station| {
+                        self.spec
+                            .wheels
+                            .get(**station)
+                            .is_some_and(|wheel| wheel.drive)
+                    })
+                    .count();
+                for station in &band.stations {
+                    let (Some(over), Some(cut), Some(brake)) = (
+                        drive_over.get_mut(*station),
+                        drive_cut.get_mut(*station),
+                        steering_brake.get_mut(*station),
+                    ) else {
+                        continue;
+                    };
+                    *over = driven_bands.saturating_mul(driven_here);
+                    *cut = if inner {
+                        1.0 - 2.0 * turning.abs()
+                    } else {
+                        1.0
+                    };
+                    *brake = if inner && self.spec.drivetrain.is_some() {
+                        turning.abs()
+                    } else {
+                        0.0
+                    };
+                }
+            }
+        }
         // The wheels furthest back, where a handbrake acts without a `brakes` block.
         let zs: Vec<f64> = self
             .spec
@@ -2143,10 +2214,23 @@ impl Vehicle {
             .zip(self.steer.iter_mut())
             .zip(self.asked.iter_mut());
         for (((index, spec), steer), asked) in zipped {
-            *steer = if spec.steer { angle } else { 0.0 };
+            // A band's road wheel steers for no one: its band is laid straight.
+            let on_band = self
+                .model
+                .wheels
+                .get(index)
+                .is_some_and(|wheel| wheel.band.is_some());
+            *steer = if spec.steer && !on_band { angle } else { 0.0 };
             asked.steer = *steer;
+            let held = steering_brake.get(index).copied().unwrap_or(0.0);
             asked.drive_force_n = if spec.drive && self.spec.drivetrain.is_none() {
-                input.throttle * power * share(self.spec.engine_force_n, driven)
+                input.throttle
+                    * power
+                    * share(
+                        self.spec.engine_force_n,
+                        drive_over.get(index).copied().unwrap_or(driven),
+                    )
+                    * drive_cut.get(index).copied().unwrap_or(1.0)
             } else {
                 0.0
             };
@@ -2159,6 +2243,9 @@ impl Vehicle {
                     asked.brake_force_n = 0.0;
                     asked.brake_torque_nm =
                         input.brake * brake_at.get(index).copied().unwrap_or(0.0);
+                    if held > 0.0 {
+                        asked.brake_torque_nm += held * brake_at.get(index).copied().unwrap_or(0.0);
+                    }
                     if handbrake_block {
                         asked.brake_torque_nm +=
                             input.handbrake * brakes.handbrake_torque_nm_or_default();
@@ -2167,6 +2254,9 @@ impl Vehicle {
                 None => {
                     asked.brake_torque_nm = 0.0;
                     asked.brake_force_n = input.brake * share(self.spec.brake_force_n, wheels);
+                    if held > 0.0 {
+                        asked.brake_force_n += held * share(self.spec.brake_force_n, wheels);
+                    }
                     if handbrake && rearmost > 0 {
                         asked.brake_force_n +=
                             input.handbrake * share(self.spec.brake_force_n, rearmost);
@@ -7236,6 +7326,12 @@ impl Physics {
                 .and_then(|index| vehicle.steer.get(index).copied())
                 .map_or(0.0, rad_to_deg),
             wheels,
+            bands: vehicle
+                .model
+                .bands
+                .iter()
+                .map(|band| band.read(&vehicle.ticks))
+                .collect(),
             drivetrain,
             mounts: Vec::new(),
             load_n: vehicle.resting.force,

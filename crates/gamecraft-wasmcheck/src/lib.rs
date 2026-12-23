@@ -138,6 +138,13 @@
 //! moment brings the plain car's back towards straight, then both brake to a standstill. The hash every second and
 //! after each command, then the headings, the steerings, the speeds and the problems. So the
 //! steering's own step and the slide of a locked contact are the same on every target.
+//! The tracked machine (`tracked-turn`, 2026-12-22): thirty tonnes on two bands of five road
+//! wheels each pivots from rest, the bands counter-driven, brakes, drives straight, turns
+//! at half a steer and brakes. The hash every second and after each command, then the
+//! heading after the pivot, the speed and both sprockets after the straight run, the heading
+//! turned at half a steer, the speed at the end and the problems. So the bands' shear, wound
+//! and renewed per station, and the engine's split between the two bands are the same on
+//! every target.
 //!
 //! The surface that dries (`surface-dries`, 2026-12-09): a car on asphalt in a world whose
 //! ground wets in five seconds and dries in ten. The rain comes on, and the car is stopped
@@ -684,6 +691,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "save-site",
         run: save_site::scenario,
+    },
+    Scenario {
+        name: "tracked-turn",
+        run: scenarios::tracked_turn,
     },
 ];
 

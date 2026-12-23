@@ -4,13 +4,14 @@
 
 use crate::limits::{
     MAX_TEXT_CHARS, SEAT_ROLE_MAX_CHARS, STEER_DAMPING_DEFAULT_NM_S, STEER_HALF_RATE_DEFAULT_MPS,
-    STEER_INERTIA_DEFAULT_KG_M2, TYRE_DAMPING_DEFAULT_N_S_PER_M, TYRE_PRESSURE_DEFAULT_KPA,
+    STEER_INERTIA_DEFAULT_KG_M2, TRACK_LENGTH_DEFAULT_M, TRACK_SPROCKET_RADIUS_DEFAULT_M,
+    TRACK_WIDTH_DEFAULT_M, TYRE_DAMPING_DEFAULT_N_S_PER_M, TYRE_PRESSURE_DEFAULT_KPA,
     TYRE_SIDEWALL_DEFAULT_M, TYRE_WIDTH_DEFAULT_M, VEHICLE_SEATS_MAX, VEHICLE_WHEELS_MAX,
     WHEEL_BUMP_STOP_DEFAULT_M, WHEEL_MASS_DEFAULT_KG, WHEEL_RADIUS_DEFAULT_M,
 };
 use crate::{
-    AntiRollBar, Body, Component, EntityDraft, EntityId, SEAT_HIPS_SHARE, Seat, SeatPosture, Shape,
-    Steering, Vehicle, Wheel, World, WorldCamera,
+    AntiRollBar, Band, Body, Component, EntityDraft, EntityId, SEAT_HIPS_SHARE, Seat, SeatPosture,
+    Shape, Steering, Tracks, Vehicle, Wheel, World, WorldCamera,
 };
 
 fn shape() -> Component {
@@ -1186,4 +1187,210 @@ fn a_tyre_s_pneumatic_trail_and_the_steering_s_inertia_and_damping_are_written_o
         let e = refused(&w, car_id, change);
         assert!(e.contains(needle) && e.contains(expected), "{needle}: {e}");
     }
+}
+
+/// A tracked vehicle: five road wheels a side, the left band's wheels 0 to 4 and the right
+/// band's 5 to 9, all of them tyre-less rays on struts.
+fn tracked() -> Vehicle {
+    let mut wheels = Vec::new();
+    for x in [-1.25, 1.25] {
+        for z in [-1.68, -0.84, 0.0, 0.84, 1.68] {
+            wheels.push(Wheel::at([x, 0.0, z]));
+        }
+    }
+    let band = |first: usize| Band {
+        wheels: (first..first + 5).collect(),
+        ..Band::default()
+    };
+    Vehicle {
+        tracks: Some(Tracks {
+            left: band(0),
+            right: band(5),
+        }),
+        ..Vehicle::on(wheels)
+    }
+}
+
+#[test]
+fn the_tracks_block_is_written_only_where_given_and_read_back() {
+    // A vehicle without the block writes no `tracks`; one with it writes each band's road
+    // wheels and, where they are not the default, its length, width and sprocket; the grip
+    // numbers only where given.
+    let (w, car_id, _) = world_with_car();
+    let as_was = w.entity(car_id).unwrap().vehicle().cloned().unwrap();
+    let text = serde_json::to_string(&Component::Vehicle(as_was)).unwrap();
+    assert!(!text.contains("tracks"), "{text}");
+    let given = tracked();
+    let text = serde_json::to_string(&given).unwrap();
+    assert!(
+        text.contains(r#""tracks":{"left":{"wheels":[0,1,2,3,4]},"right":{"wheels":[5,6,7,8,9]}}"#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<Vehicle>(&text).unwrap(), given);
+    // Left out, the numbers are the defaults, as given explicitly.
+    let mut explicit = tracked();
+    explicit.tracks = Some(Tracks {
+        left: Band {
+            length_m: TRACK_LENGTH_DEFAULT_M,
+            width_m: TRACK_WIDTH_DEFAULT_M,
+            sprocket_radius_m: TRACK_SPROCKET_RADIUS_DEFAULT_M,
+            peak_friction: None,
+            shear_m: None,
+            relaxation_length_m: None,
+            wheels: (0..5).collect(),
+        },
+        right: Band {
+            length_m: TRACK_LENGTH_DEFAULT_M,
+            width_m: TRACK_WIDTH_DEFAULT_M,
+            sprocket_radius_m: TRACK_SPROCKET_RADIUS_DEFAULT_M,
+            peak_friction: None,
+            shear_m: None,
+            relaxation_length_m: None,
+            wheels: (5..10).collect(),
+        },
+    });
+    let text = serde_json::to_string(&explicit).unwrap();
+    assert!(
+        text.contains(r#""tracks":{"left":{"wheels":[0,1,2,3,4]},"right":{"wheels":[5,6,7,8,9]}}"#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<Vehicle>(&text).unwrap(), explicit);
+    // Given: written, and round-tripped.
+    let mut tuned = tracked();
+    tuned.tracks = Some(Tracks {
+        left: Band {
+            length_m: 3.6,
+            width_m: 0.6,
+            sprocket_radius_m: 0.32,
+            peak_friction: Some(0.7),
+            shear_m: Some(0.003),
+            relaxation_length_m: Some(0.25),
+            wheels: (0..5).collect(),
+        },
+        right: Band::default(),
+    });
+    let text = serde_json::to_string(&tuned).unwrap();
+    assert!(
+        text.contains(
+            r#""left":{"wheels":[0,1,2,3,4],"length_m":3.6,"width_m":0.6,"sprocket_radius_m":0.32,"peak_friction":0.7,"shear_m":0.003,"relaxation_length_m":0.25}"#
+        ),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<Vehicle>(&text).unwrap(), tuned);
+}
+
+#[test]
+fn the_tracks_block_is_checked_by_name_with_the_nearest_valid_value() {
+    // Each number in its range; a band has road wheels that are there, each on one band
+    // only, and a road wheel carries no tyre of its own.
+    let (w, car_id, _) = world_with_car();
+    // The left band on wheels 0 and 1, the right on 2 and 3, unless a case says else.
+    let left = |change: fn(&mut Band)| -> Band {
+        let mut band = Band {
+            wheels: vec![0, 1],
+            ..Band::default()
+        };
+        change(&mut band);
+        band
+    };
+    let right = |change: fn(&mut Band)| -> Band {
+        let mut band = Band {
+            wheels: vec![2, 3],
+            ..Band::default()
+        };
+        change(&mut band);
+        band
+    };
+    let bare = |wheels: &[usize]| -> Band {
+        Band {
+            wheels: wheels.to_vec(),
+            ..Band::default()
+        }
+    };
+    let both = |left: Band, right: Band| Some(Tracks { left, right });
+    for (needle, expected, tracks) in [
+        (
+            "vehicle.tracks.left.length_m",
+            "from 0.2 to 20",
+            both(left(|t| t.length_m = 0.1), right(|_| {})),
+        ),
+        (
+            "vehicle.tracks.left.width_m",
+            "from 0.05 to 2",
+            both(left(|t| t.width_m = 3.0), right(|_| {})),
+        ),
+        (
+            "vehicle.tracks.right.sprocket_radius_m",
+            "from 0.02 to 2",
+            both(left(|_| {}), right(|t| t.sprocket_radius_m = 0.0)),
+        ),
+        (
+            "vehicle.tracks.left.peak_friction",
+            "from 0.01 to 5",
+            both(left(|t| t.peak_friction = Some(6.0)), right(|_| {})),
+        ),
+        (
+            "vehicle.tracks.left.shear_m",
+            "from 0.0001 to 0.05",
+            both(left(|t| t.shear_m = Some(0.0)), right(|_| {})),
+        ),
+        (
+            "vehicle.tracks.left.relaxation_length_m",
+            "from 0.01 to 5",
+            both(left(|t| t.relaxation_length_m = Some(0.001)), right(|_| {})),
+        ),
+        (
+            "vehicle.tracks.left.wheels",
+            "at least one road wheel",
+            both(bare(&[]), right(|_| {})),
+        ),
+        (
+            "vehicle.tracks.right.wheels[2]",
+            "below the vehicle's 4 wheels",
+            both(left(|_| {}), bare(&[2, 3, 4])),
+        ),
+        (
+            "vehicle.tracks.left.wheels[2]",
+            "twice",
+            both(bare(&[0, 1, 1]), right(|_| {})),
+        ),
+        (
+            "vehicle.tracks.right.wheels[2]",
+            "tracks.left",
+            both(bare(&[0, 1]), bare(&[2, 3, 0])),
+        ),
+    ] {
+        let e = refused(&w, car_id, |vehicle| vehicle.tracks = tracks.clone());
+        assert!(e.contains(needle) && e.contains(expected), "{needle}: {e}");
+    }
+    // A road wheel with a tyre of its own: refused, naming the wheel.
+    let mut tyred = tracked();
+    if let Some(wheel) = tyred.wheels.get_mut(2) {
+        wheel.tyre_pressure_kpa = Some(220.0);
+    }
+    let mut w2 = w.clone();
+    w2.entity_mut(car_id)
+        .unwrap()
+        .set_component(Component::Vehicle(tyred));
+    let e = w2.validate().unwrap_err().to_string();
+    assert!(
+        e.contains("vehicle.wheels[2].tyre_pressure_kpa") && e.contains("road wheel"),
+        "{e}"
+    );
+    // A band with an unknown field or of the wrong shape is refused.
+    for text in [
+        r#"{"wheels":[0,1,2,3],"grip":1}"#,
+        r#"{"wheels":"all"}"#,
+        r#"{"length_m":4.0}"#,
+    ] {
+        let full = format!(r#"{{"wheels":{text}}}"#);
+        let e = serde_json::from_str::<Tracks>(&full)
+            .unwrap_err()
+            .to_string();
+        assert!(!e.is_empty());
+    }
+    let e = serde_json::from_str::<Tracks>(r#"{"left":{"wheels":[0]},"middle":{"wheels":[1]}}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("middle"), "{e}");
 }

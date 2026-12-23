@@ -202,6 +202,9 @@ pub mod vehicle;
 pub mod vehicle_nodes;
 /// The `sound` block of the `vehicle` component (`docs/design/sound.md`, *Engines*).
 pub mod vehicle_sound;
+/// The `tracks` block of the `vehicle` component (`docs/design/vehicle-dynamics.md`,
+/// *Tracks*).
+pub mod vehicle_tracks;
 mod view;
 pub mod water;
 mod world;
@@ -398,6 +401,7 @@ pub use vehicle::{
     VehicleZone, Wheel, ZoneBox, seated_eye_rise,
 };
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
+pub use vehicle_tracks::{Band, Tracks};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{
     UnderWater, WATER_SIGHT_HALVINGS, WATER_SIGHT_STATION_M, WATER_SIGHT_STATIONS_MAX, Water,

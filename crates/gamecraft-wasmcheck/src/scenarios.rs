@@ -11,11 +11,12 @@ use gamecraft_world::joint::{Distance, Fixed, Revolute, RotaryActuator};
 use gamecraft_world::sculpt::TerrainLayer;
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Attachment, AttachmentCollider, Body, Breakable, Character, Collision, Component, ConvexHull,
+    Attachment, AttachmentCollider, Band, Body, Breakable, Character, Collision, Component,
+    ConvexHull,
     DEFAULT_LAYER, EntityDraft, EntityId, GridHeights, Health, Joint, JointKind, Launcher, Layers,
     MadeOf, Model, ModelBounds, ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes,
     Plant, RingMount, Seat, Shape, ShapeKind, Socket, SoilEntry, Tags, Team, Terrain,
-    TerrainSource, Tool, TorqueAtHealth, TriMesh, VarValue, Vehicle, VehicleZone, Wheel, World,
+    TerrainSource, Tool, TorqueAtHealth, Tracks, TriMesh, VarValue, Vehicle, VehicleZone, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -9835,6 +9836,237 @@ pub fn vehicles(hashes: &mut Hashes) -> Result<(), String> {
     }
     if !problems.is_empty() {
         return Err(format!("the vehicles scene has problems: {problems:?}"));
+    }
+    Ok(())
+}
+
+/// The seed of the tracked scene.
+const TRACKED_SEED: u64 = 0x2d17_b640_9c8e_51a4;
+/// Ticks of the tracked scene: ten seconds.
+const TRACKED_TICKS: u64 = 600;
+
+/// A band's reading in the answer of `vehicle.inspect`, the left band's 0 and the right's 1.
+fn band_number(answer: &Value, side: usize, field: &str) -> Result<f64, String> {
+    answer
+        .get("bands")
+        .and_then(Value::as_array)
+        .and_then(|bands| bands.get(side))
+        .and_then(|band| band.get(field))
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("band {side} has no `{field}` in {answer}"))
+}
+
+/// The tracked scene (`docs/design/vehicle-dynamics.md`, *Tracks*): a tracked machine of
+/// thirty tonnes on two bands, each on five road wheels 0.84 m apart on a gauge of 2.5 m,
+/// 4.2 m long and 0.5 m wide, with an engine of 176 kN. It settles for a second; pivots left
+/// from rest at full throttle for a second and a half (`steer` 1: the bands counter-driven,
+/// the vehicle comes round about its centre); brakes for a second; drives straight at full
+/// throttle for two; turns left at half a steer for a second and a half (the left band
+/// undriven, the right at full throttle, and the vehicle scrubs round at half the kinematic
+/// rate); and brakes to a standstill for three. The state hash is recorded every 60 ticks and
+/// after each command; the machine is read with `vehicle.inspect` after the pivot, after the
+/// straight run and at the end, and the readings are recorded in thousandths, with the
+/// problems.
+///
+/// This is the oracle that a tracked vehicle gives the same bits on every target: the bands'
+/// shear, wound and renewed in fixed order over their stations, the engine's split between
+/// the two bands and the commands that reach them. `cargo xtask wasm-hash` and CI compare
+/// these hashes natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn tracked_turn(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("tracked", TRACKED_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 8192.0,
+        cell_m: 64.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    const STATIONS: usize = 5;
+    const LENGTH_M: f64 = 4.2;
+    const GAUGE_M: f64 = 2.5;
+    const MASS_KG: f64 = 30_000.0;
+    // The road wheels hang at the entity's base, 0.6 m over the ground: the rest length and
+    // the radius, so nothing drops.
+    let mut wheels = Vec::new();
+    for x in [-GAUGE_M / 2.0, GAUGE_M / 2.0] {
+        for index in 0..STATIONS {
+            let z = (index as f64 - 2.0) * LENGTH_M / STATIONS as f64;
+            wheels.push(Wheel {
+                drive: true,
+                ..Wheel::at([x, 0.0, z])
+            });
+        }
+    }
+    let band = |first: usize| Band {
+        wheels: (first..first + STATIONS).collect(),
+        length_m: LENGTH_M,
+        width_m: 0.5,
+        sprocket_radius_m: 0.3,
+        ..Band::default()
+    };
+    let mut vehicle = Vehicle {
+        tracks: Some(Tracks {
+            left: band(0),
+            right: band(STATIONS),
+        }),
+        ..Vehicle::on(wheels)
+    };
+    vehicle.engine_force_n = 176_000.0;
+    vehicle.brake_force_n = 0.8 * MASS_KG * 9.81;
+    let tracked = world
+        .add_entity(EntityDraft {
+            name: "Tracked".into(),
+            position: [0.0, 0.6, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [3.0, 1.0, 5.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(MASS_KG)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the tracked machine is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the tracked scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let read = |play: &mut Play<'_>, field: &str| -> Result<f64, String> {
+        let answer = run(
+            &mut play.session,
+            "vehicle.inspect",
+            &json!({"entity": tracked}),
+        )?;
+        number(&answer, field)
+    };
+    let band_speed = |play: &mut Play<'_>, side: usize| -> Result<f64, String> {
+        let answer = run(
+            &mut play.session,
+            "vehicle.inspect",
+            &json!({"entity": tracked}),
+        )?;
+        band_number(&answer, side, "sprocket_mps")
+    };
+    let heading = |play: &mut Play<'_>| -> Result<f64, String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let body = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|body| body.get("id").and_then(Value::as_u64) == Some(tracked.0))
+            })
+            .ok_or_else(|| format!("the machine is not a body of the state: {state}"))?;
+        body.get("rotation_y_deg")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the machine has no heading: {body}"))
+    };
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": tracked, "throttle": 1.0, "steer": 1.0}),
+    )?;
+    play.mark("pivot")?;
+    play.step(90)?;
+    let pivoted_deg = heading(&mut play)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": tracked, "throttle": 0.0, "steer": 0.0, "brake": 1.0}),
+    )?;
+    play.mark("braking")?;
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": tracked, "throttle": 1.0, "brake": 0.0}),
+    )?;
+    play.mark("full throttle")?;
+    play.step(120)?;
+    let straight_mps = read(&mut play, "speed_mps")?;
+    let left_mps = band_speed(&mut play, 0)?;
+    let right_mps = band_speed(&mut play, 1)?;
+    let heading_deg = heading(&mut play)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": tracked, "steer": 0.5}),
+    )?;
+    play.mark("half steer")?;
+    play.step(90)?;
+    let turned_deg = heading(&mut play)? - heading_deg;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": tracked, "throttle": 0.0, "steer": 0.0, "brake": 1.0}),
+    )?;
+    play.mark("braking")?;
+    play.play_to(TRACKED_TICKS)?;
+    let stopped_mps = read(&mut play, "speed_mps")?;
+    let problems: Vec<String> = play
+        .session
+        .live()
+        .map(|sim| sim.problems().to_vec())
+        .unwrap_or_default();
+    hashes.push((
+        "heading after the pivot, thousandths of a degree".to_owned(),
+        thousandths(pivoted_deg),
+    ));
+    hashes.push((
+        "speed after two seconds straight, thousandths of a metre per second".to_owned(),
+        thousandths(straight_mps),
+    ));
+    hashes.push((
+        "left band's sprocket after two seconds, thousandths of a metre per second".to_owned(),
+        thousandths(left_mps),
+    ));
+    hashes.push((
+        "right band's sprocket after two seconds, thousandths of a metre per second".to_owned(),
+        thousandths(right_mps),
+    ));
+    hashes.push((
+        "heading turned at half a steer, thousandths of a degree".to_owned(),
+        thousandths(turned_deg),
+    ));
+    hashes.push((
+        "speed at the end of the braking, thousandths of a metre per second".to_owned(),
+        thousandths(stopped_mps),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing: the pivot (0.5 rad/s2 over what
+    // the bands resist: 32 degrees in a second and a half), two bands that run with the
+    // machine once it drives straight (the engine less the rolling resistance, 176 - 4.4 kN
+    // over 30 t: 11.4 m/s), a turn towards the slowed band, a standstill, and no problem.
+    if !(15.0..=60.0).contains(&pivoted_deg) {
+        return Err(format!(
+            "the machine did not pivot as its bands say: {pivoted_deg}"
+        ));
+    }
+    if !(10.5..=12.5).contains(&straight_mps) {
+        return Err(format!(
+            "the machine did not reach the speed its forces predict: {straight_mps}"
+        ));
+    }
+    for (side, sprocket) in [("left", left_mps), ("right", right_mps)] {
+        if (sprocket - straight_mps).abs() > 0.1 * straight_mps {
+            return Err(format!(
+                "the {side} band does not run with the machine: {sprocket} of {straight_mps}"
+            ));
+        }
+    }
+    if !(1.0..=40.0).contains(&turned_deg) {
+        return Err(format!(
+            "the machine did not turn towards the slowed band: {turned_deg}"
+        ));
+    }
+    if stopped_mps.abs() > 0.05 {
+        return Err(format!("the machine did not stop: {stopped_mps}"));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the tracked scene has problems: {problems:?}"));
     }
     Ok(())
 }
