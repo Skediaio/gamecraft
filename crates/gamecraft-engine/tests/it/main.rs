@@ -66,6 +66,7 @@ mod ischaemia;
 mod joints;
 mod journal;
 mod lantern;
+mod late_join_cover;
 mod layers;
 mod loose_items;
 mod lower;
