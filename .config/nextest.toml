@@ -14,6 +14,7 @@ binary_id(=gamecraft-render::body_marks) |
 binary_id(=gamecraft-render::cables) |
 binary_id(=gamecraft-render::cameras) |
 binary_id(=gamecraft-render::carry_picture) |
+binary_id(=gamecraft-render::case_model) |
 binary_id(=gamecraft-render::clips) |
 binary_id(=gamecraft-render::colliders) |
 binary_id(=gamecraft-render::compacted_track) |

@@ -1497,6 +1497,12 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   and since 2026-12-23 a seat names a `clip` of its occupant's own, points for its `hands` on the
   vehicle, its mount or its `steering_wheel`, which turns with the wheels, and a still's gait
   follows from the ticks, `animation.md`);
+- a wheel with parts of its own (**done 2026-12-23**): everything under a `wheel_<i>` node (a
+  rim, a hub cap) is drawn with the wheel in the vehicle's own row, at every level of detail,
+  and `model.check` names what hangs there and is never drawn; a mount's flash stands at the
+  mount's muzzle in the first person, and no two flashes of a burst are one star
+  (`design/animation.md`, `design/physics.md`). Open: a coarser level whose node has a scale of
+  its own is drawn at that scale twice;
 - hit zones with armour from data (**done 2026-12-08**): each wheel, the engine, the fuel tank
   and the cabin, a round's penetration card against the armour along its path, a flat tyre that
   pulls to its side, a dead engine that coasts, a tank that leaks, `vehicle.repair`, the events
@@ -2116,6 +2122,15 @@ the leader given, to a character tagged `player` or to one an agent drives, and 
 leads; a `once` trigger a run disabled is enabled again by a `sim.stop` with `keep`, as a new
 start from the document arms it (a resumed save keeps it spent).
 
+**A soldier goes back behind his cover between his bursts** (2026-12-23, `design/ai.md`, *The
+cycle*; two requests of a game built on the engine): he fires from his peek and never in his
+pause, goes back to the place itself, and sight says whether it hides him; an ordered crouch no
+longer slows his run to cover, and `stay_low` keeps him down there too. Measured over seeds
+(`gamecraft-sim/tests/it/cover_cycle.rs`). And two fights far apart no longer touch each other: a
+round is turned at a surface by a draw of its shooter and shot number, not of the world's count
+of rounds (`far_groups.rs`; `design/ballistics.md`). Open: his thresholds as data of a behaviour,
+an enemy who comes round the cover, and the cover search spread over several ticks.
+
 Bounding through cover in depth is done (2026-12-07, `design/ai.md`, *Teams*,
 `decisions.md` of that date): the cover query is asked for the covers that lie towards the
 threat (`CoverAsk::towards`), so the way to and the peek of a row ahead are looked for (by
@@ -2696,6 +2711,16 @@ Pulled forward in part (2026-11-28, play tests):
   still in one of its stances, with `rested` in `sim.state` (`design/ballistics.md`);
   `component.list` names every field of a launcher and a character, held to the parser by a
   test. Open: a deliberate deployment of a bipod (`rest.deploy`), with an input and an arc.
+- ~~**A model, an image or a sound a game names while it plays is there**~~: done 2026-12-23
+  (`design/streaming.md`; `decisions.md` of that date). What an entity names of a pack is said
+  in one place, component by component, for the renderer, the browser's page, the export and the
+  licence check; a weapon given in play, its attachments and the spent case of its round reach
+  the renderer, and a page fetches them without waiting. Open: a page measures no model that
+  comes late, so such a model does not collide there; and the page fetches no images of
+  terrain layers.
+- ~~**A window made its pipelines twice**~~: done 2026-12-23 (`decisions.md` of that date): a
+  view's renderer is made for the quality it draws at, one family of pipelines where it made
+  two. Open: the pipelines shared by the renderers of one device, which is VisionCraft's.
 - ~~**The magnified picture of an optic draws the shooter's own front sight**~~ (a game's
   request 101): done 2026-12-08 (`design/held-weapon.md`, *Magnification*;
   `decisions.md`). Since the held model was built, aiming through a 4x prism sight drew the
@@ -3173,6 +3198,9 @@ Later examples, each for what the first five do not test (the order follows the 
        2026-12-21 (`packed_volume_share`, 0.8 for every soil the engine knows, a world's own
        by `soil.define`; no pinned hash moved), and a compacted track is drawn a little darker
        and smoother than the loose soil round it, read from the soil layer.
+       A ground rebuilt in place is a whole build's, to the bit, since 2026-12-22: moved soil
+       in one tile was laid on twice, or dropped, by the next change in another
+       (`decisions.md`, *One ground*).
     2. **Machines with working tools** (M4): hydraulic joints driven by input (an excavator's
        boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
        joints and vehicles that exist, the tool's contact with the ground calling step 1, and

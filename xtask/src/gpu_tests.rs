@@ -112,6 +112,9 @@ const GPU: &[Gpu] = &[
     // made for stills, 182 syncs with the mannequin uploaded and eight stills of 960x540,
     // times the 1.7 of the hosted runners.
     gpu("gamecraft-render", "carry_picture", 215),
+    // Measured 2026-12-23 on the build server's software adapter: five tests with a renderer
+    // each, 337 s.
+    gpu("gamecraft-render", "case_model", 337),
     gpu("gamecraft-render", "clips", 60),
     gpu("gamecraft-render", "colliders", 105),
     // An estimate until its first gate reports: the compaction scene's ten passes through the
