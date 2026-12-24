@@ -538,75 +538,39 @@ pub fn font_only_error(path: &str, field: &str) -> ProjectError {
     ))
 }
 
-/// Checks the world's non-font references against the effective pack asset licences.
-/// The two bitmap font fields are allowed and need no licence restriction here.
+/// Checks the world's non-font references against the effective pack asset licences: every file
+/// an entity or a prefab names ([`gamecraft_world::named::visit_named`]) but a held view's
+/// `font`, and the terrain layers' images. The rounds, the marking kinds and the sheets are
+/// `world`'s.
 pub fn check_font_uses(
     world: &gamecraft_world::World,
     is_ofl: impl Fn(&str) -> bool,
 ) -> Result<(), ProjectError> {
-    use gamecraft_world::{Component, attachments::visit_assets, held_view::views_of};
+    use gamecraft_world::named::{Named, NamedFile, visit_named, visit_prefabs};
 
-    let check = |path: &str, field: &str| {
-        if is_ofl(path) {
-            return Err(font_only_error(path, field));
+    let mut bad = None;
+    let mut check = |file: NamedFile| {
+        if bad.is_none() && file.kind != Named::Font && is_ofl(file.inside()) {
+            bad = Some(font_only_error(file.path, file.field));
         }
-        Ok(())
-    };
-    let components = |components: &[Component]| {
-        for component in components {
-            match component {
-                Component::Model(model) => {
-                    check(&model.asset, "model.asset")?;
-                    let mut bad = None;
-                    visit_assets(model, &mut |path| {
-                        if bad.is_none() && is_ofl(path) {
-                            bad = Some(path);
-                        }
-                    });
-                    if let Some(path) = bad {
-                        return Err(font_only_error(path, "model.attachments[].asset"));
-                    }
-                    for view in views_of(model) {
-                        if let Some(path) = &view.overlay {
-                            check(path, "model.attachments[].held_view.overlay")?;
-                        }
-                        if let Some(needle) = &view.needle {
-                            check(&needle.image, "model.attachments[].held_view.needle.image")?;
-                        }
-                    }
-                }
-                Component::Road(road) => {
-                    if let Some(material) = &road.material {
-                        if let Some(path) = &material.base {
-                            check(path, "road.material.base")?;
-                        }
-                        if let Some(path) = &material.normal {
-                            check(path, "road.material.normal")?;
-                        }
-                    }
-                }
-                Component::Decal(decal) => check(&decal.image, "decal.image")?,
-                _ => {}
-            }
-        }
-        Ok(())
     };
     for entity in world.entities() {
-        components(&entity.components)?;
+        visit_named(world, &entity.components, &mut check);
     }
-    for prefab in &world.prefabs {
-        components(&prefab.components)?;
-        for child in &prefab.children {
-            components(&child.components)?;
-        }
+    visit_prefabs(world, &mut check);
+    if let Some(bad) = bad {
+        return Err(bad);
     }
     for (i, layer) in world.terrain.iter().flat_map(|t| &t.layers).enumerate() {
-        if let Some(material) = &layer.material {
-            if let Some(path) = &material.base {
-                check(path, &format!("terrain.layers[{i}].material.base"))?;
-            }
-            if let Some(path) = &material.normal {
-                check(path, &format!("terrain.layers[{i}].material.normal"))?;
+        let Some(material) = &layer.material else {
+            continue;
+        };
+        for (path, field) in [(&material.base, "base"), (&material.normal, "normal")] {
+            if let Some(path) = path.as_deref().filter(|path| is_ofl(path)) {
+                return Err(font_only_error(
+                    path,
+                    &format!("terrain.layers[{i}].material.{field}"),
+                ));
             }
         }
     }

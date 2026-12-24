@@ -3564,7 +3564,7 @@ impl Host {
         self.assets.clear();
         self.sounds = None;
         self.provided.clear();
-        self.handed = None;
+        self.looks.forget();
         self.pack = None;
         self.clear_pack_controls();
         self.session.set_ambience(Vec::new());
@@ -3769,7 +3769,7 @@ impl Host {
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);
         self.provided.clear();
-        self.handed = None;
+        self.looks.forget();
         // A world without a pack forgets the pack layer; one with a pack keeps the layer its
         // pack just gave (before 2026-12-21 the *previous* pack was asked, so a host's first
         // file lost its keys and a file without a pack, opened after one with, kept them).

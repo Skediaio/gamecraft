@@ -2072,7 +2072,7 @@ impl Host {
         self.assets = assets;
         self.sounds = Some(sounds);
         self.provided.clear();
-        self.handed = None;
+        self.looks.forget();
         self.pack = Some(dir.clone());
         // A project opened round a view while the rest of its cells is unread makes no index:
         // the rows of the part would be rebuilt at once when the whole comes.

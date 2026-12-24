@@ -234,7 +234,10 @@ Built 2026-12-02, with the held states. A launcher declares what comes loose:
 when the host measured the asset and the node; otherwise it throws the launcher's `ejects`
 node of the weapon's model, as a launcher that names no round always does. A blank throws its
 case all the same; an inert round cycled out by a dry pull is ejected whole, drawn as its case
-(the case asset stands for the round). A magazine dropped is never the round's.
+(the case asset stands for the round). A magazine dropped is never the round's. No entity shows
+the case's model, so the renderer uploads it with the scene whose launchers, weapon slots and
+magazines name its round, and one the scene does not name (the round is in a stowed magazine,
+the catalog changed) when its first case flies (2026-12-23; until then it was never drawn).
 
 Both **start with the weapon's own speed**: a walking shooter's case flies on with the walk.
 The part leaves the socket where a picture draws the weapon that has it
@@ -254,7 +257,8 @@ ticks. At most 64 are loose; the oldest goes. While they live they are in the st
 `HASH_MARK_LOOSE`; nothing is kept in a document.
 
 The picture: `set_loose_parts` draws each part as an instance of the node's own list, with its
-levels of detail (at most 256 drawn); `set_out_nodes` takes the nodes **out of the weapon's
+levels of detail (at most 256 drawn), as large as it is in the model: the scale of its node is
+part of its mesh (since 2026-12-23; a scaled node flew at its unscaled size); `set_out_nodes` takes the nodes **out of the weapon's
 model** while their parts are in the world: the case's while a case of that launcher is loose,
 the magazine's while an empty reload is under way (`Sim::out_nodes`). An out node is shrunk by
 `OUT_SCALE` (1e-5) rather than scaled to zero: VisionCraft's instance matrices must be affine.

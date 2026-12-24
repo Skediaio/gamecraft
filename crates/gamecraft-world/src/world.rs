@@ -1489,6 +1489,12 @@ impl World {
         }
     }
 
+    /// Whether the rounds and the marking kinds the host handed over are `other`'s: what a
+    /// component names a file through without holding its path.
+    pub(crate) fn same_catalogs(&self, other: &World) -> bool {
+        self.ammo == other.ammo && self.markings == other.markings
+    }
+
     /// The effect preset with this id: a pack's as the host handed them over
     /// ([`Self::set_effect_presets`]), else one of the engine's own
     /// ([`crate::effect::PRESETS`]); `None` for an id there is no preset of (the name that

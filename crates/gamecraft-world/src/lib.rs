@@ -157,6 +157,7 @@ pub mod marking;
 mod material;
 pub mod mixer;
 mod model;
+pub mod named;
 pub mod nav_link;
 pub mod network;
 mod placement;
