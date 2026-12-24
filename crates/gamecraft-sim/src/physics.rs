@@ -4446,6 +4446,68 @@ impl Physics {
         resting
     }
 
+    /// What the drive of entity `id`'s actuator turns about its axis, kg m2 (moves along it,
+    /// kilograms): all that hangs from the joint on the entity's side, as it stands, as one
+    /// body, at most [`gamecraft_world::limits::ACTUATOR_CHAIN_MAX`] joints away. `None`
+    /// without an actuator, and where the joints lead round to its other body.
+    pub(crate) fn driven_inertia(&self, id: EntityId) -> Option<f64> {
+        let axis = self.actuated.get(&id).copied()?;
+        let joint = self.joints.get(&id).copied()?;
+        let from = self.bodies.get(&id).copied()?;
+        let joints = &self.world.impulse_joints;
+        let driven = joints.get(joint)?;
+        let other = if driven.body1() == from {
+            driven.body2()
+        } else {
+            driven.body1()
+        };
+        let frame = *self.world.bodies.get(driven.body1())?.position() * driven.data.local_frame1;
+        let (way, rotary) = match axis {
+            JointAxis::LinX => (Vector::X, false),
+            JointAxis::LinY => (Vector::Y, false),
+            JointAxis::LinZ => (Vector::Z, false),
+            JointAxis::AngX => (Vector::X, true),
+            JointAxis::AngY => (Vector::Y, true),
+            JointAxis::AngZ => (Vector::Z, true),
+        };
+        let way = frame.rotation.mul_vec3(way);
+        let mut hangs = vec![from];
+        let mut reached = 0;
+        for _ in 0..gamecraft_world::limits::ACTUATOR_CHAIN_MAX {
+            let holders = hangs.get(reached..).unwrap_or_default().to_vec();
+            if holders.is_empty() {
+                break;
+            }
+            reached = hangs.len();
+            for holder in holders {
+                for (a, b, handle, _) in joints.attached_enabled_joints(holder) {
+                    let there = if a == holder { b } else { a };
+                    let dynamic = self.world.bodies.get(there).is_some_and(|b| b.is_dynamic());
+                    if handle == joint || !dynamic || hangs.contains(&there) {
+                        continue;
+                    }
+                    if there == other {
+                        return None;
+                    }
+                    hangs.push(there);
+                }
+            }
+        }
+        let mut total = 0.0;
+        for handle in hangs {
+            let body = self.world.bodies.get(handle)?;
+            let from_axis = body.center_of_mass() - frame.translation;
+            total += if rotary {
+                let arm = from_axis.cross(way);
+                let own = body.mass_properties().effective_angular_inertia();
+                way.dot(own.mul_vec(way)) + body.mass() * squared(arm)
+            } else {
+                body.mass()
+            };
+        }
+        (total.is_finite() && total > 0.0).then_some(total)
+    }
+
     /// What a push on the chassis, the first of `members` ([`Physics::carried_bodies`]),
     /// moves of them, about `centre` ([`chain::felt`]): a body that a joint leaves a way to go
     /// is moved only in the ways the joint holds it, whatever drives the joint. What the
