@@ -350,12 +350,14 @@ enum Place {
 
 /// The box a ray must pass through to meet a member.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Reach {
+pub(crate) enum Reach {
     /// This box, from the lowest corner to the highest, [`BOX_MARGIN_M`] wider than the
     /// member on every side.
     Within([f64; 3], [f64; 3]),
     /// Not known, or not kept: any ray through its cells may meet it.
     Anywhere,
+    /// A plant and nothing else: leaves, which no line of sight stops at.
+    Leaves,
 }
 
 /// How much wider than the member its box is, metres: far more than the rounding of a hit.
@@ -368,14 +370,25 @@ impl Reach {
     /// collider of the physics, a road, whose ground the terrain says, and a plant, whose
     /// leaves are read with those of its neighbours in a hedge.
     fn of(world: &World, e: &Entity, footprint: Option<([f64; 2], [f64; 2])>) -> Reach {
+        if e.plant().is_some() && e.shape().is_none() && e.model().is_none() && e.road().is_none() {
+            return Reach::Leaves;
+        }
         let kept = e.character().is_none()
             && e.item().is_none()
             && e.door().is_none()
             && e.body().is_none()
             && e.road().is_none()
             && e.plant().is_none();
-        let (Some((lo, hi)), Some((bottom, top)), true) = (footprint, height_span(world, e), kept)
-        else {
+        if kept {
+            Reach::around(world, e, footprint)
+        } else {
+            Reach::Anywhere
+        }
+    }
+
+    /// The box around `e` as it stands now, over `footprint`.
+    fn around(world: &World, e: &Entity, footprint: Option<([f64; 2], [f64; 2])>) -> Reach {
+        let (Some((lo, hi)), Some((bottom, top))) = (footprint, height_span(world, e)) else {
             return Reach::Anywhere;
         };
         let m = BOX_MARGIN_M;
@@ -391,7 +404,7 @@ impl Reach {
     }
 
     /// Whether the segment from `origin` along `dir` up to `max_m` may meet it.
-    fn met_by(&self, origin: [f64; 3], dir: [f64; 3], max_m: f64) -> bool {
+    pub(crate) fn met_by(&self, origin: [f64; 3], dir: [f64; 3], max_m: f64) -> bool {
         let Reach::Within(lo, hi) = self else {
             return true;
         };
@@ -737,6 +750,76 @@ impl SpatialIndex {
         dir: [f64; 3],
         max_m: f64,
     ) -> Option<Vec<EntityId>> {
+        let mut out = Vec::new();
+        self.walk(origin, dir, max_m, |slots| {
+            out.extend(
+                self.members_of(slots)
+                    .filter(|m| m.reach.met_by(origin, dir, max_m))
+                    .map(|m| m.id),
+            );
+            true
+        })?;
+        out.extend(self.everywhere());
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    }
+
+    /// The members in the cells a ray from `origin` along the unit `dir` up to `max_m` crosses,
+    /// cell by cell from its start, that a line of sight may stop at and whose box it passes
+    /// through, to `visit`, which says whether to go on; one in two cells comes twice. Those
+    /// found everywhere are not among them ([`SpatialIndex::standing_everywhere`]). `None` when
+    /// walking the cells would be more work than looking at every entity: then what it visited
+    /// is not all.
+    pub(crate) fn along(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_m: f64,
+        mut visit: impl FnMut(EntityId) -> bool,
+    ) -> Option<()> {
+        self.walk(origin, dir, max_m, |slots| {
+            self.members_of(slots)
+                .filter(|m| m.reach != Reach::Leaves && m.reach.met_by(origin, dir, max_m))
+                .all(|m| visit(m.id))
+        })
+    }
+
+    /// The members found everywhere, each with its box: for a character the one around it as it
+    /// stands in `world` now, so for the lines of sight of one moment, in which nothing moves.
+    pub(crate) fn standing_everywhere(&self, world: &World) -> Vec<(EntityId, Reach)> {
+        self.everywhere()
+            .filter_map(|id| {
+                let slot = *self.by_entity.get(&id)?;
+                let kept = self.members.get(slot as usize)?.as_ref()?.reach;
+                let e = world.entity(id)?;
+                let reach = if e.character().is_some() && e.road().is_none() {
+                    Reach::around(world, e, parts_box(&self.plants, world, e))
+                } else {
+                    kept
+                };
+                Some((id, reach))
+            })
+            .collect()
+    }
+
+    /// The members in the slots `slots`.
+    fn members_of<'a>(&'a self, slots: &'a [u32]) -> impl Iterator<Item = &'a Member> {
+        slots
+            .iter()
+            .filter_map(|&s| self.members.get(s as usize)?.as_ref())
+    }
+
+    /// The slots of each cell that the ground projection of a ray crosses, cell by cell from
+    /// its start, to `visit`, which says whether to go on. `None` when there are more cells
+    /// than walking them is worth.
+    fn walk(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_m: f64,
+        mut visit: impl FnMut(&[u32]) -> bool,
+    ) -> Option<()> {
         // The ground projection of the segment.
         let (ox, oz) = (origin[0], origin[2]);
         let (dx, dz) = (dir[0], dir[2]);
@@ -754,18 +837,10 @@ impl SpatialIndex {
         let cell = |c: [i128; 2]| -> Option<[i64; 2]> {
             Some([i64::try_from(c[0]).ok()?, i64::try_from(c[1]).ok()?])
         };
-        let mut out = Vec::new();
-        let visit = |index: &Self, c: [i128; 2], out: &mut Vec<EntityId>| {
-            if let Some(key) = cell(c)
-                && let Some(list) = index.cells.get(&key)
-            {
-                out.extend(
-                    list.iter()
-                        .filter_map(|&s| index.members.get(s as usize)?.as_ref())
-                        .filter(|m| m.reach.met_by(origin, dir, max_m))
-                        .map(|m| m.id),
-                );
-            }
+        // Whether to go on after the members of the cell `c`.
+        let mut enter = |c: [i128; 2]| match cell(c).and_then(|key| self.cells.get(&key)) {
+            Some(slots) => visit(slots),
+            None => true,
         };
         // Amanatides and Woo's walk: the parameter of the next crossing of each grid line.
         let (mut t_max_x, mut t_max_z, mut t_delta_x, mut t_delta_z, mut step_x, mut step_z) = (
@@ -799,7 +874,9 @@ impl SpatialIndex {
         }
         // A vertical ray stays in one cell; a finite one stops at `max_m`.
         let mut guard = 0usize;
-        visit(self, c, &mut out);
+        if !enter(c) {
+            return Some(());
+        }
         // A ray that keeps to one grid row (or column) never crosses the other's lines: its
         // parameter stays infinite, and the first of the two decides.
         while t_max_x.min(t_max_z) <= 1.0 {
@@ -810,17 +887,16 @@ impl SpatialIndex {
                 c[1] = c[1].saturating_add(step_z);
                 t_max_z += t_delta_z;
             }
-            visit(self, c, &mut out);
+            if !enter(c) {
+                return Some(());
+            }
             guard += 1;
             if guard > cells_along.saturating_mul(2).max(64) {
                 // More cells than the span promised (a diagonal of rounding): every member.
                 return None;
             }
         }
-        out.extend(self.everywhere());
-        out.sort_unstable();
-        out.dedup();
-        Some(out)
+        Some(())
     }
 
     /// The members found everywhere (too large for the grid, or characters).
@@ -920,6 +996,27 @@ mod tests {
             };
             let ((through, some), (all, every)) = (ask(Some(&index)), ask(None));
             assert_eq!(through, all, "ray {i}: {origin:?} {dir:?} {max_m}");
+            // Only whether something is in the way: the same yes or no, whatever it begins with.
+            let to = [0, 1, 2].map(|k| origin[k] + dir[k] * max_m);
+            let sight = crate::ray::line_of_sight(&world, None, origin, to, |_| false).unwrap();
+            for last in [
+                None,
+                sight.blocked_by.as_ref().and_then(|f| f.entity),
+                Some(EntityId(9)),
+            ] {
+                let between = crate::ray::Between {
+                    skip: [EntityId(u64::MAX); 2],
+                    everywhere: &index.standing_everywhere(&world),
+                    last,
+                };
+                let (blocked, _, _) =
+                    crate::ray::is_blocked(&world, None, &index, origin, to, &between);
+                assert_eq!(
+                    blocked,
+                    sight.blocked_by.is_some(),
+                    "line {i}, first {last:?}"
+                );
+            }
             hits += usize::from(all.is_some());
             looked += some;
             walked += every;

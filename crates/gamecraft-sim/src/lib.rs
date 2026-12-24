@@ -1614,6 +1614,9 @@ pub struct Sim {
     cover_weighs: u64,
     /// The solids those queries have looked at so far: the work ([`Sim::cover_solids`]).
     cover_solids: u64,
+    /// What the lines of sight stopped at in the ticks before: where the next look first. No
+    /// state ([`perception::Stopped`]).
+    stopped: perception::Stopped,
     /// How many characters the held check has looked at so far: the work
     /// ([`Sim::held_looks`]).
     held_looks: u64,
@@ -2183,6 +2186,7 @@ impl Sim {
             cover_rays: 0,
             cover_weighs: 0,
             cover_solids: 0,
+            stopped: perception::Stopped::default(),
             held_looks: 0,
             held_solid_tests: 0,
             tick_work: TickWork::ZERO,
@@ -3874,6 +3878,7 @@ impl Sim {
             waters: &self.water,
             revealed: &self.revealed,
             tick: self.tick,
+            moment: None,
         }
     }
 
@@ -5176,6 +5181,8 @@ impl Sim {
         };
         ids.sort_by_key(|id| waits(id).unwrap_or(u64::MAX));
         let cover_rays_left = core::cell::Cell::new(ai::COVER_RAYS_PER_TICK);
+        let stopped = core::cell::RefCell::new(std::mem::take(&mut self.stopped));
+        let moment = perception::Moment::new(&stopped);
         for id in ids {
             if self.taken_over.contains(&id) {
                 continue;
@@ -5245,6 +5252,7 @@ impl Sim {
                 work: core::cell::Cell::new(cover::CoverWork::ZERO),
                 cover_rays_left: &cover_rays_left,
                 waits_since: brain.and_then(|b| b.ai.as_ref()?.cover_waits_since),
+                moment: &moment,
             };
             let mut next = brain.cloned();
             // It keeps its turn by asking again.
@@ -5275,6 +5283,7 @@ impl Sim {
             cover_work = cover_work.plus(mind.work.get());
             decided.push((id, next, decision, steer));
         }
+        self.stopped = stopped.into_inner();
         decided.sort_unstable_by_key(|(id, ..)| *id);
         // The cover queries of the tick's decisions are the run's sums' ([`Sim::cover_rays`]).
         self.cover_rays = self.cover_rays.saturating_add(cover_work.rays);

@@ -879,6 +879,8 @@ pub(crate) struct Mind<'a> {
     /// Since when it waits its turn to search ([`ai::Ai::cover_waits_since`]), as the tick
     /// before left it.
     pub(crate) waits_since: Option<u64>,
+    /// What the looks of this tick's decisions share.
+    pub(crate) moment: &'a perception::Moment<'a>,
 }
 
 /// The team `me` is a member of this tick: the team as the simulation sees it, its overwatch,
@@ -903,6 +905,7 @@ impl Mind<'_> {
             waters: self.water,
             revealed: self.revealed,
             tick: self.tick,
+            moment: Some(self.moment),
         }
     }
 
