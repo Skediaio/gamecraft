@@ -13118,6 +13118,70 @@ Why: rule 18 (the work is counted), rule 4 (the answers are the sentences of bef
 and rule 3 (derived, rebuilt at will, never hashed; a `BTreeMap` of cells, each in id order),
 rule 9 (kept in the simulation: no file, clock or thread).
 
+### 2026-12-23: What a host hands a world is shared by the copies of the world, and so are its prefabs, triggers and scripts
+
+- **Every copy of a world copied every collision triangle of every model of its packs.** A
+  world keeps what the host measured of the model assets beside its document (bounds,
+  collision parts, hulls, triangles, convex parts, default colliders, sockets, holds, nodes,
+  clips) and the catalogs of the packs (ammunition, marking kinds, effect presets). They were
+  plain maps, and `Clone` and `==` went through them value by value. A world is copied and
+  compared all the time: a world command works on a copy, keeps a second as the world it
+  validated and compares it with the running one; a transaction keeps one; a window keeps the
+  world it shows, the world its assets were handed over for and the world its renderer drew
+  last; the navigation keeps the world its mesh was made for. A game whose packs hold a
+  million collision triangles (36 MB) ran at 8 to 10 frames a second on one core for it, and
+  its start froze for 12 s in the commands of its triggers.
+- **Each kind is one piece behind an `Arc`** (`gamecraft-world`'s `measured.rs`: `Measured`,
+  a `Kept<T>` a kind of `Measure`). A copy of a world is a reference count a kind; two worlds
+  that share a piece are equal there without a look at it, and two pieces handed over apart
+  are still compared value by value. A piece is never changed in place: a setter of the world
+  (`set_model_meshes`, ...) checks what it is handed as before and makes a new piece of it,
+  and the copies made before keep theirs. A world made apart takes another's pieces as they
+  are (`World::share_measured`): the session gives the document's piece to the worlds of its
+  history and to the running world, where it handed each of them a copy of its own, and a
+  restored save takes the host's pieces.
+- **The prefabs, the triggers and the scripts are lists the copies share** (`Shared<T>`, the
+  copy-on-write list the terrain's edits already were): a copy costs none of them, the one
+  that changes a list copies it once, and two lists that are one are equal without a look
+  (`Shared`'s `==` asks that first now; a world asks whether its prefabs changed with every
+  change it lists).
+- **Nothing a player, a file or a hash sees changes.** The setters keep and drop what they
+  kept and dropped, a world is equal to the worlds it was equal to, and none of this is in
+  the document's text or in a hash.
+- **The text of a menu is found key by key** (`gamecraft-project`'s `Catalog::text`): it made
+  the layered table of a whole language for every text it was asked for, with every frame of
+  a menu on screen; it now asks the layers for the key, last layer first, which is the
+  message that table holds.
+- **Counted, not timed** (`gamecraft_world::world_copies`, `measured_bytes_written`,
+  `measured_bytes_compared`; the world's `tests/measured.rs`, the engine's
+  `world_copies.rs`, the window's `a_window_frame_copies_and_reads_nothing_the_host_measured`):
+  a copy of a world
+  writes no byte of what the host measured and a comparison with its copy reads none (360 322
+  of 360 322 before, each); on a town of 1 420 entities that was handed 100 000 triangles
+  (3.7 MB), the start of a run whose trigger runs 60 commands makes 368 copies of the world
+  and writes and reads nothing (1 342 MB written and 219 MB read before: six copies a
+  command), and neither do ticks, a world command on the running world or one inside a
+  transaction; a hand-over while a world plays leaves the document, the history and the
+  running world one piece; ten frames of a window, walking or standing, write and read
+  nothing. Timed, in a release build on the build server under load, on a town of 13 900
+  entities with a million triangles (36 MB), 170 prefabs of a dozen parts and 15 triggers: a
+  copy of the world 45 ms to 0.002 ms, a comparison with a copy 16 ms to 0.002 ms; of the
+  rest of the document a copy of the prefabs was 1.6 ms and of the triggers 0.26 ms, now
+  none; a tick with the three copies a window's frame makes 47 ms to 0.57 ms; a world command
+  on the running world 155 ms to 49 ms; the start with its 60 trigger commands 9.9 s to
+  3.5 s.
+- **Open.** A world command on a running world of 13 900 entities still costs 49 ms with no
+  copy in it, which is what is left of a start's trigger commands. Measured apart
+  (`world_copies.rs` prints it), nearly all of it is the simulation's take-over of the changed
+  world (24 of 26 ms on a quieter server, the check of the change 1 ms): a card of its own. A `convex` or `trimesh` model whose asset's piece is another one than
+  before is still compared hull by hull (`Sim::same_model_collider`). A window still asks for
+  the assets of every prefab, HUD, menu and screen with every frame
+  (`Host::wanted_assets`).
+
+Why: rule 18 (the work is counted), rule 2 (derived data, handed over and thrown away at
+will, never in the text), rule 3 (no hash moves), rule 16 (a mechanism of the engine, found by
+a game).
+
 ### 2026-12-22: What a simulation derives from the world is shared by its copies
 
 - **Every copy of a simulation copied every list it derives.** A copy is made often: a peer

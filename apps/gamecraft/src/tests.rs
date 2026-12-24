@@ -3889,7 +3889,13 @@ fn a_window_frame_copies_and_reads_nothing_the_host_measured() {
     let mut world = town(400);
     let triangles = 60_000_u32;
     let positions = (0..triangles + 2)
-        .map(|i| [f64::from(i % 64) * 0.1, f64::from(i % 2), f64::from(i / 64) * 0.1])
+        .map(|i| {
+            [
+                f64::from(i % 64) * 0.1,
+                f64::from(i % 2),
+                f64::from(i / 64) * 0.1,
+            ]
+        })
         .collect();
     let indices = (0..triangles).flat_map(|i| [i, i + 1, i + 2]).collect();
     world.set_model_meshes(BTreeMap::from([(

@@ -940,7 +940,8 @@ impl World {
     /// The triangles of the collision meshes of the asset `asset` that the `trimesh` collider
     /// takes; none until the host hands them over ([`World::set_model_meshes`]).
     pub fn model_meshes_of(&self, asset: &str) -> &[ModelMesh] {
-        self.measured.meshes
+        self.measured
+            .meshes
             .get(asset)
             .map(|measured| measured.meshes.as_slice())
             .unwrap_or(&[])
@@ -1038,7 +1039,8 @@ impl World {
         settings: Decompose,
     ) -> Option<&ModelDecomposition> {
         let (resolution, max_parts) = settings.resolved();
-        self.measured.decompositions
+        self.measured
+            .decompositions
             .get(asset)?
             .iter()
             .find(|decomposition| {
@@ -1049,7 +1051,8 @@ impl World {
     /// Every decomposition made for the collision meshes of the model asset `asset`, each with
     /// its own settings; empty when there is none.
     pub fn model_decompositions(&self, asset: &str) -> &[ModelDecomposition] {
-        self.measured.decompositions
+        self.measured
+            .decompositions
             .get(asset)
             .map(Vec::as_slice)
             .unwrap_or(&[])
@@ -1229,7 +1232,8 @@ impl World {
         let Some(parts) = self.measured.parts.get(asset) else {
             return false;
         };
-        self.measured.part_materials
+        self.measured
+            .part_materials
             .get(asset)
             .is_some_and(|materials| {
                 materials

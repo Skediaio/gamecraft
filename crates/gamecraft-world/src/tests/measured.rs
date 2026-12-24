@@ -15,7 +15,9 @@ fn strip(triangles: usize) -> TriMesh {
     let positions = (0..triangles + 2)
         .map(|i| [i as f64 * 0.5, (i % 2) as f64, 0.0])
         .collect();
-    let indices = (0..triangles as u32).flat_map(|i| [i, i + 1, i + 2]).collect();
+    let indices = (0..triangles as u32)
+        .flat_map(|i| [i, i + 1, i + 2])
+        .collect();
     TriMesh::new(positions, indices)
 }
 
@@ -146,4 +148,38 @@ fn worlds_handed_the_same_apart_are_equal_and_a_new_hand_over_leaves_a_copy_alon
     taken.share_measured(Measure::Meshes, other.measured());
     assert!(taken.model_bounds(ASSET).is_none());
     assert_eq!(taken.model_meshes(ASSET), other.model_meshes(ASSET));
+}
+
+/// The prefabs, the triggers and the scripts are lists a world and its copies share: the copy
+/// that changes one has its own from then on, and the original keeps what it had.
+#[test]
+fn a_copy_that_changes_its_prefabs_or_triggers_leaves_the_original_its_own() {
+    let prefab = |id: &str| -> crate::Prefab {
+        serde_json::from_value(serde_json::json!({"id": id, "name": id})).unwrap()
+    };
+    let trigger = |id: &str| -> crate::Trigger {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "when": {"event": "start"},
+            "do": [{"command": "var.set", "params": {"name": "n", "value": 1}}],
+        }))
+        .unwrap()
+    };
+    let mut world = World::new("lists", 1);
+    world.prefabs = vec![prefab("hut"), prefab("barn")].into();
+    world.triggers.push(trigger("first"));
+    let mut copy = world.clone();
+    assert!(copy == world);
+    copy.prefabs.push(prefab("mill"));
+    copy.triggers[0].enabled = false;
+    assert_eq!(world.prefabs.len(), 2);
+    assert_eq!(copy.prefabs.len(), 3);
+    assert!(world.triggers[0].enabled && !copy.triggers[0].enabled);
+    assert!(copy != world);
+    // Lists made apart with the same in them are equal, as they were.
+    let mut apart = World::new("lists", 1);
+    apart.prefabs = vec![prefab("hut"), prefab("barn")].into();
+    apart.triggers.push(trigger("first"));
+    assert!(apart == world);
+    assert_eq!(apart.prefabs, world.prefabs.to_vec());
 }

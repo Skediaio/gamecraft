@@ -323,10 +323,10 @@ pub use marking::{
     MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,
     validate_marking_kinds,
 };
+pub use material::{MadeOf, Material, MaterialUsers, Spall, Wear, is_material_name};
 pub use measured::{
     Measure, Measured, measured_bytes_compared, measured_bytes_written, world_copies,
 };
-pub use material::{MadeOf, Material, MaterialUsers, Spall, Wear, is_material_name};
 pub use mixer::{
     Audio, BUILTIN_BUSES, BUS_EFFECTS, BUS_MASTER, BUS_MUSIC, BUS_UI, BUS_VOICE, Bus, DUCK_MIN_DB,
     DUCK_TIME_MAX_S, Duck, EMPTY_AUDIO, MAX_BUS_DEPTH, MAX_BUSES, MAX_DUCKS, MAX_NAME_CHARS,

@@ -63,12 +63,7 @@ fn strip(triangles: usize) -> TriMesh {
 
 /// What a host measures of the [`ASSETS`]: a box of 6 by 4 by 6 m around each, and `triangles`
 /// collision triangles spread over them all.
-fn measured(
-    triangles: usize,
-) -> (
-    BTreeMap<String, ModelBounds>,
-    BTreeMap<String, ModelMeshes>,
-) {
+fn measured(triangles: usize) -> (BTreeMap<String, ModelBounds>, BTreeMap<String, ModelMeshes>) {
     let bounds = (0..ASSETS)
         .map(|i| {
             (
@@ -484,5 +479,26 @@ fn timings_on_a_million_triangles() {
         "a world command on the running world: {:.3} ms, {COMMANDS} commands {:?}",
         ms(clock.elapsed()) / f64::from(COMMANDS),
         before.since()
+    );
+
+    // Where a world command's time goes beside its copies: the check of the changed world
+    // against the running one, and the simulation's take-over of it.
+    let running = s.live().unwrap().world().clone();
+    let mut sim = s.live().unwrap().clone();
+    let (mut check_ms, mut take_ms) = (0.0, 0.0);
+    for i in 0..COMMANDS {
+        let mut changed = sim.world().clone();
+        changed.name = format!("world copies {i}");
+        let clock = Instant::now();
+        changed.validate_change(&running).unwrap();
+        check_ms += ms(clock.elapsed());
+        let clock = Instant::now();
+        sim.replace_world(changed).unwrap();
+        take_ms += ms(clock.elapsed());
+    }
+    println!(
+        "  of which the check of the change: {:.3} ms, the simulation's take-over: {:.3} ms",
+        check_ms / f64::from(COMMANDS),
+        take_ms / f64::from(COMMANDS)
     );
 }
