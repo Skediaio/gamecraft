@@ -1411,3 +1411,116 @@ fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way
         "60 of the material's, a third"
     );
 }
+
+/// The standing emitters that let particles out are those of the entities that have an
+/// `effect` now, whatever a command did to the running world: the session keeps their list
+/// level from what changed, and the list is the one a walk over the world gives. Checked
+/// after every command and a tick, by the runs and by the count of walks (none).
+#[test]
+fn the_standing_emitters_follow_every_change_of_the_running_world_without_a_walk() {
+    let mut w = range();
+    for i in 0..40 {
+        w.add_entity(gamecraft_world::EntityDraft {
+            name: format!("Post {i}"),
+            position: [f64::from(i), 0.0, 9.0],
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+    }
+    let mut s = Session::new(w);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 2}));
+    // The entities whose standing run lets particles out, against the entities with an
+    // effect in the running world, by a walk of the test's own.
+    let check = |s: &mut Session, what: &str| {
+        let mut emitting: Vec<u64> = runs_of(s)
+            .iter()
+            .filter(|r| r["source"] == "standing" && r["emitting"] == true)
+            .map(|r| r["entity"].as_u64().unwrap())
+            .collect();
+        emitting.sort_unstable();
+        let world = s.current_world();
+        let walked: Vec<u64> = world
+            .entities()
+            .filter(|e| {
+                e.effect()
+                    .is_some_and(|effect| matches!(world.resolve_effect(effect), Ok(Some(_))))
+            })
+            .map(|e| e.id.0)
+            .collect();
+        assert_eq!(emitting, walked, "after {what}");
+    };
+    // By id: a name is looked up by a walk of its own, which is not what this counts.
+    let post = s.current_world().find("Post 7").unwrap().0;
+    // The walks of the session and the simulation: the world's own looks for what refers to
+    // an entity that moves or goes are another matter (`tick_walks`).
+    let mut walks = std::collections::BTreeMap::new();
+    let mut step = |s: &mut Session, command: &str, params: Value| {
+        let before = gamecraft_world::entity_walk_places();
+        let answer = run(s, command, params.clone());
+        run(s, "sim.step", json!({"ticks": 1}));
+        walks.extend(
+            gamecraft_world::entity_walk_places_since(&before)
+                .into_iter()
+                .filter(|(place, _)| !place.starts_with("crates/gamecraft-world/src/world.rs")),
+        );
+        check(s, &format!("{command} {params}"));
+        answer
+    };
+    let smoke = json!([{"type": "effect", "preset": "smoke"}]);
+    let fire = step(
+        &mut s,
+        "entity.add",
+        json!({"name": "Fire", "position": [1, 0, 2], "components": smoke}),
+    );
+    let fire2 = step(
+        &mut s,
+        "entity.add",
+        json!({"name": "Fire2", "position": [3, 0, 2], "components": smoke}),
+    );
+    // One that has none, one that gets one, one whose effect changes, one that moves.
+    step(
+        &mut s,
+        "entity.add",
+        json!({"name": "Stone", "position": [4, 0, 2]}),
+    );
+    step(
+        &mut s,
+        "entity.set_component",
+        json!({"id": post, "component": {"type": "effect", "preset": "dust", "per_s": 4.0}}),
+    );
+    step(
+        &mut s,
+        "entity.set_component",
+        json!({"id": fire2["id"], "component": {"type": "effect", "preset": "smoke", "per_s": 3.0}}),
+    );
+    step(
+        &mut s,
+        "entity.set",
+        json!({"id": fire["id"], "position": [5.0, 0.0, 2.0]}),
+    );
+    step(&mut s, "var.set", json!({"name": "lit", "value": 2}));
+    // One loses its effect, one goes, every run is forgotten.
+    step(
+        &mut s,
+        "entity.remove_component",
+        json!({"id": fire2["id"], "type": "effect"}),
+    );
+    step(&mut s, "entity.remove", json!({"id": fire["id"]}));
+    step(&mut s, "effect.clear", json!({}));
+    step(
+        &mut s,
+        "entity.add",
+        json!({"name": "Fire3", "position": [6, 0, 2], "components": smoke}),
+    );
+    assert!(
+        walks.is_empty(),
+        "the commands and the ticks after them walked: {walks:#?}"
+    );
+    assert!(
+        runs_of(&mut s)
+            .iter()
+            .any(|r| r["source"] == "standing" && r["emitting"] == true),
+        "something still stands and smokes"
+    );
+}

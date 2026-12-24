@@ -604,11 +604,33 @@ fn a_world_command_on_a_running_world_walks_no_entity() {
         "entity.remove",
         json!({"id": added["id"].as_u64().unwrap()}),
     );
+    // The session's own places, and the simulation's: none.
+    const WORLD: &str = "crates/gamecraft-world/src/world.rs";
+    let outside: Vec<(&String, &String)> = walked
+        .iter()
+        .flat_map(|(command, places)| places.keys().map(move |place| (command, place)))
+        .filter(|(_, place)| !place.starts_with(WORLD))
+        .collect();
     assert!(
-        walked.is_empty(),
+        outside.is_empty(),
         "World commands on a running world walked its entities, by command and place: \
          {walked:#?}"
     );
+    // Open, a card of its own: the world looks for what refers to an entity by walking. A
+    // move asks once for what hangs below the entity (`World::descendants`); a removal
+    // asks for that and for what is keyed, jointed, seated, felled or otherwise referring
+    // to it, 14 walks. Counted here so that the card starts from a number and a change of
+    // it is seen.
+    let in_the_world = |command: &str| -> u64 {
+        walked
+            .iter()
+            .filter(|(c, _)| c.starts_with(command))
+            .flat_map(|(_, places)| places.values())
+            .sum()
+    };
+    assert_eq!(in_the_world("entity.set"), 2, "one a move: {walked:#?}");
+    assert_eq!(in_the_world("entity.remove"), 14, "{walked:#?}");
+    assert_eq!(in_the_world("entity.add") + in_the_world("var.set"), 0);
 }
 
 /// What the start of a simulation and a tick cost on the big town, part by part, for the

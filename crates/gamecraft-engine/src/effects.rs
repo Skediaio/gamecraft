@@ -811,6 +811,47 @@ fn pose(world: &World, sim: Option<&Sim>, anchor: &Anchor) -> Option<([f64; 3], 
     }
 }
 
+/// The entities of the running world that have an `effect` component, in id order: the same
+/// entities in the same order as a walk over the world for the component gives, kept level
+/// with the world from the entities that changed in it ([`World::changes_since`]) and read by
+/// a walk only when they cannot be listed (the first time, other prefabs).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Standing {
+    /// The world the list was read from; `None` before the first reading.
+    as_of: Option<World>,
+    /// The entities with an `effect`, in id order.
+    ids: Vec<EntityId>,
+}
+
+impl Standing {
+    /// The entities of `world` with an `effect`, in id order.
+    fn of(&mut self, world: &World) -> &[EntityId] {
+        let has = |id: &EntityId| world.entity(*id).is_some_and(|e| e.effect().is_some());
+        let changes = self
+            .as_of
+            .as_ref()
+            .and_then(|as_of| world.changes_since(as_of));
+        match changes {
+            Some(changes) => {
+                let touched = changes.touched();
+                self.ids.retain(|id| touched.binary_search(id).is_err());
+                self.ids.extend(changes.changed.iter().copied().filter(has));
+                self.ids.sort_unstable();
+                self.ids.dedup();
+            }
+            None => {
+                self.ids = world
+                    .entities()
+                    .filter(|e| e.effect().is_some())
+                    .map(|e| e.id)
+                    .collect();
+            }
+        }
+        self.as_of = Some(world.clone());
+        &self.ids
+    }
+}
+
 /// Starts the runs of the entities' standing `effect` components the world gained, and stops
 /// those of the components it lost or changed. Runs when the running world changed by a
 /// command, never for nothing.
@@ -818,15 +859,21 @@ pub(crate) fn sync_standing(session: &mut Session, tick: u64) {
     if !std::mem::take(&mut session.play_mut().standing_dirty) {
         return;
     }
+    // Asked of the entities that have an `effect`, a list kept level with the world from what
+    // changed in it ([`Standing`]), not of a walk over the world for them.
+    let mut standing = std::mem::take(&mut session.play_mut().standing);
     let world = session.current_world();
-    let wanted: Vec<(EntityId, Emitter)> = world
-        .entities()
-        .filter_map(|e| {
+    let wanted: Vec<(EntityId, Emitter)> = standing
+        .of(world)
+        .iter()
+        .filter_map(|id| {
+            let e = world.entity(*id)?;
             let effect = e.effect()?;
             let emitter = world.resolve_effect(effect).ok().flatten()?;
             Some((e.id, emitter))
         })
         .collect();
+    session.play_mut().standing = standing;
     let ring = &mut session.play_mut().effects;
     for run in ring.runs.iter_mut() {
         if let Source::Standing(entity) = run.source
