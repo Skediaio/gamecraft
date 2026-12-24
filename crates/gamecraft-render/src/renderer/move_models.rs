@@ -386,8 +386,14 @@ mod tests {
     fn a_list_is_placed_in_place_only_when_every_moved_instance_stays() {
         let held = [at(1.0, 1.0), at(100.0, 100.0), at(-20.0, 3.0)];
         assert!(stays(&held, &held));
-        assert!(stays(&held, &[at(2.0, 2.0), at(100.0, 100.0), at(-19.0, 3.5)]));
-        assert!(!stays(&held, &[at(9.0, 1.0), at(100.0, 100.0), at(-20.0, 3.0)]));
+        assert!(stays(
+            &held,
+            &[at(2.0, 2.0), at(100.0, 100.0), at(-19.0, 3.5)]
+        ));
+        assert!(!stays(
+            &held,
+            &[at(9.0, 1.0), at(100.0, 100.0), at(-20.0, 3.0)]
+        ));
         assert!(!stays(&held, &held[..2]));
         assert!(!stays(&held, &[at(f32::NAN, 1.0), held[1], held[2]]));
     }
