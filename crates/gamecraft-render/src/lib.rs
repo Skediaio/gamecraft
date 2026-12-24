@@ -554,6 +554,49 @@ pub struct FrameTimings {
     pub encode_ms: f64,
 }
 
+/// Where the time of [`FrameTimings::pose_ms`] went in the last live frame, in milliseconds
+/// ([`WorldRenderer::last_pose_timings`]): for a measurement that says what posing a frame
+/// costs. Zeros before any. The parts are in the order the frame runs them in and add up to
+/// a little less than the pose's own time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PoseTimings {
+    /// The cells round the eye streamed in, a frame's budget of them.
+    pub stream_ms: f64,
+    /// The camera, the clock and the shadows' cascades.
+    pub aim_ms: f64,
+    /// What the frame before posed put back at rest.
+    pub restore_ms: f64,
+    /// The held item and the tracers.
+    pub held_ms: f64,
+    /// The characters' skins: their clips sampled and their palettes written.
+    pub skin_ms: f64,
+    /// The models' own clips and what is held, out or loose.
+    pub clips_ms: f64,
+    /// The wheels and the mounts of the vehicles.
+    pub wheels_ms: f64,
+    /// The far levels of the cells and the blocks placed for the view.
+    pub far_ms: f64,
+    /// The rest: the muzzle flashes, the reticle, the stars, the exposure.
+    pub other_ms: f64,
+}
+
+impl PoseTimings {
+    /// The parts as a JSON object, for a measurement.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "stream": self.stream_ms,
+            "aim": self.aim_ms,
+            "restore": self.restore_ms,
+            "held": self.held_ms,
+            "skin": self.skin_ms,
+            "clips": self.clips_ms,
+            "wheels": self.wheels_ms,
+            "far": self.far_ms,
+            "other": self.other_ms,
+        })
+    }
+}
+
 /// Where the time of the last whole build of the scene went, in milliseconds
 /// ([`WorldRenderer::last_build_timings`]): for a measurement that says what a build costs.
 /// Zeros before any. The parts are in the order the build runs in and add up to a little

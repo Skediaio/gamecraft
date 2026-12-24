@@ -8,6 +8,52 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: A moved instance costs one instance
+
+*The models of bodies follow them* (2026-12-23, below) left a driving frame without a build but
+gave the renderer 26 instance lists whole at every frame, each a scene change to it (every
+item's bounds made again, every shadow cache dropped), and its pose took 10 ms. Split first,
+on the bench of a town of 13,900 entities (`PoseTimings`, `WorldRenderer::last_pose_timings`):
+**9.9 of the 10 ms were the wheels' part, the same for one vehicle and for ten**: a frame
+walked the world twice to find its vehicles. Of the lists, 14 a frame came from the sync (the
+car's and its rack's rows, an item each level and part, its glow, its driver) and 12 from the
+frame (the wheels', the hubs' and the mount's nodes, the decal). None of it is the bench's
+software driver: that draws, after these.
+
+- **What follows the simulation is written where it is** (`renderer/move_models.rs`,
+  `place_list`): the models of bodies and what is mounted on them, the stand-ins, the wheels'
+  and the mounts' nodes, the wheel cylinders, the shapes and the loads of bodies, the glows
+  and the decals. The renderer keeps an item's instances sorted by ground cell (8 m) and
+  draws them in clusters of a cell, and an instance written in its place stays in its
+  cluster. So a list whose moved instances all stay in their cells is written instance by
+  instance, which costs the bounds of that one item and the shadow maps its shadow reaches;
+  a list in which one left its cell is given whole, as a build gives it. Either way the
+  renderer holds what a whole build would give it: the picture is a whole build's to the
+  pixel (`tests/body_models.rs`, the cases `centred` and `nudged`).
+- **The models of bodies are in items of their own** (`ModelKey::follows`): a crate that is
+  pushed is written among the crates that are bodies, not in the list of the thousand crates
+  of the same model that stand still, whose list, bounds and shadow caches stay.
+- **A frame walks the world for nothing**: the ids of the vehicles are kept level by every
+  sync from the entities that changed, as the lights are (`update_vehicles`).
+- **Counts** (`WorldRenderer::instance_writes`, `instance_lists`, `entity_walks`). One
+  vehicle and ten, each moving within its ground cell for 30 frames: no list given whole, 24
+  instances written a frame a vehicle, 240 for ten; neither the sync nor the frame walks the
+  world. On the bench, one vehicle driving 15 m/s: lists given 25.9 a frame before and 2.9
+  after, walks of the world by a frame 2 (read in the code) and 0 (counted), the pose 11 ms and 1.5 to 2.6 ms (shared
+  machine); ten vehicles: 25.9 and 5.1 lists, the pose 10 ms and 4.7 to 7.8 ms, now in
+  proportion to what moves.
+- **Open.** (1) *A character that moves gives its group's lists whole*, as before this, and a
+  driver moves with his vehicle: one or two lists at every frame of the bench are his, so a
+  frame with a driver in it is still a scene change to the renderer. The same holds for
+  every walking character; it wants the same rule (the matrix in place, the palette in
+  place already). (2) *A list is given whole when an instance leaves its ground cell*: a
+  wheel at 15 m/s crosses one twice a second, and with ten vehicles 47 frames of 60 give a
+  list. VisionCraft's `move_instances` (branch `perf/move-instances`, tested there: the item
+  sorted and clustered again, the scene told of a move only) makes that the cost of a move
+  too; `place_list` calls it in place of the whole list once the engine is on that
+  revision. (3) The wheels' part is 0.3 to 0.5 ms a vehicle on the bench's machine: names
+  compared and lists made per wheel at every frame.
+
 ### 2026-12-23: The settings of the view, the mouse and the picture are the player's, by `ui.setting` and a menu; a host says what it cannot change
 
 Asked for by a game on the engine: a settings menu needs more than language, text and sound.
@@ -97,8 +143,8 @@ none after.
   (`tests/body_models.rs`): near with shadows, with the wheels turned and the mount trained
   on a slope, from the driver's seat in the first person, far past the cells' far levels, and
   with cells streamed.
-- **Open.** A row's list is given whole when one of its instances moves, as a build gives
-  it, so the renderer makes the item's bounds again and drops its shadow caches for that
+- **Open** (*closed 2026-12-24 but for what the entry of that day leaves open, above*). A
+  row's list is given whole when one of its instances moves, as a build gives it, so the renderer makes the item's bounds again and drops its shadow caches for that
   frame; an instance set in its place would keep the caches of the cascades it is not in
   (the wheels' nodes give their lists whole in the same frame already). A body that shares
   its model's item with thousands that stand still gives that whole list again: an item of
