@@ -648,7 +648,8 @@ real relay:
 
 `browser-smoke/relay-smoke.mjs` plays the same two scenes with the page itself in headless
 Chromium on WebGPU (`--software-gpu`: SwiftShader) over the scene files that test keeps in
-`out/relay-page/`: the seesaw to the pinned hash with the page as a peer and a native peer,
+`out/relay-page/`: the seesaw with the page as a peer and a native peer, to the hash of one
+session of the records they gave (the pinned one when neither missed a tick),
 and a late-joining page that ends on the native peer's hash at tick 60, both with the native
 peer paced (`--pace 2`). For the late join the page joins at its thirtieth frame
 (`?join-at=30`) and the native peer starts at the page's twenty-sixth, so the native peer's
