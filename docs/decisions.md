@@ -8,6 +8,61 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: The models of bodies follow them between builds
+
+A playtest of a pack with 13,900 entities ran at 8 to 10 frames a second on a strong machine
+with the graphics card nearly idle: one vehicle that never came to rest made every frame build
+the scene whole. *The shapes of bodies follow them* (2026-12-22, below) left that open (its
+item 3): a body that draws a model was built where it stood. Measured first on a bench of the
+same size without a window (`crates/gamecraft-render/tests/moving_models_bench.rs`, the
+counts in `tests/body_models.rs`): **a scene build at every frame the vehicle moved**, and
+none after.
+
+- **What a moved body draws follows it** (`rolls` in `gamecraft-render`). An entity the
+  simulation moves (a body, and what hangs on it) that draws a model, a shape with a unit
+  mesh, the wheels of a vehicle, a decal, a glow or a sprite is not of the scene's key where
+  it stands. Its own model and every model mounted on its sockets are rows of static items:
+  the list of each row it is in is made again as a whole build places it and given to the
+  row's items (`renderer/move_models.rs`, `WorldRenderer::move_models`); the magenta box of
+  a model that cannot be drawn the same. What a frame poses in such a row (the wheels' and
+  hubs' nodes, the ring and the cradle of a mount, a part a clip plays, a part that is out or
+  held) is posed from the row's list at every frame, so it goes with it; the lamp follows as
+  every light does, the decal and the glow as a walking character's do. A character on or in
+  it moved without a build already.
+- **Work in proportion to what moved.** The entities that changed since the sync before are
+  looked up in an index made once after a build; a sync in which a vehicle drove walks the
+  world not once, and gives the renderer the lists of the vehicle's rows, not the town's.
+  `WorldRenderer::model_moves` counts the instances placed again.
+- **A build stays where the scene really changes:** another model, scale, mount or override,
+  an entity that comes or goes, a file that arrives; with cells streamed a body is whole over
+  the view, and a build of parts stays for one that enters or leaves the resident cells. An
+  entity that also draws a prism, a plant, a road, a water, a cable or a tile map is built
+  where it stands, as before.
+- **A body with a model is in no cell's far level,** moving or at rest, as a character and a
+  body's shape are not: it would go into the merged mesh when it rests and out when it moves.
+  Its own item draws it as far as its own distances say (its component's, its file's, else
+  the rule from its size: 234 m for every metre of it, four pixels of a 1080-line picture),
+  where before the cell's merged mesh kept drawing its coarsest level beyond that. **This is
+  the one picture that changes:** a resting body with a model seen from beyond its own draw
+  distance is not drawn (a 1 m crate at 700 m: 4 pixels of a 960 by 540 picture, both kept
+  by the test). A pack that wants a vehicle seen farther says `draw_distance_m`.
+- **Measured** on the bench, a town of 13,900 entities, 60 frames of one vehicle driving,
+  the software driver of a shared machine (counts prove, times illustrate): scene builds 60
+  before and 0 after; walks of the world by a sync 39 and 0; triangles uploaded 2.4 million
+  and 0; the sync on the main thread 237 ms a frame (143 ms of it the build) and 0.8 ms.
+  Instance lists given a frame went from 12 to 26: see *Open*.
+- **The picture of a frame in which it moved is a whole build's, to the pixel**
+  (`tests/body_models.rs`): near with shadows, with the wheels turned and the mount trained
+  on a slope, from the driver's seat in the first person, far past the cells' far levels, and
+  with cells streamed.
+- **Open.** A row's list is given whole when one of its instances moves, as a build gives
+  it, so the renderer makes the item's bounds again and drops its shadow caches for that
+  frame; an instance set in its place would keep the caches of the cascades it is not in
+  (the wheels' nodes give their lists whole in the same frame already). A body that shares
+  its model's item with thousands that stand still gives that whole list again: an item of
+  its own for the bodies would bound it. `move_shapes` still walks the world once a sync
+  where a build drew plain shapes.
+
 ### 2026-12-22: Menus answer every press, and their look is a style file of the menus folder
 
 Asked for on 2026-12-22: menus and loading screens must give feedback, and a game's developer
@@ -531,7 +586,8 @@ plants, and the first 19.8 s (9.5 s more for the plan of the far levels).
   frame and every shadow map was drawn again. (2) The first build of Spoilbank still takes 19.8 s: the
   560 plants generated twice, at the middle level for their own items and at the farthest for
   the far levels' plan. (3) A body with a model (a vehicle whose cab is a file) still builds
-  the scene when it moves: its rows are built where it stood.
+  the scene when it moves: its rows are built where it stood. *Closed 2026-12-23 (the entry
+  of that day, above).*
 
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
 
