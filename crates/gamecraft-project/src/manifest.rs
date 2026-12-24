@@ -91,7 +91,15 @@ pub struct Manifest {
     /// (`{"body": "round", "title": "round-bold"}`). Default none: the engine's fonts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fonts: Option<FontSpec>,
+    /// The assets a script of the pack comes to name by a name it makes up: files under its
+    /// `assets/`, or folders of them (ending in `/`), which nothing else in the pack names. An
+    /// export copies them (`docs/design/projects.md`, *An export*). Default none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_in_play: Vec<String>,
 }
+
+/// Most entries of [`Manifest::named_in_play`]: a folder is one.
+pub const MAX_NAMED_IN_PLAY: usize = 256;
 
 /// Reads `hud` through [`HudSpec::from_value`], whose errors name the field.
 fn deserialize_hud<'de, D: Deserializer<'de>>(
@@ -386,6 +394,7 @@ impl Manifest {
             hud: None,
             icon: None,
             fonts: None,
+            named_in_play: Vec::new(),
         }
     }
 
@@ -469,6 +478,21 @@ impl Manifest {
                     format!("icon is {icon:?}: an icon is a PNG inside assets/"),
                 ));
             }
+        }
+        if self.named_in_play.len() > MAX_NAMED_IN_PLAY {
+            return Err(ProjectError::in_file(
+                file,
+                format!(
+                    "named_in_play lists {} files; it lists at most {MAX_NAMED_IN_PLAY}: a folder \
+                     (assets/models/rocks/) is one",
+                    self.named_in_play.len()
+                ),
+            ));
+        }
+        for (i, path) in self.named_in_play.iter().enumerate() {
+            let whole = path.strip_suffix('/').unwrap_or(path);
+            check_asset_path(whole, &format!("named_in_play[{i}]"))
+                .map_err(|what| ProjectError::in_file(file, what))?;
         }
         if let Some(fonts) = &self.fonts {
             fonts

@@ -749,6 +749,16 @@ impl Catalog {
         }
     }
 
+    /// The files among a pack's `files` that [`Self::add_pack`] takes a screen from.
+    pub(crate) fn readable(files: &[(String, String)]) -> Vec<&(String, String)> {
+        let read = |file: &&(String, String)| {
+            let mut one = Catalog::default();
+            one.add_pack("", std::slice::from_ref(*file));
+            one.problems.is_empty()
+        };
+        files.iter().filter(read).take(MAX_SCREENS).collect()
+    }
+
     /// The screen of `id`, or the default one when there is none of that id
     /// ([`Catalog::chosen`] says which).
     pub fn get(&self, id: &str) -> Option<&Arc<LoadingScreen>> {

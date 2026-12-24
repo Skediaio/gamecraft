@@ -47,8 +47,10 @@
 pub mod ammo;
 pub mod assets;
 pub mod bake;
+pub mod bundle;
 pub mod bvh;
 pub mod canonical;
+pub mod catalogs;
 pub mod cells;
 pub mod effects;
 mod error;
@@ -104,6 +106,8 @@ pub use assets::{
     RECORD_KEY, RECORD_SUFFIX, RECORD_VERSION, check_assets, credits, record_path,
 };
 pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BAKE_RECORD_FORMAT, BakeRecord};
+pub use bundle::{Bundle, Bundled};
+pub use catalogs::PackCatalogs;
 pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
 pub use effects::{
     EFFECT_PRESETS_MAX, EFFECTS_FILE, EFFECTS_FORMAT, EFFECTS_KEY, EFFECTS_VERSION, EffectCatalog,

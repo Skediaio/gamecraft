@@ -1,6 +1,7 @@
 //! A pack's map sheet, its world-to-image transform and grid references, and the notes a
 //! player draws on a sheet in private (`docs/design/map.md`).
 
+use crate::ProjectError;
 use gamecraft_math::{Portable, rad_to_deg};
 use gamecraft_world::format::Format;
 use gamecraft_world::held_view::{BitmapFont, DEFAULT_FONT_HEIGHT};
@@ -453,6 +454,44 @@ impl MapSheet {
         match self.vector.as_ref()? {
             VectorSource::File { path, .. } => Some(path),
             VectorSource::Inline(_) => None,
+        }
+    }
+
+    /// The external vector file as a pack holds it, written from the layer that was read: its
+    /// path and its text. `None` for a sheet without one.
+    pub(crate) fn vector_file(&self) -> Result<Option<(String, String)>, ProjectError> {
+        #[derive(Serialize)]
+        struct File<'a> {
+            gamecraft_map_vector: u32,
+            #[serde(flatten)]
+            layer: &'a VectorLayer,
+        }
+        let Some(VectorSource::File { path, loaded }) = &self.vector else {
+            return Ok(None);
+        };
+        let Some(layer) = loaded else {
+            return Err(ProjectError::new(format!(
+                "the map sheet `{}`: its vector layer `{path}` was not read",
+                self.name
+            )));
+        };
+        let gamecraft_map_vector = VECTOR_FORMAT.current;
+        let text = crate::text::pretty_typed(&File {
+            gamecraft_map_vector,
+            layer,
+        })?;
+        Ok(Some((path.clone(), text)))
+    }
+
+    /// Holds the vector layer in the sheet itself in place of a file.
+    pub(crate) fn inline_vector(&mut self) {
+        if let Some(VectorSource::File {
+            loaded: Some(layer),
+            ..
+        }) = &mut self.vector
+        {
+            let layer = layer.clone();
+            self.vector = Some(VectorSource::Inline(layer));
         }
     }
 
