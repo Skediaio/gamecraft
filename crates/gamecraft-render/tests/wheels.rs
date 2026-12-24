@@ -365,51 +365,57 @@ fn a_vehicle_s_wheels_are_drawn_as_cylinders_that_steer_spin_and_spring_without_
 /// A GLB of centred cubes with three materials: a grey body, red wheels, blue hubs. Each
 /// node is `(name, centre of the cube, size, material)`; one mesh per material.
 fn car_glb(nodes: &[(&str, [f64; 3], [f64; 3], usize)]) -> Vec<u8> {
-    let cube = mesh::unit_box();
-    let mut bin: Vec<u8> = Vec::new();
-    // The unit box stands on the origin: moved down half a metre, its centre is the origin.
-    for p in cube.positions {
-        for v in [p[0], p[1] - 0.5, p[2]] {
-            bin.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    let count = (bin.len() / 12) as u64;
     let nodes: Vec<serde_json::Value> = nodes
         .iter()
         .map(|(name, c, s, material)| {
             serde_json::json!({ "name": name, "mesh": material, "translation": c, "scale": s })
         })
         .collect();
+    let roots: Vec<usize> = (0..nodes.len()).collect();
+    glb_of(
+        &nodes,
+        &roots,
+        &[
+            ([0.35, 0.35, 0.38], [1.0; 3]),
+            ([0.6, 0.05, 0.03], [1.0; 3]),
+            ([0.03, 0.1, 0.6], [1.0; 3]),
+        ],
+    )
+}
+
+/// A GLB of `nodes`, the `roots` in its scene, over boxes centred on their origins: the mesh
+/// `i` is the box of the `i`th colour and size of `boxes`.
+fn glb_of(nodes: &[serde_json::Value], roots: &[usize], boxes: &[([f64; 3], [f64; 3])]) -> Vec<u8> {
+    let cube = mesh::unit_box();
+    let mut bin: Vec<u8> = Vec::new();
     let mut doc = serde_json::json!({
         "asset": {"version": "2.0"},
         "scene": 0,
-        "scenes": [{"nodes": (0..nodes.len()).collect::<Vec<usize>>()}],
+        "scenes": [{"nodes": roots}],
         "nodes": nodes,
-        "meshes": (0..3).map(|m| serde_json::json!({
-            "primitives": [{"attributes": {"POSITION": 0}, "material": m}]
+        "meshes": (0..boxes.len()).map(|m| serde_json::json!({
+            "primitives": [{"attributes": {}, "material": m}]
         })).collect::<Vec<_>>(),
-        "materials": [
-            {"name": "body", "pbrMetallicRoughness": {"baseColorFactor": [0.35, 0.35, 0.38, 1.0]}},
-            {"name": "tyre", "pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.05, 0.03, 1.0]}},
-            {"name": "hub", "pbrMetallicRoughness": {"baseColorFactor": [0.03, 0.1, 0.6, 1.0]}}
-        ],
+        "materials": boxes.iter().enumerate().map(|(i, ([r, g, b], _))| serde_json::json!({
+            "name": format!("colour {i}"),
+            "pbrMetallicRoughness": {"baseColorFactor": [*r, *g, *b, 1.0]}
+        })).collect::<Vec<_>>(),
         "buffers": [{"byteLength": 0}],
         "bufferViews": [],
         "accessors": [],
     });
-    doc["accessors"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({
-            "bufferView": 0, "componentType": 5126, "count": count, "type": "VEC3",
-            "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5]
-        }));
-    doc["bufferViews"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({
-            "buffer": 0, "byteOffset": 0, "byteLength": bin.len()
-        }));
+    for (i, (_, size)) in boxes.iter().enumerate() {
+        let size = size.map(|v| v as f32);
+        // The unit box stands on the origin: moved down half a metre, its centre is the origin.
+        let positions: Vec<f32> = cube
+            .positions
+            .iter()
+            .flat_map(|p| [p[0] * size[0], (p[1] - 0.5) * size[1], p[2] * size[2]])
+            .collect();
+        let at =
+            common::glb::accessor(&mut doc, &mut bin, "VEC3", cube.positions.len(), &positions);
+        doc["meshes"][i]["primitives"][0]["attributes"]["POSITION"] = serde_json::json!(at);
+    }
     let normals: Vec<f32> = cube
         .normals
         .iter()
@@ -547,6 +553,353 @@ fn a_vehicle_s_model_draws_its_wheel_nodes_where_the_wheels_are() {
     assert!(
         (red_turned as f64 / red_nodes as f64 - 1.0).abs() < 0.15,
         "the wheel nodes are drawn once: {red_turned} vs {red_nodes}"
+    );
+}
+
+// ------------------------------------------------------------------ what hangs under a wheel (120)
+
+const RIMMED: &str = "models/car-rimmed.glb";
+/// Where the middle of a rim's block is from its wheel's centre, for a wheel on the car's
+/// left (+x): on the wheel's outer face and off its middle, so that a turn of the wheel shows.
+const RIM: [f64; 3] = [0.17, 0.2, 0.0];
+/// Where the middle of a hub's arm is from the wheel's centre: over the tyre, behind the axle.
+const ARM: [f64; 3] = [0.0, 0.42, 0.15];
+
+/// The car's model laid out as the M1114's is (request 120): `wheel_<i>` is a node without a
+/// mesh over the tyre's levels `wheel_<i>_LOD0..2` (grey) and over the node `rim_<i>`, without
+/// a mesh too, over its own levels `rim_<i>_LOD0..2`: blue, red and green, so a picture says
+/// which level it shows; their sizes are in the meshes, as an exporter that applies them leaves
+/// them. `hub_<i>` carries a yellow `arm_<i>`. The tyres' levels come before
+/// their wheel's node in the file for the even wheels and after it for the odd ones.
+fn rimmed_car() -> Vec<u8> {
+    const GREY: usize = 0;
+    const RIM_LEVELS: [usize; 3] = [1, 2, 3];
+    const YELLOW: usize = 4;
+    const TYRE: usize = 5;
+    let mut nodes = vec![serde_json::json!({
+        "name": "body", "mesh": GREY, "translation": [0.0, BODY[1] / 2.0, 0.0], "scale": BODY
+    })];
+    let mut roots = vec![0];
+    for (index, [x, z]) in WHEEL_XZ.iter().enumerate() {
+        let centre = [*x, -SUSPENSION, *z];
+        let at = nodes.len();
+        let (wheel, tyres) = if index % 2 == 0 {
+            (at + 3, [at, at + 1, at + 2])
+        } else {
+            (at, [at + 1, at + 2, at + 3])
+        };
+        let (rim, rims) = (at + 4, [at + 5, at + 6, at + 7]);
+        let (hub, arm) = (at + 8, at + 9);
+        let mut made = vec![serde_json::Value::Null; 10];
+        made[wheel - at] = serde_json::json!({
+            "name": format!("wheel_{index}"), "translation": centre,
+            "children": [tyres[0], tyres[1], tyres[2], rim]
+        });
+        made[rim - at] = serde_json::json!({
+            "name": format!("rim_{index}"), "translation": [RIM[0] * x.signum(), RIM[1], RIM[2]],
+            "children": rims
+        });
+        for level in 0..3 {
+            made[tyres[level] - at] = serde_json::json!({
+                "name": format!("wheel_{index}_LOD{level}"), "mesh": TYRE
+            });
+            made[rims[level] - at] = serde_json::json!({
+                "name": format!("rim_{index}_LOD{level}"), "mesh": RIM_LEVELS[level]
+            });
+        }
+        made[hub - at] = serde_json::json!({
+            "name": format!("hub_{index}"), "translation": centre, "children": [arm]
+        });
+        made[arm - at] = serde_json::json!({
+            "name": format!("arm_{index}"), "mesh": YELLOW, "translation": ARM
+        });
+        nodes.extend(made);
+        roots.extend([wheel, hub]);
+    }
+    glb_of(
+        &nodes,
+        &roots,
+        &[
+            ([0.35, 0.35, 0.38], [1.0; 3]),
+            ([0.03, 0.1, 0.6], [0.1, 0.2, 0.2]),
+            ([0.6, 0.05, 0.03], [0.1, 0.2, 0.2]),
+            ([0.04, 0.5, 0.04], [0.1, 0.2, 0.2]),
+            ([0.6, 0.5, 0.02], [0.1; 3]),
+            ([0.35, 0.35, 0.38], [0.3, 2.0 * RADIUS, 2.0 * RADIUS]),
+        ],
+    )
+}
+
+fn is_blue(px: [u8; 4]) -> bool {
+    let [r, g, b, _] = px.map(f64::from);
+    b > 1.5 * g + 10.0 && b > 1.8 * r + 10.0
+}
+
+fn is_red(px: [u8; 4]) -> bool {
+    let [r, g, b, _] = px.map(f64::from);
+    r > 1.8 * g + 20.0 && r > 1.8 * b + 20.0
+}
+
+/// The green of a rim's coarsest level: greener than the grass, which is half as red.
+fn is_green(px: [u8; 4]) -> bool {
+    let [r, g, b, _] = px.map(f64::from);
+    g > 2.0 * r + 15.0 && g > 1.8 * b + 15.0
+}
+
+fn is_yellow(px: [u8; 4]) -> bool {
+    let [r, g, b, _] = px.map(f64::from);
+    r > 2.2 * b + 15.0 && g > 1.8 * b + 15.0
+}
+
+fn near(p: &Picture, at: (i64, i64), r: i64, is: fn([u8; 4]) -> bool) -> bool {
+    (-r..=r).any(|dy| (-r..=r).any(|dx| is(pixel(p, (at.0 + dx, at.1 + dy)))))
+}
+
+/// How many pixels within `half` of `at` have the colour.
+fn count_near(p: &Picture, at: (i64, i64), half: i64, is: fn([u8; 4]) -> bool) -> usize {
+    (-half..=half)
+        .flat_map(|dy| (-half..=half).map(move |dx| (dx, dy)))
+        .filter(|(dx, dy)| is(pixel(p, (at.0 + dx, at.1 + dy))))
+        .count()
+}
+
+/// A point of wheel `index`'s own frame in the world, the wheel steered and spun as `pose`
+/// says: spun about its axle (forward rolling brings its top forward, to -z), then steered
+/// about the vertical (positive to the left), at the end of its spring.
+fn on_wheel(index: usize, pose: WheelPose, p: [f64; 3]) -> [f64; 3] {
+    let turn = glam::DQuat::from_rotation_y(gamecraft_math::deg_to_rad(pose.steer_deg))
+        * glam::DQuat::from_rotation_x(-gamecraft_math::deg_to_rad(pose.spin_deg));
+    let centre = DVec3::from_array(wheel_centre(index, Some(pose)));
+    (centre + turn * DVec3::from_array(p)).to_array()
+}
+
+/// From the car's left, on the front left wheel.
+const WHEEL_SIDE: Camera = Camera {
+    position: [4.2, 0.9, -1.9],
+    target: [1.25, 0.4, -1.3],
+    fov_y_deg: 40.0,
+};
+
+/// Request 120: a wheel's node is drawn with everything that hangs under it. The rim, a node
+/// without a mesh whose levels are nodes of their own, is on its wheel at rest, goes round
+/// with it as it rolls and turns with it as it steers; the arm under the hub steers and does
+/// not spin; whichever of a wheel's nodes comes first in the file. Nothing is drawn twice and
+/// nothing is drawn out of sight.
+#[test]
+fn what_hangs_under_a_wheel_s_node_turns_and_steers_with_the_wheel() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let world = car(true, Some(RIMMED));
+    let hf = world.terrain.as_ref().unwrap().build().unwrap();
+    let (empty, _) = flat();
+    assert_eq!(r.sync(&empty, Some(&hf)), Vec::<String>::new());
+    let bare = picture(&mut r, WHEEL_SIDE);
+    r.provide_asset(RIMMED, rimmed_car());
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let straight = WheelPose {
+        suspension_m: SUSPENSION,
+        steer_deg: 0.0,
+        spin_deg: 0.0,
+    };
+    let mut found = Vec::new();
+    for (name, pose) in [
+        ("rest", straight),
+        (
+            "rolled",
+            WheelPose {
+                spin_deg: 90.0,
+                ..straight
+            },
+        ),
+        (
+            "steered",
+            WheelPose {
+                steer_deg: 30.0,
+                spin_deg: 90.0,
+                suspension_m: SUSPENSION - 0.05,
+            },
+        ),
+    ] {
+        r.set_wheels(poses(pose, pose));
+        let p = picture(&mut r, WHEEL_SIDE);
+        save(&format!("render-wheels-rim-{name}.png"), &p);
+        println!(
+            "{name}: {} draws, {} instances in the view, {} triangles (without the car {}, {}, {})",
+            p.stats.draws,
+            p.stats.instances,
+            p.stats.triangles,
+            bare.stats.draws,
+            bare.stats.instances,
+            bare.stats.triangles
+        );
+        let rim = pixel_of(&p, &WHEEL_SIDE, on_wheel(0, pose, RIM));
+        // The arm is the hub's: steered, never spun.
+        let unspun = WheelPose {
+            spin_deg: 0.0,
+            ..pose
+        };
+        let arm = pixel_of(&p, &WHEEL_SIDE, on_wheel(0, unspun, ARM));
+        let blue = count_near(&p, rim, 60, is_blue);
+        println!(
+            "{name}: the rim at {rim:?} {:?}, {blue} blue pixels about it; the arm at {arm:?} {:?}",
+            pixel(&p, rim),
+            pixel(&p, arm)
+        );
+        found.push((
+            name,
+            near(&p, rim, 1, is_blue),
+            near(&p, arm, 1, is_yellow),
+            // The block is about 26 pixels wide: once, not twice.
+            (200..1800).contains(&blue),
+        ));
+    }
+    // The wheel in front on the right, whose node comes before its levels in the file: seen
+    // from its own side.
+    r.set_wheels(poses(straight, straight));
+    let other_side = Camera {
+        position: [-4.2, 0.9, -1.9],
+        target: [-1.25, 0.4, -1.3],
+        fov_y_deg: 40.0,
+    };
+    let p = picture(&mut r, other_side);
+    let rim = pixel_of(
+        &p,
+        &other_side,
+        on_wheel(1, straight, [-RIM[0], RIM[1], RIM[2]]),
+    );
+    let right = near(&p, rim, 1, is_blue);
+    // The whole car in one view: the body, and of each wheel its tyre, its rim and its hub's
+    // arm, thirteen instances and no more.
+    let all = Camera {
+        position: [9.0, 3.0, -2.0],
+        target: [0.0, 0.5, 0.0],
+        fov_y_deg: 50.0,
+    };
+    let whole = picture(&mut r, all);
+    save("render-wheels-rim-whole.png", &whole);
+    assert_eq!(r.sync(&empty, Some(&hf)), Vec::<String>::new());
+    let none = picture(&mut r, all);
+    println!(
+        "the whole car: {} draws, {} instances (without it {}, {})",
+        whole.stats.draws, whole.stats.instances, none.stats.draws, none.stats.instances
+    );
+    assert_eq!(whole.stats.instances - none.stats.instances, 13);
+    assert_eq!(
+        found,
+        vec![
+            ("rest", true, true, true),
+            ("rolled", true, true, true),
+            ("steered", true, true, true)
+        ],
+        "the rim, the arm, the rim once"
+    );
+    assert!(right, "the rim of the right wheel: {:?}", pixel(&p, rim));
+}
+
+/// The levels of a vehicle: what hangs under a wheel is drawn at the level the rest of the
+/// vehicle is, by the distances its `model` component says, and `stats.models` says which.
+#[test]
+fn a_wheel_s_parts_change_level_with_the_vehicle_and_the_figures_say_which() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let mut world = car(true, Some(RIMMED));
+    let hf = world.terrain.as_ref().unwrap().build().unwrap();
+    for c in &mut world.entity_mut(EntityId(1)).unwrap().components {
+        if let Component::Model(m) = c {
+            m.lod_distances_m = Some(vec![5.0, 9.0]);
+            m.draw_distance_m = Some(60.0);
+        }
+    }
+    world.validate().unwrap();
+    r.provide_asset(RIMMED, rimmed_car());
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let rest = WheelPose {
+        suspension_m: SUSPENSION,
+        steer_deg: 0.0,
+        spin_deg: 0.0,
+    };
+    let colours: [fn([u8; 4]) -> bool; 3] = [is_blue, is_red, is_green];
+    let mut found = Vec::new();
+    // The field of the rule's reference view: its distances are metres.
+    for (level, metres) in [(0, 5.0), (1, 8.0), (2, 13.0)] {
+        let camera = Camera {
+            // From the car's right, where the sun is on the wheels.
+            position: [-1.25 - metres, 0.6, -1.3],
+            target: [-1.25, 0.4, -1.3],
+            fov_y_deg: 60.0,
+        };
+        let p = picture(&mut r, camera);
+        save(&format!("render-wheels-rim-level-{level}.png"), &p);
+        let rim = pixel_of(&p, &camera, on_wheel(1, rest, [-RIM[0], RIM[1], RIM[2]]));
+        let shows: Vec<bool> = colours.iter().map(|is| near(&p, rim, 1, *is)).collect();
+        let row = p.stats.models.first().expect("the car's row").clone();
+        let drawn: Vec<(usize, usize)> =
+            row.levels.iter().map(|l| (l.level, l.instances)).collect();
+        println!(
+            "{metres} m: rim {:?}, levels {drawn:?}, ends {:?}",
+            pixel(&p, rim),
+            row.until_m
+        );
+        found.push((shows, drawn));
+    }
+    let only = |level: usize| {
+        (
+            (0..3).map(|k| k == level).collect::<Vec<_>>(),
+            (0..3)
+                .map(|k| (k, usize::from(k == level)))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(found, vec![only(0), only(1), only(2)]);
+}
+
+/// Request 120's question about the figures: a vehicle at 10, 40 and 120 m is drawn at its
+/// levels 0, 1 and 2 and `stats.models` says so, in a view of the rule's own field; through a
+/// narrow field the same vehicle keeps its finest level, as far as the field magnifies, and
+/// the figures say by how much (`detail_scale`).
+#[test]
+fn a_vehicle_far_away_is_at_a_coarser_level_unless_the_field_magnifies() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let world = car(true, Some(RIMMED));
+    let hf = world.terrain.as_ref().unwrap().build().unwrap();
+    r.provide_asset(RIMMED, rimmed_car());
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let mut found = Vec::new();
+    for (metres, fov_y_deg) in [
+        (10.0, 60.0),
+        (40.0, 60.0),
+        (120.0, 60.0),
+        (40.0, 14.0),
+        (120.0, 5.0),
+    ] {
+        let camera = Camera {
+            position: [metres, 1.5, 0.0],
+            target: [0.0, 0.8, 0.0],
+            fov_y_deg,
+        };
+        let p = picture(&mut r, camera);
+        let row = p.stats.models.first().expect("the car's row").clone();
+        let level = row.levels.iter().find(|l| l.instances > 0).map(|l| l.level);
+        println!(
+            "{metres} m, {fov_y_deg} degrees: level {level:?}, ends {:?}, scale {}",
+            row.until_m, p.stats.detail_scale
+        );
+        found.push((level, (p.stats.detail_scale * 100.0).round() as i64));
+    }
+    assert_eq!(
+        found,
+        vec![
+            (Some(0), 100),
+            (Some(1), 100),
+            (Some(2), 100),
+            // tan 30 over tan 7, and over tan 2.5.
+            (Some(0), 470),
+            (Some(0), 1322),
+        ]
     );
 }
 

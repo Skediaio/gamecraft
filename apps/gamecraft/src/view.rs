@@ -758,8 +758,13 @@ impl GameView {
             .set_debug_shapes(game.session().debug_shapes());
         // What the launchers did in the steps: clips, kicks and flashes, on the clock drawn with.
         for shot in game.take_shots() {
-            self.renderer
-                .shot(shot.entity, shot.kind, shot.at_s, shot.point, shot.cycle);
+            if shot.mount {
+                self.renderer
+                    .mount_shot(shot.entity, shot.kind, shot.at_s, shot.point, shot.cycle);
+            } else {
+                self.renderer
+                    .shot(shot.entity, shot.kind, shot.at_s, shot.point, shot.cycle);
+            }
         }
         self.renderer
             .set_crosshair(game.first_person_view() && game.player().is_some() && game.crosshair());

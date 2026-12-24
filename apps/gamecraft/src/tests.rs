@@ -8975,6 +8975,55 @@ fn f_takes_the_nearest_free_seat_with_a_door_r_and_t_change_seats_and_f_gets_out
     assert!(refused.to_string().contains("has no door"), "{refused}");
 }
 
+/// The shots of the mount a gunner serves are told as the mount's, and its rounds are drawn
+/// where they fly in the first person too, not from the muzzle of what the gunner holds.
+#[test]
+fn a_mount_s_shots_are_the_mount_s_and_its_rounds_fly_from_its_own_muzzle() {
+    let world = car_world_seats(
+        None,
+        vec![
+            json!({"id": "gunner", "role": "gunner", "position": [0.0, 1.3, 0.6],
+                   "exit": [0.0, 1.3, 0.6],
+                   "mount": {"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.8, 0.2],
+                             "muzzle": [0.0, 1.8, -0.9],
+                             "launcher": {"muzzle_velocity_mps": 100, "dispersion_mrad": 0}}}),
+        ],
+    );
+    let mut game = Game::open(world, &play()).unwrap();
+    if game.view() != ViewMode::FirstPerson {
+        game.key(Key::ToggleView, true);
+        game.key(Key::ToggleView, false);
+    }
+    for _ in 0..10 {
+        game.frame(DT);
+    }
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car", "seat": "gunner"}),
+        )
+        .unwrap();
+    game.frame(DT);
+    assert_eq!(seated(&mut game)["active_weapon"], "mount");
+    assert!(game.take_shots().is_empty(), "nothing before a shot");
+    game.fire(true);
+    for _ in 0..30 {
+        game.frame(DT);
+        let effects = game.effects();
+        if effects.own_tracers.is_empty() && effects.tracers.is_empty() {
+            continue;
+        }
+        let shots = game.take_shots();
+        assert!(
+            !shots.is_empty() && shots.iter().all(|s| s.mount),
+            "{shots:?}"
+        );
+        assert!(effects.own_tracers.is_empty(), "{effects:?}");
+        return;
+    }
+    panic!("the mount fired nothing: {}", seated(&mut game));
+}
+
 #[test]
 fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
     let mut map = ActionMap::defaults();

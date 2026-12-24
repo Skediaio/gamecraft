@@ -654,6 +654,7 @@ fn a_gunner_with_a_rifle_in_his_hands_fires_the_mount_and_the_rifle_once_out() {
         "{stepped}"
     );
     assert_eq!(mount(&mut s)["magazine"]["left"], json!(99));
+    assert_eq!(stepped["shots"][0]["mount"], json!(true), "{stepped}");
     // Held on: the mount goes on at its rate, the rifle never fires.
     let stepped = step(&mut s, 12);
     let shots = fired(&stepped);

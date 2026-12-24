@@ -886,7 +886,8 @@ the store in place*).
   view, and lets a cell that crosses the draw distance dissolve rather than pop. What each
   model drew is counted again by the same rule on the CPU and comes with every picture
   (`view.render`'s `stats.models`: per model item `asset`, `instances`, `drawn`, `culled`,
-  `until_m` and `levels`, each with the number of its level in the file), from
+  `until_m` and `levels`, each with the number of its level in the file,
+  the picture's `stats.detail_scale` the factor its field stretches `until_m` by), from
   `WorldRenderer::count_models` for a live view and `frame_stats` for its last frame. A broken
   set (a coarser level with more triangles, a missing level, an id that points nowhere) is a
   problem line naming the asset; the model is drawn all the same. `asset.list` shows a

@@ -73,7 +73,12 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   256 are kept. The weapon held in the first person is the one exception for the quad: seen from
   a few tens of centimetres behind its muzzle, it spans what 0.45 m spans at 4 m (6 degrees), so
   it is a small flash at the muzzle and not a square in the eye; with no muzzle known, the light
-  alone (`held-weapon.md`, 2026-11-29).
+  alone (`held-weapon.md`, 2026-11-29). The flash of a mount fired by the character the view is
+  in is as small and shows at the mount's muzzle, never at that of the lowered weapon in its
+  hands (`WorldRenderer::mount_shot`, 2026-12-23). Each shot's quad is turned about the line to
+  the eye and is 0.85 to 1.1 of its width, both drawn from the shot's tick and who fired it
+  (`playback::Flash::of_shot`): the shots of a burst show other stars, one shot the same star in
+  every picture of it.
 - At most 256 clips play at once; a later shot of the same clip on the same entity replaces
   the play. A world that is closed leaves nothing playing.
 

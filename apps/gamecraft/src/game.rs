@@ -485,6 +485,9 @@ pub struct WeaponShot {
     /// The ammunition the launcher named for the shot, while it names any: what its sound
     /// and its tracer are taken from.
     pub round: Option<String>,
+    /// The mount of the seat `entity` sits on fired, not a weapon of its own
+    /// ([`gamecraft_render::WorldRenderer::mount_shot`]).
+    pub mount: bool,
 }
 
 /// A point of a `sim.step` answer's event, `[x, y, z]`.
@@ -3755,7 +3758,11 @@ impl Game {
             return Effects::default();
         };
         let ahead = self.step.alpha() * DT;
-        let own = self.hidden_character();
+        // The rounds of the mount its seat has leave the mount's muzzle, not that of what it
+        // holds: they are drawn where they fly.
+        let own = self
+            .hidden_character()
+            .filter(|id| sim.mount_at(*id).is_none());
         let mut tracers = Vec::new();
         let mut own_tracers = Vec::new();
         for p in sim.projectiles() {
@@ -4230,6 +4237,7 @@ impl Game {
                     reload_s: c.reload_s,
                 }),
                 round,
+                mount: state.mount,
             };
             if shot.kind == Shot::Fire {
                 self.own_shots.push(shot.clone());

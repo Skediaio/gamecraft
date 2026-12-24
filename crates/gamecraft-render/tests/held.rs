@@ -2082,6 +2082,110 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
     );
 }
 
+/// A shot of the mount of the seat the view's character sits on (request 113's follow-up):
+/// through its eyes the flash is at the mount's muzzle and not at that of the rifle in its
+/// hands, small there as the held weapon's is, and it shows with nothing in its hands too.
+#[test]
+fn the_flash_of_a_mount_fired_in_the_first_person_sits_at_the_mount_s_muzzle() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let eyes = View::Eyes(Held::settled(false));
+    let view = camera(false);
+    // The mount's muzzle: 1.3 m ahead of the eye, left of the middle, where no rifle is held.
+    let (eye, target) = (
+        DVec3::from_array(view.position),
+        DVec3::from_array(view.target),
+    );
+    let ahead = (target - eye).normalize();
+    let right = ahead.cross(DVec3::Y).normalize();
+    let muzzle = (eye + ahead * 1.3 - right * 0.35 - DVec3::Y * 0.1).to_array();
+    let at = projected(&view, muzzle);
+    let mut found = Vec::new();
+    for (n, weapon) in [Weapon::Rifle { optic: true }, Weapon::None]
+        .into_iter()
+        .enumerate()
+    {
+        let scene = followed(weapon, |_| {});
+        let start = 20.0 + 10.0 * n as f64;
+        let rest = picture_of(&mut r, &scene, &eyes, view, start, |_| {});
+        let firing = picture_of(&mut r, &scene, &eyes, view, start + 1.0, |r| {
+            r.mount_shot(scene.walker, Shot::Fire, start + 1.0, muzzle, None)
+        });
+        save(&format!("render-held-mount-fire-{n}.png"), &firing);
+        let flash = flash_pixels(&firing, &rest, 0, 0, WIDTH, HEIGHT);
+        println!("the mount's muzzle projects to {at:?}; the flash {flash:?}");
+        found.push(flash);
+    }
+    for flash in found {
+        let (x, y, n) = flash.expect("the flash of the mount shows");
+        assert!(
+            (x - at.0).abs() <= 3.0 && (y - at.1).abs() <= 3.0,
+            "at the mount's muzzle: ({x}, {y}) against {at:?}"
+        );
+        assert!((80..=1500).contains(&n), "a small flash: {n} pixels");
+    }
+}
+
+/// The shots of a burst do not show the same star: each flash is turned and sized by its own
+/// shot's tick, the same at every drawing of the same shot.
+#[test]
+fn two_flashes_of_a_burst_are_not_the_same_star() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let scene = followed(Weapon::Rifle { optic: true }, |_| {});
+    let side = Camera {
+        position: [1.6, 1.6, -0.6],
+        target: [0.0, 1.55, -0.6],
+        fov_y_deg: 40.0,
+    };
+    let muzzle = [0.0, 1.55, -0.6];
+    let rest = picture_of(&mut r, &scene, &View::Outside, side, 0.0, |_| {});
+    // Six ticks apart, as an automatic rifle fires; the kick has the weapon elsewhere, so
+    // the flash alone is compared: which pixels are a flash's.
+    let shot_at = |r: &mut WorldRenderer, tick: u32| {
+        let at_s = f64::from(tick) / 60.0;
+        picture_of(r, &scene, &View::Outside, side, at_s, |r| {
+            r.shot(scene.walker, Shot::Fire, at_s, muzzle, None)
+        })
+    };
+    let first = shot_at(&mut r, 600);
+    let second = shot_at(&mut r, 606);
+    let again = shot_at(&mut r, 600);
+    save("render-flash-burst-1.png", &first);
+    save("render-flash-burst-2.png", &second);
+    let star = |p: &Picture| -> Vec<bool> {
+        (0..HEIGHT)
+            .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+            .map(|(x, y)| flash_pixel(p, &rest, x, y))
+            .collect()
+    };
+    let (a, b, c) = (star(&first), star(&second), star(&again));
+    let differ = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+    let size = a.iter().filter(|f| **f).count();
+    println!(
+        "a flash of {size} pixels: {} differ in the next shot's, {} in the same shot's",
+        differ(&a, &b),
+        differ(&a, &c)
+    );
+    assert!(size > 500, "the flash shows: {size}");
+    assert!(
+        differ(&a, &b) * 20 > size,
+        "another star: {} of {size} pixels",
+        differ(&a, &b)
+    );
+    assert_eq!(differ(&a, &c), 0, "one shot is one star");
+}
+
 /// The flash of the held weapon is at the muzzle socket of the weapon as drawn: its frame
 /// (turned with the look, at the hip or aimed, hung by the sway's lag, bobbing) and the kick of
 /// the shot that lit it, which rotates the weapon about its origin and slides it back. The

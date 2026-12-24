@@ -1438,6 +1438,119 @@ pub fn colliders<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a
     Ok(out)
 }
 
+/// A node with a mesh under a vehicle's wheel or hub that is not drawn with it
+/// ([`left_of_wheels`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOfWheel {
+    /// The wheel's or the hub's name, without a level of detail.
+    pub wheel: String,
+    /// The node's name (or its mesh's, or `node <index>`).
+    pub node: String,
+    /// What becomes of it and why, after "`<node>` under `<wheel>`".
+    pub why: String,
+}
+
+/// Whether `name` is `wheel_<number>` or `hub_<number>`.
+fn is_a_wheel(name: &str) -> bool {
+    use gamecraft_world::vehicle_nodes::{HUB_NODE_PREFIX, WHEEL_NODE_PREFIX};
+    [WHEEL_NODE_PREFIX, HUB_NODE_PREFIX]
+        .iter()
+        .filter_map(|prefix| name.strip_prefix(prefix))
+        .any(|rest| rest.parse::<usize>().is_ok())
+}
+
+/// The nodes with a mesh under the nodes of `document` named as a vehicle's wheels and hubs
+/// ([`gamecraft_world::vehicle_nodes`]) that a picture does not draw with the wheel: those
+/// `visits` ([`walk`]) has at no level, those without a triangle, and those bound to a skin
+/// (`skinned` says it of a node and a primitive), which move with their joints. Collision
+/// nodes are drawn nowhere by their name and are not among them. Each node once, in the order
+/// the file hangs them.
+pub fn left_of_wheels(
+    document: &Document,
+    plan: &Plan,
+    visits: &[Visit<'_>],
+    skinned: impl Fn(usize, usize) -> bool,
+) -> Vec<LeftOfWheel> {
+    use gltf::mesh::Mode;
+    let nodes: Vec<gltf::Node<'_>> = document.nodes().collect();
+    let base_of = |node: &gltf::Node<'_>| {
+        let name = node.name().unwrap_or("");
+        lod_name(name).map_or(name, |(base, _)| base).to_string()
+    };
+    let label = |node: &gltf::Node<'_>| {
+        node.name()
+            .filter(|name| !name.is_empty())
+            .or_else(|| node.mesh().and_then(|m| m.name()))
+            .map_or_else(|| format!("node {}", node.index()), str::to_string)
+    };
+    // A node to look at, the wheel it hangs under and the level of detail nearest over it.
+    let mut stack: Vec<(usize, String, Option<usize>)> = nodes
+        .iter()
+        .rev()
+        .map(|node| (node.index(), base_of(node), None))
+        .filter(|(_, base, _)| is_a_wheel(base))
+        .collect();
+    if stack.is_empty() {
+        return Vec::new();
+    }
+    let drawn: BTreeSet<usize> = visits.iter().map(|visit| visit.node).collect();
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    let mut out = Vec::new();
+    while let Some((index, wheel, level)) = stack.pop() {
+        let Some(node) = nodes.get(index) else {
+            continue;
+        };
+        if plan.colliders.contains(&index) || !seen.insert(index) {
+            continue;
+        }
+        if let Some(mesh) = node.mesh() {
+            let why = if plan.left_out.contains(&index) {
+                Some("is drawn at no level: its level is named more than once in the file".into())
+            } else if !drawn.contains(&index) {
+                let holder = level.and_then(|i| nodes.get(i)).map(&label);
+                Some(match holder {
+                    Some(holder) => format!(
+                        "is drawn at no level: it hangs under `{holder}`, which is one level of \
+                         detail itself and is not drawn where `{}` would be; hang it under \
+                         `{wheel}`",
+                        label(node)
+                    ),
+                    None => "is drawn at no level: the file's scene does not reach it".into(),
+                })
+            } else if !mesh.primitives().any(|p| {
+                matches!(
+                    p.mode(),
+                    Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan
+                )
+            }) {
+                Some("is not drawn: its mesh has points or lines and no triangle".into())
+            } else if mesh.primitives().any(|p| skinned(index, p.index())) {
+                Some(
+                    "does not turn with it: it is bound to a skin and moves with its joints".into(),
+                )
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                out.push(LeftOfWheel {
+                    wheel: wheel.clone(),
+                    node: label(node),
+                    why,
+                });
+            }
+        }
+        let level = plan.member.contains_key(&index).then_some(index).or(level);
+        let children: Vec<gltf::Node<'_>> = node.children().collect();
+        for child in children.iter().rev() {
+            // A wheel under a hub is that wheel from there on.
+            let own = base_of(child);
+            let wheel = if is_a_wheel(&own) { own } else { wheel.clone() };
+            stack.push((child.index(), wheel, level));
+        }
+    }
+    out
+}
+
 impl Plan {
     /// From now on the walk leaves the nodes `names` name out: a node whose name, else whose
     /// mesh's name, is one of them, or one of them with a `_LOD<n>` suffix, is never drawn at

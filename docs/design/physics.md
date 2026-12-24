@@ -1471,7 +1471,10 @@ them: off they are nothing, on they are refused, by name, where there is nothing
     `steer_deg` and `spin_deg`). What the wheel hangs in, a steering knuckle or the lower
     end of a spring, is `hub_<i>`: a node at the same origin (under `wheel_<i>` or beside
     it), turned by the steer and never spun. A hub is optional: a wheel without one steers
-    and spins as one. A wheel without its node is drawn as a plain wheel of the component
+    and spins as one. Everything under either node goes with it, at any depth, parts with
+    levels of detail of their own included (`rim_0` over `rim_0_LOD0..2`); a part under both
+    goes with the nearer. Either may be there as its levels alone (`wheel_0_LOD0..2`). A wheel
+    without its node is drawn as a plain wheel of the component
     wheel's radius (the width is the picture's: a share of the radius, since the component
     has no width).
   - **Seats and cameras** are sockets, in the notation every model uses for them
@@ -1488,7 +1491,9 @@ them: off they are nothing, on they are refused, by name, where there is nothing
     socket that looks like one and is none (`wheel_fl`, `Wheel_1`, `wheel_4` for four wheels,
     `socket_seat_gunner` when nobody sits there) is a problem naming the nearest valid name
     (`wheel_0`, `wheel_1`, `wheel_3`, `socket_seat_driver`); a missing hub, a missing camera
-    socket and a model without collision nodes are notes. With `model.check` the verdict is
+    socket and a model without collision nodes are notes. A node with a mesh under a wheel or
+    a hub that is not drawn with it is a problem too, named with the reason: it hangs under one
+    level of detail and is drawn at none, its mesh has no triangle, or it is bound to a skin. With `model.check` the verdict is
     `drawn_with_problems` while there is any problem. A model without the vehicle's nodes is
     still a model: never refused for it, imported as it is, and drawn with cylinders for
     wheels. The report's `vehicle` lists what was found, wheel by wheel and seat by seat.
@@ -1507,10 +1512,12 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   the wheels' items follow between syncs, as a cable's ends do. `crate::wheels` is the
   GPU-free half (the frames, with their tests); a wheel that has no node of its own is
   [`crate::mesh::wheel`]: a tyre three fifths of its radius wide, a dark well, five spokes
-  and a hub cap, one item for all such wheels of the world. A vehicle's model has its wheel
-  and hub nodes drawn where the wheels are, and in the entity's own row they are left out
-  (as a loose part's node is), so nothing is drawn twice: at rest the picture is the plain
-  model's. A model that was resident before its entity became a vehicle is read again with
+  and a hub cap, one item for all such wheels of the world. The wheel and hub nodes of a
+  vehicle's model are moved in the entity's own row, as a clip moves a door's node, with
+  everything under them (since 2026-12-23: before, an item of its own drew the first node of
+  the name and what hung beside it was drawn by nothing, `decisions.md`), so nothing is drawn
+  twice, a wheel is at the level of detail of its vehicle, and at rest the picture is the
+  plain model's. A model that was resident before its entity became a vehicle is read again with
   the nodes as parts. The wheels are not merged into the far levels: far away, a vehicle
   with a shape is its box and one with a model rests on the wheels its file has. Proven by
   `gamecraft-render`'s `tests/wheels.rs` on a GPU (steered, spun by a spoke's share and half

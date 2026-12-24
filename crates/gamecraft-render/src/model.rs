@@ -371,16 +371,15 @@ impl Animation {
     /// it is drawn under, or `None` when no clip moves anything above it and no separable part
     /// is there either.
     pub fn mover_of(&self, node: usize) -> Option<usize> {
-        let mut at = Some(node);
-        // Bounded: a file's node tree is walked once, loops included.
-        for _ in 0..=self.drawn_under.len() {
-            let i = at?;
-            if self.animated.contains(&i) || self.separable.contains(&i) {
-                return Some(i);
-            }
-            at = self.drawn_under.get(i).copied().flatten();
-        }
-        None
+        self.up_from(node)
+            .find(|i| self.animated.contains(i) || self.separable.contains(i))
+    }
+
+    /// `node` and the nodes it is drawn under, the nearest first, up to the root of the file.
+    pub fn up_from(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(node), |&i| self.drawn_under.get(i).copied().flatten())
+            // Bounded: a file's node tree is walked once, loops included.
+            .take(self.drawn_under.len().saturating_add(1))
     }
 
     /// The index of the clip named `name`.

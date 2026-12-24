@@ -938,6 +938,7 @@ fn a_picture_takes_the_shots_of_the_steps_for_a_host_without_a_window() {
                 rate_s: 0.1,
                 reload_s: 1.0,
             }),
+            mount: false,
         };
         assert_eq!(request.shots, vec![expected], "{request:?}");
     }
@@ -973,6 +974,7 @@ fn a_launcher_s_report_becomes_what_a_picture_plays() {
         point: [1.0, 2.0, 3.0],
         selector,
         round: None,
+        mount: false,
     };
     let of =
         |tick, fired, selector| ShotState::of(&report(tick, fired, selector), |_| Some(launcher));
@@ -985,6 +987,7 @@ fn a_launcher_s_report_becomes_what_a_picture_plays() {
             rate_s: 0.1,
             reload_s: 1.0,
         }),
+        mount: false,
     };
     assert_eq!(
         of(7, Fired::FIRE, None),
