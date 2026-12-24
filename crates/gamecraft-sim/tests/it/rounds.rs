@@ -867,8 +867,8 @@ fn the_nodes_out_are_asked_of_the_armed_and_not_of_every_entity() {
         [(
             asset.to_string(),
             [
-                ("round_top".to_string(), node.clone()),
-                ("round_top.ball".to_string(), node.clone()),
+                ("round_top".to_string(), node),
+                ("round_top.ball".to_string(), node),
                 ("round_top.tracer".to_string(), node),
             ]
             .into(),
