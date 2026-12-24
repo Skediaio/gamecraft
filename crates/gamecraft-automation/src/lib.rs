@@ -57,6 +57,8 @@ mod menu_files;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_check;
 #[cfg(not(target_arch = "wasm32"))]
+mod named_files;
+#[cfg(not(target_arch = "wasm32"))]
 mod projects;
 pub mod records;
 #[cfg(not(target_arch = "wasm32"))]

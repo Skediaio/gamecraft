@@ -1,6 +1,6 @@
 //! The map screen's commands (`docs/design/map.md`): `map.list`, the sheets the open
 //! project's packs declare, and `view.render`'s `follow.map`, a picture of the screen over one
-//! of them. Native only: the browser has no files, so no packs to list.
+//! of them. In the browser the packs are a bundled game's, read by its page.
 
 use crate::commands::{entity_of, host_spec, strip_owner};
 use crate::fields::Fields;
@@ -15,7 +15,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![host_spec(
         "map.list",
         "List Maps",
-        "Lists the map sheets the open project's packs declare (a later pack's sheet of the \
+        "Lists the map sheets the open packs declare: the project's, or those of the pack a \
+         world file was opened with, an exported game's among them (a later pack's sheet of the \
          same name replaces an earlier one's, as its asset of the same path does): name, \
          image (an asset path or a mosaic {tiles, tile_px}), its world_to_image (two points, a and b, in world \
          metres and in whole-sheet pixels: the sheet's scale and turn; up the image is the world's \
@@ -30,17 +31,11 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
 }
 
 impl Host {
-    /// `map.list`: the sheets of the open project's packs, by name.
+    /// `map.list`: the sheets of the open packs, by name.
     pub(crate) fn map_list(&self) -> Result<Value, String> {
-        let Some((project, _)) = self.project() else {
-            return Err(
-                "no project is open; open one with project.open: map sheets are declared by a \
-                 pack's pack.json (`maps`), and a project's packs are its folders"
-                    .into(),
-            );
-        };
+        self.check_maps()?;
         let mut maps = Vec::new();
-        for sheet in project.maps().into_values() {
+        for sheet in self.maps().values() {
             let mut value = serde_json::to_value(sheet).map_err(|e| e.to_string())?;
             if let (Some(layer), Some(fields)) = (sheet.vector_layer(), value.as_object_mut()) {
                 fields.insert("vector_extent_m".into(), json!(layer.extent_m));
@@ -51,28 +46,36 @@ impl Host {
         Ok(json!({ "maps": maps }))
     }
 
-    /// The sheet named `name` among the open project's packs (`map.list` names them).
+    /// Whether anything is open whose packs can declare sheets.
+    fn check_maps(&self) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let packs = self.pack.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let packs = false;
+        if packs || !self.maps().is_empty() {
+            return Ok(());
+        }
+        Err(
+            "no project is open; open one with project.open, or a world file that has a pack \
+             (an exported game): map sheets are declared by a pack's pack.json (`maps`)"
+                .into(),
+        )
+    }
+
+    /// The sheet named `name` among the open packs' (`map.list` names them).
     fn sheet_named(&self, name: &str) -> Result<MapSheet, String> {
-        let Some((project, _)) = self.project() else {
-            return Err(
-                "no project is open; open one with project.open: map sheets are declared by a \
-                 pack's pack.json (`maps`)"
-                    .into(),
-            );
-        };
-        let maps = project.maps();
+        self.check_maps()?;
+        let maps = self.maps();
         if let Some(sheet) = maps.get(name) {
-            return Ok((*sheet).clone());
+            return Ok(sheet.clone());
         }
         let known: Vec<String> = maps.keys().map(|k| format!("`{k}`")).collect();
         let known = match known.split_last() {
-            Some((last, [])) => format!("the project's packs declare one sheet, {last}"),
+            Some((last, [])) => format!("the packs declare one sheet, {last}"),
             Some((last, head)) => {
-                format!("the project's packs declare {} and {last}", head.join(", "))
+                format!("the packs declare {} and {last}", head.join(", "))
             }
-            None => {
-                "the project's packs declare no sheet (a `maps` list in a pack.json)".to_string()
-            }
+            None => "the packs declare no sheet (a `maps` list in a pack.json)".to_string(),
         };
         Err(format!(
             "`follow`: `map` names the sheet `{name}`, which is not one of them: {known}              (map.list)"

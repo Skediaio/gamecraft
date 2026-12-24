@@ -3591,6 +3591,7 @@ impl Host {
         self.pack = None;
         self.menu_files = None;
         self.clear_pack_controls();
+        self.set_catalogs(gamecraft_project::PackCatalogs::default(), Vec::new());
         self.session.set_ambience(Vec::new());
         self.session.set_locale_tables(&[]);
         self.session
@@ -3664,6 +3665,8 @@ impl Host {
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
         let mut watched = None;
+        let mut catalogs = gamecraft_project::PackCatalogs::default();
+        let mut effects = Vec::new();
         let (pack_json, assets, pack_dir, sounds, locale, hud, menus, loading) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
@@ -3680,7 +3683,7 @@ impl Host {
                     ids: packs,
                     controls,
                     warnings,
-                    ammo,
+                    catalogs: given,
                     sounds,
                     presets,
                     locale,
@@ -3699,8 +3702,8 @@ impl Host {
                     .collect();
                 languages.sort_unstable();
                 languages.dedup();
-                world.set_ammo_catalog(ammo);
-                world.set_effect_presets(presets);
+                given.give(&presets, &mut world);
+                (catalogs, effects) = (given, presets);
                 world.set_model_bounds(crate::assets::bounds(&catalog));
                 crate::assets::give_colliders(&mut world, &catalog);
                 world.set_model_sockets(crate::assets::sockets(&catalog));
@@ -3779,6 +3782,7 @@ impl Host {
             "pack": pack_json,
             "heightmap": heightmap,
         });
+        self.set_catalogs(catalogs, effects);
         self.session.replace_document(world);
         self.path = Some(path);
         self.project = None;
