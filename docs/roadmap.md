@@ -2558,7 +2558,9 @@ whole: the dear part of the build (the plants' levels) is made in slices of a fr
 window draws a loading screen with a bar that only moves forward, the stage in words (en and
 nl-BE), a count and tips. A loading screen is a pack file `loading/<id>.json` in the HUD's
 vocabulary (the engine's `default` is one); `view.loading` reads it, `view.render {loading}`
-previews one (`design/hud.md`, *Loading screens*).
+previews one (`design/hud.md`, *Loading screens*). Since 2026-12-24 the start of a game shows it
+too (Play, `--play`, a restart that takes a while): what waits for the start runs in slices
+(`decisions.md`, 2026-12-24). Open: the scene's build is still one frame.
 
 **The HUD and the inventory screen as data, asked for on 2026-12-03** (slices 4 and 5 of the
 inventories in M5): HUD profiles as pack files with widgets (text, icon, bar, compass tape,

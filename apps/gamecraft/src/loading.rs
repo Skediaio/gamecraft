@@ -48,6 +48,8 @@ pub enum Cause {
     Rebuild,
     /// A session is joined.
     Join,
+    /// A game starts: Play on its start menu, `--play`, or a restart that takes a while.
+    Start,
 }
 
 impl Cause {
@@ -56,6 +58,7 @@ impl Cause {
             Cause::Open => "open",
             Cause::Rebuild => "rebuild",
             Cause::Join => "join",
+            Cause::Start => "start",
         }
     }
 }
@@ -88,6 +91,13 @@ impl Loader {
             ],
             Cause::Open => &[Stage::Files, Stage::Plan, Stage::Plants, Stage::Scene],
             Cause::Rebuild => &[Stage::Plan, Stage::Plants, Stage::Scene],
+            Cause::Start => &[
+                Stage::Start,
+                Stage::Files,
+                Stage::Plan,
+                Stage::Plants,
+                Stage::Scene,
+            ],
         };
         Loader {
             tracker: Tracker::new(stages),
@@ -232,6 +242,17 @@ impl GameView {
                 self.loader = Some(Loader::new(Cause::Open));
             }
         }
+        // A game starts: its commands run a slice at a frame, in the game's own part of it.
+        if let Some((done, total)) = game.start_progress() {
+            if !self.starting() {
+                self.renderer_mut().cancel_preparation();
+                self.loader = Some(Loader::new(Cause::Start));
+            }
+            if let Some(loader) = self.loader.as_mut() {
+                loader.report(Stage::Start, done, total);
+            }
+            return LoadStep::Screen;
+        }
         // The world's files, before anything of it is built: a first open waits for them,
         // so it opens on the whole picture.
         let (files_in, files_out) = files;
@@ -355,6 +376,13 @@ impl GameView {
         self.loader.as_ref().is_some_and(Loader::failed)
     }
 
+    /// Whether what loads is a game that starts: its ticks wait ([`Game::hold_ticks`]).
+    pub fn starting(&self) -> bool {
+        self.loader
+            .as_ref()
+            .is_some_and(|l| l.cause() == Cause::Start)
+    }
+
     /// Whether the window is loading.
     pub fn loading(&self) -> bool {
         self.loader.is_some()
@@ -394,6 +422,15 @@ impl GameView {
     pub fn loading_frame(&self, game: &Game) -> Option<LoadingFrame> {
         let loader = self.loader.as_ref()?;
         Some(frame_of(game, &loader.progress()))
+    }
+
+    /// What the last loading screen could not draw (an image that is not there), and what is
+    /// wrong with the fonts.
+    pub fn loading_problems(&mut self) -> Vec<String> {
+        let renderer = self.renderer_mut();
+        let mut problems = renderer.ui_problems().to_vec();
+        problems.extend(renderer.font_problems().iter().cloned());
+        problems
     }
 
     /// Draws the loading screen into `target` instead of the frame.

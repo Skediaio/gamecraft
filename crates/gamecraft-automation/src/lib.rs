@@ -51,7 +51,7 @@ mod loading;
 mod map;
 pub mod mcp;
 mod menu;
-pub use menu::{PressBegun, Preview as MenuPreview};
+pub use menu::{PressBegun, Preview as MenuPreview, opens_peers};
 #[cfg(not(target_arch = "wasm32"))]
 mod menu_files;
 #[cfg(not(target_arch = "wasm32"))]

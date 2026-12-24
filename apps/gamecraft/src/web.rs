@@ -162,6 +162,17 @@ pub fn hud(text: &str) {
     });
 }
 
+/// Shows the page's line of keys at its foot, or hides it: an open menu has its Back and Quit
+/// there, and a loading screen its bar. The page is told again only when it changes.
+pub fn keys(shown: bool) {
+    thread_local! {
+        static SHOWN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+    if SHOWN.replace(Some(shown)) != Some(shown) {
+        call("gcKeys", &[if shown { "on" } else { "" }]);
+    }
+}
+
 /// Tells the page what the game is in the network session (`?net=`): `window.__gcNet` holds
 /// the last text, for a test or a tool that reads the page. The page is told again only when
 /// the text changed.

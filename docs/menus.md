@@ -221,5 +221,11 @@ A start menu without `opens`, whose Play is `{"op": "resume"}`, shows once, when
 game: every `restart` goes straight into play, and what must happen at the start waits for
 `{"event": "start"}`. A host without a window does not open such a menu by itself.
 
+**While the game starts** the window shows your loading screen, `loading/default.json` in the pack,
+the same one as when the game opens (`docs/design/hud.md`, *A loading screen file*). There is
+nothing to turn on. To say something else at a start, give a widget a `when` on `loading.stage_id`:
+it is `start` while the rules that wait for the start run. Look at it without starting anything:
+`view.render {"loading": {"stage": "start", "fraction": 0.4}}`.
+
 A choice made in the start menu (a level, the weather) is the running game's, and a `restart`
 forgets it, unless its `then` sets it again.
