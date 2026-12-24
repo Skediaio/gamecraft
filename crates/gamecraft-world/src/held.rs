@@ -35,6 +35,9 @@
 //! its magnification or its true field of view, the image of its reticle, the clear diameter of
 //! its eyepiece and its own eye relief.
 //!
+//! - `reload_clip` and `reload_empty_clip`: the clips of the **character's** model its upper
+//!   body plays while it reloads this weapon ([`HeldModel::reload_clip_of`]).
+//!
 //! Where a hand holds the weapon is a socket of it: the place of the palm and its turning
 //! (`socket_grip_r` in the right hand, `socket_handguard` in the left, and in a reload
 //! `socket_magazine_grip` and `socket_handle_grip`). How far the fingers close round it there
@@ -273,6 +276,8 @@ pub const FINGER_NAMES: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"
 /// closed.
 pub const FINGER_MIN_DEG: f64 = -45.0;
 pub const FINGER_MAX_DEG: f64 = 120.0;
+/// Most characters in the name of a reload's clip.
+pub const MAX_RELOAD_CLIP_CHARS: usize = 128;
 
 /// How far the fingers of a hand close round what it holds at a socket
 /// (`extras.gamecraft.fingers` of the socket's node): per finger ([`FINGER_NAMES`]) its three
@@ -314,9 +319,22 @@ pub struct HeldModel {
     pub lens: Option<Lens>,
     /// How the fingers close at its sockets, by socket name: only the ones that say so.
     pub fingers: BTreeMap<String, Fingers>,
+    /// The clip of the character's model its upper body plays while it reloads this weapon
+    /// (`hold.reload_clip`); `None`: the engine's own reload.
+    pub reload_clip: Option<String>,
+    /// The one for a weapon that ran empty (`hold.reload_empty_clip`); `None`: the other.
+    pub reload_empty_clip: Option<String>,
 }
 
 impl HeldModel {
+    /// The clip the character plays for a reload of this weapon, that was `empty` or not.
+    pub fn reload_clip_of(&self, empty: bool) -> Option<&str> {
+        self.reload_empty_clip
+            .as_deref()
+            .filter(|_| empty)
+            .or(self.reload_clip.as_deref())
+    }
+
     /// The hold of a model: the one it declares, else the default.
     pub fn hold(&self) -> Hold {
         self.hold.unwrap_or_default()
@@ -329,6 +347,8 @@ impl HeldModel {
             && self.lens_m.is_none()
             && self.lens.is_none()
             && self.fingers.is_empty()
+            && self.reload_clip.is_none()
+            && self.reload_empty_clip.is_none()
     }
 
     /// Whether everything measured is finite and within its range (what

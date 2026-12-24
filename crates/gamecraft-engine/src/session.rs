@@ -907,6 +907,13 @@ impl Session {
         }
     }
 
+    /// The running world went back to an earlier tick: the notes go back with it.
+    pub(crate) fn take_gaits_back(&mut self) {
+        if let Some(sim) = &self.live {
+            self.play.gaits.back_to(sim);
+        }
+    }
+
     /// Whether a simulation runs.
     pub fn is_playing(&self) -> bool {
         self.live.is_some()

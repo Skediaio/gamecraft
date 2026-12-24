@@ -2038,6 +2038,12 @@ pub(crate) fn held(
             let (hold, named) = read_hold(value, index, name, warnings);
             out.hold = Some(hold);
             sight = named;
+            for (key, slot) in [
+                (RELOAD_CLIP_KEY, &mut out.reload_clip),
+                (RELOAD_EMPTY_CLIP_KEY, &mut out.reload_empty_clip),
+            ] {
+                *slot = read_reload_clip(value.get(key), key, index, name, warnings);
+            }
         }
         // The fingers round a socket; the first node of a name is the socket, as `declared`
         // has it.
@@ -2225,16 +2231,50 @@ fn read_hold(
     for key in fields.keys() {
         if !matches!(
             key.as_str(),
-            "hip_m" | "hip_deg" | "eye_relief_m" | "sight" | "focus_zoom" | "focus_steady"
+            "hip_m"
+                | "hip_deg"
+                | "eye_relief_m"
+                | "sight"
+                | "focus_zoom"
+                | "focus_steady"
+                | RELOAD_CLIP_KEY
+                | RELOAD_EMPTY_CLIP_KEY
         ) {
             warnings.push(format!(
                 "node {index} (`{node}`): `extras.{SETTINGS_KEY}.hold.{key}` is not known; \
-                 `hip_m`, `hip_deg`, `eye_relief_m`, `sight`, `focus_zoom` and `focus_steady` \
-                 are read"
+                 `hip_m`, `hip_deg`, `eye_relief_m`, `sight`, `focus_zoom`, `focus_steady`, \
+                 `{RELOAD_CLIP_KEY}` and `{RELOAD_EMPTY_CLIP_KEY}` are read"
             ));
         }
     }
     (hold, sight)
+}
+
+/// The keys of a hold that name the character's clips for a reload of the weapon.
+const RELOAD_CLIP_KEY: &str = "reload_clip";
+const RELOAD_EMPTY_CLIP_KEY: &str = "reload_empty_clip";
+
+/// The name of a character's clip in the hold of node `index` (`node`): `None` for a key that
+/// is not there, and, said, for a value that is not a name.
+fn read_reload_clip(
+    value: Option<&Value>,
+    key: &str,
+    index: usize,
+    node: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let value = value?;
+    let name = value.as_str().map(str::trim).filter(|n| {
+        !n.is_empty() && n.chars().count() <= gamecraft_world::held::MAX_RELOAD_CLIP_CHARS
+    });
+    if name.is_none() {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.{HOLD_KEY}.{key} is {}, not the name \
+             of a clip of the character's model; the engine's own reload is drawn",
+            short(value)
+        ));
+    }
+    name.map(str::to_string)
 }
 
 /// The `extras.gamecraft.fingers` of the socket node `index` (`node`); a finger that is not

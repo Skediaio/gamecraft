@@ -2495,3 +2495,48 @@ fn an_import_for_a_vehicle_says_what_its_model_has_and_refuses_nothing() {
     assert!(e.contains("`vehicle.wheels` is empty"), "{e}");
     assert!(!dir.join("game/assets/vehicles/third.glb").exists());
 }
+
+#[test]
+fn asset_list_says_how_hands_hold_a_weapon_and_what_a_body_reloads_it_by() {
+    let dir = TempDir::new("assets-hands");
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    let models = dir.join("demo/assets/models");
+    write_levels(&models, "Tube", &[1], &[0], Value::Null);
+    let path = models.join("thing.gltf");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    doc["nodes"].as_array_mut().unwrap().push(json!({
+        "name": "socket_handguard",
+        "translation": [0.0, 0.1, -0.3],
+        "extras": {"gamecraft": {
+            "fingers": {"thumb": [10, 15, 10], "index": [40, 50, 30]},
+            "hold": {"reload_clip": "reload_rifle"},
+        }},
+    }));
+    doc["scenes"][0]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(1));
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    fs::write(
+        models.join("thing.gltf.license.json"),
+        r#"{"license": "CC0-1.0", "author": "a", "source_url": "u"}"#,
+    )
+    .unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let list = ok(&mut h, "asset.list", json!({}));
+    let held = |path: &str| {
+        let assets = list["assets"].as_array().unwrap();
+        assets.iter().find(|a| a["path"] == path).unwrap()["held"].clone()
+    };
+    let said = held("models/thing.gltf");
+    assert_eq!(
+        said["fingers"],
+        json!({"handguard": {"thumb": [10.0, 15.0, 10.0], "index": [40.0, 50.0, 30.0]}}),
+        "{said}"
+    );
+    assert_eq!(said["reload_clip"], "reload_rifle");
+    assert!(said.get("reload_empty_clip").is_none());
+    let plain = held("models/crate.glb");
+    assert!(plain.get("fingers").is_none() && plain.get("reload_clip").is_none());
+}

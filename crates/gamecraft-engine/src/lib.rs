@@ -148,7 +148,7 @@ pub use effects::{
 pub use engine_sound::VehicleListener;
 pub use error::CommandError;
 pub use example::{EXAMPLE_SPECIES, example_world};
-pub use gait::{GAIT_RUNS_MAX, GaitRun, GaitTick, GaitTrack};
+pub use gait::{GAIT_RELOADS_MAX, GAIT_RUNS_MAX, GaitReload, GaitRun, GaitTick, GaitTrack};
 pub use inspect_cmds::MAX_INSPECT_LIMIT;
 pub use locale_cmds::Texts;
 pub use marks::{

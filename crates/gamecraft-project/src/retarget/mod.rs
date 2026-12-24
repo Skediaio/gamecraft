@@ -2037,10 +2037,13 @@ pub struct Recipe {
     /// *Down and alive, and getting up*): `interruptible_s` and `weight_bearing_s`, in front
     /// of what the file says of a clip of the same name.
     pub get_up: crate::skin::Moments,
+    /// When the left hand holds which part of a weapon the clip reloads
+    /// ([`crate::skin::HandSpan`]; `docs/design/held-weapon.md`, *A reload the body plays*).
+    pub left_hand: Vec<crate::skin::HandSpan>,
     pub options: Options,
 }
 
-const RECIPE_KEYS: [&str; 16] = [
+const RECIPE_KEYS: [&str; 17] = [
     "name",
     "source",
     "clip",
@@ -2057,6 +2060,7 @@ const RECIPE_KEYS: [&str; 16] = [
     "contact_height_m",
     "interruptible_s",
     "weight_bearing_s",
+    "left_hand",
 ];
 
 /// The most a recipe's moments may be, seconds: as a least time of a graph's state.
@@ -2085,6 +2089,13 @@ impl Recipe {
         put(
             "weight_bearing_s",
             self.get_up.weight_bearing_s.map(Value::from),
+        );
+        put(
+            "left_hand",
+            (!self.left_hand.is_empty()).then(|| {
+                let spans = self.left_hand.iter();
+                spans.map(crate::skin::HandSpan::to_json).collect()
+            }),
         );
         put("scheme", self.options.scheme.map(|s| Value::from(s.name())));
         put("facing_deg", self.options.facing_deg.map(Value::from));
@@ -2195,6 +2206,13 @@ impl Recipe {
                     .ok_or_else(|| bad("`loop` is not true or false".into()))?,
             ),
         };
+        let left_hand = match object.get("left_hand") {
+            None => Vec::new(),
+            Some(value) => match crate::skin::hand_spans(value) {
+                (spans, said) if said.is_empty() => spans,
+                (_, said) => return Err(bad(said.join("; "))),
+            },
+        };
         Ok(Recipe {
             name,
             source,
@@ -2206,6 +2224,7 @@ impl Recipe {
                 interruptible_s: number("interruptible_s", 0.0, MAX_MOMENT_S)?,
                 weight_bearing_s: number("weight_bearing_s", 0.0, MAX_MOMENT_S)?,
             },
+            left_hand,
             options: Options {
                 scheme,
                 map,

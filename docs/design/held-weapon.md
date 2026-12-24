@@ -579,7 +579,8 @@ simulation's phase, so a picture at any tick shows the reload as it is. A file w
 plays the sequence by hand.
 
 **What the weapon says instead** (2026-12-23): where its hands go and how they close (*Hands on a
-weapon*). A weapon that says nothing is drawn as above.
+weapon*), and a clip of the body for the whole of it (*A reload the body plays*). A weapon that
+says neither is drawn as above.
 
 ## Hands on a weapon
 
@@ -611,6 +612,66 @@ and the hold is the weapon's own.
 A weapon that says none of it is held as before, to the byte. `asset.list` lists what a model
 says under `held` (`fingers`, by socket), and a value that is broken is a sentence there and in
 `model.check`.
+
+## A reload the body plays
+
+A weapon names, in its `extras.gamecraft.hold`, **clips of the character's own model** for the
+reload:
+
+```json
+{"hold": {"reload_clip": "reload_rifle", "reload_empty_clip": "reload_rifle_empty"}}
+```
+
+`reload_empty_clip` is for a weapon that ran empty; without it `reload_clip` is for both. Both
+the names and the clips are the pack's; the engine has none.
+
+- **The phase is the simulation's** (`Sim::reload_of`): the clip is at the reload's own share of
+  its length, whatever the length is, and while it plays the weapon's own `reload` clip is at the
+  same share of its own. Two clips authored together, second for second, stay in step.
+- **The upper body takes it**: the joints under the hips but the legs, and of those the ones the
+  clip has channels for. The legs stand, walk and crouch under it, and a clip of the arms alone
+  leaves the spine and the look alone. The weapon is in the right hand and goes where the clip
+  takes that hand.
+- **When the left hand holds a part, the clip says**, in its `extras.gamecraft` or in its recipe
+  of a clip list (`mocap.md`), in seconds of the clip:
+
+  ```json
+  {"left_hand": [
+    {"on": "handguard", "from_s": 0, "to_s": 0.15},
+    {"on": "magazine", "from_s": 0.4, "to_s": 1.1},
+    {"on": "charging_handle", "from_s": 1.35, "to_s": 1.6}]}
+  ```
+
+  In a span the palm is put on that part (the arm solved with two bones, the elbow on the side the
+  clip has it), eased over 0.08 s of the clip on both sides; outside the spans the hand is where
+  the clip has it. **The magazine is in the hand**: a weapon whose own clip moves its magazine
+  leads, and the hand follows it; a weapon without a clip has its magazine and its charging handle
+  go with the hand (the handle straight back, at most 0.10 m). One node stands for the old
+  magazine and the new one: they change where nobody sees it, at the pouch.
+- **In over 0.2 s, out over 0.2 s**, from wherever it was: a reload that is broken off (another
+  slot drawn) blends out of the pose it had into the hold. The parts are back at once, as the
+  simulation has them.
+- **Both persons, and a still, have it at the same tick.** Through the eyes the weapon stays where
+  its view has it, tilted by the view's own reload, and the left palm is on the same place of the
+  weapon as from outside. While the clip fades the two may differ by the share that is faded.
+  A still has no frames before it: the last reloads of a body are among the notes of its ticks
+  (`GaitTrack::reloads`; `animation.md`, *The gait follows the tick*).
+- **Without it, today's reload** (*A visible reload*): a body whose model has no clip of that name
+  or whose clip moves nothing of the upper body, said once in the picture's problems, and a body
+  that lies, whose arms are the ground's.
+
+It is the picture's alone: nothing of it is in a document or a hash.
+
+`model.check {"path": "models/rifle.glb", "body": "characters/soldier.glb"}` checks the two
+together: a clip the body has not (with those it has), a joint of an arm or of a finger that the
+weapon closes, a part the clip takes that the weapon has no socket for. The answer has it under
+`reload`, and in `problems`.
+
+**Checked** (`tests/reload_anim.rs`): the left palm, from the palette the body was drawn with, is
+within a centimetre of its place on the weapon and turned as it at five phases, standing, walking
+and crouched, in both persons, for a weapon whose magazine goes with the hand and for one whose
+clip leads; the blend out, in frames and in a still; the body without the clip, to the bit. The
+test clips are made by `tools/characters/reload_clip.py`.
 
 ## Lowered on a toggle
 

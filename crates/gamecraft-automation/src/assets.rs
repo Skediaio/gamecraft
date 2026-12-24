@@ -442,25 +442,33 @@ fn held_json(s: &ModelSummary) -> Value {
         // What the lens is as a telescope, when it declares anything of the kind.
         "lens": s.held.lens.as_ref().map(lens_json),
     });
-    // How the fingers close round it: only what the file says.
-    if !s.held.fingers.is_empty()
-        && let Some(out) = out.as_object_mut()
-    {
-        let fingers = |f: &gamecraft_world::held::Fingers| -> Value {
-            gamecraft_world::held::FINGER_NAMES
+    // How hands hold it and what a body plays to reload it: only what the file says.
+    if let Some(out) = out.as_object_mut() {
+        if !s.held.fingers.is_empty() {
+            let fingers = |f: &gamecraft_world::held::Fingers| -> Value {
+                gamecraft_world::held::FINGER_NAMES
+                    .iter()
+                    .zip(f.deg)
+                    .filter_map(|(name, deg)| Some((name.to_string(), json!(deg?))))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into()
+            };
+            let by_socket: serde_json::Map<_, _> = s
+                .held
+                .fingers
                 .iter()
-                .zip(f.deg)
-                .filter_map(|(name, deg)| Some((name.to_string(), json!(deg?))))
-                .collect::<serde_json::Map<_, _>>()
-                .into()
-        };
-        let by_socket: serde_json::Map<_, _> = s
-            .held
-            .fingers
-            .iter()
-            .map(|(socket, f)| (socket.clone(), fingers(f)))
-            .collect();
-        out.insert("fingers".into(), by_socket.into());
+                .map(|(socket, f)| (socket.clone(), fingers(f)))
+                .collect();
+            out.insert("fingers".into(), by_socket.into());
+        }
+        for (key, clip) in [
+            ("reload_clip", &s.held.reload_clip),
+            ("reload_empty_clip", &s.held.reload_empty_clip),
+        ] {
+            if let Some(clip) = clip {
+                out.insert(key.into(), json!(clip));
+            }
+        }
     }
     out
 }
@@ -586,6 +594,13 @@ fn animations_json(s: &ModelSummary) -> Value {
                     // nothing of it (the row's shape is otherwise as it always was).
                     if let (Some(get_up), Some(object)) = (a.get_up, row.as_object_mut()) {
                         object.insert("get_up".to_string(), get_up.to_json());
+                    }
+                    // And a clip that reloads a weapon says when its hand holds which part.
+                    if !a.left_hand.is_empty()
+                        && let Some(object) = row.as_object_mut()
+                    {
+                        let spans = a.left_hand.iter().map(|span| span.to_json());
+                        object.insert("left_hand".to_string(), spans.collect());
                     }
                     row
                 }
@@ -1011,14 +1026,15 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
               hip_deg, eye_relief_m, sight_m, focus_zoom, focus_steady} | null, lens_m: [x, y, z] | \
               null, lens_focus: {zoom, steady} | null, lens: {magnification?, field_of_view_deg?, \
               reticle_image?, eyepiece_diameter_m?, eye_relief_m?} | null, fingers?: {socket: \
-              {finger: [deg, deg, deg]}}}, reticles: [{node, shape, \
+              {finger: [deg, deg, deg]}}, reload_clip?, reload_empty_clip?}, reticles: [{node, shape, \
               radius_moa, color_srgb, brightness, aperture_m, position, axis, focus_zoom, \
               focus_steady, magnification?, field_of_view_deg?, reticle_image?, \
               eyepiece_diameter_m?, eye_relief_m?}], \
               skeleton: \
              {skins: [{name, joints, root, depth, refused: sentence | null}], joints, root, \
              depth, names: [names], influences, bind_is_rest, warnings: [sentences]} | null, \
-             animations: [{name, duration_s, channels, joints, loop, blend_s}], autoplay, \
+             animations: [{name, duration_s, channels, joints, loop, blend_s, left_hand?: [{on, \
+             from_s, to_s}]}], autoplay, \
              lods: \
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \

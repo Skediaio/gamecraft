@@ -74,6 +74,10 @@ pub struct ClipEntry {
     pub channels: usize,
     /// How many joints of the skins it moves.
     pub joints: usize,
+    /// When its left hand holds which part of a weapon the body reloads
+    /// ([`skin::HandSpan`]); left out for a clip that says nothing of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_hand: Vec<serde_json::Value>,
 }
 
 /// The levels of detail found.
@@ -178,6 +182,13 @@ pub struct ModelReport {
     /// built onto the model's skeleton as the renderer builds them. Left out without a list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip_list: Option<ClipListEntry>,
+    /// The file as a weapon against the character's model the caller named
+    /// ([`reload_check`]): left out of the JSON for a model checked on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload: Option<ReloadCheck>,
+    /// What the file says of how it is held, for [`reload_check`].
+    #[serde(skip)]
+    pub held: gamecraft_world::HeldModel,
 }
 
 /// What the clip list beside a model gave.
@@ -225,6 +236,8 @@ impl ModelReport {
             notes: Vec::new(),
             vehicle: None,
             clip_list: None,
+            reload: None,
+            held: gamecraft_world::HeldModel::default(),
         }
     }
 }
@@ -340,6 +353,188 @@ pub struct VehicleCheck {
     /// What is worth knowing and changes nothing: a wheel without a hub, a seat without a
     /// camera socket, a model without collision nodes.
     pub notes: Vec<String>,
+}
+
+/// A clip a weapon names for the body that reloads it, as [`reload_check`] found it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReloadClip {
+    /// Its name, as the weapon gives it.
+    pub name: String,
+    /// Whether it is the one for a weapon that ran empty.
+    pub empty: bool,
+    /// Whether the body's model has it; without it the engine's own reload is drawn.
+    pub found: bool,
+    /// When its left hand holds which part of the weapon.
+    pub left_hand: Vec<serde_json::Value>,
+}
+
+/// What [`reload_check`] found of a weapon's model and the body that is to hold it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ReloadCheck {
+    /// The body's file, as the caller named it.
+    pub body: String,
+    /// The clips the weapon names (`extras.gamecraft.hold`, `reload_clip` and
+    /// `reload_empty_clip`).
+    pub clips: Vec<ReloadClip>,
+    /// What is wrong, one sentence each: a clip the body has not, a joint of an arm or of a
+    /// finger it has not, a part a hand takes that the weapon has no socket for.
+    pub problems: Vec<String>,
+    /// What is worth knowing and changes nothing.
+    pub notes: Vec<String>,
+}
+
+/// Checks a weapon's model against the model of a character that is to hold and reload it
+/// (`docs/design/held-weapon.md`, *Hands on a weapon* and *A reload the body plays*), both as
+/// [`check_with_clips`] read them. Nothing here fails: what is missing is a sentence, and the
+/// picture does without it as the sentence says.
+pub fn reload_check(weapon: &ModelReport, body: &ModelReport) -> ReloadCheck {
+    let mut found = ReloadCheck {
+        body: body.file.clone(),
+        ..ReloadCheck::default()
+    };
+    if !weapon.readable || !body.readable {
+        let file = if body.readable { weapon } else { body };
+        found.problems.push(format!(
+            "{} cannot be read, so the hands on the weapon are not checked",
+            file.file
+        ));
+        return found;
+    }
+    // The clips of the body: those of the list beside it in front, as the renderer has them.
+    let listed = body.clip_list.iter().flat_map(|list| &list.clips);
+    let mut clips: Vec<(&str, Vec<serde_json::Value>)> = listed
+        .filter_map(|clip| {
+            let spans = clip.get("left_hand").and_then(|v| v.as_array());
+            Some((
+                clip.get("name")?.as_str()?,
+                spans.cloned().unwrap_or_default(),
+            ))
+        })
+        .collect();
+    clips.extend(
+        body.clips
+            .iter()
+            .map(|c| (c.name.as_str(), c.left_hand.clone())),
+    );
+    let socket = |report: &ModelReport, name: &str| {
+        let node = format!("{}{name}", gamecraft_world::attachments::SOCKET_PREFIX);
+        report
+            .sockets
+            .iter()
+            .any(|s| s.name == node || s.name == name)
+    };
+    let names = [
+        (false, &weapon.held.reload_clip),
+        (true, &weapon.held.reload_empty_clip),
+    ];
+    for (empty, name) in names {
+        let Some(name) = name else { continue };
+        let clip = clips.iter().find(|(own, _)| own == name);
+        if clip.is_none() {
+            let mut own: Vec<&str> = clips.iter().map(|(name, _)| *name).collect();
+            own.sort_unstable();
+            found.problems.push(format!(
+                "{}: its reload names the clip `{name}`, which {} does not have (its clips are: \
+                 {}); the engine's own reload is drawn",
+                weapon.file,
+                body.file,
+                if own.is_empty() {
+                    "none".to_string()
+                } else {
+                    own.join(", ")
+                }
+            ));
+        }
+        let left_hand = clip.map(|(_, spans)| spans.clone()).unwrap_or_default();
+        // A part the hand takes by the clip, which the weapon has to say the place of.
+        for (part, sockets) in [
+            ("handguard", &["handguard"][..]),
+            ("magazine", &["magazine_grip", "magazine_well"][..]),
+            ("charging_handle", &["handle_grip", "charging_handle"][..]),
+        ] {
+            let held = left_hand
+                .iter()
+                .any(|span| span.get("on").and_then(|on| on.as_str()) == Some(part));
+            if held && !sockets.iter().any(|s| socket(weapon, s)) {
+                found.problems.push(format!(
+                    "{}: the clip `{name}` puts the left hand on the {part}, and the weapon has \
+                     no `socket_{}`; the hand goes where the clip has it",
+                    weapon.file,
+                    sockets.join("` or `socket_")
+                ));
+            }
+        }
+        found.clips.push(ReloadClip {
+            name: name.clone(),
+            empty,
+            found: clip.is_some(),
+            left_hand,
+        });
+    }
+    if found.clips.is_empty() {
+        found.notes.push(format!(
+            "{} names no `reload_clip` in its `extras.gamecraft.hold`: the engine's own reload \
+             is drawn",
+            weapon.file
+        ));
+    }
+    // The joints of the body: the arms for any hold, the fingers the weapon closes.
+    let missing: &[String] = body.skins.first().map_or(&[], |skin| &skin.missing);
+    let lacks = |joint: &String| missing.contains(joint);
+    if body.skins.is_empty() {
+        found.problems.push(format!(
+            "{} has no skin, so no hands to hold a weapon",
+            body.file
+        ));
+    }
+    let arms: Vec<String> = ["r", "l"]
+        .iter()
+        .flat_map(|side| ["upperarm", "lowerarm", "hand"].map(|bone| format!("{bone}_{side}")))
+        .filter(lacks)
+        .collect();
+    if !arms.is_empty() {
+        found.problems.push(format!(
+            "{} has no joint `{}`: the weapon hangs at its hand and no reload is drawn",
+            body.file,
+            arms.join("`, `")
+        ));
+    }
+    let mut fingers: Vec<String> = Vec::new();
+    for (socket, said) in &weapon.held.fingers {
+        let side = if socket == "grip_r" { "r" } else { "l" };
+        for (finger, joints) in gamecraft_world::held::FINGER_NAMES.iter().zip(said.deg) {
+            if joints.is_some() {
+                fingers.extend((1..=3).map(|k| format!("{finger}_0{k}_{side}")));
+            }
+        }
+    }
+    fingers.retain(lacks);
+    fingers.sort_unstable();
+    fingers.dedup();
+    if !fingers.is_empty() {
+        found.problems.push(format!(
+            "{} has no joint `{}`, which {} says how far to close; they stay as they are",
+            body.file,
+            fingers.join("`, `"),
+            weapon.file
+        ));
+    }
+    for (report, socket_name, without) in [
+        (body, "hand_l", "the left hand does not go onto the weapon"),
+        (
+            weapon,
+            "handguard",
+            "a character holds it in the right hand only",
+        ),
+    ] {
+        if !socket(report, socket_name) {
+            found.problems.push(format!(
+                "{} has no `socket_{socket_name}`: {without}",
+                report.file
+            ));
+        }
+    }
+    found
 }
 
 /// Checks the model `summary` read against the glTF conventions of a vehicle's model
@@ -660,6 +855,7 @@ fn details(
             duration_s: a.duration_s,
             channels: a.channels,
             joints: a.joints,
+            left_hand: a.left_hand.iter().map(skin::HandSpan::to_json).collect(),
         })
         .collect();
     let lod = Some(LodEntry {
@@ -670,6 +866,11 @@ fn details(
     });
     for w in &summary.lod.warnings {
         notes.push(format!("{file}: {w}"));
+    }
+
+    if let Ok(root) = serde_json::from_slice(json) {
+        let (_, said) = skin::clip_hands_of(&root);
+        problems.extend(said.iter().map(|why| format!("{file}: {why}")));
     }
 
     // The materials and their textures.
@@ -797,6 +998,8 @@ fn details(
         notes,
         vehicle: None,
         clip_list: None,
+        reload: None,
+        held: summary.held.clone(),
     })
 }
 
@@ -893,6 +1096,10 @@ fn clip_list_of(
                     object.insert("source".into(), serde_json::json!(recipe.source));
                     object.insert("clip_file".into(), serde_json::json!(recipe.clip));
                     object.insert("animation".into(), serde_json::json!(recipe.animation));
+                    if !recipe.left_hand.is_empty() {
+                        let spans = recipe.left_hand.iter().map(skin::HandSpan::to_json);
+                        object.insert("left_hand".into(), spans.collect());
+                    }
                 }
                 entry.clips.push(value);
             }

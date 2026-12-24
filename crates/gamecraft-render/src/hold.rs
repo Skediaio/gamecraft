@@ -220,7 +220,7 @@ impl HoldKit {
     /// The left palm's frame at a place of a reload, in the weapon's own axes: on the palm
     /// the weapon gives ([`Grips`]), else at the socket of the part with the engine's own
     /// turning. `None` for a place the weapon has no socket for.
-    fn palm_on(&self, place: &Place) -> Option<Mat4> {
+    pub(crate) fn palm_on(&self, place: &Place) -> Option<Mat4> {
         match place {
             Place::Handguard => self.handguard,
             Place::Magazine { .. } | Place::Pouch => match self.grips.magazine {
@@ -246,7 +246,7 @@ impl HoldKit {
     }
 
     /// How the left hand's fingers close at a place of a reload.
-    fn fingers_on(&self, place: &Place) -> &Fingers {
+    pub(crate) fn fingers_on(&self, place: &Place) -> &Fingers {
         match place {
             Place::Handguard => &self.grips.handguard_fingers,
             Place::Magazine { .. } | Place::Pouch => &self.grips.magazine_fingers,
@@ -375,6 +375,9 @@ pub struct HoldReport {
     /// first person, [`Skeleton::hold_given`]; the fit carries it): 0 in the third person and
     /// at the hip, aimed the distance between the two before the move.
     pub eye_shift_m: f32,
+    /// The reload the body plays by a clip of its own ([`crate::reload_clip`]); `None` while
+    /// it plays none.
+    pub reloaded: Option<crate::reload_clip::Reloaded>,
 }
 
 /// What the last frame or picture did for a character that holds a weapon in its right hand
@@ -405,13 +408,13 @@ struct Weld {
 
 /// An arm's nodes: the shoulder joint, the elbow, the wrist, and the finger joints with the
 /// axis each closes about.
-struct Arm {
-    upper: usize,
-    lower: usize,
-    hand: usize,
+pub(crate) struct Arm {
+    pub(crate) upper: usize,
+    pub(crate) lower: usize,
+    pub(crate) hand: usize,
     /// Each finger joint's node, with its place in its finger (0 to 2) and the finger
     /// ([`FINGERS`]: 0 is the thumb).
-    fingers: Vec<(usize, usize, usize)>,
+    pub(crate) fingers: Vec<(usize, usize, usize)>,
     /// The axis the fingers close about, in the joints' frames (the model's at rest) and the
     /// thumb's.
     curl: Vec3,
@@ -420,7 +423,7 @@ struct Arm {
 
 impl Arm {
     /// The nodes of the arm of `side` (`l` or `r`), `None` when the skeleton lacks one.
-    fn of(skeleton: &Skeleton, side: char) -> Option<Arm> {
+    pub(crate) fn of(skeleton: &Skeleton, side: char) -> Option<Arm> {
         let node = |name: String| skeleton.node(skeleton.joint(&name));
         let upper = node(format!("upperarm_{side}"))?;
         let lower = node(format!("lowerarm_{side}"))?;
@@ -463,7 +466,7 @@ fn aim_turn(yaw_deg: f32, pitch_deg: f32) -> Quat {
 }
 
 /// A frame with its scale taken out.
-fn rigid(m: Mat4) -> Mat4 {
+pub(crate) fn rigid(m: Mat4) -> Mat4 {
     Mat4::from_rotation_translation(rotation_of(m), m.w_axis.truncate())
 }
 
@@ -957,6 +960,7 @@ impl Skeleton {
             roll_deg: weld.as_ref().map_or(0.0, |w| w.roll_deg),
             tuck_deg: weld.as_ref().map_or(0.0, |w| w.tuck_deg),
             eye_shift_m,
+            reloaded: None,
         })
     }
 
@@ -1110,7 +1114,7 @@ impl Skeleton {
     /// [`AIM_ELBOW_BELOW_DEG`] below its shoulder ([`hanging_pole`]) rather than bends towards
     /// the at-ease pole. Returns how far the wrist ends from its place;
     /// `None`, nothing written, when the arm cannot be solved.
-    fn reach(
+    pub(crate) fn reach(
         &self,
         locals: &mut [Trs],
         globals: &mut Vec<Mat4>,
@@ -1221,6 +1225,27 @@ impl Skeleton {
             .map_or(Quat::IDENTITY, |r| Quat::from_array(r.rotation));
         let turned = rest * Quat::from_axis_angle(axis, deg.to_radians());
         turned.is_finite().then(|| turned.normalize())
+    }
+
+    /// Turns the fingers of `arm` that `fingers` names to where it has them, by `share` (0 to
+    /// 1) from where the pose has them; the others stay.
+    pub(crate) fn curl_to(&self, locals: &mut [Trs], arm: &Arm, fingers: &Fingers, share: f32) {
+        for &(node, k, finger) in &arm.fingers {
+            let axis = if finger == 0 {
+                arm.thumb_curl
+            } else {
+                arm.curl
+            };
+            let said = fingers.deg.get(finger).copied().flatten();
+            if let Some(deg) = said.and_then(|joints| joints.get(k).copied())
+                && let Some(turned) = self.curled(node, axis, deg as f32)
+                && let Some(slot) = locals.get_mut(node)
+            {
+                slot.rotation = Quat::from_array(slot.rotation)
+                    .slerp(turned, share)
+                    .to_array();
+            }
+        }
     }
 }
 
