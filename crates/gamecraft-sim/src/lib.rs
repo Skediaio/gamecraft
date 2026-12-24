@@ -343,7 +343,7 @@ pub use actuators::{
     ActuatorRead, Assembly, CARRIED_SPEED_MAX_MPS, CARRIED_UP_MIN, HASH_MARK_ACTUATOR_AXES,
     HASH_MARK_ACTUATORS, STALL_TICKS,
 };
-pub use ai::{Ai, CoverPhase, InCover, Knowledge};
+pub use ai::{Ai, CoverNow, CoverPhase, CoverWhy, InCover, Knowledge};
 pub use ballistics::{
     Medium, WATER_DENSITY_KG_M3, WATER_RICOCHET_DEG, WATER_RICOCHET_TURN, WATER_SPENT_MPS,
     WATER_TUMBLE_DRAG,
@@ -3913,6 +3913,77 @@ impl Sim {
         (found, work)
     }
 
+    /// Whether the launcher in the hands of `id` has nothing to fire: it is empty, and is being
+    /// reloaded or has nothing to be reloaded from. False without a launcher, and for an empty
+    /// one with a magazine at hand (the next pull reloads it).
+    fn out_of_rounds(&self, id: EntityId) -> bool {
+        let Some(keeping) = self.acting_slot(id) else {
+            return false;
+        };
+        let magazine = match keeping {
+            Keeping::Item(weapon) => self.weapon_magazine(weapon, id),
+            _ => self.magazine_kept(id, keeping),
+        };
+        magazine.is_some_and(|m| m.left == 0)
+            && (magazine.is_some_and(|m| m.reloading)
+                || self
+                    .world
+                    .entity(id)
+                    .is_none_or(|e| kit::pouch(&self.world, e).iter().all(|rounds| *rounds == 0)))
+    }
+
+    /// What holds now of the behaviour of `id` in its cover: which of the threats it knows see
+    /// it where it is, each from where it was last known to be, and why it moves or stays
+    /// ([`CoverWhy`]). `None` without a cover. A read: nothing changes, and its rays count
+    /// nowhere.
+    pub fn cover_now(&self, id: EntityId) -> Option<CoverNow> {
+        let ai = self.ai(id)?;
+        let c = ai.cover?;
+        let me = self.world.entity(id)?;
+        let character = me.character()?;
+        let threats = ai.threats(|t| self.eye_rise(t));
+        let eye = self.eye(id)?;
+        let chest = self
+            .posture_or_default(id)
+            .chest(me.position, me.rotation_y_deg, character);
+        let seen: Vec<&cover::Threat> = threats
+            .iter()
+            .filter(|t| {
+                let heights = self.heights.as_deref();
+                cover::sees_body(&self.world, heights, &self.index, id, t, [eye, chest]).0
+            })
+            .collect();
+        let off = |to: [f64; 3]| {
+            let (dx, dz) = (to[0] - me.position[0], to[2] - me.position[2]);
+            (dx * dx + dz * dz).sqrt()
+        };
+        let wounded = me
+            .health()
+            .is_some_and(|h| h.max > 0.0 && h.current / h.max < ai::WOUNDED_BELOW);
+        let why = match c.phase {
+            CoverPhase::Move { .. } => CoverWhy::ToCover,
+            CoverPhase::Peek { .. } => {
+                if off(c.at.peek.unwrap_or(c.at.point)) > ai::COVER_ARRIVE_M {
+                    CoverWhy::StepOut
+                } else {
+                    CoverWhy::AtPeek
+                }
+            }
+            CoverPhase::Hide { .. } if c.concealed() => CoverWhy::InLeaves,
+            CoverPhase::Hide { .. } if c.open => CoverWhy::NothingHidesIt,
+            CoverPhase::Hide { .. } if off(c.at.point) > ai::COVER_SETTLE_M => CoverWhy::StepBack,
+            CoverPhase::Hide { .. } if ai.stress >= ai::SUPPRESSED_AT => CoverWhy::Suppressed,
+            CoverPhase::Hide { .. } if self.out_of_rounds(id) => CoverWhy::NoRounds,
+            CoverPhase::Hide { .. } if wounded => CoverWhy::Wounded,
+            CoverPhase::Hide { .. } if c.at.peek.is_none() => CoverWhy::NoPeek,
+            CoverPhase::Hide { .. } => CoverWhy::Pause,
+        };
+        Some(CoverNow {
+            seen_by: seen.into_iter().filter_map(|t| t.entity).collect(),
+            why,
+        })
+    }
+
     /// Whether character `a` sees character `b` now ([`perception`]). False when either is not
     /// a character of the running world.
     pub fn sees(&self, a: EntityId, b: EntityId) -> bool {
@@ -5151,6 +5222,7 @@ impl Sim {
                     .acting_slot(id)
                     .and_then(|keeping| self.magazine_kept(id, keeping))
                     .map_or(0, |m| m.left),
+                out_of_rounds: self.out_of_rounds(id),
                 heard,
                 bodies: &self.bodies,
                 plants: &self.plants,

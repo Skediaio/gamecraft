@@ -38,7 +38,7 @@
 //! not one or a speed that is not one give a round that does not go through. A round meets at
 //! most [`crate::penetrate::MAX_SURFACES_PER_SUBSTEP`] faces in a substep, as it meets surfaces.
 
-use gamecraft_math::{Orientation, Rng, StateHasher};
+use gamecraft_math::{Orientation, StateHasher};
 use gamecraft_world::limits::{
     TYRE_PRESSURE_DEFAULT_KPA, ZONE_PART_CREW, ZONE_PART_ENGINE, ZONE_PART_FUEL,
 };
@@ -844,10 +844,7 @@ pub(crate) fn meet(
         let (bounced, share) = bounce(dir, face.normal);
         let speed_out = speed * share;
         if share > 0.0 && speed_out.is_finite() {
-            let mut rng = Rng::new(field.world.seed)
-                .fork(LABEL_ARMOUR)
-                .fork(p.id)
-                .fork(u64::from(p.turns));
+            let mut rng = p.draws(field.world.seed, LABEL_ARMOUR);
             let turned = away_from(turn(&mut rng, RICOCHET_SCATTER_MRAD, bounced), face.normal);
             events.push(say(false, 0.0, "ricochet"));
             upset(p);
@@ -889,10 +886,7 @@ pub(crate) fn meet(
     if !zone.is_part(ZONE_PART_CREW) {
         return ends(face.normal);
     }
-    let mut rng = Rng::new(field.world.seed)
-        .fork(LABEL_ARMOUR)
-        .fork(p.id)
-        .fork(u64::from(p.turns));
+    let mut rng = p.draws(field.world.seed, LABEL_ARMOUR);
     let cone = (ARMOUR_DEFLECT_MRAD_PER_MM * along).min(MAX_DEFLECTION_MRAD);
     let turned = turn(&mut rng, cone, dir);
     upset(p);

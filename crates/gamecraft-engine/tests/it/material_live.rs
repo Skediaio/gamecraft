@@ -713,8 +713,11 @@ fn what_a_hit_raises_follows_the_material_s_effect_set_while_the_world_plays() {
             })
             .collect()
     };
+    // A degree up: more than the board turns a round and gravity takes, so each leaves the
+    // terrain without a burst on the ground behind the board, whatever its draw.
+    let up = json!({"entity": gun, "pitch_deg": 1});
     // Drywall is soft: a hit raises the engine's dust, in and out.
-    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.fire", up.clone());
     run(&mut s, "sim.step", json!({"ticks": 45}));
     assert_eq!(impacts(&mut s), [36, 36]);
     run(&mut s, "effect.clear", json!({}));
@@ -724,7 +727,7 @@ fn what_a_hit_raises_follows_the_material_s_effect_set_while_the_world_plays() {
         "material.set",
         json!({"name": "drywall", "effect": {"preset": "sparks", "count": 50}}),
     );
-    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.fire", up.clone());
     run(&mut s, "sim.step", json!({"ticks": 45}));
     assert_eq!(impacts(&mut s), [50, 50]);
     run(&mut s, "effect.clear", json!({}));
@@ -734,7 +737,7 @@ fn what_a_hit_raises_follows_the_material_s_effect_set_while_the_world_plays() {
         "material.set",
         json!({"name": "drywall", "effect": {"preset": "none"}}),
     );
-    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.fire", up.clone());
     run(&mut s, "sim.step", json!({"ticks": 45}));
     assert!(impacts(&mut s).is_empty());
     run(
@@ -742,7 +745,7 @@ fn what_a_hit_raises_follows_the_material_s_effect_set_while_the_world_plays() {
         "material.set",
         json!({"name": "drywall", "effect": null}),
     );
-    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.fire", up.clone());
     run(&mut s, "sim.step", json!({"ticks": 45}));
     assert_eq!(impacts(&mut s), [36, 36]);
     assert!(s.document().material("drywall").unwrap().effect.is_none());

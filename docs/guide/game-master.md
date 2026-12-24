@@ -150,7 +150,9 @@ place of the group a character was of; an empty name takes it out), and from the
 `tag:group:<name>` names the group in `gm.order`, `gm.waypoint`, `ai.set` and every other
 command that takes a tag. A group keeps two things, as tags too: `formation` (`line`, `wedge`,
 `column`, or `none`), the formation the window's game master sends it in, and `stance`
-(`crouch`, `prone`, or `stand`), which its members keep whatever they do. Its alertness is
+(`crouch`, `prone`, or `stand`), which its members keep at rest, on their ways and in cover. To
+a cover in contact they run, and are down again when they are there; `stay_low: true` with the
+stance keeps them down on that way too. Its alertness is
 `ai.set {entity: "tag:group:alpha", state: "aware"}`. Groups are data of the world: a save, a
 journal and a second game master see the same ones.
 

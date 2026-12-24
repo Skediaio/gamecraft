@@ -8,6 +8,59 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: A soldier goes back behind his cover between his bursts, judged by sight, and an ordered stance does not slow his run to it
+
+Reported by a game built on the engine (requests 115 and 118): a man in cover who once stepped
+out stayed in the shooter's sight for the rest of the fight, the phase going from `hide` to
+`peek` and back while his feet did not move, because the pause let him fight from anywhere
+within 0.7 m of the cover point and a peek point is often nearer; and men ordered to crouch
+walked to their cover at a crouch's pace, under fire (`design/ai.md`, *The cycle*). Decisions:
+
+- **He fires from his peek, not in his pause.** The line that let him fire from the cover dates
+  from requests 74 to 78, when a peek was too short to spot, react and fire. The peek has been
+  as long as those take since 2026-12-06, so the reason is gone and the exception went with it.
+- **He goes back to the point itself, and sight says whether it hides him.** Chosen over
+  stopping at the first step where no threat sees his eyes and chest: that is one hand from
+  being seen again, and it would cast lines on every step. So the lines are cast only once he
+  is down at the point and when the pause ends.
+- **Seen there, he looks for a better cover twice at most, then fights from where he is.** A
+  count and not a timer: it is counted anew only when a cover did hide him, so two places that
+  do not hide him cannot send him to and fro. A member of a team in contact keeps the cover of
+  his bound: who moves when is the team's.
+- **An enemy within 20 m in view is fought, not run from.** Measured: without this a man whose
+  enemy came round the corner ran from cover to cover and fired a third of the rounds he did
+  before.
+- **He stays down with an empty launcher or less than 0.3 of his health**, as he did when
+  suppressed, and as long as he knows an enemy: the walk back to his post after a search that
+  found nothing led him through the enemy's sight. Named constants, not fields: nobody asked to
+  set them.
+- **An ordered stance is the one at rest, in cover and on every other way; on the way to cover
+  in contact he runs.** `stay_low` beside the stance keeps him down there too. Chosen over a
+  second kind of stance (`crouch_always`): the order stays one word, and the exception says
+  what it is about.
+
+Why: what the engine calls hidden must be hidden (rule 4), a mechanism any game with soldiers
+needs (rule 16), and a bound on every search (*Never crash*).
+
+### 2026-12-23: What happens to a round at a surface is drawn by its shooter and shot number, never by the round's id; a fight far away changes no round here
+
+- **The draws of a round** (deflection, ricochet, the skip off water, break-up, spall, armour)
+  come from the world's seed, forked by their label, the shooter, its launcher's shot number and
+  the round's `turns` (`Projectile::draws`), as the dispersion, the aim error and the kick always
+  were. They were forked by the round's id, which counts the rounds of the whole world: one shot
+  more anywhere gave every later round other draws, so two fights 800 m apart touched each other
+  from the first round that went through a board (`far_groups`, `gamecraft-sim`: red at tick 52).
+- **What moves.** The hash of a scene whose rounds meet a material, a body with zones, water at a
+  grazing angle or armour, and a recorded play of one: the same journal gives another course from
+  the first such round. A scene without them hashes as before; `Projectile::number` is not hashed
+  (it follows from the shot). Pinned again: `penetration-burst`, `material-live` and the events
+  of `hit-zones` (`gamecraft-wasmcheck`), and two numbers of `body_walk` (`gamecraft-sim`).
+- **Left as it is:** the ways over the mesh, at most 4 planned in a tick, the lowest ids first
+  (`navigation.md`): a fifth asker anywhere waits a tick. That budget is a choice of cost.
+
+Why: rule 3 (seeded randomness, and a result nobody can explain from what a character sees and
+hears is not one a game master or a test can use).
+
 ### 2026-12-23: A picture settles the held weapon by the window's rule, a rest is a stance, and shares stop at a tenth
 
 The sandbox game asked four things of the held weapon (its requests 106 to 109).
@@ -2515,7 +2568,6 @@ items it left open. Decisions:
 Why: what an agent can see and hash it can test (rules 4 and 11); the mechanism is the
 engine's and its numbers are named constants until a pack measures them (rule 16); the
 `fall-into-water` scenario of `gamecraft-wasmcheck` plays it natively and as wasm.
-
 
 ### 2026-12-08: A hedge is a species flag and a slab of leaves; a fallen trunk is a lying cylinder, and a cover says the stance its place was weighed in
 

@@ -2442,7 +2442,7 @@ pub fn barrel_velocity(hashes: &mut Hashes) -> Result<(), String> {
 /// A burst through walls and a round off a plate, in a world with materials
 /// (`docs/design/ballistics.md`): four rounds of a 5.56 through a board of drywall and a
 /// wooden door into a concrete block behind them, and one round at a grazing angle on a sheet
-/// of steel that skips off and is still flying when the scenario ends. The hash of every second
+/// of steel that skips off and comes down on the ground 208 m on. The hash of every second
 /// for two seconds, then the text of every event: the draws that turn a round are seeded, so
 /// both targets must part with the same bits.
 pub fn penetration(hashes: &mut Hashes) -> Result<(), String> {

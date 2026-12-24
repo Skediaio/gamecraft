@@ -848,8 +848,9 @@ something, leaves the terrain or reaches `max_flight_s`, as ever.
 
 - The rule is four multiplications and two comparisons; the angles go through
   `gamecraft_math::Portable` (one sine per ricochet test, a sine and a cosine per draw), as the
-  dispersion does. Every draw comes from the world's seed, forked by a label, the round's id and
-  its `turns`.
+  dispersion does. Every draw comes from the world's seed, forked by a label, the round's
+  shooter, its shot number and its `turns`: never by the round's id, which counts the rounds of
+  the whole world, so a shot far away changes no round here (2026-12-23).
 - The state hash gains the `turns` of the rounds a surface turned, under a mark of its own,
   written only when there are any; the static hash gains what the collision parts of the assets
   are made of, likewise. A world without materials hashes as it did.
@@ -1122,7 +1123,7 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    the body at `v` m/s breaks up after `after_depth_m` of tissue in that body (over the zones
    it passed, counted afresh in each body), with the chance `(v - none_below_mps) /
    (reliable_above_mps - none_below_mps)`, kept to 0 to 1: one seeded draw (the world's seed,
-   forked by the label of fragmentation, the round's id and its `turns`, like the other
+   forked by the label of fragmentation, the round's shooter, its shot number and its `turns`, like the other
    ballistic draws), made where the break would fall, at most once in a round's flight. It
    breaks only inside a zone it still has tissue to go in; it leaves what it leaves up to
    there. From where it broke:
@@ -1879,7 +1880,7 @@ their health and limbs before the final `hit` is listed; their `down` events com
   additions and comparisons; the draws are a plate's deflection, a ricochet, (since
   2026-12-01) whether a round breaks up and where its fragments go, and (since 2026-12-09)
   where the spall of a plate goes, from the streams *Materials* uses (their own labels for
-  fragmentation and for spall), forked by the round's id and its `turns`. A round meets at
+  fragmentation and for spall), forked by the round's shooter, its shot number and its `turns`. A round meets at
   most 16 zones and plates in one body, and so does each of its fragments. The cone of the fragments is one arc sine and one tangent per break. A plate's
   band (2026-12-01) is one more comparison, on the hit point's height along the axis; its
   sides are read from the same way made unit. A zone a round is inside already when it leaves
@@ -2434,8 +2435,8 @@ is the source of what a helmet and a plate cover.
   break-up uses, so there is no wasmcheck scenario of its own.
 - `gamecraft-sim/src/zones.rs`: where a round stops in a plate or goes through it
   (`zones::meet`), a plate whose material declares `spall` throws its fragments from the
-  back of the plate, each turned by its own draw (`penetrate::LABEL_SPALL`, the round's id and
-  turns, the fragment's number) in the cone about the round's way and walked by
+  back of the plate, each turned by its own draw (`penetrate::LABEL_SPALL`, the round's shooter,
+  shot number and turns, the fragment's number) in the cone about the round's way and walked by
   `walk_fragment` from just past the plate's back: the existing fragment path, so the zone
   behind the plate and what lies beyond it along the way take their share by every rule of a
   zone. The energy of one is `1/2 m v^2` of the block or its share of what the round left in
