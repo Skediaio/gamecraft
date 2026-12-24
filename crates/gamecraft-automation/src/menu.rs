@@ -372,6 +372,35 @@ fn sent(host: &mut Host, command: &str, params: Value) -> (Value, Option<String>
     }
 }
 
+/// The id of the menu a window opens a game on.
+const START_MENU: &str = "start";
+
+/// Whether a window draws this host and its game waits on the start menu, or on a menu opened
+/// from it: nothing plays.
+fn waits_at_start(host: &Host) -> bool {
+    host.leaves_restart()
+        && !host.session().is_playing()
+        && host.session().menu_open_or_behind(START_MENU)
+}
+
+/// Whether `command` is one of the engine's that changes the world.
+fn changes_world(host: &Host, command: &str) -> bool {
+    host.session()
+        .spec(command)
+        .is_some_and(|spec| spec.scope == gamecraft_engine::Scope::World)
+}
+
+/// Whether a menu button's command opens or joins a session of peers: `net.open`, or
+/// `net.join` with a seat or a peers count (with a `url` alone it joins a server as a client,
+/// which needs nothing playing here).
+pub fn opens_peers(command: &str, params: &Value) -> bool {
+    match command {
+        "net.open" => true,
+        "net.join" => ["seat", "peers"].iter().any(|p| params.get(p).is_some()),
+        _ => false,
+    }
+}
+
 /// `ui.act` on the open menu, with `params` checked against the command's spec: what was
 /// sent and what the menu shows afterwards. An operation that cannot be asked (an op that
 /// names no action, a menu the project lacks) is an error naming the parameter; one that is
@@ -431,8 +460,18 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
                 None => Ok(state(host, Vec::new())),
             };
         }
+        // Play of a start menu without a command: on a window's host the game begins, as
+        // the window begins it.
         MenuOp::Resume => {
+            let begins = waits_at_start(host)
+                && host
+                    .session()
+                    .open_menu()
+                    .is_some_and(|(menu, _)| menu == START_MENU);
             host.session_mut().ui_close();
+            if begins {
+                sent_out.push(sent(host, "sim.start", json!({})).0);
+            }
         }
         MenuOp::Hud { profile } => {
             host.sync_hud_keys();
@@ -503,11 +542,7 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         // world read the screen's text fields now: the menu is gone when they run.
         MenuOp::Restart { mut then } => {
             for (i, next) in then.iter_mut().enumerate() {
-                let changes = host
-                    .session()
-                    .spec(&next.command)
-                    .is_some_and(|spec| spec.scope == gamecraft_engine::Scope::World);
-                if !changes {
+                if !changes_world(host, &next.command) {
                     return Err(format!(
                         "`then[{i}].command` is {:?}, which is no command that changes the world; \
                          a restart runs those on the new world, like \"var.set\"",
@@ -540,7 +575,23 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             // A parameter bound to a text field of the screen (`{"bind": "field.<id>"}`)
             // reads its value: the number the command takes when it takes one.
             let params = field_binds(host, &command, &params)?;
+            // On a window's start menu the game begins first, as a press in the window does.
+            let begins = waits_at_start(host)
+                && (changes_world(host, &command) || opens_peers(&command, &params));
+            if begins {
+                let (entry, error) = sent(host, "sim.start", json!({}));
+                sent_out.push(entry);
+                if error.is_some() {
+                    host.session_mut().menu_refusal(error);
+                    return Ok(state(host, sent_out));
+                }
+            }
             let (entry, error) = sent(host, &command, params);
+            if begins && error.is_some() {
+                // Refused: nothing plays, as before; only the refusal is the answer's.
+                sent_out.clear();
+                sent(host, "sim.stop", json!({}));
+            }
             let went_through = error.is_none();
             sent_out.push(entry);
             host.session_mut().menu_refusal(error);
