@@ -8699,12 +8699,10 @@ impl WorldRenderer {
                             if offset.length_squared() <= 0.0 {
                                 continue;
                             }
-                            reload_offsets.insert((*entity, base.to_owned()), offset);
-                            let mut space = animation.rig.rest_space();
-                            if let Some(at) = space.get_mut(node) {
-                                *at = Mat4::from_translation(offset) * *at;
+                            let moved = Mat4::from_translation(offset);
+                            if pose_row_node(renderer, row, node, moved, posed) {
+                                reload_offsets.insert((*entity, base.to_owned()), offset);
                             }
-                            pose_row_space(renderer, row, &m.movers, node, &space, posed);
                         }
                     }
                 }
@@ -11642,22 +11640,24 @@ fn pose_row_in_space(
     }
 }
 
-/// Puts the items of `row` that move with the animated node `node` where the rig's nodes at
-/// `space` have it (the rest with the node moved); the other items as they are.
-fn pose_row_space(
+/// Puts the parts of the row that move with the animated node `node` where `moved`, a
+/// displacement in the model's own axes, takes them from their rest. Whether any was put
+/// elsewhere: what the picture then shows.
+fn pose_row_node(
     r: &mut vc::Renderer,
     row: RowRef<'_>,
-    movers: &[Mover],
     node: usize,
-    space: &[Mat4],
+    moved: Mat4,
     posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
-) {
+) -> bool {
     let Some(&rest) = row.instances.get(row.at) else {
-        return;
+        return false;
     };
-    let Some(mover) = movers.iter().find(|m| m.node == node) else {
-        return;
-    };
+    let matrix = rest * moved;
+    if !matrix.is_finite() || matrix == rest {
+        return false;
+    }
+    let mut any = false;
     for item in row.items {
         if item.mover != Some(node) {
             continue;
@@ -11665,12 +11665,11 @@ fn pose_row_space(
         let Some(&index) = item.order.get(row.at) else {
             continue;
         };
-        let matrix = rest * mover.motion(space);
-        if matrix.is_finite() && matrix != rest {
-            r.set_instance(item.item, index as usize, matrix);
-            posed.push((item.item, index, rest));
-        }
+        r.set_instance(item.item, index as usize, matrix);
+        posed.push((item.item, index, rest));
+        any = true;
     }
+    any
 }
 
 fn switch_clip(switch: held::Switch) -> (&'static str, f64) {

@@ -563,8 +563,9 @@ at the half, seats it (0.64) and goes back to the handguard; a weapon that ran e
 to the charging handle (0.76), pulls it (0.86) and lets it go (0.93). The magazine part moves
 with the hand while it is drawn, carried and seated (its node, the one `drops` names or
 `magazine`); the charging handle (the node `charging_handle`) moves back 0.10 m with the
-pull. The numbers are **estimates**, to be matched by looking at the picture
-(`tests/weapon_states.rs` writes five stills of a reload in each person).
+pull. Until 2026-12-23 neither was drawn moved for a file without clips, though `reload_offsets`
+said so; it now says what the picture shows. The numbers are **estimates**, to be matched by
+looking at the picture (`tests/weapon_states.rs` writes five stills of a reload in each person).
 
 **The sockets.** The support hand finds the well at `socket_magazine_well` and the handle at
 `socket_charging_handle` of the weapon's file, as the handguard is `socket_handguard`; a
