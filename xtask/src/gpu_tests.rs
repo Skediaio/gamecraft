@@ -282,6 +282,8 @@ const GPU: &[Gpu] = &[
     // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
     // no picture (2026-12-22, an estimate).
     gpu("gamecraft", "loading_window", 90),
+    // The start of a game a slice at a time: no picture (2026-12-24, an estimate).
+    gpu("gamecraft", "start_window", 120),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "sbframe_bench", 0),
     // Three pictures of 960x540 of the game master's badges (near, far, and the same frame
