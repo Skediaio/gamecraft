@@ -2055,7 +2055,10 @@ fn the_lamplighter_crash_script_loses() {
 /// The state hash after the Ridgeback Run playthrough (94.0 s) and 97 s in all, as the CLI test
 /// of the example pins it (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same
 /// world, the same 923 inputs, the scripts and the seconds after them.
-const RIDGEBACK_END_HASH: &str = "84d277212fe98a06";
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
+const RIDGEBACK_END_HASH: &str = "9bd83b97df30055c";
 /// After the script that puts the car on its roof, which runs to 14 s (the CLI test plays it
 /// to 13 s and the script's own steps go on to tick 840).
 const RIDGEBACK_ROOFED_HASH: &str = "5652571a49437cd9";
@@ -2087,7 +2090,10 @@ fn the_ridgeback_run_roofed_script_loses() {
 /// (`apps/gamecraft-cli/tests/spoilbank.rs`); its `haul.json` steps go on to tick 15170.
 /// Re-pinned 2026-12-23, the haul as paid as before: an order that drives plans its stop with
 /// the brake the vehicle has (`docs/design/ai.md`, *Driving*).
-const SPOILBANK_HAUL_HASH: &str = "d3a7d7196ed7542f";
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
+const SPOILBANK_HAUL_HASH: &str = "f60a93d421e89a55";
 
 #[test]
 fn the_spoilbank_haul_is_paid() {
@@ -2943,6 +2949,9 @@ fn the_joints_scene_hashes_are_pinned_and_each_joint_did_what_it_says() {
 /// the library's grip was retired for forces from each tyre's slip, the wheels keep a spin and
 /// a stored slip, and a car gains its wheels' spin as it speeds up (7.0 m/s after three
 /// seconds where the closed form without that spin says 7.3).
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
 const VEHICLES_HASHES: [&str; 18] = [
     "b4b8fd7e49f1d0ab",
     "a0a85dc77cd0405b",
@@ -2955,13 +2964,13 @@ const VEHICLES_HASHES: [&str; 18] = [
     "b86049bc0f0a2c40",
     "94ab95e75fb4592c",
     "9a4885a865307790",
-    "a7ecd0864fecacb6",
-    "d6f9d4b65bc9e4a8",
-    "2e7491f471666754",
-    "d137ec8574a4a1cd",
-    "4aa6a154ed86a1a4",
-    "ac6ae2d46e69e623",
-    "e821fdd218505d12",
+    "149a2cb6eabb0f10",
+    "b1cb4dd287a7a85d",
+    "c2991cee2b74a119",
+    "ccdf12ae0cfed61f",
+    "6df138211668fd8b",
+    "aa9c205ca3e33913",
+    "99d9d6772eceb349",
 ];
 
 /// The seats scene's checkpoints: tick 0 and tick 60, the commands, every 60 until the order
@@ -2971,6 +2980,9 @@ const VEHICLES_HASHES: [&str; 18] = [
 /// and in CI's `wasm-hash` job. Last re-pinned 2026-12-04 with the tyre forces of step 2: the
 /// order's car gains its wheels' spin as it speeds up, a twentieth of its acceleration, and
 /// arrives a checkpoint later.
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
 const SEATS_HASHES: [&str; 20] = [
     "2af6f1eae3da28d5",
     "6ec6e5569f715e7d",
@@ -2988,10 +3000,10 @@ const SEATS_HASHES: [&str; 20] = [
     "d232707210ebe9ef",
     "ed4457ef4a2d5f6e",
     "6c7a19569f2ed141",
-    "93a7061765e375eb",
-    "b63df51d8b8473cb",
-    "e88ccc3d49579913",
-    "daa7b664cbe2beaa",
+    "9bb16abd90002595",
+    "361caa8ea93f2fd5",
+    "783a2038c29d1fb3",
+    "924025010de605b6",
 ];
 
 #[test]
@@ -3125,6 +3137,9 @@ fn the_ring_mount_scenario_hashes_are_pinned_and_the_mount_did_what_it_says() {
 /// roll or to pitch where it did not, and the two struts of an axle shared their load
 /// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
 /// before.
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
 const SUSPENSION_HASHES: [&str; 21] = [
     "3e9676477599b77d",
     "82cea33bf69fceba",
@@ -3145,8 +3160,8 @@ const SUSPENSION_HASHES: [&str; 21] = [
     "7d0ea1ad51a6b9ce",
     "94616df8d94d07d2",
     "c0ca3c23aa6d32b6",
-    "00b02d69f1654d75",
-    "f5ef611cd5825326",
+    "136d72c33bf364a5",
+    "221d22e7dc8da99f",
 ];
 
 #[test]
@@ -3381,37 +3396,40 @@ fn the_tracked_scene_hashes_are_pinned_and_the_machine_did_what_it_says() {
 /// step 1, and on 2026-12-04 for the tyre forces of step 2: its car's tyres grip from their
 /// slip (a peak of about the friction over their load: no limit here, the engine's force is,
 /// at 18.95 degrees), and it still climbs the 12-degree ramp and stands on the 25-degree one.
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
 const SLOPE_HASHES: [&str; 30] = [
     "a1d7da827f897534",
-    "668c9dcc2040d07d",
-    "406b2100590e2fbd",
-    "0cdd55f590a47e56",
-    "db683770005ab7a1",
-    "14ff57799cad40bc",
-    "9e167820859c50d6",
-    "a192bc5c27148aa1",
-    "df9d38a4e61b4baa",
-    "ee2a577b437bf1c0",
-    "6adde6a61d674a7e",
-    "70a4417878820bfe",
-    "9123416c8ac9c189",
-    "af3d7ef6e8e39cee",
-    "e47c88ad147ee4a8",
+    "e93ab1726dfc32a5",
+    "d0a2aa31a71ccde5",
+    "047d28dd96adbc79",
+    "664049f9105ca44d",
+    "5e3cee9e9ed6b00d",
+    "ef3d8ab9fd7081e6",
+    "fe01ccab9dce680c",
+    "a5b5e014fb8593ca",
+    "3cc9ef3e63d8adfc",
+    "981c77be4fc03f6f",
+    "9a6f0a101598d3b1",
+    "174a869879ab3876",
+    "09e9f9870bbf1e5a",
+    "bfbeb1045d416730",
     "078cdd598de94342",
-    "f2272112651ae506",
-    "7dd64ab248fc7e46",
-    "b11e762f06340a0d",
-    "313359f3addafc47",
-    "daf8d90b3e205f2f",
-    "e4d7433f2f56d937",
-    "3bed2fec3c3333d7",
-    "d7b040008b9963fd",
-    "2e8403d8089b7abe",
-    "6a1c2e1b21e5ebcc",
-    "e66ab75f3daebc0b",
-    "a12b6607f7616928",
-    "1a953e182f4b2d32",
-    "a7da46b353cb52bb",
+    "ee1fd7eef5d25d79",
+    "1649eaaab9a1aab9",
+    "0a43b09838eafcc7",
+    "df4f1b1d413ea94b",
+    "58b4137a4fe6b91f",
+    "59b06e7efda061f1",
+    "d54304f4c1707774",
+    "201b2b3ec1ffb60b",
+    "5f47b4f7cc8928fc",
+    "ea492d5df86514b9",
+    "4e4ac226d8d483d8",
+    "5c08ef02537b9cc6",
+    "ea7e3566fe702d5f",
+    "107f68791466fda5",
 ];
 
 /// The soft-ground scene's (`vehicle-soft-ground`) hashes: tick 0, tick 60, the throttle,
@@ -3425,6 +3443,9 @@ const SOFT_GROUND_HASHES: usize = 15;
 /// roll or to pitch where it did not, and the two struts of an axle shared their load
 /// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
 /// before.
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
 const SOFT_GROUND_PINS: [&str; SOFT_GROUND_HASHES] = [
     "ed4da7649ee26569",
     "c13c765cabc7517a",
@@ -3436,11 +3457,11 @@ const SOFT_GROUND_PINS: [&str; SOFT_GROUND_HASHES] = [
     "e5d7d85d5de9f8ab",
     "5381491e18aa3e46",
     "e4e3745cb8404a02",
-    "83bba6f6c34eafcd",
-    "80320c8646336e41",
-    "c40634ada310fa8b",
-    "0650b43361c03fee",
-    "1b5ddd8b9e8386df",
+    "df13fff733871a38",
+    "3f6ca4dc69891ff2",
+    "d313a2ef5ec449a1",
+    "0cc3a5b840d818bf",
+    "18aa35379ff27fe4",
 ];
 
 /// The soft-ground scene (`vehicle-soft-ground`, `docs/design/vehicle-dynamics.md`, *Step
@@ -4018,6 +4039,9 @@ const HANDBRAKE_TURN_HASHES: usize = 19;
 /// roll or to pitch where it did not, and the two struts of an axle shared their load
 /// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
 /// before.
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
 const HANDBRAKE_TURN_PINS: [&str; HANDBRAKE_TURN_HASHES] = [
     "898e8da9e32a8719",
     "48a958c49aea0a65",
@@ -4034,10 +4058,10 @@ const HANDBRAKE_TURN_PINS: [&str; HANDBRAKE_TURN_HASHES] = [
     "2ae96c3b5b6a1777",
     "d99c889fcc13ef90",
     "9bc08ff47b21127c",
-    "a68ddd963944a042",
-    "b2e7b0d3ab8f71ec",
-    "8b775af28453e374",
-    "10aa59af0f977358",
+    "43f4f9f4e7801f1f",
+    "cd11d448439bb729",
+    "713d39dfb6a73bc7",
+    "457d94f2a9d20b45",
 ];
 
 /// The handbrake-turn scene (`handbrake-turn`, `docs/design/vehicle-dynamics.md`, *Step 8*):
@@ -4340,6 +4364,9 @@ const SURFACE_DRIES_HASHES: usize = 32;
 /// stands in the layer's cells from the tick the rain comes on and is in the hash while it
 /// does, so the pins move from the fourth on; the tyre's grip is the wetness's alone within
 /// the film a cell holds, so the stops are as before.
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
 const SURFACE_DRIES_PINS: [&str; SURFACE_DRIES_HASHES] = [
     "a0d23bc2e3d98126",
     "a142627327c0acb8",
@@ -4348,31 +4375,31 @@ const SURFACE_DRIES_PINS: [&str; SURFACE_DRIES_HASHES] = [
     "5b2976efa8f2759a",
     "69a138f6776123a4",
     "0f958bc7f473d417",
-    "5388beb63fcd3571",
-    "d5e38d3708706db7",
-    "3a1ea2a598136356",
-    "a0f2f640cae1c343",
-    "0aeef225d06dde97",
-    "eb5ef102005de24c",
-    "f6ca7c23fbc663cd",
-    "7a2a4d4591dfbd41",
-    "370973fb87d112a1",
-    "93388f98161249b5",
-    "d1f5a65899309fda",
-    "5b0eede239ccbcf8",
-    "622eedadf838e8e3",
-    "d33c9e3488f66d76",
-    "3f7ebc1cc5c557db",
-    "49207d32a87ec88e",
-    "6df2a92ad86b9480",
-    "218b43467cee126b",
-    "99a15bf7d0b92b0d",
-    "de4a704f5690269d",
-    "1acc6528f6718180",
-    "a28d005707d4af72",
-    "71c025ef757c6f99",
-    "8158984087c77992",
-    "e9e941062f43affb",
+    "646ebbb414cca636",
+    "46a6bbcb217266e9",
+    "bec9d38aaf6c945e",
+    "c950a4dbc0cfc28d",
+    "737894078dea7e67",
+    "71ddf9d68959c5ba",
+    "2161e743ad92b170",
+    "a25e37fc9876d69c",
+    "a89129248c4d683c",
+    "44239fb9ac7a13b8",
+    "dbe997aff49a277f",
+    "b4ae985c0f2481a5",
+    "3d3f5264168aca56",
+    "0dd73a3a361f7087",
+    "2c050d8a5ae6fe52",
+    "4b59925eaaecec78",
+    "86979b830cc91994",
+    "19bcfbb1aaef7b7d",
+    "d24fbabdfad8cc70",
+    "d0ed33df1ac5ee60",
+    "2d4a81998df85ed5",
+    "6ef9c1f237f183e1",
+    "f523f8814a6ffa97",
+    "2925ad86f66ffb6c",
+    "209234a94a206863",
 ];
 
 /// The surface-dries scene (`surface-dries`, `docs/design/vehicle-dynamics.md`, *Step 2*): the
@@ -5326,6 +5353,9 @@ const DUMP_BODY_LABELS: &[&str] = &[
 /// Re-pinned 2026-12-22 and 2026-12-23 at *the truck stopped* alone, a note whose text is
 /// `vehicle.inspect`'s answer, which shows `parking_brake` and `has_parking_brake` since the
 /// first of those dates (`design/vehicle-dynamics.md`, *The parking brake*).
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
 const DUMP_BODY_PINS: &[&str] = &[
     "d1fc198aa8823e9c",
     "6ccf0f21b1ae9a42",
@@ -5457,23 +5487,23 @@ const DUMP_BODY_PINS: &[&str] = &[
     "2c9787d992e1d14b",
     "174bdaec0de59cb6",
     "bbfca813599f9756",
-    "10c3f030f776c870",
-    "b6eb96f242cdf489",
-    "fd98a2299a191072",
-    "26ebf248a06d0b8e",
-    "be407296482f2939",
-    "0fbd083b0e043bfa",
-    "7d40d3ba3446e130",
-    "4790c1b25e5a8b9f",
-    "a22aa7bf4bf24a12",
-    "caba749c98ba5dfb",
-    "111185c29d92cdad",
-    "3b22f67c47f4eafb",
-    "ef9187491f9e9d22",
-    "ab9cefd9d28a6510",
-    "33dad2c9db342303",
-    "c11273098e2e5535",
-    "dee48fc0df29af9b",
+    "14c8bcc35ee367f0",
+    "e57113ea41232941",
+    "0e3bbef6b353d250",
+    "99fbc71f2b0cd234",
+    "9992cf183649c3d0",
+    "5e79e928c12abbf4",
+    "8171bfe459de0b8e",
+    "2430814f146fb74e",
+    "8cf444e2f2ab6c82",
+    "a2cd12a38176b074",
+    "c10802904459932f",
+    "530326750517ae96",
+    "03eae8daed2a0aa9",
+    "c443b6668a14a65e",
+    "d4db890f5b386f04",
+    "89e2d6e0b050a0dc",
+    "e036aef72053e1b6",
 ];
 
 /// The dump body (`dump-body`, `docs/design/soil.md`, *Bodies that carry*). The scenario

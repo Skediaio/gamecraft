@@ -13372,3 +13372,33 @@ on ice at 45 degrees stayed put.
 Why: rule 3 (f64 arithmetic over what the last step read, in the order of the wheels, and no
 transcendental function), rule 11 (closed forms, red before green), rule 16 (a mechanism: any
 pack's parked vehicle), rule 18 (four loads and four planes read a tick).
+
+### 2026-12-23: A braked tyre holds its place by one smooth law; the parking brake no longer puts a vehicle back
+
+A vehicle over some 10 t on its brakes rocked for ever on its tyres and crept down a slope by
+centimetres a minute, and a parked one was hidden from that by being put back where it stood at
+every tick (`docs/design/vehicle-dynamics.md`, *A braked tyre holds its place*, with the trace).
+
+- **The law.** By how much a brake holds a wheel, its tyre's stored slip is stepped at the end
+  of the substep instead of its start, relaxes only where the contact slides, and is wound by
+  what the body really moved from tick to tick.
+- **At speed it is nothing.** It fades out by the same step over the same speed as the slide
+  of a locked wheel sets in. Without that fade it changed how a locked wheel slid by a hair,
+  and the recorded course of a car driven for 97 s with no driver to correct it was not won.
+- **The switch is gone.** The parking brake asks the brakes in full and nothing more. The rule
+  of the grip (*2026-12-22: The parking brake holds only while the locked tyres can*) now says
+  only whether a parked vehicle may sleep.
+- **Not chosen.** More damping: the damping such a step needs grows with the load and with the
+  length of a substep, so any one number fails for the next heavier machine. More substeps: a cost for every
+  vehicle, and 32 were not enough. Keeping the switch and adding the spring under it: under a
+  house of 5 t swinging on a flat an undercarriage was held and let go twice, lifted off its
+  tyres and moved 15 mm.
+- **What hashes otherwise.** A vehicle one of whose wheels a brake holds, from the tick it
+  does. A vehicle that nothing brakes, one whose braked wheels roll and one whose locked
+  wheels slide at 0.5 m/s or more step to the bit as they did.
+
+Why: rule 3 (f64 in the order of the wheels; the place is state and hashed), rule 11 (red on the
+branch before the change), rule 16 (any wheel with a
+brake), rule 18 (a parked vehicle sleeps and costs nothing; it falls asleep after about 110 to
+140 ticks where the put-back let it after 62, and fifty machines of 28 t kept awake by their
+pedals step at 41 ticks a second for 47).

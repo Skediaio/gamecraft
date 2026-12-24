@@ -14,6 +14,7 @@ mod bleed_walk;
 mod bodies;
 mod body_sleep;
 mod body_walk;
+mod brake_hold;
 mod breaking;
 mod carry;
 mod centre_of_mass;
