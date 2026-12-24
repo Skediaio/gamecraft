@@ -235,6 +235,7 @@ impl Gpu {
         let joining = game.joining();
         let files = game.assets_progress();
         let step = self.view.load_step(game, joining, files);
+        game.hold_ticks(self.view.starting());
         let wait_clock = Instant::now();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -897,6 +898,10 @@ impl App {
         // its picture yet: its title bar and its console carry the mode).
         #[cfg(target_arch = "wasm32")]
         crate::web::hud(&game.hud_text());
+        #[cfg(target_arch = "wasm32")]
+        crate::web::keys(
+            game.keys_line_shows() && self.screen.gpu().is_none_or(|gpu| !gpu.view.loading()),
+        );
         if let Some(window) = &self.window {
             confine_cursor(
                 window,
@@ -1124,6 +1129,8 @@ impl ApplicationHandler for App {
                     let start = crate::game::Start {
                         menu: crate::web::query("play").is_none()
                             && crate::web::query("net").is_none()
+                            && crate::web::query("relay").is_none(),
+                        slices: crate::web::query("net").is_none()
                             && crate::web::query("relay").is_none(),
                         ..crate::game::Start::default()
                     };

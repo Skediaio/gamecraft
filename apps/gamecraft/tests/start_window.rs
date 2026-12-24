@@ -22,16 +22,17 @@ mod start_field;
 use gamecraft::game::{Game, Start};
 use gamecraft::loading::LoadStep;
 use gamecraft::view::GameView;
+use gamecraft_engine::controls::Input;
 use gamecraft_project::menu::MenuOp;
-use gamecraft_render::{Quality, headless_gpu};
+use gamecraft_render::{Quality, encode_png, headless_gpu};
 use gamecraft_world::world_copies;
 use serde_json::json;
 use start_field::{Size, project};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
-const WIDTH: u32 = 320;
-const HEIGHT: u32 = 180;
+const WIDTH: u32 = 640;
+const HEIGHT: u32 = 360;
 /// The time of a frame the game is told.
 const FRAME_S: f64 = 1.0 / 60.0;
 
@@ -83,6 +84,7 @@ fn frame(game: &mut Game, view: &mut GameView) -> Frame {
     let step = view.load_step(game, None, files);
     let load_ms = ms(clock);
     let clock = Instant::now();
+    game.hold_ticks(view.starting());
     if step != LoadStep::Screen {
         for problem in view.advance(game).unwrap() {
             println!("problem: {problem}");
@@ -107,6 +109,234 @@ fn settle(game: &mut Game, view: &mut GameView) {
         quiet = if idle { quiet + 1 } else { 0 };
         assert!(clock.elapsed().as_secs() < 1200, "it does not settle");
     }
+}
+
+/// The loading screen as the window draws it now, written to `out/<name>.png` for a person to
+/// look at; the problems the renderer has with it.
+fn draw_screen(
+    name: &str,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    game: &mut Game,
+    view: &mut GameView,
+) -> Vec<String> {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("loading screen"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    view.draw_loading(game, &target, &mut encoder).unwrap();
+    let row = WIDTH * 4;
+    assert_eq!(row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(row * HEIGHT),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let rgba = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.png"));
+    std::fs::write(&path, encode_png(&rgba, WIDTH, HEIGHT).unwrap()).unwrap();
+    println!("wrote {}", path.display());
+    view.loading_problems()
+}
+
+/// A few houses, a few triggers and two trees: what a gate test starts.
+const SMALL: Size = Size {
+    houses: 40,
+    triggers: 6,
+    units: 2,
+    depot: 20,
+    kinds: 4,
+    trees: 2,
+};
+
+/// Seen in a window: "The loading screen's background ... was not drawn: its file was not
+/// handed to the renderer", and the first frame dark, in the engine's font.
+#[test]
+fn the_first_loading_frame_has_the_packs_image_and_fonts() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let folder = project("first-frame", SMALL);
+    let mut game = Game::from_project(&folder.dir(), &Start::default()).unwrap();
+    let size = (WIDTH, HEIGHT);
+    let mut view = GameView::new(device.clone(), queue.clone(), Quality::Low, None, size);
+    let given = game.poll_assets();
+    for path in [
+        "ui/loading.png",
+        "fonts/aileron-regular.ttf",
+        "fonts/aileron-bold.ttf",
+    ] {
+        assert!(
+            given.iter().any(|(p, _)| p == path),
+            "{path} is not among the {} files of the first frame",
+            given.len()
+        );
+    }
+    view.provide_assets(given);
+    let files = game.assets_progress();
+    assert_eq!(view.load_step(&game, None, files), LoadStep::Screen);
+    let problems = draw_screen("loading-first-frame", &device, &queue, &mut game, &mut view);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// How the window starts a game: in slices.
+fn sliced(menu: bool) -> Start {
+    Start {
+        menu,
+        slices: true,
+        ..Start::default()
+    }
+}
+
+fn press_play(game: &mut Game) {
+    game.menu_op(&MenuOp::Activate {
+        element: Some("play".into()),
+        row: 0,
+        defer: true,
+    })
+    .unwrap();
+}
+
+/// The world and the hash of a running game.
+fn state(game: &Game) -> (String, u64, String) {
+    let sim = game.session().live().unwrap();
+    let world = game.session().current_world().to_json().unwrap();
+    (world, sim.tick(), sim.state_hash().to_string())
+}
+
+/// Frames of a start until the scene is built, from a first one that must show the screen: the
+/// loading's fraction only goes forward, and no tick runs before the player sees the world.
+fn watch(game: &mut Game, view: &mut GameView) -> u64 {
+    let (mut last, mut screens) = (0.0, 0);
+    loop {
+        let f = frame(game, view);
+        if f.step == LoadStep::Idle {
+            break;
+        }
+        assert_eq!(f.step, LoadStep::Screen);
+        let said = view.loading_state(game);
+        assert_eq!(said["cause"], "start", "{said}");
+        let fraction = said["fraction"].as_f64().unwrap();
+        assert!(fraction >= last, "{fraction} after {last}: {said}");
+        last = fraction;
+        if screens == 0 {
+            assert_eq!(said["stage"], "start", "{said}");
+        }
+        // Keys and the pointer are nobody's while it starts.
+        game.input(Input::Escape, true);
+        game.input(Input::Escape, false);
+        if let Some(sim) = game.session().live() {
+            assert_eq!(sim.tick(), 0, "a tick ran behind the loading screen");
+        }
+        screens += 1;
+        assert!(screens < 10_000, "the start does not end");
+    }
+    screens
+}
+
+#[test]
+fn play_shows_the_screen_at_once_and_starts_what_a_start_in_one_go_does() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let folder = project("play", SMALL);
+    // In one go, as a host without a window: no frame, so no tick.
+    let mut whole = Game::from_project(&folder.dir(), &Start::default()).unwrap();
+    press_play(&mut whole);
+    whole.menu_settle().unwrap().unwrap();
+    assert!(whole.session().is_playing() && !whole.menu_open());
+
+    let mut game = Game::from_project(&folder.dir(), &sliced(true)).unwrap();
+    let size = (WIDTH, HEIGHT);
+    let mut view = GameView::new(device.clone(), queue.clone(), Quality::Low, None, size);
+    settle(&mut game, &mut view);
+    press_play(&mut game);
+    // The frame of the press may draw the row busy; the frame that runs it shows the screen.
+    let _ = game.menu_frame(WIDTH, HEIGHT);
+    assert_eq!(frame(&mut game, &mut view).step, LoadStep::Screen);
+    let problems = draw_screen("loading-start", &device, &queue, &mut game, &mut view);
+    assert!(problems.is_empty(), "{problems:?}");
+    let screens = watch(&mut game, &mut view);
+    assert!(screens > 0, "one frame of loading");
+    assert!(game.session().is_playing() && !game.menu_open());
+    assert_eq!(state(&game), state(&whole));
+    // It plays.
+    for _ in 0..5 {
+        frame(&mut game, &mut view);
+    }
+    assert!(game.session().live().unwrap().tick() > 0);
+}
+
+#[test]
+fn play_from_the_command_line_shows_the_screen_before_it_starts() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let folder = project("command-line", SMALL);
+    let whole = Game::from_project(
+        &folder.dir(),
+        &Start {
+            menu: false,
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    let mut game = Game::from_project(&folder.dir(), &sliced(false)).unwrap();
+    assert!(!game.session().is_playing(), "it started before its window");
+    let mut view = GameView::new(device, queue, Quality::Low, None, (WIDTH, HEIGHT));
+    watch(&mut game, &mut view);
+    assert_eq!(state(&game), state(&whole));
+}
+
+#[test]
+fn a_control_line_during_a_start_meets_the_whole_of_it() {
+    let folder = project("control", SMALL);
+    let whole = Game::from_project(
+        &folder.dir(),
+        &Start {
+            menu: false,
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    let mut game = Game::from_project(&folder.dir(), &sliced(false)).unwrap();
+    game.frame(FRAME_S);
+    let answer = game
+        .control(r#"{"id": 1, "method": "engine.execute", "params": {"command": "sim.state", "params": {}}}"#)
+        .unwrap();
+    assert!(answer.contains("\"tick\":0"), "{answer}");
+    assert!(game.start_progress().is_none());
+    assert_eq!(state(&game), state(&whole));
 }
 
 fn env(name: &str, default: usize) -> usize {
@@ -168,7 +398,7 @@ fn start_bench() {
     }
 
     let clock = Instant::now();
-    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
+    let mut game = Game::from_project(&dir, &sliced(true)).unwrap();
     println!("the project opened: {:.1} ms", ms(clock));
     let mut view = GameView::new(device, queue, Quality::Medium, None, (WIDTH, HEIGHT));
     let clock = Instant::now();
@@ -194,7 +424,7 @@ fn start_bench() {
     let mut quiet = 0;
     let mut n = 0;
     while quiet < 5 {
-        let before = view.rebuild_count();
+        let (before, compiled) = (view.rebuild_count(), view.pipeline_builds());
         let f = frame(&mut game, &mut view);
         n += 1;
         longest = longest.max(f.whole_ms());
@@ -208,7 +438,11 @@ fn start_bench() {
                 f.load_ms,
                 f.scene_ms,
                 if built {
-                    format!(", built: {}", view.last_build_timings().to_json())
+                    format!(
+                        ", {} pipelines made, built: {}",
+                        view.pipeline_builds() - compiled,
+                        view.last_build_timings().to_json()
+                    )
                 } else {
                     String::new()
                 }
@@ -225,5 +459,14 @@ fn start_bench() {
         view.rebuild_count() - builds,
         view.model_reads(),
         game.session().current_world().entity_count(),
+    );
+    // What a frame of the same game costs once it plays, to hold the others against.
+    let frames: Vec<Frame> = (0..60).map(|_| frame(&mut game, &mut view)).collect();
+    let mean = |part: fn(&Frame) -> f64| frames.iter().map(part).sum::<f64>() / 60.0;
+    println!(
+        "then 60 frames of play: game {:.1}, loading {:.1}, scene {:.1} ms a frame",
+        mean(|f| f.game_ms),
+        mean(|f| f.load_ms),
+        mean(|f| f.scene_ms),
     );
 }

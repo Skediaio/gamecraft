@@ -401,6 +401,9 @@ impl Game {
     /// button is held the cursor's own motion turns the camera (on a platform that does not
     /// lock the pointer).
     pub fn cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        if self.beginning() {
+            return;
+        }
         self.inventory_cursor(x, y, width, height);
         self.menu_cursor(x, y, width, height);
         if self.map_open() {
@@ -437,6 +440,9 @@ impl Game {
     /// Characters typed: into the text field of the menu that is focused, else a marker's
     /// text on the map, else the search of the list of prefabs, while it is open.
     pub fn text(&mut self, text: &str) {
+        if self.beginning() {
+            return;
+        }
         if self.menu_text(text) || self.map_text(text) {
             return;
         }

@@ -82,6 +82,10 @@ pub fn project(name: &str, size: Size) -> Folder {
         "kindle-isle/assets/icons/brazier-lit.png",
         &dir.join("assets/ui/loading.png"),
     );
+    asset(
+        "spoilbank/assets/characters/mannequin.glb",
+        &dir.join("assets/characters/sentry.glb"),
+    );
     for kind in 0..size.kinds {
         asset(
             "spoilbank/assets/characters/mannequin.glb",
@@ -169,6 +173,15 @@ pub fn project(name: &str, size: Size) -> Folder {
         "id": "player", "name": "Player", "position": [0.0, 0.0, 190.0], "rotation_y_deg": 0.0,
         "scale": 1.0, "components": [{"type": "character"}],
     })];
+    // Somebody with a skinned model stands there from the first: the renderer compiles its
+    // pipelines for such models with the first of them, half a minute on a software adapter,
+    // which is not what the start of a game costs.
+    entities.push(json!({
+        "id": "sentry", "name": "Sentry", "position": [10.0, 0.0, 190.0], "rotation_y_deg": 0.0,
+        "scale": 1.0, "components": [
+            {"type": "character"}, {"type": "model", "asset": "characters/sentry.glb"},
+        ],
+    }));
     entities.extend((0..size.houses).map(|i| {
         json!({
             "id": format!("house-{i}"), "name": format!("House {i}"),

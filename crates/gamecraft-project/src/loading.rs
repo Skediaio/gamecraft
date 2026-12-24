@@ -113,6 +113,8 @@ pub enum Stage {
     Connect,
     /// The session's world being received.
     Snapshot,
+    /// The game being started: what its triggers do at the start.
+    Start,
     /// The world's files being read: its models and images.
     Files,
     /// The models being uploaded.
@@ -131,9 +133,10 @@ pub enum Stage {
 
 impl Stage {
     /// Every stage, in the order loading goes through them.
-    pub const ALL: [Stage; 9] = [
+    pub const ALL: [Stage; 10] = [
         Stage::Connect,
         Stage::Snapshot,
+        Stage::Start,
         Stage::Files,
         Stage::Models,
         Stage::Ground,
@@ -148,6 +151,7 @@ impl Stage {
         match self {
             Stage::Connect => "connect",
             Stage::Snapshot => "snapshot",
+            Stage::Start => "start",
             Stage::Files => "files",
             Stage::Models => "models",
             Stage::Ground => "ground",
@@ -174,6 +178,7 @@ impl Stage {
         match self {
             Stage::Connect => 0.05,
             Stage::Snapshot => 0.1,
+            Stage::Start => 0.3,
             Stage::Files => 0.1,
             Stage::Models => 0.05,
             Stage::Ground => 0.05,

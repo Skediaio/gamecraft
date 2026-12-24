@@ -282,8 +282,21 @@ live frame brings cells in by its own budgets (`design/streaming.md`). On the fi
 window does not wait for the world's model files either: the `files` stage counts them in, and
 the scene is built when they are all there, so a window still opens on the whole picture.
 
+**Start** (2026-12-24; `apps/gamecraft/src/game/starting.rs`). Play on the start menu, `--play` and
+a restart show the same screen. `sim.start` runs every trigger that waits for the start, and in a
+game that places its units there that is seconds of work: the window begins it
+(`Session::start_begin`) and goes on for `SLICE_MS` at each frame (`Session::start_some`), one of
+the triggers' commands at a time, so one command is the longest a frame waits. The frame after the
+press shows the screen with the stage `start`, which counts those commands. What starts is what
+`sim.start` makes in one go, to the bit, and any command that comes in between finishes the start
+first. Then the scene is prepared as at an opening, and no tick runs before the player sees the
+world. A restart that takes less than 80 ms shows no screen. Keys and the pointer do nothing
+meanwhile; a start has no Back, as an opening has none. The window that hosts or joins a session
+starts in one go. The screen's own picture and the pack's fonts are read ahead of every other file,
+so its first frame has them.
+
 **The stages**, in order: `connect` and `snapshot` (a session is joined: the connection, then
-the server's first state), `files` (the world's files read), `plan` (the plants of which
+the server's first state), `start` (what waits for the start of a game runs), `files` (the world's files read), `plan` (the plants of which
 only the farthest level is wanted: those that do not stand; left out of the bar where there are
 none), `plants` (those that stand, at both levels), `scene` (the build), `done`. Each weighs a share of the
 bar (`Stage::weight`; the plan and the plants are the dear ones) and the bar never moves back

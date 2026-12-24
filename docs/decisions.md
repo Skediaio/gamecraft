@@ -8,6 +8,29 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: A game starts in slices, behind the loading screen
+
+After Play the window stood still while `sim.start` ran what waits for the start: a game places
+its units there, each by commands. Measured by step first (`apps/gamecraft/tests/start_window.rs`,
+`start_bench`: 61 triggers that place a camp in a field of 6,000 entities).
+
+- **`sim.start` can be run a command at a time** (`Session::start_begin`, `start_some`): the same
+  steps as in one go, which is what `sim.start` itself runs, so the state, the hash, the journal
+  and the answer are the same whatever the slices were. A command from outside ends a start that
+  is under way first: nobody meets half of one.
+- **The window shows the loading screen from the frame after the press**, the same screen, bar and
+  `view.loading` as an opening, with a stage `start`. No tick runs until the scene is built. A
+  restart gets 80 ms before the screen comes: a small game plays again without a flash of it.
+- **The scene's build stays whole.** It is one frame: what it draws has to be what a build in one
+  go draws, and its parts read each other. Making pipelines is not cut either: the bench
+  draws with a software driver, where they take most of a minute, and makes them before the
+  press. What they cost with a graphics card's driver was not measured.
+- **The loading screen's picture and the fonts are read by the frame itself**, ahead of the
+  reader's threads, whose first batch is given out whole: the screen came before its own picture.
+
+Why: a window that does not answer looks broken; rule 3 (the slices are not in the state), rule 4
+(`view.loading` says how far the start is).
+
 ### 2026-12-24: A moved instance costs one instance
 
 *The models of bodies follow them* (2026-12-23, below) left a driving frame without a build but

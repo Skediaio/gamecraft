@@ -128,6 +128,12 @@ impl Game {
         self.session().menu_open()
     }
 
+    /// Whether the page's line of keys at its foot shows: not over a menu, whose Back and Quit
+    /// stand there, nor while the game starts.
+    pub fn keys_line_shows(&self) -> bool {
+        !self.menu_open() && !self.beginning()
+    }
+
     /// Whether the open menu makes the game wait: its file says `pause` (a game's own start,
     /// pause and game-over screens), and the window holds the simulation's ticks until it
     /// closes. The start menu always does, and so does a menu opened from it.
@@ -651,6 +657,26 @@ impl Game {
         let started_to_choose = !self.session().is_playing()
             && self.session().menu_open_or_behind(START_ID)
             && self.changes_world(act);
+        // `resume` on the start menu is its Play: the menu closes and the game begins.
+        let plays = at_start
+            && !self.session().is_playing()
+            && act.get("op").and_then(Value::as_str) == Some("resume");
+        if plays || started_to_choose && self.slices {
+            if plays {
+                self.session_mut().ui_close();
+                self.begin_start(None);
+                self.refresh_controls();
+                self.player_stale = true;
+            } else {
+                // The row runs once the start is over (`game/starting.rs`).
+                self.begin_start(Some(act));
+            }
+            let mut answer = self.menu_state();
+            if let Value::Object(map) = &mut answer {
+                map.insert("sent".into(), json!([]));
+            }
+            return Ok(answer);
+        }
         if started_for_peers || started_to_choose {
             let failed = self.start();
             if started_to_choose && let Some(why) = failed {
@@ -668,7 +694,12 @@ impl Game {
         let was_serving = self.serving();
         let was_joined = self.net.joined();
         let was_peering = self.peering();
+        let waited = !self.session().is_playing();
         let answer = self.host.execute("ui.act", &Value::Object(act.clone()));
+        // A press the host ran itself began the game (`activate` without `defer`).
+        if waited && self.session().is_playing() && self.session().resume_revision() == resume {
+            self.started();
+        }
         // What the network commands did to the window itself (`game/net.rs`), as a control
         // line's do: a peer steps for the others, whatever menu was open.
         self.net_command_ran(was_serving, was_joined, was_peering);
@@ -685,9 +716,9 @@ impl Game {
         if let Err(why) = &answer {
             self.told.push(format!("The menu: {why}"));
         }
-        // `resume` on the start menu starts the simulation: the menu closed and nothing plays.
+        // The start menu closed and nothing plays: the game begins.
         if at_start && !self.menu_open() && !self.session().is_playing() {
-            self.start();
+            self.begin_start(None);
         }
         // A button whose command is a move of a world played in turns (`move: true` in its
         // `act`): the host sent the step, so its tick is kept as the window keeps its own
@@ -712,6 +743,16 @@ impl Game {
         }
         self.refresh_controls();
         self.player_stale = true;
+        answer
+    }
+
+    /// The row `act` of the start menu, now that the simulation started for it: ended again
+    /// when the row is refused.
+    pub(super) fn menu_act_started(&mut self, act: &Map<String, Value>) -> Result<Value, String> {
+        let answer = self.menu_act(act);
+        if refused(&answer) {
+            self.unstart();
+        }
         answer
     }
 
@@ -850,7 +891,10 @@ impl Game {
             // Nothing loads: no loading screen, and the menu says why under its row.
             self.menu.loads = self.menu.loads.saturating_sub(1);
         }
-        self.host.menu_press_end(&target, begun, &answer);
+        // A row that waits for the start is not over ([`Game::press_waits`]).
+        if let Some(begun) = self.press_waits(&target, begun) {
+            self.host.menu_press_end(&target, begun, &answer);
+        }
         Some(answer)
     }
 
@@ -976,18 +1020,17 @@ fn refused(answer: &Result<Value, String>) -> bool {
     }
 }
 
-/// Whether a menu button's `act` opens or joins a session of peers: a command `net.open`, or
-/// `net.join` with a seat or a peers count (a `net.join` with a `url` alone joins a server as a
-/// client, which needs nothing playing here).
+/// Whether a menu button's `act` opens or joins a session of peers
+/// ([`gamecraft_automation::opens_peers`]).
 fn opens_peers(act: &Map<String, Value>) -> bool {
-    if act.get("op").and_then(Value::as_str) != Some("command") {
-        return false;
-    }
-    let params = act.get("params").and_then(Value::as_object);
-    let has = |name: &str| params.is_some_and(|p| p.contains_key(name));
-    match act.get("command").and_then(Value::as_str) {
-        Some("net.open") => true,
-        Some("net.join") => has("seat") || has("peers"),
-        _ => false,
-    }
+    act.get("op").and_then(Value::as_str) == Some("command")
+        && act
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| {
+                gamecraft_automation::opens_peers(
+                    command,
+                    act.get("params").unwrap_or(&Value::Null),
+                )
+            })
 }
