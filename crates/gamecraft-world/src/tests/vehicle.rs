@@ -13,6 +13,7 @@ use crate::{
     AntiRollBar, Band, Body, Component, EntityDraft, EntityId, SEAT_HIPS_SHARE, Seat, SeatPosture,
     Shape, Steering, Tracks, Vehicle, Wheel, World, WorldCamera,
 };
+use gamecraft_math::Portable;
 
 fn shape() -> Component {
     Component::Shape(Shape::default())
@@ -1393,4 +1394,136 @@ fn the_tracks_block_is_checked_by_name_with_the_nearest_valid_value() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("middle"), "{e}");
+}
+
+/// What a seat asks of the picture beside its posture (requests 114 and 119): a clip of the
+/// occupant's own, where its hands go and on which part, and the steering wheel. Written only
+/// when given, refused by name, and nothing of them moves a seat that says nothing.
+#[test]
+fn a_seat_s_clip_hands_and_steering_wheel_are_written_only_when_given_and_checked_by_name() {
+    let text = |fields: &str| {
+        format!(
+            r#"{{"type":"vehicle","wheels":[{{"position":[0.8,0.0,-1.3]}}],"seats":[{{"id":"driver","position":[0.0,0.1,0.0],"exit":[1.0,0.0,0.0]{fields}}}]}}"#
+        )
+    };
+    let read = |fields: &str| serde_json::from_str::<Component>(&text(fields)).unwrap();
+    let (w, car_id, _) = world_with_car();
+    let check = |component: Component| {
+        let mut w = w.clone();
+        w.entity_mut(car_id).unwrap().set_component(component);
+        w.validate().map_err(|e| e.to_string())
+    };
+    let mount = r#","mount":{"ring":"ring","cradle":"cradle","trunnion":[0.0,1.0,0.0],"muzzle":[0.0,1.0,-1.0],"launcher":{}}"#;
+    let wheel = r#","steering_wheel":{"at":[0.0,0.9,-0.4],"axis":[0.0,0.5,1.0]}"#;
+    for given in [
+        String::new(),
+        r#","clip":"cabin_sit""#.to_string(),
+        r#","hands":{"left":{"at":[-0.1,0.9,-0.4]}}"#.to_string(),
+        format!(r#","hands":{{"right":{{"at":[0.1,0.9,-0.4],"on":"steering_wheel"}}}}{wheel}"#),
+    ] {
+        let component = read(&given);
+        assert_eq!(serde_json::to_string(&component).unwrap(), text(&given));
+        check(component).unwrap_or_else(|e| panic!("{given}: {e}"));
+    }
+    let on = |part: &str| format!(r#","hands":{{"left":{{"at":[0.0,1.0,0.3],"on":"{part}"}}}}"#);
+    for part in ["ring", "cradle"] {
+        check(read(&(on(part) + mount))).unwrap();
+    }
+    for (given, says) in [
+        (r#","clip":" ""#.to_string(), "vehicle.seats[0].clip"),
+        (on("ring"), "the seat has no `mount` to carry it"),
+        (on("cradle"), "vehicle.seats[0].hands.left.on"),
+        (
+            on("steering_wheel"),
+            "the seat has no `steering_wheel` to carry it",
+        ),
+        (
+            r#","hands":{"right":{"at":[0.0,9.0,0.0]}}"#.to_string(),
+            "vehicle.seats[0].hands.right.at",
+        ),
+        (
+            r#","steering_wheel":{"at":[0,0,0],"axis":[0,0,0]}"#.to_string(),
+            "vehicle.seats[0].steering_wheel.axis",
+        ),
+        (
+            r#","steering_wheel":{"at":[0,0,0],"axis":[0,0,1],"turn_deg":1441}"#.to_string(),
+            "vehicle.seats[0].steering_wheel.turn_deg",
+        ),
+        (
+            r#","steering_wheel":{"at":[0,0,0],"axis":[0,0,1],"node":"ring"}"#.to_string() + mount,
+            "vehicle.seats[0].steering_wheel.node",
+        ),
+    ] {
+        let e = check(read(&given)).unwrap_err();
+        assert!(e.contains(says), "{given}: {e}");
+    }
+    for given in [
+        r#","hands":{"up":{"at":[0,0,0]}}"#,
+        r#","hands":{"left":{"at":[0,0,0],"on":"roof"}}"#,
+        r#","hands":{"left":{}}"#,
+        r#","steering_wheel":{"at":[0,0,0]}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Component>(&text(given)).is_err(),
+            "{given}"
+        );
+    }
+}
+
+/// A point a hand holds goes round with its part: on the cradle it is where the muzzle would
+/// be, on the ring it only traverses, on the steering wheel it turns to the left as its driver
+/// sees it, as far as an arm goes.
+#[test]
+fn a_hand_s_point_is_carried_by_its_part() {
+    use crate::seat_hands::STEERING_HAND_TURN_DEG;
+    let mount: crate::RingMount = serde_json::from_str(
+        r#"{"ring":"r","cradle":"c","trunnion":[0.0,1.8,-0.4],"muzzle":[0.0,1.9,-1.6],"ring_axis":[0.0,1.5,0.1],"launcher":{}}"#,
+    )
+    .unwrap();
+    let wheel: crate::SteeringWheel =
+        serde_json::from_str(r#"{"at":[-0.4,0.9,-0.4],"axis":[0.0,0.0,3.0]}"#).unwrap();
+    let near = |a: [f64; 3], b: [f64; 3]| {
+        assert!(
+            a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9),
+            "{a:?} {b:?}"
+        );
+    };
+    let hand = |at, on| crate::HandPoint { at, on };
+    let parts = crate::HandParts {
+        bearing_deg: 70.0,
+        elevation_deg: 25.0,
+        steering_deg: 30.0,
+    };
+    let now =
+        |p: crate::HandPoint, parts: &crate::HandParts| p.now(Some(&mount), Some(&wheel), parts);
+    near(
+        now(hand(mount.muzzle, crate::HandCarrier::Cradle), &parts),
+        mount.muzzle_at(70.0, 25.0),
+    );
+    near(
+        now(hand([0.4, 1.5, 0.1], crate::HandCarrier::Ring), &parts),
+        mount.on_ring(70.0, [0.4, 1.5, 0.1]),
+    );
+    near(
+        now(hand([1.0, 2.0, 3.0], crate::HandCarrier::Vehicle), &parts),
+        [1.0, 2.0, 3.0],
+    );
+    let rim = hand([-0.2, 0.9, -0.4], crate::HandCarrier::SteeringWheel);
+    let (sin, cos) = 30f64.to_radians().psin_cos();
+    near(now(rim, &parts), [-0.4 + 0.2 * cos, 0.9 + 0.2 * sin, -0.4]);
+    let far = crate::HandParts {
+        steering_deg: 500.0,
+        ..parts
+    };
+    let (sin, cos) = STEERING_HAND_TURN_DEG.to_radians().psin_cos();
+    near(now(rim, &far), [-0.4 + 0.2 * cos, 0.9 + 0.2 * sin, -0.4]);
+    // A part the seat does not have, and a turn that is no number: at rest.
+    near(rim.now(None, None, &parts), rim.at);
+    let odd = crate::HandParts {
+        steering_deg: f64::NAN,
+        ..parts
+    };
+    near(now(rim, &odd), rim.at);
+    assert_eq!(wheel.turned_deg(-45.0, 45.0), -360.0);
+    assert_eq!(wheel.turned_deg(10.0, 0.0), 0.0);
 }

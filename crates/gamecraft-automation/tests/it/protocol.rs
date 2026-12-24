@@ -1340,6 +1340,9 @@ fn every_listed_example_runs() {
                 posture: gamecraft_world::SeatPosture::Sit,
                 cushion: None,
                 feet: None,
+                clip: None,
+                hands: None,
+                steering_wheel: None,
                 mount: None,
                 controls: Vec::new(),
             };
@@ -1377,6 +1380,9 @@ fn every_listed_example_runs() {
                     posture: gamecraft_world::SeatPosture::Sit,
                     cushion: None,
                     feet: None,
+                    clip: None,
+                    hands: None,
+                    steering_wheel: None,
                     mount: Some(
                         serde_json::from_value(json!({
                             "ring": "ring", "cradle": "cradle",

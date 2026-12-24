@@ -497,6 +497,9 @@ fn car(world: &mut World, controls: Vec<SeatControl>) -> EntityId {
         posture: gamecraft_world::SeatPosture::Sit,
         cushion: None,
         feet: None,
+        clip: None,
+        hands: None,
+        steering_wheel: None,
         mount: None,
         controls: controls.clone(),
     };

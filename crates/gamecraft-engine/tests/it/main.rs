@@ -47,6 +47,7 @@ mod flight_table_cmd;
 mod formats;
 mod fracture;
 mod fragmentation;
+mod gait_notes;
 mod game_master;
 mod glow;
 mod gm_sight_cost;

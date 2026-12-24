@@ -623,6 +623,10 @@ impl GameView {
             .set_hands(game.session().live().map_or_else(Default::default, |sim| {
                 sim.carried_weapons()
                     .map(|(id, carried)| {
+                        // Hands that are on the vehicle hold no weapon: every slot is stowed.
+                        if sim.seat_place(id).is_some_and(|place| place.holds()) {
+                            return (id, gamecraft_render::held::Hands::EMPTY);
+                        }
                         (
                             id,
                             gamecraft_render::held::Hands {

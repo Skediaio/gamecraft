@@ -62,6 +62,9 @@ fn seats_car(world: &mut gamecraft_world::World, name: &str, position: [f64; 3])
         posture: gamecraft_world::SeatPosture::Sit,
         cushion: None,
         feet: None,
+        clip: None,
+        hands: None,
+        steering_wheel: None,
         mount: None,
         controls: Vec::new(),
     };

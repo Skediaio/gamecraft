@@ -2,7 +2,7 @@
   "gamecraft_graph": 1,
   "id": "locomotion",
   "name": "Locomotion",
-  "summary": "A character's locomotion: which clip plays for how the simulation has its body move. The host feeds the parameters from the simulation each frame (speed_mps, move_dir_deg, turn_rate_deg, upright, grounded, run); every state plays a clip family with the eight-direction variants a file holds, and the clips the file lacks are stood in for along the state's chain. A pack replaces this machine by giving graphs/locomotion.json with the same id and its own states and transitions.",
+  "summary": "A character's locomotion: which clip plays for how the simulation has its body move. The host feeds the parameters from the simulation each frame (speed_mps, move_dir_deg, turn_rate_deg, upright, grounded, run, aiming); every state plays a clip family with the eight-direction variants a file holds, and the clips the file lacks are stood in for along the state's chain. A pack replaces this machine by giving graphs/locomotion.json with the same id and its own states and transitions.",
   "fade_s": 0.2,
   "start": "idle",
   "parameters": [
@@ -44,6 +44,12 @@
       "kind": "bool",
       "default": false,
       "doc": "Whether the input asks to run (and the simulation lets a standing body)."
+    },
+    {
+      "name": "aiming",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether the input holds `aiming`, whatever is in the hands. The engine's own states do not use it: a pack that has an aimed gait adds its states and conditions on it."
     }
   ],
   "states": [
@@ -135,6 +141,15 @@
       "band": "stand",
       "min_time_s": "clip",
       "doc": "Back on the ground after a step off it: plays once, for as long as the clip lasts; only with the clip, and a file may lack it without a word."
+    },
+    {
+      "id": "sprint",
+      "clip": "sprint",
+      "last_resort": "none",
+      "optional": true,
+      "rate": "speed_over_declared",
+      "band": "stand",
+      "doc": "Running fast, standing only: a run with a stride of its own; only with the clip, and without it the run plays at every speed, without a word."
     }
   ],
   "transitions": [
@@ -211,6 +226,26 @@
         {"param": "upright", "op": "<", "value": 0.7250000238418579}
       ],
       "doc": "Moving, crouched (upright below the middle between the highest crouch notch and the lowest standing one)."
+    },
+    {
+      "from": "sprint",
+      "to": "sprint",
+      "when": [
+        {"param": "speed_mps", "op": ">=", "value": 3.5},
+        {"param": "upright", "op": ">=", "value": 0.7250000238418579},
+        {"param": "run", "op": "==", "value": true}
+      ],
+      "doc": "A sprint goes on until it is slower than 3.5 m/s (hysteresis: it took 4 to start)."
+    },
+    {
+      "from": "*",
+      "to": "sprint",
+      "when": [
+        {"param": "speed_mps", "op": ">=", "value": 4},
+        {"param": "upright", "op": ">=", "value": 0.7250000238418579},
+        {"param": "run", "op": "==", "value": true}
+      ],
+      "doc": "Running at 4 m/s or faster with the clip; without it the run plays."
     },
     {
       "from": "*",

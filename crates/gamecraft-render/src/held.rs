@@ -954,6 +954,13 @@ pub struct Switch {
 }
 
 impl Hands {
+    /// No weapon in the hands: every slot is where it is stowed. For a character whose hands
+    /// are on something else (a seat's `hands`).
+    pub const EMPTY: Hands = Hands {
+        active: usize::MAX,
+        switching: None,
+    };
+
     /// On the document's word: slot `active` in the hands, switching nothing.
     pub const fn on_document(active: usize) -> Hands {
         Hands {

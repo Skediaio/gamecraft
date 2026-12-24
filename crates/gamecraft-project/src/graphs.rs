@@ -155,7 +155,8 @@ mod tests {
                 "turn_l",
                 "turn_r",
                 "jump",
-                "land"
+                "land",
+                "sprint"
             ]
         );
         let names: Vec<&str> = machine.parameters.iter().map(|p| p.name.as_str()).collect();
@@ -167,7 +168,8 @@ mod tests {
                 "turn_rate_deg",
                 "upright",
                 "grounded",
-                "run"
+                "run",
+                "aiming"
             ]
         );
         let report = machine.check().expect("valid");

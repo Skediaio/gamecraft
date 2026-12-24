@@ -1884,6 +1884,25 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   defaults, written only when given, refused by name), the sim's `seat_poses` (the eye over the
   cushion and a shot leaving from it, a standing gunner's eye at standing height over the
   floor, a plain seat as before) and the render crate's `seated` (below).
+- **A clip of its own, hands on the vehicle and a steering wheel (2026-12-23).** A seat may
+  name the clip of its occupant's model that poses it (`clip`), where its palms go (`hands`:
+  `left` and `right`, each a point `at` in the entity's own frame with every part at rest and
+  the part `on` which it is carried: `vehicle`, the default, `ring` or `cradle` of the seat's
+  `mount`, or `steering_wheel`), and the steering wheel (`steering_wheel`: `at` its centre,
+  `axis` out of it towards the driver, `turn_deg` its turn at full lock, 360, and the `node` of
+  the model that turns). A point is at most 4 m from `position`; one on a part the seat does
+  not have is refused, naming the field. `Sim::seat_place` says where the points are now, in
+  the occupant's own frame. They are the picture's alone: nothing of them is simulated or
+  hashed, and they are written only when given.
+  `{"id": "gunner", "role": "gunner", "position": [0, 0.6, 0.4], "exit": [1.6, 0, 0.4],
+  "posture": "stand", "hands": {"left": {"at": [-0.12, 1.95, -0.1], "on": "cradle"}, "right":
+  {"at": [0.12, 1.95, -0.1], "on": "cradle"}}, "mount": {...}}`.
+- **What the simulation uses for a standing gunner (2026-12-23).** The body the picture draws: a
+  standing capsule over the floor at `position`, its height the character's, its eyes a standing
+  body's. What of it is over the vehicle is hit, seen and aimed at there; what is inside is
+  covered by the vehicle's own collider and armour. `clip` and `hands` do not move that body, so
+  a clip that crouches or leans is drawn so and hit as standing. Proven by the sim's
+  `seat_poses`: rays and a round at the legs, the chest and the head.
 - **What a seated body sees, is seen from and hears from (2026-12-09).** The eyes of the one
   in a seat are one point, `Sim::eye`: the seat's `eye`, else over its `cushion` by
   `seated_eye_rise`, else a standing body's over the seat's base. Every reader of a

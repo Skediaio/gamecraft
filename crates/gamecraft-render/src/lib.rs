@@ -95,6 +95,7 @@ pub mod decals;
 pub mod downpose;
 pub mod effects;
 pub mod foot_ik;
+pub mod gait;
 pub mod getup;
 pub mod glow;
 pub mod held;

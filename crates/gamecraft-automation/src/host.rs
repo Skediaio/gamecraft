@@ -544,6 +544,11 @@ pub struct BodyState {
     /// picture puts the hands on it (`docs/design/characters.md`, *Carrying a body*). `None`
     /// with empty hands.
     pub carry: Option<gamecraft_sim::Carry>,
+    /// The seat it is in and where its hands go there, as the simulation has them
+    /// ([`gamecraft_sim::Sim::seat_place`]): a picture puts the hands there and poses the body
+    /// by the seat's `clip` (`docs/design/animation.md`, *Hands on the vehicle*). `None` on
+    /// foot.
+    pub place: Option<gamecraft_sim::SeatPlace>,
 }
 
 /// Where a character sits, as the simulation has it for a picture
@@ -881,6 +886,12 @@ pub struct RenderRequest {
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
     /// out stands tall and still.
     pub bodies: Vec<(EntityId, BodyState)>,
+    /// How each character moved, tick by tick, up to `tick`
+    /// ([`gamecraft_engine::Session::gaits`]); empty when nothing plays. A renderer applies it
+    /// as `gamecraft_render::WorldRenderer::set_gaits`, so that where a walking body is in its
+    /// stride follows from the tick and not from the pictures taken before. A window's frames
+    /// do that for it.
+    pub gaits: std::collections::BTreeMap<EntityId, gamecraft_engine::GaitTrack>,
     /// The ruts the wheels of the run left in soft ground ([`gamecraft_sim::Sim::ruts`]), as
     /// the layer stands at `tick`; `None` when nothing plays or no wheel sank. A renderer
     /// applies them as `gamecraft_render::WorldRenderer::set_ruts`.
@@ -1040,6 +1051,14 @@ pub struct HandsState {
     pub active: usize,
     /// Slot put away, slot drawn, and progress from zero to one.
     pub switching: Option<(usize, usize, f64)>,
+}
+
+impl HandsState {
+    /// No slot in the hands: every weapon is where it is stowed.
+    pub const EMPTY: HandsState = HandsState {
+        active: usize::MAX,
+        switching: None,
+    };
 }
 
 /// `view.render`'s `follow.map` (`docs/design/map.md`): a picture of the map screen over a
@@ -1276,6 +1295,7 @@ fn prefab_request(shot: &PrefabShot) -> RenderRequest {
         downs: Vec::new(),
         plays: Vec::new(),
         bodies: Vec::new(),
+        gaits: Default::default(),
         wheels: Vec::new(),
         mounts: Vec::new(),
         ruts: None,
@@ -1817,13 +1837,16 @@ impl Host {
 
     /// The same host, drawing pictures with `pictures`.
     pub fn with_pictures(mut self, pictures: Box<dyn Pictures>) -> Host {
-        self.pictures = Some(pictures);
+        self.set_pictures(pictures);
         self
     }
 
     /// The same host, drawing pictures with `pictures` from now on ([`Host::with_pictures`]
-    /// as a change: a host made without a renderer that gets one).
+    /// as a change: a host made without a renderer that gets one). Pictures that draw a world
+    /// on request ([`Pictures::draws_worlds`]) have the session note how its bodies move, tick
+    /// by tick ([`Session::keep_gaits`]); a window's do not, and pay nothing for it.
     pub fn set_pictures(&mut self, pictures: Box<dyn Pictures>) {
+        self.session.keep_gaits(pictures.draws_worlds());
         self.pictures = Some(pictures);
     }
 

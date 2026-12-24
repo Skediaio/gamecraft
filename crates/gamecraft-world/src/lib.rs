@@ -171,6 +171,7 @@ pub mod runoff;
 mod scale;
 mod scenario;
 pub mod sculpt;
+pub mod seat_hands;
 mod sides;
 pub mod sky;
 pub mod soil;
@@ -361,6 +362,7 @@ pub use sculpt::{
     LAYER_MATERIAL_FADE_M, LAYER_MATERIAL_STRENGTH, LAYER_MATERIAL_TILE_M, PaintRule, TerrainEdit,
     TerrainLayer, TerrainLayerMaterial, is_terrain_layer_name,
 };
+pub use seat_hands::{HandCarrier, HandParts, HandPoint, SeatHands, SteeringWheel};
 pub use sides::{DEFAULT_RELATION, Relation, SIDE_TAG_PREFIX, Sides};
 pub use sky::Date;
 pub use soil::{

@@ -19,6 +19,7 @@ binary_id(=gamecraft-render::colliders) |
 binary_id(=gamecraft-render::compacted_track) |
 binary_id(=gamecraft-render::decals) |
 binary_id(=gamecraft-render::depth) |
+binary_id(=gamecraft-render::crew) |
 binary_id(=gamecraft-render::down_pose) |
 binary_id(=gamecraft-render::echo) |
 binary_id(=gamecraft-render::emissive) |

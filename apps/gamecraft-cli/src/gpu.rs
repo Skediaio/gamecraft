@@ -24,11 +24,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Over how long a time between two pictures a character's facing is taken to have turned:
-/// the net turn over it is its turn rate; a longer time (a pause between pictures) turns
-/// nothing, as the window's turn rate covers a few ticks only.
-const TURN_WINDOW_S: f64 = 1.0;
-
 /// The host's [`Pictures`]. Without an adapter every picture is an error that says so.
 #[derive(Default)]
 pub struct GpuPictures {
@@ -84,9 +79,6 @@ struct Gpu {
     /// `asset.reimport`): the scene is checked against them before the next picture, whatever
     /// the world's revision.
     assets_given: bool,
-    /// The facing of every character at the picture before, and that picture's clock: how fast
-    /// a facing turned since, for the renderer to pose a character that turns in place.
-    facings: BTreeMap<EntityId, (f64, f64)>,
     /// The lamps and the look the renderer was last given (`RenderRequest`).
     lamps: Lamps,
 }
@@ -103,7 +95,6 @@ fn open_gpu() -> Result<Gpu, String> {
             followed: None,
             hidden: None,
             assets_given: false,
-            facings: BTreeMap::new(),
             lamps: (BTreeMap::new(), None),
         }),
         Err(RenderError::NoGpu(why)) => Err(format!(
@@ -280,31 +271,13 @@ impl GpuPictures {
         let aim_let_go = request
             .hidden
             .filter(|_| request.aiming && held.is_some_and(|held| held.aim == 0.0));
-        // What the simulation has of each character's body, with how fast its facing turned
-        // since the picture before, for the renderer to pose a model skinned on the canonical
-        // skeleton (the window hands the same over every frame).
-        let mut facings = BTreeMap::new();
+        // What the simulation has of each character's body, for the renderer to pose a model
+        // skinned on the canonical skeleton (the window hands the same over every frame).
         let motions: BTreeMap<EntityId, BodyMotion> = request
             .bodies
             .iter()
             .filter_map(|(id, state)| {
                 let e = world.entity(*id)?;
-                let turn_rate_deg = match gpu.facings.get(id) {
-                    Some(&(yaw, at)) => {
-                        let dt = request.time_s - at;
-                        if dt > 0.0
-                            && dt <= TURN_WINDOW_S
-                            && yaw.is_finite()
-                            && e.rotation_y_deg.is_finite()
-                        {
-                            ((e.rotation_y_deg - yaw + 180.0).rem_euclid(360.0) - 180.0) / dt
-                        } else {
-                            0.0
-                        }
-                    }
-                    None => 0.0,
-                };
-                facings.insert(*id, (e.rotation_y_deg, request.time_s));
                 Some((
                     *id,
                     BodyMotion {
@@ -314,7 +287,8 @@ impl GpuPictures {
                         head_pitch_deg: state.head_pitch_deg as f32,
                         reach_m: state.reach_m as f32,
                         velocity: state.velocity_mps,
-                        turn_rate_deg: turn_rate_deg as f32,
+                        // From the ticks handed over below.
+                        turn_rate_deg: 0.0,
                         grounded: state.grounded,
                         run: state.run,
                         aiming: state.aiming && aim_let_go != Some(*id),
@@ -329,12 +303,21 @@ impl GpuPictures {
                             state.up_since_tick,
                         ),
                         carry: state.carry,
+                        place: state.place,
                     },
                 ))
             })
             .collect();
-        gpu.facings = facings;
         gpu.renderer.set_bodies(motions);
+        // How each of them moved tick by tick: where it is in its stride follows from the
+        // tick, whatever pictures were taken before.
+        gpu.renderer.set_gaits(Some((
+            request.tick as f64 * gamecraft_sim::DT,
+            request.gaits.clone(),
+        )));
+        // The ground of the picture before is not this one's: the feet are looked for from the
+        // pose on none, below.
+        gpu.renderer.set_feet_ground(BTreeMap::new());
         // What the simulation has of the launchers' separable parts: held by state, loose in
         // the world, and the nodes of a weapon's model that are out.
         gpu.renderer.set_held_parts(
