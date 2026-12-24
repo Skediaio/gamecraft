@@ -243,7 +243,8 @@ mod tests {
                     components: vec![house(4.0 + f64::from(i as u8), [0.7, 0.6, 0.5])],
                 })
                 .collect(),
-        }];
+        }]
+        .into();
         // The boxes in a grid over the west, the lots in one over the east.
         for i in 0..BOXES {
             let (x, z) = ((i % 750) * 10, (i / 750) * 10);

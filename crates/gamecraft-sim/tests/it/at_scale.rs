@@ -70,7 +70,8 @@ pub fn world_of(boxes: usize, lots: usize, roads: usize) -> World {
                 })],
             })
             .collect(),
-    }];
+    }]
+    .into();
     let mut rng = Rng::new(7);
     let half = SIZE_M / 2.0;
     let at = |rng: &mut Rng| [rng.range(-half, half), 0.0, rng.range(-half, half)];

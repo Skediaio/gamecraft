@@ -7918,12 +7918,12 @@ impl Sim {
     /// the same.
     fn listed(&self, world: &World) -> Option<gamecraft_world::Changes> {
         let changes = world.changes_since(&self.world)?;
-        let same_assets = world.all_model_bounds() == self.world.all_model_bounds()
-            && world.all_model_parts() == self.world.all_model_parts()
-            && world.all_model_hulls() == self.world.all_model_hulls()
-            && world.all_model_meshes() == self.world.all_model_meshes()
-            && world.all_model_decompositions() == self.world.all_model_decompositions()
-            && world.all_model_defaults() == self.world.all_model_defaults();
+        // What the host measured for the colliders: one piece each that a world and its
+        // copies share, so a world command is told to have left them alone without a look at
+        // a triangle.
+        let same_assets = gamecraft_world::Measure::COLLIDERS
+            .iter()
+            .all(|what| world.measured().same(*what, self.world.measured()));
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
 

@@ -949,6 +949,18 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    request of the automation host one; none of them copies a list. Open: the physics of a copy
    in a world with a dynamic body; a tick that moves a body or a carried child copies the
    index once while a copy exists.
+   **A copy of a world shares what the host measured** (done 2026-12-23, `decisions.md`): the
+   measures of the model assets and the catalogs of the packs are one piece a kind behind an
+   `Arc` (`gamecraft-world`'s `measured.rs`), and the prefabs, the triggers and the scripts
+   are copy-on-write lists: a copy of a world copies none of them and a world is told equal
+   to its copy without reading them. A game whose packs hold a million collision triangles
+   copied 36 MB with every copy, several times a frame and six times a world command.
+   Counted (`world_copies`, `measured_bytes_written`, `measured_bytes_compared`): a run, a
+   world command, a hand-over and a window's frame write and read none of it. In a release
+   build on a town of 13 900 entities with a million triangles: a copy 45 ms to 0.002 ms, a
+   world command on the running world 155 ms to 49 ms, a start with 60 trigger commands 9.9 s
+   to 3.5 s. A menu's text is found key by key, without the table of its language. Open: what
+   a world command on a large running world costs beside its copies (49 ms there).
    **A tick with bodies that move does not walk the bodies** (done 2026-12-22,
    `decisions.md`): the town itself has no body that moves, and there a tick was cheap
    already; with four cars in it every tick went through the body of every house three

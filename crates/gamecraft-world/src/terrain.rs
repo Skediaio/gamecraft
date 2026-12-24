@@ -26,8 +26,17 @@ const NOISE_LACUNARITY: f64 = 2.0;
 /// original until one of them changes it (then that one copies it: copy on write). The
 /// window copies the world every frame, and the terrain's edits and rules are lists of
 /// strings and numbers that nothing changes meanwhile. It reads and writes like a `Vec`.
-#[derive(Clone, Debug, PartialEq)]
+/// So are the prefabs, the triggers and the scripts of a world (2026-12-23). Two lists that
+/// are one are equal without a look at what they hold: a world is compared with its copy as
+/// often as it is copied.
+#[derive(Clone, Debug)]
 pub struct Shared<T: Clone>(std::sync::Arc<Vec<T>>);
+
+impl<T: Clone + PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Shared<T>) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
 
 impl<T: Clone + Serialize> Serialize for Shared<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

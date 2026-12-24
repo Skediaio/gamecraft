@@ -155,6 +155,7 @@ pub mod limits;
 mod load;
 pub mod marking;
 mod material;
+pub mod measured;
 pub mod mixer;
 mod model;
 pub mod named;
@@ -325,6 +326,9 @@ pub use marking::{
     validate_marking_kinds,
 };
 pub use material::{MadeOf, Material, MaterialUsers, Spall, Wear, is_material_name};
+pub use measured::{
+    Measure, Measured, measured_bytes_compared, measured_bytes_written, world_copies,
+};
 pub use mixer::{
     Audio, BUILTIN_BUSES, BUS_EFFECTS, BUS_MASTER, BUS_MUSIC, BUS_UI, BUS_VOICE, Bus, DUCK_MIN_DB,
     DUCK_TIME_MAX_S, Duck, EMPTY_AUDIO, MAX_BUS_DEPTH, MAX_BUSES, MAX_DUCKS, MAX_NAME_CHARS,
