@@ -1694,6 +1694,7 @@ fn rigged(
         ],
         offset: [0.0; 3],
         load: [0.0; 3],
+        gives: None,
         load_torque: [0.0; 3],
     };
     let flat_ground = Some(ContactPlane {

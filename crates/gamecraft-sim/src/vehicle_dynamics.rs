@@ -550,6 +550,75 @@ pub struct Chassis {
     /// The moment of that force about the copy's centre of mass, newton-metres in the world:
     /// a load behind the middle presses the rear struts more.
     pub load_torque: V3,
+    /// How the chassis goes and answers what the wheels give it where a joint leaves some of
+    /// what it carries a way to go: `mass` and `inverse_inertia` are what the wheels carry,
+    /// this is what their forces move. `None` where all of it moves as one body.
+    pub gives: Option<Gives>,
+}
+
+/// How a chassis with jointed bodies answers a force and a torque at the copy's centre of
+/// mass, as rows on the world axes (the inverse of its articulated inertia), and how it goes
+/// without them: under the weight of all of it and what its joints and bodies do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gives {
+    /// What answers a push: the mass matrix, its slide first and its turn after.
+    pub weighs: [[f64; 6]; 6],
+    /// The angular acceleration a torque gives.
+    pub turn_of_torque: [[f64; 3]; 3],
+    /// The angular acceleration a force gives.
+    pub turn_of_force: [[f64; 3]; 3],
+    /// The acceleration of the centre a torque gives.
+    pub slide_of_torque: [[f64; 3]; 3],
+    /// The acceleration of the centre a force gives.
+    pub slide_of_force: [[f64; 3]; 3],
+    /// The angular acceleration without the wheels.
+    pub turning: V3,
+    /// The acceleration of the centre without the wheels.
+    pub going: V3,
+}
+
+impl Gives {
+    /// How the centre goes and how it turns, a second, with what the wheels give it. What
+    /// rests on it is in how it goes without them.
+    fn gains(&self, force: V3, torque: V3) -> (V3, V3) {
+        let (going, turning) = self.of_push(force, torque);
+        (add(self.going, going), add(self.turning, turning))
+    }
+
+    /// What a force through the centre and a torque give: how the centre goes, how it turns.
+    pub fn of_push(&self, force: V3, torque: V3) -> (V3, V3) {
+        (
+            add(
+                mat_vec(self.slide_of_force, force),
+                mat_vec(self.slide_of_torque, torque),
+            ),
+            add(
+                mat_vec(self.turn_of_force, force),
+                mat_vec(self.turn_of_torque, torque),
+            ),
+        )
+    }
+}
+
+/// The mass matrix of one body about its centre of mass, its slide first and its turn after;
+/// `None` where its inertia has no inverse.
+fn weighs_as_one(mass: f64, inverse_inertia: [[f64; 3]; 3]) -> Option<[[f64; 6]; 6]> {
+    let inertia = mat_inverse(inverse_inertia)?;
+    let mut weighs = [[0.0; 6]; 6];
+    for (i, row) in weighs.iter_mut().enumerate() {
+        for (j, slot) in row.iter_mut().enumerate() {
+            *slot = match (i, j) {
+                (0..3, 0..3) if i == j => mass,
+                (3..6, 3..6) => inertia
+                    .get(i - 3)
+                    .and_then(|row| row.get(j - 3))
+                    .copied()
+                    .unwrap_or(0.0),
+                _ => 0.0,
+            };
+        }
+    }
+    Some(weighs)
 }
 
 impl Chassis {
@@ -882,6 +951,7 @@ pub fn library_landing(
     let mut w = chassis.angular;
     let mut p = chassis.position;
     let mut q = chassis.rotation;
+    let answered = chassis.gives.map(|gives| gives.gains(force, torque));
     // What rests on the body pushes the library's body through its contacts, as it pushed
     // the copy ([`Chassis::load`]).
     let (force, torque) = if chassis.loaded() {
@@ -890,9 +960,14 @@ pub fn library_landing(
         (force, torque)
     };
     for _ in 0..substeps {
-        let acceleration = add(scale(force, inv_mass), gravity);
-        v = add(v, scale(acceleration, h));
-        w = add(w, scale(mat_vec(chassis.inverse_inertia, torque), h));
+        if let Some((going, turning)) = answered {
+            v = add(v, scale(going, h));
+            w = add(w, scale(turning, h));
+        } else {
+            let acceleration = add(scale(force, inv_mass), gravity);
+            v = add(v, scale(acceleration, h));
+            w = add(w, scale(mat_vec(chassis.inverse_inertia, torque), h));
+        }
         p = add(p, scale(v, h));
         if let Some(turn) = integrate(q, w, h) {
             q = turn;
@@ -1709,30 +1784,21 @@ struct Grips {
 /// for ever. Nothing where the equations have no answer.
 fn hold_back(
     grips: &[Grips],
-    mass: f64,
-    inverse_inertia: [[f64; 3]; 3],
+    weighs: Option<[[f64; 6]; 6]>,
     [v_free, w_free]: [V3; 2],
     h: f64,
 ) -> (V3, V3) {
     let nothing = (V3::default(), V3::default());
-    let Some(inertia) = mat_inverse(inverse_inertia).filter(|_| !grips.is_empty()) else {
+    let Some(weighs) = weighs.filter(|_| !grips.is_empty()) else {
         return nothing;
     };
     // The rows of `(M + h J' D J) x = -h J' g`, with `x` how the substep's end changes, `D`
     // the damping and what the spring winds in the substep, and `g` what the free motion
     // would have changed of the forces.
     let mut rows = [[0.0; 7]; 6];
-    for (i, row) in rows.iter_mut().enumerate() {
-        for (j, slot) in row.iter_mut().enumerate().take(6) {
-            *slot = match (i, j) {
-                (0..3, 0..3) if i == j => mass,
-                (3..6, 3..6) => inertia
-                    .get(i - 3)
-                    .and_then(|row| row.get(j - 3))
-                    .copied()
-                    .unwrap_or(0.0),
-                _ => 0.0,
-            };
+    for (row, weighs) in rows.iter_mut().zip(weighs) {
+        for (slot, weighs) in row.iter_mut().zip(weighs) {
+            *slot = weighs;
         }
     }
     let of = |grip: &Grips| {
@@ -4149,8 +4215,13 @@ impl VehicleModel {
             } else {
                 (force, torque)
             };
-            let a_c = scale(add(pushed, scale(gravity, chassis.mass)), inv_mass);
-            let alpha = mat_vec(chassis.inverse_inertia, turned);
+            let (a_c, alpha) = match &chassis.gives {
+                Some(gives) => gives.gains(force, torque),
+                None => (
+                    scale(add(pushed, scale(gravity, chassis.mass)), inv_mass),
+                    mat_vec(chassis.inverse_inertia, turned),
+                ),
+            };
             // The dampers of the wheels with a tyre, solved for the end of the substep, and
             // every wheel's share of the tick.
             for (i, wheel) in self.wheels.iter().enumerate() {
@@ -4324,15 +4395,25 @@ impl VehicleModel {
             // What the held tyres give at the end of the substep besides what they gave at
             // its start.
             if !grips_held.is_empty() {
-                let pushed = add(force, chassis.load);
-                let turned = add(torque, chassis.load_torque);
-                let total = add(pushed, scale(gravity, chassis.mass));
-                let free = [
-                    add(v, scale(total, h * inv_mass)),
-                    add(w, scale(mat_vec(chassis.inverse_inertia, turned), h)),
-                ];
-                let (more, turns) =
-                    hold_back(&grips_held, chassis.mass, chassis.inverse_inertia, free, h);
+                let free = match &chassis.gives {
+                    Some(gives) => {
+                        let (going, turning) = gives.gains(force, torque);
+                        [add(v, scale(going, h)), add(w, scale(turning, h))]
+                    }
+                    None => {
+                        let pushed = add(force, chassis.load);
+                        let turned = add(torque, chassis.load_torque);
+                        let total = add(pushed, scale(gravity, chassis.mass));
+                        [
+                            add(v, scale(total, h * inv_mass)),
+                            add(w, scale(mat_vec(chassis.inverse_inertia, turned), h)),
+                        ]
+                    }
+                };
+                let weighs = chassis.gives.map(|gives| gives.weighs);
+                let weighs =
+                    weighs.or_else(|| weighs_as_one(chassis.mass, chassis.inverse_inertia));
+                let (more, turns) = hold_back(&grips_held, weighs, free, h);
                 add_to(&mut force, more);
                 add_to(&mut torque, turns);
             }
@@ -4344,9 +4425,19 @@ impl VehicleModel {
             } else {
                 (force, torque)
             };
-            let total = add(pushed, scale(gravity, chassis.mass));
-            let v_new = add(v, scale(total, h * inv_mass));
-            let w_new = add(w, scale(mat_vec(chassis.inverse_inertia, turned), h));
+            let (v_new, w_new) = match &chassis.gives {
+                Some(gives) => {
+                    let (going, turning) = gives.gains(force, torque);
+                    (add(v, scale(going, h)), add(w, scale(turning, h)))
+                }
+                None => {
+                    let total = add(pushed, scale(gravity, chassis.mass));
+                    (
+                        add(v, scale(total, h * inv_mass)),
+                        add(w, scale(mat_vec(chassis.inverse_inertia, turned), h)),
+                    )
+                }
+            };
             p = add(p, scale(v_new, h));
             let Some(q_new) = integrate(q, w_new, h) else {
                 return Err(DynamicsError::NotFinite);
@@ -4938,6 +5029,7 @@ mod tests {
             ],
             offset: [0.0; 3],
             load: [0.0; 3],
+            gives: None,
             load_torque: [0.0; 3],
         }
     }
@@ -6438,7 +6530,7 @@ mod grip_tests {
                 spring,
             };
             let free = [[v + h * f / mass, 0.0, 0.0], [0.0; 3]];
-            let (more, turns) = hold_back(&[grip], mass, inverse_inertia, free, h);
+            let (more, turns) = hold_back(&[grip], weighs_as_one(mass, inverse_inertia), free, h);
             assert_eq!(turns, [0.0; 3]);
             let closed =
                 (v - h * spring * x / mass) / (1.0 + h * damping / mass + h * h * spring / mass);
@@ -6465,8 +6557,12 @@ mod grip_tests {
             damping,
             spring,
         });
-        let (force, torque) =
-            hold_back(&pair, mass, inverse_inertia, [[0.0; 3], [0.0, 0.1, 0.0]], h);
+        let (force, torque) = hold_back(
+            &pair,
+            weighs_as_one(mass, inverse_inertia),
+            [[0.0; 3], [0.0, 0.1, 0.0]],
+            h,
+        );
         assert!(
             norm(force) < 1.0e-6 && torque[1] < 0.0,
             "{force:?} {torque:?}"
@@ -6474,15 +6570,20 @@ mod grip_tests {
         // What cannot be solved adds nothing.
         let nothing = ([0.0; 3], [0.0; 3]);
         assert_eq!(
-            hold_back(&[], mass, inverse_inertia, [[1.0; 3]; 2], h),
+            hold_back(&[], weighs_as_one(mass, inverse_inertia), [[1.0; 3]; 2], h),
             nothing
         );
         assert_eq!(
-            hold_back(&pair, mass, [[0.0; 3]; 3], [[1.0; 3]; 2], h),
+            hold_back(&pair, weighs_as_one(mass, [[0.0; 3]; 3]), [[1.0; 3]; 2], h),
             nothing
         );
         assert_eq!(
-            hold_back(&pair, f64::NAN, inverse_inertia, [[1.0; 3]; 2], h),
+            hold_back(
+                &pair,
+                weighs_as_one(f64::NAN, inverse_inertia),
+                [[1.0; 3]; 2],
+                h
+            ),
             nothing
         );
     }
