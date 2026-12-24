@@ -7147,6 +7147,7 @@ impl WorldRenderer {
                 // still after the revive) blended the body to the prone pose it is leaving.
                 let starts_rising = showing == downpose::Showing::Rises && !rising.contains_key(id);
                 let mut stepped: Option<crate::locomotion::State> = None;
+                let mut made_for: Option<crate::locomotion::MadeFor> = None;
                 // The clip its seat names for it, of this body's model ([`crate::seated`]).
                 let seat_clip = body
                     .place
@@ -7187,6 +7188,7 @@ impl WorldRenderer {
                         }
                         let pose = state.step(set, &rig.skeleton, &motion, playing);
                         stepped = Some(pose.state);
+                        made_for = Some(pose.made_for);
                         pose.drawn
                     }
                     _ => match seat_clip {
@@ -7289,6 +7291,20 @@ impl WorldRenderer {
                         &ground.in_axes_of(e.orientation().yaw_deg),
                         &motion,
                     );
+                }
+                // The viewer's own body on its way between two stances goes with the eye it is
+                // seen through ([`crate::eye_follow`]). Only that one: every other body is
+                // drawn as its clips have it. One that gets up is posed by its get-up.
+                if *hidden == Some(*id)
+                    && let Some(made_for) = made_for
+                    && !in_water
+                    && !down
+                    && showing == downpose::Showing::AsItIs
+                    && let Some(c) = world.and_then(|w| w.entity(*id)?.character())
+                {
+                    let reach = gamecraft_sim::stance::Stance::Prone.posture().reach(c);
+                    rig.skeleton
+                        .follow_eye(&mut drawn, &motion, made_for, reach as f32);
                 }
                 // The pose of a seat, made from the skeleton ([`Skeleton::sits`](crate::pose::Skeleton::sits)).
                 if seated

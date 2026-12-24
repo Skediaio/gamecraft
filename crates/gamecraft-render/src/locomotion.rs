@@ -32,7 +32,7 @@
 use crate::keyframes::{self, Clip, Path, Rig};
 use crate::pose::{
     Motion, POSE_CROUCH_UPRIGHT, POSE_MISS_WARN_M, POSE_PRONE_UPRIGHT, POSE_STAND_UPRIGHT, Pose,
-    Skeleton, StanceClips, StancePose,
+    Skeleton, StanceClips, StancePose, lying, origin,
 };
 use gamecraft_math::{Portable, rad_to_deg, wrap_deg_signed, yaw_forward};
 use gamecraft_world::EntityId;
@@ -1393,6 +1393,7 @@ impl LocomotionState {
         // What each state that counts plays; the pose, blended oldest first.
         let mut weights: Vec<Weight> = Vec::new();
         let mut pose: Option<Pose> = None;
+        let mut layers: Vec<Made> = Vec::with_capacity(active.layers.len());
         let mut mixed = 0.0f32;
         for layer in &active.layers {
             if layer.share <= 0.0 {
@@ -1406,6 +1407,21 @@ impl LocomotionState {
                 });
             }
             let next = set.pose_at(&skeleton.rig, layer.state, layer.time_s, &blend, &m);
+            // The posture its clip was made for; the stance pose is made for this one.
+            let band = match set.slots.get(layer.state) {
+                Some(Slot::Family(f)) => set.families.get(*f).map(|f| f.band),
+                _ => None,
+            };
+            let (upright, lies) = band.map_or_else(
+                || (m.upright, lying_share(m.upright)),
+                |band| (band.upright(), f32::from(band == Band::Prone)),
+            );
+            layers.push(Made {
+                upright,
+                lying: lies,
+                share: layer.share,
+                holds: Holds::of(skeleton, &next),
+            });
             let total = mixed + layer.share;
             pose = Some(match pose {
                 None => next,
@@ -1421,6 +1437,12 @@ impl LocomotionState {
             mixed = total;
         }
         let pose = pose.unwrap_or_else(|| Pose::rest(&skeleton.rig));
+        // One pose alone is the blend.
+        let blend = match layers.as_slice() {
+            [one] => one.holds,
+            _ => Holds::of(skeleton, &pose),
+        };
+        let made_for = MadeFor::of(&layers, blend);
         let drawn = skeleton.in_posture(&pose, &m);
 
         // What the state now plays.
@@ -1441,6 +1463,7 @@ impl LocomotionState {
         LocomotionPose {
             drawn,
             weights,
+            made_for,
             state,
             rate,
             time_s,
@@ -1457,6 +1480,9 @@ pub struct LocomotionPose {
     pub drawn: StancePose,
     /// What was blended, over every clip that plays now ([`Source`]): sums to one.
     pub weights: Vec<Weight>,
+    /// The posture the clips that play were made for, by their shares: what is drawn is this
+    /// one, wherever the simulation's posture is on its way ([`Skeleton::follow_eye`]).
+    pub made_for: MadeFor,
     /// The state now.
     pub state: State,
     /// How fast its clips play against their own rate.
@@ -1466,6 +1492,97 @@ pub struct LocomotionPose {
     /// How far the crossfade into the state has come, 0 to 1, while more than one state
     /// still plays; `None` once it is alone.
     pub fading: Option<f32>,
+}
+
+/// The posture a blend of clips was made for. A clip is made for one notch of the ladder, its
+/// band's ([`Band::upright`]), and stands at that height whatever the simulation's posture is;
+/// the stance pose is made for the posture itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MadeFor {
+    /// The upright share.
+    pub upright: f32,
+    /// How far of the reach of a body that lies the poses do not have themselves, 0 to 1: a
+    /// pose that lies has its eyes put at the reach by how far its pelvis lies
+    /// ([`Skeleton::in_posture`]).
+    pub short: f32,
+    /// How far the pelvis of the blend is from lying: 1 upright, 0 flat on the ground.
+    pub stands: f32,
+    /// How far the eye of the blend is from the line between the eyes of the poses blended,
+    /// the model's units: two stances blended joint by joint swing the head through an arc.
+    /// Zero while everything that plays is made for one stance.
+    pub off: Vec3,
+}
+
+/// One pose of a blend: the posture it was made for, how much it counts, and what it has.
+struct Made {
+    upright: f32,
+    /// How far that posture lies, as the simulation counts it (`Posture::lying`).
+    lying: f32,
+    share: f32,
+    holds: Holds,
+}
+
+/// How far a posture lies, 0 to 1, as the simulation counts it (`Posture::lying`).
+fn lying_share(upright: f32) -> f32 {
+    let posture = gamecraft_sim::stance::Posture {
+        upright: f64::from(upright),
+        ..Default::default()
+    };
+    posture.lying() as f32
+}
+
+/// Where a pose has its eye by itself, without the reach, and how far its pelvis is from
+/// lying.
+#[derive(Clone, Copy)]
+struct Holds {
+    eye: Vec3,
+    stands: f32,
+}
+
+impl Holds {
+    fn of(skeleton: &Skeleton, pose: &Pose) -> Holds {
+        let globals = skeleton.rig.space(&pose.locals);
+        let stands = 1.0 - lying(&globals, skeleton.node(skeleton.roles.hips));
+        let at = skeleton
+            .node(skeleton.roles.eye)
+            .map_or(Vec3::ZERO, |eye| origin(&globals, eye));
+        Holds {
+            eye: Vec3::new(at.x, at.y, stands * at.z),
+            stands,
+        }
+    }
+}
+
+impl MadeFor {
+    /// What the poses of `layers` were made for, blended by their shares into one that has
+    /// `blend`.
+    fn of(layers: &[Made], blend: Holds) -> MadeFor {
+        let total: f32 = layers.iter().map(|l| l.share).sum();
+        let mut out = MadeFor {
+            upright: 0.0,
+            short: 0.0,
+            stands: blend.stands,
+            off: Vec3::ZERO,
+        };
+        let Some(first) = layers.first().filter(|_| total > 0.0) else {
+            out.upright = POSE_STAND_UPRIGHT;
+            return out;
+        };
+        let one_stance = layers.iter().all(|l| l.upright == first.upright);
+        if one_stance {
+            out.upright = first.upright;
+            out.short = first.lying * blend.stands;
+            return out;
+        }
+        out.off = -blend.eye;
+        for l in layers {
+            let share = l.share / total;
+            out.upright += share * l.upright;
+            out.short += share * l.lying * l.holds.stands;
+            out.off += share * l.holds.eye;
+        }
+        out
+    }
 }
 
 impl LocomotionPose {
