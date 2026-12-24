@@ -8,6 +8,51 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: The search for cover asks the index, and the searches of a tick share a fixed number of lines
+
+A game built on the engine saw frames of 44 to 75 ms in a fight, with the search for cover on
+the stack (`design/ai.md`, *Cover*). Measured in a town of 13 300 solids, release build: one
+search took 50 ms, of which 40 were a walk over every solid of the world for each of the 75
+places it weighed, to ask whether a man can stand there. The counters named rays and places
+and did not show it. Decisions:
+
+- **The walk goes, not only its peak.** The same questions are asked of the spatial index: 10 ms,
+  the same answers to the bit, so no state hash moves for it. Spreading the old search would have
+  spread a cost that grows with the size of the world. `CoverWork::solids` counts what is
+  looked at, so that it cannot come back unseen.
+- **A budget of lines for the whole world, and a search is done whole.** Chosen over stopping a
+  search half way and going on with it next tick: the world it had weighed would have moved
+  under it, and its half-made list would be state to hash, copy and send. What is kept is one
+  number, the tick since which a man waits. The price is that a tick can go over its lines by
+  one decision.
+- **The longest waiting first, then the lowest id.** By id alone, as the planner of ways does,
+  the high ids of a hundred men would never have their turn.
+- **1200 lines a tick.** A search casts about 180. Fights of 24 men who come under fire at
+  once, 192 seeds for each number, mean and standard error of the men who fell:
+
+  | Lines a tick | against 9 shooters | against 16 | shooters down of the 16 | most lines in a tick |
+  |---|---|---|---|---|
+  | no budget | 3.70 ± 0.08 | 16.67 ± 0.15 | 6.45 ± 0.17 | 2609 |
+  | 1200 | 3.64 ± 0.08 | 16.73 ± 0.14 | 6.76 ± 0.17 | 1538 |
+  | 600 | 3.65 ± 0.14 | 17.33 ± 0.17 | 5.67 ± 0.15 | 965 |
+
+  1200 is within the noise of no budget; 600 is worse by 2.9 standard errors, and 300 was worse
+  still over other seeds. These seeds were chosen after the candidates and before the results.
+- **The line to the chest only where the eyes are hidden**, since a place whose eyes are seen is
+  refused anyway: 15 % fewer lines, the same answers.
+- **Who waits in the open fires back or goes down on a knee.** He does what a man without cover
+  can do; walking on to his enemy, as the state machine would have him, is worse than waiting.
+
+What moved: in `ai-relief-bound` four soldiers search in one tick and one of them waits, so the
+hashes of ticks 60 and 90 are others; from tick 120 on they are the old ones. A fight in which a
+tick's searches stay within the lines hashes as it did.
+
+Not solved by this: with many men the ordinary tick, in which nobody searches, costs more than
+the searches. Every man casts lines to every enemy in every tick to see him
+(`design/ai.md`, *Perception*), so it grows with the square of the men.
+
+Why: work is counted, not timed (rules 3 and 18), and what costs must be seen (rule 4).
+
 ### 2026-12-23: A soldier goes back behind his cover between his bursts, judged by sight, and an ordered stance does not slow his run to it
 
 Reported by a game built on the engine (requests 115 and 118): a man in cover who once stepped
