@@ -6630,7 +6630,6 @@ impl WorldRenderer {
         let kick_of = |entity: EntityId| -> Mat4 {
             playback
                 .recoils()
-                .iter()
                 .find(|r| r.entity == entity)
                 .map_or(Mat4::IDENTITY, |r| {
                     let (pitch, back) = playback::recoil_offset(time_s - r.start_s);
@@ -8949,17 +8948,15 @@ impl WorldRenderer {
     /// A launcher's shot, as the simulation reports it: from `at_s` on the clock every model
     /// of `entity` that has a clip for the shot plays it (its own model and its attachments;
     /// `fire`, `reload_empty` or `reload`, `dry`, `selector_<mode>` for a change of fire mode,
-    /// as [`Clip::name`] chooses), a shot kicks
-    /// what fired it ([`Self::recoil_deg`]) and lights a muzzle flash: at the muzzle of the
-    /// weapon a character holds, as it is drawn ([`Self::drawn_muzzle`]), and at `muzzle`
-    /// for anything else and for a weapon whose muzzle is not known. When `entity` is the
-    /// hidden character of a view through its eyes its flash is small, and with no muzzle
-    /// known its light alone. Nothing
-    /// changes for a model without the clip. With `cycle`, the launcher's numbers, the clip is
-    /// fitted to the simulation's duration ([`playback::fit`]): a shot's cycle ends at
-    /// `rate_s`, a reload at `reload_s`; without it plays as authored. The frames from `at_s`
-    /// on show it until the clip ends, and a picture at `at_s` shows the same as a live frame
-    /// then.
+    /// as [`Clip::name`] chooses), a shot kicks what fired it ([`Self::recoil_deg`]) and
+    /// lights a muzzle flash: at the muzzle of the weapon a character holds, as it is drawn,
+    /// and at `muzzle` for anything else and for a weapon whose muzzle is not known. When
+    /// `entity` is the hidden character of a view through its eyes its flash is small, and
+    /// with no muzzle known its light alone. Nothing changes for a model without the clip.
+    /// With `cycle`, the launcher's numbers, the clip is fitted to the simulation's duration
+    /// ([`playback::fit`]): a shot's cycle ends at `rate_s`, a reload at `reload_s`; without
+    /// it plays as authored. The frames from `at_s` on show it until the clip ends, and a
+    /// picture at `at_s` shows the same as a live frame then.
     pub fn shot(
         &mut self,
         entity: EntityId,
@@ -8973,7 +8970,8 @@ impl WorldRenderer {
 
     /// [`Self::shot`] of the mount of the vehicle's seat `entity` sits on: `muzzle` is the
     /// mount's, and its flash shows there in every view, also through the eyes of `entity`,
-    /// whatever weapon it holds or none.
+    /// whatever weapon it holds or none. What `entity` holds plays no clip and is not kicked;
+    /// its view springs ([`Self::recoil_deg`]).
     pub fn mount_shot(
         &mut self,
         entity: EntityId,
@@ -8998,15 +8996,22 @@ impl WorldRenderer {
         if !at_s.is_finite() || !muzzle.iter().all(|v| v.is_finite()) {
             return;
         }
-        self.play(Play {
-            entity,
-            clip: Clip::of(shot),
-            start_s: at_s,
-            fit_s: shot.fit(cycle),
-            looped: false,
-        });
+        // A mount's shot is not one of the weapon its gunner holds: no clip of that plays.
+        if !mount {
+            self.play(Play {
+                entity,
+                clip: Clip::of(shot),
+                start_s: at_s,
+                fit_s: shot.fit(cycle),
+                looped: false,
+            });
+        }
         if shot == Shot::Fire {
-            self.playback.recoil(entity, at_s);
+            if mount {
+                self.playback.mount_recoil(entity, at_s);
+            } else {
+                self.playback.recoil(entity, at_s);
+            }
             let mut flash = playback::Flash::muzzle(at_s, muzzle).of_shot(entity);
             // The flash of a held weapon shows at its muzzle, wherever the weapon is drawn
             // then; a mount's at the mount's.
@@ -10156,10 +10161,11 @@ impl WorldRenderer {
     /// The flashes that show at `time_s` from `view`, taken by `eye`: their lights beside
     /// the world's (set again when they change), and a glowing quad at each muzzle, turned to
     /// the camera. The flash of a weapon a character holds is at that weapon's muzzle as this
-    /// frame draws it ([`Self::drawn_muzzle`]). That of the view's own is small as the engine's quad looks from
-    /// [`playback::FLASH_HELD_DISTANCE_M`] ([`playback::Flash::quad_m`]); with no muzzle
-    /// known it is where the simulation named it and has no quad, its light only. The flash of
-    /// the mount the view's character serves is at the mount's muzzle, as small.
+    /// frame draws it ([`Self::drawn_muzzle`]), or where the simulation named it with no
+    /// muzzle known. That of the view's own weapon is small, as the engine's quad looks from
+    /// [`playback::FLASH_HELD_DISTANCE_M`] ([`playback::Flash::quad_m`]), and has no quad
+    /// without a muzzle, its light only. The flash of the mount the view's character serves
+    /// is at the mount's muzzle, as small.
     fn show_flashes(&mut self, time_s: f64, view: Mat4, eye: Vec3) {
         self.place_dust(view);
         let showing: Vec<&playback::Flash> = self

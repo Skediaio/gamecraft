@@ -1,6 +1,7 @@
 //! What a shot looks like on the weapon a character is drawn with
 //! (`docs/design/animation.md`, *The shot*): the muzzle flash of a held weapon stands at the
-//! muzzle as it is drawn, in every stance, near and far, and the streak of its round leaves it. The tests skip without a GPU adapter and fail with
+//! muzzle as it is drawn, in every stance, near and far; the shot of the mount a character
+//! serves leaves the weapon it holds alone. The tests skip without a GPU adapter and fail with
 //! `GAMECRAFT_REQUIRE_GPU=1`.
 
 #![allow(
@@ -13,8 +14,8 @@
 )]
 mod common;
 
-use common::first_person::{body, gpu, save, soldier};
-use gamecraft_render::held::carried;
+use common::first_person::{body, eyes, first_person, gpu, save, side, soldier};
+use gamecraft_render::held::{Held, carried};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
     Camera, Effects, Launch, Picture, PictureRequest, Shot, Tracer, TracerLook, WorldRenderer,
@@ -256,4 +257,49 @@ fn a_soldier_s_tracer_leaves_the_drawn_muzzle() {
         (drawn - (row + gap * 0.05)).abs() < 3.0,
         "{drawn}, not {row}"
     );
+}
+
+/// A round from the mount a character serves: its flash shows at the mount's muzzle, and the
+/// weapon in the character's own hands plays no clip and is not kicked, seen from outside and
+/// through its eyes. The view itself still springs, as the gunner feels its gun.
+#[test]
+fn the_shot_of_a_mount_leaves_the_weapon_in_the_hands_alone() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    let mount_muzzle = [0.0, 1.8, -3.0];
+    let after = 1.02;
+    // From outside.
+    let mut r = adapter.renderer();
+    let (world, hf, id) = soldier(Vec::new());
+    seen(&mut r, &world, &hf, id, body(false, 0.0), side(), 0.0);
+    r.mount_shot(id, Shot::Fire, 1.0, mount_muzzle, None);
+    let drawn = r.playback().shots_drawn(after);
+    println!("from outside: {drawn:?}, plays {:?}", r.playback().plays());
+    assert_eq!((drawn.flashes, drawn.kicks, drawn.clips), (1, 0, 0));
+    assert!(r.recoil_deg(id, after) > 0.1, "the view springs");
+    // Through its eyes: the weapon is held where it was.
+    let mut r = adapter.renderer();
+    let camera = eyes(0.0, 0.0);
+    first_person(
+        &mut r,
+        &world,
+        &hf,
+        id,
+        Held::settled(false),
+        body(false, 0.0),
+        camera,
+    );
+    let before = r.held_muzzle().unwrap();
+    r.mount_shot(id, Shot::Fire, 1.2, mount_muzzle, None);
+    r.advance(camera, 1.22).unwrap();
+    let now = r.held_muzzle().unwrap();
+    let moved = (DVec3::from_array(now) - DVec3::from_array(before)).length();
+    println!("through its eyes: the held muzzle moved {moved:.4} m");
+    assert!(moved < 1e-4, "{moved} m");
+    // Its own shot does kick it.
+    r.shot(id, Shot::Fire, 1.3, named_muzzle(Stance::Stand), None);
+    r.advance(camera, 1.32).unwrap();
+    let kicked = (DVec3::from_array(r.held_muzzle().unwrap()) - DVec3::from_array(before)).length();
+    assert!(kicked > 5e-3, "{kicked} m");
 }

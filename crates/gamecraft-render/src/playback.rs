@@ -678,6 +678,9 @@ pub struct ShotsDrawn {
 pub struct Recoil {
     pub entity: EntityId,
     pub start_s: f64,
+    /// The mount of the seat the entity sits on fired: the shot springs the entity's view
+    /// ([`Playback::recoil_deg`]) and leaves the weapon in its hands where it is.
+    pub mount: bool,
 }
 
 /// The plays, flashes and kicks the frame is drawn with.
@@ -745,9 +748,22 @@ impl Playback {
     /// shot of an entity is the one that kicks. The same shot again changes nothing (a host
     /// hands the same shots over with every picture).
     pub fn recoil(&mut self, entity: EntityId, start_s: f64) {
+        self.kick(entity, start_s, false);
+    }
+
+    /// [`Self::recoil`] by the shot of the mount `entity` serves ([`Recoil::mount`]).
+    pub fn mount_recoil(&mut self, entity: EntityId, start_s: f64) {
+        self.kick(entity, start_s, true);
+    }
+
+    fn kick(&mut self, entity: EntityId, start_s: f64, mount: bool) {
         self.recoils
             .retain(|r| !(r.entity == entity && r.start_s <= start_s));
-        self.recoils.push(Recoil { entity, start_s });
+        self.recoils.push(Recoil {
+            entity,
+            start_s,
+            mount,
+        });
     }
 
     pub fn plays(&self) -> &[Play] {
@@ -778,9 +794,10 @@ impl Playback {
         }
     }
 
-    /// The kicks, the latest shot of each entity.
-    pub fn recoils(&self) -> &[Recoil] {
-        &self.recoils
+    /// The kicks of what the entities hold or are, the latest shot of each: a mount's shot
+    /// ([`Recoil::mount`]) kicks nothing of its gunner's.
+    pub fn recoils(&self) -> impl Iterator<Item = &Recoil> {
+        self.recoils.iter().filter(|r| !r.mount)
     }
 
     /// Forgets everything: a world closed or another opened starts with nothing playing.
@@ -802,8 +819,7 @@ impl Playback {
         ShotsDrawn {
             flashes: self.flashes.iter().filter(|f| f.shows_at(t)).count(),
             kicks: self
-                .recoils
-                .iter()
+                .recoils()
                 .filter(|r| r.start_s.is_finite() && recoil_offset(t - r.start_s) != (0.0, 0.0))
                 .count(),
             clips: self
@@ -821,17 +837,21 @@ impl Playback {
         }
     }
 
-    /// How many degrees up the kick of `entity`'s latest shot holds the camera at `t`.
+    /// How many degrees up the kick of `entity`'s latest shot holds the camera at `t`, its
+    /// own or that of the mount it serves.
     pub fn recoil_deg(&self, entity: EntityId, t: f64) -> f64 {
-        self.recoil_of(entity, t).0
+        self.recoils
+            .iter()
+            .filter(|r| r.entity == entity)
+            .map(|r| recoil_offset(t - r.start_s).0)
+            .sum()
     }
 
     /// Where the shots of `entity` hold what fired them at `t`: the muzzle up by so many
     /// degrees and the weapon back by so many metres, in its own frame, every shot of it
     /// summed.
     pub fn recoil_of(&self, entity: EntityId, t: f64) -> (f64, f64) {
-        self.recoils
-            .iter()
+        self.recoils()
             .filter(|r| r.entity == entity)
             .map(|r| recoil_offset(t - r.start_s))
             .fold((0.0, 0.0), |(a, b), (c, d)| (a + c, b + d))
@@ -888,11 +908,11 @@ mod tests {
         assert_eq!(p.flashes().len(), 2);
         p.recoil(EntityId(1), 10.0);
         p.recoil(EntityId(1), 10.0);
-        assert_eq!(p.recoils().len(), 1, "the same shot kicks once");
+        assert_eq!(p.recoils().count(), 1, "the same shot kicks once");
         p.recoil(EntityId(1), 10.1);
-        assert_eq!(p.recoils().len(), 1, "the latest shot of an entity");
+        assert_eq!(p.recoils().count(), 1, "the latest shot of an entity");
         p.recoil(EntityId(2), 10.1);
-        assert_eq!(p.recoils().len(), 2);
+        assert_eq!(p.recoils().count(), 2);
     }
 
     #[test]

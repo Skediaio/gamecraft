@@ -80,7 +80,8 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   it is a small flash at the muzzle and not a square in the eye; with no muzzle known, the light
   alone (`held-weapon.md`, 2026-11-29). The flash of a mount fired by the character the view is
   in is as small and shows at the mount's muzzle, never at that of the lowered weapon in its
-  hands (`WorldRenderer::mount_shot`, 2026-12-23). Each shot's quad is turned about the line to
+  hands (`WorldRenderer::mount_shot`, 2026-12-23); that weapon plays no clip and is not kicked
+  (2026-12-24), only the gunner's view springs. Each shot's quad is turned about the line to
   the eye and is 0.85 to 1.1 of its width, both drawn from the shot's tick and who fired it
   (`playback::Flash::of_shot`): the shots of a burst show other stars, one shot the same star in
   every picture of it.
