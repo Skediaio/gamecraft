@@ -1868,6 +1868,7 @@ impl Profile {
     /// (a plain name), its `name` and every widget. An error names the file, the widget by its
     /// index (`widgets[3].anchor`) and the field, with the valid values.
     pub fn parse(text: &str, file: &str) -> Result<Profile, ProjectError> {
+        PROFILES_PARSED.with(|parsed| parsed.set(parsed.get().saturating_add(1)));
         let at = Where { file };
         if text.len() > MAX_PROFILE_BYTES {
             return Err(at.fail(
@@ -2029,6 +2030,17 @@ impl Profile {
 
 /// The built-in profile as a file: the window's own HUD, for a pack without profiles.
 const BUILTIN_TEXT: &str = include_str!("hud_builtin.json");
+
+thread_local! {
+    /// Profile texts read on this thread ([`profiles_parsed`]).
+    static PROFILES_PARSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many profile texts this thread has read ([`Profile::parse`]), the built-in one among
+/// them: the measure of a frame that must read none (AGENTS.md rule 18).
+pub fn profiles_parsed() -> u64 {
+    PROFILES_PARSED.with(std::cell::Cell::get)
+}
 
 /// The built-in profile: the ammunition (fire mode, the magazine and the pouch told by feel,
 /// never in rounds) in the bottom right corner for a few seconds after something happens to

@@ -398,7 +398,7 @@ fn a_frame_in_which_nothing_changed_walks_no_entity() {
         frame(&mut game, &mut view);
     }
     let before = gamecraft_world::entity_walk_places();
-    const FRAMES: u64 = 5;
+    const FRAMES: u64 = 60;
     for _ in 0..FRAMES {
         frame(&mut game, &mut view);
     }

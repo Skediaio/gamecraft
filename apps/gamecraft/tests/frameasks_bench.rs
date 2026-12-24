@@ -411,6 +411,18 @@ fn measure(soldiers: usize) {
     ask("  of it, Session::hud_shown", whole, || {
         game.session().hud_shown(None, who, view_kind).is_ok()
     });
+    ask("  of it, Session::hud_key_actions", whole, || {
+        game.session().hud_key_actions().len()
+    });
+    ask("  of it, Session::hud_current_id", whole, || {
+        game.session().hud_current_id().len()
+    });
+    let parsed = gamecraft_project::hud::profiles_parsed();
+    let shown = game.hud_frame().is_some();
+    println!(
+        "  Game::hud_frame ({shown}) reads {} profile texts a call",
+        gamecraft_project::hud::profiles_parsed() - parsed
+    );
     if let Some(who) = who {
         ask(
             "  of it, hud_cmds::bindings (the character's state)",

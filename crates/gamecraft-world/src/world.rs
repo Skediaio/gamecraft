@@ -2511,6 +2511,7 @@ impl World {
     /// No match is [`WorldError::NotFound`], listing entities whose names contain the
     /// reference (or the first entities); several name matches are [`WorldError::Ambiguous`],
     /// listing them. At most 10 candidates are listed, as `id "name"`.
+    #[track_caller]
     pub fn find(&self, reference: &str) -> Result<EntityId, WorldError> {
         let wanted = reference.trim();
         if let Ok(n) = wanted.parse::<u64>()

@@ -275,7 +275,11 @@ impl EntityMap {
     /// Every entry, in key order.
     #[track_caller]
     pub(crate) fn iter(&self) -> Iter<'_> {
-        walked(std::panic::Location::caller());
+        // A store without an entry has nothing to walk over: a command that checks its
+        // value on an empty world of its own costs no walk.
+        if self.len > 0 {
+            walked(std::panic::Location::caller());
+        }
         self.iter_uncounted()
     }
 
