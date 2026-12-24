@@ -2969,6 +2969,11 @@ the eye kept out of walls, falls and the reload's simulation (its picture is bei
   2026-12-22 (*A menu's style*), with Spoilbank restyled through data alone. ~~Menu files
   reloaded while the window runs~~ done 2026-12-23 (below). Open: a `ui` bus of its own
   for the cues, the loading screen behind `Game::loading_begins` (its own card).
+- ~~**The player's settings and the controls in a menu**~~: done 2026-12-23. `choice` and `slider`
+  name the settings of the view, the mouse and the picture (`design/locale.md`), kept with the
+  player and outside the hash; `bindings` shows a named set of actions, keys by their names in the
+  player's language, an axis as its keys. Open: `plants` waits for a detail of its own in
+  VisionCraft; no window mode was tried on a real display yet.
 - ~~**Menus that explain themselves, with tabs and pictures**~~: done 2026-12-23
   (`design/ui.md`, *Tabs*, *What a row means*, *A row with its value*, *Pictures in a menu*,
   *See what you write*): a `help` on every row and where a screen shows it, a setting as one row

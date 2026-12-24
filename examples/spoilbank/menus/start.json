@@ -15,11 +15,7 @@
               "kind": "text",
               "id": "rules1",
               "text": {
-                "key": "sb.rules1",
-                "args": {
-                  "haul": 6.0,
-                  "fill": 20.0
-                }
+                "key": "sb.rules1"
               }
             },
             {
@@ -27,6 +23,19 @@
               "id": "rules2",
               "text": {
                 "key": "sb.rules2"
+              },
+              "heading": {
+                "key": "sb.work_heading"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "drive",
+              "text": {
+                "key": "sb.drive"
+              },
+              "heading": {
+                "key": "sb.keys_heading"
               }
             },
             {
@@ -35,23 +44,6 @@
               "text": {
                 "key": "sb.keys"
               }
-            },
-            {
-              "kind": "button",
-              "id": "play",
-              "text": {
-                "key": "sb.play"
-              },
-              "act": {
-                "op": "command",
-                "command": "var.set",
-                "params": {
-                  "name": "phase",
-                  "value": 1
-                }
-              },
-              "space": 1,
-              "look": "primary"
             },
             {
               "kind": "saves",
@@ -69,6 +61,22 @@
       "foot": {
         "refusal": true,
         "items": [
+          {
+            "kind": "button",
+            "id": "play",
+            "text": {
+              "key": "sb.play"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "phase",
+                "value": 1
+              }
+            },
+            "look": "primary"
+          },
           {
             "kind": "button",
             "id": "settings",

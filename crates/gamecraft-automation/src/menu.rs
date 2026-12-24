@@ -72,7 +72,8 @@ impl Host {
         out
     }
 
-    /// Adds to the engine's answer to `menu.check` what only a host knows: what does not fit
+    /// Adds to the engine's answer to `menu.check` what only a host knows: an action a
+    /// `bindings` item names that the controls lack, and what does not fit
     /// on a picture of 1280x720 at the text size in use, when this host's pictures can measure
     /// ([`crate::Pictures::menu_problems`]).
     pub(crate) fn check_menu_pictures(&mut self, params: &Value, answer: &mut Value) {
@@ -98,14 +99,15 @@ impl Host {
             return;
         };
         let rows = session.menu_rows(self.controls());
+        let known: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        let mut problems = menu.action_problems(&known);
         let views = session.menu_views(&menu, &catalog, Some(&rows));
         let ui_scale = session.settings().ui_scale;
         let fonts = self.menu_fonts();
-        let Some(pictures) = self.pictures.as_mut() else {
-            return;
-        };
-        let fonts = [fonts.0.as_deref(), fonts.1.as_deref()];
-        let problems = pictures.menu_problems(&views, ui_scale, fonts);
+        if let Some(pictures) = self.pictures.as_mut() {
+            let fonts = [fonts.0.as_deref(), fonts.1.as_deref()];
+            problems.extend(pictures.menu_problems(&views, ui_scale, fonts));
+        }
         if problems.is_empty() {
             return;
         }
@@ -445,6 +447,11 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             sent_out.push(entry);
             host.session_mut().menu_refusal(error);
         }
+        MenuOp::Setting { setting, value } => {
+            let (entry, error) = sent(host, "ui.setting", json!({(setting.name()): value}));
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
+        }
         MenuOp::Rebind { action, key: None } => {
             if host.controls().action(&action).is_none() {
                 return Err(format!("`action`: {}", unknown_action(&action)));
@@ -653,12 +660,17 @@ fn activate(
         } else {
             found.text.clone()
         };
-        let why = word(&view, "menu.disabled", "label", &label);
-        host.session_mut().menu_set_result(Some(Outcome {
-            element: target.element.clone(),
-            ok: false,
-            text: why.clone(),
-        }));
+        // A setting that cannot be changed here has its reason under it already.
+        let why = match &found.fixed {
+            Some(reason) => format!("{label}: {reason}"),
+            None => word(&view, "menu.disabled", "label", &label),
+        };
+        host.session_mut()
+            .menu_set_result(found.fixed.is_none().then(|| Outcome {
+                element: target.element.clone(),
+                ok: false,
+                text: why.clone(),
+            }));
         host.session_mut().menu_refusal(Some(why));
         host.session_mut().menu_cue("error");
         return Ok(state(host, Vec::new()));
@@ -845,12 +857,9 @@ fn nav(host: &mut Host, dir: Nav) -> Result<Vec<Value>, String> {
         && let Some(t) = &selected
         && let Some(e) = view.element(&t.element)
         && e.kind == ElementKind::Slider
-        && let Some(bus) = e.bus.clone()
+        && let Some(op) = e.slide_by(dir == Nav::Right)
     {
-        let now = e.value.unwrap_or(1.0);
-        let step = if dir == Nav::Left { -0.1 } else { 0.1 };
-        let volume = ((now + step) * 100.0).round().clamp(0.0, 100.0) / 100.0;
-        let answer = act(host, &json!({"op": "volume", "bus": bus, "volume": volume}))?;
+        let answer = act(host, &op.to_value())?;
         return Ok(answer
             .get("sent")
             .and_then(Value::as_array)

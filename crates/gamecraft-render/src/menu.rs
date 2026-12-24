@@ -30,8 +30,8 @@
 //! person types into and an agent sets (2026-12-20).
 
 use crate::inventory::{
-    Area, ListWindow, MAX_CHARS, text_at, text_right, text_right_cut, text_sentence, text_wrapped,
-    title_at,
+    Area, ListWindow, MAX_CHARS, text_at, text_capped, text_right, text_right_cut, text_sentence,
+    text_wrapped, title_at,
 };
 use crate::panel::MIN_BESIDE;
 use crate::theme::Theme;
@@ -292,6 +292,9 @@ pub struct Placed {
     /// of the bindings list (its rows past the ones that fit) and of each column that does
     /// not fit whole (its blocks); 0 when nothing scrolls.
     pub scroll_max: usize,
+    /// Whether a column of more than two pages moves by one block for each step of the scroll:
+    /// a longer step goes past some of its blocks.
+    pub blockwise: bool,
     /// The most lines a bindings row takes at this size, its label's and its keys' together:
     /// as many as fit the room of its list, so one row never fills the column nor crosses into
     /// the foot. Beyond them a label is cut on its last line with an ellipsis ([`label_cut`])
@@ -584,8 +587,10 @@ fn cut_that_fits(text: &str, fits: &dyn Fn(&str) -> bool) -> String {
 
 /// The keys over lines within `wrap_w` pixels, as many as fit a line, in their order: a
 /// line but the last ends with ` /`, as the list goes on below it, and a key's name is never
-/// split. A key wider than its line is shrunk to stay whole, down to [`KEYS_SHRINK_MIN`] of
-/// the capitals; one still wider is cut between characters, with an ellipsis. At most
+/// split. A key of several words wider than its line, even shrunk, goes on at a word on the
+/// next one (2026-12-23), its line without the separator. Another key wider than its line is
+/// shrunk to stay whole, down to [`KEYS_SHRINK_MIN`] of the capitals; one still wider is cut
+/// between characters, with an ellipsis. At most
 /// `max_lines` lines: the keys beyond them are left out, and the last line says so with an
 /// ellipsis after its separator.
 pub fn keys_lines(
@@ -604,34 +609,52 @@ pub fn keys_lines(
         }
         words
     };
-    let mut lines: Vec<Vec<&str>> = Vec::new();
+    // The lines, each with whether it ends with a whole key.
+    let mut lines: Vec<(Vec<&str>, bool)> = Vec::new();
     let mut line: Vec<&str> = Vec::new();
     for (i, key) in keys.iter().enumerate() {
-        if line.is_empty() {
-            line.push(key.as_str());
-            continue;
+        let more = i + 1 < keys.len();
+        if !line.is_empty() {
+            let mut with_it = line.clone();
+            with_it.push(key.as_str());
+            if measure.width(&words_of(&with_it, more), caps) <= wrap_w {
+                line = with_it;
+                continue;
+            }
+            lines.push((std::mem::take(&mut line), true));
         }
-        let mut with_it = line.clone();
-        with_it.push(key.as_str());
-        if measure.width(&words_of(&with_it, i + 1 < keys.len()), caps) <= wrap_w {
-            line = with_it;
-        } else {
-            lines.push(std::mem::take(&mut line));
-            line.push(key.as_str());
+        let mut rest = key.as_str();
+        while fit_size(measure, &words_of(&[rest], more), caps, wrap_w).is_none() {
+            // The most words that fit, at least one.
+            let fitting = |at: &usize| {
+                rest.get(..*at)
+                    .is_some_and(|words| measure.width(words, caps) <= wrap_w)
+            };
+            let breaks: Vec<usize> = rest.match_indices(' ').map(|(at, _)| at).collect();
+            let at = breaks.iter().rev().copied().find(fitting);
+            let Some((words, after)) = at
+                .or(breaks.first().copied())
+                .and_then(|at| rest.split_at_checked(at))
+            else {
+                break;
+            };
+            lines.push((vec![words], false));
+            rest = after.trim_start();
         }
+        line.push(rest);
     }
     if !line.is_empty() || lines.is_empty() {
-        lines.push(line);
+        lines.push((line, true));
     }
     let cut = lines.len() > max_lines;
     if cut {
         lines.truncate(max_lines);
     }
     let mut out: Vec<KeysLine> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
+    for (i, (line, whole)) in lines.iter().enumerate() {
         let last = i + 1 == lines.len();
         let joined = line.join(" / ");
-        let mut words = if last {
+        let mut words = if last || !whole {
             joined.clone()
         } else {
             format!("{joined} /")
@@ -958,7 +981,8 @@ struct ItemBox<'a> {
 /// top when it fits, its lists giving way first as they always did. When even that does not
 /// fit, its items are **blocks** and the menu's `scroll` moves them: from the top while it is
 /// 0, else by the scroll up to the first block from which all the rest fit, so its last
-/// block is reached at every size; a column with a list scrolls as one without
+/// block is reached at every size (a column of more than two pages block by block, so none
+/// between is passed: [`Placed::blockwise`]); a column with a list scrolls as one without
 /// ([`Placed::scroll_max`] says how far the scroll goes). A block starts at the first item
 /// and at each item with a heading (a heading stays over what it names, up to the next
 /// heading). A block too tall for the column even alone has its items drawn one by one as
@@ -996,6 +1020,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 fits: 0,
             },
             scroll_max: 0,
+            blockwise: false,
             row_lines: 0,
             foot_top: 0.0,
             problems: Vec::new(),
@@ -1315,6 +1340,7 @@ fn place_in(
         fits: 0,
     };
     let mut scroll_max = 0usize;
+    let mut blockwise = false;
     let mut row_lines = 0usize;
     for (c, (col, elems)) in columns.iter().zip(view.columns.iter()).enumerate() {
         if elems.is_empty() {
@@ -1447,7 +1473,6 @@ fn place_in(
         // Whether everything fits from the top, its lists giving way first as they do when
         // all is drawn: a list that would get fewer rows than its `min_rows` gives way
         // (the bindings never do), and what is kept takes its heading and its least rows.
-        let mut gave_way = vec![false; items.len()];
         let later_least = |items: &[ItemBox], kept: &[bool]| -> Vec<usize> {
             // What the lists after each item need at least, with the lists `kept` only.
             let mut later = 0usize;
@@ -1463,31 +1488,38 @@ fn place_in(
             out
         };
         let all_kept = vec![true; items.len()];
-        let later_min = later_least(&items, &all_kept);
-        let fixed_all: f32 = items.iter().map(|it| it.gap + it.fixed).sum();
-        let mut left = room(fixed_all);
-        for (i, it) in items.iter().enumerate() {
-            if !it.e.is_list() {
-                continue;
-            }
-            if it.e.rows.is_empty()
-                || (left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) < it.min
-                    && it.e.kind != ElementKind::Bindings)
-            {
-                if let Some(g) = gave_way.get_mut(i) {
-                    *g = true;
+        // The rows that were left for each list that gives way when the column is drawn from
+        // the item `from` on, with no gap before it; `None`: it is kept.
+        let gives_way = |items: &[ItemBox], from: usize| -> Vec<Option<usize>> {
+            let later_min = later_least(items, &all_kept);
+            let drawn = || items.iter().enumerate().skip(from);
+            let fixed: f32 = drawn()
+                .map(|(i, it)| it.fixed + if i == from { 0.0 } else { it.gap })
+                .sum();
+            let mut left = room(fixed);
+            let mut out = vec![None; items.len()];
+            for (i, it) in drawn().filter(|(_, it)| it.e.is_list()) {
+                if it.e.rows.is_empty()
+                    || (left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) < it.min
+                        && it.e.kind != ElementKind::Bindings)
+                {
+                    if let Some(o) = out.get_mut(i) {
+                        *o = Some(left);
+                    }
+                } else {
+                    left = left.saturating_sub(it.min);
                 }
-            } else {
-                left = left.saturating_sub(it.min);
             }
-        }
+            out
+        };
+        let gave_way = gives_way(&items, 0);
         // What each item takes at its least once the lists gave way: a list keeps its
         // heading and its least rows (a row of the bindings).
         let least = |items: &[ItemBox], i: usize| -> f32 {
             let Some(it) = items.get(i).or_else(|| items.first()) else {
                 return 0.0;
             };
-            if !it.e.is_list() || gave_way.get(i).copied().unwrap_or(false) {
+            if !it.e.is_list() || gave_way.get(i).copied().flatten().is_some() {
                 it.fixed
             } else if it.e.kind == ElementKind::Bindings {
                 it.fixed + row_h
@@ -1523,15 +1555,6 @@ fn place_in(
         let end = (0..total)
             .find(|&b| fits_from(&items, b))
             .unwrap_or(total.saturating_sub(1));
-        let first = if !over || view.scroll == 0 {
-            0
-        } else {
-            let from = (view.scroll as usize).min(total.saturating_sub(1));
-            (from..total)
-                .chain((0..from).rev())
-                .find(|&b| fits_from(&items, b))
-                .unwrap_or(total.saturating_sub(1))
-        };
         // How many blocks fit from the top: past that the scroll moves the column (its
         // last block is reached with one notch, whatever the scroll then is).
         let mut fits_top = 0;
@@ -1548,6 +1571,18 @@ fn place_in(
             used += gap + block_height(&items, b);
             fits_top += 1;
         }
+        // A column of more than two pages goes block by block, since a jump to its end would
+        // pass the blocks between that and what the top shows (its first block, at least).
+        let by_block = over && end > fits_top.max(1);
+        blockwise |= by_block;
+        let from = (view.scroll as usize).min(total.saturating_sub(1));
+        let first = if !over || from == 0 {
+            0
+        } else if by_block {
+            from
+        } else {
+            from.max(end)
+        };
         if over {
             scroll_max = scroll_max.max(total.saturating_sub(1));
         }
@@ -1566,30 +1601,29 @@ fn place_in(
         if let Some(it) = shown.first().and_then(|i| items.get_mut(*i)) {
             it.gap = 0.0;
         }
-        for it in &mut items {
-            it.dropped = false;
+        let dropped = gives_way(&items, starts.get(first).copied().unwrap_or(0));
+        for (it, left) in items.iter_mut().zip(&dropped) {
+            it.dropped = left.is_some();
         }
-        let later_min = later_least(&items, &all_kept);
-        let fixed_all: f32 = shown
-            .iter()
-            .filter_map(|i| items.get(*i))
-            .map(|it| it.gap + it.fixed)
-            .sum();
-        let mut left = room(fixed_all);
-        for &i in &shown {
-            let Some(it) = items.get_mut(i) else {
+        for (i, it) in items.iter().enumerate() {
+            let Some(left) = dropped.get(i).copied().flatten() else {
                 continue;
             };
-            if !it.e.is_list() {
-                continue;
-            }
-            if it.e.rows.is_empty()
-                || (left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) < it.min
-                    && it.e.kind != ElementKind::Bindings)
-            {
-                it.dropped = true;
-            } else {
-                left = left.saturating_sub(it.min);
+            // One that is drawn once the column's scroll has its block at the top is no
+            // fault, as a line below the foot is none.
+            let block = block_of.get(i).copied().unwrap_or(0);
+            let is_reached = over
+                && (block >= end || by_block && block > 0)
+                && gives_way(&items, starts.get(block).copied().unwrap_or(0))
+                    .get(i)
+                    .is_some_and(Option::is_none);
+            if !it.e.rows.is_empty() && !is_reached {
+                problems.push(format!(
+                    "menu {}, screen {}, item {:?}: the list needs {} rows (its min_rows) and \
+                     its column has room for {left} at text size {percent} %; it is not drawn; \
+                     lower its min_rows, or give the column more room",
+                    view.menu, view.screen, it.e.id, it.min
+                ));
             }
         }
         let mut kept = vec![false; items.len()];
@@ -1605,8 +1639,11 @@ fn place_in(
             .filter(|it| !it.dropped)
             .map(|it| it.gap + it.fixed)
             .sum();
-        let mut left = room(fixed_kept);
+        // What the lists take so far, in pixels: a list of controls has rows of any height,
+        // and fills what is left to the pixel.
+        let mut taken = 0.0f32;
         for &i in &shown {
+            let left = room(fixed_kept + taken);
             let Some(it) = items.get_mut(i) else {
                 continue;
             };
@@ -1624,8 +1661,8 @@ fn place_in(
                 // row's room), from the menu's scroll; with rows, they never go without one.
                 // A row takes as many lines as fit the list's room, its label and its keys
                 // together: so the tallest row never crosses into the foot.
-                let budget =
-                    left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) as f32 * row_h;
+                let later = later_min.get(i).copied().unwrap_or(0) as f32 * row_h;
+                let budget = (avail - fixed_kept - taken - later).max(0.0);
                 let max_lines =
                     (((budget - row_h) / measure.line_height(caps)).floor() as usize + 1).max(1);
                 row_lines = max_lines;
@@ -1650,11 +1687,10 @@ fn place_in(
                     fit_rows(&it.heights, view.scroll as usize, budget.max(row_h));
                 it.first = first_row;
                 it.count = count.max(usize::from(!e.rows.is_empty()));
-                let used = used.max(row_h * it.count as f32);
-                left = left.saturating_sub((used / row_h).ceil() as usize);
+                taken += used.max(row_h * it.count as f32);
             } else {
                 it.count = want;
-                left = left.saturating_sub(it.count);
+                taken += it.count as f32 * row_h;
             }
         }
         // What a text item says when it does not fit the room it was reached with: the lines
@@ -1961,6 +1997,7 @@ fn place_in(
         list,
         blocks,
         scroll_max,
+        blockwise,
         row_lines,
         foot_top,
         problems,
@@ -1989,19 +2026,20 @@ fn color32([r, g, b, a]: [f64; 4]) -> Color32 {
 fn slider(
     painter: &egui::Painter,
     area: &Area,
-    label: &str,
-    volume: f64,
+    element: &Element,
     caps: f32,
     inks: (Color32, Color32, Color32),
 ) {
     let (text, dim, highlight) = inks;
+    let label = element.text.as_str();
+    let volume = element.value.unwrap_or(1.0);
     let volume = if volume.is_finite() {
         volume.clamp(0.0, 1.0) as f32
     } else {
         0.0
     };
     let (x0, x1) = slider_track(area, caps);
-    let percent = format!("{}%", (f64::from(volume) * 100.0).round() as u32);
+    let shown = slider_value(element.shown.as_deref(), volume);
     // The line the track is on, and the one the words are on.
     let (words_y, track_y, words_right) = if two_line(area, caps) {
         (
@@ -2028,8 +2066,16 @@ fn slider(
             caps * (SLIDER_LABEL - 0.7)
         },
     );
-    text_right(painter, &percent, (words_right, words_y), caps * 0.8, dim);
+    text_right(painter, &shown, (words_right, words_y), caps * 0.8, dim);
     track(painter, (x0, x1), track_y, volume, caps, (dim, highlight));
+}
+
+/// The value beside a slider: its own words, else its share of the way in percent.
+fn slider_value(shown: Option<&str>, share: f32) -> String {
+    shown.map_or_else(
+        || format!("{}%", (f64::from(share) * 100.0).round() as u32),
+        str::to_string,
+    )
 }
 
 /// The pack's images a menu's screen draws, each once: the marks of its scores (the lit one
@@ -2353,9 +2399,9 @@ fn value_words(
             .value
             .filter(|v| v.is_finite())
             .map_or(1.0, |v| v.clamp(0.0, 1.0)) as f32;
-        let percent = format!("{}%", (f64::from(volume) * 100.0).round() as u32);
         if !st.busy {
-            text_right(painter, &percent, (right, mid), caps * 0.9, ink);
+            let shown = slider_value(element.shown.as_deref(), volume);
+            text_right(painter, &shown, (right, mid), caps * 0.9, ink);
         }
         track(painter, (x0, x1), mid, volume, caps, (ink, accent));
         return;
@@ -2823,22 +2869,14 @@ fn paint_view(
             area.w - caps * 1.6,
         );
     };
-    // The bindings list's note beside its heading: how many of its rows are drawn.
-    let note = if placed.list.total == 0 {
-        view.text("menu.no_controls").to_string()
-    } else {
-        view.text_with(
-            "menu.showing",
-            "first",
-            &(placed.list.first + 1).to_string(),
-        )
-        .replace(
-            "{last}",
-            &(placed.list.first + placed.list.fits)
-                .min(placed.list.total)
-                .to_string(),
-        )
-        .replace("{total}", &placed.list.total.to_string())
+    // A bindings list's note beside its heading: which of its rows are drawn.
+    let note_of = |list: &PlacedElement, total: usize| {
+        let (Some(first), Some(last)) = (list.rows.first(), list.rows.last()) else {
+            return view.text("menu.no_controls").to_string();
+        };
+        view.text_with("menu.showing", "first", &(first.index + 1).to_string())
+            .replace("{last}", &(last.index + 1).to_string())
+            .replace("{total}", &total.to_string())
     };
     let settings = &view.settings;
     for placed_element in &placed.elements {
@@ -2850,11 +2888,11 @@ fn paint_view(
         });
         if let (Some(words), Some(area)) = (&element.heading, &placed_element.heading) {
             let note = if element.kind == ElementKind::Bindings {
-                note.as_str()
+                note_of(placed_element, element.rows.len())
             } else {
-                ""
+                String::new()
             };
-            heading(words, column, area.y, note);
+            heading(words, column, area.y, &note);
         }
         if element.name.is_some() {
             // A row with its value (`value_rows`): a button's box, the name at the left and at
@@ -3266,14 +3304,13 @@ fn paint_view(
                             egui::StrokeKind::Outside,
                         );
                     }
-                    slider(
-                        painter,
-                        &placed_row.area,
-                        &element.text,
-                        element.value.unwrap_or(1.0),
-                        caps,
-                        (text, dim, highlight),
-                    );
+                    // One that cannot be moved here is dim, its knob too.
+                    let inks = if element.disabled {
+                        (dim, dim, dim)
+                    } else {
+                        (text, dim, highlight)
+                    };
+                    slider(painter, &placed_row.area, element, caps, inks);
                 }
             }
             ElementKind::Bindings => {
@@ -3293,7 +3330,15 @@ fn paint_view(
                     let st = row_state(&element.id, placed_row.index, area, false);
                     button("", area, waiting, text, st, &plain);
                     let words = &placed_row.text;
-                    let ink = if waiting { highlight } else { dim };
+                    // The words take the style's own colour of the row's state, over a fill that
+                    // may be as light as they are.
+                    let label_ink = words_ink(&plain, st, text, dim);
+                    let is_own = label_ink != words_ink(&plain, RowState::default(), text, dim);
+                    let ink = match (waiting, is_own) {
+                        (true, _) => highlight,
+                        (false, true) => label_ink,
+                        (false, false) => dim,
+                    };
                     let right = area.x + area.w - pad;
                     let inner = area.w - pad * 2.0;
                     if words.one_line {
@@ -3309,13 +3354,14 @@ fn paint_view(
                             ink,
                             inner,
                         );
-                        text_at(
+                        text_capped(
                             painter,
                             &words.label,
                             (area.x + pad, mid),
                             caps,
-                            text,
+                            label_ink,
                             inner - keys_w - caps * KEYS_GAP,
+                            words.label.chars().count(),
                         );
                     } else {
                         text_wrapped(
@@ -3323,7 +3369,7 @@ fn paint_view(
                             &words.label,
                             (area.x + pad, area.y),
                             caps,
-                            text,
+                            label_ink,
                             inner,
                             area.h,
                         );
@@ -3411,6 +3457,7 @@ mod tests {
                 palette: "default".into(),
                 palettes: Palette::ALL.iter().map(|p| p.name().to_string()).collect(),
                 reduce_motion: false,
+                ..SettingsView::default()
             },
             mixer: gamecraft_project::menu::MIXER
                 .iter()
@@ -3448,6 +3495,8 @@ mod tests {
                 label_key: None,
                 group: "g".into(),
                 keys: vec!["F".into()],
+                names: vec!["F".into()],
+                axis: None,
             })
             .collect()
     }
@@ -3931,10 +3980,11 @@ mod tests {
                 label: label.clone(),
                 label_key: Some(key.clone()),
                 group: "engine".into(),
-                keys: bound[i % bound.len()]
+                names: bound[i % bound.len()]
                     .iter()
                     .map(|k| (*k).to_string())
                     .collect(),
+                ..ActionRow::default()
             })
             .collect()
     }
@@ -3982,10 +4032,10 @@ mod tests {
             let actions = engine_actions(lang);
             assert!(actions.len() >= 60, "{} actions", actions.len());
             let keys_of = |row: &ActionRow| {
-                if row.keys.is_empty() {
+                if row.shown().is_empty() {
                     words(lang)["menu.not_bound"].clone()
                 } else {
-                    row.keys.join(" / ")
+                    row.shown().join(" / ")
                 }
             };
             for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -4103,10 +4153,10 @@ mod tests {
                                 row.id
                             );
                         }
-                        let parts = if row.keys.is_empty() {
+                        let parts = if row.shown().is_empty() {
                             vec![words(lang)["menu.not_bound"].clone()]
                         } else {
-                            row.keys.clone()
+                            row.shown().to_vec()
                         };
                         for (j, line) in lines.iter().enumerate() {
                             // Each line fits the row at the size it is drawn at: the row's
@@ -4763,6 +4813,9 @@ mod tests {
             disabled: false,
             look: None,
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: false,
             done: None,
         };
@@ -4794,6 +4847,9 @@ mod tests {
             disabled: false,
             look: None,
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: false,
             done: None,
         };
@@ -5046,6 +5102,9 @@ mod tests {
             disabled: false,
             look: None,
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: false,
             done: None,
         }
@@ -5122,7 +5181,7 @@ mod tests {
                     pair[1]
                 );
             }
-            for row in &rows {
+            for row in rows {
                 assert!(
                     row.y + row.h <= placed.foot_top + 0.01,
                     "{what}: {row:?} crosses into the foot at {}",
@@ -5405,6 +5464,42 @@ mod tests {
         assert_eq!(ids, ["saves"], "{ids:?}");
     }
 
+    /// A column of more than two pages shows each of its blocks whole at some scroll, those in
+    /// its middle too, at every text size, and the last scroll shows its end.
+    #[test]
+    fn every_block_of_a_long_column_is_whole_at_some_scroll() {
+        let blocks = 12;
+        let mut column = Vec::new();
+        for b in 0..blocks {
+            for n in 0..3 {
+                let mut button = item(&format!("b{b}-{n}"), ElementKind::Button, "Press");
+                if n == 0 {
+                    button.heading = Some(format!("Group {b}"));
+                }
+                column.push(button);
+            }
+        }
+        let mut view = view_of(vec![column]);
+        for scale in [1.0, 1.5, 2.0] {
+            let theme = Theme::new(Palette::Default, scale);
+            view.scroll = 0;
+            let max = place(&view, [1280.0, 720.0], &theme, &measure()).scroll_max;
+            let mut whole = vec![false; blocks];
+            for scroll in 0..=max {
+                view.scroll = scroll as u32;
+                let placed = place(&view, [1280.0, 720.0], &theme, &measure());
+                for (b, seen) in whole.iter_mut().enumerate() {
+                    *seen |= (0..3).all(|n| placed.element(&format!("b{b}-{n}")).is_some());
+                }
+                if scroll == max {
+                    assert!(placed.element("b11-2").is_some(), "{scale}");
+                }
+            }
+            let missed: Vec<usize> = (0..blocks).filter(|b| !whole[*b]).collect();
+            assert!(missed.is_empty(), "{scale}: no scroll shows {missed:?}");
+        }
+    }
+
     #[test]
     fn a_block_taller_than_its_column_says_what_no_scroll_reaches() {
         // Forty buttons under no heading: one block, taller than the column at 150 % in
@@ -5441,7 +5536,8 @@ mod tests {
             "{said}"
         );
         // A heading on every fifth makes eight blocks the wheel reaches: nothing is a
-        // problem, and the scroll goes to the block from which all the rest fit.
+        // problem, and the scroll goes block by block to the end (before 2026-12-24 any scroll
+        // went to the block from which all the rest fit, past those between).
         let groups: Vec<Element> = (0..40)
             .map(|n| {
                 let mut e = item(
@@ -5474,7 +5570,7 @@ mod tests {
         assert_eq!(top.first().unwrap(), "b0");
         view.scroll = 3;
         let down = ids(&view);
-        assert!(down[0] != "b0" && down[0] != "b15", "{down:?}");
+        assert_eq!(down[0], "b15", "block 3 is not passed by: {down:?}");
         view.scroll = 99;
         let end = ids(&view);
         assert_eq!(end.last().unwrap(), "b39", "{end:?}");
@@ -6508,5 +6604,141 @@ mod tests {
             problems.iter().any(|p| p.contains("ui/map.png")),
             "{problems:?}"
         );
+    }
+
+    /// The bindings' rows take the room there is: what is left under them is less than the
+    /// next row needs, at every text size and scroll, whatever the heights of the rows.
+    #[test]
+    fn a_list_of_controls_fills_the_room_there_is() {
+        let measure = measure();
+        let long = "A control whose words are long enough to take a second line of the column";
+        let mut keys = item("keys", ElementKind::Bindings, "");
+        keys.heading = Some("Controls".into());
+        keys.max_rows = 64;
+        keys.rows = (0..16)
+            .map(|i| gamecraft_project::menu::ElementRow {
+                id: format!("a{i}"),
+                text: if i % 3 == 0 {
+                    long.into()
+                } else {
+                    format!("Action {i}")
+                },
+                keys: vec!["W".into(), "S".into(), "PadLeftStickY".into()],
+                act: Some(json!({"op": "rebind", "action": format!("a{i}")})),
+                ..Default::default()
+            })
+            .collect();
+        for w in [0.4, 0.6, 1.0] {
+            let mut view = view_of(vec![vec![keys.clone()], Vec::new()]);
+            view.widths = vec![w, 1.0 - w];
+            for size in [[1280.0, 720.0], [2560.0, 1080.0]] {
+                for scale in [0.75, 1.0, 1.25, 1.5, 2.0] {
+                    let theme = Theme::new(Palette::Default, scale);
+                    // By the scroll: the last row drawn, where it ends, and the rows' heights.
+                    let mut heights = [0.0f32; 16];
+                    let mut ends = Vec::new();
+                    for scroll in 0..16 {
+                        view.scroll = scroll;
+                        let placed = place(&view, size, &theme, &measure);
+                        let rows = placed.rows_of("keys");
+                        for row in rows {
+                            heights[row.index] = row.area.h;
+                        }
+                        let last = rows.last().unwrap();
+                        ends.push((last.index, last.area.y + last.area.h, placed.foot_top));
+                    }
+                    for (scroll, (last, end, foot)) in ends.into_iter().enumerate() {
+                        let Some(next) = heights.get(last + 1) else {
+                            continue;
+                        };
+                        assert!(
+                            foot - end < next + 0.5,
+                            "{w} {size:?} {scale}, scroll {scroll}: {:.1} px left under row \
+                             {last}, the next takes {next:.1}",
+                            foot - end
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A list that has not the room for its least rows is not drawn, and that is said.
+    #[test]
+    fn a_list_that_is_not_drawn_for_want_of_room_is_a_problem() {
+        let measure = measure();
+        let mut list = item("profiles", ElementKind::Choice, "");
+        list.setting = Some(Setting::HudProfile);
+        list.heading = Some("HUD".into());
+        list.max_rows = 40;
+        list.min_rows = 30;
+        list.rows = (0..40)
+            .map(|i| gamecraft_project::menu::ElementRow {
+                id: format!("p{i}"),
+                text: format!("Profile {i}"),
+                act: Some(json!({"op": "hud", "profile": format!("p{i}")})),
+                ..Default::default()
+            })
+            .collect();
+        let size = [1280.0, 720.0];
+        let view = view_of(vec![vec![list.clone()]]);
+        let placed = place(&view, size, &Theme::default(), &measure);
+        assert!(placed.rows_of("profiles").is_empty());
+        let said = placed.problems.join("; ");
+        for part in ["profiles", "30 rows", "min_rows", "not drawn"] {
+            assert!(said.contains(part), "{said} lacks {part}");
+        }
+        assert_eq!(
+            fit_problems(&[view], size, 1.0, &measure),
+            placed.problems,
+            "menu.check says it too"
+        );
+        list.min_rows = 3;
+        let view = view_of(vec![vec![list]]);
+        let placed = place(&view, size, &Theme::default(), &measure);
+        assert!(placed.problems.is_empty(), "{:?}", placed.problems);
+        assert!(placed.rows_of("profiles").len() > 3);
+    }
+
+    /// The first list of a column that gives way to those below it is on no scroll of the
+    /// column: it is said, though the column scrolls.
+    #[test]
+    fn a_list_that_no_scroll_brings_back_is_a_problem_too() {
+        let measure = measure();
+        let list = |id: &str, min: usize| {
+            let mut list = item(id, ElementKind::Choice, "");
+            list.setting = Some(Setting::HudProfile);
+            list.heading = Some(id.into());
+            list.max_rows = 40;
+            list.min_rows = min;
+            list.rows = (0..40)
+                .map(|i| gamecraft_project::menu::ElementRow {
+                    id: format!("{id}{i}"),
+                    text: format!("Row {i}"),
+                    act: Some(json!({"op": "hud", "profile": format!("p{i}")})),
+                    ..Default::default()
+                })
+                .collect();
+            list
+        };
+        let mut column = vec![list("lost", 4), list("seen", 4)];
+        for n in 0..12 {
+            let mut button = item(&format!("b{n}"), ElementKind::Button, "Press");
+            button.heading = Some(format!("Group {n}"));
+            column.push(button);
+        }
+        let mut view = view_of(vec![column]);
+        let size = [1280.0, 720.0];
+        let mut shown = false;
+        for scroll in 0..20 {
+            view.scroll = scroll;
+            let placed = place(&view, size, &Theme::default(), &measure);
+            shown |= !placed.rows_of("lost").is_empty();
+        }
+        assert!(!shown, "the case is one where no scroll shows it");
+        view.scroll = 0;
+        let placed = place(&view, size, &Theme::default(), &measure);
+        let said = placed.problems.join("; ");
+        assert!(said.contains("\"lost\": the list needs 4 rows"), "{said}");
     }
 }

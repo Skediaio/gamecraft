@@ -2427,3 +2427,39 @@ fn a_carried_load_is_heaped_only_where_a_box_can_hold_it() {
     assert_eq!(mound::carried(bed), None);
     assert_eq!(mound::unheaped(bed), None);
 }
+
+/// What a player lays over the quality changes that alone, stays in its range whatever the
+/// number, and the default changes nothing.
+#[test]
+fn a_player_s_tuning_lies_over_the_live_quality() {
+    use crate::LiveTuning;
+    use crate::renderer::{live_quality, tuned};
+    for quality in Quality::ALL {
+        let own = live_quality(quality, None, None);
+        assert_eq!(tuned(own, &LiveTuning::default(), false), own);
+        // The level a menu says a quality has is the one it draws.
+        let level = LiveTuning {
+            shadows: Some(quality.shadow_level()),
+            ..LiveTuning::default()
+        };
+        assert_eq!(tuned(own, &level, false), own, "{quality:?}");
+        assert_eq!(quality.render_scale(), f64::from(own.render_scale));
+    }
+    let low = live_quality(Quality::Low, None, None);
+    let asked = LiveTuning {
+        render_scale: Some(9.0),
+        shadows: Some(Quality::High),
+        draw_distance: 1.0,
+    };
+    let over = tuned(low, &asked, false);
+    assert_eq!(over.render_scale, 1.0);
+    assert_eq!((over.shadow_resolution, over.cascades), (2048, 4));
+    assert_ne!(over.shadow_filter, low.shadow_filter);
+    // A filter named by hand stays.
+    assert_eq!(tuned(low, &asked, true).shadow_filter, low.shadow_filter);
+    let nan = LiveTuning {
+        render_scale: Some(f64::NAN),
+        ..LiveTuning::default()
+    };
+    assert_eq!(tuned(low, &nan, false), low);
+}

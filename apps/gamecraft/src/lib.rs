@@ -55,6 +55,7 @@ pub mod clock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
 pub mod diag;
+pub mod display;
 pub mod game;
 pub mod gamepads;
 pub mod heightmap;
