@@ -187,3 +187,39 @@ A picture of any screen in any state, without opening it:
 Its answer's `problems` say what does not fit: a title or a tab that is cut, a help that is too
 long, a value wider than its column. Look at the smallest and the largest text size (`ui.setting
 {"ui_scale": 0.75}` and `1.5`) and at a wide picture before you call it done.
+
+## A start menu, and Play again
+
+A menu with the id `start` is the one a window opens a game on. Give it a condition and let its
+Play end it: `"opens": {"var": "phase", "op": "==", "value": 0}` with
+`"act": {"op": "command", "command": "var.set", "params": {"name": "phase", "value": 1}}`. The
+simulation starts, then the command runs on it, so your rules that wait for `phase` hear it.
+
+The game waits while the start menu is open, so no rule runs. When a row sets something else (the
+weather) and a rule of yours sets `phase` for it, add `"move": true` to its `act`: one tick follows
+the command, and the rule runs in it.
+
+A `restart` begins again from the world's file. On a game-over screen, a pause menu or a second
+main menu it does either of these:
+
+```json
+[
+  {"kind": "button", "id": "again", "text": "Play again",
+   "act": {"op": "restart", "then": [
+     {"command": "var.set", "params": {"name": "phase", "value": 1}}]}},
+  {"kind": "button", "id": "main", "text": "Quit to main menu", "act": {"op": "restart"}}
+]
+```
+
+- **Play again** goes straight into play. The commands of `then` (at most 8, each one that changes
+  the world) run on the new world before anything of it is shown, so the start menu is not seen,
+  and your rules hear the change as they do after Play. `menu.check` checks them.
+- **Quit to main menu** is the plain `restart`: `phase` is 0 in the world's file, so the start menu
+  opens again.
+
+A start menu without `opens`, whose Play is `{"op": "resume"}`, shows once, when a window opens the
+game: every `restart` goes straight into play, and what must happen at the start waits for
+`{"event": "start"}`. A host without a window does not open such a menu by itself.
+
+A choice made in the start menu (a level, the weather) is the running game's, and a `restart`
+forgets it, unless its `then` sets it again.

@@ -1943,12 +1943,18 @@ impl Host {
     ) -> gamecraft_project::menu::Catalog {
         let host = crate::commands::host_specs();
         let engine = self.session.specs();
+        let changing = engine
+            .iter()
+            .filter(|spec| spec.scope == gamecraft_engine::Scope::World)
+            .map(|spec| spec.name.as_str())
+            .collect();
         let commands = engine
             .into_iter()
             .chain(&host)
             .map(|spec| spec.name.as_str())
             .collect();
-        let problems = menus.command_problems(&commands);
+        let mut problems = menus.command_problems(&commands);
+        problems.extend(menus.restart_problems(&changing, &commands));
         menus.problems.extend(problems);
         menus
     }

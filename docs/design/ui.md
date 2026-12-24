@@ -366,7 +366,7 @@ these in `names`, and an axis's sides in `axis` `{plus, minus, whole}`.
 | `volume` | `bus`, `volume` | `audio.player.set` |
 | `scroll` | `by` | Moves the bindings list by so many rows, and with the same counter the blocks of a column that does not fit (since 2026-12-06; see *One layout*) |
 | `quit` | | Asks the window to close |
-| `restart` | | Asks the game to play again from the document: the window restarts the simulation at its next frame, as its own restart does; a host that no window draws (the CLI, the MCP server) stops and starts it at once, and `ui.state` reads the menu as gone when a condition brought it up (`{sent: [{command: "sim.stop", ...}, {command: "sim.start", ...}]}`) |
+| `restart` | `then?` | Asks the game to play again from the document (a start menu whose condition holds there opens again: a "Main menu"). With `then`, a list of at most 8 `{command, params}`, those commands run on the new world before anything of it is shown, so a "Play again" that sets the variable the start menu opens on goes straight into play (`docs/menus.md`, *A start menu, and Play again*); each must change the world (`menu.check` and the op refuse another), and the first one refused ends it, said by the menu that is open then: the window restarts the simulation at its next frame, as its own restart does; a host that no window draws (the CLI, the MCP server) stops and starts it at once, and `ui.state` reads the menu as gone when a condition brought it up (`{sent: [{command: "sim.stop", ...}, {command: "sim.start", ...}]}`) |
 | `type`, `focus` | `field`, `value` | A text field (*A text field*, 2026-12-20): `type` sets the whole text of the field `field` (a plain id, as `ui.state` lists it) and `focus` makes the window's keys go to it; `focus` without `field` leaves it. Nothing is sent: the value is the session's, and `ui.state` shows it (the field's row) and the focus (`focus`) |
 | `press` | `action`, `for?` | Presses a declared action (`design/controls.md`, *A pack's own actions*) for the character the window plays (2026-12-19): in its input record, `actions` on (`sim.input`), as a tap of the action's key is, which a session of peers carries as every record does; the window's next record turns it off, so a press is a tick. `for` names the character (its id or name); left out, the window names its player (in a session of peers its seat's own), and a host no window draws takes the first character of the world. A result's *Rematch* is a script that reads the action inside a tick, so every peer makes the next round alike: `var.set` from a button would run on one peer only, and the engine refuses it in a session (`design/rollback.md`, *Limits and open*). An action nobody declared is the menu's refusal |
 
@@ -529,10 +529,25 @@ Back.
 Built 2026-12-05: a window opens a game **on the start menu**, over the world shown from its
 starting view, and the simulation waits for **Play** (`resume`: the menu closes and the
 simulation starts). A pack's own start menu (2026-12-07) closes by the condition it opens on
-once its Play's command changed the world (`var.set` for the phase): the game begins when the
-menu is gone and nothing plays. While nothing plays, Escape and the keys of the inventory screen and the
+once its Play's command changed the world (`var.set` for the phase).
+
+**When a row's command runs** (2026-12-24): a command of the start menu, or of a menu opened from
+it, that changes the world runs right after the simulation started, so triggers on `start` and
+the first state see the world without the choice, and rules that wait for the change
+(`{"event": "var", "name": "phase"}`) run on it. It is the same on a host without a window. The
+document stays as it was read, there is nothing to undo, and a plain `restart` asks again (one
+with `then` can answer for the player). The game waits while the menu is open, so a row whose
+command only a rule turns into the menu's end says `move: true`. When the
+command is refused, or the simulation cannot start, nothing plays and the menu says why. A row
+that loads a save or a world, or hosts or joins a session, keeps its own order. Before
+2026-12-24 a window ran the command on the document and then started: no rule heard it, and
+`restart` went straight into play.
+
+The start menu makes the game wait whatever its `pause` says, and so does a menu opened from it.
+While nothing plays, Escape and the keys of the inventory screen and the
 map leave the start menu where it is (a game that does not play has no other screen), the
-title does not say the game stopped, and **F5 plays** too. Settings opens from it and comes
+title does not say the game stopped, and **F5 plays** too. A start menu that its condition
+opened stays for these keys over a running world as well (after a `restart`). Settings opens from it and comes
 back to it; Quit closes the window. `gamecraft --play` (and the page's `?play=`) starts at
 once, over the menu: what tests and automation ask for. A pack replaces the menu with its own
 `menus/start.json` (the title, the rows and their words), as any menu.

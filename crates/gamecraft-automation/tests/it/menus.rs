@@ -1023,6 +1023,108 @@ fn a_restart_button_plays_again_at_once_on_a_host_without_a_window() {
     assert_eq!(state(&mut w)["restart"], json!(true));
 }
 
+/// `restart` with `then`: the commands run on the new world, so a start menu that opens on a
+/// variable they set is not open after it; a plain `restart` opens it. A command that changes no
+/// world is refused before anything restarts, and `menu.check` names it.
+#[test]
+fn a_restart_runs_its_commands_on_the_new_world() {
+    let start = json!({"gamecraft_menu": 1, "id": "start", "pause": true,
+        "opens": {"var": "phase", "op": "==", "value": 0},
+        "screens": [{"id": "main", "title": "T", "columns": [{"items": [
+            {"kind": "button", "id": "play", "text": "Play",
+             "act": {"op": "command", "command": "var.set",
+                     "params": {"name": "phase", "value": 1}}}]}]}]});
+    let mut catalog = gameover_screen_menu();
+    catalog.add_pack(
+        "own",
+        &[std::sync::Arc::new(
+            gamecraft_project::menu::Menu::parse(&start.to_string(), "own/menus/start.json")
+                .unwrap(),
+        )],
+    );
+    let mut h = host();
+    h.session_mut().set_menus(catalog);
+    ok(&mut h, "var.set", json!({"name": "phase", "value": 0}));
+    let document = h.session().document().clone();
+    let play_again = json!({"op": "restart", "then": [
+        {"command": "var.set", "params": {"name": "phase", "value": 1}},
+        {"command": "var.set", "params": {"name": "level", "value": 3}}]});
+    let over = |h: &mut Host| {
+        ok(h, "var.set", json!({"name": "phase", "value": 2}));
+        assert_eq!(h.session().open_menu(), Some(("gameover", "main")));
+    };
+    ok(&mut h, "sim.start", json!({}));
+    over(&mut h);
+    let answer = act(&mut h, play_again.clone());
+    let sent: Vec<(Value, Value)> = answer["sent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["command"].clone(), s["ok"].clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        ["sim.stop", "sim.start", "var.set", "var.set"].map(|c| (json!(c), json!(true))),
+        "{answer}"
+    );
+    assert_eq!(h.session().open_menu(), None, "straight into play");
+    let vars = json!(h.session().current_world().vars);
+    assert_eq!(
+        (&vars["phase"], &vars["level"]),
+        (&json!(1.0), &json!(3.0)),
+        "{vars}"
+    );
+    assert_eq!(ok(&mut h, "sim.state", json!({}))["tick"], json!(0));
+    assert!(
+        *h.session().document() == document,
+        "the document is as it was"
+    );
+    // Without commands it is the way to the start menu.
+    over(&mut h);
+    act(&mut h, json!({"op": "restart"}));
+    assert_eq!(h.session().open_menu(), Some(("start", "main")));
+    // A refused one: the new world stays at its start menu, which says why.
+    act(
+        &mut h,
+        json!({"op": "command", "command": "var.set",
+                       "params": {"name": "phase", "value": 1}}),
+    );
+    over(&mut h);
+    let answer = act(
+        &mut h,
+        json!({"op": "restart", "then": [
+        {"command": "entity.remove", "params": {"id": "Nobody"}},
+        {"command": "var.set", "params": {"name": "phase", "value": 1}}]}),
+    );
+    assert_eq!(answer["sent"].as_array().unwrap().len(), 3, "{answer}");
+    assert_eq!(answer["sent"][2]["ok"], json!(false), "{answer}");
+    let shown = state(&mut h);
+    assert_eq!(shown["menu"], json!("start"));
+    assert!(shown["refusal"].to_string().contains("Nobody"), "{shown}");
+    // No restart for a command that changes no world.
+    let wrong = json!({"op": "restart", "then": [{"command": "sim.stop"}]});
+    let why = h.execute("ui.act", &wrong).unwrap_err();
+    assert!(
+        why.contains("then[0].command") && why.contains("sim.stop"),
+        "{why}"
+    );
+    assert!(h.session().is_playing());
+    let menu = json!({"gamecraft_menu": 1, "id": "again", "screens": [{"title": "T",
+        "columns": [{"items": [
+            {"kind": "button", "id": "good", "text": "A", "act": play_again},
+            {"kind": "button", "id": "bad", "text": "B", "act": wrong}]}]}]});
+    let checked = ok(&mut h, "menu.check", json!({"menu": menu}));
+    let problems = checked["problems"].as_array().unwrap();
+    assert_eq!(checked["ok"], json!(false), "{checked}");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.as_str().unwrap().contains("items[1].act.then[0].command")),
+        "{checked}"
+    );
+    assert!(!checked.to_string().contains("items[0].act"), "{checked}");
+}
+
 /// The game-over screen of a game: it shows itself when `phase` is 2, makes the game wait,
 /// shows the score and offers Play again.
 fn gameover_screen_menu() -> gamecraft_project::menu::Catalog {

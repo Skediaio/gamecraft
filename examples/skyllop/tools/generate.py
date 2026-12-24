@@ -513,6 +513,11 @@ def lang(messages):
     return {"gamecraft_lang": 1, "lang": messages.pop("_lang"), "messages": messages}
 
 
+# Play again: the world from its file, straight into play (`phase` 1 is what Play sets).
+PLAY_AGAIN = {"op": "restart", "then": [
+    {"command": "var.set", "params": {"name": "phase", "value": 1}}]}
+
+
 def gameover_menu(menu_id, reason, why_key):
     """A game-over screen that opens when the game ended for `reason` (`over_reason`)."""
     return {
@@ -529,7 +534,7 @@ def gameover_menu(menu_id, reason, why_key):
                                                          "args": {"score": {"bind": "var.score"},
                                                                   "tokens": {"bind": "var.tokens"}}}},
                 {"kind": "button", "id": "again", "text": {"key": "skyllop.again"},
-                 "act": {"op": "restart"}},
+                 "act": PLAY_AGAIN},
                 {"kind": "button", "id": "quit", "text": {"key": "menu.quit"},
                  "act": {"op": "quit"}},
             ]}],
@@ -703,7 +708,7 @@ def project_files():
             ],
             "foot": {"refusal": True, "items": [
                 {"kind": "button", "id": "again", "text": {"key": "skyllop.again"},
-                 "act": {"op": "restart"}},
+                 "act": PLAY_AGAIN},
                 {"kind": "button", "id": "quit", "text": {"key": "menu.quit"},
                  "act": {"op": "quit"}},
             ]},
@@ -722,7 +727,7 @@ def project_files():
                                                          "args": {"score": {"bind": "var.score"},
                                                                   "tokens": {"bind": "var.tokens"}}}},
                 {"kind": "button", "id": "again", "text": {"key": "skyllop.again"},
-                 "act": {"op": "restart"}},
+                 "act": PLAY_AGAIN},
                 {"kind": "button", "id": "quit", "text": {"key": "menu.quit"},
                  "act": {"op": "quit"}},
             ]}],
