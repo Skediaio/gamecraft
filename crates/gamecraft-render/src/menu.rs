@@ -30,14 +30,17 @@
 //! person types into and an agent sets (2026-12-20).
 
 use crate::inventory::{
-    Area, ListWindow, text_at, text_right, text_right_cut, text_sentence, text_wrapped, title_at,
+    Area, ListWindow, MAX_CHARS, text_at, text_capped, text_right, text_right_cut, text_sentence,
+    text_wrapped, title_at,
 };
 use crate::panel::MIN_BESIDE;
 use crate::theme::Theme;
 use crate::ui::{Face, font_id};
 use egui::Color32;
 use gamecraft_project::Palette;
-use gamecraft_project::menu::{Element, ElementKind, MenuView, Setting, Target, Tone, rows_shown};
+use gamecraft_project::menu::{
+    Element, ElementKind, HelpPlace, MenuView, Setting, Target, Tone, rows_shown,
+};
 use gamecraft_project::menu_style::{Align, ButtonLook};
 use gamecraft_project::palette::{Chrome, Role};
 use std::sync::Arc;
@@ -53,6 +56,8 @@ pub trait Measure {
     fn lines(&self, text: &str, caps: f32, wrap_w: f32) -> usize;
     /// The height of one line of text at `caps`, as egui lays it out.
     fn line_height(&self, caps: f32) -> f32;
+    /// How wide `text` is on one line in the font of the titles, pixels.
+    fn title_width(&self, text: &str, caps: f32) -> f32;
 }
 
 /// [`Measure`] with the fonts of an egui context: the renderer's default ones, so a window
@@ -60,6 +65,20 @@ pub trait Measure {
 /// first frame). When pack fonts come, the renderer hands its own context.
 #[derive(Clone, PartialEq)]
 pub struct EguiMeasure(pub egui::Context);
+
+impl EguiMeasure {
+    /// The renderer's fonts with a pack's over them, the bytes of the body's and of the
+    /// titles' ([`crate::WorldRenderer::set_fonts`]): what a host without a picture measures a
+    /// menu with. A file that is no font leaves the engine's.
+    pub fn with_fonts(body: Option<&[u8]>, title: Option<&[u8]>) -> EguiMeasure {
+        let mut ui = crate::ui::Ui::new();
+        if body.is_some() {
+            ui.set_pack_fonts(body.map(|b| ("body", b)), title.map(|t| ("title", t)))
+                .ok();
+        }
+        EguiMeasure(ui.context())
+    }
+}
 
 impl Default for EguiMeasure {
     /// The renderer's fonts (egui's own, bound as the renderer binds them: the title family
@@ -94,6 +113,16 @@ impl Measure for egui::Painter {
             .max(1)
     }
 
+    fn title_width(&self, text: &str, caps: f32) -> f32 {
+        self.layout_no_wrap(
+            text.to_owned(),
+            font_id(Face::Title, caps),
+            Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+    }
+
     fn line_height(&self, caps: f32) -> f32 {
         self.layout_no_wrap("Ag".to_owned(), font(caps), Color32::PLACEHOLDER)
             .size()
@@ -117,6 +146,14 @@ impl Measure for EguiMeasure {
             .max(1)
     }
 
+    fn title_width(&self, text: &str, caps: f32) -> f32 {
+        let title = font_id(Face::Title, caps);
+        self.0
+            .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), title, Color32::PLACEHOLDER))
+            .size()
+            .x
+    }
+
     fn line_height(&self, caps: f32) -> f32 {
         self.0
             .fonts_mut(|f| f.layout_no_wrap("Ag".to_owned(), font(caps), Color32::PLACEHOLDER))
@@ -132,6 +169,8 @@ const ROW_OVER_CAPS: f32 = 1.9;
 /// 0.85 tall) and the gap before one, between a column's last row and the foot, and between
 /// the refusal line and the foot's buttons.
 const TITLE_BAND: f32 = 3.0;
+/// The title's words over the capitals.
+const TITLE_CAPS: f32 = 1.5;
 const HEADING_CAPS: f32 = 1.05;
 /// A heading's words (and the note beside them), over the capitals.
 const HEADING_NOTE: f32 = 0.7;
@@ -166,6 +205,27 @@ const SLIDER_ROW_OVER_CAPS: f32 = 1.35;
 /// and the value go on one line and the track on the next, across the column.
 const SLIDER_TWO_LINE_UNDER: f32 = 13.0;
 const SLIDER_TWO_LINE_OVER_CAPS: f32 = 2.2;
+/// A row with its value (a style's `value_rows`, 2026-12-23): the share of the row its name
+/// may take beside a slider's track, the room of the slider's value at the right in capitals,
+/// and the most lines a row's name and value take together.
+const VALUE_NAME: f32 = 0.5;
+const VALUE_ROOM: f32 = 4.8;
+const VALUE_LINES: usize = 8;
+/// The swatches of a palette at the right of its row, in capitals.
+const VALUE_SWATCHES: f32 = 1.5;
+/// The row of tabs under the title (2026-12-23), in capitals: the band it takes, a tab's
+/// height, the padding at each side of its words, the room of the arrow at each end when not
+/// all fit, and the line under the open one.
+const TAB_BAND: f32 = 2.7;
+const TAB_ROW: f32 = 2.1;
+const TAB_PAD: f32 = 0.8;
+const TAB_MORE: f32 = 1.8;
+const TAB_MARK: f32 = 0.16;
+/// The help over the foot (2026-12-23): its words over the capitals, the padding of its band
+/// in capitals, and the most lines it takes.
+const HELP_CAPS: f32 = 0.85;
+const HELP_PAD: f32 = 0.5;
+const HELP_LINES: usize = 4;
 /// The panel: its margins, as a share of the picture.
 const PANEL: [f32; 4] = [0.08, 0.06, 0.84, 0.88];
 /// A card's width over the picture's height (never wider than the panel's share of the
@@ -213,6 +273,13 @@ pub struct Placed {
     /// the rows it draws. An element left out (a list that gave way, a block past the scroll)
     /// is not among them.
     pub elements: Vec<PlacedElement>,
+    /// The tabs drawn, each its place in [`MenuView::tabs`], and the arrow at each end that
+    /// says there are more on that side; empty and `None` on a screen that is no tab.
+    pub tabs: Vec<PlacedTab>,
+    pub tabs_before: Option<Area>,
+    pub tabs_after: Option<Area>,
+    /// The band of the help over the foot (no height when the screen shows none there).
+    pub help: Area,
     /// The refusal line (no height when none is shown).
     pub refusal: Area,
     /// The bindings list: how many rows it has, the first drawn, how many fit.
@@ -225,6 +292,9 @@ pub struct Placed {
     /// of the bindings list (its rows past the ones that fit) and of each column that does
     /// not fit whole (its blocks); 0 when nothing scrolls.
     pub scroll_max: usize,
+    /// Whether a column of more than two pages moves by one block for each step of the scroll:
+    /// a longer step goes past some of its blocks.
+    pub blockwise: bool,
     /// The most lines a bindings row takes at this size, its label's and its keys' together:
     /// as many as fit the room of its list, so one row never fills the column nor crosses into
     /// the foot. Beyond them a label is cut on its last line with an ellipsis ([`label_cut`])
@@ -307,14 +377,37 @@ pub struct PlacedElement {
     pub rows: Vec<PlacedRow>,
 }
 
+/// A tab as it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedTab {
+    /// Its place in [`MenuView::tabs`].
+    pub index: usize,
+    pub area: Area,
+}
+
+/// What a point of the picture is on the row of tabs ([`Placed::tab_at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabHit {
+    /// A tab: its place in [`MenuView::tabs`].
+    Tab(usize),
+    /// The arrow that says there are more before: the tab before the open one.
+    Before,
+    /// The arrow at the other end: the next one.
+    After,
+}
+
 /// A row as it is drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedRow {
     pub id: String,
     pub area: Area,
     pub index: usize,
-    /// The words of a bindings row as they are drawn ([`RowText`]); empty for any other row.
+    /// The words of a bindings row, and of a row with its value ([`Element::name`]), as they
+    /// are drawn ([`RowText`]); empty for any other row.
     pub text: RowText,
+    /// Where the knob of a slider drawn as a row with its value travels, from silence to full;
+    /// `None`: a slider's own ([`slider_track`]), or no slider.
+    pub track: Option<(f32, f32)>,
 }
 
 /// What a point of the picture is on the menu: an element (its place in
@@ -344,6 +437,21 @@ impl Placed {
             })
     }
 
+    /// The tab a point of the picture is on, or the arrow that says there are more.
+    pub fn tab_at(&self, at: [f32; 2]) -> Option<TabHit> {
+        let on = |area: &Option<Area>| area.is_some_and(|a| a.contains(at));
+        if on(&self.tabs_before) {
+            return Some(TabHit::Before);
+        }
+        if on(&self.tabs_after) {
+            return Some(TabHit::After);
+        }
+        self.tabs
+            .iter()
+            .find(|t| t.area.contains(at))
+            .map(|t| TabHit::Tab(t.index))
+    }
+
     /// The element with the id, when it is drawn.
     pub fn element(&self, id: &str) -> Option<&PlacedElement> {
         self.elements.iter().find(|e| e.id == id)
@@ -365,15 +473,18 @@ impl Placed {
     /// `None` off its row or when the slider is not drawn. The window asks the menu for it as
     /// the pointer moves on the row.
     pub fn slider_volume(&self, bus: &str, at: [f32; 2]) -> Option<f64> {
-        let placed = self
+        // A slider's row is named by its bus, whatever the id of its item.
+        let row = self
             .elements
             .iter()
-            .find(|e| e.kind == ElementKind::Slider && e.id == bus)?;
-        let area = &placed.rows.first()?.area;
+            .filter(|e| e.kind == ElementKind::Slider)
+            .filter_map(|e| e.rows.first())
+            .find(|row| row.id == bus)?;
+        let area = &row.area;
         if !area.contains(at) {
             return None;
         }
-        let (x0, x1) = slider_track(area, self.caps);
+        let (x0, x1) = row.track.unwrap_or_else(|| slider_track(area, self.caps));
         let u = ((at[0] - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
         Some(f64::from(if u.is_finite() { u } else { 0.0 }))
     }
@@ -476,8 +587,10 @@ fn cut_that_fits(text: &str, fits: &dyn Fn(&str) -> bool) -> String {
 
 /// The keys over lines within `wrap_w` pixels, as many as fit a line, in their order: a
 /// line but the last ends with ` /`, as the list goes on below it, and a key's name is never
-/// split. A key wider than its line is shrunk to stay whole, down to [`KEYS_SHRINK_MIN`] of
-/// the capitals; one still wider is cut between characters, with an ellipsis. At most
+/// split. A key of several words wider than its line, even shrunk, goes on at a word on the
+/// next one (2026-12-23), its line without the separator. Another key wider than its line is
+/// shrunk to stay whole, down to [`KEYS_SHRINK_MIN`] of the capitals; one still wider is cut
+/// between characters, with an ellipsis. At most
 /// `max_lines` lines: the keys beyond them are left out, and the last line says so with an
 /// ellipsis after its separator.
 pub fn keys_lines(
@@ -496,34 +609,52 @@ pub fn keys_lines(
         }
         words
     };
-    let mut lines: Vec<Vec<&str>> = Vec::new();
+    // The lines, each with whether it ends with a whole key.
+    let mut lines: Vec<(Vec<&str>, bool)> = Vec::new();
     let mut line: Vec<&str> = Vec::new();
     for (i, key) in keys.iter().enumerate() {
-        if line.is_empty() {
-            line.push(key.as_str());
-            continue;
+        let more = i + 1 < keys.len();
+        if !line.is_empty() {
+            let mut with_it = line.clone();
+            with_it.push(key.as_str());
+            if measure.width(&words_of(&with_it, more), caps) <= wrap_w {
+                line = with_it;
+                continue;
+            }
+            lines.push((std::mem::take(&mut line), true));
         }
-        let mut with_it = line.clone();
-        with_it.push(key.as_str());
-        if measure.width(&words_of(&with_it, i + 1 < keys.len()), caps) <= wrap_w {
-            line = with_it;
-        } else {
-            lines.push(std::mem::take(&mut line));
-            line.push(key.as_str());
+        let mut rest = key.as_str();
+        while fit_size(measure, &words_of(&[rest], more), caps, wrap_w).is_none() {
+            // The most words that fit, at least one.
+            let fitting = |at: &usize| {
+                rest.get(..*at)
+                    .is_some_and(|words| measure.width(words, caps) <= wrap_w)
+            };
+            let breaks: Vec<usize> = rest.match_indices(' ').map(|(at, _)| at).collect();
+            let at = breaks.iter().rev().copied().find(fitting);
+            let Some((words, after)) = at
+                .or(breaks.first().copied())
+                .and_then(|at| rest.split_at_checked(at))
+            else {
+                break;
+            };
+            lines.push((vec![words], false));
+            rest = after.trim_start();
         }
+        line.push(rest);
     }
     if !line.is_empty() || lines.is_empty() {
-        lines.push(line);
+        lines.push((line, true));
     }
     let cut = lines.len() > max_lines;
     if cut {
         lines.truncate(max_lines);
     }
     let mut out: Vec<KeysLine> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
+    for (i, (line, whole)) in lines.iter().enumerate() {
         let last = i + 1 == lines.len();
         let joined = line.join(" / ");
-        let mut words = if last {
+        let mut words = if last || !whole {
             joined.clone()
         } else {
             format!("{joined} /")
@@ -657,6 +788,72 @@ pub fn text_row(measure: &dyn Measure, text: &str, w: f32, caps: f32) -> RowText
     }
 }
 
+/// The room at the right of a value row that is not its words' (a palette's swatches).
+fn value_extra(e: &Element, caps: f32) -> f32 {
+    if e.setting == Some(Setting::Palette) {
+        caps * VALUE_SWATCHES
+    } else {
+        0.0
+    }
+}
+
+/// The words of a row with its value ([`Element::name`]) in a column `w` pixels wide, and
+/// for a slider where its track is from the row's left edge: the name at the left and the
+/// value at the right on one line where they fit, else the name over more lines and the value
+/// under it, as a row of the controls does ([`row_text`]). A slider keeps the right half for
+/// its track and its value; a name that does not go beside them has them under it.
+fn value_row(
+    measure: &dyn Measure,
+    view: &MenuView,
+    e: &Element,
+    w: f32,
+    caps: f32,
+) -> (RowText, Option<(f32, f32)>) {
+    let name = e.name.as_deref().unwrap_or_default();
+    if e.kind != ElementKind::Slider {
+        let row = gamecraft_project::menu::ElementRow {
+            text: name.to_string(),
+            keys: vec![e.text.clone()],
+            ..Default::default()
+        };
+        let w = w - value_extra(e, caps);
+        return (
+            row_text(measure, view, &row, false, w, caps, VALUE_LINES),
+            None,
+        );
+    }
+    let pad = caps * ROW_PAD;
+    let end = (w - caps * VALUE_ROOM).max(pad);
+    let beside = (w * VALUE_NAME - pad - caps * KEYS_GAP).max(0.0);
+    let widest = name
+        .split_whitespace()
+        .map(|word| measure.width(word, caps))
+        .fold(0.0, f32::max);
+    let lines = measure.lines(name, caps, beside);
+    if widest <= beside && lines <= 2 {
+        let words = RowText {
+            label: name.to_string(),
+            label_lines: lines,
+            keys: Vec::new(),
+            one_line: lines == 1,
+        };
+        return (words, Some((w * VALUE_NAME, end.max(w * VALUE_NAME))));
+    }
+    let inner = (w - pad * 2.0).max(0.0);
+    let label = label_cut(measure, name, caps, inner, VALUE_LINES - 1);
+    let words = RowText {
+        label_lines: measure.lines(&label, caps, inner).clamp(1, VALUE_LINES - 1),
+        label,
+        // The line of the track and the value.
+        keys: vec![KeysLine {
+            text: String::new(),
+            size: 1.0,
+        }],
+        one_line: false,
+    };
+    (words, Some((pad, end)))
+}
+
 /// How wide a `text` item's words may be in a column `w` pixels wide.
 fn text_room(w: f32, caps: f32) -> f32 {
     (w - caps * TEXT_PAD).max(0.0)
@@ -784,7 +981,8 @@ struct ItemBox<'a> {
 /// top when it fits, its lists giving way first as they always did. When even that does not
 /// fit, its items are **blocks** and the menu's `scroll` moves them: from the top while it is
 /// 0, else by the scroll up to the first block from which all the rest fit, so its last
-/// block is reached at every size; a column with a list scrolls as one without
+/// block is reached at every size (a column of more than two pages block by block, so none
+/// between is passed: [`Placed::blockwise`]); a column with a list scrolls as one without
 /// ([`Placed::scroll_max`] says how far the scroll goes). A block starts at the first item
 /// and at each item with a heading (a heading stays over what it names, up to the next
 /// heading). A block too tall for the column even alone has its items drawn one by one as
@@ -806,6 +1004,10 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
             panel: Area::default(),
             columns: Vec::new(),
             elements: Vec::new(),
+            tabs: Vec::new(),
+            tabs_before: None,
+            tabs_after: None,
+            help: Area::default(),
             refusal: Area::default(),
             list: ListWindow {
                 first: 0,
@@ -818,6 +1020,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 fits: 0,
             },
             scroll_max: 0,
+            blockwise: false,
             row_lines: 0,
             foot_top: 0.0,
             problems: Vec::new(),
@@ -831,7 +1034,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
         // fit even the tall panel keeps that panel's height: a card never cuts to be short.
         let caps = placed.caps;
         let full = placed.panel;
-        let lists_top = full.y + caps * TITLE_BAND;
+        let lists_top = full.y + caps * head_band(view);
         let mut shown_to = lists_top;
         for element in &placed.elements {
             if element.column.is_none() {
@@ -856,6 +1059,74 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
         placed = place_in(view, size, theme, measure, card);
     }
     placed
+}
+
+/// What is over the columns, in capitals: the title's band, and the tabs' on a screen that is
+/// one.
+fn head_band(view: &MenuView) -> f32 {
+    if view.tabs.is_empty() {
+        TITLE_BAND
+    } else {
+        TITLE_BAND + TAB_BAND
+    }
+}
+
+/// The row of tabs in `room`: every tab as wide as its words, from the left. When they do not
+/// all fit, an arrow at each end that has more, and between them the tabs round the open one:
+/// it and the next one where there is room, and as many before it as fit. The tabs drawn, the
+/// arrows, and the words that are wider than the row even alone.
+fn place_tabs(
+    view: &MenuView,
+    room: Area,
+    caps: f32,
+    measure: &dyn Measure,
+) -> (Vec<PlacedTab>, [Option<Area>; 2], Option<String>) {
+    let widths: Vec<f32> = view
+        .tabs
+        .iter()
+        .map(|t| measure.width(&t.text, caps) + caps * TAB_PAD * 2.0)
+        .collect();
+    let n = widths.len();
+    let width_of = |from: usize, to: usize| -> f32 {
+        widths.get(from..to).unwrap_or_default().iter().sum::<f32>()
+    };
+    let all = width_of(0, n) <= room.w;
+    let more = if all { 0.0 } else { caps * TAB_MORE };
+    let inner = (room.w - more * 2.0).max(0.0);
+    let open = view.tabs.iter().position(|t| t.open).unwrap_or(0);
+    let (mut first, mut last) = (0, n);
+    if !all {
+        let shown_to = (open + 2).min(n);
+        while first < open && width_of(first, shown_to) > inner {
+            first += 1;
+        }
+        last = first + 1;
+        while last < n && width_of(first, last + 1) <= inner {
+            last += 1;
+        }
+    }
+    let mut x = room.x + more;
+    let mut tabs = Vec::new();
+    for index in first..last {
+        let w = widths.get(index).copied().unwrap_or(0.0).min(inner);
+        tabs.push(PlacedTab {
+            index,
+            area: Area { x, w, ..room },
+        });
+        x += w;
+    }
+    let before = (first > 0).then_some(Area { w: more, ..room });
+    let after = (last < n).then_some(Area {
+        x: room.x + room.w - more,
+        w: more,
+        ..room
+    });
+    let wide = widths
+        .get(open)
+        .filter(|w| **w > inner + 0.01)
+        .and(view.tabs.get(open))
+        .map(|t| t.text.clone());
+    (tabs, [before, after], wide)
 }
 
 /// The panel of a screen on a picture of `size` pixels: the standard one ([`PANEL`]); a
@@ -979,7 +1250,80 @@ fn place_in(
         }
     };
     let foot_top = (if refusal_shown { refusal.y } else { bottom }) - caps * BOTTOM_MARGIN;
-    let lists_top = py + caps * TITLE_BAND;
+    // The help over the foot: a band as tall as the longest help of the screen, so the rows
+    // stay where they are from one to the next.
+    let mut problems = Vec::new();
+    let mut help = Area {
+        y: foot_top,
+        h: 0.0,
+        ..across
+    };
+    if view
+        .help
+        .as_ref()
+        .is_some_and(|h| h.place == HelpPlace::Foot)
+    {
+        let words_w = across.w - caps * HELP_PAD * 2.0;
+        let mut lines = 0;
+        for e in view.columns.iter().flatten().chain(&view.foot) {
+            let Some(words) = e.help.as_deref().filter(|w| !w.is_empty()) else {
+                continue;
+            };
+            let takes = measure.lines(words, caps * HELP_CAPS, words_w);
+            if takes > HELP_LINES {
+                problems.push(format!(
+                    "menu {}, screen {}, item {:?}: its help takes {takes} lines over the foot \
+                     at text size {percent} %, and {HELP_LINES} are shown; shorten it, or give \
+                     the screen \"help\": {{\"column\": 0}}",
+                    view.menu, view.screen, e.id
+                ));
+            }
+            lines = lines.max(takes.min(HELP_LINES));
+        }
+        if lines > 0 {
+            let h = lines as f32 * measure.line_height(caps * HELP_CAPS) + caps * HELP_PAD * 2.0;
+            help = Area {
+                y: foot_top - h,
+                h,
+                ..across
+            };
+        }
+    }
+    let foot_top = if help.h > 0.0 {
+        help.y - caps * BOTTOM_MARGIN
+    } else {
+        foot_top
+    };
+    let title_caps = caps * view.style.title_size.map_or(TITLE_CAPS, |t| t as f32);
+    let title_w = measure.title_width(&view.title, title_caps);
+    // The room its painter cuts it at.
+    let title_room = pw;
+    if title_w > title_room || view.title.chars().count() > MAX_CHARS {
+        problems.push(format!(
+            "menu {}, screen {}: the title {:?} is wider than the panel ({title_w:.0} px in \
+             {title_room:.0} px) at text size {percent} %; it is cut with \"...\"; shorten the \
+             title, make the style's title_size smaller, or widen the panel",
+            view.menu, view.screen, view.title
+        ));
+    }
+    let (tabs, [tabs_before, tabs_after], wide_tab) = if view.tabs.is_empty() {
+        (Vec::new(), [None, None], None)
+    } else {
+        let room = Area {
+            y: py + caps * TITLE_BAND,
+            h: caps * TAB_ROW,
+            ..across
+        };
+        place_tabs(view, room, caps, measure)
+    };
+    if let Some(words) = wide_tab {
+        problems.push(format!(
+            "menu {}, screen {}: the words of its tab {words:?} are wider than the row of tabs at \
+             text size {percent} %; they are cut with \"...\"; give the screen a shorter `tab`",
+            view.menu, view.screen
+        ));
+    }
+    let lists_top = py + caps * head_band(view);
     let avail = foot_top - lists_top;
     // The rows the column has left above the foot, less the heights of its other items.
     let room = |fixed: f32| (((avail - fixed) / row_h) + 0.001).floor().max(0.0) as usize;
@@ -996,8 +1340,8 @@ fn place_in(
         fits: 0,
     };
     let mut scroll_max = 0usize;
+    let mut blockwise = false;
     let mut row_lines = 0usize;
-    let mut problems = Vec::new();
     for (c, (col, elems)) in columns.iter().zip(view.columns.iter()).enumerate() {
         if elems.is_empty() {
             continue;
@@ -1015,6 +1359,14 @@ fn place_in(
         let button_row =
             |text: &str| text_row(measure, text, col.w - caps * (BUTTON_PAD - TEXT_PAD), caps);
         let height_of = |e: &Element| match e.kind {
+            // No taller than the column, so that it is there at every text size.
+            ElementKind::Image => (caps * e.height.unwrap_or_default() as f32).clamp(
+                row_h,
+                (foot_top - lists_top - caps * HEADING_CAPS * 2.0).max(row_h),
+            ),
+            _ if e.name.is_some() => value_row(measure, view, e, col.w, caps)
+                .0
+                .height(measure, caps),
             ElementKind::Slider => slider_h,
             ElementKind::Text => text_row(measure, &text_of(e), col.w, caps).height(measure, caps),
             ElementKind::Button => button_row(&e.text).height(measure, caps),
@@ -1025,7 +1377,9 @@ fn place_in(
         // its rows, its list's least rows, and what it keeps.
         let mut items: Vec<ItemBox> = Vec::new();
         for (i, e) in elems.iter().enumerate() {
-            let text = if e.kind == ElementKind::Text {
+            let text = if e.name.is_some() {
+                Some(value_row(measure, view, e, col.w, caps).0)
+            } else if e.kind == ElementKind::Text {
                 Some(text_row(measure, &text_of(e), col.w, caps))
             } else {
                 None
@@ -1068,14 +1422,26 @@ fn place_in(
         }
         // A text item's word wider than its column runs on past the edge (egui breaks
         // nowhere): said here, once for the column whatever is drawn.
-        let words_room = text_room(col.w, caps);
         for it in &items {
-            if it.e.kind != ElementKind::Text {
+            let words_room = if it.e.name.is_some() {
+                (col.w - value_extra(it.e, caps) - caps * ROW_PAD * 2.0).max(0.0)
+            } else if it.e.kind == ElementKind::Text {
+                text_room(col.w, caps)
+            } else {
                 continue;
-            }
+            };
             let Some(words) = it.texts.first() else {
                 continue;
             };
+            if words.keys.iter().any(|k| k.text.ends_with('\u{2026}'))
+                && !it.e.text.ends_with('\u{2026}')
+            {
+                problems.push(format!(
+                    "menu {}, screen {}, item {:?}: its value {:?} is wider than its column at \
+                     text size {percent} %; it is cut with \"...\"; widen the column",
+                    view.menu, view.screen, it.e.id, it.e.text
+                ));
+            }
             for word in words.label.split_whitespace() {
                 let wide = measure.width(word, caps);
                 if wide > words_room + 0.01 {
@@ -1096,7 +1462,7 @@ fn place_in(
         let mut block_of = vec![0usize; items.len()];
         let mut starts: Vec<usize> = Vec::new();
         for (i, it) in items.iter().enumerate() {
-            if i == 0 || it.e.heading.is_some() {
+            if i == 0 || it.e.heading.is_some() || it.e.name.is_some() {
                 starts.push(i);
             }
             if let Some(b) = block_of.get_mut(i) {
@@ -1107,7 +1473,6 @@ fn place_in(
         // Whether everything fits from the top, its lists giving way first as they do when
         // all is drawn: a list that would get fewer rows than its `min_rows` gives way
         // (the bindings never do), and what is kept takes its heading and its least rows.
-        let mut gave_way = vec![false; items.len()];
         let later_least = |items: &[ItemBox], kept: &[bool]| -> Vec<usize> {
             // What the lists after each item need at least, with the lists `kept` only.
             let mut later = 0usize;
@@ -1123,31 +1488,38 @@ fn place_in(
             out
         };
         let all_kept = vec![true; items.len()];
-        let later_min = later_least(&items, &all_kept);
-        let fixed_all: f32 = items.iter().map(|it| it.gap + it.fixed).sum();
-        let mut left = room(fixed_all);
-        for (i, it) in items.iter().enumerate() {
-            if !it.e.is_list() {
-                continue;
-            }
-            if it.e.rows.is_empty()
-                || (left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) < it.min
-                    && it.e.kind != ElementKind::Bindings)
-            {
-                if let Some(g) = gave_way.get_mut(i) {
-                    *g = true;
+        // The rows that were left for each list that gives way when the column is drawn from
+        // the item `from` on, with no gap before it; `None`: it is kept.
+        let gives_way = |items: &[ItemBox], from: usize| -> Vec<Option<usize>> {
+            let later_min = later_least(items, &all_kept);
+            let drawn = || items.iter().enumerate().skip(from);
+            let fixed: f32 = drawn()
+                .map(|(i, it)| it.fixed + if i == from { 0.0 } else { it.gap })
+                .sum();
+            let mut left = room(fixed);
+            let mut out = vec![None; items.len()];
+            for (i, it) in drawn().filter(|(_, it)| it.e.is_list()) {
+                if it.e.rows.is_empty()
+                    || (left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) < it.min
+                        && it.e.kind != ElementKind::Bindings)
+                {
+                    if let Some(o) = out.get_mut(i) {
+                        *o = Some(left);
+                    }
+                } else {
+                    left = left.saturating_sub(it.min);
                 }
-            } else {
-                left = left.saturating_sub(it.min);
             }
-        }
+            out
+        };
+        let gave_way = gives_way(&items, 0);
         // What each item takes at its least once the lists gave way: a list keeps its
         // heading and its least rows (a row of the bindings).
         let least = |items: &[ItemBox], i: usize| -> f32 {
             let Some(it) = items.get(i).or_else(|| items.first()) else {
                 return 0.0;
             };
-            if !it.e.is_list() || gave_way.get(i).copied().unwrap_or(false) {
+            if !it.e.is_list() || gave_way.get(i).copied().flatten().is_some() {
                 it.fixed
             } else if it.e.kind == ElementKind::Bindings {
                 it.fixed + row_h
@@ -1183,15 +1555,6 @@ fn place_in(
         let end = (0..total)
             .find(|&b| fits_from(&items, b))
             .unwrap_or(total.saturating_sub(1));
-        let first = if !over || view.scroll == 0 {
-            0
-        } else {
-            let from = (view.scroll as usize).min(total.saturating_sub(1));
-            (from..total)
-                .chain((0..from).rev())
-                .find(|&b| fits_from(&items, b))
-                .unwrap_or(total.saturating_sub(1))
-        };
         // How many blocks fit from the top: past that the scroll moves the column (its
         // last block is reached with one notch, whatever the scroll then is).
         let mut fits_top = 0;
@@ -1208,6 +1571,18 @@ fn place_in(
             used += gap + block_height(&items, b);
             fits_top += 1;
         }
+        // A column of more than two pages goes block by block, since a jump to its end would
+        // pass the blocks between that and what the top shows (its first block, at least).
+        let by_block = over && end > fits_top.max(1);
+        blockwise |= by_block;
+        let from = (view.scroll as usize).min(total.saturating_sub(1));
+        let first = if !over || from == 0 {
+            0
+        } else if by_block {
+            from
+        } else {
+            from.max(end)
+        };
         if over {
             scroll_max = scroll_max.max(total.saturating_sub(1));
         }
@@ -1226,30 +1601,29 @@ fn place_in(
         if let Some(it) = shown.first().and_then(|i| items.get_mut(*i)) {
             it.gap = 0.0;
         }
-        for it in &mut items {
-            it.dropped = false;
+        let dropped = gives_way(&items, starts.get(first).copied().unwrap_or(0));
+        for (it, left) in items.iter_mut().zip(&dropped) {
+            it.dropped = left.is_some();
         }
-        let later_min = later_least(&items, &all_kept);
-        let fixed_all: f32 = shown
-            .iter()
-            .filter_map(|i| items.get(*i))
-            .map(|it| it.gap + it.fixed)
-            .sum();
-        let mut left = room(fixed_all);
-        for &i in &shown {
-            let Some(it) = items.get_mut(i) else {
+        for (i, it) in items.iter().enumerate() {
+            let Some(left) = dropped.get(i).copied().flatten() else {
                 continue;
             };
-            if !it.e.is_list() {
-                continue;
-            }
-            if it.e.rows.is_empty()
-                || (left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) < it.min
-                    && it.e.kind != ElementKind::Bindings)
-            {
-                it.dropped = true;
-            } else {
-                left = left.saturating_sub(it.min);
+            // One that is drawn once the column's scroll has its block at the top is no
+            // fault, as a line below the foot is none.
+            let block = block_of.get(i).copied().unwrap_or(0);
+            let is_reached = over
+                && (block >= end || by_block && block > 0)
+                && gives_way(&items, starts.get(block).copied().unwrap_or(0))
+                    .get(i)
+                    .is_some_and(Option::is_none);
+            if !it.e.rows.is_empty() && !is_reached {
+                problems.push(format!(
+                    "menu {}, screen {}, item {:?}: the list needs {} rows (its min_rows) and \
+                     its column has room for {left} at text size {percent} %; it is not drawn; \
+                     lower its min_rows, or give the column more room",
+                    view.menu, view.screen, it.e.id, it.min
+                ));
             }
         }
         let mut kept = vec![false; items.len()];
@@ -1265,8 +1639,11 @@ fn place_in(
             .filter(|it| !it.dropped)
             .map(|it| it.gap + it.fixed)
             .sum();
-        let mut left = room(fixed_kept);
+        // What the lists take so far, in pixels: a list of controls has rows of any height,
+        // and fills what is left to the pixel.
+        let mut taken = 0.0f32;
         for &i in &shown {
+            let left = room(fixed_kept + taken);
             let Some(it) = items.get_mut(i) else {
                 continue;
             };
@@ -1284,8 +1661,8 @@ fn place_in(
                 // row's room), from the menu's scroll; with rows, they never go without one.
                 // A row takes as many lines as fit the list's room, its label and its keys
                 // together: so the tallest row never crosses into the foot.
-                let budget =
-                    left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) as f32 * row_h;
+                let later = later_min.get(i).copied().unwrap_or(0) as f32 * row_h;
+                let budget = (avail - fixed_kept - taken - later).max(0.0);
                 let max_lines =
                     (((budget - row_h) / measure.line_height(caps)).floor() as usize + 1).max(1);
                 row_lines = max_lines;
@@ -1310,11 +1687,10 @@ fn place_in(
                     fit_rows(&it.heights, view.scroll as usize, budget.max(row_h));
                 it.first = first_row;
                 it.count = count.max(usize::from(!e.rows.is_empty()));
-                let used = used.max(row_h * it.count as f32);
-                left = left.saturating_sub((used / row_h).ceil() as usize);
+                taken += used.max(row_h * it.count as f32);
             } else {
                 it.count = want;
-                left = left.saturating_sub(it.count);
+                taken += it.count as f32 * row_h;
             }
         }
         // What a text item says when it does not fit the room it was reached with: the lines
@@ -1398,6 +1774,13 @@ fn place_in(
                     area,
                     index,
                     text: it.texts.get(index).cloned().unwrap_or_default(),
+                    track: if e.name.is_some() {
+                        value_row(measure, view, e, col.w, caps)
+                            .1
+                            .map(|(from, to)| (col.x + from, col.x + to))
+                    } else {
+                        None
+                    },
                 });
             }
             PlacedElement {
@@ -1596,6 +1979,7 @@ fn place_in(
                 area: foot_row(i),
                 index: 0,
                 text: RowText::default(),
+                track: None,
             }],
         });
     }
@@ -1605,10 +1989,15 @@ fn place_in(
         panel,
         columns,
         elements,
+        tabs,
+        tabs_before,
+        tabs_after,
+        help,
         refusal,
         list,
         blocks,
         scroll_max,
+        blockwise,
         row_lines,
         foot_top,
         problems,
@@ -1637,19 +2026,20 @@ fn color32([r, g, b, a]: [f64; 4]) -> Color32 {
 fn slider(
     painter: &egui::Painter,
     area: &Area,
-    label: &str,
-    volume: f64,
+    element: &Element,
     caps: f32,
     inks: (Color32, Color32, Color32),
 ) {
     let (text, dim, highlight) = inks;
+    let label = element.text.as_str();
+    let volume = element.value.unwrap_or(1.0);
     let volume = if volume.is_finite() {
         volume.clamp(0.0, 1.0) as f32
     } else {
         0.0
     };
     let (x0, x1) = slider_track(area, caps);
-    let percent = format!("{}%", (f64::from(volume) * 100.0).round() as u32);
+    let shown = slider_value(element.shown.as_deref(), volume);
     // The line the track is on, and the one the words are on.
     let (words_y, track_y, words_right) = if two_line(area, caps) {
         (
@@ -1676,47 +2066,74 @@ fn slider(
             caps * (SLIDER_LABEL - 0.7)
         },
     );
-    text_right(painter, &percent, (words_right, words_y), caps * 0.8, dim);
-    let thickness = caps * 0.14;
-    let track = |from: f32, to: f32, color: Color32| {
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(from, track_y - thickness),
-                egui::pos2(to, track_y + thickness),
-            ),
-            thickness,
-            color,
-        );
-    };
-    track(x0, x1, dim.gamma_multiply(0.5));
-    let knob = x0 + (x1 - x0) * volume;
-    if volume > 0.0 {
-        track(x0, knob, highlight);
-    }
-    painter.circle(
-        egui::pos2(knob, track_y),
-        caps * 0.38,
-        highlight,
-        egui::Stroke::new(1.0, highlight.gamma_multiply(0.7)),
-    );
+    text_right(painter, &shown, (words_right, words_y), caps * 0.8, dim);
+    track(painter, (x0, x1), track_y, volume, caps, (dim, highlight));
+}
+
+/// The value beside a slider: its own words, else its share of the way in percent.
+fn slider_value(shown: Option<&str>, share: f32) -> String {
+    shown.map_or_else(
+        || format!("{}%", (f64::from(share) * 100.0).round() as u32),
+        str::to_string,
+    )
 }
 
 /// The pack's images a menu's screen draws, each once: the marks of its scores (the lit one
 /// and the dark one of each), for the host to hand over before [`paint`], as the HUD's icons
 /// are handed over.
 pub fn images(view: &MenuView) -> Vec<String> {
-    // The style's backdrop and panel images (2026-12-22), then the marks of a score.
-    let mut out = view.style.images();
-    for element in view.columns.iter().flatten().chain(&view.foot) {
-        if let Some(paths) = &element.images {
-            for path in paths {
-                if !out.contains(path) {
-                    out.push(path.clone());
-                }
+    view.images()
+}
+
+/// What does not fit on a picture of `size` of the menus in `views` at the text size
+/// `ui_scale`, as sentences, each once ([`Placed::problems`]): what `menu.check` adds without
+/// drawing anything. A line that is below the foot of a column that scrolls is no fault of a
+/// menu and is left out: a picture says it of what it shows.
+pub fn fit_problems(
+    views: &[MenuView],
+    size: [f32; 2],
+    ui_scale: f64,
+    measure: &dyn Measure,
+) -> Vec<String> {
+    let theme = Theme::new(Palette::Default, ui_scale);
+    let mut out: Vec<String> = Vec::new();
+    for view in views {
+        for problem in place(view, size, &theme, measure).problems {
+            if !out.contains(&problem) && !problem.contains("scroll for what is below") {
+                out.push(problem);
             }
         }
     }
     out
+}
+
+/// The whole of an image, as egui names a part of a texture.
+const WHOLE_IMAGE: egui::Rect = egui::Rect {
+    min: egui::Pos2::ZERO,
+    max: egui::Pos2::new(1.0, 1.0),
+};
+
+/// The part of an image of `image` pixels, from 0 to 1 each way, that covers a place of
+/// `place` pixels at the image's own proportions: as much is cut off at one side as at the
+/// other.
+pub fn covering(place: [f32; 2], image: [f32; 2]) -> egui::Rect {
+    let scale = (place[0] / image[0]).max(place[1] / image[1]);
+    let half = |place: f32, image: f32| (place / (image * scale) * 0.5).clamp(0.0, 0.5);
+    let (x, y) = (half(place[0], image[0]), half(place[1], image[1]));
+    if !(x > 0.0 && y > 0.0) {
+        return WHOLE_IMAGE;
+    }
+    egui::Rect::from_min_max(egui::pos2(0.5 - x, 0.5 - y), egui::pos2(0.5 + x, 0.5 + y))
+}
+
+/// Where an image of `image` pixels lies whole in `place`, centred, at its own proportions.
+fn fitted(place: &Area, image: [f32; 2]) -> egui::Rect {
+    let scale = (place.w / image[0]).min(place.h / image[1]);
+    let [x, y] = place.centre();
+    egui::Rect::from_center_size(
+        egui::pos2(x, y),
+        egui::vec2(image[0] * scale, image[1] * scale),
+    )
 }
 
 /// The pack's images a picture hands [`paint`]: by path, the egui texture and the image's
@@ -1758,6 +2175,9 @@ pub fn paint(
         && let Some(notice) = &view.notice
     {
         toast(painter, view, notice, size, theme);
+    }
+    if let Some(words) = &view.file_problem {
+        file_problem(painter, words, size);
     }
     problems
 }
@@ -1836,7 +2256,13 @@ fn toast(
         w,
         h,
     };
-    painter.rect_filled(area.rect(), h * 0.5, inks.panel);
+    // Its own fill, opaque, for it lies over the picture and the menu.
+    let fill = view
+        .style
+        .opaque_panel(view.style.notice_panel)
+        .filter(|_| theme.palette != Palette::HighContrast)
+        .map_or(color32(theme.panel()), color32);
+    painter.rect_filled(area.rect(), h * 0.5, fill);
     let ink = if notice.ok { inks.success } else { inks.error };
     painter.rect_stroke(
         area.rect(),
@@ -1854,6 +2280,184 @@ fn toast(
     );
 }
 
+/// What is wrong with a menu file that was read again (`file_problem`), across the bottom of
+/// the picture over everything, whole: it is what its writer waits for.
+fn file_problem(painter: &egui::Painter, words: &str, size: [f32; 2]) {
+    let caps = CAPS * size[1];
+    let line = painter.line_height(caps);
+    let room = size[0] * 0.9;
+    let lines = painter.lines(words, caps, room - caps * 2.0);
+    let h = lines as f32 * line + caps;
+    let area = Area {
+        x: (size[0] - room) * 0.5,
+        y: size[1] - h - caps,
+        w: room,
+        h,
+    };
+    let error = Color32::from_rgb(REFUSAL[0], REFUSAL[1], REFUSAL[2]);
+    painter.rect_filled(area.rect(), caps * 0.3, Color32::from_rgb(16, 16, 16));
+    painter.rect_stroke(
+        area.rect(),
+        caps * 0.3,
+        egui::Stroke::new(1.5, error),
+        egui::StrokeKind::Inside,
+    );
+    text_wrapped(
+        painter,
+        words,
+        (area.x + caps, area.y + caps * 0.5),
+        caps,
+        Color32::WHITE,
+        area.w - caps * 2.0,
+        area.h,
+    );
+}
+
+/// The ink of a row's words in its look: a disabled one's, the look's for a row under the
+/// pointer (`text_hover`) or selected (`text_selected`) where it gives one, else its own at
+/// rest; `base` for a look that gives none, `dim` for a disabled row's.
+fn words_ink(look: &ButtonLook, st: RowState, base: Color32, dim: Color32) -> Color32 {
+    if st.disabled {
+        return look.text_disabled.map_or(dim, color32);
+    }
+    let state = if st.hover {
+        look.text_hover
+    } else if st.selected {
+        look.text_selected
+    } else {
+        None
+    };
+    state.or(look.text).map_or(base, color32)
+}
+
+/// What a palette makes of friend and foe, a square each from `x` on.
+fn swatches(
+    painter: &egui::Painter,
+    settings: &gamecraft_project::menu::SettingsView,
+    (mut x, mid): (f32, f32),
+    side: f32,
+) {
+    let palette = Palette::parse(&settings.palette).unwrap_or_default();
+    let colors = palette.colors();
+    for role in SWATCH_ROLES {
+        let [r, g, b, _] = colors.role(role, 1.0);
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(x, mid - side * 0.5), egui::vec2(side, side)),
+            side * 0.2,
+            color32([r, g, b, 1.0]),
+        );
+        x += side * 1.1;
+    }
+}
+
+/// The words of a row with its value as [`value_row`] laid them out: the name from the left,
+/// the value to the right (none while the row's dots are there), a slider's track and knob
+/// before it.
+fn value_words(
+    painter: &egui::Painter,
+    element: &Element,
+    row: &PlacedRow,
+    caps: f32,
+    st: RowState,
+    (ink, accent): (Color32, Color32),
+) {
+    let area = &row.area;
+    let words = &row.text;
+    let row_h = caps * ROW_OVER_CAPS;
+    let pad = caps * ROW_PAD;
+    let line_h = painter.line_height(caps);
+    let inner = area.w - pad * 2.0;
+    // The words' lines are in the middle of a row that is one line taller than they are, or
+    // from its top when the value has a line of its own.
+    let top = if words.keys.is_empty() || words.one_line {
+        area.y + (area.h - words.label_lines as f32 * line_h) * 0.5
+    } else {
+        area.y + (row_h - line_h) * 0.25
+    };
+    let name_w = match row.track {
+        Some((from, _)) if words.keys.is_empty() => from - area.x - pad,
+        _ => inner,
+    };
+    text_wrapped(
+        painter,
+        &words.label,
+        (area.x + pad, top),
+        caps,
+        ink,
+        name_w,
+        area.h,
+    );
+    // The line of the value: the row's middle, or its last line's.
+    let mid = if words.keys.is_empty() || words.one_line {
+        area.centre()[1]
+    } else {
+        area.y + area.h - row_h * 0.5
+    };
+    let right = area.x + area.w - pad;
+    if let Some((x0, x1)) = row.track {
+        let volume = element
+            .value
+            .filter(|v| v.is_finite())
+            .map_or(1.0, |v| v.clamp(0.0, 1.0)) as f32;
+        if !st.busy {
+            let shown = slider_value(element.shown.as_deref(), volume);
+            text_right(painter, &shown, (right, mid), caps * 0.9, ink);
+        }
+        track(painter, (x0, x1), mid, volume, caps, (ink, accent));
+        return;
+    }
+    if st.busy {
+        return;
+    }
+    let right = right - value_extra(element, caps);
+    let lines = words.keys.len();
+    for (j, value) in words.keys.iter().enumerate() {
+        let up = lines.saturating_sub(j + 1) as f32 * line_h;
+        text_right_cut(
+            painter,
+            &value.text,
+            (right, mid - up),
+            caps * value.size,
+            ink,
+            inner,
+        );
+    }
+}
+
+/// A slider's track from `x0` (silence) to `x1` (full) with its knob where `volume` is: `ink`
+/// dimmed, and `highlight` as far as the knob.
+fn track(
+    painter: &egui::Painter,
+    (x0, x1): (f32, f32),
+    mid: f32,
+    volume: f32,
+    caps: f32,
+    (dim, highlight): (Color32, Color32),
+) {
+    let thickness = caps * 0.14;
+    let part = |from: f32, to: f32, color: Color32| {
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(from, mid - thickness),
+                egui::pos2(to, mid + thickness),
+            ),
+            thickness,
+            color,
+        );
+    };
+    part(x0, x1, dim.gamma_multiply(0.5));
+    let knob = x0 + (x1 - x0) * volume;
+    if volume > 0.0 {
+        part(x0, knob, highlight);
+    }
+    painter.circle(
+        egui::pos2(knob, mid),
+        caps * 0.38,
+        highlight,
+        egui::Stroke::new(1.0, highlight.gamma_multiply(0.7)),
+    );
+}
+
 /// The state a row is drawn in.
 #[derive(Clone, Copy, Default)]
 struct RowState {
@@ -1862,6 +2466,93 @@ struct RowState {
     selected: bool,
     busy: bool,
     disabled: bool,
+}
+
+/// Draws the row of tabs: the open one marked by a line in the accent, the one under the
+/// pointer lit, and an arrow at an end that has more. The looks `tab` and `tab_open` of the
+/// style give a tab's fill and words; without them only words are drawn.
+fn paint_tabs(
+    painter: &egui::Painter,
+    view: &MenuView,
+    placed: &Placed,
+    pointer: Option<[f32; 2]>,
+    theme: &Theme,
+) {
+    let inks = inks(view, theme);
+    let caps = placed.caps;
+    let look = |name: &str| view.style.looks.get(name).cloned().unwrap_or_default();
+    let closed = look("tab");
+    let opened = look("tab_open").over(&closed);
+    let round = |look: &ButtonLook| look.radius.map_or(caps * 0.2, |r| r as f32 * caps);
+    if let (Some(first), Some(column)) = (placed.tabs.first(), placed.columns.first()) {
+        // The line the tabs stand on, across the panel.
+        let line = Area {
+            x: column.x,
+            y: first.area.y + first.area.h,
+            w: placed.help.w,
+            h: (placed.size[1] / 720.0).max(1.0),
+        };
+        painter.rect_filled(line.rect(), 0.0, inks.dim.gamma_multiply(0.5));
+    }
+    for tab in &placed.tabs {
+        let Some(shown) = view.tabs.get(tab.index) else {
+            continue;
+        };
+        let look = if shown.open { &opened } else { &closed };
+        let st = RowState {
+            hover: !shown.open && hovered(pointer, &tab.area),
+            ..RowState::default()
+        };
+        if let Some(fill) = look.fill {
+            painter.rect_filled(tab.area.rect(), round(look), color32(fill));
+        }
+        if st.hover {
+            let fill = look.hover.map_or(rgba(HOVER), color32);
+            painter.rect_filled(tab.area.rect(), round(look), fill);
+        }
+        let base = if shown.open || st.hover {
+            inks.text
+        } else {
+            inks.dim
+        };
+        text_at(
+            painter,
+            &shown.text,
+            (tab.area.x + caps * TAB_PAD, tab.area.centre()[1]),
+            caps,
+            words_ink(look, st, base, inks.dim),
+            tab.area.w - caps * TAB_PAD * 2.0,
+        );
+        if shown.open {
+            let h = caps * TAB_MARK;
+            let mark = Area {
+                y: tab.area.y + tab.area.h - h,
+                h,
+                ..tab.area
+            };
+            painter.rect_filled(mark.rect(), 0.0, inks.accent);
+        }
+    }
+    for (area, way) in [(&placed.tabs_before, -1.0), (&placed.tabs_after, 1.0)] {
+        let Some(area) = area else {
+            continue;
+        };
+        let [x, y] = area.centre();
+        let (w, h) = (caps * 0.32 * way, caps * 0.45);
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(x - w, y - h),
+                egui::pos2(x + w, y),
+                egui::pos2(x - w, y + h),
+            ],
+            if hovered(pointer, area) {
+                inks.accent
+            } else {
+                inks.text
+            },
+            egui::Stroke::NONE,
+        ));
+    }
 }
 
 /// Draws one screen: `view`, the pointer's when `interactive` (a menu under an open confirm
@@ -1903,16 +2594,18 @@ fn paint_view(
             .backdrop
             .map_or(Color32::from_black_alpha(90), color32),
     );
-    // A pack's image, stretched over `rect`; a missing one is a problem of the picture.
+    // A pack's image over `rect`: the backdrop's covers it, cropped about its middle and never
+    // stretched (2026-12-23), the panel's is stretched over it; a missing one is a problem of
+    // the picture.
     let image =
         |path: &str, rect: egui::Rect, what: &str, problems: &mut Vec<String>| match images(path) {
             Some((id, [w, h])) if w > 0.0 && h > 0.0 => {
-                painter.image(
-                    id,
-                    rect,
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+                let part = if what == "backdrop_image" {
+                    covering([rect.width(), rect.height()], [w, h])
+                } else {
+                    WHOLE_IMAGE
+                };
+                painter.image(id, rect, part, Color32::WHITE);
             }
             _ => problems.push(format!(
                 "menu {}, screen {}: the style's {what} {path:?} was not handed over; the \
@@ -1947,7 +2640,7 @@ fn paint_view(
     let left = placed.panel.x + caps * 0.8;
     // The title, in the font of the titles (the pack's own when it names one), at the left
     // or in the middle as the style says, at its size.
-    let title_caps = caps * style.title_size.map_or(1.5, |t| t as f32);
+    let title_caps = caps * style.title_size.map_or(TITLE_CAPS, |t| t as f32);
     let title_y = placed.panel.y + row_h * 0.85;
     let title_x = if style.title_align == Some(Align::Center) {
         // Measured where nothing shows, then drawn in the middle.
@@ -1972,6 +2665,56 @@ fn paint_view(
         title_ink,
         placed.panel.w,
     );
+    if !placed.tabs.is_empty() {
+        paint_tabs(painter, view, &placed, pointer, theme);
+    }
+    // The help of the row a person is on, over the foot.
+    if let Some(help) = view.help.as_ref().filter(|h| !h.text.is_empty())
+        && placed.help.h > 0.0
+    {
+        let area = &placed.help;
+        painter.rect_filled(
+            Area {
+                h: px.max(1.0),
+                ..*area
+            }
+            .rect(),
+            0.0,
+            dim.gamma_multiply(0.5),
+        );
+        let size = caps * HELP_CAPS;
+        let line = painter.line_height(size);
+        let room = area.w - caps * HELP_PAD * 2.0;
+        let (x, top) = (area.x + caps * HELP_PAD, area.y + caps * HELP_PAD);
+        let takes = painter.lines(&help.text, size, room);
+        let fits = ((area.h - caps * HELP_PAD * 2.0) / line).round().max(1.0) as usize;
+        let shown = if takes > fits {
+            fits.saturating_sub(1)
+        } else {
+            fits
+        };
+        text_wrapped(
+            painter,
+            &help.text,
+            (x, top),
+            size,
+            text,
+            room,
+            shown as f32 * line + 1.0,
+        );
+        if takes > fits {
+            // Never a silent cut: the last line says how many more there are.
+            let more = view.text_with("menu.more_lines", "count", &(takes - shown).to_string());
+            text_at(
+                painter,
+                &more,
+                (x, top + (shown as f32 + 0.5) * line),
+                size,
+                dim,
+                room,
+            );
+        }
+    }
     // The state of the row `row` of the element `id` at `area`: under the pointer (or the
     // row the view says is), held down, selected by the keys, waiting to run, disabled.
     let is = |t: &Option<Target>, id: &str, row: usize| {
@@ -2001,6 +2744,8 @@ fn paint_view(
                 painter.rect_filled(area.rect(), r, look.pressed.map_or(rgba(PRESSED), color32));
             } else if st.hover {
                 painter.rect_filled(area.rect(), r, look.hover.map_or(rgba(HOVER), color32));
+            } else if let Some(fill) = look.selected_fill.filter(|_| st.selected) {
+                painter.rect_filled(area.rect(), r, color32(fill));
             }
             if waiting {
                 painter.rect_filled(area.rect(), r, rgba(WAITING));
@@ -2035,11 +2780,7 @@ fn paint_view(
                 );
             }
             if !label.is_empty() {
-                let ink = if st.disabled {
-                    look.text_disabled.map_or(dim, color32)
-                } else {
-                    look.text.map_or(ink, color32)
-                };
+                let ink = words_ink(look, st, ink, dim);
                 text_at(
                     painter,
                     label,
@@ -2078,8 +2819,23 @@ fn paint_view(
     };
     // A chosen row: a lit dot before its words, the words in the highlight.
     let chosen_row = |area: &Area, chosen: bool, label: &str, st: RowState| {
-        if st.hover {
-            painter.rect_filled(area.rect(), round, rgba(HOVER));
+        // The words take the look's colours for the state only with the look's own fill under
+        // them: without either the row is the engine's.
+        let (state_fill, state_ink) = if st.hover {
+            match plain.text_hover {
+                Some(ink) => (plain.hover.map(color32), Some(color32(ink))),
+                None => (None, None),
+            }
+        } else if st.selected {
+            (
+                plain.selected_fill.map(color32),
+                plain.text_selected.map(color32),
+            )
+        } else {
+            (None, None)
+        };
+        if let Some(fill) = state_fill.or_else(|| st.hover.then(|| rgba(HOVER))) {
+            painter.rect_filled(area.rect(), round, fill);
         }
         if st.selected {
             let w = style.focus_width.map_or(FOCUS_WIDTH, |w| w as f32) * px;
@@ -2095,37 +2851,32 @@ fn paint_view(
             egui::pos2(centre[0], centre[1]),
             caps * 0.3,
             if chosen {
-                highlight
+                state_ink.unwrap_or(highlight)
             } else {
                 Color32::TRANSPARENT
             },
-            egui::Stroke::new(1.0, if chosen { highlight } else { dim }),
+            egui::Stroke::new(
+                1.0,
+                state_ink.unwrap_or(if chosen { highlight } else { dim }),
+            ),
         );
         text_at(
             painter,
             label,
             (area.x + caps * 1.6, area.centre()[1]),
             caps,
-            if chosen { highlight } else { text },
+            state_ink.unwrap_or(if chosen { highlight } else { text }),
             area.w - caps * 1.6,
         );
     };
-    // The bindings list's note beside its heading: how many of its rows are drawn.
-    let note = if placed.list.total == 0 {
-        view.text("menu.no_controls").to_string()
-    } else {
-        view.text_with(
-            "menu.showing",
-            "first",
-            &(placed.list.first + 1).to_string(),
-        )
-        .replace(
-            "{last}",
-            &(placed.list.first + placed.list.fits)
-                .min(placed.list.total)
-                .to_string(),
-        )
-        .replace("{total}", &placed.list.total.to_string())
+    // A bindings list's note beside its heading: which of its rows are drawn.
+    let note_of = |list: &PlacedElement, total: usize| {
+        let (Some(first), Some(last)) = (list.rows.first(), list.rows.last()) else {
+            return view.text("menu.no_controls").to_string();
+        };
+        view.text_with("menu.showing", "first", &(first.index + 1).to_string())
+            .replace("{last}", &(last.index + 1).to_string())
+            .replace("{total}", &total.to_string())
     };
     let settings = &view.settings;
     for placed_element in &placed.elements {
@@ -2137,11 +2888,40 @@ fn paint_view(
         });
         if let (Some(words), Some(area)) = (&element.heading, &placed_element.heading) {
             let note = if element.kind == ElementKind::Bindings {
-                note.as_str()
+                note_of(placed_element, element.rows.len())
             } else {
-                ""
+                String::new()
             };
-            heading(words, column, area.y, note);
+            heading(words, column, area.y, &note);
+        }
+        if element.name.is_some() {
+            // A row with its value (`value_rows`): a button's box, the name at the left and at
+            // the right the value, a slider's track before it.
+            if let Some(row) = placed_element.rows.first() {
+                let st = row_state(&element.id, 0, &row.area, element.disabled);
+                button("", &row.area, false, text, st, &plain);
+                let ink = words_ink(&plain, st, text, dim);
+                let own_ink = ink != words_ink(&plain, RowState::default(), text, dim);
+                value_words(
+                    painter,
+                    element,
+                    row,
+                    caps,
+                    st,
+                    (ink, if own_ink { ink } else { highlight }),
+                );
+                if element.setting == Some(Setting::Palette) {
+                    let swatch = caps * 0.5;
+                    let x = row.area.x + row.area.w - caps * (ROW_PAD + VALUE_SWATCHES * 0.8);
+                    swatches(
+                        painter,
+                        settings,
+                        (x, row.area.y + row.area.h - row_h * 0.5),
+                        swatch,
+                    );
+                }
+            }
+            continue;
         }
         let row_text = |placed_row: &PlacedRow| -> String {
             element
@@ -2160,11 +2940,7 @@ fn paint_view(
                     let st = row_state(&element.id, 0, area, element.disabled);
                     button("", area, false, text, st, &look);
                     if !element.text.is_empty() {
-                        let ink = if st.disabled {
-                            look.text_disabled.map_or(dim, color32)
-                        } else {
-                            look.text.map_or(text, color32)
-                        };
+                        let ink = words_ink(&look, st, text, dim);
                         // The busy dots keep clear of the words.
                         let room = if st.busy { caps * 2.0 } else { 0.0 };
                         text_wrapped(
@@ -2344,6 +3120,34 @@ fn paint_view(
                     );
                 }
             }
+            ElementKind::Image => {
+                // The pack's picture, whole and centred in its place; one the picture was not
+                // given is a problem, and its empty place shows where it goes.
+                let (Some(row), Some(path)) = (
+                    placed_element.rows.first(),
+                    element.images.as_ref().and_then(|paths| paths.first()),
+                ) else {
+                    continue;
+                };
+                match images(path) {
+                    Some((id, [w, h])) if w > 0.0 && h > 0.0 => {
+                        painter.image(id, fitted(&row.area, [w, h]), WHOLE_IMAGE, Color32::WHITE);
+                    }
+                    _ => {
+                        painter.rect_stroke(
+                            row.area.rect(),
+                            0.0,
+                            egui::Stroke::new(1.0, dim),
+                            egui::StrokeKind::Inside,
+                        );
+                        problems.push(format!(
+                            "menu {}, screen {}, item {:?}: the image {path:?} was not handed \
+                             over; its place is empty",
+                            view.menu, view.screen, element.id
+                        ));
+                    }
+                }
+            }
             ElementKind::Score => {
                 // A row a side: its name in its colour, and at the right of the row its
                 // marks, as many lit as the side has points (the pack's image of a lit mark,
@@ -2468,22 +3272,9 @@ fn paint_view(
                 let area = &placed_row.area;
                 if element.setting == Some(Setting::Palette) {
                     // The palette, with a swatch of what it makes of friend and foe.
-                    let palette = Palette::parse(&settings.palette).unwrap_or_default();
-                    let colors = palette.colors();
                     let swatch = caps * 0.5;
-                    let mut x = area.x + caps * 0.5;
-                    for role in SWATCH_ROLES {
-                        let [r, g, b, _] = colors.role(role, 1.0);
-                        painter.rect_filled(
-                            egui::Rect::from_min_size(
-                                egui::pos2(x, area.centre()[1] - swatch * 0.5),
-                                egui::vec2(swatch, swatch),
-                            ),
-                            swatch * 0.2,
-                            color32([r, g, b, 1.0]),
-                        );
-                        x += swatch * 1.1;
-                    }
+                    let at = (area.x + caps * 0.5, area.centre()[1]);
+                    swatches(painter, settings, at, swatch);
                     let st = row_state(&element.id, 0, area, element.disabled);
                     button(
                         &row_text(placed_row),
@@ -2513,14 +3304,13 @@ fn paint_view(
                             egui::StrokeKind::Outside,
                         );
                     }
-                    slider(
-                        painter,
-                        &placed_row.area,
-                        &element.text,
-                        element.value.unwrap_or(1.0),
-                        caps,
-                        (text, dim, highlight),
-                    );
+                    // One that cannot be moved here is dim, its knob too.
+                    let inks = if element.disabled {
+                        (dim, dim, dim)
+                    } else {
+                        (text, dim, highlight)
+                    };
+                    slider(painter, &placed_row.area, element, caps, inks);
                 }
             }
             ElementKind::Bindings => {
@@ -2540,7 +3330,15 @@ fn paint_view(
                     let st = row_state(&element.id, placed_row.index, area, false);
                     button("", area, waiting, text, st, &plain);
                     let words = &placed_row.text;
-                    let ink = if waiting { highlight } else { dim };
+                    // The words take the style's own colour of the row's state, over a fill that
+                    // may be as light as they are.
+                    let label_ink = words_ink(&plain, st, text, dim);
+                    let is_own = label_ink != words_ink(&plain, RowState::default(), text, dim);
+                    let ink = match (waiting, is_own) {
+                        (true, _) => highlight,
+                        (false, true) => label_ink,
+                        (false, false) => dim,
+                    };
                     let right = area.x + area.w - pad;
                     let inner = area.w - pad * 2.0;
                     if words.one_line {
@@ -2556,13 +3354,14 @@ fn paint_view(
                             ink,
                             inner,
                         );
-                        text_at(
+                        text_capped(
                             painter,
                             &words.label,
                             (area.x + pad, mid),
                             caps,
-                            text,
+                            label_ink,
                             inner - keys_w - caps * KEYS_GAP,
+                            words.label.chars().count(),
                         );
                     } else {
                         text_wrapped(
@@ -2570,7 +3369,7 @@ fn paint_view(
                             &words.label,
                             (area.x + pad, area.y),
                             caps,
-                            text,
+                            label_ink,
                             inner,
                             area.h,
                         );
@@ -2658,6 +3457,7 @@ mod tests {
                 palette: "default".into(),
                 palettes: Palette::ALL.iter().map(|p| p.name().to_string()).collect(),
                 reduce_motion: false,
+                ..SettingsView::default()
             },
             mixer: gamecraft_project::menu::MIXER
                 .iter()
@@ -2695,6 +3495,8 @@ mod tests {
                 label_key: None,
                 group: "g".into(),
                 keys: vec!["F".into()],
+                names: vec!["F".into()],
+                axis: None,
             })
             .collect()
     }
@@ -3178,10 +3980,11 @@ mod tests {
                 label: label.clone(),
                 label_key: Some(key.clone()),
                 group: "engine".into(),
-                keys: bound[i % bound.len()]
+                names: bound[i % bound.len()]
                     .iter()
                     .map(|k| (*k).to_string())
                     .collect(),
+                ..ActionRow::default()
             })
             .collect()
     }
@@ -3229,10 +4032,10 @@ mod tests {
             let actions = engine_actions(lang);
             assert!(actions.len() >= 60, "{} actions", actions.len());
             let keys_of = |row: &ActionRow| {
-                if row.keys.is_empty() {
+                if row.shown().is_empty() {
                     words(lang)["menu.not_bound"].clone()
                 } else {
-                    row.keys.join(" / ")
+                    row.shown().join(" / ")
                 }
             };
             for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -3350,10 +4153,10 @@ mod tests {
                                 row.id
                             );
                         }
-                        let parts = if row.keys.is_empty() {
+                        let parts = if row.shown().is_empty() {
                             vec![words(lang)["menu.not_bound"].clone()]
                         } else {
-                            row.keys.clone()
+                            row.shown().to_vec()
                         };
                         for (j, line) in lines.iter().enumerate() {
                             // Each line fits the row at the size it is drawn at: the row's
@@ -3989,6 +4792,8 @@ mod tests {
             setting: None,
             bus: None,
             heading: None,
+            name: None,
+            help: None,
             text: text.clone(),
             value: None,
             space: None,
@@ -4002,11 +4807,15 @@ mod tests {
             act: None,
             of: None,
             images: None,
+            height: None,
             max_chars: None,
             placeholder: None,
             disabled: false,
             look: None,
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: false,
             done: None,
         };
@@ -4016,6 +4825,8 @@ mod tests {
             setting: None,
             bus: None,
             heading: None,
+            name: None,
+            help: None,
             text: id.to_string(),
             value: None,
             space: None,
@@ -4030,11 +4841,15 @@ mod tests {
             act: None,
             of: None,
             images: None,
+            height: None,
             max_chars: None,
             placeholder: None,
             disabled: false,
             look: None,
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: false,
             done: None,
         };
@@ -4076,6 +4891,9 @@ mod tests {
             style: Default::default(),
             card: false,
             tint: None,
+            tabs: Vec::new(),
+            help: None,
+            file_problem: None,
         };
         let theme = Theme::default();
         let size = [1280.0, 720.0];
@@ -4263,6 +5081,8 @@ mod tests {
             setting: None,
             bus: None,
             heading: None,
+            name: None,
+            help: None,
             text: text.into(),
             value: None,
             space: None,
@@ -4276,11 +5096,15 @@ mod tests {
             act: None,
             of: None,
             images: None,
+            height: None,
             max_chars: None,
             placeholder: None,
             disabled: false,
             look: None,
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: false,
             done: None,
         }
@@ -4320,6 +5144,9 @@ mod tests {
             style: Default::default(),
             card: false,
             tint: None,
+            tabs: Vec::new(),
+            help: None,
+            file_problem: None,
         }
     }
 
@@ -4354,7 +5181,7 @@ mod tests {
                     pair[1]
                 );
             }
-            for row in &rows {
+            for row in rows {
                 assert!(
                     row.y + row.h <= placed.foot_top + 0.01,
                     "{what}: {row:?} crosses into the foot at {}",
@@ -4637,6 +5464,42 @@ mod tests {
         assert_eq!(ids, ["saves"], "{ids:?}");
     }
 
+    /// A column of more than two pages shows each of its blocks whole at some scroll, those in
+    /// its middle too, at every text size, and the last scroll shows its end.
+    #[test]
+    fn every_block_of_a_long_column_is_whole_at_some_scroll() {
+        let blocks = 12;
+        let mut column = Vec::new();
+        for b in 0..blocks {
+            for n in 0..3 {
+                let mut button = item(&format!("b{b}-{n}"), ElementKind::Button, "Press");
+                if n == 0 {
+                    button.heading = Some(format!("Group {b}"));
+                }
+                column.push(button);
+            }
+        }
+        let mut view = view_of(vec![column]);
+        for scale in [1.0, 1.5, 2.0] {
+            let theme = Theme::new(Palette::Default, scale);
+            view.scroll = 0;
+            let max = place(&view, [1280.0, 720.0], &theme, &measure()).scroll_max;
+            let mut whole = vec![false; blocks];
+            for scroll in 0..=max {
+                view.scroll = scroll as u32;
+                let placed = place(&view, [1280.0, 720.0], &theme, &measure());
+                for (b, seen) in whole.iter_mut().enumerate() {
+                    *seen |= (0..3).all(|n| placed.element(&format!("b{b}-{n}")).is_some());
+                }
+                if scroll == max {
+                    assert!(placed.element("b11-2").is_some(), "{scale}");
+                }
+            }
+            let missed: Vec<usize> = (0..blocks).filter(|b| !whole[*b]).collect();
+            assert!(missed.is_empty(), "{scale}: no scroll shows {missed:?}");
+        }
+    }
+
     #[test]
     fn a_block_taller_than_its_column_says_what_no_scroll_reaches() {
         // Forty buttons under no heading: one block, taller than the column at 150 % in
@@ -4673,7 +5536,8 @@ mod tests {
             "{said}"
         );
         // A heading on every fifth makes eight blocks the wheel reaches: nothing is a
-        // problem, and the scroll goes to the block from which all the rest fit.
+        // problem, and the scroll goes block by block to the end (before 2026-12-24 any scroll
+        // went to the block from which all the rest fit, past those between).
         let groups: Vec<Element> = (0..40)
             .map(|n| {
                 let mut e = item(
@@ -4706,7 +5570,7 @@ mod tests {
         assert_eq!(top.first().unwrap(), "b0");
         view.scroll = 3;
         let down = ids(&view);
-        assert!(down[0] != "b0" && down[0] != "b15", "{down:?}");
+        assert_eq!(down[0], "b15", "block 3 is not passed by: {down:?}");
         view.scroll = 99;
         let end = ids(&view);
         assert_eq!(end.last().unwrap(), "b39", "{end:?}");
@@ -4896,7 +5760,7 @@ mod tests {
     fn result_view() -> MenuView {
         let mut score = item("score", ElementKind::Score, "");
         score.of = Some(3);
-        score.images = Some(["icons/lit.png".into(), "icons/dark.png".into()]);
+        score.images = Some(vec!["icons/lit.png".into(), "icons/dark.png".into()]);
         score.rows = ["Liese", "Senne"]
             .iter()
             .enumerate()
@@ -5361,5 +6225,520 @@ mod tests {
                 .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == panel)),
             "faded"
         );
+    }
+
+    /// A menu of three tabs in a style with `value_rows`, as the engine makes its view.
+    fn tabbed(style: serde_json::Value, values: &Values) -> MenuView {
+        let long = "What the words of the game look like: larger ones are read from the couch, \
+                    smaller ones leave room for the world behind them.";
+        let text = json!({"gamecraft_menu": 1, "id": "options", "tabs": true, "style": style,
+        "screens": [
+            {"id": "look", "title": "Options", "tab": "Look", "help": "foot", "columns": [
+                {"items": [
+                    {"kind": "choice", "id": "size", "setting": "text_size", "text": "Text size",
+                     "help": long},
+                    {"kind": "choice", "id": "palette", "setting": "palette",
+                     "text": "The colours of friend and foe on the map and in the world"},
+                    {"kind": "slider", "id": "loud", "bus": "music", "text": "Music"},
+                    {"kind": "slider", "id": "engines", "bus": "master",
+                     "text": "Everything there is to hear in the whole of this game"}
+                ]}
+            ], "foot": {"items": [
+                {"kind": "button", "id": "back", "text": "Back", "act": {"op": "back"}}
+            ]}},
+            {"id": "sound", "title": "Options", "tab": "Sound", "columns": [{"items": []}]},
+            {"id": "keys", "title": "Options", "tab": "Keys", "columns": [{"items": []}]}
+        ]});
+        let menu = Menu::parse(&text.to_string(), "game/menus/options.json").unwrap();
+        let mut values = values.clone();
+        values.style = menu.style.clone().unwrap_or_default();
+        let lang = values.settings.lang_in_use.clone();
+        let texts = &gamecraft_project::locale::Catalog::engine();
+        let mut view = menu.view(
+            menu.screen(Some("look")).unwrap(),
+            &values,
+            Some(&actions()),
+            &(texts, lang),
+        );
+        view.texts = values.words.clone();
+        view
+    }
+
+    fn theme_of(values: &Values) -> Theme {
+        Theme {
+            ui_scale: values.settings.ui_scale as f32,
+            ..Theme::default()
+        }
+    }
+
+    fn at_size(percent: u32, lang: &str) -> Values {
+        let mut values = values();
+        values.words = words(lang);
+        values.settings.lang_in_use = lang.into();
+        values.settings.ui_scale = f64::from(percent) / 100.0;
+        values.scroll = 0;
+        values.refusal = None;
+        values
+    }
+
+    /// Rows with their value (2026-12-23): the name whole at the left, the value at the right,
+    /// at every text size and on a wide picture; a slider's track is hit where it is drawn.
+    #[test]
+    fn rows_with_their_value_keep_name_and_value_whole_at_every_text_size() {
+        for percent in [75, 100, 150] {
+            for size in [[1280.0, 720.0], [2560.0, 1080.0]] {
+                let values = at_size(percent, "nl-BE");
+                let view = tabbed(json!({"value_rows": true}), &values);
+                let placed = place(&view, size, &theme_of(&values), &measure());
+                let what = format!("{percent} % at {size:?}");
+                assert_eq!(placed.problems, Vec::<String>::new(), "{what}");
+                for id in ["size", "palette"] {
+                    let row = &placed.element(id).unwrap().rows[0];
+                    let element = view.columns[0].iter().find(|e| e.id == id).unwrap();
+                    assert_eq!(row.text.label, element.name.clone().unwrap(), "{what}");
+                    let value: Vec<&str> = row.text.keys.iter().map(|k| k.text.as_str()).collect();
+                    assert_eq!(value.join(" "), element.text, "{what}");
+                    assert_eq!(row.track, None);
+                }
+                let slider = &placed.element("loud").unwrap().rows[0];
+                let (x0, x1) = slider.track.unwrap();
+                assert!(x0 > slider.area.x && x1 > x0, "{what}");
+                assert!(x1 < slider.area.x + slider.area.w, "{what}");
+                let y = slider.area.centre()[1];
+                let half = placed.slider_volume("music", [(x0 + x1) * 0.5, y]).unwrap();
+                assert!((half - 0.5).abs() < 0.02, "{half} {what}");
+            }
+        }
+        // Without the style a slider has no such track, and its row is what it was.
+        let plain = place(
+            &tabbed(json!({}), &at_size(100, "en")),
+            [1280.0, 720.0],
+            &Theme::default(),
+            &measure(),
+        );
+        assert_eq!(plain.element("loud").unwrap().rows[0].track, None);
+        assert_eq!(
+            plain.element("size").unwrap().rows[0].text,
+            RowText::default()
+        );
+    }
+
+    /// The tabs stand in a row under the title over the columns; when they do not all fit the
+    /// open one is there whole, with an arrow at each end that has more.
+    #[test]
+    fn tabs_that_do_not_fit_scroll_with_an_arrow_and_the_open_one_is_always_drawn() {
+        let size = [1280.0, 720.0];
+        let mut view = tabbed(json!({}), &at_size(100, "en"));
+        let placed = place(&view, size, &Theme::default(), &measure());
+        assert_eq!(placed.tabs.len(), 3);
+        assert_eq!((placed.tabs_before, placed.tabs_after), (None, None));
+        let second = placed.tabs[1].area.centre();
+        assert_eq!(placed.tab_at(second), Some(TabHit::Tab(1)));
+        assert!(placed.tabs[0].area.y + placed.tabs[0].area.h <= placed.elements[0].rows[0].area.y);
+        view.tabs = (0..14)
+            .map(|i| gamecraft_project::menu::TabView {
+                screen: format!("s{i}"),
+                text: format!("A tab with words {i}"),
+                open: false,
+            })
+            .collect();
+        for open in 0..14 {
+            for (i, tab) in view.tabs.iter_mut().enumerate() {
+                tab.open = i == open;
+            }
+            let placed = place(&view, size, &Theme::default(), &measure());
+            let drawn: Vec<usize> = placed.tabs.iter().map(|t| t.index).collect();
+            assert!(drawn.contains(&open), "{open} in {drawn:?}");
+            assert!(drawn.len() < 14);
+            assert_eq!(placed.tabs_before.is_some(), drawn[0] > 0);
+            assert_eq!(placed.tabs_after.is_some(), *drawn.last().unwrap() < 13);
+            let right = placed.columns[0].x + placed.columns[0].w;
+            for tab in &placed.tabs {
+                assert!(tab.area.x >= placed.panel.x && tab.area.x + tab.area.w <= right + 0.5);
+            }
+            if let Some(after) = placed.tabs_after {
+                assert_eq!(placed.tab_at(after.centre()), Some(TabHit::After));
+            }
+        }
+        // One whose words are wider than the row even alone is a problem of the picture.
+        view.tabs[13].text = "wide ".repeat(60);
+        let problems = place(&view, size, &Theme::default(), &measure()).problems;
+        assert!(
+            problems.iter().any(|p| p.contains("its tab")),
+            "{problems:?}"
+        );
+    }
+
+    /// The help over the foot keeps the room of the longest of the screen, shown or not.
+    #[test]
+    fn the_help_over_the_foot_moves_no_row_and_is_whole() {
+        for percent in [75, 100, 150] {
+            let mut values = at_size(percent, "en");
+            let none = place(
+                &tabbed(json!({}), &values),
+                [1280.0, 720.0],
+                &theme_of(&values),
+                &measure(),
+            );
+            values.attention = Some(Target {
+                element: "size".into(),
+                row: 0,
+            });
+            let view = tabbed(json!({}), &values);
+            let placed = place(&view, [1280.0, 720.0], &theme_of(&values), &measure());
+            assert_eq!(placed.elements, none.elements);
+            assert_eq!(placed.help, none.help);
+            assert!(placed.help.h > 0.0);
+            assert_eq!(placed.problems, Vec::<String>::new(), "{percent} %");
+            let foot = placed.element("back").unwrap().rows[0].area;
+            assert!(placed.help.y + placed.help.h <= foot.y);
+        }
+        let (shapes, _) = painted_shapes(
+            &MenuFrame {
+                view: Arc::new({
+                    let mut values = at_size(100, "en");
+                    values.attention = Some(Target {
+                        element: "size".into(),
+                        row: 0,
+                    });
+                    tabbed(json!({}), &values)
+                }),
+                pointer: None,
+                look: FrameLook::default(),
+            },
+            &Theme::default(),
+        );
+        assert!(
+            texts_in(&shapes)
+                .iter()
+                .any(|t| t.starts_with("What the words"))
+        );
+    }
+
+    /// A title wider than its panel is a problem of the picture (it was cut without a word).
+    #[test]
+    fn a_title_that_is_cut_is_a_problem() {
+        let mut view = view_of(vec![vec![item("a", ElementKind::Text, "Line")]]);
+        let size = [1280.0, 720.0];
+        assert_eq!(
+            place(&view, size, &Theme::default(), &measure()).problems,
+            Vec::<String>::new()
+        );
+        view.style.title_size = Some(4.0);
+        view.style.panel_rect = Some([0.3, 0.1, 0.3, 0.8]);
+        view.title = "A title that is far too long for it".into();
+        let problems = place(&view, size, &Theme::default(), &measure()).problems;
+        assert!(
+            problems.iter().any(|p| p.contains("the title")),
+            "{problems:?}"
+        );
+    }
+
+    /// The ink of the words `words` in the shapes.
+    fn ink_of(shapes: &[egui::Shape], words: &str) -> Option<Color32> {
+        shapes.iter().find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == words => {
+                t.galley.job.sections.first().map(|sec| sec.format.color)
+            }
+            _ => None,
+        })
+    }
+
+    /// Dark words on a light hover and selection, where the look says so.
+    #[test]
+    fn the_words_take_the_colour_of_the_state_their_look_gives() {
+        let (black, white) = (Color32::BLACK, Color32::WHITE);
+        let look = json!({"value_rows": true, "button": {"fill": "#101010", "text": "#ffffff",
+            "hover": "#eeeeee", "text_hover": "#000000",
+            "selected_fill": "#dddddd", "text_selected": "#000000"}});
+        let ink = |view: MenuView, pointer: Option<[f32; 2]>, words: &str| {
+            let frame = MenuFrame {
+                view: Arc::new(view),
+                pointer,
+                look: FrameLook::default(),
+            };
+            ink_of(&painted_shapes(&frame, &Theme::default()).0, words)
+        };
+        let view = tabbed(look, &at_size(100, "en"));
+        assert!(view.style.problems.is_empty(), "{:?}", view.style.problems);
+        for words in ["Back", "Text size", "Music"] {
+            assert_eq!(
+                ink(view.clone(), None, words),
+                Some(white),
+                "{words} at rest"
+            );
+        }
+        let placed = place(&view, [1280.0, 720.0], &Theme::default(), &measure());
+        for (id, words) in [("back", "Back"), ("size", "Text size"), ("loud", "Music")] {
+            let at = placed.element(id).unwrap().rows[0].area.centre();
+            assert_eq!(
+                ink(view.clone(), Some(at), words),
+                Some(black),
+                "{words} hover"
+            );
+            let mut on = view.clone();
+            on.selected = Some(Target {
+                element: id.into(),
+                row: 0,
+            });
+            assert_eq!(ink(on, None, words), Some(black), "{words} selected");
+        }
+        // Without them the words stay the colour of the look.
+        let view = tabbed(
+            json!({"button": {"text": "#ffffff", "hover": "#eeeeee"}}),
+            &at_size(100, "en"),
+        );
+        let at = placed.element("back").unwrap().rows[0].area.centre();
+        assert_eq!(ink(view, Some(at), "Back"), Some(white));
+    }
+
+    /// The confirm card and a notice lie over the menu: opaque where the panel is seen
+    /// through, or the style's own fill.
+    #[test]
+    fn a_confirm_card_and_a_notice_are_opaque_over_a_panel_seen_through() {
+        use gamecraft_project::menu::{ConfirmView, Notice};
+        let fills = |style: serde_json::Value| -> Vec<Color32> {
+            let mut view = tabbed(style, &at_size(100, "en"));
+            view.confirm = Some(ConfirmView {
+                element: "back".into(),
+                row: 0,
+                text: "Leave?".into(),
+                yes: "Yes".into(),
+                no: "No".into(),
+                look: None,
+            });
+            view.notice = Some(Notice {
+                text: "Saved".into(),
+                ok: true,
+                seq: 1,
+            });
+            let frame = MenuFrame {
+                view: Arc::new(view),
+                pointer: None,
+                look: FrameLook {
+                    notice: true,
+                    ..FrameLook::default()
+                },
+            };
+            painted_shapes(&frame, &Theme::default())
+                .0
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) => Some(r.fill),
+                    _ => None,
+                })
+                .collect()
+        };
+        let through = fills(json!({"panel": "#20304080"}));
+        let opaque = Color32::from_rgb(0x20, 0x30, 0x40);
+        assert_eq!(
+            through.iter().filter(|c| **c == opaque).count(),
+            2,
+            "the card and the notice: {through:?}"
+        );
+        let own = fills(json!({"panel": "#20304080", "confirm_panel": "#400000",
+                               "notice_panel": "#004000"}));
+        assert!(own.contains(&Color32::from_rgb(0x40, 0, 0)));
+        assert!(own.contains(&Color32::from_rgb(0, 0x40, 0)));
+        assert!(!own.contains(&opaque));
+    }
+
+    /// A backdrop covers a picture of any shape at its own proportions, cropped about its
+    /// middle; never stretched.
+    #[test]
+    fn a_backdrop_covers_every_shape_of_picture_and_is_never_stretched() {
+        let image = [1920.0, 1080.0];
+        for place in [
+            [1280.0, 720.0],
+            [2560.0, 1080.0],
+            [1024.0, 768.0],
+            [720.0, 1280.0],
+        ] {
+            let part = covering(place, image);
+            let shown = [part.width() * image[0], part.height() * image[1]];
+            let (across, down) = (place[0] / shown[0], place[1] / shown[1]);
+            assert!(
+                (across - down).abs() < 1e-3,
+                "{place:?}: {across} and {down}"
+            );
+            assert!((part.center() - egui::pos2(0.5, 0.5)).length() < 1e-6);
+            assert!(part.min.x >= 0.0 && part.min.y >= 0.0);
+            assert!(part.max.x <= 1.0 && part.max.y <= 1.0);
+            assert!(
+                (part.width() - 1.0).abs() < 1e-6 || (part.height() - 1.0).abs() < 1e-6,
+                "as much of it as covers: {part:?}"
+            );
+        }
+        assert_eq!(covering([1280.0, 720.0], image), WHOLE_IMAGE);
+    }
+
+    /// An image item lies whole in its column at its own proportions, at every text size, and
+    /// one that is not there is a problem of the picture.
+    #[test]
+    fn an_image_lies_whole_in_its_column() {
+        let mut picture = item("map", ElementKind::Image, "");
+        picture.images = Some(vec!["ui/map.png".into()]);
+        picture.height = Some(60.0);
+        let view = view_of(vec![
+            vec![picture],
+            vec![item("a", ElementKind::Text, "Line")],
+        ]);
+        assert_eq!(images(&view), ["ui/map.png"]);
+        for scale in [0.75, 1.0, 1.5] {
+            let theme = Theme::new(Palette::Default, scale);
+            let placed = place(&view, [1280.0, 720.0], &theme, &measure());
+            let area = placed.element("map").unwrap().rows[0].area;
+            let at = fitted(&area, [400.0, 300.0]);
+            assert!((at.width() / at.height() - 4.0 / 3.0).abs() < 1e-3);
+            assert!(area.rect().expand(0.01).contains_rect(at));
+            assert!(area.y + area.h <= placed.panel.y + placed.panel.h);
+            assert_eq!(placed.problems, Vec::<String>::new());
+        }
+        let frame = MenuFrame {
+            view: Arc::new(view),
+            pointer: None,
+            look: FrameLook::default(),
+        };
+        let (_, problems) = painted_shapes(&frame, &Theme::default());
+        assert!(
+            problems.iter().any(|p| p.contains("ui/map.png")),
+            "{problems:?}"
+        );
+    }
+
+    /// The bindings' rows take the room there is: what is left under them is less than the
+    /// next row needs, at every text size and scroll, whatever the heights of the rows.
+    #[test]
+    fn a_list_of_controls_fills_the_room_there_is() {
+        let measure = measure();
+        let long = "A control whose words are long enough to take a second line of the column";
+        let mut keys = item("keys", ElementKind::Bindings, "");
+        keys.heading = Some("Controls".into());
+        keys.max_rows = 64;
+        keys.rows = (0..16)
+            .map(|i| gamecraft_project::menu::ElementRow {
+                id: format!("a{i}"),
+                text: if i % 3 == 0 {
+                    long.into()
+                } else {
+                    format!("Action {i}")
+                },
+                keys: vec!["W".into(), "S".into(), "PadLeftStickY".into()],
+                act: Some(json!({"op": "rebind", "action": format!("a{i}")})),
+                ..Default::default()
+            })
+            .collect();
+        for w in [0.4, 0.6, 1.0] {
+            let mut view = view_of(vec![vec![keys.clone()], Vec::new()]);
+            view.widths = vec![w, 1.0 - w];
+            for size in [[1280.0, 720.0], [2560.0, 1080.0]] {
+                for scale in [0.75, 1.0, 1.25, 1.5, 2.0] {
+                    let theme = Theme::new(Palette::Default, scale);
+                    // By the scroll: the last row drawn, where it ends, and the rows' heights.
+                    let mut heights = [0.0f32; 16];
+                    let mut ends = Vec::new();
+                    for scroll in 0..16 {
+                        view.scroll = scroll;
+                        let placed = place(&view, size, &theme, &measure);
+                        let rows = placed.rows_of("keys");
+                        for row in rows {
+                            heights[row.index] = row.area.h;
+                        }
+                        let last = rows.last().unwrap();
+                        ends.push((last.index, last.area.y + last.area.h, placed.foot_top));
+                    }
+                    for (scroll, (last, end, foot)) in ends.into_iter().enumerate() {
+                        let Some(next) = heights.get(last + 1) else {
+                            continue;
+                        };
+                        assert!(
+                            foot - end < next + 0.5,
+                            "{w} {size:?} {scale}, scroll {scroll}: {:.1} px left under row \
+                             {last}, the next takes {next:.1}",
+                            foot - end
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A list that has not the room for its least rows is not drawn, and that is said.
+    #[test]
+    fn a_list_that_is_not_drawn_for_want_of_room_is_a_problem() {
+        let measure = measure();
+        let mut list = item("profiles", ElementKind::Choice, "");
+        list.setting = Some(Setting::HudProfile);
+        list.heading = Some("HUD".into());
+        list.max_rows = 40;
+        list.min_rows = 30;
+        list.rows = (0..40)
+            .map(|i| gamecraft_project::menu::ElementRow {
+                id: format!("p{i}"),
+                text: format!("Profile {i}"),
+                act: Some(json!({"op": "hud", "profile": format!("p{i}")})),
+                ..Default::default()
+            })
+            .collect();
+        let size = [1280.0, 720.0];
+        let view = view_of(vec![vec![list.clone()]]);
+        let placed = place(&view, size, &Theme::default(), &measure);
+        assert!(placed.rows_of("profiles").is_empty());
+        let said = placed.problems.join("; ");
+        for part in ["profiles", "30 rows", "min_rows", "not drawn"] {
+            assert!(said.contains(part), "{said} lacks {part}");
+        }
+        assert_eq!(
+            fit_problems(&[view], size, 1.0, &measure),
+            placed.problems,
+            "menu.check says it too"
+        );
+        list.min_rows = 3;
+        let view = view_of(vec![vec![list]]);
+        let placed = place(&view, size, &Theme::default(), &measure);
+        assert!(placed.problems.is_empty(), "{:?}", placed.problems);
+        assert!(placed.rows_of("profiles").len() > 3);
+    }
+
+    /// The first list of a column that gives way to those below it is on no scroll of the
+    /// column: it is said, though the column scrolls.
+    #[test]
+    fn a_list_that_no_scroll_brings_back_is_a_problem_too() {
+        let measure = measure();
+        let list = |id: &str, min: usize| {
+            let mut list = item(id, ElementKind::Choice, "");
+            list.setting = Some(Setting::HudProfile);
+            list.heading = Some(id.into());
+            list.max_rows = 40;
+            list.min_rows = min;
+            list.rows = (0..40)
+                .map(|i| gamecraft_project::menu::ElementRow {
+                    id: format!("{id}{i}"),
+                    text: format!("Row {i}"),
+                    act: Some(json!({"op": "hud", "profile": format!("p{i}")})),
+                    ..Default::default()
+                })
+                .collect();
+            list
+        };
+        let mut column = vec![list("lost", 4), list("seen", 4)];
+        for n in 0..12 {
+            let mut button = item(&format!("b{n}"), ElementKind::Button, "Press");
+            button.heading = Some(format!("Group {n}"));
+            column.push(button);
+        }
+        let mut view = view_of(vec![column]);
+        let size = [1280.0, 720.0];
+        let mut shown = false;
+        for scroll in 0..20 {
+            view.scroll = scroll;
+            let placed = place(&view, size, &Theme::default(), &measure);
+            shown |= !placed.rows_of("lost").is_empty();
+        }
+        assert!(!shown, "the case is one where no scroll shows it");
+        view.scroll = 0;
+        let placed = place(&view, size, &Theme::default(), &measure);
+        let said = placed.problems.join("; ");
+        assert!(said.contains("\"lost\": the list needs 4 rows"), "{said}");
     }
 }

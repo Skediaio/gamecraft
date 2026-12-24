@@ -3,8 +3,9 @@
 //! would go into, and the ground it would sink into when the body lies on it.
 //!
 //! Each frame the window casts a ray from the eye along the weapon's axis against the solids
-//! the simulation knows (read from the window; nothing here is in any state hash) and asks
-//! [`target`] what lies ahead ([`Ahead`]): where the weapon has to go for its muzzle to stay
+//! the simulation knows ([`solid_cast`]; read from the window; nothing here is in any state
+//! hash) and asks [`ahead_of`] what lies ahead ([`Ahead`]): where the weapon has to go for its
+//! muzzle to stay
 //! [`CLEARANCE_M`] in front of the first solid, and whether a solid is there at all. The
 //! weapon is drawn back towards the eye by [`BACK_SHARE`] of the way in, never closer than
 //! [`MIN_REACH_M`], and what is left is raised, the weapon turning about its own origin so
@@ -15,13 +16,19 @@
 //! [`crate::held::root_frame`] draws the weapon with the result. A shot is unchanged: it
 //! leaves from the simulation's bore, wherever the weapon is drawn.
 //!
+//! A picture (`view.render`) is one frame: [`settled`] is where the window's weapon comes to
+//! rest, by the same ray and the same rule, with no time in it.
+//!
 //! All of this is for the picture only. The one thing the simulation hears is the window's
 //! input: while a solid is there the window does not hold `aiming` (the view leaves the
 //! sights), as a player at a wall would not.
 
-use crate::held::{Held, root_frame, view_frame};
+use crate::held::{Carried, Held, root_frame, view_frame};
 use gamecraft_math::{DVec3, rad_to_deg};
+use gamecraft_sim::{SpatialIndex, collisions_pass_over, ray};
 use gamecraft_world::held::Hold;
+use gamecraft_world::layers::LayerTable;
+use gamecraft_world::{EntityId, HeightField, World};
 
 /// How far the muzzle stays in front of the solid it was going into, metres.
 pub const CLEARANCE_M: f64 = 0.05;
@@ -246,6 +253,113 @@ pub fn target(
     };
     let clear = cast(eye, axis, -muzzle.z + CLEARANCE_M + HYSTERESIS_M);
     obstructed([-muzzle.z, muzzle.y], [-origin.z, origin.y], clear)
+}
+
+/// A ray cast in a running world as the engine's queries cast one: from a point along a
+/// direction, up to a reach in metres, to the first of the terrain, a road's surface, a solid's
+/// shape and a solid model's collider boxes ([`ray::cast_in`]), saying how far it is. What the
+/// collisions of the character `who` pass over ([`collisions_pass_over`], by the collision
+/// layers `layers`) is passed over. With the simulation's `index` only what the ray can meet is
+/// looked at; without one every entity is, for the same answer.
+pub fn solid_cast<'a>(
+    world: &'a World,
+    heights: Option<&'a HeightField>,
+    index: Option<&'a SpatialIndex>,
+    layers: &'a LayerTable,
+    who: EntityId,
+) -> impl Fn(DVec3, DVec3, f64) -> Option<f64> + 'a {
+    move |from, along, reach| {
+        let direction = ray::normalize(along.to_array())?;
+        ray::cast_in(
+            world,
+            heights,
+            index,
+            from.to_array(),
+            direction,
+            reach,
+            |id| collisions_pass_over(world, layers, who, id),
+        )
+        .map(|found| found.hit.distance_m)
+    }
+}
+
+/// How the weapon `carried` is held, its sight where it was measured.
+fn hold_of(carried: &Carried) -> Hold {
+    Hold {
+        sight_m: carried.sight_m,
+        ..carried.hold
+    }
+}
+
+/// [`target`] for what a character carries: what lies ahead of the weapon `carried`, held as
+/// `base`, in front of `eye` looking along `forward`.
+pub fn ahead_of(
+    eye: DVec3,
+    forward: DVec3,
+    base: &Held,
+    carried: &Carried,
+    cast: &dyn Fn(DVec3, DVec3, f64) -> Option<f64>,
+) -> Ahead {
+    target(
+        eye,
+        forward,
+        base,
+        &hold_of(carried),
+        carried.muzzle_m,
+        cast,
+    )
+}
+
+/// The weapon `carried`, held as `base`, kept out of what is in front of it by `clear` and then
+/// lifted off the ground under its muzzle ([`lift`]).
+pub fn kept_clear(
+    eye: DVec3,
+    forward: DVec3,
+    base: Held,
+    carried: &Carried,
+    mut clear: Obstruct,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+) -> Held {
+    clear.lift_m = lift(
+        eye,
+        forward,
+        base.clear_of(clear),
+        &hold_of(carried),
+        carried.muzzle_m,
+        ground,
+    );
+    base.clear_of(clear)
+}
+
+/// Where the window's weapon comes to rest in front of `eye` looking along `forward`, held as
+/// `base`: drawn back and turned up as far as the solid ahead makes it ([`ahead_of`]), then
+/// lifted off the ground ([`kept_clear`]), and how far its muzzle would have gone into the
+/// solid ([`Ahead::into_m`]).
+///
+/// Against a solid the window lets the aim go, so an aimed weapon settles at the hip
+/// ([`Held::aim`] 0) when the solid is still met there ([`HYSTERESIS_M`]); a solid only the
+/// aimed weapon reaches keeps it aimed, drawn back.
+pub fn settled(
+    eye: DVec3,
+    forward: DVec3,
+    base: Held,
+    carried: &Carried,
+    cast: &dyn Fn(DVec3, DVec3, f64) -> Option<f64>,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+) -> (Held, Ahead) {
+    let mut held = base;
+    let mut ahead = ahead_of(eye, forward, &held, carried, cast);
+    if held.aim > 0.0 && ahead.is_met(0.0) {
+        let hip = Held { aim: 0.0, ..base };
+        let from_hip = ahead_of(eye, forward, &hip, carried, cast);
+        if from_hip.is_met(HYSTERESIS_M) {
+            (held, ahead) = (hip, from_hip);
+        }
+    }
+    (
+        kept_clear(eye, forward, held, carried, ahead.target, ground),
+        ahead,
+    )
 }
 
 /// How far the weapon held as `held` has to rise straight up for its muzzle to stay

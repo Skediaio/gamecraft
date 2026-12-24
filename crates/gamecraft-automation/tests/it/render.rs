@@ -938,6 +938,7 @@ fn a_picture_takes_the_shots_of_the_steps_for_a_host_without_a_window() {
                 rate_s: 0.1,
                 reload_s: 1.0,
             }),
+            mount: false,
         };
         assert_eq!(request.shots, vec![expected], "{request:?}");
     }
@@ -973,6 +974,7 @@ fn a_launcher_s_report_becomes_what_a_picture_plays() {
         point: [1.0, 2.0, 3.0],
         selector,
         round: None,
+        mount: false,
     };
     let of =
         |tick, fired, selector| ShotState::of(&report(tick, fired, selector), |_| Some(launcher));
@@ -985,6 +987,7 @@ fn a_launcher_s_report_becomes_what_a_picture_plays() {
             rate_s: 0.1,
             reload_s: 1.0,
         }),
+        mount: false,
     };
     assert_eq!(
         of(7, Fired::FIRE, None),
@@ -1444,4 +1447,47 @@ fn a_picture_that_follows_a_vehicle_draws_the_hud_of_the_character_seated_in_it(
     assert_eq!(hud["for"], serde_json::Value::Null);
     assert_eq!(who, None);
     assert!(widgets.iter().all(|w| !w.drawn), "{widgets:?}");
+}
+
+/// A window's pictures: no world on request.
+struct TilesOnly;
+
+impl gamecraft_automation::Pictures for TilesOnly {
+    fn render(
+        &mut self,
+        _: &gamecraft_world::World,
+        _: Option<&gamecraft_world::HeightField>,
+        _: u64,
+        _: &gamecraft_automation::RenderRequest,
+    ) -> Result<gamecraft_automation::Rendered, String> {
+        Err("no world on request".into())
+    }
+
+    fn draws_worlds(&self) -> bool {
+        false
+    }
+}
+
+/// How the bodies moved is noted tick by tick for the stills of a host that takes them, and
+/// for no other: a server and a window step 500 bodies without paying for it.
+#[test]
+fn only_a_host_that_draws_worlds_has_the_gaits_noted() {
+    let noted = |mut h: Host| {
+        ok(&mut h, "sim.start", json!({}));
+        ok(&mut h, "sim.step", json!({"ticks": 12}));
+        let gaits = h.session().gaits();
+        assert!(!gaits.is_empty(), "the example world has a character");
+        gaits
+            .values()
+            .flat_map(|t| &t.runs)
+            .map(|r| u64::from(r.ticks))
+            .sum::<u64>()
+    };
+    assert!(noted(host_with_pictures(host()).0) >= 12, "stills");
+    assert_eq!(noted(host()), 0, "no pictures");
+    assert_eq!(
+        noted(host().with_pictures(Box::new(TilesOnly))),
+        0,
+        "a window"
+    );
 }

@@ -91,7 +91,8 @@ fn mixed(seed: u64) -> (World, gamecraft_world::HeightField) {
                 prefab: None,
             },
         ],
-    }];
+    }]
+    .into();
     let mut rng = Rng::new(seed ^ 0x5eed);
     let at = |rng: &mut Rng| {
         [

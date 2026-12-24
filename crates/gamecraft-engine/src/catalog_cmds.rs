@@ -344,7 +344,8 @@ const CHARACTER_FIELDS: &[Field] = &[
     ),
     field(
         "throw",
-        "{max_mass_kg?, min_speed_mps?, max_speed_mps?, charge_s?, up_bias_deg?}|null",
+        "{max_mass_kg?, min_speed_mps?, max_speed_mps?, charge_s?, up_bias_deg?, drop_on_jump?, \
+         drop_on_bump_mps?}|null",
         None,
         "That it takes a light rigid body in its hands and throws it (design/physics.md, Pick \
          up and throw): a press of `interact` takes the nearest dynamic body it reaches and \
@@ -352,7 +353,9 @@ const CHARACTER_FIELDS: &[Field] = &[
          the primary action (`fire`) charges a throw and letting it go throws the body along \
          the look, raised by `up_bias_deg` (0 to 89; left out: 10), at `min_speed_mps` for a \
          tap to `max_speed_mps` after `charge_s` of holding (0.1 to 60 m/s; left out: 5 to 18 \
-         over 1 s; at most 10 s). While it holds a body its launcher fires nothing. Left out: \
+         over 1 s; at most 10 s). While it holds a body its launcher fires nothing. With \
+         `drop_on_jump` (left out: false) a jump lets it go, and with `drop_on_bump_mps` (0.5 to \
+         30 m/s; left out: never) so does another character charging it at that speed. Left out: \
          it takes nothing, as every character did before the block existed. Reported as `held` \
          by sim.state while it holds one.",
     ),
@@ -376,11 +379,45 @@ const CHARACTER_FIELDS: &[Field] = &[
     ),
     field(
         "transfers",
-        "[{kind, item, count?, to?, at?, done_tick}, ...]",
+        "[{kind, item, count?, to?, at?, speed_mps?, toward?, done_tick}, ...]",
         None,
         "The character's moves, pick ups and drops under way, at most 8, in order; instance \
          data that inventory.move, inventory.pickup and inventory.drop with `who` write and a \
-         running simulation lands at `done_tick`. Left out: none.",
+         running simulation lands at `done_tick`. A throw has `speed_mps` (how fast it leaves \
+         the hand, 0.1 to 60 m/s) and may have `toward` (a world point `[x, y, z]` it goes by; \
+         left out, the character's look). Left out: none.",
+    ),
+    field(
+        "sway",
+        "{stand_mrad?, crouch_mrad?, prone_mrad?, after_run?, fade_s?, moving?}|null",
+        None,
+        "How far its sight line wanders while it holds a launcher (design/ballistics.md, The \
+         sway of the sight line): `stand_mrad`, `crouch_mrad` and `prone_mrad` the amplitude by \
+         stance, milliradians, 0 to 500 (left out: 2, 1.2 and 0.5); `after_run` a factor right \
+         after a long run, 1 to 10 (left out: 2.5); `fade_s` the seconds that share takes to \
+         build up and to wear off, above 0 to 600 (left out: 10); `moving` a factor at the \
+         walking speed, 1 to 10 (left out: 1, a walk sways as standing does), below it in the \
+         share of the walking speed moved at on the ground, eased over 0.2 s. Left out: the \
+         engine's numbers.",
+    ),
+    field(
+        "vault",
+        "{max_height_m?, reach_m?, room_beyond_m?}|null",
+        None,
+        "What it vaults or climbs onto (design/vault.md): the highest top `max_height_m` above \
+         its feet, metres, 0.1 to 3 (left out: 1.3); the obstacle found within `reach_m` ahead \
+         of it, 0.1 to 5 (left out: 0.8); gone over when there is standing room within \
+         `room_beyond_m` beyond it, 0.1 to 20 (left out: 1.5), else climbed onto. With the \
+         block a press of `jump` in front of such an obstacle vaults too. Left out: the \
+         engine's numbers, on a press of `vault` alone.",
+    ),
+    field(
+        "visible",
+        "boolean",
+        None,
+        "Whether it is drawn: its model, else its capsule. false draws nothing, and it still \
+         walks, collides, sits in a vehicle and is followed by the camera (the unseen driver of \
+         a car). Written only when false. Default true.",
     ),
     field(
         "seated",
@@ -1522,6 +1559,95 @@ const LAUNCHER_FIELDS: &[Field] = &[
          fires until it is up, and a shot asked meanwhile fires once it is. Above 0 and at \
          most 3600. Written only when set. Default 0.25.",
     ),
+    field(
+        "start_mode",
+        "safe | semi | burst | auto",
+        None,
+        "The fire mode the launcher starts on, one of its `fire_modes`: the list keeps its \
+         selector's order (safe first) and the character still fires. Written only when set. \
+         Left out: the first of `fire_modes`.",
+    ),
+    field(
+        "recoil",
+        "{up_min_mrad, up_max_mrad, side_mrad, recovery_s}",
+        None,
+        "The kick of each shot to the aim of whoever fires it (design/ballistics.md, Recoil): \
+         up, drawn between `up_min_mrad` and `up_max_mrad` (milliradians, 0 to 100, the second \
+         no less than the first), sideways within `side_mrad` to either side (0 to 100), and \
+         back to nothing over `recovery_s` seconds from the latest shot (above 0 and at most \
+         3600); what is left of earlier kicks adds up. An attachment's `recoil_scale` and the \
+         launcher's `rest` leave a share of it. Written only when set. Left out: no kick.",
+    ),
+    field(
+        "rest",
+        "{stances, recoil_scale?, sway_scale?}",
+        None,
+        "What is left of the kick and of the sway while whoever holds the weapon is on its feet \
+         or on the ground, still, in one of `stances` (1 to 3 of \"stand\", \"crouch\", \
+         \"prone\", each once; required): `recoil_scale` of each shot's kick and `sway_scale` of \
+         the wander of the sight line, each 0.1 to 1 (left out: 1). They multiply with what the \
+         mounts leave, the product no less than 0.1, and `rested` in sim.state says whether it \
+         is (design/ballistics.md, A rested weapon). Written only when set. Left out: it handles \
+         the same in every stance.",
+    ),
+    field(
+        "ammo",
+        "string",
+        None,
+        "The id of the round it fires, from the ammunition catalog of the project's packs: the \
+         round's card then gives speed, mass, drag and what it does at the hit \
+         (design/ballistics.md, The round in the shot). Written only when set. Left out: the \
+         launcher's own projectile.",
+    ),
+    field(
+        "loadout",
+        "[{ammo, n}, ...]",
+        None,
+        "The rounds in firing order, once through: runs of `n` (1 to 1000) rounds of the id \
+         `ammo`, 1 to 100000 runs. Not together with `pattern`. Written only when set. Left \
+         out: `ammo` for every round.",
+    ),
+    field(
+        "pattern",
+        "[{ammo, n}, ...]",
+        None,
+        "The rounds in firing order, repeated through the magazine (four ball and a tracer): \
+         runs as in `loadout`, and not together with it. Written only when set. Left out: \
+         `ammo` for every round.",
+    ),
+    field(
+        "parts",
+        "{cover?, bolt?, selector?}",
+        None,
+        "The parts of its model that hold a pose (design/clips.md, Held part states): `cover` \
+         (states closed and open: the port's cover, open from the first shot) and `bolt` (home \
+         and back: held back on an empty magazine), each `{node, states?}`, and `selector` \
+         `{node, at_start, states?}`, the lever that follows the fire mode, `at_start` the mode \
+         it stands at where none is said. `node` is the node's base name and `states` maps a \
+         state to the clip whose last pose it is, null for the rest pose. launcher.part sets \
+         one by hand while the world plays. Written only when set. Left out: none.",
+    ),
+    field(
+        "ejects",
+        "{node, socket, speed_mps, spread_deg?, spin_rps?, mass_kg, life_s}",
+        None,
+        "What it throws out on every shot, a spent case (design/clips.md, Loose parts): the \
+         model's `node` out of the named `socket` along its +X at `speed_mps` (0 to 100 m/s) \
+         within a cone of `spread_deg` (half-angle, 0 to 90 degrees; left out: 0), tumbling at \
+         `spin_rps` (0 to 7 turns per second; left out: 0), a body of `mass_kg` (0.001 kg and \
+         up) that lies there for `life_s` (above 0 and at most 600 s). Written only when set. \
+         Left out: nothing comes loose.",
+    ),
+    field(
+        "drops",
+        "{node, on?, socket?, mass_kg, life_s}",
+        None,
+        "What it lets fall on a reload, its magazine (design/clips.md, Loose parts): the \
+         model's `node` out of `socket` (left out: magazine_well) on the reload `on` names \
+         (reload_empty, the only one and the default), a body of `mass_kg` (0.001 kg and up) \
+         that lies there for `life_s` (above 0 and at most 600 s). Written only when set. Left \
+         out: nothing is dropped.",
+    ),
 ];
 
 const HEALTH_FIELDS: &[Field] = &[
@@ -1916,7 +2042,7 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "seats",
-        "[{id, role, position, exit, yaw_deg, camera, eye, door, mount}]",
+        "[{id, role, position, exit, yaw_deg, camera, eye, door, weapons, posture, cushion, feet, clip, hands, steering_wheel, mount, controls}]",
         None,
         "0 to 16. Where characters sit: `id` names the seat to vehicle.enter; `role` is \
          driver, gunner, passenger or a pack's own (passenger), and only a driver's seat \
@@ -1929,7 +2055,16 @@ const VEHICLE_FIELDS: &[Field] = &[
          stands there; left out, a standing eye over `position`); `door` (true) says the seat \
          is entered from outside, through its door at `exit`: the nearest free one with a door \
          is taken, and one without (a gunner's on the roof) from inside, by sim.input's \
-         `seat_next`; `mount` is the ring mount the one seated here serves, a gunner's \
+         `seat_next`; `posture` (sit) is `sit` or `stand`; `cushion` and `feet` are [x, y, z] \
+         in the entity's frame, where the hips' joints rest (above 0 to 1.5 m over the floor) \
+         and where the soles do; `clip` (1 to 200 characters) names a clip of the occupant's \
+         model that poses it instead of the engine's pose; `hands` {left?, right?} is where \
+         its palms go, each {at, on?}: `at` in the entity's frame with every part at rest (at \
+         most 4 m from `position`), `on` vehicle (the default), ring, cradle or \
+         steering_wheel, the part that carries it; `steering_wheel` {at, axis, turn_deg?, \
+         node?} is the wheel's centre, the axis out of it towards the driver, its turn at \
+         full lock (0 to 1440 degrees, 360) and the model's node that turns; `mount` is the \
+         ring mount the one seated here serves, a gunner's \
          (design/physics.md, *A ring mount*): {ring, cradle, trunnion, muzzle, launcher, \
          ring_axis, traverse, elevation, traverse_deg_s, elevation_deg_s}, the nodes of the \
          model that turn, where the cradle's pivot, the muzzle and (left out: the trunnion's) \
@@ -2349,7 +2484,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}], "seated": {"vehicle": 12, "seat": "driver"}}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}], "seated": {"vehicle": 12, "seat": "driver"}, "sway": {"stand_mrad": 2, "crouch_mrad": 1.2, "prone_mrad": 0.5, "after_run": 2.5, "fade_s": 10, "moving": 2}, "vault": {"max_height_m": 1.2, "reach_m": 0.7, "room_beyond_m": 1.5}, "visible": false}),
     },
     Kind {
         kind: "zone",
@@ -2915,11 +3050,36 @@ const KINDS: &[Kind] = &[
 type Example = fn() -> Value;
 
 /// More examples of a component, by kind: for one whose fields exclude one another, so
-/// that no single valid example shows them all (a treatment's effect belongs to its kind, a
-/// prism's outline and height to its kind), one of each; and for a vehicle, whose `tracks`
-/// block makes another machine of it than the car on tyres its example shows. Listed by
-/// `component.list` as `examples`, after `example`; nothing for a component that has none.
+/// that no single valid example shows them all (a launcher's `loadout` and `pattern`, a
+/// treatment's effect belongs to its kind, a prism's outline and height to its kind), one of
+/// each; and for a vehicle, whose `tracks` block makes another machine of it than the car on
+/// tyres its example shows. Listed by `component.list` as `examples`, after `example`; nothing
+/// for a component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
+    // A machine gun by its own numbers, with its kick, its bipod and its moving parts; and two
+    // by the rounds of a pack's catalog, a `loadout` and a `pattern` excluding one another.
+    (
+        "launcher",
+        &[
+            || {
+                json!({
+                    "type": "launcher", "rate_s": 0.08, "magazine": 100,
+                    "fire_modes": ["safe", "auto"], "start_mode": "auto",
+                    "recoil": {"up_min_mrad": 1.5, "up_max_mrad": 2.5, "side_mrad": 0.9, "recovery_s": 0.25},
+                    "rest": {"stances": ["prone"], "recoil_scale": 0.4, "sway_scale": 0.3},
+                    "parts": {
+                        "cover": {"node": "port_cover", "states": {"closed": null, "open": "cover_open"}},
+                        "bolt": {"node": "bolt", "states": {"home": null, "back": "bolt_hold"}},
+                        "selector": {"node": "selector", "at_start": "safe", "states": {"safe": null, "auto": "selector_auto"}},
+                    },
+                    "ejects": {"node": "case", "socket": "eject_port", "speed_mps": 3, "spread_deg": 8, "spin_rps": 5, "mass_kg": 0.012, "life_s": 20},
+                    "drops": {"node": "magazine", "on": "reload_empty", "socket": "magazine_well", "mass_kg": 0.12, "life_s": 60},
+                })
+            },
+            || json!({"type": "launcher", "magazine": 30, "ammo": "ball", "loadout": [{"ammo": "tracer", "n": 3}, {"ammo": "ball", "n": 27}]}),
+            || json!({"type": "launcher", "magazine": 100, "ammo": "ball", "pattern": [{"ammo": "ball", "n": 4}, {"ammo": "tracer", "n": 1}]}),
+        ],
+    ),
     // A bucket's capacity and dump angle are not a blade's, whose kind is written: one
     // example of each; and a body's tail is neither's. The walls' height is written only
     // where it is set: the body's example sets it.

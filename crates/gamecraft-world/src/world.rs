@@ -14,6 +14,7 @@ use crate::limits::{
     MAX_PREFABS, MAX_RIGID_BODIES, MAX_SHEETS, MAX_TOOLS, MAX_VEHICLES, TILEMAPS_MAX,
 };
 use crate::material::{Material, MaterialUsers, unknown_material};
+use crate::measured::{Copies, Kept, Measure, Measured};
 use crate::mixer::Audio;
 use crate::model::{
     MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_NODES, MAX_MODEL_PARTS, Model, ModelClip,
@@ -29,6 +30,7 @@ use crate::sound::Sound;
 use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
 use crate::surface::Surface;
+use crate::terrain::Shared;
 use crate::{
     Ammo, Component, Entity, EntityDraft, EntityId, Environment, HeightField, Heightmap, Inside,
     MarkingKind, ModelBounds, ModelBox, Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain,
@@ -113,10 +115,12 @@ pub struct World {
     /// The scenario's timers, in the order given; ids unique. Named countdowns that commands
     /// start and the simulation runs down.
     pub timers: Vec<Timer>,
-    /// The scenario's triggers, in the order given (the order they run in); ids unique.
-    pub triggers: Vec<Trigger>,
+    /// The scenario's triggers, in the order given (the order they run in); ids unique. A
+    /// list the copies of the world share until one of them changes it ([`Shared`]), like
+    /// the scripts and the prefabs: a copy of a world costs none of them.
+    pub triggers: Shared<Trigger>,
     /// The scenario's scripts, identified by id.
-    pub scripts: Vec<Script>,
+    pub scripts: Shared<Script>,
     /// How sound travels: what may be heard, and what a step and an impact sound like
     /// (`sound`, `docs/design/sound.md`). `None`: a shot is heard within its launcher's
     /// `sound_range_m` and nothing else sounds, as every world did before.
@@ -128,7 +132,7 @@ pub struct World {
     /// The prefabs entities are placed from, in the order given; ids unique. Change them
     /// with [`World::put_prefab`] and [`World::remove_prefab`], which keep the instances in
     /// step.
-    pub prefabs: Vec<Prefab>,
+    pub prefabs: Shared<Prefab>,
     /// Where a sound is heard: the environment outside every `audio_zone` and the window's
     /// HDR mix (`audio_environment`, `docs/design/sound.md`, *Zones*). `None`: the defaults,
     /// and the file writes none.
@@ -180,64 +184,28 @@ pub struct World {
     /// copy, costs O(log n), not O(n) (`store.rs`).
     pub(crate) entities: EntityMap,
     pub(crate) next_entity_id: EntityId,
-    /// The local bounding boxes of model assets, by asset path: derived from the assets by the
-    /// host, never written to the file.
-    model_bounds: BTreeMap<String, ModelBounds>,
-    /// The collision parts of model assets, by asset path (what the `mesh` collider uses):
-    /// boxes in the asset's own axes, derived from the assets by the host, never written to the
-    /// file.
-    model_parts: BTreeMap<String, Vec<ModelBox>>,
-    /// What each collision part of a model asset is made of, by asset path and in the order of
-    /// the parts: the name its node declares in `extras.gamecraft.material`, derived from the
-    /// asset by the host, never written to the file. Handed over with the parts
-    /// ([[`World::set_model_parts`]]).
-    model_part_materials: BTreeMap<String, Vec<Option<String>>>,
-    /// The convex hulls of the collision meshes of the model assets (what the `convex`
-    /// collider uses), by asset path, with why a mesh has none: derived from the assets by
-    /// the host, never written to the file ([[`World::set_model_hulls`]]).
-    model_hulls: BTreeMap<String, ModelHulls>,
-    /// The triangles of the collision meshes of the model assets (what the `trimesh` collider
-    /// uses), by asset path, with why a mesh is left out: derived from the assets by the
-    /// host, never written to the file ([[`World::set_model_meshes`]]).
-    model_meshes: BTreeMap<String, ModelMeshes>,
-    /// The convex parts of the collision meshes of the model assets (what the `decomposed`
-    /// collider uses), by asset path and by the settings they were made with, each with the
-    /// triangles it was made from: derived from the assets, made by the simulation or handed
-    /// over by the host, never written to the file
-    /// ([`World::set_model_decompositions`]).
-    model_decompositions: BTreeMap<String, Vec<ModelDecomposition>>,
-    /// The collider each model asset's file says is its default (`asset.extras.gamecraft.collider`),
-    /// by asset path: what a model written with `auto` takes. Derived from the assets by the
-    /// host, never written to the file ([[`World::set_model_defaults`]]).
-    model_defaults: BTreeMap<String, ModelCollider>,
-    /// The sockets of model assets the host measured (glTF nodes `socket_<name>`): by asset
-    /// path, then by name. Derived data, never written to the file.
-    model_sockets: BTreeMap<String, BTreeMap<String, Socket>>,
-    /// What the host measured of the model assets a character can carry in the first person
-    /// (a declared hold, a lens): by asset path. Derived data, never written to the file.
-    model_holds: HeldModels,
-    /// The named nodes of the model assets the host measured (where the rest pose puts each,
-    /// and the box around its triangles): by asset path, then by base name. What a launcher's
-    /// loose parts start from ([`crate::Ejects`]). Derived data, never written to the file.
-    model_nodes: Nodes,
-    /// The clips of the model assets the host read (name, length, whether it loops): by asset
-    /// path. What `anim.play` times a play with. Derived data, never written to the file.
-    model_clips: ModelClips,
-    /// The ammunition catalog the host handed over ([`World::set_ammo_catalog`]): a pack's
-    /// rounds by id, which a launcher's `ammo`, `loadout` and `pattern` name. Data of the pack,
-    /// not of the document: never written to the file, and not part of any hash by itself.
-    ammo: BTreeMap<String, Ammo>,
-    /// The marking kinds the host handed over ([`World::set_marking_catalog`]): a pack's
-    /// `markings.json` by id, which a road's `markings` name beside the engine's own
-    /// ([`crate::marking::default_marking_kinds`]). Data of the pack, not of the document:
-    /// never written to the file; the paint is derived and in no hash.
-    markings: BTreeMap<String, MarkingKind>,
-    /// The effect presets the host handed over ([`World::set_effect_presets`]): a pack's
-    /// `effects.json` by id, which the `effect` component, a material's `effect` and the
-    /// commands' `emitter` name beside the engine's own ([`crate::effect::PRESETS`]), and
-    /// stand in for those of the same id. Data of the pack, not of the document: never
-    /// written to the file; no particle is in any hash.
-    presets: BTreeMap<String, crate::effect::EffectPreset>,
+    /// What the host handed over beside the document, never written to the file
+    /// ([`crate::measured`]): what it measured of the model assets (their bounding boxes,
+    /// collision parts with what each is made of, convex hulls, triangles, convex parts,
+    /// default colliders, sockets, holds, named nodes and clips, each by asset path) and the
+    /// catalogs of the packs (ammunition, marking kinds, effect presets, each by id).
+    measured: Measured,
+    /// Counts the copies of worlds ([`crate::world_copies`]); holds nothing.
+    copies: Copies,
+}
+
+/// How much of a document [`World::to_text`] writes around the entities it is handed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// All of it.
+    Whole,
+    /// The fields written before the entities but the prefabs; the prefabs and the fields
+    /// after the entities as an empty document's.
+    Head,
+    /// The prefabs; every other field as an empty document's.
+    Prefabs,
+    /// The fields written after the entities; those before them as an empty document's.
+    Tail,
 }
 
 /// A world document, typed: the `.gamecraft` file layout, in the order the fields are
@@ -571,14 +539,14 @@ impl World {
             vars: BTreeMap::new(),
             objectives: Vec::new(),
             timers: Vec::new(),
-            triggers: Vec::new(),
-            scripts: Vec::new(),
+            triggers: Shared::default(),
+            scripts: Shared::default(),
             sound: None,
             network: None,
             audio_environment: None,
             audio: None,
             physics: None,
-            prefabs: Vec::new(),
+            prefabs: Shared::default(),
             materials: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             soils: BTreeMap::new(),
@@ -589,51 +557,53 @@ impl World {
             sides: Sides::default(),
             entities: EntityMap::default(),
             next_entity_id: EntityId(1),
-            model_bounds: BTreeMap::new(),
-            model_parts: BTreeMap::new(),
-            model_part_materials: BTreeMap::new(),
-            model_hulls: BTreeMap::new(),
-            model_meshes: BTreeMap::new(),
-            model_decompositions: BTreeMap::new(),
-            model_defaults: BTreeMap::new(),
-            model_sockets: BTreeMap::new(),
-            model_holds: BTreeMap::new(),
-            model_nodes: BTreeMap::new(),
-            model_clips: BTreeMap::new(),
-
-            ammo: BTreeMap::new(),
-            markings: BTreeMap::new(),
-            presets: BTreeMap::new(),
+            measured: Measured::default(),
+            copies: Copies,
         }
+    }
+
+    /// Everything the host handed this world beside its document ([`Measured`]): what a
+    /// world made apart from this one takes to have the same ([`World::share_measured`]), and
+    /// what tells whether two worlds were handed the same ([`Measured::same`]).
+    pub fn measured(&self) -> &Measured {
+        &self.measured
+    }
+
+    /// Takes the kind `what` of what a host handed over from `from`, the
+    /// [`World::measured`] of another world, in place of this world's own: the same as
+    /// handing this world what the other was handed, without a copy of it. Derived data: it
+    /// is not written to the file and does not change the document's text.
+    pub fn share_measured(&mut self, what: Measure, from: &Measured) {
+        self.measured.take(what, from);
     }
 
     /// The bounding box of the model asset `asset` (a path inside a pack's `assets/` folder),
     /// as the host derived it; `None` when the host gave none.
     pub fn model_bounds(&self, asset: &str) -> Option<&ModelBounds> {
-        self.model_bounds.get(asset)
+        self.measured.bounds.get(asset)
     }
 
     /// Every asset's bounding box the host gave, by path.
     pub fn all_model_bounds(&self) -> &BTreeMap<String, ModelBounds> {
-        &self.model_bounds
+        &self.measured.bounds
     }
 
     /// Replaces the derived bounding boxes of the model assets (by asset path). Derived data:
     /// it is not written to the file and does not change the document's text. Bounds with a
     /// number that is not finite, or a minimum above the maximum, are left out.
     pub fn set_model_bounds(&mut self, bounds: BTreeMap<String, ModelBounds>) {
-        self.model_bounds = bounds.into_iter().filter(|(_, b)| b.is_valid()).collect();
+        self.measured.bounds = bounds.into_iter().filter(|(_, b)| b.is_valid()).collect();
     }
 
     /// The collision parts of the model asset `asset`, as the host derived them for the `mesh`
     /// collider; `None` when the host gave none.
     pub fn model_parts(&self, asset: &str) -> Option<&[ModelBox]> {
-        self.model_parts.get(asset).map(Vec::as_slice)
+        self.measured.parts.get(asset).map(Vec::as_slice)
     }
 
     /// Every asset's collision parts the host gave, by path.
     pub fn all_model_parts(&self) -> &BTreeMap<String, Vec<ModelBox>> {
-        &self.model_parts
+        &self.measured.parts
     }
 
     /// Replaces the derived collision parts of the model assets (by asset path), with what
@@ -651,7 +621,7 @@ impl World {
         parts: BTreeMap<String, Vec<ModelBox>>,
         materials: BTreeMap<String, Vec<Option<String>>>,
     ) {
-        self.model_parts = parts
+        self.measured.parts = parts
             .into_iter()
             .filter(|(_, list)| !list.is_empty() && list.len() <= MAX_MODEL_PARTS)
             .filter(|(_, list)| {
@@ -661,10 +631,10 @@ impl World {
                 })
             })
             .collect();
-        self.model_part_materials = materials
+        self.measured.part_materials = materials
             .into_iter()
             .filter_map(|(asset, list)| {
-                let count = self.model_parts.get(&asset)?.len();
+                let count = self.measured.parts.get(&asset)?.len();
                 let kept: Vec<Option<String>> = list.into_iter().take(count).collect();
                 // A list that names no material is not kept: nothing reads it.
                 kept.iter().any(Option::is_some).then_some((asset, kept))
@@ -676,12 +646,12 @@ impl World {
     /// parts: the name its node declares in `extras.gamecraft.material`, `None` where it
     /// declares none. `None` when the host gave none, or the asset has no parts.
     pub fn model_part_materials(&self, asset: &str) -> Option<&[Option<String>]> {
-        self.model_part_materials.get(asset).map(Vec::as_slice)
+        self.measured.part_materials.get(asset).map(Vec::as_slice)
     }
 
     /// The materials of the collision parts of every model asset the host gave, by asset path.
     pub fn all_model_part_materials(&self) -> &BTreeMap<String, Vec<Option<String>>> {
-        &self.model_part_materials
+        &self.measured.part_materials
     }
 
     /// The boxes the collider of `entity`'s model meets: its own (the bounding box for `box`;
@@ -738,7 +708,8 @@ impl World {
         let model = entity.model()?;
         Some(match &model.collider {
             ModelCollider::Auto => self
-                .model_defaults
+                .measured
+                .defaults
                 .get(&model.asset)
                 .unwrap_or(crate::model::the_box()),
             own => own,
@@ -783,7 +754,7 @@ impl World {
         crate::attachments::visit_colliders(
             entity,
             model,
-            &self.model_sockets,
+            &self.measured.sockets,
             &mut |path, collider| {
                 let orientation = crate::attachments::collider_orientation(collider.rotation);
                 visit(
@@ -816,9 +787,9 @@ impl World {
             .unwrap_or(crate::model::the_box());
         match collider {
             ModelCollider::None => 0,
-            ModelCollider::Mesh if self.model_parts.contains_key(&model.asset) => {
-                let materials = self.model_part_materials.get(&model.asset);
-                let Some(parts) = self.model_parts.get(&model.asset) else {
+            ModelCollider::Mesh if self.measured.parts.contains_key(&model.asset) => {
+                let materials = self.measured.part_materials.get(&model.asset);
+                let Some(parts) = self.measured.parts.get(&model.asset) else {
                     return 0;
                 };
                 let mut given = 0;
@@ -922,7 +893,7 @@ impl World {
     /// `from`, or every one when it names none; none until the host hands them over
     /// ([`World::set_model_hulls`]).
     pub fn model_hulls_of<'m>(&'m self, asset: &str, from: Option<&str>) -> Vec<&'m ModelHull> {
-        let Some(measured) = self.model_hulls.get(asset) else {
+        let Some(measured) = self.measured.hulls.get(asset) else {
             return Vec::new();
         };
         measured
@@ -945,7 +916,7 @@ impl World {
         {
             return None;
         }
-        let why = match self.model_hulls.get(&model.asset) {
+        let why = match self.measured.hulls.get(&model.asset) {
             None => "the host has not handed over the hulls of its asset".to_string(),
             Some(measured) => match from.as_deref() {
                 Some(name) if measured.hulls.iter().any(|hull| hull.name == name) => {
@@ -983,7 +954,8 @@ impl World {
     /// The triangles of the collision meshes of the asset `asset` that the `trimesh` collider
     /// takes; none until the host hands them over ([`World::set_model_meshes`]).
     pub fn model_meshes_of(&self, asset: &str) -> &[ModelMesh] {
-        self.model_meshes
+        self.measured
+            .meshes
             .get(asset)
             .map(|measured| measured.meshes.as_slice())
             .unwrap_or(&[])
@@ -999,7 +971,7 @@ impl World {
         if !self.model_meshes_of(&model.asset).is_empty() {
             return None;
         }
-        let why = match self.model_meshes.get(&model.asset) {
+        let why = match self.measured.meshes.get(&model.asset) {
             None => "the host has not handed over the meshes of its asset".to_string(),
             Some(measured) => measured.notes.join("; "),
         };
@@ -1013,12 +985,12 @@ impl World {
     /// The triangles of the collision meshes of the model asset `asset`, as the host derived
     /// them for the `trimesh` collider; `None` when the host gave none.
     pub fn model_meshes(&self, asset: &str) -> Option<&ModelMeshes> {
-        self.model_meshes.get(asset)
+        self.measured.meshes.get(asset)
     }
 
     /// Every asset's meshes the host gave, by path.
     pub fn all_model_meshes(&self) -> &BTreeMap<String, ModelMeshes> {
-        &self.model_meshes
+        &self.measured.meshes
     }
 
     /// Hands over the triangles of the collision meshes of the model assets (by asset path),
@@ -1030,7 +1002,7 @@ impl World {
     /// collides as the meshes it has, or as its bounding box), and at most
     /// [`MAX_MODEL_PARTS`] are kept per asset. The meshes replace those the world had.
     pub fn set_model_meshes(&mut self, meshes: BTreeMap<String, ModelMeshes>) {
-        self.model_meshes = meshes
+        self.measured.meshes = meshes
             .into_iter()
             .map(|(asset, mut measured)| {
                 measured.meshes.retain(ModelMesh::is_valid);
@@ -1045,12 +1017,12 @@ impl World {
     /// The convex hulls of the collision meshes of the model asset `asset`, as the host
     /// derived them for the `convex` collider; `None` when the host gave none.
     pub fn model_hulls(&self, asset: &str) -> Option<&ModelHulls> {
-        self.model_hulls.get(asset)
+        self.measured.hulls.get(asset)
     }
 
     /// Every asset's hulls the host gave, by path.
     pub fn all_model_hulls(&self) -> &BTreeMap<String, ModelHulls> {
-        &self.model_hulls
+        &self.measured.hulls
     }
 
     /// Hands over the convex hulls of the collision meshes of the model assets (by asset
@@ -1061,7 +1033,7 @@ impl World {
     /// box), and at most [`MAX_MODEL_PARTS`] are kept per asset. The hulls replace those the
     /// world had.
     pub fn set_model_hulls(&mut self, hulls: BTreeMap<String, ModelHulls>) {
-        self.model_hulls = hulls
+        self.measured.hulls = hulls
             .into_iter()
             .map(|(asset, mut measured)| {
                 measured.hulls.retain(ModelHull::is_valid);
@@ -1081,7 +1053,8 @@ impl World {
         settings: Decompose,
     ) -> Option<&ModelDecomposition> {
         let (resolution, max_parts) = settings.resolved();
-        self.model_decompositions
+        self.measured
+            .decompositions
             .get(asset)?
             .iter()
             .find(|decomposition| {
@@ -1092,7 +1065,8 @@ impl World {
     /// Every decomposition made for the collision meshes of the model asset `asset`, each with
     /// its own settings; empty when there is none.
     pub fn model_decompositions(&self, asset: &str) -> &[ModelDecomposition] {
-        self.model_decompositions
+        self.measured
+            .decompositions
             .get(asset)
             .map(Vec::as_slice)
             .unwrap_or(&[])
@@ -1100,7 +1074,7 @@ impl World {
 
     /// Every asset's decompositions, by path.
     pub fn all_model_decompositions(&self) -> &BTreeMap<String, Vec<ModelDecomposition>> {
-        &self.model_decompositions
+        &self.measured.decompositions
     }
 
     /// Why the `decomposed` collider of `entity`'s model meets as the bounding box, or with
@@ -1148,7 +1122,7 @@ impl World {
         &mut self,
         decompositions: BTreeMap<String, Vec<ModelDecomposition>>,
     ) {
-        self.model_decompositions = decompositions
+        self.measured.decompositions = decompositions
             .into_iter()
             .map(|(asset, mut list)| {
                 list.retain_mut(|decomposition| {
@@ -1168,12 +1142,12 @@ impl World {
     /// The collider the file of the model asset `asset` says is its default; `None` when the
     /// host gave none (the file says nothing, or says it wrongly).
     pub fn model_default(&self, asset: &str) -> Option<&ModelCollider> {
-        self.model_defaults.get(asset)
+        self.measured.defaults.get(asset)
     }
 
     /// Every asset's default collider the host gave, by path.
     pub fn all_model_defaults(&self) -> &BTreeMap<String, ModelCollider> {
-        &self.model_defaults
+        &self.measured.defaults
     }
 
     /// Hands over what the files of the model assets declare as their default collider (by
@@ -1182,7 +1156,7 @@ impl World {
     /// text. A default of `auto` (which says nothing), a `from` that is empty or too long,
     /// or a `decomposed` setting outside its range is left out: the model then takes `box`.
     pub fn set_model_defaults(&mut self, defaults: BTreeMap<String, ModelCollider>) {
-        self.model_defaults = defaults
+        self.measured.defaults = defaults
             .into_iter()
             .filter(|(_, collider)| {
                 !matches!(collider, ModelCollider::Auto)
@@ -1269,10 +1243,11 @@ impl World {
     /// `name`: the parts the host handed over, each with what its node named, as a round meets
     /// them ([`World::model_boxes_with_materials`]).
     fn part_is_made_of(&self, asset: &str, name: &str) -> bool {
-        let Some(parts) = self.model_parts.get(asset) else {
+        let Some(parts) = self.measured.parts.get(asset) else {
             return false;
         };
-        self.model_part_materials
+        self.measured
+            .part_materials
             .get(asset)
             .is_some_and(|materials| {
                 materials
@@ -1320,24 +1295,24 @@ impl World {
     /// The sockets of the model asset `asset`, as the host measured them; `None` when the host
     /// gave none (a world opened alone, without its pack).
     pub fn model_sockets(&self, asset: &str) -> Option<&BTreeMap<String, Socket>> {
-        self.model_sockets.get(asset)
+        self.measured.sockets.get(asset)
     }
 
     /// Every socket of every model asset the host measured, by asset path, then by name.
     pub fn all_model_sockets(&self) -> &Sockets {
-        &self.model_sockets
+        &self.measured.sockets
     }
 
     /// What the host measured for the first person of the model asset `asset` (a declared
     /// hold, a lens); `None` when it declares neither or the host gave none.
     pub fn model_held(&self, asset: &str) -> Option<&HeldModel> {
-        self.model_holds.get(asset)
+        self.measured.holds.get(asset)
     }
 
     /// What the host measured for the first person of every model asset that declares a hold
     /// or a lens, by asset path.
     pub fn all_model_held(&self) -> &HeldModels {
-        &self.model_holds
+        &self.measured.holds
     }
 
     /// Hands over what the host measured for the first person of the model assets (by asset
@@ -1346,18 +1321,18 @@ impl World {
     /// document's text. A model with a number that is not finite, or out of range, is left
     /// out: it is then held by the defaults.
     pub fn set_model_holds(&mut self, held: HeldModels) {
-        self.model_holds = held.into_iter().filter(|(_, m)| m.is_valid()).collect();
+        self.measured.holds = held.into_iter().filter(|(_, m)| m.is_valid()).collect();
     }
 
     /// The named nodes of the model asset `asset` as the host measured them, by base name
     /// ([`NodePart`]); `None` when the host gave none.
     pub fn model_nodes(&self, asset: &str) -> Option<&BTreeMap<String, NodePart>> {
-        self.model_nodes.get(asset)
+        self.measured.nodes.get(asset)
     }
 
     /// Every named node of every model asset the host measured, by asset path, then by name.
     pub fn all_model_nodes(&self) -> &Nodes {
-        &self.model_nodes
+        &self.measured.nodes
     }
 
     /// Hands over the named nodes of the model assets (by asset path, then by base name),
@@ -1366,7 +1341,7 @@ impl World {
     /// whose box is not valid, is left out, and so is an asset with more than
     /// [`MAX_MODEL_NODES`] nodes.
     pub fn set_model_nodes(&mut self, nodes: Nodes) {
-        self.model_nodes = nodes
+        self.measured.nodes = nodes
             .into_iter()
             .filter(|(_, map)| map.len() <= MAX_MODEL_NODES)
             .map(|(asset, map)| {
@@ -1381,12 +1356,12 @@ impl World {
     /// The clips of the model asset `asset` as the host read them, in the file's order;
     /// `None` when the host gave none or the file has none.
     pub fn model_clips(&self, asset: &str) -> Option<&[ModelClip]> {
-        self.model_clips.get(asset).map(Vec::as_slice)
+        self.measured.clips.get(asset).map(Vec::as_slice)
     }
 
     /// Every clip of every model asset the host read, by asset path.
     pub fn all_model_clips(&self) -> &ModelClips {
-        &self.model_clips
+        &self.measured.clips
     }
 
     /// Hands over the clips of the model assets (by asset path), which the host read from
@@ -1395,7 +1370,7 @@ impl World {
     /// name or with a length that is not finite is left out, and so is an asset with more
     /// than [`MAX_MODEL_CLIPS`] clips.
     pub fn set_model_clips(&mut self, clips: ModelClips) {
-        self.model_clips = clips
+        self.measured.clips = clips
             .into_iter()
             .filter(|(_, list)| list.len() <= MAX_MODEL_CLIPS)
             .map(|(asset, list)| {
@@ -1410,7 +1385,7 @@ impl World {
     /// does not change the document's text. A socket whose position or rotation is not finite
     /// is left out.
     pub fn set_model_sockets(&mut self, sockets: Sockets) {
-        self.model_sockets = sockets
+        self.measured.sockets = sockets
             .into_iter()
             .map(|(asset, map)| {
                 let map = map
@@ -1426,12 +1401,12 @@ impl World {
     /// over ([`Self::set_ammo_catalog`]); `None` without one (a world opened alone, without
     /// its pack) or for an id it does not have.
     pub fn ammo(&self, id: &str) -> Option<&Ammo> {
-        self.ammo.get(id)
+        self.measured.ammo.get(id)
     }
 
     /// Every round of the ammunition catalog the host handed over, by id.
     pub fn ammo_catalog(&self) -> &BTreeMap<String, Ammo> {
-        &self.ammo
+        &self.measured.ammo
     }
 
     /// Hands over the ammunition catalog a launcher's `ammo`, `loadout` and `pattern` name
@@ -1440,19 +1415,20 @@ impl World {
     /// round that is not valid is left out, and so is one that repeats an id (the first
     /// stands).
     pub fn set_ammo_catalog(&mut self, catalog: Vec<Ammo>) {
-        self.ammo.clear();
+        let mut kept = BTreeMap::new();
         for ammo in catalog {
-            if ammo.validate().is_ok() && !self.ammo.contains_key(&ammo.id) {
-                self.ammo.insert(ammo.id.clone(), ammo);
+            if ammo.validate().is_ok() && !kept.contains_key(&ammo.id) {
+                kept.insert(ammo.id.clone(), ammo);
             }
         }
+        self.measured.ammo = Kept::new(kept);
     }
 
     /// The marking kind with this id: one of the packs' as the host handed them over
     /// ([`Self::set_marking_catalog`]), else one of the engine's own that no pack replaced;
     /// `None` for an id there is no kind of.
     pub fn marking_kind(&self, id: &str) -> Option<&MarkingKind> {
-        self.markings.get(id).or_else(|| {
+        self.measured.markings.get(id).or_else(|| {
             crate::marking::default_marking_kinds()
                 .iter()
                 .find(|k| k.id == id)
@@ -1462,17 +1438,17 @@ impl World {
     /// Every marking kind there is: the packs' by id, then the engine's own that no pack
     /// replaced ([`crate::marking::default_marking_kinds`]).
     pub fn marking_kinds(&self) -> impl Iterator<Item = &MarkingKind> {
-        self.markings.values().chain(
+        self.measured.markings.values().chain(
             crate::marking::default_marking_kinds()
                 .iter()
-                .filter(|k| !self.markings.contains_key(&k.id)),
+                .filter(|k| !self.measured.markings.contains_key(&k.id)),
         )
     }
 
     /// The ids of the marking kinds the packs gave or replaced ([`Self::set_marking_catalog`]),
     /// in order of id.
     pub fn pack_marking_ids(&self) -> Vec<String> {
-        self.markings.keys().cloned().collect()
+        self.measured.markings.keys().cloned().collect()
     }
 
     /// Hands over the marking kinds a road's `markings` name (the packs' `markings.json`,
@@ -1481,12 +1457,20 @@ impl World {
     /// valid is left out, and so is one that repeats an id (the first stands). A kind with the
     /// id of one of the engine's own stands in its place.
     pub fn set_marking_catalog(&mut self, catalog: Vec<MarkingKind>) {
-        self.markings.clear();
+        let mut kept = BTreeMap::new();
         for kind in catalog {
-            if kind.validate().is_ok() && !self.markings.contains_key(&kind.id) {
-                self.markings.insert(kind.id.clone(), kind);
+            if kind.validate().is_ok() && !kept.contains_key(&kind.id) {
+                kept.insert(kind.id.clone(), kind);
             }
         }
+        self.measured.markings = Kept::new(kept);
+    }
+
+    /// Whether the rounds and the marking kinds the host handed over are `other`'s: what a
+    /// component names a file through without holding its path.
+    pub(crate) fn same_catalogs(&self, other: &World) -> bool {
+        self.measured.same(Measure::Ammo, &other.measured)
+            && self.measured.same(Measure::Markings, &other.measured)
     }
 
     /// The effect preset with this id: a pack's as the host handed them over
@@ -1494,7 +1478,7 @@ impl World {
     /// ([`crate::effect::PRESETS`]); `None` for an id there is no preset of (the name that
     /// turns an effect off included).
     pub fn effect_preset(&self, id: &str) -> Option<crate::effect::EffectPreset> {
-        if let Some(preset) = self.presets.get(id) {
+        if let Some(preset) = self.measured.presets.get(id) {
             return Some(preset.clone());
         }
         crate::effect::preset(id)
@@ -1503,7 +1487,7 @@ impl World {
 
     /// The presets the packs gave or replaced, in order of id ([`Self::set_effect_presets`]).
     pub fn pack_effect_presets(&self) -> Vec<crate::effect::EffectPreset> {
-        self.presets.values().cloned().collect()
+        self.measured.presets.values().cloned().collect()
     }
 
     /// Every effect preset there are: the engine's four in their order, each replaced in its
@@ -1513,7 +1497,7 @@ impl World {
             .iter()
             .filter_map(|name| self.effect_preset(name))
             .collect();
-        for (id, preset) in &self.presets {
+        for (id, preset) in self.measured.presets.iter() {
             if crate::effect::preset(id).is_none() {
                 out.push(preset.clone());
             }
@@ -1528,15 +1512,16 @@ impl World {
     /// out, and so is one that repeats an id (the first stands); over
     /// [`crate::limits::EFFECT_PRESETS_MAX`] the first of them stand.
     pub fn set_effect_presets(&mut self, presets: Vec<crate::effect::EffectPreset>) {
-        self.presets.clear();
+        let mut kept = BTreeMap::new();
         for preset in presets {
-            if self.presets.len() >= crate::limits::EFFECT_PRESETS_MAX {
+            if kept.len() >= crate::limits::EFFECT_PRESETS_MAX {
                 break;
             }
-            if preset.is_valid() && !self.presets.contains_key(&preset.id) {
-                self.presets.insert(preset.id.clone(), preset);
+            if preset.is_valid() && !kept.contains_key(&preset.id) {
+                kept.insert(preset.id.clone(), preset);
             }
         }
+        self.measured.presets = Kept::new(kept);
     }
 
     /// The emitter an effect names with the presets there are ([`Self::effect_preset`]):
@@ -1591,7 +1576,7 @@ impl World {
 
     /// The error for a preset that names none of the engine's and none of the packs'.
     fn unknown_effect_preset(&self, ctx: Ctx, field: &str, value: &str) -> WorldError {
-        let packs: Vec<String> = self.presets.keys().cloned().collect();
+        let packs: Vec<String> = self.measured.presets.keys().cloned().collect();
         ctx.invalid(
             field,
             format!("{value:?}"),
@@ -1626,7 +1611,7 @@ impl World {
     /// collider `none`, or when the asset has no bounds.
     pub fn model_box(&self, entity: &Entity) -> Option<ModelBox> {
         let model = entity.model()?;
-        ModelBox::of(entity, self.model_bounds.get(&model.asset)?)
+        ModelBox::of(entity, self.measured.bounds.get(&model.asset)?)
     }
 
     /// The id the next [`World::add_entity`] will hand out.
@@ -2794,9 +2779,14 @@ impl World {
                 format!("a world holds at most {MAX_PREFABS} prefabs"),
             ));
         }
+        // The prefabs of `before` passed: the same list (a world and its copies share it
+        // until one changes a prefab) is not read again, prefab by prefab and part by part.
+        let same_prefabs = before.is_some_and(|b| b.prefabs == self.prefabs);
         let mut prefabs: BTreeMap<&str, &Prefab> = BTreeMap::new();
         for prefab in &self.prefabs {
-            prefab.validate()?;
+            if !same_prefabs {
+                prefab.validate()?;
+            }
             if prefabs.insert(prefab.id.as_str(), prefab).is_some() {
                 return Err(WorldError::Prefab {
                     prefab: prefab.id.clone(),
@@ -2806,7 +2796,9 @@ impl World {
                 });
             }
         }
-        Lookup::new(&self.prefabs)?;
+        if !same_prefabs {
+            Lookup::new(&self.prefabs)?;
+        }
         // A road that flattens the ground may take at most ROAD_FLATTEN_WORK_MAX on the
         // terrain's grid, and a river that cuts its bed RIVER_BED_WORK_MAX: checked here,
         // where the terrain is known, as the terrain's own edits are above. Only a flattening
@@ -3793,35 +3785,96 @@ impl World {
             let seen = view(e.id).unwrap_or(Cow::Borrowed(e));
             entities.push(self.entity_file(lookup, plan, view, &seen));
         }
-        self.to_text(entities, plan.derived, without_wetness)
+        self.to_text(entities, plan.derived, without_wetness, Part::Whole)
     }
 
-    /// The document's text around its entities, with none of them: the head up to the `[`
-    /// of the `entities` array and the tail from its `]` ([`Text`](crate::Text)). `derived`:
-    /// whether any instance has children from its prefab (the file then says so).
-    /// `without_wetness`: as [`World::write_as`].
-    pub(crate) fn frame_as(
+    /// What the document's text says before its entities but for the prefabs, with no
+    /// entity and nothing of what follows them: the text up to the `[` of the `entities`
+    /// array is the head of the document's text ([`Text`](crate::Text)) with the prefabs
+    /// left out. `derived`: whether any instance has children from its prefab (the file then
+    /// says so). `without_wetness`: as [`World::write_as`].
+    pub(crate) fn frame_head_as(
         &self,
         derived: bool,
         without_wetness: bool,
     ) -> Result<String, WorldError> {
-        self.to_text(Vec::new(), derived, without_wetness)
+        self.to_text(Vec::new(), derived, without_wetness, Part::Head)
+    }
+
+    /// What the document's text says of the prefabs, in a document with nothing else: the
+    /// lines of its `prefabs` field are the ones the whole document writes.
+    pub(crate) fn frame_prefabs(&self) -> Result<String, WorldError> {
+        self.to_text(Vec::new(), false, false, Part::Prefabs)
+    }
+
+    /// What the document's text says after its entities, with none of them and nothing of
+    /// what precedes them: the text from the `]` of the `entities` array is the tail of the
+    /// document's text ([`Text`](crate::Text)). The prefabs, the terrain and the environment
+    /// are before the entities, so this costs none of them.
+    pub(crate) fn frame_tail(&self) -> Result<String, WorldError> {
+        self.to_text(Vec::new(), false, false, Part::Tail)
+    }
+
+    /// Whether everything the head of the document's text is written from but the prefabs
+    /// ([`World::frame_head_as`]) is as in `before`. Asked the other way round, so that it
+    /// never says yes wrongly: this world with the entities, what a host measured, the
+    /// prefabs and every field written after the entities taken from `before` is `before`.
+    /// A field this does not know to be written elsewhere counts as written there.
+    pub(crate) fn same_head(&self, before: &World) -> bool {
+        let as_before = World {
+            entities: before.entities.clone(),
+            measured: before.measured.clone(),
+            prefabs: before.prefabs.clone(),
+            vars: before.vars.clone(),
+            objectives: before.objectives.clone(),
+            triggers: before.triggers.clone(),
+            scripts: before.scripts.clone(),
+            timers: before.timers.clone(),
+            materials: before.materials.clone(),
+            surfaces: before.surfaces.clone(),
+            soils: before.soils.clone(),
+            soil: before.soil.clone(),
+            deformation: before.deformation.clone(),
+            runoff: before.runoff.clone(),
+            sheets: before.sheets.clone(),
+            sides: before.sides.clone(),
+            sound: before.sound.clone(),
+            network: before.network.clone(),
+            audio_environment: before.audio_environment.clone(),
+            audio: before.audio.clone(),
+            physics: before.physics.clone(),
+            ..self.clone()
+        };
+        as_before == *before
     }
 
     /// The document as `entities` are written, in the `.gamecraft` format, with the
-    /// environment without the wetness of the ground when `without_wetness`.
+    /// environment without the wetness of the ground when `without_wetness`: all of it, or
+    /// with the fields of one side of the entities left as an empty document has them
+    /// ([`Part`]). Every field is written on its own, so what a part writes of its side is
+    /// what the whole document writes there.
     fn to_text(
         &self,
         entities: Vec<EntityFile>,
         derived: bool,
         without_wetness: bool,
+        part: Part,
     ) -> Result<String, WorldError> {
+        let head = matches!(part, Part::Whole | Part::Head);
+        let prefabs = matches!(part, Part::Whole | Part::Prefabs);
+        let tail = matches!(part, Part::Whole | Part::Tail);
         let file = Document {
             gamecraft: FORMAT_VERSION,
-            name: self.name.clone(),
-            seed: self.seed,
-            terrain: self.terrain.clone(),
-            environment: if without_wetness {
+            name: if head {
+                self.name.clone()
+            } else {
+                String::new()
+            },
+            seed: if head { self.seed } else { 0 },
+            terrain: self.terrain.clone().filter(|_| head),
+            environment: if !head {
+                Environment::default()
+            } else if without_wetness {
                 Environment {
                     wetness: None,
                     ..self.environment.clone()
@@ -3829,30 +3882,79 @@ impl World {
             } else {
                 self.environment.clone()
             },
-            view: self.view.clone(),
-            prefabs: self.prefabs.clone(),
-            next_entity_id: Some(self.next_entity_id),
-            derived_children: derived,
+            view: if head {
+                self.view.clone()
+            } else {
+                View::default()
+            },
+            prefabs: if prefabs {
+                self.prefabs.to_vec()
+            } else {
+                Vec::new()
+            },
+            // Written beside the prefabs too: it is the line that ends them in the text.
+            next_entity_id: (head || prefabs).then_some(self.next_entity_id),
+            derived_children: derived && head,
             entities,
-            vars: self.vars.clone(),
-            objectives: self.objectives.clone(),
-            triggers: self.triggers.clone(),
-            scripts: self.scripts.clone(),
-            timers: self.timers.clone(),
-            materials: self.materials.clone(),
-            surfaces: self.surfaces.clone(),
-            soils: self.soils.clone(),
-            soil: self.soil.clone(),
-            deformation: self.deformation.clone(),
-            runoff: self.runoff.clone(),
-            sheets: self.sheets.clone(),
-            sides: self.sides.clone(),
-            sound: self.sound.clone(),
-            network: self.network.clone(),
-            audio_environment: self.audio_environment.clone(),
+            vars: if tail {
+                self.vars.clone()
+            } else {
+                BTreeMap::new()
+            },
+            objectives: if tail {
+                self.objectives.clone()
+            } else {
+                Vec::new()
+            },
+            triggers: if tail {
+                self.triggers.to_vec()
+            } else {
+                Vec::new()
+            },
+            scripts: if tail {
+                self.scripts.to_vec()
+            } else {
+                Vec::new()
+            },
+            timers: if tail {
+                self.timers.clone()
+            } else {
+                Vec::new()
+            },
+            materials: if tail {
+                self.materials.clone()
+            } else {
+                BTreeMap::new()
+            },
+            surfaces: if tail {
+                self.surfaces.clone()
+            } else {
+                BTreeMap::new()
+            },
+            soils: if tail {
+                self.soils.clone()
+            } else {
+                BTreeMap::new()
+            },
+            soil: self.soil.clone().filter(|_| tail),
+            deformation: self.deformation.clone().filter(|_| tail),
+            runoff: self.runoff.clone().filter(|_| tail),
+            sheets: if tail {
+                self.sheets.clone()
+            } else {
+                BTreeMap::new()
+            },
+            sides: if tail {
+                self.sides.clone()
+            } else {
+                Sides::default()
+            },
+            sound: self.sound.clone().filter(|_| tail),
+            network: self.network.clone().filter(|_| tail),
+            audio_environment: self.audio_environment.clone().filter(|_| tail),
             // An entry with nothing in it is not written, as one with lists left empty.
-            audio: self.audio.clone().filter(|a| !a.is_empty()),
-            physics: self.physics.clone(),
+            audio: self.audio.clone().filter(|a| tail && !a.is_empty()),
+            physics: self.physics.clone().filter(|_| tail),
         };
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),
@@ -4041,9 +4143,9 @@ impl World {
             vars: document.vars,
             objectives: document.objectives,
             timers: document.timers,
-            triggers: document.triggers,
-            scripts: document.scripts,
-            prefabs: document.prefabs,
+            triggers: document.triggers.into(),
+            scripts: document.scripts.into(),
+            prefabs: document.prefabs.into(),
             materials: document.materials,
             surfaces: document.surfaces,
             soils: document.soils,
@@ -4059,21 +4161,8 @@ impl World {
             physics: document.physics,
             entities,
             next_entity_id,
-            model_bounds: BTreeMap::new(),
-            model_parts: BTreeMap::new(),
-            model_part_materials: BTreeMap::new(),
-            model_hulls: BTreeMap::new(),
-            model_meshes: BTreeMap::new(),
-            model_decompositions: BTreeMap::new(),
-            model_defaults: BTreeMap::new(),
-            model_sockets: BTreeMap::new(),
-            model_holds: BTreeMap::new(),
-            model_nodes: BTreeMap::new(),
-            model_clips: BTreeMap::new(),
-
-            ammo: BTreeMap::new(),
-            markings: BTreeMap::new(),
-            presets: BTreeMap::new(),
+            measured: Measured::default(),
+            copies: Copies,
         };
         let mut world = world;
         world.set_effect_presets(presets.to_vec());

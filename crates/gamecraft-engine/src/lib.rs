@@ -69,6 +69,7 @@ mod expr;
 mod expr_cmds;
 mod felling_cmds;
 mod find_cmds;
+mod gait;
 mod geometry_cmds;
 mod gm_cmds;
 mod gm_group_cmds;
@@ -151,6 +152,7 @@ pub use effects::{
 pub use engine_sound::VehicleListener;
 pub use error::CommandError;
 pub use example::{EXAMPLE_SPECIES, example_world};
+pub use gait::{GAIT_RELOADS_MAX, GAIT_RUNS_MAX, GaitReload, GaitRun, GaitTick, GaitTrack};
 pub use inspect_cmds::MAX_INSPECT_LIMIT;
 pub use locale_cmds::Texts;
 pub use marks::{

@@ -38,9 +38,9 @@
 //! keeps that tick as it keeps its own.
 
 use super::Game;
-use gamecraft_engine::controls::Input;
-use gamecraft_project::menu::{ElementKind, MenuOp, MenuView, Nav, PAUSE_ID, Target};
-use gamecraft_render::menu::{EguiMeasure, FrameLook, MenuFrame, Placed, place};
+use gamecraft_engine::controls::{Input, Modifiers};
+use gamecraft_project::menu::{ElementKind, MenuOp, MenuView, Nav, PAUSE_ID, TabTo, Target};
+use gamecraft_render::menu::{EguiMeasure, FrameLook, MenuFrame, Placed, TabHit, place};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -60,6 +60,11 @@ const LOADING_COMMANDS: [&str; 5] = [
 /// How far one notch of the wheel scrolls the bindings list, in rows.
 pub const WHEEL_ROWS: i64 = 3;
 
+/// How often the menu files of the open packs are looked at for a change, in seconds
+/// (`docs/design/ui.md`, *See what you write*; 2026-12-23).
+#[cfg(not(target_arch = "wasm32"))]
+const MENU_FILES_S: f64 = 0.5;
+
 /// The engine's start menu (`docs/design/ui.md`, *The engine's menus*): a window opens on it
 /// and the simulation waits for Play.
 pub const START_ID: &str = "start";
@@ -73,7 +78,7 @@ pub(super) struct Menu {
     /// The picture's size in pixels as the renderer last drew the menu.
     picture: [f64; 2],
     /// The slider whose button is held, and the volume last asked for it.
-    dragging: Option<(String, f64)>,
+    dragging: Option<(String, MenuOp)>,
     /// The renderer's fonts, with which the rows are measured for the hit test (the layout
     /// wraps a long label, so the window must measure as the picture does).
     measure: EguiMeasure,
@@ -88,6 +93,11 @@ pub(super) struct Menu {
     shown_at: f64,
     /// The number of the notice shown, and the clock when it was first shown.
     notice: (u64, f64),
+    /// The clock when the menu files were last looked at ([`Host::poll_menu_files`]).
+    ///
+    /// [`Host::poll_menu_files`]: gamecraft_automation::Host::poll_menu_files
+    #[cfg(not(target_arch = "wasm32"))]
+    files_at: f64,
     /// The cues of sound the menus played (their pack's event names), newest last.
     played: Vec<String>,
     /// What the last load a menu began says it loads ([`Game::loading_begins`]).
@@ -345,6 +355,39 @@ impl Game {
         true
     }
 
+    /// A key or a pad button bound to a menu's tabs (`menu_tab_prev`, `menu_tab_next`: Q, E,
+    /// Page Up, Page Down and the pad's shoulders by default) while the open screen is a tab
+    /// and no field, rebind nor confirm dialog takes it: the tab beside the open one. Whether
+    /// the menu took it; a release is never taken.
+    pub(super) fn menu_tab_key(&mut self, input: Input, pressed: bool) -> bool {
+        if !pressed
+            || !self.session().menu_on_tab()
+            || self.menu_rebinding().is_some()
+            || self.menu_typing()
+            || self.session().menu_confirming().is_some()
+        {
+            return false;
+        }
+        let down = |keys: [Input; 2]| keys.into_iter().any(|key| self.key_held(key));
+        let held = Modifiers {
+            ctrl: down([Input::ControlLeft, Input::ControlRight]),
+            shift: down([Input::ShiftLeft, Input::ShiftRight]),
+            alt: down([Input::AltLeft, Input::AltRight]),
+        };
+        let to = [
+            ("menu_tab_prev", TabTo::Prev),
+            ("menu_tab_next", TabTo::Next),
+        ]
+        .into_iter()
+        .find(|(action, _)| self.host.controls().is_press_of(action, input, held))
+        .map(|(_, to)| to);
+        let Some(to) = to else {
+            return false;
+        };
+        self.menu_op(&MenuOp::Tab { to }).ok();
+        true
+    }
+
     /// The cursor moved: where it is, in the window's logical pixels and its size. On a
     /// slider whose button is held, the volume follows the pointer.
     pub(super) fn menu_cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
@@ -390,27 +433,35 @@ impl Game {
         Some(view.confirm_card().unwrap_or(view))
     }
 
-    /// The slider that is held, if any, takes the volume at the pointer (a change of a
-    /// hundredth at least).
+    /// The slider that is held, if any, takes the volume or the value at the pointer (a change
+    /// of a step at least).
     fn menu_drag(&mut self) {
-        let Some((bus, last)) = self.menu.dragging.clone() else {
+        let Some((held, last)) = self.menu.dragging.clone() else {
             return;
         };
         let Some(at) = self.menu_cursor_px() else {
             return;
         };
-        let Some(volume) = self
-            .menu_placed()
-            .and_then(|placed| placed.slider_volume(&bus, [at[0] as f32, at[1] as f32]))
-        else {
+        let Some(op) = self.menu_hit_view().and_then(|view| {
+            let share = self
+                .place_view(&view)?
+                .slider_volume(&held, [at[0] as f32, at[1] as f32])?;
+            view.columns
+                .iter()
+                .flatten()
+                .chain(&view.foot)
+                .find(|e| {
+                    e.kind == ElementKind::Slider && e.rows.first().is_some_and(|r| r.id == held)
+                })?
+                .slide_to(share)
+        }) else {
             return;
         };
-        let volume = (volume * 100.0).round() / 100.0;
-        if (volume - last).abs() < 0.005 {
+        if op == last {
             return;
         }
-        self.menu.dragging = Some((bus.clone(), volume));
-        self.menu_op(&MenuOp::Volume { bus, volume }).ok();
+        self.menu.dragging = Some((held, op.clone()));
+        self.menu_op(&op).ok();
     }
 
     /// The key or button pressed while a rebind waits: bound to the waiting action, and taken
@@ -479,6 +530,15 @@ impl Game {
         }
         let view = self.menu_hit_view()?;
         let placed = self.place_view(&view)?;
+        // The row of tabs: the tab clicked, or the one beside the open one for an arrow.
+        if let Some(tab) = placed.tab_at([at[0] as f32, at[1] as f32]) {
+            let to = match tab {
+                TabHit::Before => TabTo::Prev,
+                TabHit::After => TabTo::Next,
+                TabHit::Tab(i) => TabTo::Screen(view.tabs.get(i)?.screen.clone()),
+            };
+            return Some(self.menu_op(&MenuOp::Tab { to }));
+        }
         // Off every row the click is still the menu's: nothing happens, nobody else reads it.
         let hit = placed.hit([at[0] as f32, at[1] as f32]);
         let Some(hit) = hit else {
@@ -497,12 +557,19 @@ impl Game {
                 self.menu_settle().unwrap_or(answer)
             });
         }
-        let act = if element.kind == ElementKind::Slider {
-            let bus = element.bus.clone()?;
-            let volume = placed.slider_volume(&bus, [at[0] as f32, at[1] as f32])?;
-            let volume = (volume * 100.0).round() / 100.0;
-            self.menu.dragging = Some((bus.clone(), volume));
-            MenuOp::Volume { bus, volume }.to_value()
+        let act = if element.disabled && element.kind == ElementKind::Slider {
+            // One that cannot be moved here: the press says why.
+            MenuOp::Activate {
+                element: Some(drawn.id.clone()),
+                row: row.index,
+                defer: true,
+            }
+            .to_value()
+        } else if element.kind == ElementKind::Slider {
+            let share = placed.slider_volume(&row.id, [at[0] as f32, at[1] as f32])?;
+            let op = element.slide_to(share)?;
+            self.menu.dragging = Some((row.id.clone(), op.clone()));
+            op.to_value()
         } else if element.kind == ElementKind::Bindings
             && self.menu_rebinding().as_deref() == Some(row.id.as_str())
         {
@@ -620,7 +687,8 @@ impl Game {
     /// One notch of the wheel while a menu is open: the bindings list moves [`WHEEL_ROWS`]
     /// rows (up: towards its top), and no further than the row that puts its last row at the
     /// bottom of the list, or than the scroll that brings each column's last block into view
-    /// where they do not all fit ([`Placed::scroll_max`]); one counter serves both. The
+    /// where they do not all fit ([`Placed::scroll_max`]); one counter serves both. A
+    /// column of more than two pages moves by one block ([`Placed::blockwise`]). The
     /// pace's axis does not step meanwhile.
     pub(super) fn menu_wheel(&mut self, up: bool) {
         let Some(placed) = self.menu_placed() else {
@@ -630,12 +698,8 @@ impl Game {
         let scroll = i64::from(self.host.session().menu_scroll_pos());
         // Past what anything takes the scroll counts for nothing: it starts from there.
         let now = scroll.min(max);
-        let to = if up {
-            now - WHEEL_ROWS
-        } else {
-            now + WHEEL_ROWS
-        }
-        .clamp(0, max);
+        let step = if placed.blockwise { 1 } else { WHEEL_ROWS };
+        let to = if up { now - step } else { now + step }.clamp(0, max);
         if to != scroll {
             self.menu_op(&MenuOp::Scroll { by: to - scroll }).ok();
         }
@@ -716,6 +780,11 @@ impl Game {
         if self.menu.busy_drawn {
             self.menu.busy_drawn = false;
             self.menu_settle();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if (self.clock_s - self.menu.files_at).abs() >= MENU_FILES_S {
+            self.menu.files_at = self.clock_s;
+            self.host.poll_menu_files();
         }
         self.play_menu_cues();
     }

@@ -194,7 +194,7 @@ fn a_body_that_moves_rebuilds_nothing_and_draws_as_a_whole_build_does() {
     let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
     assert_eq!(r.sync(&w, None), Vec::<String>::new());
     let still = picture(&mut r);
-    let lists = r.instance_lists();
+    let given = r.instance_lists() + r.instance_writes();
 
     slide(&mut w, &site);
     assert_eq!(r.sync(&w, None), Vec::<String>::new());
@@ -204,9 +204,11 @@ fn a_body_that_moves_rebuilds_nothing_and_draws_as_a_whole_build_does() {
         "a body that moves does not build the scene"
     );
     assert_eq!(r.ground_rebuild_count(), 0);
+    // Since 2026-12-24 an instance that stays in its ground cell is written where it is, and
+    // only a list one of whose instances left its cell is given whole.
     assert!(
-        r.instance_lists() > lists,
-        "the lists it is in were given again"
+        r.instance_lists() + r.instance_writes() > given,
+        "the lists it is in were given again, or its instances written where they are"
     );
 
     // What it draws is a whole build's.

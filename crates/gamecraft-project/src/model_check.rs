@@ -74,6 +74,10 @@ pub struct ClipEntry {
     pub channels: usize,
     /// How many joints of the skins it moves.
     pub joints: usize,
+    /// When its left hand holds which part of a weapon the body reloads
+    /// ([`skin::HandSpan`]); left out for a clip that says nothing of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_hand: Vec<serde_json::Value>,
 }
 
 /// The levels of detail found.
@@ -178,6 +182,13 @@ pub struct ModelReport {
     /// built onto the model's skeleton as the renderer builds them. Left out without a list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip_list: Option<ClipListEntry>,
+    /// The file as a weapon against the character's model the caller named
+    /// ([`reload_check`]): left out of the JSON for a model checked on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload: Option<ReloadCheck>,
+    /// What the file says of how it is held, for [`reload_check`].
+    #[serde(skip)]
+    pub held: gamecraft_world::HeldModel,
 }
 
 /// What the clip list beside a model gave.
@@ -225,6 +236,8 @@ impl ModelReport {
             notes: Vec::new(),
             vehicle: None,
             clip_list: None,
+            reload: None,
+            held: gamecraft_world::HeldModel::default(),
         }
     }
 }
@@ -298,12 +311,16 @@ pub struct VehicleShape {
     pub seats: Vec<String>,
 }
 
+/// Most nodes under a vehicle's wheels that are not drawn a check names; the rest it counts.
+pub const MAX_LEFT_OF_WHEELS: usize = 16;
+
 /// The nodes of one wheel of a vehicle's model, as [`vehicle_check`] found them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WheelNodes {
     /// The wheel's index among the component's wheels.
     pub index: usize,
-    /// The node that steers and spins with the wheel, when the file has it; `None` and the
+    /// The node that steers and spins with the wheel, and everything under it, when the file
+    /// has it: `wheel_<i>`, else its first level of detail (`wheel_<i>_LOD<n>`); `None` and the
     /// picture draws a cylinder.
     pub wheel: Option<String>,
     /// The node it hangs in, which steers and does not spin; `None` when the wheel steers and
@@ -333,13 +350,195 @@ pub struct VehicleCheck {
     /// collider reads them. Empty when the file has none (the body then collides as the
     /// model's bounding box, said in `notes`).
     pub colliders: Vec<String>,
-    /// What is wrong: a wheel without its node, a seat without its socket, a node or a socket
-    /// that looks like one and is none. One sentence each, naming the file and the nearest
+    /// What is wrong: a wheel without its node, a node under a wheel that is not drawn with
+    /// it, a seat without its socket, a node or a socket that looks like one and is none. One sentence each, naming the file and the nearest
     /// valid name. The report's verdict is `drawn_with_problems` while there is any.
     pub problems: Vec<String>,
     /// What is worth knowing and changes nothing: a wheel without a hub, a seat without a
     /// camera socket, a model without collision nodes.
     pub notes: Vec<String>,
+}
+
+/// A clip a weapon names for the body that reloads it, as [`reload_check`] found it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReloadClip {
+    /// Its name, as the weapon gives it.
+    pub name: String,
+    /// Whether it is the one for a weapon that ran empty.
+    pub empty: bool,
+    /// Whether the body's model has it; without it the engine's own reload is drawn.
+    pub found: bool,
+    /// When its left hand holds which part of the weapon.
+    pub left_hand: Vec<serde_json::Value>,
+}
+
+/// What [`reload_check`] found of a weapon's model and the body that is to hold it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ReloadCheck {
+    /// The body's file, as the caller named it.
+    pub body: String,
+    /// The clips the weapon names (`extras.gamecraft.hold`, `reload_clip` and
+    /// `reload_empty_clip`).
+    pub clips: Vec<ReloadClip>,
+    /// What is wrong, one sentence each: a clip the body has not, a joint of an arm or of a
+    /// finger it has not, a part a hand takes that the weapon has no socket for.
+    pub problems: Vec<String>,
+    /// What is worth knowing and changes nothing.
+    pub notes: Vec<String>,
+}
+
+/// Checks a weapon's model against the model of a character that is to hold and reload it
+/// (`docs/design/held-weapon.md`, *Hands on a weapon* and *A reload the body plays*), both as
+/// [`check_with_clips`] read them. Nothing here fails: what is missing is a sentence, and the
+/// picture does without it as the sentence says.
+pub fn reload_check(weapon: &ModelReport, body: &ModelReport) -> ReloadCheck {
+    let mut found = ReloadCheck {
+        body: body.file.clone(),
+        ..ReloadCheck::default()
+    };
+    if !weapon.readable || !body.readable {
+        let file = if body.readable { weapon } else { body };
+        found.problems.push(format!(
+            "{} cannot be read, so the hands on the weapon are not checked",
+            file.file
+        ));
+        return found;
+    }
+    // The clips of the body: those of the list beside it in front, as the renderer has them.
+    let listed = body.clip_list.iter().flat_map(|list| &list.clips);
+    let mut clips: Vec<(&str, Vec<serde_json::Value>)> = listed
+        .filter_map(|clip| {
+            let spans = clip.get("left_hand").and_then(|v| v.as_array());
+            Some((
+                clip.get("name")?.as_str()?,
+                spans.cloned().unwrap_or_default(),
+            ))
+        })
+        .collect();
+    clips.extend(
+        body.clips
+            .iter()
+            .map(|c| (c.name.as_str(), c.left_hand.clone())),
+    );
+    let socket = |report: &ModelReport, name: &str| {
+        let node = format!("{}{name}", gamecraft_world::attachments::SOCKET_PREFIX);
+        report
+            .sockets
+            .iter()
+            .any(|s| s.name == node || s.name == name)
+    };
+    let names = [
+        (false, &weapon.held.reload_clip),
+        (true, &weapon.held.reload_empty_clip),
+    ];
+    for (empty, name) in names {
+        let Some(name) = name else { continue };
+        let clip = clips.iter().find(|(own, _)| own == name);
+        if clip.is_none() {
+            let mut own: Vec<&str> = clips.iter().map(|(name, _)| *name).collect();
+            own.sort_unstable();
+            found.problems.push(format!(
+                "{}: its reload names the clip `{name}`, which {} does not have (its clips are: \
+                 {}); the engine's own reload is drawn",
+                weapon.file,
+                body.file,
+                if own.is_empty() {
+                    "none".to_string()
+                } else {
+                    own.join(", ")
+                }
+            ));
+        }
+        let left_hand = clip.map(|(_, spans)| spans.clone()).unwrap_or_default();
+        // A part the hand takes by the clip, which the weapon has to say the place of.
+        for (part, sockets) in [
+            ("handguard", &["handguard"][..]),
+            ("magazine", &["magazine_grip", "magazine_well"][..]),
+            ("charging_handle", &["handle_grip", "charging_handle"][..]),
+        ] {
+            let held = left_hand
+                .iter()
+                .any(|span| span.get("on").and_then(|on| on.as_str()) == Some(part));
+            if held && !sockets.iter().any(|s| socket(weapon, s)) {
+                found.problems.push(format!(
+                    "{}: the clip `{name}` puts the left hand on the {part}, and the weapon has \
+                     no `socket_{}`; the hand goes where the clip has it",
+                    weapon.file,
+                    sockets.join("` or `socket_")
+                ));
+            }
+        }
+        found.clips.push(ReloadClip {
+            name: name.clone(),
+            empty,
+            found: clip.is_some(),
+            left_hand,
+        });
+    }
+    if found.clips.is_empty() {
+        found.notes.push(format!(
+            "{} names no `reload_clip` in its `extras.gamecraft.hold`: the engine's own reload \
+             is drawn",
+            weapon.file
+        ));
+    }
+    // The joints of the body: the arms for any hold, the fingers the weapon closes.
+    let missing: &[String] = body.skins.first().map_or(&[], |skin| &skin.missing);
+    let lacks = |joint: &String| missing.contains(joint);
+    if body.skins.is_empty() {
+        found.problems.push(format!(
+            "{} has no skin, so no hands to hold a weapon",
+            body.file
+        ));
+    }
+    let arms: Vec<String> = ["r", "l"]
+        .iter()
+        .flat_map(|side| ["upperarm", "lowerarm", "hand"].map(|bone| format!("{bone}_{side}")))
+        .filter(lacks)
+        .collect();
+    if !arms.is_empty() {
+        found.problems.push(format!(
+            "{} has no joint `{}`: the weapon hangs at its hand and no reload is drawn",
+            body.file,
+            arms.join("`, `")
+        ));
+    }
+    let mut fingers: Vec<String> = Vec::new();
+    for (socket, said) in &weapon.held.fingers {
+        let side = if socket == "grip_r" { "r" } else { "l" };
+        for (finger, joints) in gamecraft_world::held::FINGER_NAMES.iter().zip(said.deg) {
+            if joints.is_some() {
+                fingers.extend((1..=3).map(|k| format!("{finger}_0{k}_{side}")));
+            }
+        }
+    }
+    fingers.retain(lacks);
+    fingers.sort_unstable();
+    fingers.dedup();
+    if !fingers.is_empty() {
+        found.problems.push(format!(
+            "{} has no joint `{}`, which {} says how far to close; they stay as they are",
+            body.file,
+            fingers.join("`, `"),
+            weapon.file
+        ));
+    }
+    for (report, socket_name, without) in [
+        (body, "hand_l", "the left hand does not go onto the weapon"),
+        (
+            weapon,
+            "handguard",
+            "a character holds it in the right hand only",
+        ),
+    ] {
+        if !socket(report, socket_name) {
+            found.problems.push(format!(
+                "{} has no `socket_{socket_name}`: {without}",
+                report.file
+            ));
+        }
+    }
+    found
 }
 
 /// Checks the model `summary` read against the glTF conventions of a vehicle's model
@@ -353,6 +552,19 @@ pub struct VehicleCheck {
 pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -> VehicleCheck {
     use gamecraft_world::vehicle_nodes as names;
     let nodes: Vec<&str> = summary.nodes.iter().map(String::as_str).collect();
+    // A node by its name, else the first of its levels of detail: a picture takes either.
+    let base = |name: &str| {
+        crate::lod::lod_name(name)
+            .map_or(name, |(base, _)| base)
+            .to_owned()
+    };
+    let node_of = |wanted: &str| {
+        nodes
+            .iter()
+            .find(|name| **name == wanted)
+            .or_else(|| nodes.iter().find(|name| base(name) == wanted))
+            .map(|name| (*name).to_string())
+    };
     // The sockets by their nodes' names: the summary lists them by the name after `socket_`.
     let socket_names: Vec<String> = summary
         .sockets
@@ -414,15 +626,15 @@ pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -
     for index in 0..wheels {
         let wheel = names::wheel_node(index);
         let hub = names::hub_node(index);
-        let has_wheel = nodes.contains(&wheel.as_str());
-        let has_hub = nodes.contains(&hub.as_str());
-        if !has_wheel {
+        let wheel_found = node_of(&wheel);
+        let hub_found = node_of(&hub);
+        if wheel_found.is_none() {
             found.problems.push(format!(
                 "{file} has no node `{wheel}` for wheel {index} of the vehicle: the picture \
                  draws that wheel as a plain cylinder; name the wheel's node `{wheel}`, its \
                  origin at the wheel's centre and its axle along the vehicle's own x"
             ));
-        } else if !has_hub {
+        } else if hub_found.is_none() {
             found.notes.push(format!(
                 "{file}: `{wheel}` has no `{hub}`: the wheel steers and spins as one (a \
                  `{hub}` node, its parent, steers with the wheel and does not spin)"
@@ -430,12 +642,32 @@ pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -
         }
         found.wheels.push(WheelNodes {
             index,
-            wheel: has_wheel.then_some(wheel),
-            hub: has_hub.then_some(hub),
+            wheel: wheel_found,
+            hub: hub_found,
         });
     }
+    // What hangs under a wheel is drawn with it; what is not is said, the first few by name.
+    let left: Vec<&crate::lod::LeftOfWheel> = summary
+        .left_of_wheels
+        .iter()
+        .filter(|left| names::is_wheel_name(&left.wheel, wheels))
+        .collect();
+    for left in left.iter().take(MAX_LEFT_OF_WHEELS) {
+        found.problems.push(format!(
+            "{file}: `{}` under `{}` {}",
+            left.node, left.wheel, left.why
+        ));
+    }
+    if left.len() > MAX_LEFT_OF_WHEELS {
+        found.problems.push(format!(
+            "{file}: {} more nodes under the wheels are not drawn with them",
+            left.len() - MAX_LEFT_OF_WHEELS
+        ));
+    }
     for name in &nodes {
-        if !names::is_stray_wheel_name(name, wheels) {
+        // A level of detail of a wheel is that wheel.
+        let named = base(name);
+        if crate::lod::is_collider_name(name) || !names::is_stray_wheel_name(&named, wheels) {
             continue;
         }
         if wheels == 0 {
@@ -446,7 +678,7 @@ pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -
             continue;
         }
         // A wheel's own name with a number the vehicle has no wheel for points at its last.
-        let over = name
+        let over = named
             .rsplit_once('_')
             .and_then(|(_, number)| number.parse::<usize>().ok())
             .filter(|number| *number >= wheels);
@@ -457,7 +689,7 @@ pub fn vehicle_check(summary: &ModelSummary, shape: &VehicleShape, file: &str) -
             Some(_) if name.starts_with(names::HUB_NODE_PREFIX) => {
                 Some(names::hub_node(wheels - 1))
             }
-            _ => gamecraft_world::statemachine::nearest(name, &valid_refs).map(str::to_string),
+            _ => gamecraft_world::statemachine::nearest(&named, &valid_refs).map(str::to_string),
         };
         let mut sentence = format!(
             "{file} has a node `{name}`, which is no wheel of this vehicle (a vehicle of \
@@ -660,6 +892,7 @@ fn details(
             duration_s: a.duration_s,
             channels: a.channels,
             joints: a.joints,
+            left_hand: a.left_hand.iter().map(skin::HandSpan::to_json).collect(),
         })
         .collect();
     let lod = Some(LodEntry {
@@ -670,6 +903,11 @@ fn details(
     });
     for w in &summary.lod.warnings {
         notes.push(format!("{file}: {w}"));
+    }
+
+    if let Ok(root) = serde_json::from_slice(json) {
+        let (_, said) = skin::clip_hands_of(&root);
+        problems.extend(said.iter().map(|why| format!("{file}: {why}")));
     }
 
     // The materials and their textures.
@@ -797,6 +1035,8 @@ fn details(
         notes,
         vehicle: None,
         clip_list: None,
+        reload: None,
+        held: summary.held.clone(),
     })
 }
 
@@ -893,6 +1133,10 @@ fn clip_list_of(
                     object.insert("source".into(), serde_json::json!(recipe.source));
                     object.insert("clip_file".into(), serde_json::json!(recipe.clip));
                     object.insert("animation".into(), serde_json::json!(recipe.animation));
+                    if !recipe.left_hand.is_empty() {
+                        let spans = recipe.left_hand.iter().map(skin::HandSpan::to_json);
+                        object.insert("left_hand".into(), spans.collect());
+                    }
                 }
                 entry.clips.push(value);
             }

@@ -3,7 +3,7 @@
 use crate::error::Ctx;
 use crate::limits::{
     SWAY_AFTER_RUN, SWAY_AFTER_RUN_MAX, SWAY_CROUCH_MRAD, SWAY_FADE_MAX_S, SWAY_FADE_S,
-    SWAY_MAX_MRAD, SWAY_PRONE_MRAD, SWAY_STAND_MRAD,
+    SWAY_MAX_MRAD, SWAY_MOVING, SWAY_MOVING_MAX, SWAY_PRONE_MRAD, SWAY_STAND_MRAD,
 };
 use crate::{Character, WorldError};
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,10 @@ fn is_after_run(v: &f64) -> bool {
 
 fn is_fade(v: &f64) -> bool {
     v.to_bits() == SWAY_FADE_S.to_bits()
+}
+
+fn is_moving(v: &f64) -> bool {
+    v.to_bits() == SWAY_MOVING.to_bits()
 }
 
 /// The `sway` block of a [`Character`](crate::Character): how far its sight line wanders
@@ -55,6 +59,13 @@ pub struct Sway {
     /// [`SWAY_FADE_MAX_S`]. Default [`SWAY_FADE_S`].
     #[serde(skip_serializing_if = "is_fade")]
     pub fade_s: f64,
+    /// What the sway comes to at the walking speed, as a factor: the amplitude is multiplied
+    /// by it in the share of its walking speed the character moves at on the ground (half the
+    /// walk, half of the way from 1 to it; faster than a walk counts as a walk, the rest is
+    /// `after_run`'s), eased over a few ticks. 1 to [`SWAY_MOVING_MAX`]. Default
+    /// [`SWAY_MOVING`], 1: a walk sways as standing does.
+    #[serde(skip_serializing_if = "is_moving")]
+    pub moving: f64,
 }
 
 impl Default for Sway {
@@ -66,6 +77,7 @@ impl Default for Sway {
             prone_mrad: SWAY_PRONE_MRAD,
             after_run: SWAY_AFTER_RUN,
             fade_s: SWAY_FADE_S,
+            moving: SWAY_MOVING,
         }
     }
 }
@@ -93,6 +105,13 @@ impl Sway {
             0.0,
             SWAY_FADE_MAX_S,
             " seconds",
+        )?;
+        ctx.range(
+            "character.sway.moving",
+            self.moving,
+            1.0,
+            SWAY_MOVING_MAX,
+            "",
         )?;
         Ok(())
     }

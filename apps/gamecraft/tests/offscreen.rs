@@ -241,6 +241,11 @@ fn a_walk_through_the_example_valley_in_both_views() {
         1,
         "a walk moves the character, it does not rebuild the scene"
     );
+    assert_eq!(
+        view.pipeline_builds(),
+        1,
+        "the view's pipelines are made once, for the shaders its frames are drawn with"
+    );
     for line in game.take_notices() {
         println!("told: {line}");
     }
@@ -905,13 +910,7 @@ struct Pictured {
     renderer: WorldRenderer,
     /// The `view_revision` the scene was last synced to.
     synced: Option<u64>,
-    /// The facing of every character at the picture before, and that picture's clock.
-    facings: BTreeMap<EntityId, (f64, f64)>,
 }
-
-/// Over how long a time between two pictures a character's facing is taken to have turned, as
-/// the command line's pictures take it.
-const TURN_WINDOW_S: f64 = 1.0;
 
 /// The side of the pictures the stand-in takes; a picture is 16 pixels at the least.
 const PICTURE_PX: u32 = 64;
@@ -924,7 +923,6 @@ impl SharedPictures {
         SharedPictures(Rc::new(RefCell::new(Pictured {
             renderer,
             synced: None,
-            facings: BTreeMap::new(),
         })))
     }
 
@@ -955,28 +953,11 @@ impl Pictures for SharedPictures {
         let aspect = f64::from(request.width) / f64::from(request.height);
         let camera = Camera::framing(world, heights, aspect);
         let mut p = self.0.borrow_mut();
-        let mut facings = BTreeMap::new();
         let motions: BTreeMap<EntityId, BodyMotion> = request
             .bodies
             .iter()
             .filter_map(|(id, state)| {
                 let e = world.entity(*id)?;
-                let turn_rate_deg = match p.facings.get(id) {
-                    Some(&(yaw, at)) => {
-                        let dt = request.time_s - at;
-                        if dt > 0.0
-                            && dt <= TURN_WINDOW_S
-                            && yaw.is_finite()
-                            && e.rotation_y_deg.is_finite()
-                        {
-                            ((e.rotation_y_deg - yaw + 180.0).rem_euclid(360.0) - 180.0) / dt
-                        } else {
-                            0.0
-                        }
-                    }
-                    None => 0.0,
-                };
-                facings.insert(*id, (e.rotation_y_deg, request.time_s));
                 Some((
                     *id,
                     BodyMotion {
@@ -986,7 +967,8 @@ impl Pictures for SharedPictures {
                         head_pitch_deg: state.head_pitch_deg as f32,
                         reach_m: state.reach_m as f32,
                         velocity: state.velocity_mps,
-                        turn_rate_deg: turn_rate_deg as f32,
+                        // From the ticks handed over below.
+                        turn_rate_deg: 0.0,
                         grounded: state.grounded,
                         run: state.run,
                         aiming: state.aiming,
@@ -999,12 +981,14 @@ impl Pictures for SharedPictures {
                             state.up_since_tick,
                         ),
                         carry: state.carry,
+                        place: state.place,
                     },
                 ))
             })
             .collect();
-        p.facings = facings;
         p.renderer.set_bodies(motions);
+        p.renderer
+            .set_gaits(Some((request.tick as f64 * DT, request.gaits.clone())));
         if p.synced != Some(view_revision) {
             p.renderer.sync(world, heights);
             p.synced = Some(view_revision);
@@ -1367,6 +1351,11 @@ fn a_streamer_nobody_placed_stands_at_the_first_frame_s_camera() {
         chunks, report.resident_bytes
     );
     assert!((1..=30).contains(&chunks), "{chunks} chunks");
+    assert_eq!(
+        view.pipeline_builds(),
+        1,
+        "at the lowest quality too the pipelines are made once"
+    );
 
     // Frames of a walk keep the streamer where the camera goes.
     game.key(Key::Forward, true);

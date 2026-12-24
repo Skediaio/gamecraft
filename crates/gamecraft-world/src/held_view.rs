@@ -405,6 +405,12 @@ impl Readout {
 /// The held views an entity's model declares, those of its attachments at every depth, in the
 /// order of the file: the images they show are assets of the pack, like a decal's.
 pub fn views_of(model: &crate::Model) -> Vec<&HeldView> {
+    views_in(&model.attachments)
+}
+
+/// The held views the attachments of `list` (a model's, a weapon slot's) declare, at every
+/// depth, in the order of the file.
+pub fn views_in(list: &[crate::Attachment]) -> Vec<&HeldView> {
     fn walk<'a>(list: &'a [crate::Attachment], out: &mut Vec<&'a HeldView>) {
         for attachment in list {
             if let Some(view) = &attachment.held_view {
@@ -414,7 +420,7 @@ pub fn views_of(model: &crate::Model) -> Vec<&HeldView> {
         }
     }
     let mut out = Vec::new();
-    walk(&model.attachments, &mut out);
+    walk(list, &mut out);
     out
 }
 

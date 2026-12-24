@@ -176,6 +176,14 @@ fn renderer(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
     r
 }
 
+/// [`renderer`] for live frames at the highest quality, its pipelines made once for them
+/// (`WorldRenderer::new_live`).
+fn live_renderer(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+    let mut r = WorldRenderer::new_live(device, queue, Quality::High, None);
+    r.provide_asset("models/crate.glb", CRATE.to_vec());
+    r
+}
+
 /// A renderer that knows the crate, with `world`'s scene built: the renderer and the sync's
 /// problems.
 fn synced(device: wgpu::Device, queue: wgpu::Queue, world: &World) -> (WorldRenderer, Vec<String>) {
@@ -434,6 +442,37 @@ fn a_new_renderer_compiles_its_pipelines_once() {
     );
 }
 
+#[test]
+fn a_renderer_made_for_live_frames_compiles_its_pipelines_once() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let eye = Camera {
+        position: [0.0, 20.0, 40.0],
+        target: [0.0, 0.0, 0.0],
+        fov_y_deg: 60.0,
+    };
+    for quality in [Quality::Medium, Quality::High] {
+        let mut r = WorldRenderer::new_live(device.clone(), queue.clone(), quality, None);
+        r.resize(64, 36);
+        assert_eq!(r.sync(&World::new("empty", 1), None), Vec::<String>::new());
+        let target = target(&device);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        r.draw(&eye, 0.0, &target, &mut encoder).unwrap();
+        queue.submit([encoder.finish()]);
+        assert_eq!(
+            r.pipeline_builds(),
+            1,
+            "{quality:?}: the pipelines are made for the shaders a live frame is drawn with, \
+             and a frame makes no second set"
+        );
+        // One renderer alive at a time.
+        drop(r);
+    }
+    // A renderer made with `new` and told its quality after has two sets: the fast shaders'
+    // pipelines of `new`, and the full shaders' of every live quality beside them.
+}
+
 /// A texture a live frame can be drawn into, 64 by 36.
 fn target(device: &wgpu::Device) -> wgpu::TextureView {
     device
@@ -478,8 +517,7 @@ fn a_live_frame_loads_a_cached_block_instead_of_merging_it() {
             })
             .collect()
     };
-    let mut r_plain = renderer(device.clone(), queue.clone());
-    r_plain.set_quality(Quality::High);
+    let mut r_plain = live_renderer(device.clone(), queue.clone());
     r_plain.resize(64, 36);
     assert_eq!(r_plain.sync(&w, None), Vec::<String>::new());
     let plain: Vec<FrameStats> = frames(&mut r_plain);
@@ -489,8 +527,7 @@ fn a_live_frame_loads_a_cached_block_instead_of_merging_it() {
     // Cold: the cells at the sync, the four blocks in the first frames.
     let dir = TempDir::new("live");
     let (folder, _) = Folder::make(dir.path(), true);
-    let mut r_cold = renderer(device.clone(), queue.clone());
-    r_cold.set_quality(Quality::High);
+    let mut r_cold = live_renderer(device.clone(), queue.clone());
     r_cold.resize(64, 36);
     r_cold.set_far_level_cache(Some(folder));
     assert_eq!(r_cold.sync(&w, None), Vec::<String>::new());
@@ -509,8 +546,7 @@ fn a_live_frame_loads_a_cached_block_instead_of_merging_it() {
     // Warm: the cells at the sync, the four blocks loaded in the frames that first take them
     // over: the same triangles in every frame.
     let (folder, _) = Folder::make(dir.path(), true);
-    let mut r_warm = renderer(device.clone(), queue.clone());
-    r_warm.set_quality(Quality::High);
+    let mut r_warm = live_renderer(device.clone(), queue.clone());
     r_warm.resize(64, 36);
     r_warm.set_far_level_cache(Some(folder));
     assert_eq!(r_warm.sync(&w, None), Vec::<String>::new());

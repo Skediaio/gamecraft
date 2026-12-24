@@ -53,6 +53,8 @@ pub mod mcp;
 mod menu;
 pub use menu::{PressBegun, Preview as MenuPreview};
 #[cfg(not(target_arch = "wasm32"))]
+mod menu_files;
+#[cfg(not(target_arch = "wasm32"))]
 mod model_check;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;
@@ -66,7 +68,7 @@ pub mod socket;
 mod terrain_cache;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use assets::{AssetSource, AssetWant, SoundFiles, prefab_assets_of};
+pub use assets::{AssetSource, AssetWant, SoundFiles, prefab_asset_reads, prefab_assets_of};
 #[cfg(not(target_arch = "wasm32"))]
 pub use controls::{config_dir, user_controls_file};
 /// A game's saves: the save root every save lies in and the slots a host keeps

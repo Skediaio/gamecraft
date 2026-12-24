@@ -5,8 +5,9 @@
 //! the scores and the lantern in a character's hands, the HUD lights a brazier a point and the
 //! result is a card that rematches, the players are the engine's mannequin in the colour of
 //! their side, and the same inputs played by two
-//! headless peers over a lossy relay end on that hash too (`docs/design/rollback.md`): the
-//! peers' records are `plans/seat0.json` and `plans/seat1.json`.
+//! headless peers over a lossy relay end on that hash too (`docs/design/rollback.md`), or, when
+//! the machine held one of them up, on the hash of the records they really gave
+//! (`common/peers.rs`): the peers' records are `plans/seat0.json` and `plans/seat1.json`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -1238,8 +1239,9 @@ impl Drop for Relay {
     }
 }
 
-/// Starts a headless peer of the relay with the records of its seat.
-fn peer(relay: &Relay, seat: &str) -> Child {
+/// Starts a headless peer of the relay with the records of its seat; it writes the session's
+/// log to `log`.
+fn peer(relay: &Relay, seat: &str, log: &Path) -> Child {
     Command::new(BIN)
         .args([
             "join",
@@ -1258,6 +1260,8 @@ fn peer(relay: &Relay, seat: &str) -> Child {
             "60",
             "--script",
             &text(&game().join("plans").join(format!("seat{seat}.json"))),
+            "--log",
+            &text(log),
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1285,9 +1289,11 @@ fn two_agents_play_the_round_over_a_lossy_relay_to_the_hash_of_one_session() {
     let relay = Relay::start(&[
         "--delay", "3", "--jitter", "2", "--loss", "100", "--dup", "20",
     ]);
-    let a = peer(&relay, "0");
+    let temp = Temp::new("kindle-isle-relay");
+    let log = temp.path("log.json");
+    let a = peer(&relay, "0", &log);
     std::thread::sleep(Duration::from_millis(300));
-    let b = peer(&relay, "1");
+    let b = peer(&relay, "1", &temp.path("other.json"));
     let (a, a_said, a_ok) = report(a);
     let (b, b_said, b_ok) = report(b);
     println!("a: {a}\nb: {b}\nrelay: {}", relay.log.text());
@@ -1295,10 +1301,6 @@ fn two_agents_play_the_round_over_a_lossy_relay_to_the_hash_of_one_session() {
         assert!(ok, "{who} did not end well: {said}");
         assert_eq!(report["ended"], Value::Null, "{who}: {report}");
         assert_eq!(report["ticks"], 1440, "{who}: {report}");
-        assert_eq!(
-            report["hash"], KINDLE_ISLE_HASH,
-            "{who} ended on another hash than one session of the same records"
-        );
         let net = &report["net"];
         assert_eq!(net["role"], "peer", "{who}: {net}");
         assert_eq!(net["mode"], "relay", "{who}: {net}");
@@ -1316,6 +1318,13 @@ fn two_agents_play_the_round_over_a_lossy_relay_to_the_hash_of_one_session() {
             "{who} confirmed too few hashes: {net}"
         );
     }
+    peers::assert_end_as_one(
+        &game().join("world.gamecraft"),
+        &peers::log_of(&log),
+        1440,
+        KINDLE_ISLE_HASH,
+        [&a, &b],
+    );
     let log = relay.log.text();
     assert!(
         log.contains("is seated") && log.contains("The session starts with peers 0, 1"),

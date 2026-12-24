@@ -424,8 +424,8 @@ together, for ever). Then:
 | Phase | What it does | How long |
 |---|---|---|
 | **move** | Runs to the point, round the corners of the solid in the way; on the mesh when its behaviour walks the mesh | Gives the cover up after 15 s without arriving |
-| **hide** | Stands down at the point, facing the threat; steps back to it sideways when it drifted within 3 m | 2 s, × the time factor |
-| **peek** | Steps sideways to the peek point, eyes on the threat, and fires from there | What it takes to spot, react and fire (`peek_s`, below); cut short, back to hiding, from a stress of 0.6 |
+| **hide** | Goes back to the point itself, facing the threat, and stays down there; it does not fire (*Seen at its cover*, below) | 2 s, × the time factor, and the way back from the peek |
+| **peek** | Steps sideways to the peek point, eyes on the threat, and fires from there | What it takes to spot, react and fire (`peek_s`, below); cut short, back to hiding, when it stays down (below) |
 
 How long a peek lasts is data with names (`gamecraft-sim/src/ai.rs`, 2026-12-06): the step
 out to the peek point at its walking speed (else 1 m/s, `PEEK_STEP_SPEED_MPS`), plus the time
@@ -447,10 +447,52 @@ places behind a fallen trunk are weighed with the body that fits under them (*A 
 trunk*), and the behaviour goes down into that stance there and rises at its peek to fire. A
 behaviour that finds no cover for any of them in reach holds and fires where it is.
 
-From a stress of 0.6 it does not peek at all: it stays down while the rounds keep coming, and
-comes up when they stop and its stress has fallen back below (at 0.1 a second: a few seconds
-after the last near miss). It fights from where it stands whenever it sees its enemy from the
-cover or the peek point, and only walks on to the peek point while it does not.
+**It stays down** (2026-12-23) from a stress of 0.6: while the rounds keep coming, until they
+stop and its stress has fallen back below (at 0.1 a second: a few seconds after the last near
+miss). So does one whose launcher is empty, until the reload is done or for good when it has
+nothing to reload from, and one with less than 0.3 of its health (`ai::WOUNDED_BELOW`). One
+that stays down keeps its cover for as long as it knows an enemy at all (`calm_s`), also when its
+search is over: it does not walk back to its post through the enemy's sight.
+
+**Seen at its cover** (2026-12-23). Whether a cover hides it is judged by sight and not by a
+distance: the lines from where it last knew each threat to its own eyes and chest, the ones the
+query casts for a place. It looks when it is down at the point (at once when it sees an enemy
+from there, else every 30 ticks) and when its pause ends; on its way back nothing is cast. The
+cover's `protection` becomes the share of the threats that the look found not to see it. When
+one does see it, it goes to the best reachable cover that hides it from more of them, at most twice in a row
+(`ai::MAX_COVER_TRIES`, counted anew once a cover hid it); not when an enemy it sees is within
+20 m (`ai::CLOSE_FIGHT_M`), one that walked round the wall: it would have that one at its back.
+Without a better cover, and always as a member
+of a team in contact, which keeps the cover its bound gave it, it fights the enemy it sees from
+where it is, as anyone without cover does, and never walks to and fro between two places that
+do not hide it. In the leaves nothing changed: what hides it there is not a wall
+(*Concealment*).
+
+Until 2026-12-23 it fought from where it stood whenever it saw its enemy from within 0.7 m of
+the point, and a peek point is often nearer than that: once it had stepped out it stayed in the
+enemy's sight for the rest of the fight. That rule came with the longer peek of 2026-12-06,
+which is what makes a man in cover fire; the peek is as long as it was.
+
+**A stance that was ordered** (`gm.order`, `gm.group`) is the stance at rest, in cover and on
+every other way. On the way to a cover in contact, out of a team and in a bound, the character
+stands up and runs as it would without the order, and takes the stance again when it is there
+(2026-12-23: made to crouch it walked there at a crouch's pace, under fire). `stay_low: true`
+beside the stance (a tag `stay_low`) keeps it down on that way too. `crouch_when_wary` is the
+behaviour's own and holds on the way as it did.
+
+`ai.inspect` says which of the threats it knows see it now (`seen_by`) and why it moves or stays
+(`why`):
+
+| `why` | What it does |
+|---|---|
+| `to_cover` | On its way to the cover it chose |
+| `step_back` | Going back to the cover point after a peek, or the last step of the way there |
+| `pause` | Down until its pause is over |
+| `suppressed`, `no_rounds`, `wounded` | Stays down, and for which of the three |
+| `no_peek` | Down: there is nowhere to step out to from here |
+| `in_leaves` | Hidden in vegetation, waiting |
+| `nothing_hides_it` | Seen at its cover with no better one in reach: fights from where it is |
+| `step_out`, `at_peek` | Stepping out; looking and firing |
 
 ### Concealment
 
@@ -900,7 +942,9 @@ only while any behaviour in the world sets one of the numbers: every other world
 did (checked by `cargo xtask wasm-hash`: the scenarios that set none of them are
 bit-identical). What is hashed, in order: the alertness, the stress, the enemy the aim
 settles on and for how long, every known enemy with its knowledge, its last known place and
-whether it is seen, and the cover (point, protection, corners passed, phase and time left).
+whether it is seen, and the cover (point, protection, corners passed, phase and time left);
+and under a mark of its own, only while a cover did not hide some behaviour, that it fights in
+the open there and how many such covers it left in a row.
 
 The teams have a mark of their own (`teams::HASH_MARK_TEAMS`), written only while a team has
 a member that acts: what each team knows (who told what, and since which tick), its

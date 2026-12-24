@@ -492,8 +492,12 @@ fn inspect_spec() -> CommandSpec {
          knowledge of every enemy it noticed (0 to 1, whether it sees it now, where it last \
          knew it to be, and where the knowledge came from: `from` is the member of its team \
          that told it, null while it knows it by itself), the cover it chose (the point, the \
-         corners on the way, its peek point, its protection from the threats, its concealment \
-         by the plants, what it does there, and behind a hedge or a fallen trunk its `source` \
+         corners on the way, its peek point, its protection from the threats, as the query weighed it and as sight finds it \
+         once it is down there, its concealment \
+         by the plants, what it does there (`phase`), which of the threats it knows see it now, \
+         each from where it was last known (`seen_by`), and why it moves or stays (`why`: \
+         to_cover, step_back, pause, suppressed, no_rounds, wounded, no_peek, in_leaves, \
+         nothing_hides_it, step_out or at_peek), and behind a hedge or a fallen trunk its `source` \
          and the `stance` it goes down into there) and, for a patrol, its mode: `calm` (it walks \
          its route), `wary` (it walks at its pace, pauses at the corners and looks towards \
          the last shot it heard, `noise`, or the enemy it last knew) or `alert` (it left its \
@@ -510,7 +514,7 @@ fn inspect_spec() -> CommandSpec {
          {reaction_s, spot_time_s, aim_error_mrad} | null, state: {state, ...} | null, \
          alertness, stress, knowledge: [{entity, name, knowledge, seen, last_known, from, \
          since_tick}], cover: {point, via, peek, protection, concealment, score, phase, \
-         left_s, source?, stance?} | null, patrol: {mode, pause_left_s, noise} | null, \
+         left_s, seen_by, why, source?, stance?} | null, patrol: {mode, pause_left_s, noise} | null, \
          squad: {id, name, leader, role, rank} | null, graph: {named, id, own, state: {id, \
          doing, time_s, since_s}, fed: \
          {name: value}, problems, refused} | null, drive: {to, speed_mps, arrived, gave_up, \
@@ -577,6 +581,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             gamecraft_sim::CoverPhase::Hide { left_s } => ("hide", left_s),
             gamecraft_sim::CoverPhase::Peek { left_s } => ("peek", left_s),
         };
+        let now = sim.and_then(|s| s.cover_now(id));
         // Where the cover comes from and the stance it needs are said where they are not the
         // ones every cover always had (a shape, standing), so that the text of every other
         // cover is the one it was.
@@ -593,6 +598,11 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let Some(object) = value.as_object_mut() else {
             return value;
         };
+        if let Some(now) = &now {
+            let seen_by: Vec<u64> = now.seen_by.iter().map(|t| t.0).collect();
+            object.insert("seen_by".into(), json!(seen_by));
+            object.insert("why".into(), json!(now.why.name()));
+        }
         if matches!(
             c.at.source,
             cover::CoverSource::Hedge | cover::CoverSource::Trunk

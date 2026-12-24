@@ -250,7 +250,8 @@ use gamecraft_world::limits::{MAX_COORDINATE_M, SOIL_COMPACT_MIN_SETTLE_M};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Deformation, Entity, EntityId, Factors, FireMode, Ground, HeightField, Launcher, LinkKind,
-    LoadFactors, Part, PartRole, PartStates, Relation, SeatTaken, Task, WalkStyle, World,
+    LoadFactors, Part, PartRole, PartStates, Relation, Rest, RestStance, SeatTaken, Task,
+    WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -343,7 +344,7 @@ pub use actuators::{
     ActuatorRead, Assembly, CARRIED_SPEED_MAX_MPS, CARRIED_UP_MIN, HASH_MARK_ACTUATOR_AXES,
     HASH_MARK_ACTUATORS, STALL_TICKS,
 };
-pub use ai::{Ai, CoverPhase, InCover, Knowledge};
+pub use ai::{Ai, CoverNow, CoverPhase, CoverWhy, InCover, Knowledge};
 pub use ballistics::{
     Medium, WATER_DENSITY_KG_M3, WATER_RICOCHET_DEG, WATER_RICOCHET_TURN, WATER_SPENT_MPS,
     WATER_TUMBLE_DRAG,
@@ -412,11 +413,14 @@ pub use runoff::{
     RunoffError, RunoffRead, RunoffView, RunoffViewCell, Work,
 };
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
-pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose, SeatedBody};
+pub use seats::{
+    EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPlace, SeatPose, SeatedBody,
+};
 pub use soil::{Settled, settle as settle_soil, settle_keeping_off as settle_soil_keeping_off};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
+pub use still::static_bytes_hashed;
 pub use sway::{LABEL_SWAY, offset_mrad as sway_offset_mrad};
 pub use tasks::TaskMind;
 pub use teams::{
@@ -635,6 +639,12 @@ const HASH_MARK_RHYTHM: u64 = 0x7D17_4C0C_7D17_0001;
 /// Marks how much of a run's extra sway the characters still carry in the state hash (only
 /// while anybody does).
 const HASH_MARK_WIND: u64 = 0x7A11_41A7_7A11_0001;
+/// How fast a character may still move over the ground with its weapon rested
+/// ([`Sim::rested`]), metres per second: a body that settles, not one that crawls.
+pub const REST_SPEED_MPS: f64 = 0.05;
+/// Marks how much of its walk each character sways by in the state hash (only while anybody
+/// whose `sway` block says `moving` does).
+const HASH_MARK_WALK_SHARES: u64 = 0x57A1_41D3_57A1_0001;
 /// Marks the lamps the simulation switched, against the document's word, in the state hash
 /// (only while any is).
 const HASH_MARK_LAMPS: u64 = 0x1A3D_1A3D_C0FF_EE01;
@@ -1378,6 +1388,10 @@ pub struct Shots {
     /// projectile, a blank or an inert round cycled out); `None` when it names none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<String>,
+    /// The launcher was the mount of the vehicle's seat `entity` sits on, not its own:
+    /// `point` is the mount's muzzle, and what `entity` carries did nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mount: bool,
 }
 
 /// How the substeps of projectiles find the characters they may hit. The two give the same
@@ -1664,6 +1678,9 @@ pub struct Sim {
     /// How much of the run's extra sway a character still carries, 0 to 1 ([`Sim::after_run`]):
     /// only the characters with any.
     wind: BTreeMap<EntityId, f64>,
+    /// The eased share of its walking speed a character moves at, 0 to 1 ([`Sim::moving`]):
+    /// only the characters whose `sway` block says a `moving` other than 1, while it is not 0.
+    walk_shares: BTreeMap<EntityId, f64>,
     /// The speed, sway and fatigue factors the carried load makes of a character whose
     /// `load` curve gives any other than 1, in id order ([`transfer`]): derived when what the
     /// character carries changes, never hashed.
@@ -2208,6 +2225,7 @@ impl Sim {
             water_entries: BTreeMap::new(),
             kicks: BTreeMap::new(),
             wind: BTreeMap::new(),
+            walk_shares: BTreeMap::new(),
             loads: BTreeMap::new(),
             lamps: BTreeMap::new(),
             fired: BTreeMap::new(),
@@ -2860,21 +2878,24 @@ impl Sim {
         point: [f64; 3],
         round: Option<String>,
     ) {
+        self.record_shots(Shots {
+            entity: id,
+            tick,
+            fired,
+            point,
+            selector: None,
+            round,
+            mount: false,
+        });
+    }
+
+    /// Notes what a launcher did, for the host ([`Self::take_fired`]).
+    fn record_shots(&mut self, shots: Shots) {
         // The latest shot stands for the period, and so does a dry pull that cycles an inert
         // round out (it takes a round off the magazine as a shot does); a pull on an empty
         // magazine is told only while nothing was fired since the host last asked.
-        if fired.fires() || round.is_some() || !self.fired.contains_key(&id) {
-            self.fired.insert(
-                id,
-                Shots {
-                    entity: id,
-                    tick,
-                    fired,
-                    point,
-                    selector: None,
-                    round,
-                },
-            );
+        if shots.fired.fires() || shots.round.is_some() || !self.fired.contains_key(&shots.entity) {
+            self.fired.insert(shots.entity, shots);
         }
     }
 
@@ -2941,6 +2962,7 @@ impl Sim {
             point,
             selector: Some(mode),
             round: None,
+            mount: false,
         }
     }
 
@@ -3903,6 +3925,77 @@ impl Sim {
         (found, work)
     }
 
+    /// Whether the launcher in the hands of `id` has nothing to fire: it is empty, and is being
+    /// reloaded or has nothing to be reloaded from. False without a launcher, and for an empty
+    /// one with a magazine at hand (the next pull reloads it).
+    fn out_of_rounds(&self, id: EntityId) -> bool {
+        let Some(keeping) = self.acting_slot(id) else {
+            return false;
+        };
+        let magazine = match keeping {
+            Keeping::Item(weapon) => self.weapon_magazine(weapon, id),
+            _ => self.magazine_kept(id, keeping),
+        };
+        magazine.is_some_and(|m| m.left == 0)
+            && (magazine.is_some_and(|m| m.reloading)
+                || self
+                    .world
+                    .entity(id)
+                    .is_none_or(|e| kit::pouch(&self.world, e).iter().all(|rounds| *rounds == 0)))
+    }
+
+    /// What holds now of the behaviour of `id` in its cover: which of the threats it knows see
+    /// it where it is, each from where it was last known to be, and why it moves or stays
+    /// ([`CoverWhy`]). `None` without a cover. A read: nothing changes, and its rays count
+    /// nowhere.
+    pub fn cover_now(&self, id: EntityId) -> Option<CoverNow> {
+        let ai = self.ai(id)?;
+        let c = ai.cover?;
+        let me = self.world.entity(id)?;
+        let character = me.character()?;
+        let threats = ai.threats(|t| self.eye_rise(t));
+        let eye = self.eye(id)?;
+        let chest = self
+            .posture_or_default(id)
+            .chest(me.position, me.rotation_y_deg, character);
+        let seen: Vec<&cover::Threat> = threats
+            .iter()
+            .filter(|t| {
+                let heights = self.heights.as_deref();
+                cover::sees_body(&self.world, heights, &self.index, id, t, [eye, chest]).0
+            })
+            .collect();
+        let off = |to: [f64; 3]| {
+            let (dx, dz) = (to[0] - me.position[0], to[2] - me.position[2]);
+            (dx * dx + dz * dz).sqrt()
+        };
+        let wounded = me
+            .health()
+            .is_some_and(|h| h.max > 0.0 && h.current / h.max < ai::WOUNDED_BELOW);
+        let why = match c.phase {
+            CoverPhase::Move { .. } => CoverWhy::ToCover,
+            CoverPhase::Peek { .. } => {
+                if off(c.at.peek.unwrap_or(c.at.point)) > ai::COVER_ARRIVE_M {
+                    CoverWhy::StepOut
+                } else {
+                    CoverWhy::AtPeek
+                }
+            }
+            CoverPhase::Hide { .. } if c.concealed() => CoverWhy::InLeaves,
+            CoverPhase::Hide { .. } if c.open => CoverWhy::NothingHidesIt,
+            CoverPhase::Hide { .. } if off(c.at.point) > ai::COVER_SETTLE_M => CoverWhy::StepBack,
+            CoverPhase::Hide { .. } if ai.stress >= ai::SUPPRESSED_AT => CoverWhy::Suppressed,
+            CoverPhase::Hide { .. } if self.out_of_rounds(id) => CoverWhy::NoRounds,
+            CoverPhase::Hide { .. } if wounded => CoverWhy::Wounded,
+            CoverPhase::Hide { .. } if c.at.peek.is_none() => CoverWhy::NoPeek,
+            CoverPhase::Hide { .. } => CoverWhy::Pause,
+        };
+        Some(CoverNow {
+            seen_by: seen.into_iter().filter_map(|t| t.entity).collect(),
+            why,
+        })
+    }
+
     /// Whether character `a` sees character `b` now ([`perception`]). False when either is not
     /// a character of the running world.
     pub fn sees(&self, a: EntityId, b: EntityId) -> bool {
@@ -4492,7 +4585,7 @@ impl Sim {
         let elevation_deg = self.cached_elevation(zero);
         let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
         let sway = self.sway_mrad(id);
-        let factors = self.weapon_factors(id);
+        let [recoil_scale, _] = self.handling_of(id);
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         if kit::is_kit(entity) || (entity.item().is_some() && entity.launcher().is_some()) {
             return Err(SimError::NotReady(format!(
@@ -4645,14 +4738,15 @@ impl Sim {
             weapons::is_fresh(&magazine, capacity),
         );
         // A round that left kicked the aim where the launcher has recoil ([`weapon::Kick`]),
-        // by the share the mounts of the weapon leave of it ([`Sim::weapon_factors`]).
+        // by the share the mounts of the weapon and its rest leave of it
+        // ([`Sim::handling_of`]).
         if fired.fires()
             && let Some(recoil) = recoil
         {
             let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
             self.kicks.entry(id).or_default().kicked(
-                up * factors.recoil_scale,
-                side * factors.recoil_scale,
+                up * recoil_scale,
+                side * recoil_scale,
                 recoil.recovery_s,
             );
         }
@@ -5140,6 +5234,7 @@ impl Sim {
                     .acting_slot(id)
                     .and_then(|keeping| self.magazine_kept(id, keeping))
                     .map_or(0, |m| m.left),
+                out_of_rounds: self.out_of_rounds(id),
                 heard,
                 bodies: &self.bodies,
                 plants: &self.plants,
@@ -5261,7 +5356,7 @@ impl Sim {
             let elevation_deg = self.cached_elevation(zero);
             let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
             let sway = self.sway_mrad(id);
-            let factors = self.weapon_factors(id);
+            let [recoil_scale, _] = self.handling_of(id);
             let Some(keeping) = self.acting_slot(id) else {
                 continue;
             };
@@ -5463,14 +5558,15 @@ impl Sim {
                 self.record(id, self.tick.saturating_add(1), fired, point, round.clone());
                 // The shot kicked the shooter's aim where its launcher has recoil: the next
                 // leaves along it, and it comes back from now ([`weapon::Kick`]), by the
-                // share the mounts of the weapon leave of it ([`Sim::weapon_factors`]).
+                // share the mounts of the weapon and its rest leave of it
+                // ([`Sim::handling_of`]).
                 if fired.fires()
                     && let Some(recoil) = recoil
                 {
                     let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
                     self.kicks.entry(id).or_default().kicked(
-                        up * factors.recoil_scale,
-                        side * factors.recoil_scale,
+                        up * recoil_scale,
+                        side * recoil_scale,
                         recoil.recovery_s,
                     );
                 }
@@ -5866,6 +5962,48 @@ impl Sim {
         Factors::of(mounts)
     }
 
+    /// The rest of the weapon in the hands of the character `id` while it is rested
+    /// ([`gamecraft_world::Rest`]; `docs/design/ballistics.md`, *A rested weapon*): the `rest`
+    /// of the launcher that acts for it, while the character is on foot on the ground in one of
+    /// its stances and does not move (at most [`REST_SPEED_MPS`] over the ground). `None`
+    /// otherwise, for a launcher without a `rest`, and for a gunner serving a ring mount.
+    /// Nothing of it is kept: it follows from the document and the body.
+    pub fn rested(&self, id: EntityId) -> Option<&Rest> {
+        if self.mount_at(id).is_some() {
+            return None;
+        }
+        let rest = self.launcher_of(id)?.rest.as_deref()?;
+        let body = self.bodies.get(&id)?;
+        let [vx, _, vz] = body.velocity;
+        let still = body.grounded
+            && !body.swimming
+            && body.vaulting.is_none()
+            && body.climbing.is_none()
+            && body.seated.is_none()
+            && (vx * vx + vz * vz).sqrt() <= REST_SPEED_MPS;
+        let stance = match body.posture.stance() {
+            Stance::Stand => RestStance::Stand,
+            Stance::Crouch => RestStance::Crouch,
+            Stance::Prone => RestStance::Prone,
+        };
+        (still && rest.stances.contains(&stance)).then_some(rest)
+    }
+
+    /// What is left of the kick of a shot and of the sway of the sight line of the entity `id`,
+    /// `[recoil, sway]`: what the mounts of its weapon leave ([`Sim::weapon_factors`]) and, at
+    /// rest, what the rest leaves of that ([`Sim::rested`], [`Rest::share`]). Exactly the
+    /// mounts' own while nothing is rested.
+    fn handling_of(&self, id: EntityId) -> [f64; 2] {
+        let mounts = self.weapon_factors(id);
+        match self.rested(id) {
+            Some(rest) => [
+                Rest::share(mounts.recoil_scale, rest.recoil_scale),
+                Rest::share(mounts.sway_scale, rest.sway_scale),
+            ],
+            None => [mounts.recoil_scale, mounts.sway_scale],
+        }
+    }
+
     /// The magnification of the first-person view while the entity `id` aims through the
     /// weapon in its hands: the `aim_zoom` of the mounts of its weapon, combined
     /// ([`Sim::weapon_factors`]); 1 without such a mount, and for anything that carries no
@@ -5877,9 +6015,10 @@ impl Sim {
 
     /// The amplitude of the sway of the sight line of the character `id`, milliradians: its
     /// `sway` by the stance it is in, times what its load does to its aim, the share of
-    /// its dispersion its breath leaves, the run it took and what the mounts of its weapon
-    /// leave of it ([`sway`] docs; [`Sim::weapon_factors`]). 0 for anything that is not a
-    /// character with a body, or with its sway set to nothing.
+    /// its dispersion its breath leaves, the run it took, the walk it is at ([`Sim::moving`])
+    /// and what the mounts of its weapon and its rest leave of it ([`sway`] docs;
+    /// [`Sim::weapon_factors`], [`Sim::rested`]).
+    /// 0 for anything that is not a character with a body, or with its sway set to nothing.
     pub fn sway_amplitude_mrad(&self, id: EntityId) -> f64 {
         let Some(body) = self.bodies.get(&id) else {
             return 0.0;
@@ -5897,10 +6036,14 @@ impl Sim {
         // After a run the sway is greater by the run's factor, in the share of it the
         // character still carries ([`Sim::after_run`]).
         let after_run = 1.0 + (sway.after_run - 1.0) * self.after_run(id);
-        // What the mounts of the weapon in the hands leave of the sway: 1 without such a
-        // mount, and then the product is the one it was, bit for bit.
-        let sway_scale = self.weapon_factors(id).sway_scale;
-        let amplitude = stance * self.breath_share(id) * load.sway * after_run * sway_scale;
+        // What the mounts of the weapon in the hands and its rest leave of the sway: 1 without
+        // either, and then the product is the one it was, bit for bit.
+        let [_, sway_scale] = self.handling_of(id);
+        // At a walk the sway is greater by the block's `moving`, in the share of the walk the
+        // character moves at: exactly 1 without it.
+        let moving = sway::moving_factor(sway.moving, self.moving(id));
+        let amplitude =
+            stance * self.breath_share(id) * load.sway * after_run * sway_scale * moving;
         if amplitude.is_finite() {
             amplitude.max(0.0)
         } else {
@@ -5913,6 +6056,14 @@ impl Sim {
     /// same rate, once it stops ([`Sim::sway_amplitude_mrad`]). 0 without a body.
     pub fn after_run(&self, id: EntityId) -> f64 {
         self.wind.get(&id).copied().unwrap_or(0.0)
+    }
+
+    /// How much of its walk the character `id` sways by, 0 (standing) to 1 (at its walking
+    /// speed or faster): the share of its walking speed it moves at on the ground, eased over
+    /// [`sway::MOVING_EASE_S`]. Kept only for a character whose `sway` block says a `moving`
+    /// other than 1, 0 for every other ([`Sim::sway_amplitude_mrad`]).
+    pub fn moving(&self, id: EntityId) -> f64 {
+        self.walk_shares.get(&id).copied().unwrap_or(0.0)
     }
 
     /// The offset of the sight line of the character `id` at the simulation's time, in
@@ -6088,6 +6239,7 @@ impl Sim {
             self.recover_aims();
             self.breathe();
             self.wind_down();
+            self.ease_walk_shares();
             self.stand_to_jump();
             profile::mark("controls");
             // The characters that steer give way to the others this tick ([`avoid`]).
@@ -7386,6 +7538,50 @@ impl Sim {
         }
     }
 
+    /// The share of its walking speed each character sways by takes one tick
+    /// ([`Sim::moving`]) towards what it moves at now: for the characters whose `sway` block
+    /// says a `moving` other than 1, on foot on the ground. A share that is nothing is not
+    /// kept, and nobody else has one, so every other world hashes as it did.
+    fn ease_walk_shares(&mut self) {
+        let steps: Vec<(EntityId, f64)> = self
+            .bodies
+            .iter()
+            .filter(|(id, body)| {
+                body.velocity.iter().any(|v| *v != 0.0) || self.walk_shares.contains_key(id)
+            })
+            .filter_map(|(id, body)| {
+                let character = self.world.entity(*id)?.character()?;
+                if character.sway_mrad().moving == 1.0 {
+                    return Some((*id, None));
+                }
+                let [vx, _, vz] = body.velocity;
+                let on_foot = body.grounded
+                    && !body.swimming
+                    && body.vaulting.is_none()
+                    && body.climbing.is_none()
+                    && body.seated.is_none();
+                let target = if on_foot {
+                    let walk = character.walk_speed_mps * self.load_factors(*id).speed;
+                    sway::moving_share((vx * vx + vz * vz).sqrt(), walk)
+                } else {
+                    0.0
+                };
+                Some((*id, Some(target)))
+            })
+            .map(|(id, target)| {
+                let before = self.moving(id);
+                (id, target.map_or(0.0, |t| sway::ease_moving(before, t)))
+            })
+            .collect();
+        for (id, share) in steps {
+            if share > 0.0 {
+                self.walk_shares.insert(id, share);
+            } else {
+                self.walk_shares.remove(&id);
+            }
+        }
+    }
+
     fn breathe(&mut self) {
         let steps: Vec<(EntityId, bool)> = self
             .inputs
@@ -7724,12 +7920,12 @@ impl Sim {
     /// the same.
     fn listed(&self, world: &World) -> Option<gamecraft_world::Changes> {
         let changes = world.changes_since(&self.world)?;
-        let same_assets = world.all_model_bounds() == self.world.all_model_bounds()
-            && world.all_model_parts() == self.world.all_model_parts()
-            && world.all_model_hulls() == self.world.all_model_hulls()
-            && world.all_model_meshes() == self.world.all_model_meshes()
-            && world.all_model_decompositions() == self.world.all_model_decompositions()
-            && world.all_model_defaults() == self.world.all_model_defaults();
+        // What the host measured for the colliders: one piece each that a world and its
+        // copies share, so a world command is told to have left them alone without a look at
+        // a triangle.
+        let same_assets = gamecraft_world::Measure::COLLIDERS
+            .iter()
+            .all(|what| world.measured().same(*what, self.world.measured()));
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
 
@@ -7870,10 +8066,28 @@ impl Sim {
         // triangles the host handed over, once for an asset and a group of settings, and
         // handed to the world before anything below reads them (the static hash, the
         // colliders).
-        self.provide_decompositions(&mut world);
         // The world the simulation derived everything last, at the take-over before (what
         // the static hash's text is as): what the ticks changed since is brought along too.
         let as_of = self.still.as_ref().map(|still| still.as_of().clone());
+        // What differs from that world, under a listed change: the entities the change
+        // touched or drove out and those the ticks changed, made or took away since. `None`
+        // when it cannot be listed, and under a whole take-over: every entity then.
+        let since = changes.as_ref().and_then(|changes| {
+            let since = as_of
+                .as_ref()
+                .and_then(|as_of| world.changes_since(as_of))?;
+            Some(
+                changes
+                    .touched()
+                    .into_iter()
+                    .chain(since.changed)
+                    .chain(since.removed)
+                    .collect::<BTreeSet<EntityId>>()
+                    .into_iter()
+                    .collect::<Vec<EntityId>>(),
+            )
+        });
+        self.provide_decompositions(&mut world, since.as_deref());
         // The static hash: of the running world's text in pieces and of the assets that
         // collide, brought up to date from the world they are as where the change lets it
         // be (a character the ticks moved or hurt is among what it writes again).
@@ -8258,6 +8472,8 @@ impl Sim {
             self.bodies.contains_key(id) && written.as_ref().is_none_or(|ids| !ids.contains(id))
         });
         self.wind.retain(|id, _| self.bodies.contains_key(id));
+        self.walk_shares
+            .retain(|id, _| self.bodies.contains_key(id));
         self.settings.retain(|id, _| {
             world
                 .entity(*id)
@@ -8337,6 +8553,7 @@ impl Sim {
             self.water.areas(),
             runoff_refresh,
             &moved,
+            since.as_deref(),
         );
         self.index = index;
         self.sync_kits();
@@ -8344,8 +8561,10 @@ impl Sim {
         self.layers = Derived::new(LayerTable::of(&self.world));
         // Whether a body asks for contact events went from none to some: what touches then
         // is not known to have begun, so nothing is raised for it.
+        // Asked only while something is remembered to touch: there is nothing to forget
+        // otherwise, and a world in which no body asks is not walked for it.
         let asks = |world: &World| world.entities().any(queries::asks_contacts);
-        if !asks(&running) && asks(&self.world) {
+        if self.touching_before.is_some() && !asks(&running) && asks(&self.world) {
             self.touching_before = None;
         }
         // The physics world last: the rigid bodies from the world just taken over, then the
@@ -9665,21 +9884,28 @@ impl Sim {
     /// now and handed to the world ([`World::set_model_decompositions`]) in place of the one
     /// made with the same settings. A model whose asset has no triangles handed over gets
     /// none, and [`World::model_decomposition_trouble`] says so.
-    fn provide_decompositions(&self, world: &mut World) {
+    fn provide_decompositions(&self, world: &mut World, since: Option<&[EntityId]>) {
         let mut wanted: Vec<(String, gamecraft_world::Decompose)> = Vec::new();
-        for entity in world.entities() {
+        let mut want = |entity: &Entity| {
             let Some(model) = entity.model() else {
-                continue;
+                return;
             };
             let Some(gamecraft_world::ModelCollider::Decomposed(settings)) =
                 world.model_collider(entity)
             else {
-                continue;
+                return;
             };
             let key = (model.asset.clone(), *settings);
             if !wanted.contains(&key) {
                 wanted.push(key);
             }
+        };
+        match since {
+            Some(ids) => ids
+                .iter()
+                .filter_map(|id| world.entity(*id))
+                .for_each(&mut want),
+            None => world.entities().for_each(&mut want),
         }
         let mut fresh: Vec<(String, gamecraft_world::ModelDecomposition)> = Vec::new();
         for (asset, settings) in wanted {
@@ -10203,6 +10429,7 @@ impl Sim {
         self.hash_breaths(&mut hasher);
         self.hash_kicks(&mut hasher);
         self.hash_wind(&mut hasher);
+        self.hash_walk_shares(&mut hasher);
         self.hash_rhythms(&mut hasher);
         self.hash_lamps(&mut hasher);
         self.hash_mounts(&mut hasher);
@@ -10844,6 +11071,20 @@ impl Sim {
         for (id, wind) in &self.wind {
             hasher.write_u64(id.0);
             hasher.write_f64(*wind);
+        }
+    }
+
+    /// The share of its walk each character sways by, in id order, written only while anybody
+    /// has any ([`Sim::moving`]): a world whose characters say no `moving` hashes as it did.
+    fn hash_walk_shares(&self, hasher: &mut StateHasher) {
+        if self.walk_shares.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_WALK_SHARES);
+        hasher.write_u64(self.walk_shares.len() as u64);
+        for (id, share) in &self.walk_shares {
+            hasher.write_u64(id.0);
+            hasher.write_f64(*share);
         }
     }
 

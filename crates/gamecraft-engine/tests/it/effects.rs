@@ -473,7 +473,9 @@ fn a_hit_raises_what_its_material_says_or_its_hardness_does() {
             json!({"id": gun, "position": [x, 0, 0]}),
         );
         run(&mut s, "sim.step", json!({"ticks": 2}));
-        run(&mut s, "sim.fire", json!({"entity": gun}));
+        // A degree up: more than the wall turns the round and gravity takes, so it leaves the
+        // terrain without a burst on the ground behind the wall, whatever its draw.
+        run(&mut s, "sim.fire", json!({"entity": gun, "pitch_deg": 1}));
         run(&mut s, "sim.step", json!({"ticks": 45}));
         let impacts = impacts_of(&mut s);
         let counts: Vec<u64> = impacts.iter().map(count).collect();

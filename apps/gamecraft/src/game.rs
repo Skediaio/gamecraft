@@ -26,7 +26,7 @@ use gamecraft_automation::{Access, Host, ShotKind, ShotState, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer, install_driving};
 use gamecraft_math::{DVec3, yaw_of};
-use gamecraft_project::Settings;
+use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
 use gamecraft_render::WorldRenderer;
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::foot_ik::{FootGround, under_feet};
@@ -38,13 +38,12 @@ use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
-    Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook,
+    Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Quality, Shot, Tracer, TracerLook,
 };
 use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim, collisions_pass_over};
 use gamecraft_world::Focus;
-use gamecraft_world::held::Hold;
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{
     CameraLook, CameraMode, CameraTarget, Character, Entity, EntityId, HeightField, World,
@@ -486,6 +485,9 @@ pub struct WeaponShot {
     /// The ammunition the launcher named for the shot, while it names any: what its sound
     /// and its tracer are taken from.
     pub round: Option<String>,
+    /// The mount of the seat `entity` sits on fired, not a weapon of its own
+    /// ([`gamecraft_render::WorldRenderer::mount_shot`]).
+    pub mount: bool,
 }
 
 /// A point of a `sim.step` answer's event, `[x, y, z]`.
@@ -552,12 +554,9 @@ pub struct Game {
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
     quick_save: quick_save::QuickSave,
-    /// The view every start begins with: the one asked for (`--view`), else the world's own
-    /// starting view, read from the document at each start.
-    asked_view: Option<ViewMode>,
-    /// The player's own vertical field of view (`--fov`, `?fov=`), over the world's
-    /// `view.fov_y_deg` as it stands; `None` is the world's.
-    fov: Option<f64>,
+    /// The person asked for at the last frame ([`Game::asked_view`]): a change of it is
+    /// followed at once.
+    followed_view: Option<ViewMode>,
     /// Whom the camera follows: the first character, or the one `--follow` named.
     follow: Follow,
     paused: bool,
@@ -606,6 +605,12 @@ pub struct Game {
     shots: Vec<WeaponShot>,
     /// Asset files waiting for the view ([`Game::take_assets`]): what the browser fetched.
     assets: Vec<(String, Vec<u8>)>,
+    /// What the page fetches while it runs, and what came of it; `None` for a page that has no
+    /// assets to fetch.
+    #[cfg(target_arch = "wasm32")]
+    late: Option<crate::late::LateFiles>,
+    #[cfg(target_arch = "wasm32")]
+    arrived: crate::web::Arrived,
     /// How many frames read a file of the project themselves ([`Game::poll_assets`]): a count
     /// of work, zero while the reader's threads do the reading.
     frames_reading: u64,
@@ -725,6 +730,17 @@ fn pack_loader(files: Option<gamecraft_automation::SoundFiles>) -> crate::audio:
 /// two ticks (`None` for every character when nothing plays: standing tall then).
 fn postures(live: Option<&Sim>) -> impl Fn(EntityId) -> Option<Posture> + '_ {
     move |id| live.and_then(|sim| sim.posture(id)).copied()
+}
+
+/// The person as the setting `view` names it.
+fn view_value(view: ViewMode) -> PlayerValue {
+    PlayerValue::Name(
+        match view {
+            ViewMode::FirstPerson => "first",
+            ViewMode::ThirdPerson => "third",
+        }
+        .to_string(),
+    )
 }
 
 impl Game {
@@ -1070,8 +1086,7 @@ impl Game {
             map_notes_dir: None,
             clock_s: 0.0,
             quick_save: quick_save::QuickSave::default(),
-            asked_view: asked,
-            fov: start.fov,
+            followed_view: asked,
             follow,
             paused: false,
             sent: None,
@@ -1098,6 +1113,10 @@ impl Game {
                 Zones::none(gamecraft_world::ENVIRONMENT_DEFAULT),
             ),
             assets: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            late: None,
+            #[cfg(target_arch = "wasm32")]
+            arrived: crate::web::Arrived::default(),
             frames_reading: 0,
             #[cfg(not(target_arch = "wasm32"))]
             reader: crate::asset_reader::AssetReader::new(
@@ -1141,6 +1160,10 @@ impl Game {
             ear: None,
             heard: Vec::new(),
         };
+        // `--view` and `--fov` lie over the player's own for the run.
+        game.session_mut()
+            .set_setting_over(PlayerSetting::View, asked.map(view_value));
+        game.set_fov(start.fov);
         game.audio.set_volume(start.volume.unwrap_or(1.0));
         game.audio.set_muted(start.muted);
         let _ = game.host.execute(
@@ -1266,7 +1289,7 @@ impl Game {
             files
         }
         #[cfg(target_arch = "wasm32")]
-        std::mem::take(&mut self.assets)
+        self.fetched_assets()
     }
 
     /// The asset files that are ready for the view at a live frame: those handed over, and
@@ -1289,7 +1312,35 @@ impl Game {
             files
         }
         #[cfg(target_arch = "wasm32")]
-        std::mem::take(&mut self.assets)
+        self.fetched_assets()
+    }
+
+    /// Has the page fetch what the world comes to name while it runs ([`crate::late`]).
+    #[cfg(target_arch = "wasm32")]
+    pub fn fetch_late_files(&mut self, late: Option<crate::late::LateFiles>) {
+        self.late = late;
+    }
+
+    /// The files handed over, and those of the running page that arrived; what the world came
+    /// to name since the last frame is asked for. It never waits.
+    #[cfg(target_arch = "wasm32")]
+    fn fetched_assets(&mut self) -> Vec<(String, Vec<u8>)> {
+        let mut files = std::mem::take(&mut self.assets);
+        let Some(late) = &mut self.late else {
+            return files;
+        };
+        if let Some((number, wanted)) = late.ask(self.host.session().current_world()) {
+            crate::web::fetch_late(number, wanted, self.arrived.clone());
+        }
+        for (number, fetched) in self.arrived.take() {
+            late.arrive(number, fetched);
+        }
+        let ready = late.ready();
+        for (path, why) in ready.failed {
+            crate::web::console(&format!("The asset {path} is not loaded: {why}"));
+        }
+        files.extend(ready.files);
+        files
     }
 
     /// Asks the reader for what the host wants handed over now, one batch of a job per asset.
@@ -1348,12 +1399,12 @@ impl Game {
     }
 
     /// How many files the reader was asked for and the view has not been given yet: the
-    /// models still on their way (always zero in the browser).
+    /// models still on their way (in the browser: how many asks of a frame are).
     pub fn assets_on_their_way(&self) -> u64 {
         #[cfg(not(target_arch = "wasm32"))]
         return self.reader.outstanding();
         #[cfg(target_arch = "wasm32")]
-        0
+        self.late.as_ref().map_or(0, |late| late.on_their_way())
     }
 
     /// The host the window drives: its session, its controls and its files.
@@ -1554,6 +1605,10 @@ impl Game {
         // A text field of the menu that is focused takes the keys (the window's own actions
         // wait; Escape and Enter leave the field): the mouse stays the menu's.
         if self.menu_field_key(input, pressed) {
+            return None;
+        }
+        // The keys of an open menu's tabs (2026-12-23), before what the game does with them.
+        if self.menu_tab_key(input, pressed) {
             return None;
         }
         // The keys and the pad move over the open menu and press its rows (2026-12-22).
@@ -2102,7 +2157,10 @@ impl Game {
 
     /// How gamepads are read (dead zone, look speed, inverted look).
     pub fn set_pad_config(&mut self, config: PadConfig) {
-        self.pad.config = config;
+        self.pad.config = PadConfig {
+            invert_look: config.invert_look || self.inverts_look(),
+            ..config
+        };
     }
 
     /// Does what a window action asks of the game itself.
@@ -2212,7 +2270,7 @@ impl Game {
                 Some(CameraMode::FirstPerson) => ViewMode::FirstPerson,
                 Some(CameraMode::ThirdPerson) => ViewMode::ThirdPerson,
                 _ => self
-                    .asked_view
+                    .asked_view()
                     .unwrap_or(self.session().current_world().view.start),
             };
         }
@@ -2231,6 +2289,7 @@ impl Game {
     /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
         self.sync_look();
+        let (dx, dy) = self.mouse_way(dx, dy);
         if !self.gm_look(dx, dy) {
             self.controls.look(dx, dy);
         }
@@ -2341,7 +2400,7 @@ impl Game {
         let eye = DVec3::from_array(camera.position);
         let forward = DVec3::from_array(camera.target) - eye;
         let (carried, ahead) = self.ahead(&base, eye, forward);
-        let mut clear = self.obstruction.follow(ahead.target, self.clock_s);
+        let clear = self.obstruction.follow(ahead.target, self.clock_s);
         // A solid met is still met until it has receded a little beyond the muzzle's
         // clearance: the aim is not taken and given back at an edge.
         let hysteresis_m = if self.obstructed {
@@ -2350,22 +2409,12 @@ impl Game {
             0.0
         };
         self.obstructed = ahead.is_met(hysteresis_m);
-        if let Some(carried) = &carried {
-            let sight = Hold {
-                sight_m: carried.sight_m,
-                ..carried.hold
-            };
-            let ground = self.ground();
-            clear.lift_m = obstruct::lift(
-                eye,
-                forward,
-                base.clear_of(clear),
-                &sight,
-                carried.muzzle_m,
-                &ground,
-            );
-        }
-        Some(base.clear_of(clear))
+        Some(match &carried {
+            Some(carried) => {
+                obstruct::kept_clear(eye, forward, base, carried, clear, &self.ground())
+            }
+            None => base.clear_of(clear),
+        })
     }
 
     /// Whether a solid is in front of the player's eye where its weapon would go (and until
@@ -2387,11 +2436,7 @@ impl Game {
         let Some(cast) = self.solid_cast() else {
             return (Some(carried), Ahead::OPEN);
         };
-        let sight = Hold {
-            sight_m: carried.sight_m,
-            ..carried.hold
-        };
-        let ahead = obstruct::target(eye, forward, base, &sight, carried.muzzle_m, &cast);
+        let ahead = obstruct::ahead_of(eye, forward, base, &carried, &cast);
         (Some(carried), ahead)
     }
 
@@ -2432,30 +2477,18 @@ impl Game {
         gamecraft_render::held::carried_in(world, entity, slot)
     }
 
-    /// A ray cast in the running world as the engine's queries cast one: from a point along a
-    /// direction, up to `reach` metres, to the first of the terrain, a road's surface, a
-    /// solid's shape and a solid model's collider boxes ([`ray::cast_in`]), saying how far it
-    /// is. What the player's collisions pass over
-    /// ([`gamecraft_sim::collisions_pass_over`]) is passed over. `None` while nothing plays:
+    /// The ray that finds what is solid in front of the player in the running world
+    /// ([`obstruct::solid_cast`], through the simulation's index). `None` while nothing plays:
     /// the index is the simulation's.
     fn solid_cast(&self) -> Option<impl Fn(DVec3, DVec3, f64) -> Option<f64> + '_> {
         let sim = self.session().live()?;
-        let (world, heights, index, layers) =
-            (sim.world(), sim.heights(), sim.index(), sim.layers());
-        let player = self.player()?;
-        Some(move |from: DVec3, along: DVec3, reach: f64| {
-            let direction = ray::normalize(along.to_array())?;
-            ray::cast_in(
-                world,
-                heights,
-                Some(index),
-                from.to_array(),
-                direction,
-                reach,
-                |id| collisions_pass_over(world, layers, player, id),
-            )
-            .map(|found| found.hit.distance_m)
-        })
+        Some(obstruct::solid_cast(
+            sim.world(),
+            sim.heights(),
+            Some(sim.index()),
+            sim.layers(),
+            self.player()?,
+        ))
     }
 
     /// The height of the ground under (x, z) in the world shown, where there is any.
@@ -2553,6 +2586,8 @@ impl Game {
                         life,
                         // A body in its hands (`gamecraft_render::carry`).
                         carry: live.and_then(|sim| sim.carry(id)),
+                        // The seat's own clip and its points for the hands.
+                        place: live.and_then(|sim| sim.seat_place(id)),
                     },
                 ))
             })
@@ -2845,6 +2880,7 @@ impl Game {
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         // A menu's row that waits runs once a frame drew it busy; the menus' sounds play.
         self.menu_frame_begin();
+        self.follow_asked_view();
         self.honour_the_view_rule();
         self.sync_look();
         // A peer that waits for the relay's start shows the world, not the screen a condition
@@ -3759,17 +3795,108 @@ impl Game {
     /// The base vertical field of view, degrees, before the aim and focus narrow it.
     /// The game master's free camera has its own field of view.
     pub fn fov_y_deg(&self) -> f64 {
+        let own = self
+            .session()
+            .player_choice(PlayerSetting::Fov)
+            .and_then(PlayerValue::number);
         let view = &self.session().current_world().view;
         match &view.camera {
-            Some(camera) => camera.fov_deg(view.fov_y_deg, self.fov),
-            None => self.fov.unwrap_or(view.fov_y_deg),
+            Some(camera) => camera.fov_deg(view.fov_y_deg, own),
+            None => own.unwrap_or(view.fov_y_deg),
         }
     }
 
-    /// The player's own vertical field of view, degrees ([`crate::args::parse_fov`] reads
-    /// `--fov` and `?fov=`). Applied at the next frame in perspective player views.
+    /// The player's own vertical field of view for this run, degrees
+    /// ([`crate::args::parse_fov`] reads `--fov` and `?fov=`), over the kept one
+    /// (`ui.setting`'s `fov`). Applied at the next frame in perspective player views.
     pub fn set_fov(&mut self, fov: Option<f64>) {
-        self.fov = fov.filter(|degrees| degrees.is_finite());
+        let fov = fov.filter(|degrees| degrees.is_finite());
+        self.session_mut()
+            .set_setting_over(PlayerSetting::Fov, fov.map(PlayerValue::Number));
+    }
+
+    /// The quality of the live frames for this run (`--quality`, `?quality=`), over the
+    /// player's own.
+    pub fn set_quality_over(&mut self, quality: Quality) {
+        self.session_mut().set_setting_over(
+            PlayerSetting::Quality,
+            Some(PlayerValue::Name(quality.name().to_string())),
+        );
+    }
+
+    /// The person the player asked for, by the command line or the kept setting; `None`: the
+    /// world's.
+    fn asked_view(&self) -> Option<ViewMode> {
+        match self.session().player_choice(PlayerSetting::View)?.name()? {
+            "first" => Some(ViewMode::FirstPerson),
+            "third" => Some(ViewMode::ThirdPerson),
+            _ => None,
+        }
+    }
+
+    /// Takes up a change of the person asked for since the last frame, as far as the world
+    /// allows it. The key that switches the view changes no setting.
+    fn follow_asked_view(&mut self) {
+        let asked = self.asked_view();
+        if asked == self.followed_view {
+            return;
+        }
+        self.followed_view = asked;
+        if let Some(view) = asked
+            && self.session().player_fixed(PlayerSetting::View).is_none()
+        {
+            self.view = view;
+        }
+    }
+
+    /// The mouse's way as the player's settings count it, before the controls read it: times
+    /// the sensitivity, as far as the weapon has moved to the eye times the factor of the aim,
+    /// or of the optic that magnifies; upside down when the look is inverted. The input record
+    /// is made of what comes out, so the simulation knows nothing of a setting.
+    fn mouse_way(&self, dx: f64, dy: f64) -> (f64, f64) {
+        let session = self.session();
+        let number = |setting| {
+            session
+                .player_value(setting)
+                .and_then(|v| v.number())
+                .unwrap_or(1.0)
+        };
+        let aimed = self.aim.amount().clamp(0.0, 1.0);
+        let over = if aimed == 0.0 {
+            1.0
+        } else {
+            let factor = if self.optic_magnifies() {
+                number(PlayerSetting::OpticSensitivity)
+            } else {
+                number(PlayerSetting::AimSensitivity)
+            };
+            1.0 + (factor - 1.0) * aimed
+        };
+        let by = number(PlayerSetting::MouseSensitivity) * over;
+        let down = if self.inverts_look() { -by } else { by };
+        (dx * by, dy * down)
+    }
+
+    /// Whether the player's setting inverts the look.
+    fn inverts_look(&self) -> bool {
+        self.session()
+            .player_value(PlayerSetting::InvertLook)
+            .and_then(|v| v.switch())
+            .unwrap_or(false)
+    }
+
+    /// Whether the weapon in the player's hands is aimed through something that magnifies: its
+    /// own lens, or an attachment's.
+    fn optic_magnifies(&self) -> bool {
+        let zoom = self
+            .player()
+            .zip(self.session().live())
+            .map_or(1.0, |(id, sim)| sim.aim_zoom(id));
+        zoom > 1.0
+            || self.carried().is_some_and(|carried| {
+                gamecraft_render::held::lens_magnification(carried.lens.as_ref(), self.fov_y_deg())
+                    .is_some_and(|m| m > 1.0)
+            })
     }
 
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
@@ -3782,7 +3909,11 @@ impl Game {
             return Effects::default();
         };
         let ahead = self.step.alpha() * DT;
-        let own = self.hidden_character();
+        // The rounds of the mount its seat has leave the mount's muzzle, not that of what it
+        // holds: they are drawn where they fly.
+        let own = self
+            .hidden_character()
+            .filter(|id| sim.mount_at(*id).is_none());
         let mut tracers = Vec::new();
         let mut own_tracers = Vec::new();
         for p in sim.projectiles() {
@@ -4257,6 +4388,7 @@ impl Game {
                     reload_s: c.reload_s,
                 }),
                 round,
+                mount: state.mount,
             };
             if shot.kind == Shot::Fire {
                 self.own_shots.push(shot.clone());
@@ -4274,7 +4406,7 @@ impl Game {
     fn starting_view(&mut self) {
         // Every start begins in the starting view: the one asked for, else the document's.
         self.view = self
-            .asked_view
+            .asked_view()
             .unwrap_or(self.host.session().current_world().view.start);
         self.camera_on_player();
     }
@@ -4292,7 +4424,7 @@ impl Game {
     fn reset_presentation(&mut self) {
         // Every start begins in the starting view: the one asked for, else the document's.
         self.view = self
-            .asked_view
+            .asked_view()
             .unwrap_or(self.host.session().current_world().view.start);
         // The game master's mode plays again, and the rule is honoured as it stands.
         self.gm_restart();

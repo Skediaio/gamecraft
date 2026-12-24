@@ -97,6 +97,9 @@ pub struct ModelSummary {
     /// `hides` can name. A node without a name goes by its mesh's name; a node with neither
     /// is left out.
     pub nodes: Vec<String>,
+    /// The nodes with a mesh under a node named as a vehicle's wheel or hub that no picture
+    /// draws with it ([`crate::lod::left_of_wheels`]); empty for a model without such names.
+    pub left_of_wheels: Vec<crate::lod::LeftOfWheel>,
     /// The named nodes of the scene the walk reaches, by base name, each where the rest pose
     /// puts its finest level and with the box around everything drawn under it (its own
     /// triangles and those of the nodes below it, at every level of detail); an empty node
@@ -770,6 +773,11 @@ fn inspect_inner(
             None => lod::extend_bounds(world, positions, lo, hi),
         }
     };
+    let left_of_wheels = crate::lod::left_of_wheels(doc, &plan, &visits, |node, primitive| {
+        skeleton
+            .as_ref()
+            .is_some_and(|s| s.vertices_of(node, primitive).is_some())
+    });
     for visit in visits {
         let p = visit.primitive;
         let count_of = |n: u64| match p.mode() {
@@ -961,6 +969,7 @@ fn inspect_inner(
         lod,
         lod_source: plan.source,
         nodes: crate::lod::node_names(doc),
+        left_of_wheels,
         node_parts: named.finish(),
         reticles: declared.reticles,
         unread: declared.unread,

@@ -115,8 +115,8 @@ fn check_spec() -> CommandSpec {
         "Check Menu",
         "Says what is wrong with a menu, as sentences naming the field: a button's `open` that \
          names no menu or screen, a `command` the engine does not have (a host's are not known \
-         here), a key of its words that no language of the project has, and what is wrong with \
-         its style (a field a style lacks, a colour that is none, a style the menus folder \
+         here), a key of its words that no language of the project has, an image it draws that \
+         no pack of the project has, and what is wrong with its style (a field a style lacks, a colour that is none, a style the menus folder \
          lacks: the engine's look stands in). `id` checks a menu \
          of the project; `menu` checks a menu as JSON, as its file writes it, before it is \
          written (its `open` links are checked against the project's menus, with itself in \
@@ -203,6 +203,7 @@ fn check(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             }
         }
     }
+    problems.extend(catalog.missing_images(&menu.id));
     if let Some(table) = session.locale_catalog().table(REFERENCE) {
         for key in menu.keys() {
             if !table.contains_key(&key) {

@@ -11,6 +11,7 @@
 )]
 
 pub mod geotiff;
+pub mod peers;
 
 use serde_json::{Value, json};
 use std::fmt;

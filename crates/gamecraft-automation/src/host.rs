@@ -544,6 +544,11 @@ pub struct BodyState {
     /// picture puts the hands on it (`docs/design/characters.md`, *Carrying a body*). `None`
     /// with empty hands.
     pub carry: Option<gamecraft_sim::Carry>,
+    /// The seat it is in and where its hands go there, as the simulation has them
+    /// ([`gamecraft_sim::Sim::seat_place`]): a picture puts the hands there and poses the body
+    /// by the seat's `clip` (`docs/design/animation.md`, *Hands on the vehicle*). `None` on
+    /// foot.
+    pub place: Option<gamecraft_sim::SeatPlace>,
 }
 
 /// Where a character sits, as the simulation has it for a picture
@@ -654,6 +659,9 @@ pub struct ShotState {
     /// when the world no longer has a launcher for the entity, and the clip plays as
     /// authored.
     pub cycle: Option<CycleState>,
+    /// The launcher was the mount of the seat `entity` sits on ([`gamecraft_sim::Shots::mount`]):
+    /// `point` is the mount's muzzle, where its flash shows in every view.
+    pub mount: bool,
 }
 
 /// What a launcher did, of what a picture plays (`docs/design/animation.md`, *The shot*): a
@@ -702,6 +710,7 @@ impl ShotState {
                 at_s: shot.tick as f64 * gamecraft_sim::DT,
                 point: shot.point,
                 cycle,
+                mount: shot.mount,
             });
         };
         if shot.fired.fires() {
@@ -804,6 +813,13 @@ pub struct RenderRequest {
     /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
     pub aiming: bool,
+    /// Whether the world drawn is a running simulation's. In the first person a renderer then
+    /// keeps what the character carries out of the solids in front of its eye and off the
+    /// ground, as the window does and by the same rule
+    /// (`gamecraft_render::obstruct::settled`), and says in its answer what that did (`held`:
+    /// `obstructed_m`, `drawn_back_m`, `raised_deg`, and `lifted_m` where the ground lifted
+    /// it). False draws it as it is held.
+    pub playing: bool,
     /// The magnification the mounts of the weapon of the character the camera follows in the
     /// first person give its aim, while the world plays: the `aim_zoom` of every mount of the
     /// weapon's tree combined (`gamecraft_sim::Sim::aim_zoom`), 1 without such a mount and
@@ -870,6 +886,12 @@ pub struct RenderRequest {
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
     /// out stands tall and still.
     pub bodies: Vec<(EntityId, BodyState)>,
+    /// How each character moved, tick by tick, up to `tick`
+    /// ([`gamecraft_engine::Session::gaits`]); empty when nothing plays. A renderer applies it
+    /// as `gamecraft_render::WorldRenderer::set_gaits`, so that where a walking body is in its
+    /// stride follows from the tick and not from the pictures taken before. A window's frames
+    /// do that for it.
+    pub gaits: std::collections::BTreeMap<EntityId, gamecraft_engine::GaitTrack>,
     /// The ruts the wheels of the run left in soft ground ([`gamecraft_sim::Sim::ruts`]), as
     /// the layer stands at `tick`; `None` when nothing plays or no wheel sank. A renderer
     /// applies them as `gamecraft_render::WorldRenderer::set_ruts`.
@@ -1031,6 +1053,14 @@ pub struct HandsState {
     pub switching: Option<(usize, usize, f64)>,
 }
 
+impl HandsState {
+    /// No slot in the hands: every weapon is where it is stowed.
+    pub const EMPTY: HandsState = HandsState {
+        active: usize::MAX,
+        switching: None,
+    };
+}
+
 /// `view.render`'s `follow.map` (`docs/design/map.md`): a picture of the map screen over a
 /// sheet of the project's packs, with what the request draws on it. The camera is nothing
 /// here: the sheet and the table under it fill the picture.
@@ -1160,6 +1190,21 @@ pub trait Pictures {
         )
     }
 
+    /// What does not fit on a picture of the menus in `views` at the text size `ui_scale`, as
+    /// sentences (a title that is cut, a value wider than its column), measured without
+    /// drawing: what `menu.check` adds. `fonts` are the bytes of the pack's fonts, the body's
+    /// and the titles'. A renderer answers with `gamecraft_render::menu::fit_problems`. The
+    /// default measures nothing.
+    fn menu_problems(
+        &mut self,
+        views: &[gamecraft_project::menu::MenuView],
+        ui_scale: f64,
+        fonts: [Option<&[u8]>; 2],
+    ) -> Vec<String> {
+        let _ = (views, ui_scale, fonts);
+        Vec::new()
+    }
+
     /// Hands over the bytes of an asset file the world's models need, by its path inside a
     /// pack's `assets/` folder (`models/crate.glb`; a `.gltf`'s buffers and images under their
     /// own paths), and of a state machine graph the project has, by its path in a pack
@@ -1250,6 +1295,7 @@ fn prefab_request(shot: &PrefabShot) -> RenderRequest {
         natural: None,
         hidden: None,
         aiming: false,
+        playing: false,
         aim_zoom: 1.0,
         reload: None,
         down: None,
@@ -1264,6 +1310,7 @@ fn prefab_request(shot: &PrefabShot) -> RenderRequest {
         downs: Vec::new(),
         plays: Vec::new(),
         bodies: Vec::new(),
+        gaits: Default::default(),
         wheels: Vec::new(),
         mounts: Vec::new(),
         ruts: None,
@@ -1539,16 +1586,19 @@ pub struct Host {
     /// The model assets whose files the renderer was given since the assets were set.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) provided: std::collections::BTreeSet<String>,
-    /// The world shown when the models' files were last handed over: the next hand-over looks
-    /// only at the entities that differ from it, at everything each of them shows (its own
-    /// model and its attachments'), or at every entity when that is `None`. Reset wherever
-    /// `provided` is, since a changed catalog may now provide what was missing.
+    /// What the hand-overs looked at for the files entities name: the next one looks only at
+    /// the entities that changed since. Forgotten wherever `provided` is, since a changed
+    /// catalog of assets may now provide what was missing.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) handed: Option<gamecraft_world::World>,
+    pub(crate) looks: gamecraft_world::named::Looks,
     /// The folder of the pack whose assets are open: the open project's root pack, or the
     /// pack of the open world file.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pack: Option<PathBuf>,
+    /// The menu files of the packs that are open, read again when they change
+    /// ([`Host::poll_menu_files`]); `None` without a pack.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) menu_files: Option<crate::menu_files::MenuFiles>,
     /// The pack a world file takes its assets from when `file.open` names none (the host's
     /// `--pack DIR`); it overrides the pack above the file too.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1624,9 +1674,11 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             provided: std::collections::BTreeSet::new(),
             #[cfg(not(target_arch = "wasm32"))]
-            handed: None,
+            looks: gamecraft_world::named::Looks::default(),
             #[cfg(not(target_arch = "wasm32"))]
             pack: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            menu_files: None,
             #[cfg(not(target_arch = "wasm32"))]
             default_pack: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1805,13 +1857,16 @@ impl Host {
 
     /// The same host, drawing pictures with `pictures`.
     pub fn with_pictures(mut self, pictures: Box<dyn Pictures>) -> Host {
-        self.pictures = Some(pictures);
+        self.set_pictures(pictures);
         self
     }
 
     /// The same host, drawing pictures with `pictures` from now on ([`Host::with_pictures`]
-    /// as a change: a host made without a renderer that gets one).
+    /// as a change: a host made without a renderer that gets one). Pictures that draw a world
+    /// on request ([`Pictures::draws_worlds`]) have the session note how its bodies move, tick
+    /// by tick ([`Session::keep_gaits`]); a window's do not, and pay nothing for it.
     pub fn set_pictures(&mut self, pictures: Box<dyn Pictures>) {
+        self.session.keep_gaits(pictures.draws_worlds());
         self.pictures = Some(pictures);
     }
 

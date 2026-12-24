@@ -637,6 +637,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         unit_m: Some(0.01),
         fps: None,
         get_up: crate::skin::Moments::default(),
+        left_hand: Vec::new(),
         options: Options::default(),
     };
     let gltf_recipe = Recipe {
@@ -647,6 +648,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         unit_m: None,
         fps: Some(30.0),
         get_up: crate::skin::Moments::default(),
+        left_hand: Vec::new(),
         options: Options {
             speed_mps: Some(1.2),
             ..Options::default()
@@ -693,6 +695,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         unit_m: None,
         fps: None,
         get_up: crate::skin::Moments::default(),
+        left_hand: Vec::new(),
         options: Options::default(),
     };
     let mut read_file = |path: &str| {
@@ -777,6 +780,39 @@ fn a_recipe_declares_the_moments_of_a_get_up_clip() {
             err.contains(&format!("`{field}` is not a number between 0 and 3600")),
             "{err}"
         );
+    }
+}
+
+#[test]
+fn a_recipe_says_when_the_left_hand_holds_which_part_of_the_weapon() {
+    use crate::skin::{HandOn, HandSpan};
+    let one = |spans: &str| {
+        format!(
+            r#"{{"gamecraft_clips": 1, "clips": [{{"name": "r", "clip": "r.json", "left_hand": {spans}}}]}}"#
+        )
+    };
+    let list = one(
+        r#"[{"on": "magazine", "from_s": 0.5, "to_s": 1}, {"on": "charging_handle", "from_s": 1.25, "to_s": 1.5}]"#,
+    );
+    let read = read_list(list.as_bytes()).expect("the list reads");
+    let span = |on, from_s, to_s| HandSpan { on, from_s, to_s };
+    assert_eq!(
+        read[0].left_hand,
+        [
+            span(HandOn::Magazine, 0.5, 1.0),
+            span(HandOn::ChargingHandle, 1.25, 1.5)
+        ]
+    );
+    let written = serde_json::to_vec(&write_list(&read)).unwrap();
+    assert_eq!(read_list(&written).unwrap(), read, "it round-trips");
+    for bad in [
+        r#"{"on": "magazine"}"#,
+        r#"[{"on": "trigger", "from_s": 0, "to_s": 1}]"#,
+        r#"[{"on": "magazine", "from_s": 1, "to_s": 1}]"#,
+        r#"[{"on": "magazine", "from_s": -1, "to_s": 1}]"#,
+    ] {
+        let err = read_list(one(bad).as_bytes()).unwrap_err();
+        assert!(err.contains("clip 0: `left_hand"), "{err}");
     }
 }
 

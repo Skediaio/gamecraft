@@ -386,6 +386,9 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         posture: gamecraft_world::SeatPosture::Sit,
         cushion: None,
         feet: None,
+        clip: None,
+        hands: None,
+        steering_wheel: None,
         mount: None,
         controls: Vec::new(),
     };

@@ -1678,6 +1678,36 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[],
     ),
+    // The tabs of an open menu (`docs/design/ui.md`, *Tabs*; 2026-12-23): the tab before and
+    // the next, by a key each way and by the pad's shoulders. They act on an open menu alone,
+    // which takes its keys from the game, so they share a key with what the game does with it
+    // and are in no conflict ([`is_menu_action`]).
+    action(
+        "menu_tab_prev",
+        "In a menu with tabs: the tab before",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[
+            Binding::press(Input::KeyQ),
+            Binding::press(Input::PageUp),
+            Binding::press(Input::PadLeftTrigger),
+        ],
+    ),
+    action(
+        "menu_tab_next",
+        "In a menu with tabs: the next tab",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[
+            Binding::press(Input::KeyE),
+            Binding::press(Input::PageDown),
+            Binding::press(Input::PadRightTrigger),
+        ],
+    ),
     // The map screen (`docs/design/map.md`): the key opens and closes it, the tool key
     // cycles the tool in the player's hand, the erase key undoes the last line or marker.
     action(
@@ -2726,6 +2756,12 @@ impl Default for ActionMap {
     }
 }
 
+/// Whether the action is one of an open menu alone (its tabs, 2026-12-23): it never acts
+/// together with one of the game, whatever key they share.
+pub fn is_menu_action(id: &str) -> bool {
+    matches!(id, "menu_tab_prev" | "menu_tab_next")
+}
+
 /// The id of the driving mode's layer: a window installs it while the character it plays
 /// sits in a driver's seat, and takes it off when it gets out (`docs/design/controls.md`,
 /// *Driving*).
@@ -3006,6 +3042,16 @@ impl ActionMap {
         (action_of(id).map_or(&[], |a| a.defaults), Source::Default)
     }
 
+    /// Whether `input`, pressed with the modifiers `held`, is bound to the action: what a
+    /// window asks for the actions of an open menu ([`is_menu_action`]), whose keys the game's
+    /// controls never see.
+    pub fn is_press_of(&self, action: &str, input: Input, held: Modifiers) -> bool {
+        self.bindings_of(action)
+            .0
+            .iter()
+            .any(|b| b.input == input && held.contains(b.modifiers))
+    }
+
     /// Every action with its bindings and their source: the engine's in the listing's order,
     /// then the declared ones ([`ActionMap::declared`]).
     pub fn listed(&self) -> Vec<Listed> {
@@ -3032,7 +3078,8 @@ impl ActionMap {
     /// bound to, in the listing's order. A `click` and a `hold` of two actions on one input
     /// are none: a press is one or the other, never both (the click is a press shorter than
     /// the hold's time), which is how one button does two things
-    /// (`docs/design/controls.md`, *A click and a hold on one button*).
+    /// (`docs/design/controls.md`, *A click and a hold on one button*). An action of an open
+    /// menu's tabs and one of the game are none either: a press is the menu's or the game's.
     pub fn conflicts(&self) -> Vec<Conflict> {
         let mut by_key: BTreeMap<(Input, Modifiers), Bound> = BTreeMap::new();
         for listed in self.listed() {
@@ -3054,7 +3101,10 @@ impl ActionMap {
                         return false;
                     };
                     bound.iter().enumerate().any(|(other, (id, _, trigger))| {
-                        other != me && id != mine && !shares_a_press(*trigger, own)
+                        other != me
+                            && id != mine
+                            && is_menu_action(id) == is_menu_action(mine)
+                            && !shares_a_press(*trigger, own)
                     })
                 };
                 let actions: Vec<(String, Source)> = bound
@@ -3350,6 +3400,11 @@ impl Resolver {
             hold_ms: map.hold_ms(),
         };
         for listed in map.listed() {
+            // The tabs' keys are an open menu's, which asks the map itself
+            // ([`ActionMap::is_press_of`]): in the game they are nobody's.
+            if is_menu_action(&listed.action.id) {
+                continue;
+            }
             for (binding, _) in listed.bindings {
                 let mut bindings = vec![(listed.action.clone(), binding)];
                 if listed.action.id == "stance_cycle" {
@@ -3891,6 +3946,21 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    /// The controls list shows an action by its words in the person's language: every built-in
+    /// one has them in each language of the engine, never the name of the key.
+    #[test]
+    fn every_action_has_its_words_in_the_engine_s_languages() {
+        use gamecraft_project::locale::{Catalog, Fallback};
+        let texts = Catalog::engine();
+        for lang in ["en", "nl-BE"] {
+            for action in ACTIONS.iter() {
+                let key = format!("action.{}", action.id);
+                let from = texts.text(lang, &key, &|_| None).1;
+                assert_eq!(from, Fallback::Language, "{lang}: no words for {key}");
+            }
+        }
     }
 
     /// A key a window keeps to itself is free until a layer binds it: F3 is by default (the

@@ -3294,6 +3294,36 @@ fn a_walk_reads_no_file_on_a_frame_and_hands_over_what_a_read_on_the_spot_does()
     assert!(game.take_assets().is_empty(), "handed over once");
 }
 
+/// A weapon given while the window plays: its model, which only the slot names, reaches the
+/// view through the window's reader, by a picture on demand and by the live frames alike.
+#[test]
+fn a_weapon_given_while_playing_reaches_the_view() {
+    let tmp = pack_with_a_world_file("late-weapon");
+    let file = tmp.join("demo/loose.gamecraft");
+    let give = json!({"id": 1, "method": "engine.execute", "params": {
+        "command": "entity.set_component",
+        "params": {"id": "Walker", "component": {"type": "weapons", "slots": [
+            {"name": "rifle", "launcher": {}, "model": "models/fence.glb"}]}}}})
+    .to_string();
+    for live in [false, true] {
+        let mut game = Game::from_world_file(&file, None, &play()).unwrap();
+        game.frame(1.0 / 60.0);
+        let first: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
+        assert_eq!(first, ["models/crate.glb"]);
+        let reply: Value = serde_json::from_str(&game.control(&give).unwrap()).unwrap();
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+        let mut given = Vec::new();
+        if live {
+            game.frame(1.0 / 60.0);
+            given.extend(game.poll_assets());
+        }
+        given.extend(game.take_assets());
+        let paths: Vec<&str> = given.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["models/fence.glb"], "live: {live}");
+        assert_eq!(game.frames_that_read_files(), 0, "no frame read a file");
+    }
+}
+
 #[test]
 fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     let tmp = pack_with_a_world_file("world-file");
@@ -3874,6 +3904,119 @@ fn a_window_frame_walks_no_entity_however_big_the_world() {
             );
         }
         assert_eq!(game.player_searches(), 1, "the player was looked for once");
+    }
+}
+
+/// A window asks with every frame which assets it must hand its renderer. What the prefabs
+/// show is read once, and again only when a prefab or a sheet changed: a frame in which the
+/// player walks reads no prefab, however many the packs hold. Each frame read them all.
+#[test]
+fn a_window_frame_reads_no_prefab_for_the_assets_it_shows() {
+    let mut world = town(40);
+    for i in 0..50 {
+        world
+            .put_prefab(
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("hut-{i}"),
+                    "name": format!("Hut {i}"),
+                    "components": [{"type": "model", "asset": "models/hall.glb"}],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let reads = gamecraft_automation::prefab_asset_reads;
+    let before = reads();
+    let mut game = Game::new(world);
+    game.key(Key::Forward, true);
+    frames(&mut game, 3);
+    let _ = game.take_assets();
+    assert!(
+        reads() > before,
+        "the prefabs were read for the first frame"
+    );
+    let before = reads();
+    for _ in 0..10 {
+        game.frame(DT);
+        let _ = game.take_assets();
+    }
+    assert_eq!(
+        reads() - before,
+        0,
+        "ten frames read the world's 50 prefabs for the assets they show"
+    );
+}
+
+/// A window's frame copies the world several times (the world as shown, the world the assets
+/// were last handed over for, the world its navigation was made for) and compares it as
+/// often; none of it writes or reads what the host measured of the model assets, here 60 000
+/// collision triangles, whether the player walks or stands. A copy of a world that copied
+/// them wrote them all, several times a frame, and a frame in which nobody moved compared
+/// them all.
+#[test]
+fn a_window_frame_copies_and_reads_nothing_the_host_measured() {
+    use gamecraft_world::{ModelMesh, ModelMeshes, TriMesh};
+    let mut world = town(400);
+    let triangles = 60_000_u32;
+    let positions = (0..triangles + 2)
+        .map(|i| {
+            [
+                f64::from(i % 64) * 0.1,
+                f64::from(i % 2),
+                f64::from(i / 64) * 0.1,
+            ]
+        })
+        .collect();
+    let indices = (0..triangles).flat_map(|i| [i, i + 1, i + 2]).collect();
+    world.set_model_meshes(BTreeMap::from([(
+        "models/hall.glb".to_string(),
+        ModelMeshes {
+            meshes: vec![ModelMesh {
+                name: "Hall".into(),
+                material: None,
+                mesh: TriMesh::new(positions, indices),
+            }],
+            notes: Vec::new(),
+        },
+    )]));
+    let bytes = world.measured().bytes();
+    assert!(bytes > 60_000 * 12, "{bytes} bytes handed over");
+    let mut game = Game::new(world);
+    // The first frames settle: the hand-over of assets takes its baseline once.
+    frames(&mut game, 3);
+    let _ = game.take_assets();
+    assert_eq!(
+        game.session().current_world().measured().bytes(),
+        bytes,
+        "the running world has what the document was handed"
+    );
+    for walking in [true, false] {
+        game.key(Key::Forward, walking);
+        frames(&mut game, 2);
+        let _ = game.take_assets();
+        let copies = gamecraft_world::world_copies();
+        let written = gamecraft_world::measured_bytes_written();
+        let compared = gamecraft_world::measured_bytes_compared();
+        for _ in 0..10 {
+            game.frame(DT);
+            let _ = game.take_assets();
+            let shown = game.display_world();
+            let _ = game.camera(1.5);
+            drop(shown);
+        }
+        assert!(
+            gamecraft_world::world_copies() - copies >= 10,
+            "a frame shows a copy of the world"
+        );
+        assert_eq!(
+            (
+                gamecraft_world::measured_bytes_written() - written,
+                gamecraft_world::measured_bytes_compared() - compared
+            ),
+            (0, 0),
+            "ten frames (walking: {walking}) wrote and read what the host measured \
+             ({bytes} bytes handed over)"
+        );
     }
 }
 
@@ -5521,6 +5664,39 @@ fn game_with_a_map(tag: &str, controls: Option<&str>) -> (std::path::PathBuf, Ga
     let mut game = Game::from_project(&tmp, &play()).unwrap();
     game.set_map_notes_dir(Some(tmp.join("notes")));
     (tmp, game)
+}
+
+/// The pictures of the menus' styles are among the files the view gets before a menu is
+/// drawn: the first menu shown has them.
+#[test]
+fn the_view_gets_the_images_of_the_menus_styles_before_a_menu_is_open() {
+    let (tmp, game) = game_with_a_map("menu-images", None);
+    drop(game);
+    std::fs::create_dir_all(tmp.join("menus")).unwrap();
+    std::fs::create_dir_all(tmp.join("assets/ui")).unwrap();
+    for image in ["back", "panel"] {
+        for ending in ["png", "png.license.json"] {
+            std::fs::copy(
+                tmp.join(format!("assets/maps/sheet.{ending}")),
+                tmp.join(format!("assets/ui/{image}.{ending}")),
+            )
+            .unwrap();
+        }
+    }
+    std::fs::write(
+        tmp.join("menus/default.json"),
+        json!({"gamecraft_menu_style": 1, "id": "default",
+               "backdrop_image": "ui/back.png", "panel_image": "ui/panel.png"})
+        .to_string(),
+    )
+    .unwrap();
+    let mut game = Game::from_project(&tmp, &play()).unwrap();
+    assert!(!game.menu_open());
+    let paths: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
+    for image in ["ui/back.png", "ui/panel.png"] {
+        assert!(paths.contains(&image.to_string()), "{image}: {paths:?}");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 fn sheet_pixels(image: &str) -> Option<(u32, u32)> {
@@ -7615,11 +7791,13 @@ fn the_key_lists_of_the_controls_are_whole_at_every_text_size_up_to_150_percent(
                                 action.id
                             );
                         }
+                        // A line that ends with the separator goes on with the next key, one
+                        // without it with the next word of the same key.
                         let joined = lines
                             .iter()
-                            .map(|line| line.text.trim_end_matches(" /").trim_end())
+                            .map(|line| line.text.as_str())
                             .collect::<Vec<&str>>()
-                            .join(" / ");
+                            .join(" ");
                         if scale <= 1.5 {
                             assert_eq!(
                                 joined, whole,
@@ -7651,11 +7829,11 @@ fn the_key_lists_of_the_controls_are_whole_at_every_text_size_up_to_150_percent(
                         }
                         if lines.len() > 1 {
                             keys_wrapped += 1;
+                            // The lines read on as the list does: a line that does not end
+                            // with the separator goes on with the next word of its key.
+                            let read = joined.trim_end_matches('\u{2026}').trim_end_matches(" /");
                             assert!(
-                                lines
-                                    .iter()
-                                    .take(lines.len() - 1)
-                                    .all(|line| line.text.ends_with(" /")),
+                                whole.starts_with(read),
                                 "{lang} {size:?} {scale} {}: {lines:?}",
                                 action.id
                             );
@@ -7926,9 +8104,9 @@ fn a_data_menu_saves_and_loads_by_slot_and_the_quick_save_is_a_slot_of_the_same_
 }
 
 /// The wheel scrolls any column that does not fit, as it does the bindings: eight groups of
-/// five buttons under a heading each, too tall at 150 % in 1280 x 720. One notch goes three
-/// blocks down, the last notch reaches the last block, and a notch up comes back; a menu
-/// that fits does not move.
+/// five buttons under a heading each, too tall at 150 % in 1280 x 720. The notches go past every
+/// button, the last one reaches the last block, and a notch up comes back; a menu that fits
+/// does not move.
 #[test]
 fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back() {
     use gamecraft_project::menu::Menu;
@@ -7989,10 +8167,19 @@ fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back(
         drawn_down.last() != drawn.last() && !drawn_down.contains(&"b0".to_string()),
         "{drawn_down:?}"
     );
-    // Notches to the end: the last block is in view.
+    // Notches to the end: the last block is in view, and every button was on the way.
+    let mut seen: std::collections::BTreeSet<String> =
+        drawn.iter().chain(&drawn_down).cloned().collect();
     for _ in 0..40 {
         game.wheel(false);
+        let placed = game.menu_placed().unwrap();
+        seen.extend(placed.elements.iter().map(|e| e.id.clone()));
     }
+    let missed: Vec<String> = (0..40)
+        .map(|n| format!("b{n}"))
+        .filter(|id| !seen.contains(id))
+        .collect();
+    assert!(missed.is_empty(), "the wheel went past {missed:?}");
     let end = game.menu_placed().unwrap();
     let drawn_end: Vec<String> = end
         .elements
@@ -8942,6 +9129,55 @@ fn f_takes_the_nearest_free_seat_with_a_door_r_and_t_change_seats_and_f_gets_out
     assert!(refused.to_string().contains("has no door"), "{refused}");
 }
 
+/// The shots of the mount a gunner serves are told as the mount's, and its rounds are drawn
+/// where they fly in the first person too, not from the muzzle of what the gunner holds.
+#[test]
+fn a_mount_s_shots_are_the_mount_s_and_its_rounds_fly_from_its_own_muzzle() {
+    let world = car_world_seats(
+        None,
+        vec![
+            json!({"id": "gunner", "role": "gunner", "position": [0.0, 1.3, 0.6],
+                   "exit": [0.0, 1.3, 0.6],
+                   "mount": {"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.8, 0.2],
+                             "muzzle": [0.0, 1.8, -0.9],
+                             "launcher": {"muzzle_velocity_mps": 100, "dispersion_mrad": 0}}}),
+        ],
+    );
+    let mut game = Game::open(world, &play()).unwrap();
+    if game.view() != ViewMode::FirstPerson {
+        game.key(Key::ToggleView, true);
+        game.key(Key::ToggleView, false);
+    }
+    for _ in 0..10 {
+        game.frame(DT);
+    }
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car", "seat": "gunner"}),
+        )
+        .unwrap();
+    game.frame(DT);
+    assert_eq!(seated(&mut game)["active_weapon"], "mount");
+    assert!(game.take_shots().is_empty(), "nothing before a shot");
+    game.fire(true);
+    for _ in 0..30 {
+        game.frame(DT);
+        let effects = game.effects();
+        if effects.own_tracers.is_empty() && effects.tracers.is_empty() {
+            continue;
+        }
+        let shots = game.take_shots();
+        assert!(
+            !shots.is_empty() && shots.iter().all(|s| s.mount),
+            "{shots:?}"
+        );
+        assert!(effects.own_tracers.is_empty(), "{effects:?}");
+        return;
+    }
+    panic!("the mount fired nothing: {}", seated(&mut game));
+}
+
 #[test]
 fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
     let mut map = ActionMap::defaults();
@@ -9641,6 +9877,75 @@ fn a_text_field_of_a_data_menu_is_typed_into_in_the_window_and_read_by_a_button(
     assert_eq!(name.placeholder, None);
 }
 
+// ----------------------------------------------------------------- a menu's tabs (2026-12-23)
+
+/// Q and E, Page Up and Page Down and the pad's shoulders go from tab to tab, a click on one
+/// opens it, and Escape leaves the menu from any of them. A key bound to another action goes
+/// by its binding, and without tabs the keys are nobody's.
+#[test]
+fn the_tabs_of_a_menu_open_by_their_keys_the_pad_and_a_click() {
+    use std::sync::Arc;
+    let (mut game, _, _, _) = looting_game();
+    let screen = |id: &str| {
+        json!({"id": id, "title": "Settings", "tab": id, "columns": [{"items": [
+            {"kind": "button", "id": format!("go-{id}"), "text": "Go", "act": {"op": "resume"}}
+        ]}]})
+    };
+    let text = json!({"gamecraft_menu": 1, "id": "options", "tabs": true,
+        "screens": [screen("one"), screen("two"), screen("three")]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "t",
+        &[Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "options.json").unwrap(),
+        )],
+    );
+    game.host_mut().session_mut().set_menus(catalog);
+    escape(&mut game);
+    execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "open", "menu": "options"}),
+    );
+    let on = |game: &mut Game| game.menu_state()["screen"].as_str().unwrap().to_string();
+    for (input, opens) in [
+        (Input::KeyE, "two"),
+        (Input::PageDown, "three"),
+        (Input::PadRightTrigger, "one"),
+        (Input::KeyQ, "three"),
+        (Input::PageUp, "two"),
+        (Input::PadLeftTrigger, "one"),
+    ] {
+        game.input(input, true);
+        game.input(input, false);
+        assert_eq!(on(&mut game), opens, "{input:?}");
+    }
+    // Rebound, the key is the one it is bound to.
+    execute(
+        &mut game,
+        "input.bind",
+        json!({"action": "menu_tab_next", "binding": "KeyT", "replace": true}),
+    );
+    game.input(Input::KeyE, true);
+    game.input(Input::KeyE, false);
+    assert_eq!(on(&mut game), "one");
+    game.input(Input::KeyT, true);
+    game.input(Input::KeyT, false);
+    assert_eq!(on(&mut game), "two");
+    // A click on the third.
+    let _ = game.menu_frame(1280, 720);
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    answered(game.menu_click(at(placed.tabs[2].area.centre())));
+    assert_eq!(on(&mut game), "three");
+    // Escape leaves the menu for the one it was opened from, whatever tabs were looked at.
+    escape(&mut game);
+    assert_eq!(game.menu_state()["menu"], json!("pause"));
+    escape(&mut game);
+    assert!(!game.menu_open());
+}
+
 // ------------------------------------------------------------- a menu's feedback (2026-12-22)
 
 /// The keys move a ring over the rows of the open menu and Enter presses the selected one:
@@ -9803,4 +10108,109 @@ fn a_row_that_loads_a_saved_game_says_a_load_begins_before_it_runs() {
         "said under the row: {state}"
     );
     assert_eq!(state["result"]["ok"], json!(false));
+}
+
+// ---- the player's settings of the view and the mouse -------------------------------------------------
+
+/// The heading and the tilt the mouse gives for `look`, after `settings`, aimed or not.
+fn looked(settings: Value, aimed: bool) -> (f64, f64) {
+    let mut game = Game::new(patrol(View::default()));
+    game.key(Key::ToggleView, true);
+    execute(&mut game, "ui.setting", settings);
+    if aimed {
+        game.aim(true);
+        game.frame(DT);
+        game.aim(false);
+        for _ in 0..60 {
+            game.frame(DT);
+        }
+    }
+    let (yaw, pitch) = (game.controls().yaw_deg(), game.controls().pitch_deg());
+    game.look(100.0, 40.0);
+    (
+        (game.controls().yaw_deg() - yaw + 180.0).rem_euclid(360.0) - 180.0,
+        game.controls().pitch_deg() - pitch,
+    )
+}
+
+#[test]
+fn the_mouse_s_sensitivity_and_inversion_count_before_the_input_is_written() {
+    let plain = looked(json!({"mouse_sensitivity": 1}), false);
+    assert!(
+        close(plain.0, -12.0, 1e-9) && close(plain.1, -4.8, 1e-9),
+        "{plain:?}"
+    );
+    let fast = looked(json!({"mouse_sensitivity": 1.5}), false);
+    assert!(
+        close(fast.0, -18.0, 1e-9) && close(fast.1, -7.2, 1e-9),
+        "{fast:?}"
+    );
+    let inverted = looked(json!({"invert_look": true}), false);
+    assert!(
+        close(inverted.0, -12.0, 1e-9) && close(inverted.1, 4.8, 1e-9),
+        "{inverted:?}"
+    );
+    // Aimed, the factor of the aim is over the mouse's own; not aimed, it is not there.
+    let aimed = looked(
+        json!({"mouse_sensitivity": 1.5, "aim_sensitivity": 0.5}),
+        true,
+    );
+    assert!(close(aimed.0, -9.0, 1e-6), "{aimed:?}");
+    let not_aimed = looked(
+        json!({"mouse_sensitivity": 1.5, "aim_sensitivity": 0.5}),
+        false,
+    );
+    assert!(close(not_aimed.0, -18.0, 1e-9), "{not_aimed:?}");
+}
+
+/// Twice the sensitivity over half the way of the mouse is the same input: the simulation
+/// cannot tell the two apart, so it ends on the same hash.
+#[test]
+fn a_faster_mouse_over_less_way_plays_the_same_game() {
+    let play = |settings: Value, dx: f64| {
+        let mut game = Game::new(patrol(View::default()));
+        execute(&mut game, "ui.setting", settings);
+        for _ in 0..30 {
+            game.look(dx, 0.0);
+            game.frame(DT);
+        }
+        execute(&mut game, "sim.state", json!({}))["hash"].clone()
+    };
+    let slow = play(json!({"mouse_sensitivity": 1}), 20.0);
+    assert!(!slow.is_null());
+    assert_eq!(slow, play(json!({"mouse_sensitivity": 2}), 10.0));
+    assert_ne!(slow, play(json!({"mouse_sensitivity": 2}), 20.0));
+}
+
+#[test]
+fn the_player_s_field_of_view_and_person_follow_the_settings_while_it_runs() {
+    let mut game = Game::new(patrol(View::default()));
+    execute(&mut game, "ui.setting", json!({"fov": 90, "view": "first"}));
+    game.frame(DT);
+    assert_eq!(game.fov_y_deg(), 90.0);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    // The key still switches the view for the moment; a start begins in the player's own.
+    game.key(Key::ToggleView, true);
+    game.frame(DT);
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    game.key(Key::Restart, true);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    execute(&mut game, "ui.setting", json!({"fov": null}));
+    assert_eq!(game.fov_y_deg(), View::default().fov_y_deg);
+    // What the command line asked for lies over the file for the run, until the player
+    // changes that setting.
+    let ask = Start {
+        fov: Some(80.0),
+        menu: false,
+        ..Start::default()
+    };
+    let mut game = Game::open(patrol(View::default()), &ask).unwrap();
+    assert_eq!(game.fov_y_deg(), 80.0);
+    assert_eq!(
+        execute(&mut game, "ui.state", json!({}))["result"]["settings"]["fov"],
+        Value::Null,
+        "the flag is not the player's kept setting"
+    );
+    execute(&mut game, "ui.setting", json!({"fov": 100}));
+    assert_eq!(game.fov_y_deg(), 100.0);
 }

@@ -128,6 +128,16 @@ impl TilePictures {
 pub struct Handle(pub Rc<RefCell<TilePictures>>);
 
 impl Pictures for Handle {
+    fn menu_problems(
+        &mut self,
+        views: &[gamecraft_project::menu::MenuView],
+        ui_scale: f64,
+        fonts: [Option<&[u8]>; 2],
+    ) -> Vec<String> {
+        let measure = gamecraft_render::menu::EguiMeasure::with_fonts(fonts[0], fonts[1]);
+        gamecraft_render::menu::fit_problems(views, [1280.0, 720.0], ui_scale, &measure)
+    }
+
     fn render(
         &mut self,
         _world: &World,

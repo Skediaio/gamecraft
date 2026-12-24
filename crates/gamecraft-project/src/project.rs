@@ -694,7 +694,12 @@ impl Project {
             .values()
             .any(|a| a.asset.record.license == License::Ofl)
         {
-            check_font_uses(&world, |path| {
+            // The packs' rounds and marking kinds name files too, and `world` gets them from
+            // the host, later.
+            let mut named = world.clone();
+            named.set_ammo_catalog(project.ammo_catalog());
+            named.set_marking_catalog(project.marking_catalog());
+            check_font_uses(&named, |path| {
                 project
                     .assets
                     .get(path)
@@ -1042,6 +1047,7 @@ impl Project {
                 .collect::<Vec<_>>(),
         )
         .linked()
+        .with_assets(self.assets.keys().cloned().collect())
     }
 
     /// What is wrong with the project's languages, as sentences (`locale: ...`): keys of `en` a

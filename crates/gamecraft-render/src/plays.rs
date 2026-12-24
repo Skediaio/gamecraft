@@ -114,15 +114,7 @@ impl Masks {
     /// Which nodes the layer `layer` covers when it plays `clip`: one per node of the rig.
     pub fn covers(&self, layer: PlayLayer, clip: &Clip) -> Vec<bool> {
         // The clip's own channels.
-        let moved = || -> Vec<bool> {
-            let mut moved = vec![false; self.upper_body.len()];
-            for node in clip.channels.iter().map(|c| c.node) {
-                if let Some(on) = moved.get_mut(node) {
-                    *on = true;
-                }
-            }
-            moved
-        };
+        let moved = || moved(clip, self.upper_body.len());
         match layer {
             PlayLayer::Body => vec![true; self.upper_body.len()],
             PlayLayer::UpperBody => self.upper_body.clone(),
@@ -136,6 +128,17 @@ impl Masks {
             PlayLayer::Channels => moved(),
         }
     }
+}
+
+/// Which of `nodes` nodes the channels of `clip` move.
+pub(crate) fn moved(clip: &Clip, nodes: usize) -> Vec<bool> {
+    let mut moved = vec![false; nodes];
+    for node in clip.channels.iter().map(|c| c.node) {
+        if let Some(on) = moved.get_mut(node) {
+            *on = true;
+        }
+    }
+    moved
 }
 
 /// Lays `play` of `clip` over `drawn` on the joints of its layer: each covered joint takes

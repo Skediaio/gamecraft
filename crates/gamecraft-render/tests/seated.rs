@@ -16,8 +16,8 @@ use gamecraft_math::Portable;
 use gamecraft_render::model::{self, ModelData};
 use gamecraft_render::pose::{Motion, Skeleton, StanceClips, StancePose};
 use gamecraft_render::seated::{
-    GRIP_ASIDE_SHARE, GRIP_UP_SHARE, HIPS_OVER_ANKLE, SHIN_TILT_DEG, Seat, SeatFit, THIGH_REST_M,
-    WHEEL_ABOVE_M, WHEEL_AHEAD_M, WHEEL_RADIUS_M,
+    Asked, GRIP_ASIDE_SHARE, GRIP_UP_SHARE, GRIP_WRIST_M, HIPS_OVER_ANKLE, SHIN_TILT_DEG, Seat,
+    SeatFit, THIGH_REST_M, WHEEL_ABOVE_M, WHEEL_AHEAD_M, WHEEL_RADIUS_M,
 };
 use glam::{Mat4, Vec3};
 
@@ -560,6 +560,165 @@ fn the_engine_s_mannequin_sits_on_a_low_seat_under_a_low_roof() {
         }
         finite(&sk, &pose, "the mannequin on a low seat");
     }
+}
+
+// --------------------------------------------------- a low cabin, a clip and the hands' points
+
+/// The inside of a low cabin, floor to roof, metres (request 119).
+const CABIN_M: f32 = 1.153;
+
+/// The lowest and the highest point of the skin of `pose` over the entity's base, metres.
+fn skin_span(data: &ModelData, sk: &Skeleton, pose: &StancePose) -> (f32, f32) {
+    let palette = pose.palette(sk);
+    let mut span = (f32::INFINITY, f32::NEG_INFINITY);
+    for prim in data.prims.iter().filter(|p| p.skin == Some(0)) {
+        for (i, position) in prim.positions.iter().enumerate() {
+            let mut at = Vec3::ZERO;
+            for (joint, weight) in prim.joints[i].iter().zip(prim.weights[i]) {
+                at += weight * palette[usize::from(*joint)].transform_point3((*position).into());
+            }
+            span = (span.0.min(at.y), span.1.max(at.y));
+        }
+    }
+    span
+}
+
+/// The seat of a low cabin with its numbers written down: the hips 0.25 m over the floor, the
+/// feet out ahead. The soles are on the floor, the hips on the cushion and the head under a
+/// roof 1.153 m over the floor, which today's one sitting pose goes through.
+#[test]
+fn a_seated_body_fits_a_cabin_of_1153_mm() {
+    let (sk, clips) = mannequin();
+    let bytes = std::fs::read(repo("examples/characters/mannequin.glb")).unwrap();
+    let data = model::parse(&bytes, &|_: &str| None).unwrap();
+    let hips = Vec3::new(0.0, 0.25, 0.1);
+    let feet = Vec3::new(0.0, 0.0, -0.65);
+    for wheel in [false, true] {
+        let motion = fitted(wheel, hips, Some(feet));
+        let mut pose = sk.stance(&clips, &motion);
+        assert!(sk.sits(&mut pose, &motion));
+        let report = pose.report.seat.clone().unwrap();
+        println!(
+            "head top {} m, feet miss {:?}",
+            report.head_top_m, report.feet_miss_m
+        );
+        assert!(
+            report.head_top_m < CABIN_M,
+            "{wheel}: {}",
+            report.head_top_m
+        );
+        within(
+            hips_mid(&sk, &pose, "thigh_l", "thigh_r"),
+            hips,
+            0.01,
+            "the hips on the cushion",
+        );
+        for miss in &report.feet_miss_m {
+            assert!(*miss < 0.01, "{wheel}: a foot off its point by {miss}");
+        }
+        // The skin itself: the soles on the floor, nothing of the body through the roof.
+        let (low, high) = skin_span(&data, &sk, &pose);
+        println!("the skin from {low} to {high} m over the floor");
+        assert!(low.abs() < 0.03, "{wheel}: the soles at {low}");
+        assert!(high < CABIN_M, "{wheel}: the head at {high}");
+    }
+    let today = seated(Seat::Lap);
+    let mut pose = sk.stance(&clips, &today);
+    assert!(sk.sits(&mut pose, &today));
+    assert!(pose.report.seat.unwrap().head_top_m > CABIN_M + 0.1);
+}
+
+/// A seat's own clip keeps its legs and its trunk: with a cushion only the whole body moves,
+/// and with a foot point too the legs are folded to it.
+#[test]
+fn a_clip_s_pose_is_kept_and_only_moved_to_the_cushion() {
+    let (sk, clips) = mannequin();
+    let asked = Asked {
+        clip: true,
+        ..Asked::default()
+    };
+    let plain = seated(Seat::Lap);
+    let posed = sk.stance(&clips, &plain);
+    let mut kept = posed.clone();
+    sk.sits_as(&mut kept, &plain, &asked);
+    for (a, b) in kept.palette(&sk).iter().zip(posed.palette(&sk)) {
+        assert!(a.abs_diff_eq(b, 1.0e-4), "nothing moves without a cushion");
+    }
+    let motion = fitted(true, LOW_HIPS, None);
+    let mut moved = posed.clone();
+    assert!(sk.sits_as(&mut moved, &motion, &asked));
+    let by = LOW_HIPS - hips_mid(&sk, &posed, "thigh_l", "thigh_r");
+    for name in ["thigh_l", "calf_l", "foot_r", "hand_l", "hand_r", "head"] {
+        within(
+            joint_at(&sk, &moved, name),
+            joint_at(&sk, &posed, name) + by,
+            1.0e-3,
+            name,
+        );
+    }
+    let motion = fitted(true, LOW_HIPS, Some(Vec3::new(0.0, 0.0, -0.5)));
+    let mut folded = posed.clone();
+    assert!(sk.sits_as(&mut folded, &motion, &asked));
+    for miss in folded.report.seat.unwrap().feet_miss_m {
+        assert!(miss < 0.01, "{miss}");
+    }
+}
+
+/// The palms go where the seat's points are, whichever way the body is posed, and nothing but
+/// the arms moves for it.
+#[test]
+fn the_palms_hold_the_points_of_the_seat() {
+    let (sk, clips) = mannequin();
+    for (seat, up, ahead) in [
+        (Seat::Stand, 1.25, -0.35),
+        (Seat::Lap, 0.75, -0.4),
+        (
+            Seat::Fitted(SeatFit {
+                wheel: true,
+                hips: LOW_HIPS,
+                feet: None,
+            }),
+            0.75,
+            -0.3,
+        ),
+    ] {
+        let motion = seated(seat);
+        let mut free = sk.stance(&clips, &motion);
+        sk.sits(&mut free, &motion);
+        for turn in [-0.12_f32, 0.0, 0.12] {
+            let hands = [
+                Some(Vec3::new(-0.15, up + turn, ahead)),
+                Some(Vec3::new(0.15, up - turn, ahead)),
+            ];
+            let mut held = sk.stance(&clips, &motion);
+            assert!(sk.sits_as(&mut held, &motion, &Asked { clip: false, hands }));
+            finite(&sk, &held, "hands on the vehicle");
+            for (side, point) in ["l", "r"].into_iter().zip(hands.into_iter().flatten()) {
+                let wrist = joint_at(&sk, &held, &format!("hand_{side}"));
+                near(
+                    (point - wrist).length(),
+                    GRIP_WRIST_M,
+                    0.015,
+                    "the wrist a palm short of its point",
+                );
+            }
+            for name in ["thigh_l", "foot_l", "foot_r", "head"] {
+                within(
+                    joint_at(&sk, &held, name),
+                    joint_at(&sk, &free, name),
+                    1.0e-4,
+                    name,
+                );
+            }
+        }
+    }
+    // A point that is no number, or out of all reach, is not asked.
+    let place = gamecraft_sim::SeatPlace {
+        vehicle: gamecraft_world::EntityId(1),
+        index: 0,
+        hands: [Some([f64::NAN, 1.0, 0.0]), Some([0.0, 1.0e9, 0.0])],
+    };
+    assert!(!Asked::of(Some(&place), false).holds());
 }
 
 // ------------------------------------------------------------------------- on the GPU

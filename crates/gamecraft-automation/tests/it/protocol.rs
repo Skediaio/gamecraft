@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const HOST_COMMANDS: [&str; 52] = [
+const HOST_COMMANDS: [&str; 53] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -43,6 +43,7 @@ const HOST_COMMANDS: [&str; 52] = [
     "journal.epoch",
     "journal.save",
     "map.list",
+    "menu.reload",
     "model.check",
     "net.host",
     "net.join",
@@ -1340,6 +1341,9 @@ fn every_listed_example_runs() {
                 posture: gamecraft_world::SeatPosture::Sit,
                 cushion: None,
                 feet: None,
+                clip: None,
+                hands: None,
+                steering_wheel: None,
                 mount: None,
                 controls: Vec::new(),
             };
@@ -1377,6 +1381,9 @@ fn every_listed_example_runs() {
                     posture: gamecraft_world::SeatPosture::Sit,
                     cushion: None,
                     feet: None,
+                    clip: None,
+                    hands: None,
+                    steering_wheel: None,
                     mount: Some(
                         serde_json::from_value(json!({
                             "ring": "ring", "cradle": "cradle",

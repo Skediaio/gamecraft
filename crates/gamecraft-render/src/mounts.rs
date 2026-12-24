@@ -11,7 +11,7 @@
 
 use gamecraft_math::deg_to_rad;
 use gamecraft_sim::MountState;
-use gamecraft_world::{EntityId, Model, RingMount, World};
+use gamecraft_world::{Entity, EntityId, Model, RingMount, World};
 use glam::{DMat4, DQuat, DVec3};
 
 /// What the simulation says of one mount, for the picture.
@@ -68,22 +68,22 @@ pub struct VehicleMounts {
 
 /// The vehicles of the world that have a mount on a seat, in the order the entities come.
 pub fn vehicles_of(world: &World) -> Vec<VehicleMounts> {
-    world
-        .entities()
-        .filter_map(|e| {
-            let mounts: Vec<RingMount> = e
-                .vehicle()?
-                .seats
-                .iter()
-                .filter_map(|seat| seat.mount.clone())
-                .collect();
-            (!mounts.is_empty()).then(|| VehicleMounts {
-                entity: e.id,
-                model: e.visible_model().cloned(),
-                mounts,
-            })
-        })
-        .collect()
+    world.entities().filter_map(vehicle_of).collect()
+}
+
+/// The mounts of `e` when it is a vehicle with a mount on a seat.
+pub fn vehicle_of(e: &Entity) -> Option<VehicleMounts> {
+    let mounts: Vec<RingMount> = e
+        .vehicle()?
+        .seats
+        .iter()
+        .filter_map(|seat| seat.mount.clone())
+        .collect();
+    (!mounts.is_empty()).then(|| VehicleMounts {
+        entity: e.id,
+        model: e.visible_model().cloned(),
+        mounts,
+    })
 }
 
 /// The frame of the mount's `ring` node in the entity's own frame: the ring's turn about the

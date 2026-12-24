@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_math::{DQuat, DVec3, StateHasher, wrap_deg, yaw_forward};
-use gamecraft_world::{Character, Entity, EntityId, Seat, SeatFit, World};
+use gamecraft_world::{Character, Entity, EntityId, HandParts, HandPoint, Seat, SeatFit, World};
 
 use crate::events::EventKind;
 use crate::motion::Surroundings;
@@ -208,6 +208,29 @@ pub struct SeatPose {
     pub fit: Option<SeatFit>,
 }
 
+/// Which seat a character is in and where its hands go there, for a host that draws it
+/// ([`Sim::seat_place`]): nothing of it is hashed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeatPlace {
+    /// The vehicle, whose document says what else the seat asks of the picture
+    /// ([`Seat::clip`]).
+    pub vehicle: EntityId,
+    /// The seat's place among the vehicle's seats.
+    pub index: usize,
+    /// Where each palm goes, the left one first, in the occupant's own frame (the origin under
+    /// its feet, x its right, y up, z its back; metres), with the part that carries it as the
+    /// last step left it ([`Seat::hands`]); `None`: where the pose has it.
+    pub hands: [Option<[f64; 3]>; 2],
+}
+
+impl SeatPlace {
+    /// Whether a hand of the occupant is on the vehicle: it then has no weapon of its own in
+    /// its hands in a picture.
+    pub fn holds(&self) -> bool {
+        self.hands.iter().any(Option::is_some)
+    }
+}
+
 /// The body of a character where it sits, as the simulation takes it when its seat says where
 /// its eyes are ([`Sim::seated_body`]): its eyes and its chest, world metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -371,6 +394,54 @@ impl Sim {
             stands: seat.stands(),
             fit: seat.fit(),
         })
+    }
+
+    /// The seat the character `id` is in and where its hands go, for a host that draws it
+    /// ([`SeatPlace`]; `docs/design/animation.md`, *Hands on the vehicle*): `None` on foot.
+    /// Asking changes nothing.
+    pub fn seat_place(&self, id: EntityId) -> Option<SeatPlace> {
+        let seated = self.seated(id)?;
+        let (vehicle, seat) = self.seat_of(seated)?;
+        let place = SeatPlace {
+            vehicle: seated.vehicle,
+            index: seated.index,
+            hands: [None; 2],
+        };
+        let Some(hands) = &seat.hands else {
+            return Some(place);
+        };
+        let occupant = self.world.entity(id)?;
+        let mount = self.mount(seated.vehicle, seated.index);
+        let parts = HandParts {
+            bearing_deg: mount.as_ref().map_or(0.0, |m| m.bearing_deg),
+            elevation_deg: mount.as_ref().map_or(0.0, |m| m.elevation_deg),
+            steering_deg: self.steering_wheel_deg(seated).unwrap_or(0.0),
+        };
+        let turn: DQuat = vehicle.orientation().quaternion();
+        let own: DQuat = occupant.orientation().quaternion();
+        let base = DVec3::from_array(vehicle.position) - DVec3::from_array(occupant.position);
+        let local = |hand: HandPoint| {
+            let at = hand.now(seat.mount.as_ref(), seat.steering_wheel.as_ref(), &parts);
+            let at = own.inverse() * (base + turn * DVec3::from_array(at));
+            at.is_finite().then(|| at.to_array())
+        };
+        Some(SeatPlace {
+            hands: [hands.left.and_then(local), hands.right.and_then(local)],
+            ..place
+        })
+    }
+
+    /// How far the steering wheel of the seat `seated` names is turned, degrees, positive to
+    /// the left ([`gamecraft_world::SteeringWheel::turned_deg`]): with the angle its vehicle's
+    /// wheels are steered to. `None` for a seat without one.
+    pub fn steering_wheel_deg(&self, seated: Seated) -> Option<f64> {
+        let (vehicle, seat) = self.seat_of(seated)?;
+        let wheel = seat.steering_wheel.as_ref()?;
+        let steer_deg = self
+            .physics
+            .vehicle(seated.vehicle)
+            .map_or(0.0, |state| state.steer_deg);
+        Some(wheel.turned_deg(steer_deg, vehicle.vehicle()?.max_steer_deg))
     }
 
     /// Where the character `id` sits, for a host that poses it

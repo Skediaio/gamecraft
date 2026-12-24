@@ -46,6 +46,8 @@ use crate::menu_style::{STYLE_KEY, Style, style_json};
 use crate::nearest::closest;
 use crate::palette::Palette;
 use crate::paths::is_plain_name;
+use crate::player::{PlayerRow, PlayerSetting, Takes, Unit};
+use crate::settings::json_number;
 use gamecraft_world::Condition;
 use gamecraft_world::format::Format;
 use serde::{Deserialize, Serialize};
@@ -118,8 +120,7 @@ pub fn id_of_file(path: &str) -> Result<String, String> {
 // ------------------------------------------------------------------------- the file
 
 /// A setting a `choice` item changes: what a click on its row sends through `ui.act`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
     /// A HUD profile: one row per profile the world allows (`hud`).
     HudProfile,
@@ -131,17 +132,32 @@ pub enum Setting {
     Palette,
     /// Reduced motion: one row, a click turns it on or off (`reduce_motion`).
     ReduceMotion,
+    /// A setting of the view, the mouse or the picture ([`crate::player`]), by its own name:
+    /// one row a click steps on, or a slider when it is a number (`setting`).
+    Player(PlayerSetting),
+}
+
+impl Serialize for Setting {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.name())
+    }
 }
 
 impl Setting {
-    /// The settings, as a file names them.
-    pub const NAMES: [&'static str; 5] = [
-        "hud_profile",
-        "language",
-        "text_size",
-        "palette",
-        "reduce_motion",
-    ];
+    /// The settings a `choice` changes, as a file names them.
+    pub fn names() -> Vec<&'static str> {
+        let own = [
+            "hud_profile",
+            "language",
+            "text_size",
+            "palette",
+            "reduce_motion",
+        ];
+        let player = PlayerSetting::ALL.into_iter().filter(|s| !is_number(*s));
+        own.into_iter()
+            .chain(player.map(PlayerSetting::name))
+            .collect()
+    }
 
     /// The setting `name` names.
     pub fn parse(name: &str) -> Option<Setting> {
@@ -151,7 +167,7 @@ impl Setting {
             "text_size" => Setting::TextSize,
             "palette" => Setting::Palette,
             "reduce_motion" => Setting::ReduceMotion,
-            _ => return None,
+            _ => return PlayerSetting::parse(name).map(Setting::Player),
         })
     }
 
@@ -163,7 +179,21 @@ impl Setting {
             Setting::TextSize => "text_size",
             Setting::Palette => "palette",
             Setting::ReduceMotion => "reduce_motion",
+            Setting::Player(setting) => setting.name(),
         }
+    }
+
+    /// The key of the engine's word for the setting.
+    fn name_key(self) -> String {
+        match self {
+            Setting::Player(setting) => return setting.name_key(),
+            Setting::HudProfile => "menu.hud_profile",
+            Setting::Language => "menu.language",
+            Setting::TextSize => "menu.text_size",
+            Setting::Palette => "menu.colours",
+            Setting::ReduceMotion => "menu.reduce_motion",
+        }
+        .to_string()
     }
 
     /// Whether the setting is a list (a row per choice) rather than one row that steps.
@@ -183,6 +213,30 @@ impl Setting {
     }
 }
 
+/// Whether a setting is a number, which a slider changes rather than a choice.
+fn is_number(setting: PlayerSetting) -> bool {
+    matches!(setting.takes(), Takes::Number { .. })
+}
+
+/// What a slider moves.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SliderOf {
+    /// The player's own volume of the bus (`master`, `music`, ...).
+    Bus(String),
+    /// A setting that is a number (`fov`, `mouse_sensitivity`, ...).
+    Setting(PlayerSetting),
+}
+
+/// A row of a `bindings` item that names its actions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoundRow {
+    /// The actions, by id: one, or several whose keys are read together (the two axes of the
+    /// movement: `W A S D`).
+    pub actions: Vec<String>,
+    /// Its words; `None`: the first action's label.
+    pub text: Option<Words>,
+}
+
 /// What an item of a menu is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -197,16 +251,21 @@ pub enum Kind {
     Choice {
         /// The setting.
         setting: Setting,
+        /// Its name (2026-12-23): at the left of its row in a style with `value_rows`, else the
+        /// band over it when it has no heading. `None`: its heading, else the engine's word for
+        /// the setting.
+        text: Option<Words>,
         /// The rows a list has at most, however much room there is; `None`: the setting's own.
         max_rows: Option<usize>,
         /// The fewest rows a list shows with; `None`: the setting's own.
         min_rows: Option<usize>,
     },
-    /// A slider: the player's own volume of a bus (`audio.player.set`).
+    /// A slider: the player's own volume of a bus (`audio.player.set`), or a setting of the
+    /// player's that is a number (`ui.setting`; 2026-12-23).
     Slider {
-        /// The bus (`master`, `music`, ...).
-        bus: String,
-        /// Its words; `None`: the key `menu.volume.<bus>`, else the bus's name.
+        /// What it moves.
+        of: SliderOf,
+        /// Its words; `None`: the key `menu.volume.<bus>`, else the bus's name; a setting's own.
         text: Option<Words>,
     },
     /// The key bindings: every action of the controls with what is bound to it, or with
@@ -215,6 +274,8 @@ pub enum Kind {
     Bindings {
         /// Leave out the actions without a binding.
         bound_only: bool,
+        /// Only these rows, in this order (2026-12-23); `None`: every action.
+        actions: Option<Vec<BoundRow>>,
     },
     /// A line of words by key.
     Text {
@@ -258,6 +319,14 @@ pub enum Kind {
         lit: String,
         dark: String,
     },
+    /// A picture of the pack in its column (2026-12-23), fitted whole and centred: a map of
+    /// the level, a logo, what a setting looks like. Nothing to press.
+    Image {
+        /// The PNG or JPEG, its path inside `assets/`.
+        image: String,
+        /// How tall its place is, in capitals ([`DEFAULT_IMAGE_HEIGHT`] when left out).
+        height: Option<f64>,
+    },
 }
 
 /// A side of a `score` item.
@@ -270,6 +339,11 @@ pub struct Side {
     /// The world variable with its points (`var.score_w`).
     pub bind: String,
 }
+
+/// How tall an `image` item's place is when it says nothing, in capitals, and the most it may
+/// ask for. It is never taller than its column.
+pub const DEFAULT_IMAGE_HEIGHT: f64 = 12.0;
+pub const MAX_IMAGE_HEIGHT: f64 = 60.0;
 
 /// Most sides a `score` item has.
 pub const MAX_SIDES: usize = 8;
@@ -292,6 +366,7 @@ impl Kind {
             Kind::Field { .. } => "field",
             Kind::Saves { .. } => "saves",
             Kind::Score { .. } => "score",
+            Kind::Image { .. } => "image",
         }
     }
 
@@ -305,7 +380,8 @@ impl Kind {
             | Kind::Slider { .. }
             | Kind::Text { .. }
             | Kind::Field { .. }
-            | Kind::Score { .. } => false,
+            | Kind::Score { .. }
+            | Kind::Image { .. } => false,
         }
     }
 }
@@ -323,10 +399,14 @@ impl Item {
             }
             Kind::Choice {
                 setting,
+                text,
                 max_rows,
                 min_rows,
             } => {
                 map.insert("setting".into(), json!(setting.name()));
+                if let Some(text) = text {
+                    map.insert("text".into(), text.to_value());
+                }
                 if let Some(n) = max_rows {
                     map.insert("max_rows".into(), json!(n));
                 }
@@ -334,15 +414,33 @@ impl Item {
                     map.insert("min_rows".into(), json!(n));
                 }
             }
-            Kind::Slider { bus, text } => {
-                map.insert("bus".into(), json!(bus));
+            Kind::Slider { of, text } => {
+                match of {
+                    SliderOf::Bus(bus) => map.insert("bus".into(), json!(bus)),
+                    SliderOf::Setting(of) => map.insert("setting".into(), json!(of.name())),
+                };
                 if let Some(text) = text {
                     map.insert("text".into(), text.to_value());
                 }
             }
-            Kind::Bindings { bound_only } => {
+            Kind::Bindings {
+                bound_only,
+                actions,
+            } => {
                 if *bound_only {
                     map.insert("bound_only".into(), json!(true));
+                }
+                if let Some(rows) = actions {
+                    let rows = rows
+                        .iter()
+                        .map(|row| match (&row.text, row.actions.first()) {
+                            (None, Some(id)) => json!(id),
+                            (text, _) => json!({
+                                "text": text.as_ref().map(Words::to_value),
+                                "actions": row.actions,
+                            }),
+                        });
+                    map.insert("actions".into(), rows.collect());
                 }
             }
             Kind::Text { text } => {
@@ -382,6 +480,12 @@ impl Item {
                     map.insert("min_rows".into(), json!(n));
                 }
             }
+            Kind::Image { image, height } => {
+                map.insert("image".into(), json!(image));
+                if let Some(height) = height {
+                    map.insert("height".into(), json!(height));
+                }
+            }
             Kind::Score {
                 sides,
                 of,
@@ -407,6 +511,9 @@ impl Item {
         }
         if let Some(heading) = &self.heading {
             map.insert("heading".into(), heading.to_value());
+        }
+        if let Some(help) = &self.help {
+            map.insert("help".into(), help.to_value());
         }
         if let Some(space) = self.space {
             map.insert("space".into(), json!(space));
@@ -440,6 +547,9 @@ impl Item {
         if let Some(look) = &self.look {
             map.insert("look".into(), json!(look));
         }
+        if self.disable_fixed {
+            map.insert("unavailable".into(), json!("disable"));
+        }
         Value::Object(map)
     }
 }
@@ -453,6 +563,9 @@ pub struct Item {
     pub kind: Kind,
     /// The heading over it, when it has one.
     pub heading: Option<Words>,
+    /// What the row means (2026-12-23): shown where the screen says ([`Screen::help`]) while
+    /// the row is selected or under the pointer. `None`: nothing to say.
+    pub help: Option<Words>,
     /// The gap before it, in capitals, instead of the layout's own.
     pub space: Option<f64>,
     /// The condition under which the item is shown, as a menu's [`Menu::opens`] reads one
@@ -472,6 +585,9 @@ pub struct Item {
     /// The named look of the button in the menu's style (`primary`, `danger`); `None`: the
     /// style's plain button.
     pub look: Option<String>,
+    /// A setting that cannot be changed here (the browser's, the world's) is drawn disabled
+    /// with its reason under it (`"unavailable": "disable"`; 2026-12-23) rather than left out.
+    pub disable_fixed: bool,
 }
 
 /// A confirm dialog an item asks before it acts (`"confirm": {"text": ..., "yes": ..., "no": ...}`).
@@ -486,6 +602,21 @@ pub struct Confirm {
 }
 
 impl Item {
+    /// The player setting the item changes, when it does.
+    pub fn player_setting(&self) -> Option<PlayerSetting> {
+        match &self.kind {
+            Kind::Choice {
+                setting: Setting::Player(setting),
+                ..
+            }
+            | Kind::Slider {
+                of: SliderOf::Setting(setting),
+                ..
+            } => Some(*setting),
+            _ => None,
+        }
+    }
+
     /// Whether the item is shown: it has no `when`, or `holds` says its condition does.
     pub fn shows(&self, holds: &dyn Fn(&Condition) -> bool) -> bool {
         self.when.as_ref().is_none_or(holds)
@@ -542,6 +673,12 @@ impl Screen {
                 "items": self.foot.items.iter().map(Item::to_json).collect::<Vec<_>>(),
             }),
         );
+        if let Some(tab) = &self.tab {
+            map.insert("tab".into(), tab.to_value());
+        }
+        if let Some(help) = &self.help {
+            map.insert("help".into(), json!(help));
+        }
         if self.card {
             map.insert("card".into(), json!(true));
         }
@@ -580,6 +717,17 @@ impl Tint {
     }
 }
 
+/// Where a screen shows what the row a person is on means (`help` of a screen, 2026-12-23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelpPlace {
+    /// In a band across the panel over the foot (`"foot"`), as tall as the longest help of
+    /// the screen, so that nothing moves from row to row.
+    Foot,
+    /// At the end of a column, from 0 (`{"column": 1}`), under the row's name.
+    Column(usize),
+}
+
 /// A screen of a menu.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
@@ -587,6 +735,10 @@ pub struct Screen {
     pub id: String,
     /// The title over the columns.
     pub title: Words,
+    /// Its words in the menu's row of tabs ([`Menu::tabs`]); `None`: its title.
+    pub tab: Option<Words>,
+    /// Where the `help` of its items is shown; `None`: nowhere.
+    pub help: Option<HelpPlace>,
     /// The columns, left to right.
     pub columns: Vec<Column>,
     /// The foot.
@@ -607,6 +759,10 @@ pub struct Menu {
     pub id: String,
     /// Its screens; the first is the one `ui.open` shows.
     pub screens: Vec<Screen>,
+    /// The screens that are its tabs, by id, in order (2026-12-23): one row under the title
+    /// of each of them, the open one marked; a change of tab is no step of `back`. Empty: no
+    /// tabs. As the file gives them: [`Menu::tab_screens`] are the ones there are.
+    pub tabs: Vec<String>,
     /// While this menu is open the game waits: a window that has a pause of its own holds its
     /// ticks until it closes (the session itself has no pause). For a game's own start,
     /// pause and game-over screens; off for the engine's own menus, which lie over a world
@@ -636,6 +792,7 @@ impl Menu {
         Menu {
             id: id.to_string(),
             screens: Vec::new(),
+            tabs: Vec::new(),
             pause: false,
             opens: None,
             style: None,
@@ -718,6 +875,7 @@ impl Menu {
             return Ok(Menu {
                 id,
                 screens: Vec::new(),
+                tabs: Vec::new(),
                 pause: false,
                 opens: None,
                 style: None,
@@ -728,13 +886,13 @@ impl Menu {
         MENU_FORMAT
             .read(map)
             .map_err(|e| ProjectError::in_file(file, e))?;
-        const FIELDS: [&str; 6] = [MENU_KEY, "id", "screens", "pause", "opens", "style"];
+        const FIELDS: [&str; 7] = [MENU_KEY, "id", "screens", "tabs", "pause", "opens", "style"];
         if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
             return Err(at.fail(
                 unknown,
                 format!(
                     "is not a field of a menu; the fields are gamecraft_menu, id, screens, \
-                     pause, opens and style{}",
+                     tabs, pause, opens and style{}",
                     closest(unknown, FIELDS)
                 ),
             ));
@@ -815,9 +973,11 @@ impl Menu {
             }
             out.push(screen);
         }
+        let tabs = parse_tabs(&at, map.get("tabs"), &out)?;
         Ok(Menu {
             id,
             screens: out,
+            tabs,
             pause,
             opens,
             style,
@@ -842,6 +1002,9 @@ impl Menu {
             "screens".into(),
             Value::Array(self.screens.iter().map(Screen::to_json).collect::<Vec<_>>()),
         );
+        if !self.tabs.is_empty() {
+            map.insert("tabs".into(), json!(self.tabs));
+        }
         if self.pause {
             map.insert("pause".into(), json!(true));
         }
@@ -875,6 +1038,25 @@ impl Menu {
         self.screens.iter().map(|s| s.id.as_str()).collect()
     }
 
+    /// The screens that are its tabs, in the order of the file: the ones it names that there
+    /// are, each once.
+    pub fn tab_screens(&self) -> Vec<&Screen> {
+        let mut out: Vec<&Screen> = Vec::new();
+        for id in &self.tabs {
+            if let Some(screen) = self.screens.iter().find(|s| s.id == *id)
+                && !out.iter().any(|s| s.id == screen.id)
+            {
+                out.push(screen);
+            }
+        }
+        out
+    }
+
+    /// Whether its screen `screen` is one of its tabs.
+    pub fn is_tab(&self, screen: &str) -> bool {
+        self.tab_screens().iter().any(|s| s.id == screen)
+    }
+
     /// Every item of `screen`: its columns' and its foot's.
     pub fn items(screen: &Screen) -> impl Iterator<Item = &Item> {
         screen
@@ -891,9 +1073,15 @@ impl Menu {
         let mut add = |words: &Words| words.keys(&mut out);
         for screen in &self.screens {
             add(&screen.title);
+            if let Some(tab) = &screen.tab {
+                add(tab);
+            }
             for item in Self::items(screen) {
                 if let Some(heading) = &item.heading {
                     add(heading);
+                }
+                if let Some(help) = &item.help {
+                    add(help);
                 }
                 if let Some(confirm) = &item.confirm {
                     add(&confirm.text);
@@ -918,10 +1106,21 @@ impl Menu {
                     }
                     Kind::Slider {
                         text: Some(text), ..
+                    }
+                    | Kind::Choice {
+                        text: Some(text), ..
                     } => add(text),
                     Kind::Score { sides, .. } => sides.iter().for_each(|side| add(&side.name)),
-                    Kind::Choice { .. }
+                    Kind::Bindings {
+                        actions: Some(rows),
+                        ..
+                    } => rows
+                        .iter()
+                        .filter_map(|r| r.text.as_ref())
+                        .for_each(&mut add),
+                    Kind::Choice { text: None, .. }
                     | Kind::Bindings { .. }
+                    | Kind::Image { .. }
                     | Kind::Saves { text: None, .. }
                     | Kind::Slider { text: None, .. } => {}
                     Kind::Saves {
@@ -933,14 +1132,127 @@ impl Menu {
         out
     }
 
+    /// The actions the menu's `bindings` name that `known` lacks, as sentences with the item,
+    /// the action and the nearest one (`menu.check`).
+    pub fn action_problems(&self, known: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for screen in &self.screens {
+            for item in Self::items(screen) {
+                let Kind::Bindings {
+                    actions: Some(rows),
+                    ..
+                } = &item.kind
+                else {
+                    continue;
+                };
+                for id in rows.iter().flat_map(|row| &row.actions) {
+                    if !known.contains(&id.as_str()) {
+                        out.push(format!(
+                            "menu {}, screen {}, item {:?}: the controls have no action {id:?}, so \
+                             its row is left out (input.actions lists them){}",
+                            self.id,
+                            screen.id,
+                            item.id,
+                            closest(id, known.iter().copied())
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Every button of the menu that opens a menu or a screen the catalog lacks, as sentences
     /// naming `file`, the button and the nearest menu or screen.
     pub fn link_problems(&self, catalog: &Catalog, file: &str) -> Vec<String> {
         let at = Where { file };
-        self.placed_items()
-            .filter_map(|(path, item)| self.check_item(&at, &path, item, catalog).err())
+        self.tab_problems(&at)
+            .into_iter()
+            .chain(self.help_problems(&at))
+            .chain(
+                self.placed_items()
+                    .filter_map(|(path, item)| self.check_item(&at, &path, item, catalog).err()),
+            )
             .map(|e| e.to_string())
             .collect()
+    }
+
+    /// The tabs that are no screen of the menu or are named twice, and a screen's words for a
+    /// tab it is not.
+    fn tab_problems(&self, at: &Where<'_>) -> Vec<ProjectError> {
+        let mut out = Vec::new();
+        for (i, id) in self.tabs.iter().enumerate() {
+            let path = format!("tabs[{i}]");
+            if !self.screens.iter().any(|s| s.id == *id) {
+                out.push(at.fail(
+                    &path,
+                    format!(
+                        "{id:?} is not a screen of this menu; its screens are {}{}; the tab is \
+                         left out",
+                        self.screen_ids().join(", "),
+                        closest(id, self.screen_ids())
+                    ),
+                ));
+            } else if self.tabs.iter().take(i).any(|earlier| earlier == id) {
+                out.push(at.fail(
+                    &path,
+                    format!("{id:?} is an earlier tab too; it is shown once"),
+                ));
+            }
+        }
+        for (s, screen) in self.screens.iter().enumerate() {
+            if screen.tab.is_some() && !self.is_tab(&screen.id) {
+                out.push(at.fail(
+                    &format!("screens[{s}].tab"),
+                    format!(
+                        "is the words of a tab, but the menu's `tabs` does not name {:?}; it is \
+                         shown nowhere",
+                        screen.id
+                    ),
+                ));
+            }
+        }
+        out
+    }
+
+    /// A help place the screen has not, and an item's help on a screen that shows none.
+    fn help_problems(&self, at: &Where<'_>) -> Vec<ProjectError> {
+        let mut out = Vec::new();
+        for (s, screen) in self.screens.iter().enumerate() {
+            if let Some(HelpPlace::Column(column)) = screen.help
+                && column >= screen.columns.len()
+            {
+                out.push(at.fail(
+                    &format!("screens[{s}].help.column"),
+                    format!(
+                        "is {column}, but the screen has {} column(s), counted from 0; the help \
+                         is shown over the foot instead",
+                        screen.columns.len()
+                    ),
+                ));
+            }
+        }
+        for (path, item) in self.placed_items() {
+            let screen = path
+                .strip_prefix("screens[")
+                .and_then(|rest| rest.split(']').next())
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| self.screens.get(n));
+            if item.help.is_some()
+                && let Some(screen) = screen
+                && screen.help.is_none()
+            {
+                out.push(at.fail(
+                    &format!("{path}.help"),
+                    format!(
+                        "is shown nowhere: the screen {:?} names no place for it; give the screen \
+                         \"help\": \"foot\" or \"help\": {{\"column\": 0}}",
+                        screen.id
+                    ),
+                ));
+            }
+        }
+        out
     }
 
     /// Every item of the menu with its path in the file (`screens[0].columns[1].items[2]`,
@@ -1042,14 +1354,34 @@ impl Menu {
         // does (2026-12-22).
         let shown = |item: &Item| {
             let mut element = self.element(item, values, actions, &resolve, &variable, texts);
-            element.disabled = item.enabled.as_ref().is_some_and(|c| !holds(c));
+            element.fixed = fixed_of(item, values).map(|key| texts.text(key, &[]));
+            element.disabled =
+                element.fixed.is_some() || item.enabled.as_ref().is_some_and(|c| !holds(c));
             element
+        };
+        // A setting that cannot be changed here is left out unless its file wants it shown.
+        let offered = |item: &&Item| {
+            item.shows(holds) && (item.disable_fixed || fixed_of(item, values).is_none())
         };
         let mut columns = Vec::new();
         for column in &screen.columns {
             let mut elements: Vec<Element> = Vec::new();
-            for item in column.items.iter().filter(|item| item.shows(holds)) {
+            for item in column.items.iter().filter(offered) {
                 let element = shown(item);
+                // Why it cannot be changed, under it.
+                let reason = element.fixed.clone().map(|text| {
+                    let id = format!("{}.fixed", element.id);
+                    Element {
+                        id: id.clone(),
+                        text: text.clone(),
+                        rows: vec![ElementRow {
+                            id,
+                            text,
+                            ..ElementRow::default()
+                        }],
+                        ..Element::blank()
+                    }
+                });
                 // What came of the last press of the item: a line under it, in the error's or
                 // the success's colour (in the foot, the refusal line says it).
                 let outcome = values
@@ -1057,6 +1389,7 @@ impl Menu {
                     .as_ref()
                     .filter(|r| r.element == element.id && !r.text.is_empty());
                 elements.push(element);
+                elements.extend(reason);
                 if let Some(outcome) = outcome {
                     let id = format!("{}.result", outcome.element);
                     elements.push(Element {
@@ -1079,9 +1412,60 @@ impl Menu {
             .foot
             .items
             .iter()
-            .filter(|item| item.shows(holds))
+            .filter(offered)
             .map(&shown)
             .collect();
+        // What the row a person is on means, where the screen shows it (2026-12-23): in the
+        // renderer's band over the foot, or as a last item of a column.
+        let help = screen.help.map(|place| {
+            let on = values.attention.as_ref().and_then(|target| {
+                let item = Self::items(screen)
+                    .find(|i| i.id == target.element && i.shows(holds))
+                    .filter(|i| i.help.is_some())?;
+                Some((target, shown(item)))
+            });
+            HelpView {
+                place: match place {
+                    HelpPlace::Column(c) if c < columns.len() => place,
+                    _ => HelpPlace::Foot,
+                },
+                element: on.as_ref().map(|(t, _)| t.element.clone()),
+                title: on
+                    .as_ref()
+                    .map(|(_, e)| e.title().to_string())
+                    .unwrap_or_default(),
+                text: on.and_then(|(_, e)| e.help).unwrap_or_default(),
+            }
+        });
+        if let Some(help) = help.as_ref().filter(|h| !h.text.is_empty())
+            && let HelpPlace::Column(c) = help.place
+            && let Some(column) = columns.get_mut(c)
+        {
+            column.push(Element {
+                id: HELP_ID.into(),
+                text: help.text.clone(),
+                heading: Some(help.title.clone()).filter(|t| !t.is_empty()),
+                rows: vec![ElementRow {
+                    id: HELP_ID.into(),
+                    text: help.text.clone(),
+                    ..ElementRow::default()
+                }],
+                ..Element::blank()
+            });
+        }
+        // The row of tabs, on a screen that is one of them.
+        let tabs = if self.is_tab(&screen.id) {
+            self.tab_screens()
+                .iter()
+                .map(|s| TabView {
+                    screen: s.id.clone(),
+                    text: resolve(s.tab.as_ref().unwrap_or(&s.title)),
+                    open: s.id == screen.id,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         // The confirm dialog that is open: the words of the item that asked, else the engine's.
         let confirm = values.confirm.as_ref().and_then(|target| {
             let item = Self::items(screen).find(|i| i.id == target.element)?;
@@ -1117,6 +1501,9 @@ impl Menu {
             menu: self.id.clone(),
             screen: screen.id.clone(),
             screens: self.screen_ids().into_iter().map(String::from).collect(),
+            tabs,
+            help,
+            file_problem: values.file_problem.clone(),
             card: screen.card,
             tint,
             title: resolve(&screen.title),
@@ -1160,6 +1547,8 @@ impl Menu {
     ) -> Element {
         let heading = item.heading.as_ref().map(resolve);
         let mut element = Element {
+            name: None,
+            help: item.help.as_ref().map(resolve),
             id: item.id.clone(),
             kind: ElementKind::Text,
             setting: None,
@@ -1174,11 +1563,15 @@ impl Menu {
             act: None,
             of: None,
             images: None,
+            height: None,
             max_chars: None,
             placeholder: None,
             disabled: false,
             look: item.look.clone(),
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: item.confirm.is_some(),
             done: item.done.as_ref().map(resolve),
         };
@@ -1269,7 +1662,63 @@ impl Menu {
                         .collect()
                 };
             }
-            Kind::Slider { bus, text } => {
+            Kind::Slider {
+                of: SliderOf::Setting(setting),
+                text,
+            } => {
+                element.kind = ElementKind::Slider;
+                element.setting = Some(Setting::Player(*setting));
+                element.text = match text {
+                    Some(words) => resolve(words),
+                    None => texts.text(&setting.name_key(), &[]),
+                };
+                if values.style.value_rows == Some(true) {
+                    element.name = Some(element.text.clone());
+                }
+                if let Takes::Number {
+                    least,
+                    most,
+                    step,
+                    unit,
+                    default,
+                } = setting.takes()
+                {
+                    let now = values
+                        .settings
+                        .player
+                        .get(setting.name())
+                        .and_then(|row| row.now.as_f64())
+                        .unwrap_or(default)
+                        .clamp(least, most);
+                    element.value = Some((now - least) / (most - least));
+                    element.shown = Some(match unit {
+                        Unit::Degrees => format!("{}\u{b0}", (now * 10.0).round() / 10.0),
+                        Unit::Percent => texts.text(
+                            "menu.percent",
+                            &[("percent", json!(format!("{:.0}", now * 100.0)))],
+                        ),
+                    });
+                    element.range = Some(SliderRange {
+                        least,
+                        most,
+                        step,
+                        now,
+                    });
+                    element.act = Some(json!({
+                        "op": "setting", "setting": setting.name(), "value": json_number(now),
+                    }));
+                }
+                element.rows = vec![ElementRow {
+                    id: setting.name().into(),
+                    text: element.text.clone(),
+                    act: element.act.clone(),
+                    ..ElementRow::default()
+                }];
+            }
+            Kind::Slider {
+                of: SliderOf::Bus(bus),
+                text,
+            } => {
                 element.kind = ElementKind::Slider;
                 element.bus = Some(bus.clone());
                 let key = format!("menu.volume.{bus}");
@@ -1284,6 +1733,9 @@ impl Menu {
                 let volume = values.volume_of(bus);
                 element.value = Some(volume);
                 element.act = Some(json!({"op": "volume", "bus": bus, "volume": volume}));
+                if values.style.value_rows == Some(true) {
+                    element.name = Some(element.text.clone());
+                }
                 element.rows = vec![ElementRow {
                     id: bus.clone(),
                     text: element.text.clone(),
@@ -1295,30 +1747,61 @@ impl Menu {
                     act: element.act.clone(),
                 }];
             }
-            Kind::Bindings { bound_only } => {
+            Kind::Bindings {
+                bound_only,
+                actions: named,
+            } => {
                 element.kind = ElementKind::Bindings;
                 let waiting = values.rebinding.as_deref();
-                element.rows = actions
-                    .map(|rows| {
-                        rows.iter()
-                            .filter(|action| !bound_only || !action.keys.is_empty())
-                            .map(|action| ElementRow {
-                                id: action.id.clone(),
-                                text: action.label_in(&values.words),
-                                keys: action.keys.clone(),
-                                chosen: false,
-                                color: None,
-                                points: None,
-                                lit: None,
-                                act: Some(if waiting == Some(action.id.as_str()) {
-                                    json!({"op": "cancel_rebind"})
-                                } else {
-                                    json!({"op": "rebind", "action": action.id})
-                                }),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let known = actions.unwrap_or_default();
+                let row_of = |action: &ActionRow| ElementRow {
+                    id: action.id.clone(),
+                    text: action.label_in(&values.words),
+                    keys: action.shown().to_vec(),
+                    act: Some(if waiting == Some(action.id.as_str()) {
+                        json!({"op": "cancel_rebind"})
+                    } else {
+                        json!({"op": "rebind", "action": action.id})
+                    }),
+                    ..ElementRow::default()
+                };
+                element.rows = match named {
+                    None => known.iter().map(row_of).collect(),
+                    // The rows the file names, less an action the controls lack (menu.check
+                    // says it).
+                    Some(rows) => rows
+                        .iter()
+                        .filter_map(|bound| {
+                            let of: Vec<&ActionRow> = bound
+                                .actions
+                                .iter()
+                                .filter_map(|id| known.iter().find(|a| a.id == *id))
+                                .collect();
+                            let mut row = row_of(of.first()?);
+                            if let Some(words) = &bound.text {
+                                row.text = resolve(words);
+                            }
+                            if of.len() > 1 {
+                                // The keys of several actions: no one of them to change.
+                                row.keys = keys_together(&of);
+                                row.act = None;
+                            }
+                            Some(row)
+                        })
+                        .collect(),
+                };
+                element
+                    .rows
+                    .retain(|row| !bound_only || !row.keys.is_empty());
+            }
+            Kind::Image { image, height } => {
+                element.kind = ElementKind::Image;
+                element.images = Some(vec![image.clone()]);
+                element.height = Some(height.unwrap_or(DEFAULT_IMAGE_HEIGHT));
+                element.rows = vec![ElementRow {
+                    id: item.id.clone(),
+                    ..ElementRow::default()
+                }];
             }
             Kind::Score {
                 sides,
@@ -1331,7 +1814,7 @@ impl Menu {
                 // there, is no point.
                 element.kind = ElementKind::Score;
                 element.of = Some(*of);
-                element.images = Some([lit.clone(), dark.clone()]);
+                element.images = Some(vec![lit.clone(), dark.clone()]);
                 element.rows = sides
                     .iter()
                     .map(|side| {
@@ -1352,6 +1835,7 @@ impl Menu {
             }
             Kind::Choice {
                 setting,
+                text,
                 max_rows,
                 min_rows,
             } => {
@@ -1365,11 +1849,80 @@ impl Menu {
                     let row = element.rows.first().cloned().unwrap_or_default();
                     element.text = row.text.clone();
                     element.act = row.act.clone();
+                    if values.style.value_rows == Some(true) {
+                        // One row, its name at the left and its value at the right: the name is
+                        // its own, else its heading (which is then no band over it), else the
+                        // engine's word for the setting.
+                        element.name = Some(match text {
+                            Some(words) => resolve(words),
+                            None => element
+                                .heading
+                                .take()
+                                .unwrap_or_else(|| texts.text(&setting.name_key(), &[])),
+                        });
+                    }
+                }
+                if element.name.is_none() && element.heading.is_none() {
+                    element.heading = text.as_ref().map(resolve);
                 }
             }
         }
         element
     }
+}
+
+/// Why the setting of `item` cannot be changed here, as a key of the language files.
+fn fixed_of<'a>(item: &Item, values: &'a Values) -> Option<&'a str> {
+    let setting = item.player_setting()?;
+    values.settings.player.get(setting.name())?.fixed.as_deref()
+}
+
+/// The keys of several actions read together: the first keys of two axes as they lie under a
+/// hand (forward, left, back, right: `W A S D`), then the second ones, then the sticks and
+/// the buttons, each once.
+fn keys_together(actions: &[&ActionRow]) -> Vec<String> {
+    let axes: Vec<&AxisNames> = actions.iter().filter_map(|a| a.axis.as_ref()).collect();
+    let sides: Vec<&Vec<String>> = match axes.as_slice() {
+        [ahead, aside] => vec![&ahead.plus, &aside.minus, &ahead.minus, &aside.plus],
+        _ => axes.iter().flat_map(|a| [&a.plus, &a.minus]).collect(),
+    };
+    let most = sides.iter().map(|side| side.len()).max().unwrap_or(0);
+    let mut out: Vec<String> = (0..most)
+        .map(|n| {
+            let keys: Vec<&str> = sides
+                .iter()
+                .filter_map(|side| side.get(n).map(String::as_str))
+                .collect();
+            keys.join(" ")
+        })
+        .collect();
+    let rest = actions.iter().flat_map(|a| match &a.axis {
+        Some(axis) => axis.whole.as_slice(),
+        None => a.shown(),
+    });
+    for name in rest {
+        if !out.contains(name) {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
+/// A choice's value as a person reads it, in the language in use.
+fn player_text(setting: PlayerSetting, now: &Value, texts: &dyn Translate) -> String {
+    let name = now.as_str().unwrap_or_default();
+    let key = match (setting, now) {
+        (_, Value::Bool(true)) => "menu.on".to_string(),
+        (_, Value::Bool(false)) => "menu.off".to_string(),
+        (PlayerSetting::Resolution, Value::Null) => "setting.resolution.auto".to_string(),
+        (PlayerSetting::Resolution, _) => return name.replace('x', " \u{d7} "),
+        (PlayerSetting::FrameLimit, _) if name != "none" => {
+            return texts.text("setting.frame_limit.fps", &[("n", json!(name))]);
+        }
+        (PlayerSetting::Shadows | PlayerSetting::Plants, _) => format!("setting.quality.{name}"),
+        _ => format!("setting.{}.{name}", setting.name()),
+    };
+    texts.text(&key, &[])
 }
 
 /// The rows of a `choice` of `setting`: a row per profile or language, with the `ui.act`
@@ -1403,7 +1956,8 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
         })
         .chain(settings.languages.iter().map(|tag| ElementRow {
             id: tag.clone(),
-            text: tag.clone(),
+            // The language's own name for itself, as its file gives it.
+            text: settings.language_names.get(tag).unwrap_or(tag).to_string(),
             keys: Vec::new(),
             chosen: settings.lang.as_deref() == Some(tag.as_str()),
             color: None,
@@ -1458,6 +2012,18 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             lit: None,
             act: Some(json!({"op": "reduce_motion", "on": !settings.reduce_motion})),
         }],
+        Setting::Player(setting) => {
+            let row = settings.player.get(setting.name()).cloned();
+            let row = row.unwrap_or_default();
+            vec![ElementRow {
+                id: setting.name().into(),
+                text: player_text(*setting, &row.now, texts),
+                act: Some(json!({
+                    "op": "setting", "setting": setting.name(), "value": row.next(),
+                })),
+                ..ElementRow::default()
+            }]
+        }
     }
 }
 
@@ -1562,6 +2128,31 @@ pub struct Catalog {
     /// The sentence of [`Self::problems`] for each menu whose last file could not be read, by
     /// the menu's id.
     unread: BTreeMap<String, String>,
+    /// The sentence an open menu shows over the picture: what is wrong with a file that was
+    /// read again while the game runs (2026-12-23), until it can be read. `None` for the files
+    /// of an open, whose problems a host's answer lists.
+    pub shown_problem: Option<String>,
+    /// The files under `assets/` of the project's packs, for [`Self::missing_images`]; `None`
+    /// where they are not known (the menus of a bundle, a host without a project).
+    assets: Option<Arc<BTreeSet<String>>>,
+}
+
+/// The images of a screen's items, paths inside `assets/`: the marks of its scores and its
+/// `image` items'.
+fn item_images(screen: &Screen) -> impl Iterator<Item = String> + '_ {
+    Menu::items(screen).flat_map(|item| match &item.kind {
+        Kind::Score { lit, dark, .. } => vec![lit.clone(), dark.clone()],
+        Kind::Image { image, .. } => vec![image.clone()],
+        _ => Vec::new(),
+    })
+}
+
+/// The sentence for an image `file` draws that no pack has.
+fn missing_image(file: &str, image: &str) -> String {
+    format!(
+        "{file}: draws the image `{image}`, which no pack has under assets/; add it with its \
+         licence record (it is not drawn until then)"
+    )
 }
 
 /// A menu and where it came from.
@@ -1810,6 +2401,68 @@ impl Catalog {
         out
     }
 
+    /// Every image the menus may draw (paths inside `assets/`), each with the files that name
+    /// it: the backdrop and the panel of the style files and of the menus' and the screens'
+    /// own styles, the marks of the scores and the `image` items'. All of them, whichever menu is open: a host
+    /// hands them over before the first one is.
+    pub fn images(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for entry in &self.menus {
+            let menu = &entry.menu;
+            let styles = menu
+                .defines
+                .as_deref()
+                .into_iter()
+                .chain(menu.style.as_ref())
+                .chain(menu.screens.iter().filter_map(|s| s.style.as_ref()));
+            let marks = menu.screens.iter().flat_map(item_images);
+            for image in styles.flat_map(Style::images).chain(marks) {
+                let files = out.entry(image).or_default();
+                let file = entry.file();
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        }
+        out
+    }
+
+    /// The catalog with the files its project's packs have under `assets/`: an image a menu or
+    /// a style file names that is none of them is among its problems, by the file that names
+    /// it. Such a menu stays, and the colour stands in for the image.
+    pub fn with_assets(mut self, assets: BTreeSet<String>) -> Catalog {
+        for (image, files) in self.images() {
+            if !assets.contains(&image) {
+                self.problems
+                    .extend(files.iter().map(|file| missing_image(file, &image)));
+            }
+        }
+        self.assets = Some(Arc::new(assets));
+        self
+    }
+
+    /// The images the menu `menu` draws, with its screens' whole styles, that no pack of the
+    /// project has, as sentences naming the menu's file. None when the packs' files are not
+    /// known ([`Self::with_assets`]).
+    pub fn missing_images(&self, menu: &str) -> Vec<String> {
+        let (Some(entry), Some(assets)) = (self.get(menu), &self.assets) else {
+            return Vec::new();
+        };
+        let images: BTreeSet<String> = entry
+            .menu
+            .screens
+            .iter()
+            .flat_map(|screen| {
+                let style = self.style_of(menu, Some(&screen.id));
+                style.images().into_iter().chain(item_images(screen))
+            })
+            .collect();
+        images
+            .difference(assets)
+            .map(|image| missing_image(&entry.file(), image))
+            .collect()
+    }
+
     /// The keys of the language files the menus name. What `locale.check` counts as used.
     pub fn keys(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
@@ -1817,6 +2470,20 @@ impl Catalog {
             out.extend(entry.menu.keys());
         }
         out
+    }
+
+    /// The last file of the menu `id` could not be read (`why`, a sentence), and the menu of
+    /// the catalog is the one read before it.
+    pub fn keep_last(&mut self, id: &str, why: &str) {
+        self.unread.insert(id.to_string(), why.to_string());
+        self.problems.push(why.to_string());
+    }
+
+    /// Whether a menu of the catalog has a row of tabs.
+    pub fn has_tabs(&self) -> bool {
+        self.menus
+            .iter()
+            .any(|entry| !entry.menu.tab_screens().is_empty())
     }
 
     /// The menus a condition opens while it holds ([`Menu::opens`]), in order: the first
@@ -1882,6 +2549,87 @@ impl Catalog {
     }
 }
 
+/// Most rows a `bindings` item names, and most actions of one of them.
+const MAX_BOUND_ROWS: usize = 256;
+const MAX_ACTIONS_TOGETHER: usize = 8;
+
+/// The rows of a `bindings` item: an action's id each, or `{"text": words, "actions": [id]}`
+/// for the keys of several together. Whether the controls have the actions is `menu.check`'s.
+fn parse_bound_rows(
+    at: &Where<'_>,
+    path: &str,
+    value: &Value,
+) -> Result<Vec<BoundRow>, ProjectError> {
+    let id_of = |path: &str, v: &Value| -> Result<String, ProjectError> {
+        v.as_str()
+            .filter(|id| is_plain_name(id))
+            .map(str::to_string)
+            .ok_or_else(|| {
+                at.fail(
+                    path,
+                    format!(
+                        "is {}; it is an action's id, like \"jump\", or {{\"text\": {{\"key\": \
+                         ...}}, \"actions\": [ids]}}",
+                        shown(v)
+                    ),
+                )
+            })
+    };
+    let list = |path: &str, v: Option<&Value>, most: usize| -> Result<Vec<Value>, ProjectError> {
+        match v {
+            Some(Value::Array(list)) if (1..=most).contains(&list.len()) => Ok(list.clone()),
+            other => Err(at.fail(
+                path,
+                format!(
+                    "must be a list of 1 to {most} actions by id, like [\"jump\", \"run\"], got {}",
+                    other.map_or("nothing".to_string(), shown)
+                ),
+            )),
+        }
+    };
+    let mut out = Vec::new();
+    for (i, row) in list(path, Some(value), MAX_BOUND_ROWS)?.iter().enumerate() {
+        let path = format!("{path}[{i}]");
+        let Value::Object(map) = row else {
+            out.push(BoundRow {
+                actions: vec![id_of(&path, row)?],
+                text: None,
+            });
+            continue;
+        };
+        if let Some(unknown) = map
+            .keys()
+            .find(|k| !matches!(k.as_str(), "text" | "actions"))
+        {
+            return Err(at.fail(
+                &format!("{path}.{unknown}"),
+                format!(
+                    "is not a field of a row; the fields are text and actions{}",
+                    closest(unknown, ["text", "actions"])
+                ),
+            ));
+        }
+        let ids = format!("{path}.actions");
+        let actions = list(&ids, map.get("actions"), MAX_ACTIONS_TOGETHER)?
+            .iter()
+            .enumerate()
+            .map(|(j, id)| id_of(&format!("{ids}[{j}]"), id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let text = match map.get("text") {
+            None => None,
+            Some(v) => Some(menu_words(at, &format!("{path}.text"), v)?),
+        };
+        if text.is_none() && actions.len() > 1 {
+            return Err(at.fail(
+                &format!("{path}.text"),
+                "is missing: a row of several actions needs its words",
+            ));
+        }
+        out.push(BoundRow { actions, text });
+    }
+    Ok(out)
+}
+
 /// A confirm dialog of an item: `{"text": words, "yes"?: words, "no"?: words}`.
 fn parse_confirm(at: &Where<'_>, path: &str, value: &Value) -> Result<Confirm, ProjectError> {
     let Value::Object(map) = value else {
@@ -1923,6 +2671,78 @@ fn parse_confirm(at: &Where<'_>, path: &str, value: &Value) -> Result<Confirm, P
     })
 }
 
+/// The `tabs` of a menu: `true` for all its screens, or the ids of the ones that are, in
+/// order. An id that is no screen is a problem of the menu ([`Menu::link_problems`]), not of
+/// the file: its other tabs are good.
+fn parse_tabs(
+    at: &Where<'_>,
+    value: Option<&Value>,
+    screens: &[Screen],
+) -> Result<Vec<String>, ProjectError> {
+    let list = match value {
+        None | Some(Value::Bool(false)) => return Ok(Vec::new()),
+        Some(Value::Bool(true)) => return Ok(screens.iter().map(|s| s.id.clone()).collect()),
+        Some(Value::Array(list)) => list,
+        Some(other) => {
+            return Err(at.fail(
+                "tabs",
+                format!(
+                    "must be true (every screen is a tab) or a list of the menu's screens by id, \
+                     got {}",
+                    shown(other)
+                ),
+            ));
+        }
+    };
+    if list.len() > MAX_SCREENS {
+        return Err(at.fail(
+            "tabs",
+            format!(
+                "lists {} tabs; a menu has at most {MAX_SCREENS} screens",
+                list.len()
+            ),
+        ));
+    }
+    list.iter()
+        .enumerate()
+        .map(|(i, id)| match id.as_str() {
+            Some(id) if is_plain_name(id) => Ok(id.to_string()),
+            _ => Err(at.fail(
+                &format!("tabs[{i}]"),
+                format!(
+                    "is {}; it is the id of a screen of this menu, like {:?}",
+                    shown(id),
+                    screens.first().map_or("main", |s| s.id.as_str())
+                ),
+            )),
+        })
+        .collect()
+}
+
+/// Where a screen shows its items' help: `"foot"`, or `{"column": 0}`.
+fn parse_help_place(at: &Where<'_>, path: &str, value: &Value) -> Result<HelpPlace, ProjectError> {
+    let bad = || {
+        at.fail(
+            path,
+            format!(
+                "must be \"foot\" (a band over the foot) or {{\"column\": 0}} (the end of a \
+                 column, counted from 0), got {}",
+                shown(value)
+            ),
+        )
+    };
+    match value {
+        Value::String(place) if place == "foot" => Ok(HelpPlace::Foot),
+        Value::Object(map) if map.len() == 1 => map
+            .get("column")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .map(HelpPlace::Column)
+            .ok_or_else(bad),
+        _ => Err(bad()),
+    }
+}
+
 fn parse_screen(
     at: &Where<'_>,
     path: &str,
@@ -1938,13 +2758,15 @@ fn parse_screen(
             ),
         ));
     };
-    const FIELDS: [&str; 7] = ["id", "title", "columns", "foot", "card", "tint", "style"];
+    const FIELDS: [&str; 9] = [
+        "id", "title", "tab", "help", "columns", "foot", "card", "tint", "style",
+    ];
     if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
         return Err(at.fail(
             &format!("{path}.{unknown}"),
             format!(
-                "is not a field of a screen; the fields are id, title, columns, foot, card, \
-                 tint and style{}",
+                "is not a field of a screen; the fields are id, title, tab, help, columns, \
+                 foot, card, tint and style{}",
                 closest(unknown, FIELDS)
             ),
         ));
@@ -1987,6 +2809,14 @@ fn parse_screen(
         )
     })?;
     let title = menu_words(at, &format!("{path}.title"), title)?;
+    let tab = match map.get("tab") {
+        None => None,
+        Some(v) => Some(menu_words(at, &format!("{path}.tab"), v)?),
+    };
+    let help = match map.get("help") {
+        None => None,
+        Some(v) => Some(parse_help_place(at, &format!("{path}.help"), v)?),
+    };
     let columns = match map.get("columns") {
         Some(Value::Array(columns)) if !columns.is_empty() => columns,
         Some(other) => {
@@ -2076,6 +2906,8 @@ fn parse_screen(
     Ok(Screen {
         id,
         title,
+        tab,
+        help,
         columns: out,
         foot,
         card,
@@ -2383,27 +3215,60 @@ fn parse_item(
             .filter(|id| is_plain_name(id))
             .map(str::to_string)
             .unwrap_or_else(|| default_id(kind, index.saturating_sub(1))),
-        kind: Kind::Bindings { bound_only: false },
+        kind: Kind::Bindings {
+            bound_only: false,
+            actions: None,
+        },
         heading: None,
+        help: None,
         space: None,
         when: None,
         enabled: None,
         confirm: None,
         done: None,
         look: None,
+        disable_fixed: false,
     };
-    const KINDS: [&str; 8] = [
-        "button", "choice", "slider", "bindings", "text", "field", "saves", "score",
+    const KINDS: [&str; 9] = [
+        "button", "choice", "slider", "bindings", "text", "field", "saves", "score", "image",
     ];
     let allowed: &[&str] = match kind {
         "button" => &[
-            "id", "kind", "text", "act", "heading", "space", "enabled", "confirm", "done", "look",
+            "id", "kind", "text", "act", "heading", "help", "space", "enabled", "confirm", "done",
+            "look",
         ],
         "choice" => &[
-            "id", "kind", "setting", "heading", "space", "max_rows", "min_rows",
+            "id",
+            "kind",
+            "setting",
+            "text",
+            "heading",
+            "help",
+            "space",
+            "max_rows",
+            "min_rows",
+            "unavailable",
         ],
-        "slider" => &["id", "kind", "bus", "text", "heading", "space"],
-        "bindings" => &["id", "kind", "heading", "space", "bound_only"],
+        "slider" => &[
+            "id",
+            "kind",
+            "bus",
+            "setting",
+            "text",
+            "heading",
+            "help",
+            "space",
+            "unavailable",
+        ],
+        "bindings" => &[
+            "id",
+            "kind",
+            "heading",
+            "help",
+            "space",
+            "bound_only",
+            "actions",
+        ],
         "text" => &["id", "kind", "text", "heading", "space"],
         "field" => &[
             "id",
@@ -2413,20 +3278,23 @@ fn parse_item(
             "max_chars",
             "placeholder",
             "heading",
+            "help",
             "space",
         ],
         "saves" => &[
-            "id", "kind", "heading", "space", "text", "max_rows", "min_rows", "confirm", "done",
+            "id", "kind", "heading", "help", "space", "text", "max_rows", "min_rows", "confirm",
+            "done",
         ],
         "score" => &[
             "id", "kind", "heading", "space", "sides", "of", "lit", "dark",
         ],
+        "image" => &["id", "kind", "image", "height", "heading", "space"],
         other => {
             return Err(at.fail(
                 &format!("{path}.kind"),
                 format!(
                     "{other:?} is not a kind of item; an item is a button, a choice, a slider, \
-                     the bindings, text, a text field, the saved games or a score{}",
+                     the bindings, text, a text field, the saved games, a score or an image{}",
                     closest(other, KINDS)
                 ),
             ));
@@ -2478,6 +3346,22 @@ fn parse_item(
             }
         }
     }
+    if let Some(v) = map.get("unavailable") {
+        item.disable_fixed = match v.as_str() {
+            Some("disable") => true,
+            Some("hide") => false,
+            _ => {
+                return Err(at.fail(
+                    &format!("{path}.unavailable"),
+                    format!(
+                        "is {}; a setting that cannot be changed where the game runs is left \
+                         out with \"hide\", or drawn disabled with its reason with \"disable\"",
+                        shown(v)
+                    ),
+                ));
+            }
+        };
+    }
     if let Some(id) = map.get("id")
         && item.id != *id.as_str().unwrap_or("")
     {
@@ -2491,6 +3375,9 @@ fn parse_item(
     }
     if let Some(heading) = map.get("heading") {
         item.heading = Some(menu_words(at, &format!("{path}.heading"), heading)?);
+    }
+    if let Some(help) = map.get("help") {
+        item.help = Some(menu_words(at, &format!("{path}.help"), help)?);
     }
     if let Some(space) = map.get("space") {
         item.space = Some(crate::hud::number(
@@ -2531,8 +3418,8 @@ fn parse_item(
                         &format!("{path}.act.op"),
                         format!(
                             "{:?} is an operation of the window on a menu (a press, the keys, \
-                             the pointer, a confirm's answer), not of a button; a button's op \
-                             is resume, open, back, command, restart, quit, ...",
+                             the pointer, a tab, a confirm's answer), not of a button; a \
+                             button's op is resume, open, back, command, restart, quit, ...",
                             act.get("op").and_then(Value::as_str).unwrap_or("")
                         ),
                     ));
@@ -2552,11 +3439,22 @@ fn parse_item(
                     format!(
                         "is {}; the settings are {}{}",
                         shown(given),
-                        Setting::NAMES.join(", "),
-                        closest(given.as_str().unwrap_or_default(), Setting::NAMES)
+                        Setting::names().join(", "),
+                        closest(given.as_str().unwrap_or_default(), Setting::names())
                     ),
                 )
             })?;
+            if let Setting::Player(player) = setting
+                && is_number(player)
+            {
+                return Err(at.fail(
+                    &format!("{path}.setting"),
+                    format!(
+                        "is {}, a number: an item of the kind \"slider\" changes it",
+                        shown(given)
+                    ),
+                ));
+            }
             let rows = |field: &str| -> Result<Option<usize>, ProjectError> {
                 match map.get(field) {
                     None => Ok(None),
@@ -2590,42 +3488,91 @@ fn parse_item(
                     &format!("{path}.max_rows"),
                     format!(
                         "goes with a list ({}); {} is one row a click steps",
-                        Setting::NAMES
-                            .iter()
+                        Setting::names()
+                            .into_iter()
                             .filter(|n| Setting::parse(n).is_some_and(|s| s.is_list()))
-                            .cloned()
                             .collect::<Vec<_>>()
                             .join(", "),
                         setting.name()
                     ),
                 ));
             }
+            let text = match map.get("text") {
+                None => None,
+                Some(v) => Some(menu_words(at, &format!("{path}.text"), v)?),
+            };
             item.kind = Kind::Choice {
                 setting,
+                text,
                 max_rows,
                 min_rows,
             };
         }
         "slider" => {
-            let given = need("bus")?;
-            let bus = given
-                .as_str()
-                .filter(|bus| is_plain_name(bus))
-                .ok_or_else(|| {
-                    at.fail(
+            let sliders = || {
+                PlayerSetting::ALL
+                    .into_iter()
+                    .filter(|s| is_number(*s))
+                    .map(PlayerSetting::name)
+            };
+            let of = match (map.get("bus"), map.get("setting")) {
+                (Some(_), Some(_)) => {
+                    return Err(at.fail(
                         &format!("{path}.bus"),
-                        format!(
-                            "is {}; it is the name of a bus, like \"master\"",
-                            shown(given)
-                        ),
-                    )
-                })?
-                .to_string();
+                        "stands beside `setting`; a slider moves one of the two",
+                    ));
+                }
+                (None, None) => {
+                    return Err(at.fail(
+                        &format!("{path}.bus"),
+                        "is missing for a slider, which moves the volume of a `bus` or a `setting`",
+                    ));
+                }
+                (Some(given), None) => SliderOf::Bus(
+                    given
+                        .as_str()
+                        .filter(|bus| is_plain_name(bus))
+                        .ok_or_else(|| {
+                            at.fail(
+                                &format!("{path}.bus"),
+                                format!(
+                                    "is {}; it is the name of a bus, like \"master\"",
+                                    shown(given)
+                                ),
+                            )
+                        })?
+                        .to_string(),
+                ),
+                (None, Some(given)) => {
+                    let named = given.as_str().and_then(Setting::parse);
+                    match named {
+                        Some(Setting::Player(setting)) if is_number(setting) => {
+                            SliderOf::Setting(setting)
+                        }
+                        _ => {
+                            let steps = if named.is_some() {
+                                "; an item of the kind \"choice\" changes that one"
+                            } else {
+                                ""
+                            };
+                            let near = closest(given.as_str().unwrap_or_default(), sliders());
+                            return Err(at.fail(
+                                &format!("{path}.setting"),
+                                format!(
+                                    "is {}; the settings of a slider are {}{steps}{near}",
+                                    shown(given),
+                                    sliders().collect::<Vec<_>>().join(", ")
+                                ),
+                            ));
+                        }
+                    }
+                }
+            };
             let text = match map.get("text") {
                 None => None,
                 Some(v) => Some(menu_words(at, &format!("{path}.text"), v)?),
             };
-            item.kind = Kind::Slider { bus, text };
+            item.kind = Kind::Slider { of, text };
         }
         "bindings" => {
             // `bound_only` is a flag: true or false, left out for false.
@@ -2639,7 +3586,14 @@ fn parse_item(
                     ));
                 }
             };
-            item.kind = Kind::Bindings { bound_only };
+            let actions = match map.get("actions") {
+                None => None,
+                Some(v) => Some(parse_bound_rows(at, &format!("{path}.actions"), v)?),
+            };
+            item.kind = Kind::Bindings {
+                bound_only,
+                actions,
+            };
         }
         "text" => {
             let text = menu_words(at, &format!("{path}.text"), need("text")?)?;
@@ -2750,6 +3704,20 @@ fn parse_item(
                 max_rows,
                 min_rows,
             };
+        }
+        "image" => {
+            let image = crate::hud::image_path(at, &format!("{path}.image"), need("image")?)?;
+            let height = match map.get("height") {
+                None => None,
+                Some(v) => Some(crate::hud::number(
+                    at,
+                    &format!("{path}.height"),
+                    v,
+                    1.0,
+                    MAX_IMAGE_HEIGHT,
+                )?),
+            };
+            item.kind = Kind::Image { image, height };
         }
         "score" => {
             let given = need("sides")?;
@@ -2958,6 +3926,12 @@ pub struct Values {
     pub selected: Option<Target>,
     /// The row under the pointer, as the window last said (`ui.act` with `hover`).
     pub hover: Option<Target>,
+    /// What is wrong with a menu file read again while the game runs
+    /// ([`Catalog::shown_problem`]).
+    pub file_problem: Option<String>,
+    /// The row a person is on, whose help is shown (2026-12-23): the last one selected or
+    /// under the pointer, whichever came last.
+    pub attention: Option<Target>,
     /// The row whose operation is waiting to run (`ui.act` with `activate` and `defer`): drawn
     /// busy, every press refused until it ran (`settle`).
     pub busy: Option<Target>,
@@ -3003,6 +3977,35 @@ pub struct Notice {
     pub ok: bool,
     /// Its number, counting up over the session.
     pub seq: u64,
+}
+
+/// The id of the line a column shows the help in ([`HelpPlace::Column`]): no item's, for it
+/// has a dot.
+pub const HELP_ID: &str = "screen.help";
+
+/// What the row a person is on means, and where the screen shows it (2026-12-23).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HelpView {
+    /// Where: over the foot, or in a column the screen has.
+    pub place: HelpPlace,
+    /// The element whose help it is; `None` while no row that has one is selected or under
+    /// the pointer.
+    pub element: Option<String>,
+    /// What the element is called ([`Element::title`]).
+    pub title: String,
+    /// Its help, in the language in use; empty with no element.
+    pub text: String,
+}
+
+/// A tab of a menu's row of tabs, in the language in use (2026-12-23).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TabView {
+    /// The screen it opens (`ui.act` with `tab` and `screen`).
+    pub screen: String,
+    /// Its words.
+    pub text: String,
+    /// Whether it is the open one.
+    pub open: bool,
 }
 
 /// The confirm dialog that is open, in the language in use.
@@ -3056,7 +4059,7 @@ pub struct ProfileRow {
 }
 
 /// An action of the controls as a menu lists it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActionRow {
     /// The action's id (`jump`, `fire`).
     pub id: String,
@@ -3071,9 +4074,37 @@ pub struct ActionRow {
     /// What is bound to it, as a person reads it (`W`, `Ctrl+WheelUp`, `MouseLeft`), each
     /// once; empty for an action nothing is bound to.
     pub keys: Vec<String>,
+    /// The same as a menu shows them, in the language in use: `Left Shift`, `hold C`, `Left
+    /// stick` (2026-12-23).
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// An axis's keys by the side they push to, for a row that shows several actions together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<AxisNames>,
+}
+
+/// The keys of an axis as a menu shows them, by side.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AxisNames {
+    /// The keys that push it up.
+    pub plus: Vec<String>,
+    /// The keys that push it down.
+    pub minus: Vec<String>,
+    /// The inputs that are the whole axis: a stick, the mouse.
+    pub whole: Vec<String>,
 }
 
 impl ActionRow {
+    /// Its keys as a menu shows them: their names, else the texts of `keys` where a host gives
+    /// no names.
+    pub fn shown(&self) -> &[String] {
+        if self.names.is_empty() {
+            &self.keys
+        } else {
+            &self.names
+        }
+    }
+
     /// The label as shown in a language whose words are `words`: the keyed one when the
     /// language has it, else the label.
     pub fn label_in(&self, words: &BTreeMap<String, String>) -> String {
@@ -3104,6 +4135,14 @@ pub struct SettingsView {
     pub palettes: Vec<String>,
     /// Whether motion is reduced.
     pub reduce_motion: bool,
+    /// Each language's own name for itself, by tag (`nl-BE`: Nederlands (België)); a language
+    /// whose file gives none is not there.
+    #[serde(default)]
+    pub language_names: BTreeMap<String, String>,
+    /// The settings of the view, the mouse and the picture, by name: the value in force, what
+    /// a choice steps through, and why one cannot be changed here.
+    #[serde(default)]
+    pub player: BTreeMap<String, PlayerRow>,
 }
 
 /// A slider of a menu: the player's own volume of a bus, 0 to 1 (1: as the world mixes it).
@@ -3148,6 +4187,8 @@ pub enum ElementKind {
     Score,
     /// A text field: its value in one row, a click focuses it.
     Field,
+    /// A picture of the pack, fitted into its column.
+    Image,
 }
 
 /// One row of an element as a menu shows it.
@@ -3175,6 +4216,25 @@ pub struct ElementRow {
     pub lit: Option<u32>,
 }
 
+/// What the slider of a setting moves between.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct SliderRange {
+    /// The least.
+    pub least: f64,
+    /// The most.
+    pub most: f64,
+    /// What the keys move it by, and what the pointer keeps to.
+    pub step: f64,
+    /// The value in force.
+    pub now: f64,
+}
+
+impl SliderRange {
+    fn on_step(&self, to: f64) -> f64 {
+        crate::player::on_step(to, self.least, self.most, self.step)
+    }
+}
+
 /// What one item of a menu shows and does.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Element {
@@ -3190,7 +4250,14 @@ pub struct Element {
     pub heading: Option<String>,
     /// Its words: a button's, a slider's label, a line's, or the value a one-row choice shows.
     pub text: String,
-    /// A slider's volume, 0 to 1, as the knob shows it.
+    /// The name at the left of its row, its value at the right: a slider and a one-row choice
+    /// in a style with `value_rows` (2026-12-23); `None`: drawn without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What it means, in the language in use ([`MenuView::help`] shows it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    /// Where a slider's knob is, 0 to 1: a volume, or the share of a setting's way.
     pub value: Option<f64>,
     /// The gap before it, in capitals, instead of the layout's own.
     pub space: Option<f64>,
@@ -3208,7 +4275,10 @@ pub struct Element {
     pub of: Option<u32>,
     /// The pack's images of a score's mark, the lit one and the dark one; `None` elsewhere.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub images: Option<[String; 2]>,
+    pub images: Option<Vec<String>>,
+    /// How tall an image's place is, in capitals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
     /// The most characters a text field takes (`max_chars`); `None` for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_chars: Option<usize>,
@@ -3227,6 +4297,17 @@ pub struct Element {
     /// came of its press (its id is the item's with `.result`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
+    /// What the slider of a setting moves between, and where it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<SliderRange>,
+    /// The value beside the slider of a setting, as a person reads it (`90°`, `150 %`);
+    /// `None`: its share of the way, in percent (a volume).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+    /// Why its setting cannot be changed here, in the language in use: it is `disabled`, and
+    /// the line under it (`<id>.fixed`) says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
     /// It asks before it acts (a confirm of its file).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub confirms: bool,
@@ -3245,6 +4326,17 @@ pub struct MenuView {
     pub screen: String,
     /// The ids of the menu's screens, in order: what `ui.open`'s `screen` may be.
     pub screens: Vec<String>,
+    /// The row of tabs under the title, the open one marked; empty: the screen is no tab.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<TabView>,
+    /// What is wrong with a menu file read again while the game runs (2026-12-23), drawn over
+    /// the picture until the file can be read; the last one that could be is shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_problem: Option<String>,
+    /// Where the screen shows what the row a person is on means, and what it says now; `None`:
+    /// the screen shows no help.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help: Option<HelpView>,
     /// Each column's share of the panel's width, adding up to 1: the widths the screen
     /// gives, a column without one taking the average of the others' (an equal share when
     /// none does).
@@ -3324,6 +4416,8 @@ impl Element {
             bus: None,
             heading: None,
             text: String::new(),
+            name: None,
+            help: None,
             value: None,
             space: None,
             rows: Vec::new(),
@@ -3332,14 +4426,68 @@ impl Element {
             act: None,
             of: None,
             images: None,
+            height: None,
             max_chars: None,
             placeholder: None,
             disabled: false,
             look: None,
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: false,
             done: None,
         }
+    }
+
+    /// The operation that puts a slider at `share` of its way, 0 to 1: the volume of its bus,
+    /// or its setting's value on the nearest step. `None` when it is no slider.
+    pub fn slide_to(&self, share: f64) -> Option<MenuOp> {
+        let share = if share.is_finite() {
+            share.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let (Some(bus), ElementKind::Slider) = (&self.bus, self.kind) {
+            return Some(MenuOp::Volume {
+                bus: bus.clone(),
+                volume: (share * 100.0).round() / 100.0,
+            });
+        }
+        let (Some(Setting::Player(setting)), Some(range)) = (self.setting, self.range) else {
+            return None;
+        };
+        let to = range.least + share * (range.most - range.least);
+        Some(MenuOp::Setting {
+            setting,
+            value: json_number(range.on_step(to)),
+        })
+    }
+
+    /// The operation of one step of a slider up or down (the keys, the pad): a tenth of a
+    /// volume, a step of a setting. `None` when it is no slider.
+    pub fn slide_by(&self, up: bool) -> Option<MenuOp> {
+        let sign = if up { 1.0 } else { -1.0 };
+        match (self.setting, self.range) {
+            (Some(Setting::Player(setting)), Some(range)) => Some(MenuOp::Setting {
+                setting,
+                value: json_number(range.on_step(range.now + sign * range.step)),
+            }),
+            _ => self.slide_to(self.value.unwrap_or(1.0) + sign * 0.1),
+        }
+    }
+
+    /// What a person calls it: its name, else its heading over a value or a list, else its
+    /// words.
+    pub fn title(&self) -> &str {
+        let heading = self.heading.as_deref();
+        match self.kind {
+            ElementKind::Choice | ElementKind::Bindings | ElementKind::Saves => {
+                self.name.as_deref().or(heading)
+            }
+            _ => self.name.as_deref().or(Some(self.text.as_str())),
+        }
+        .unwrap_or_default()
     }
 
     /// Whether the element is a list the layout divides the rows of its column between: the
@@ -3352,12 +4500,32 @@ impl Element {
             | ElementKind::Slider
             | ElementKind::Text
             | ElementKind::Score
+            | ElementKind::Image
             | ElementKind::Field => false,
         }
     }
 }
 
 impl MenuView {
+    /// The pack's images the screen draws, each once: its style's backdrop and panel, its
+    /// `image` items and the marks of its scores.
+    pub fn images(&self) -> Vec<String> {
+        let mut out = self.style.images();
+        for path in self
+            .columns
+            .iter()
+            .flatten()
+            .chain(&self.foot)
+            .filter_map(|e| e.images.as_ref())
+            .flatten()
+        {
+            if !out.contains(path) {
+                out.push(path.clone());
+            }
+        }
+        out
+    }
+
     /// The refusal the foot draws across the panel: the last refusal when the screen shows
     /// it there, unless it is already the line under the item in a column that was pressed.
     pub fn foot_refusal_line(&self) -> Option<&str> {
@@ -3459,6 +4627,9 @@ impl MenuView {
             screen: format!("{}.confirm", self.screen),
             card: true,
             tint: None,
+            tabs: Vec::new(),
+            help: None,
+            file_problem: None,
             widths: vec![1.0],
             columns: vec![vec![line]],
             foot: vec![
@@ -3475,6 +4646,14 @@ impl MenuView {
             confirm: None,
             result: None,
             notice: None,
+            // A fill of its own, opaque: the question is read over the rows. The menu's
+            // pictures are the menu's: the card draws neither again over them.
+            style: Style {
+                panel: self.style.opaque_panel(self.style.confirm_panel),
+                backdrop_image: None,
+                panel_image: None,
+                ..self.style.clone()
+            },
             ..self.clone()
         })
     }
@@ -3733,9 +4912,34 @@ pub enum MenuOp {
         /// Wait for `settle` before running it.
         defer: bool,
     },
+    /// Another tab of the menu (2026-12-23): the one of the screen named, or the next or the
+    /// one before, round at the ends. No step of `back`.
+    Tab {
+        /// Which tab.
+        to: TabTo,
+    },
+    /// A setting of the player's of the view, the mouse or the picture (`ui.setting`;
+    /// 2026-12-23).
+    Setting {
+        /// The setting.
+        setting: PlayerSetting,
+        /// Its value, one the setting takes; null for the default.
+        value: Value,
+    },
     /// Run the operation that waits (`activate` with `defer`): what a window sends once it
     /// drew the row busy.
     Settle,
+}
+
+/// The tab `ui.act` with `tab` opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabTo {
+    /// The tab of this screen.
+    Screen(String),
+    /// The next one, after the last the first.
+    Next,
+    /// The one before, before the first the last.
+    Prev,
 }
 
 /// Where the selection of a menu moves.
@@ -3831,7 +5035,7 @@ impl Nav {
 
 impl MenuOp {
     /// The ops, as `ui.act` names them.
-    pub const OPS: [&'static str; 23] = [
+    pub const OPS: [&'static str; 25] = [
         "resume",
         "hud",
         "language",
@@ -3855,6 +5059,8 @@ impl MenuOp {
         "hover",
         "confirm",
         "settle",
+        "tab",
+        "setting",
     ];
 
     /// Whether the operation is the window's on the menu itself (a press of a row, a move of
@@ -3867,6 +5073,7 @@ impl MenuOp {
                 | MenuOp::Nav { .. }
                 | MenuOp::Hover { .. }
                 | MenuOp::Confirm { .. }
+                | MenuOp::Tab { .. }
                 | MenuOp::Settle
         )
     }
@@ -3968,6 +5175,14 @@ impl MenuOp {
                 act
             }
             MenuOp::Settle => json!({"op": "settle"}),
+            MenuOp::Setting { setting, value } => {
+                json!({"op": "setting", "setting": setting.name(), "value": value})
+            }
+            MenuOp::Tab { to } => match to {
+                TabTo::Screen(screen) => json!({"op": "tab", "screen": screen}),
+                TabTo::Next => json!({"op": "tab", "dir": "next"}),
+                TabTo::Prev => json!({"op": "tab", "dir": "prev"}),
+            },
         }
     }
 
@@ -4054,6 +5269,35 @@ impl MenuOp {
                 })
             }
             "cancel_rebind" => Ok(MenuOp::CancelRebind),
+            "setting" => {
+                let name = text("setting")?;
+                let setting = PlayerSetting::parse(&name).ok_or_else(|| {
+                    let names = PlayerSetting::ALL.map(PlayerSetting::name);
+                    format!(
+                        "`setting` is {name:?}; the settings are {}{}",
+                        names.join(", "),
+                        closest(&name, names)
+                    )
+                })?;
+                let given = map.get("value").cloned().unwrap_or(Value::Null);
+                // On the steps of its slider, as the pointer gives it.
+                let value = match (setting.takes(), given.as_f64()) {
+                    _ if given.is_null() => Value::Null,
+                    (
+                        Takes::Number {
+                            least, most, step, ..
+                        },
+                        Some(n),
+                    ) if (least..=most).contains(&n) => {
+                        json_number(crate::player::on_step(n, least, most, step))
+                    }
+                    _ => setting
+                        .read(&given)
+                        .map_err(|e| format!("`value`: {e}"))?
+                        .to_json(),
+                };
+                Ok(MenuOp::Setting { setting, value })
+            }
             "scroll" => {
                 let by = map
                     .get("by")
@@ -4257,6 +5501,28 @@ impl MenuOp {
                 })
             }
             "settle" => Ok(MenuOp::Settle),
+            "tab" => {
+                let given = |key: &str| map.get(key).filter(|v| !v.is_null());
+                let to = match (given("screen"), given("dir")) {
+                    (Some(Value::String(screen)), None) => TabTo::Screen(screen.clone()),
+                    (None, Some(Value::String(dir))) if dir == "next" => TabTo::Next,
+                    (None, Some(Value::String(dir))) if dir == "prev" => TabTo::Prev,
+                    (None, Some(other)) => {
+                        return Err(format!(
+                            "`dir` is {}; for the op \"tab\" it is next or prev",
+                            other.to_string().chars().take(40).collect::<String>()
+                        ));
+                    }
+                    _ => {
+                        return Err(
+                            "`screen` (the tab's screen, as ui.state lists them under `tabs`) or \
+                             `dir` (next, prev) is needed for the op \"tab\", one of the two"
+                                .to_string(),
+                        );
+                    }
+                };
+                Ok(MenuOp::Tab { to })
+            }
             other => Err(format!(
                 "`op` is {:?}; on a menu it is {}{}",
                 other.chars().take(40).collect::<String>(),
@@ -4309,6 +5575,7 @@ mod tests {
                 palette: "default".into(),
                 palettes: crate::PALETTE_NAMES.iter().map(|s| s.to_string()).collect(),
                 reduce_motion: false,
+                ..SettingsView::default()
             },
             mixer: MIXER
                 .iter()
@@ -4760,6 +6027,7 @@ mod tests {
                 label_key: Some("action.move_forward".into()),
                 group: "movement".into(),
                 keys: vec!["W".into(), "S".into()],
+                ..ActionRow::default()
             },
             ActionRow {
                 id: "jump".into(),
@@ -4767,6 +6035,7 @@ mod tests {
                 label_key: Some("action.jump".into()),
                 group: "movement".into(),
                 keys: vec![],
+                ..ActionRow::default()
             },
             ActionRow {
                 id: "crouch".into(),
@@ -4774,6 +6043,7 @@ mod tests {
                 label_key: None,
                 group: "movement".into(),
                 keys: vec!["KeyC".into()],
+                ..ActionRow::default()
             },
         ];
         let v = values();
@@ -4816,6 +6086,7 @@ mod tests {
             label_key: Some("action.run".into()),
             group: "movement".into(),
             keys: vec!["ShiftLeft".into()],
+            ..ActionRow::default()
         }];
         let view = menu.view(screen, &v, Some(&actions), &Words_);
         assert_eq!(view.menu, "pause");
@@ -5301,6 +6572,11 @@ mod tests {
                 defer: true,
             },
             MenuOp::Settle,
+            MenuOp::Tab {
+                to: TabTo::Screen("sound".into()),
+            },
+            MenuOp::Tab { to: TabTo::Next },
+            MenuOp::Tab { to: TabTo::Prev },
         ] {
             assert_eq!(read(op.to_value()), Ok(op.clone()), "{op:?}");
         }
@@ -5310,12 +6586,18 @@ mod tests {
             (json!({"op": "nav", "dir": "sideways"}), "`dir`"),
             (json!({"op": "confirm"}), "`yes`"),
             (json!({"op": "activate", "row": -1}), "`row`"),
+            (json!({"op": "tab"}), "`screen`"),
+            (json!({"op": "tab", "dir": "left"}), "`dir`"),
+            (
+                json!({"op": "tab", "dir": "next", "screen": "a"}),
+                "one of the two",
+            ),
             (json!({"op": "activate", "defer": "yes"}), "`defer`"),
         ] {
             let why = read(bad.clone()).unwrap_err();
             assert!(why.contains(named), "{bad}: {why}");
         }
-        assert_eq!(MenuOp::OPS.len(), 23);
+        assert_eq!(MenuOp::OPS.len(), 25);
         // A press: the action's name is checked as a declaration's is, the character is an id
         // or a name or the window's own.
         for (act, action, who) in [
@@ -5698,7 +6980,7 @@ mod tests {
             element
                 .images
                 .as_ref()
-                .map(|[lit, dark]| (lit.as_str(), dark.as_str())),
+                .map(|marks| (marks[0].as_str(), marks[1].as_str())),
             Some(("icons/brazier-lit.png", "icons/brazier-dark.png"))
         );
         let rows = &element.rows;
@@ -5826,7 +7108,7 @@ mod tests {
             (
                 screen_of(json!({"title": "t", "cards": true, "columns": [{"items": [score]}]})),
                 "screens[0].cards: is not a field of a screen; the fields are id, title, \
-                 columns, foot, card, tint and style"
+                 tab, help, columns, foot, card, tint and style"
                     .to_string(),
             ),
             (
@@ -6183,7 +7465,7 @@ mod tests {
         assert!(
             read(json!({"op": "type", "field": "name", "value": "Lieselot \u{1F3F3}"})).is_ok()
         );
-        assert_eq!(MenuOp::OPS.len(), 23);
+        assert_eq!(MenuOp::OPS.len(), 25);
     }
 
     /// A `command` button's parameter that binds a text field (`{"bind": "field.<id>"}`) is
@@ -6370,6 +7652,58 @@ mod tests {
         assert_eq!(own.menu.to_json()["style"], json!("look"));
     }
 
+    /// The images of every style a screen can come to have, and of the scores' marks, by the
+    /// files that name them; of a catalog that knows its packs' files, those that lack.
+    #[test]
+    fn the_images_of_the_styles_and_the_scores_are_listed_and_the_missing_ones_named() {
+        let look = parsed(
+            json!({"gamecraft_menu_style": 1, "id": "look", "panel_image": "ui/panel.png"}),
+            "game/menus/look.json",
+        );
+        let own = parsed(
+            json!({"gamecraft_menu": 1, "id": "own",
+            "style": {"extends": "look", "backdrop_image": "ui/back.png"},
+            "screens": [
+                {"id": "a", "title": "A", "columns": [{"items": [
+                    {"kind": "score", "id": "s", "of": 3, "lit": "ui/lit.png",
+                     "dark": "ui/dark.png", "sides": [
+                        {"name": "West", "color": [1, 0, 0], "bind": "var.w"}]}]}]},
+                {"id": "b", "title": "B", "style": {"backdrop_image": "ui/b.png"},
+                 "columns": [{"items": [{"kind": "text", "text": "y"}]}]}
+            ]}),
+            "game/menus/own.json",
+        );
+        let catalog = Catalog::of_packs(&[("game", &[look, own])]);
+        let images = catalog.images();
+        let paths: Vec<&str> = images.keys().map(String::as_str).collect();
+        assert_eq!(
+            paths,
+            [
+                "ui/b.png",
+                "ui/back.png",
+                "ui/dark.png",
+                "ui/lit.png",
+                "ui/panel.png"
+            ]
+        );
+        assert_eq!(images["ui/panel.png"], ["game/menus/look.json"]);
+        assert_eq!(images["ui/lit.png"], ["game/menus/own.json"]);
+        assert!(
+            catalog.missing_images("own").is_empty(),
+            "not known: not said"
+        );
+        let have = ["ui/back.png", "ui/dark.png", "ui/lit.png"];
+        let catalog = catalog.with_assets(have.map(String::from).into());
+        let missing = catalog.missing_images("own").join("\n");
+        assert!(
+            missing.contains("`ui/b.png`") && missing.contains("`ui/panel.png`"),
+            "{missing}"
+        );
+        assert!(!missing.contains("ui/back.png"), "{missing}");
+        assert_eq!(catalog.problems.len(), 2, "{:?}", catalog.problems);
+        assert!(catalog.missing_images("pause").is_empty());
+    }
+
     #[test]
     fn a_style_named_but_missing_or_extending_in_a_ring_is_a_problem_never_a_refusal() {
         let a = parsed(
@@ -6507,5 +7841,49 @@ mod tests {
         assert_eq!(Nav::Prev.step(&grid, Some(&t("a"))), Some(t("y")), "round");
         assert_eq!(Nav::Down.step(&grid, Some(&t("gone"))), Some(t("a")));
         assert_eq!(Nav::Down.step(&[], None), None);
+    }
+
+    /// The fields of 2026-12-23 are written as they were read, and an image's are checked.
+    #[test]
+    fn tabs_help_and_images_are_written_as_they_were_read() {
+        let file = json!({"gamecraft_menu": 1, "id": "options", "screens": [
+            {"id": "a", "title": "A", "tab": "First", "help": "foot", "columns": [{"items": [
+                {"kind": "choice", "id": "size", "setting": "text_size", "text": "Size",
+                 "help": "How big"},
+                {"kind": "image", "id": "map", "image": "ui/map.png", "height": 8.0}
+            ]}]},
+            {"id": "b", "title": "B", "help": {"column": 0}, "columns": [{"items": []}]}
+        ], "tabs": ["b", "a"]});
+        let menu = Menu::parse(&file.to_string(), "f.json").unwrap();
+        assert_eq!(
+            Menu::parse(&menu.to_json().to_string(), "f.json").unwrap(),
+            menu
+        );
+        let written = menu.to_json();
+        assert_eq!(written["tabs"], file["tabs"]);
+        assert_eq!(written["screens"][0]["tab"], json!("First"));
+        assert_eq!(written["screens"][1]["help"], json!({"column": 0}));
+        for (value, says) in [
+            (json!({"kind": "image"}), "image"),
+            (
+                json!({"kind": "image", "image": "../map.png"}),
+                "is not an image path",
+            ),
+            (
+                json!({"kind": "image", "image": "a.png", "height": 1e9}),
+                "height",
+            ),
+            (
+                json!({"kind": "image", "image": "a.png", "act": {}}),
+                "is not a field",
+            ),
+        ] {
+            let mut bad = file.clone();
+            bad["screens"][0]["columns"][0]["items"][1] = value;
+            let why = Menu::parse(&bad.to_string(), "f.json")
+                .unwrap_err()
+                .to_string();
+            assert!(why.contains("f.json") && why.contains(says), "{why}");
+        }
     }
 }

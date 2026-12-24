@@ -13,12 +13,15 @@
 //! the change touched are written again and the rest is kept. The hash is what making all of
 //! it again gives, to the bit: no pinned hash moves.
 //!
-//! What stays is the hash itself: it is taken of the whole text, in one pass over its bytes
-//! (FNV-1a, one after the other), so a change to one entity still reads the text of all of
-//! them.
+//! The hash itself is taken of the whole text, in one pass over its bytes (FNV-1a, one after
+//! the other), so it cannot be brought up to date for a change: it is taken when somebody
+//! asks for it ([`Still::hash`]), once for the text as it then is, and a take-over reads no
+//! byte of the text for it. The start of a run whose triggers send sixty commands takes it
+//! once, not sixty times ([`static_bytes_hashed`] counts).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use gamecraft_math::StateHasher;
 use gamecraft_world::{Component, Decompose, Entity, EntityId, Model, ModelCollider, Text, World};
@@ -94,22 +97,57 @@ fn collider_of<'a>(world: &'a World, e: &'a Entity) -> Option<&'a ModelCollider>
     world.model_collider(e)
 }
 
+/// Which entities make the static hash read which asset, as the world a [`Still`] is as has
+/// them: one piece the copies of a simulation share, changed only by an entity with a model
+/// that came, went or changed.
+#[derive(Clone, Debug, Default)]
+struct Assets {
+    /// The assets that entities collide by the bounds of, and how many entities use each.
+    used: BTreeMap<String, usize>,
+    /// The entities whose model collides as its own geometry, with the asset of each, in id
+    /// order: one entry per entity, as several entities on one asset are several entries.
+    meshed: Vec<(EntityId, String)>,
+    /// The entities whose model collides as the hulls of its asset, with the asset of each
+    /// and the mesh the collider names (all of them when `None`), in id order.
+    hulled: Vec<(EntityId, String, Option<String>)>,
+    /// The entities whose model collides as the convex parts of its asset, with the asset of
+    /// each and the settings its collider names, in id order.
+    decomposed: Vec<(EntityId, String, Decompose)>,
+    /// The entities whose model says `auto`, with the asset of each, in id order: what the
+    /// file of that asset declares as its collider moves them.
+    auto: Vec<(EntityId, String)>,
+    /// The entities whose model collides as the triangles of its asset, with the asset of
+    /// each, in id order: what the host handed over as its meshes moves them.
+    triangled: Vec<(EntityId, String)>,
+}
+
+thread_local! {
+    /// Bytes the static hash read on this thread ([`static_bytes_hashed`]).
+    static BYTES_HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many bytes of the running world's text the static hash was taken of on this thread
+/// since it started: the whole text every time the hash is taken again
+/// ([`Sim::state_hash`](crate::Sim::state_hash) after a take-over). A measure for tests that
+/// assert a take-over costs what changed (AGENTS.md rule 18); it is not part of any state.
+pub fn static_bytes_hashed() -> u64 {
+    BYTES_HASHED.with(std::cell::Cell::get)
+}
+
 /// Enters what the model of `e` makes the hash read: the asset it collides by the bounds of
 /// (counted per asset), the entity when it collides as its own geometry, the entity when it
 /// collides as the hulls of its asset (with the mesh its collider names, if any), as the
 /// triangles of its asset, as the convex parts of its asset (with the settings its collider
 /// names), and the entity whose collider follows its asset's file.
-#[allow(clippy::too_many_arguments)]
-fn enter(
-    world: &World,
-    used: &mut BTreeMap<String, usize>,
-    meshed: &mut Vec<(EntityId, String)>,
-    hulled: &mut Vec<(EntityId, String, Option<String>)>,
-    decomposed: &mut Vec<(EntityId, String, Decompose)>,
-    auto: &mut Vec<(EntityId, String)>,
-    triangled: &mut Vec<(EntityId, String)>,
-    e: &Entity,
-) {
+fn enter(world: &World, assets: &mut Assets, e: &Entity) {
+    let Assets {
+        used,
+        meshed,
+        hulled,
+        decomposed,
+        auto,
+        triangled,
+    } = assets;
     let Some(model) = e.model() else {
         return;
     };
@@ -151,17 +189,15 @@ fn enter(
 }
 
 /// Takes back what [`enter`] entered for `e` (as it was in `world`).
-#[allow(clippy::too_many_arguments)]
-fn leave(
-    world: &World,
-    used: &mut BTreeMap<String, usize>,
-    meshed: &mut Vec<(EntityId, String)>,
-    hulled: &mut Vec<(EntityId, String, Option<String>)>,
-    decomposed: &mut Vec<(EntityId, String, Decompose)>,
-    auto: &mut Vec<(EntityId, String)>,
-    triangled: &mut Vec<(EntityId, String)>,
-    e: &Entity,
-) {
+fn leave(world: &World, assets: &mut Assets, e: &Entity) {
+    let Assets {
+        used,
+        meshed,
+        hulled,
+        decomposed,
+        auto,
+        triangled,
+    } = assets;
     let Some(model) = e.model() else {
         return;
     };
@@ -206,25 +242,12 @@ pub(crate) struct Still {
     text: Text,
     /// The world the text and the assets are as.
     made_for: World,
-    /// The assets that entities collide by the bounds of, and how many entities use each.
-    used: BTreeMap<String, usize>,
-    /// The entities whose model collides as its own geometry, with the asset of each, in id
-    /// order: one entry per entity, as several entities on one asset are several entries.
-    meshed: Vec<(EntityId, String)>,
-    /// The entities whose model collides as the hulls of its asset, with the asset of each
-    /// and the mesh the collider names (all of them when `None`), in id order.
-    hulled: Vec<(EntityId, String, Option<String>)>,
-    /// The entities whose model collides as the convex parts of its asset, with the asset of
-    /// each and the settings its collider names, in id order.
-    decomposed: Vec<(EntityId, String, Decompose)>,
-    /// The entities whose model says `auto`, with the asset of each, in id order: what the
-    /// file of that asset declares as its collider moves them.
-    auto: Vec<(EntityId, String)>,
-    /// The entities whose model collides as the triangles of its asset, with the asset of
-    /// each, in id order: what the host handed over as its meshes moves them.
-    triangled: Vec<(EntityId, String)>,
-    /// The hash of it all, taken again whenever the text or the assets change.
-    hash: u64,
+    /// Which entities use which colliding asset.
+    assets: Arc<Assets>,
+    /// The hash of it all, taken when it is asked for the first time after the text or the
+    /// assets changed: a take-over does not read the text for it, and several take-overs
+    /// between two hashes read it once.
+    hash: OnceLock<u64>,
 }
 
 impl Still {
@@ -232,37 +255,16 @@ impl Still {
     pub(crate) fn of(world: &World) -> Result<Still, SimError> {
         let text = Text::of_without_wetness(world, &at_rest)
             .map_err(|e| SimError::World(e.to_string()))?;
-        let mut used = BTreeMap::new();
-        let mut meshed = Vec::new();
-        let mut hulled = Vec::new();
-        let mut decomposed = Vec::new();
-        let mut auto = Vec::new();
-        let mut triangled = Vec::new();
+        let mut assets = Assets::default();
         for entity in world.entities() {
-            enter(
-                world,
-                &mut used,
-                &mut meshed,
-                &mut hulled,
-                &mut decomposed,
-                &mut auto,
-                &mut triangled,
-                entity,
-            );
+            enter(world, &mut assets, entity);
         }
-        let mut still = Still {
+        Ok(Still {
             text,
             made_for: world.clone(),
-            used,
-            meshed,
-            hulled,
-            decomposed,
-            auto,
-            triangled,
-            hash: 0,
-        };
-        still.hash = still.hashed(world);
-        Ok(still)
+            assets: Arc::new(assets),
+            hash: OnceLock::new(),
+        })
     }
 
     /// Brings it from the world it is as to `world`: the change between the two is listed
@@ -285,34 +287,17 @@ impl Still {
             return Ok(());
         }
         for id in changes.touched() {
-            // Out as it was, in as it is.
-            if let Some(old) = self.made_for.entity(id) {
-                leave(
-                    &self.made_for,
-                    &mut self.used,
-                    &mut self.meshed,
-                    &mut self.hulled,
-                    &mut self.decomposed,
-                    &mut self.auto,
-                    &mut self.triangled,
-                    old,
-                );
+            // Out as it was, in as it is: an entity without a model enters nothing, and
+            // leaves the assets the copies of the simulation share alone.
+            if let Some(old) = self.made_for.entity(id).filter(|e| e.model().is_some()) {
+                leave(&self.made_for, Arc::make_mut(&mut self.assets), old);
             }
-            if let Some(now) = world.entity(id) {
-                enter(
-                    world,
-                    &mut self.used,
-                    &mut self.meshed,
-                    &mut self.hulled,
-                    &mut self.decomposed,
-                    &mut self.auto,
-                    &mut self.triangled,
-                    now,
-                );
+            if let Some(now) = world.entity(id).filter(|e| e.model().is_some()) {
+                enter(world, Arc::make_mut(&mut self.assets), now);
             }
         }
         self.made_for = world.clone();
-        self.hash = self.hashed(world);
+        self.hash = OnceLock::new();
         Ok(())
     }
 
@@ -332,15 +317,19 @@ impl Still {
     /// own geometry, of the hulls, of the triangles and of the convex parts, each written
     /// only when there are any, so a world without models hashes as before.
     pub(crate) fn hash(&self) -> u64 {
-        self.hash
+        *self.hash.get_or_init(|| self.hashed())
     }
 
-    fn hashed(&self, world: &World) -> u64 {
+    fn hashed(&self) -> u64 {
+        let world = &self.made_for;
         let mut hasher = StateHasher::new();
         // The text as one string: its length, then its bytes.
         hasher.write_u64(self.text.len() as u64);
-        hasher.write_bytes(self.text.as_str().as_bytes());
+        self.text
+            .for_each_chunk(|part| hasher.write_bytes(part.as_bytes()));
+        BYTES_HASHED.with(|bytes| bytes.set(bytes.get().saturating_add(self.text.len() as u64)));
         let bounded: Vec<(&str, &gamecraft_world::ModelBounds)> = self
+            .assets
             .used
             .keys()
             .filter_map(|asset| world.model_bounds(asset).map(|b| (asset.as_str(), b)))
@@ -355,6 +344,7 @@ impl Still {
             }
         }
         let meshed: Vec<(&str, &[gamecraft_world::ModelBox])> = self
+            .assets
             .meshed
             .iter()
             .filter_map(|(_, asset)| world.model_parts(asset).map(|p| (asset.as_str(), p)))
@@ -373,6 +363,7 @@ impl Still {
         // What those parts are made of: written only when a part names a material, so a world
         // whose models say none hashes as it did before materials.
         let made: Vec<(&str, &[Option<String>])> = self
+            .assets
             .meshed
             .iter()
             .filter_map(|(_, asset)| {
@@ -400,6 +391,7 @@ impl Still {
         // written only when an asset has any, so a world whose host handed none over hashes
         // as it did before.
         let hulls: Vec<(&str, Option<&str>, Vec<&gamecraft_world::ModelHull>)> = self
+            .assets
             .hulled
             .iter()
             .filter_map(|(_, asset, from)| {
@@ -441,6 +433,7 @@ impl Still {
         // The triangles the `trimesh` colliders meet: written only when the host handed
         // any over, so a world without them hashes as it did before.
         let triangled: Vec<(&str, &[gamecraft_world::ModelMesh])> = self
+            .assets
             .triangled
             .iter()
             .filter_map(|(_, asset)| {
@@ -475,6 +468,7 @@ impl Still {
         // model names: written only when an asset has parts, so a world without them, or
         // one whose models wait for theirs (and collide as their boxes), hashes as before.
         let decomposed: Vec<(&str, (u32, u32), &[gamecraft_world::ModelHull])> = self
+            .assets
             .decomposed
             .iter()
             .filter_map(|(_, asset, settings)| {
@@ -513,6 +507,7 @@ impl Still {
             }
         }
         let defaults: Vec<(&str, &str)> = self
+            .assets
             .auto
             .iter()
             .filter_map(|(_, asset)| {

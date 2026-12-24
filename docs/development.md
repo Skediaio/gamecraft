@@ -151,6 +151,12 @@ pictures is made with `WorldRenderer::new_for_stills` (the picture tests and the
 line's `serve`), and a test that needs a pose, not pixels, reads it after
 `WorldRenderer::advance`. Until VisionCraft keeps a still's pipelines, every `view.render` of
 a window's renderer still pays that compile.
+A renderer that draws live frames at a quality is made with `WorldRenderer::new_live`, as
+`GameView::new` does: `new` followed by `set_quality` compiles every pipeline of the scene
+twice, for a live frame uses the full shaders and `new` makes the fast ones
+(`docs/decisions.md`, 2026-12-23). What a renderer costs then is its one set of pipelines, on
+the calling thread: the software driver translates and optimises the shader again for every
+pipeline, so a test binary with many renderers uses one core however many the machine has.
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
 `gamecraft-engine`'s `window_cost.rs` (a window tick, by walks of the world) and `tick_walks.rs`

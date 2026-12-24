@@ -56,8 +56,9 @@ pub struct RingMount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ring_axis: Option<[f64; 3]>,
     /// What it fires, a launcher as every other is (`docs/design/ballistics.md`): its rate,
-    /// its magazine, its reloads, its zero, its rounds. Its `recoil`, `parts`, `ejects` and
-    /// `drops` are not read for a mount: the cradle takes the kick, and nothing is thrown.
+    /// its magazine, its reloads, its zero, its rounds. Its `recoil`, `rest`, `parts`,
+    /// `ejects` and `drops` are not read for a mount: the cradle takes the kick, and nothing is
+    /// thrown.
     /// Required.
     pub launcher: Launcher,
     /// The sector the ring moves in, degrees `[from, to]` in the entity's own frame: `to`

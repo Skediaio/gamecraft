@@ -208,6 +208,9 @@ pub struct AnimationSummary {
     /// `weight_bearing_s`, [`GetUpInfo`]): `None` for a clip that is not named a get-up
     /// ([`get_up_clip`]).
     pub get_up: Option<GetUpInfo>,
+    /// When its left hand holds which part of a weapon the body reloads
+    /// (`extras.gamecraft.left_hand`, [`clip_hands_of`]); empty where the file says nothing.
+    pub left_hand: Vec<HandSpan>,
 }
 
 /// How a body lies when a get-up clip starts ([`get_up_clip`]): face down or on its side
@@ -1115,6 +1118,7 @@ where
                 looped: false,
                 blend_s: None,
                 get_up: None,
+                left_hand: Vec::new(),
             }
         })
         .collect()
@@ -1125,6 +1129,7 @@ where
 /// that name ([`clip_extras_of`]).
 pub fn mark_loops(animations: &mut [AnimationSummary], root: &serde_json::Value) {
     let said = clip_extras_of(root);
+    let (mut hands, _) = clip_hands_of(root);
     for a in animations {
         let of = said
             .iter()
@@ -1133,6 +1138,7 @@ pub fn mark_loops(animations: &mut [AnimationSummary], root: &serde_json::Value)
         a.looped = of.and_then(|said| said.looped).unwrap_or(false);
         a.blend_s = of.and_then(|said| said.blend_s);
         a.get_up = of.and_then(|said| GetUpInfo::of(&a.name, said.get_up));
+        a.left_hand = hands.remove(&a.name).unwrap_or_default();
     }
 }
 
@@ -1163,6 +1169,124 @@ pub fn clip_extras(json: &[u8]) -> Vec<(String, ClipExtras)> {
     serde_json::from_slice::<serde_json::Value>(json)
         .map(|root| clip_extras_of(&root))
         .unwrap_or_default()
+}
+
+/// Most spans of a clip's `left_hand` that are read ([`clip_hands_of`]).
+pub const MAX_HAND_SPANS: usize = 32;
+
+/// What the left hand of a body holds of the weapon it reloads, by the name a clip gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandOn {
+    /// The handguard, as while nothing is reloaded.
+    Handguard,
+    /// The magazine: it is where the hand is, or the hand where the weapon's clip has it.
+    Magazine,
+    /// The charging handle.
+    ChargingHandle,
+}
+
+impl HandOn {
+    /// Every one, in the order a message lists them.
+    pub const ALL: [HandOn; 3] = [HandOn::Handguard, HandOn::Magazine, HandOn::ChargingHandle];
+
+    /// Its name in a clip's extras.
+    pub fn name(self) -> &'static str {
+        match self {
+            HandOn::Handguard => "handguard",
+            HandOn::Magazine => "magazine",
+            HandOn::ChargingHandle => "charging_handle",
+        }
+    }
+}
+
+/// A stretch of a clip in which the left hand holds a part of the weapon
+/// (`extras.gamecraft.left_hand` of the clip; `docs/design/held-weapon.md`, *A reload the body
+/// plays*).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandSpan {
+    /// What it holds.
+    pub on: HandOn,
+    /// From when, seconds from the clip's start.
+    pub from_s: f64,
+    /// Until when, after `from_s`.
+    pub to_s: f64,
+}
+
+impl HandSpan {
+    /// The span as a clip's extras and `asset.list` have it.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({"on": self.on.name(), "from_s": self.from_s, "to_s": self.to_s})
+    }
+}
+
+/// The spans of a `left_hand` (a list of `{"on": "magazine", "from_s": 0.4, "to_s": 1.2}`), and
+/// a sentence for each that is not one, which is left out.
+pub fn hand_spans(value: &serde_json::Value) -> (Vec<HandSpan>, Vec<String>) {
+    let Some(list) = value.as_array() else {
+        let why = "`left_hand` is not a list of {on, from_s, to_s}".to_string();
+        return (Vec::new(), vec![why]);
+    };
+    let mut spans = Vec::new();
+    let mut said = Vec::new();
+    if list.len() > MAX_HAND_SPANS {
+        said.push(format!(
+            "`left_hand` has {} spans; at most {MAX_HAND_SPANS} are read",
+            list.len()
+        ));
+    }
+    for (i, span) in list.iter().take(MAX_HAND_SPANS).enumerate() {
+        let on = span
+            .get("on")
+            .and_then(|v| v.as_str())
+            .and_then(|on| HandOn::ALL.into_iter().find(|h| h.name() == on));
+        let time = |key: &str| moment(span.get(key));
+        match (on, time("from_s"), time("to_s")) {
+            (Some(on), Some(from_s), Some(to_s)) if to_s > from_s => {
+                spans.push(HandSpan { on, from_s, to_s });
+            }
+            _ => said.push(format!(
+                "`left_hand[{i}]` is not {{\"on\": {}, \"from_s\", \"to_s\"}} with seconds from 0 \
+                 and `to_s` after `from_s`",
+                HandOn::ALL
+                    .map(|h| format!("\"{}\"", h.name()))
+                    .join(" or ")
+            )),
+        }
+    }
+    (spans, said)
+}
+
+/// The spans each animation of a file declares (`extras.gamecraft.left_hand`,
+/// [`hand_spans`]), by the animation's name, the first of a name; and a sentence for what is
+/// not one. A clip that says nothing is not listed.
+pub fn clip_hands_of(
+    root: &serde_json::Value,
+) -> (
+    std::collections::BTreeMap<String, Vec<HandSpan>>,
+    Vec<String>,
+) {
+    let mut out = std::collections::BTreeMap::new();
+    let mut said = Vec::new();
+    let animations = root.get("animations").and_then(|a| a.as_array());
+    for a in animations
+        .into_iter()
+        .flatten()
+        .take(MAX_ANIMATION_SAMPLERS)
+    {
+        let Some(value) = a.pointer("/extras/gamecraft/left_hand") else {
+            continue;
+        };
+        let name = a.get("name").and_then(|n| n.as_str()).map_or("", str::trim);
+        let (spans, why) = hand_spans(value);
+        said.extend(
+            why.into_iter()
+                .map(|why| format!("clip `{name}`: extras.gamecraft: {why}; it is left out")),
+        );
+        if !spans.is_empty() {
+            out.entry(name.to_string()).or_insert(spans);
+        }
+    }
+    (out, said)
 }
 
 /// [`clip_extras`] of a file's JSON, already read.
@@ -1399,6 +1523,36 @@ mod tests {
             locomotion_graph(br#"{"extras": {"gamecraft": {"locomotion_graph": "x"}}}"#),
             None
         );
+    }
+
+    /// What a clip says its left hand holds is read by the clip's name, and what is no span is
+    /// said and left out.
+    #[test]
+    fn a_clip_says_when_its_left_hand_holds_what() {
+        let clip = |name: &str, spans: serde_json::Value| serde_json::json!({"name": name, "extras": {"gamecraft": {"left_hand": spans}}});
+        let root = serde_json::json!({"animations": [
+            clip("reload", serde_json::json!([
+                {"on": "magazine", "from_s": 0.4, "to_s": 1.1},
+                {"on": "magazine", "from_s": 1.1, "to_s": 0.4},
+                {"on": "bolt", "from_s": 0, "to_s": 1},
+            ])),
+            clip("reload", serde_json::json!([{"on": "handguard", "from_s": 0, "to_s": 1}])),
+            clip("odd", serde_json::json!("magazine")),
+            {"name": "walk"},
+        ]});
+        let (hands, said) = clip_hands_of(&root);
+        let span = HandSpan {
+            on: HandOn::Magazine,
+            from_s: 0.4,
+            to_s: 1.1,
+        };
+        assert_eq!(
+            hands.into_iter().collect::<Vec<_>>(),
+            [("reload".to_string(), vec![span])]
+        );
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(said[0].starts_with("clip `reload`: extras.gamecraft: `left_hand[1]` is not {"));
+        assert!(said[1].contains("`left_hand[2]`") && said[2].contains("clip `odd`"));
     }
 
     /// The get-up clips are named, trimmed as the readers give a clip's name.

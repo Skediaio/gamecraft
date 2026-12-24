@@ -300,8 +300,13 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 .unit("EV"),
             ],
             "{mime: \"image/png\", base64, width, height, shadow: {filter, radius_m} | null, \
-             exposure: stops, ...the renderer's info}, or with path \
-             {path, bytes, width, height, shadow, exposure, ...the renderer's info}",
+             exposure: stops, held?: {obstructed_m, drawn_back_m, raised_deg, lifted_m?} (first \
+             person, while a simulation runs: what keeps the held weapon out of the solid in \
+             front of the eye and off the ground, as in the window: how far its muzzle would go \
+             past its clearance into the solid, how far it is drawn back and turned up, and how \
+             far the ground under its muzzle lifts it; absent when nothing is in its way), \
+             ...the renderer's info}, or with path \
+             {path, bytes, width, height, shadow, exposure, held?, ...the renderer's info}",
             json!({"width": 320, "height": 180, "follow": {"entity": "Scout", "view": "third_person", "distance_m": 8}}),
         ),
         host_spec(
@@ -743,6 +748,23 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "{frames, since_reset, fps, frame_ms: {last, avg, max}, stages_ms: {tick, world, sync, \
              build, frame, pose, encode, wait, present}, work, work_max, size, scene, passes: \
              [{pass, calls, draws}], gpu_ms: [{pass, ms}]}",
+            json!({}),
+        ),
+        host_spec(
+            "menu.reload",
+            "Read Menus Again",
+            "Reads the menu files, their styles and the language files of the open packs again \
+             while the game runs (docs/design/ui.md, See what you write): the open menu is \
+             drawn from them at once, on the screen it showed when the new file still has it. A \
+             file that cannot be read leaves the last one that could be in its place, and the \
+             open menu shows the sentence that says why (ui.state's `file_problem`) until it \
+             can. A window does it by itself within half a second of a file being written. \
+             What was typed into a menu's fields is forgotten. The document does not change.",
+            vec![],
+            "{menus: [id], styles: [id], unread: [sentence], problems: [sentence]}; unread are \
+             the files that could not be read, problems all that is wrong with the menus, as \
+             menu.list says them; without an open pack there is nothing to read and all but the \
+             engine's problems are empty",
             json!({}),
         ),
         host_spec(
@@ -1706,6 +1728,9 @@ impl Host {
                 .session
                 .run(command, params)
                 .map_err(|e| e.to_string())?;
+            if command == "menu.check" {
+                self.check_menu_pictures(params, &mut out);
+            }
             // A command may change a variable a menu's `opens` reads (a script's `var.set`
             // ends the game): the menus a condition opens follow the world at once.
             self.session.sync_menus();
@@ -2022,6 +2047,8 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             "asset.credits" => self.asset_credits(),
             #[cfg(not(target_arch = "wasm32"))]
+            "menu.reload" => Ok(self.menu_reload()),
+            #[cfg(not(target_arch = "wasm32"))]
             "terrain.import" => self.terrain_import(p),
             #[cfg(not(target_arch = "wasm32"))]
             "geodata.import" => self.geodata_import(p),
@@ -2168,6 +2195,7 @@ impl Host {
             natural: self.session.current_ground().and_then(|g| g.natural),
             hidden: None,
             aiming: false,
+            playing: self.session.live().is_some(),
             aim_zoom: 1.0,
             focus: 0.0,
             held_view: false,
@@ -2187,6 +2215,7 @@ impl Host {
             downs: self.live_downs(),
             plays: self.live_plays(),
             bodies,
+            gaits: self.session.gaits(),
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),
             ruts: self.live_ruts(),
@@ -2340,6 +2369,7 @@ impl Host {
                                 down_alive: sim.downed(id).is_some_and(|downed| !downed.is_dead()),
                                 up_since_tick: sim.up_since_tick(id),
                                 carry: sim.carry(id),
+                                place: sim.seat_place(id),
                             },
                         ))
                     })
@@ -2356,6 +2386,10 @@ impl Host {
             .map(|sim| {
                 sim.carried_weapons()
                     .map(|(id, carried)| {
+                        // Hands that are on the vehicle hold no weapon: every slot is stowed.
+                        if sim.seat_place(id).is_some_and(|place| place.holds()) {
+                            return (id, crate::host::HandsState::EMPTY);
+                        }
                         (
                             id,
                             crate::host::HandsState {
@@ -2931,6 +2965,7 @@ impl Host {
             hidden,
             plays: self.live_plays(),
             aiming,
+            playing: self.session.live().is_some(),
             aim_zoom,
             reload,
             focus,
@@ -2946,6 +2981,7 @@ impl Host {
             // Through its eyes a lying body rests what it carries at the height of its sight.
             lying,
             bodies,
+            gaits: self.session.gaits(),
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),
             ruts: self.live_ruts(),
@@ -3550,8 +3586,9 @@ impl Host {
         self.assets.clear();
         self.sounds = None;
         self.provided.clear();
-        self.handed = None;
+        self.looks.forget();
         self.pack = None;
+        self.menu_files = None;
         self.clear_pack_controls();
         self.session.set_ambience(Vec::new());
         self.session.set_locale_tables(&[]);
@@ -3625,6 +3662,7 @@ impl Host {
         // the session. Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
+        let mut watched = None;
         let (pack_json, assets, pack_dir, sounds, locale, hud, menus, loading) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
@@ -3648,7 +3686,9 @@ impl Host {
                     hud,
                     menus,
                     loading,
+                    folders,
                 } = opened;
+                watched = Some(folders);
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
                 let count = catalog.len();
@@ -3685,8 +3725,11 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                // What is wrong with the pack's menu files: another menu is shown instead.
-                let menus = self.with_commands_checked(menus);
+                // What is wrong with the pack's menu files: another menu is shown instead, or
+                // a colour for an image it lacks.
+                let menus = self
+                    .with_commands_checked(menus)
+                    .with_assets(catalog.keys().cloned().collect());
                 if !menus.problems.is_empty()
                     && let Some(object) = described.as_object_mut()
                 {
@@ -3748,11 +3791,15 @@ impl Host {
         // of the pack the file found, as a project's; a file without a pack has the engine's.
         self.session.set_hud_catalog(hud);
         self.session.set_menus(menus);
+        self.menu_files = None;
+        if let Some(folders) = watched {
+            self.watch_menu_files(folders);
+        }
         self.session.set_loading_screens(loading);
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);
         self.provided.clear();
-        self.handed = None;
+        self.looks.forget();
         // A world without a pack forgets the pack layer; one with a pack keeps the layer its
         // pack just gave (before 2026-12-21 the *previous* pack was asked, so a host's first
         // file lost its keys and a file without a pack, opened after one with, kept them).

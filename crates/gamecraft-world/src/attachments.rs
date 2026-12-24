@@ -1115,18 +1115,21 @@ fn shown_below(prefix: &[String], list: &[Attachment], out: &mut Vec<Shown>) {
     }
 }
 
+/// Calls `visit` with the asset of every attachment of `list` (a model's, a weapon slot's) and
+/// of what is mounted on it, depth first, in the order the file lists them.
+pub fn visit_attached<'a>(list: &'a [Attachment], visit: &mut impl FnMut(&'a str)) {
+    for a in list {
+        visit(&a.asset);
+        visit_attached(&a.attachments, visit);
+    }
+}
+
 /// Calls `visit` with the asset of every attachment of `model`, depth first, in the order the
 /// file lists them (as [`shown`] gives them, without their paths): the models an entity shows
 /// besides its own. An asset mounted twice is visited twice; the model's own asset is not
 /// visited.
 pub fn visit_assets<'a>(model: &'a Model, visit: &mut impl FnMut(&'a str)) {
-    fn visit_below<'a>(list: &'a [Attachment], visit: &mut impl FnMut(&'a str)) {
-        for a in list {
-            visit(&a.asset);
-            visit_below(&a.attachments, visit);
-        }
-    }
-    visit_below(&model.attachments, visit);
+    visit_attached(&model.attachments, visit);
     // The gear a character wears is shown besides its own model too: each item's mesh and the
     // meshes of its variants.
     for worn in &model.wears {

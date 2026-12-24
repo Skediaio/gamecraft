@@ -30,7 +30,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Most bytes all the files of one project may hold together, unless the host's world-file
 /// cap ([`Access::max_world_bytes`]) is higher.
-const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
 /// The file that marks the `assets/` folder `project.export` wrote with `with_assets` beside a
 /// world file: opened, the file takes its models from that folder, as from a pack. A dot-file
 /// is no asset, so the licence gate does not see it; its presence is also what makes the
@@ -697,7 +697,7 @@ fn read_pack(
 
 /// The `menus/<id>.json` files of the pack (or of the folder an export wrote beside a world
 /// file) in `dir`: small text files, read with the rest. The layering parses them.
-fn read_menus(
+pub(crate) fn read_menus(
     dir: &Path,
     source: &mut PackSource,
     budget: &mut u64,
@@ -811,7 +811,7 @@ fn read_pack_rest(
 /// The `lang/<tag>.json` files of the pack (or of the folder an export wrote beside a world
 /// file) in `dir`: small text files, read with the rest; a file with another name there is not
 /// read. The layering parses them ([`gamecraft_project::locale::pack_tables`]).
-fn read_languages(
+pub(crate) fn read_languages(
     dir: &Path,
     source: &mut PackSource,
     budget: &mut u64,
@@ -1108,7 +1108,7 @@ fn entries(dir: &Path) -> Result<Vec<(String, bool)>, String> {
     Ok(out)
 }
 
-fn json_files(dir: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn json_files(dir: &Path) -> Result<Vec<String>, String> {
     Ok(entries(dir)?
         .into_iter()
         .filter(|(n, d)| !d && n.ends_with(".json") && !n.starts_with('.'))
@@ -1204,6 +1204,17 @@ pub(crate) struct PackAssets {
     /// The loading screens of the packs under the engine's own
     /// ([`gamecraft_engine::Session::set_loading_screens`]).
     pub loading: gamecraft_project::loading::Catalog,
+    /// The packs' folders, by id, in load order: whose menu files are read again
+    /// ([`Host::poll_menu_files`]).
+    pub folders: Vec<(String, PathBuf)>,
+}
+
+/// Each pack's id with its folder, in the order of `packs`.
+fn folders_of(packs: &BTreeMap<String, PackSource>) -> Vec<(String, PathBuf)> {
+    packs
+        .iter()
+        .map(|(id, source)| (id.clone(), PathBuf::from(&source.location)))
+        .collect()
 }
 
 /// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
@@ -1255,6 +1266,7 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
         hud: layered.hud,
         menus: layered.menus,
         loading: layered.loading,
+        folders: folders_of(&packs),
     })
 }
 
@@ -1310,6 +1322,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
         hud: layered.hud,
         menus: layered.menus,
         loading: layered.loading,
+        folders: folders_of(&packs),
     })
 }
 
@@ -1982,6 +1995,13 @@ impl Host {
         self.session.set_locale_tables(&project.locale_tables());
         let menus = self.with_commands_checked(project.menu_catalog());
         self.session.set_menus(menus);
+        self.watch_menu_files(
+            project
+                .packs()
+                .iter()
+                .map(|pack| (pack.manifest.id.clone(), PathBuf::from(&pack.location)))
+                .collect(),
+        );
         // A loading screen that cannot be read is kept as a sentence of the catalog, and
         // the engine's is shown: `view.loading` says it.
         self.session.set_loading_screens(project.loading_catalog());
@@ -2072,7 +2092,7 @@ impl Host {
         self.assets = assets;
         self.sounds = Some(sounds);
         self.provided.clear();
-        self.handed = None;
+        self.looks.forget();
         self.pack = Some(dir.clone());
         // A project opened round a view while the rest of its cells is unread makes no index:
         // the rows of the part would be rebuilt at once when the whole comes.
@@ -2636,12 +2656,14 @@ impl Host {
         // each menu as `menus/<id>.json`, with the text its file has in its pack, and the
         // manifest beside the file names the profiles and the one a window starts with. The
         // page fetches them, and a native host finds them through the pack the folder stands
-        // for. The images a profile names are copied with the models' files.
+        // for. The images a profile or a menu names are copied with the models' files.
         let interface = match with_assets {
             true => open.project.interface_files(),
             false => gamecraft_project::InterfaceFiles::default(),
         };
-        for image in open.project.hud_catalog().images() {
+        let hud_images = open.project.hud_catalog().images();
+        let menu_images = open.project.menu_catalog().images().into_keys();
+        for image in hud_images.into_iter().chain(menu_images) {
             if with_assets && let Some(asset) = self.assets.get(&image) {
                 pack_files.insert(
                     format!("{}/{image}", gamecraft_project::ASSETS_DIR),

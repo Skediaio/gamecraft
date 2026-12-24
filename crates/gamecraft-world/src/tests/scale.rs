@@ -203,7 +203,7 @@ fn prefabs() -> Vec<Prefab> {
 
 fn spawned() -> (World, [crate::EntityId; 5]) {
     let mut w = World::new("W", 1);
-    w.prefabs = prefabs();
+    w.prefabs = prefabs().into();
     let ids = w
         .spawn_prefab(
             "outer",

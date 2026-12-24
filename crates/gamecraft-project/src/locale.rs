@@ -951,6 +951,10 @@ pub struct LangFile {
     pub messages: BTreeMap<String, String>,
 }
 
+/// The key under which a language file gives the language's own name (`Nederlands (België)`),
+/// which a menu lists it by.
+pub const OWN_NAME_KEY: &str = "language.name";
+
 /// Whether `key` is a key as this engine reads one: 1 to [`MAX_KEY_CHARS`] ASCII letters,
 /// digits, `.`, `_`, `-`, `:` and `[`/`]`, not starting with a dot or a colon.
 pub fn is_key(key: &str) -> bool {
@@ -1228,6 +1232,20 @@ impl Catalog {
         out
     }
 
+    /// The message of `key` in the language `tag` as the layers give it: that of the last
+    /// layer that has the key in that language, which is what [`Catalog::table`] holds under
+    /// the key, found without making the table. A menu asks for every text it shows with
+    /// every frame, and a table of every layer's keys per text cost a paused briefing more
+    /// than the world behind it (2026-12-23).
+    fn message(&self, tag: &str, key: &str) -> Option<&str> {
+        let tag = canonical_tag(tag);
+        self.layers
+            .iter()
+            .rev()
+            .find_map(|layer| layer.get(&tag)?.get(key))
+            .map(String::as_str)
+    }
+
     /// The languages any layer has, canonical, sorted (`en` before `nl-BE`).
     pub fn languages(&self) -> Vec<String> {
         let mut out: BTreeSet<String> = BTreeSet::new();
@@ -1235,6 +1253,18 @@ impl Catalog {
             out.extend(layer.keys().cloned());
         }
         out.into_iter().collect()
+    }
+
+    /// Each language's own name for itself ([`OWN_NAME_KEY`]), by tag: never another
+    /// language's word for it, so one whose files give none is not there.
+    pub fn own_names(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (tag, table) in self.layers.iter().flatten() {
+            if let Some(name) = table.get(OWN_NAME_KEY) {
+                out.insert(tag.clone(), name.clone());
+            }
+        }
+        out
     }
 
     /// The key `key` for `lang`: the text and how it was found. A language no layer has, or
@@ -1248,8 +1278,8 @@ impl Catalog {
     ) -> (String, Fallback) {
         let tag = canonical_tag(lang);
         let try_table = |tag: &str| -> Option<String> {
-            let table = self.table(tag)?;
-            table.get(key).map(|text| format_str(text, tag, args))
+            self.message(tag, key)
+                .map(|text| format_str(text, tag, args))
         };
         if let Some(text) = try_table(&tag) {
             return (text, Fallback::Language);
@@ -1758,6 +1788,40 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    /// A text is found key by key through the layers, with no table of a language made for
+    /// it: for every language and every key the engine and two packs have, it is the very
+    /// message the layered table of that language holds.
+    #[test]
+    fn a_text_is_the_layered_tables_message_found_without_the_table() {
+        let mut catalog = Catalog::engine();
+        catalog.add_pack(BTreeMap::from([
+            ("en".to_string(), table(&[("pack.a", "one"), ("b", "two")])),
+            ("nl-BE".to_string(), table(&[("pack.a", "een")])),
+        ]));
+        catalog.add_pack(BTreeMap::from([
+            ("en".to_string(), table(&[("pack.a", "ONE")])),
+            ("fr".to_string(), table(&[("b", "deux")])),
+        ]));
+        let none = |_: &str| None;
+        let mut looked = 0;
+        for lang in catalog.languages() {
+            let layered = catalog.table(&lang).unwrap();
+            for (key, message) in &layered {
+                assert_eq!(catalog.message(&lang, key), Some(message.as_str()));
+                let (text, how) = catalog.text(&lang, key, &none);
+                assert_eq!(how, Fallback::Language, "{lang} {key}");
+                assert_eq!(text, format_str(message, &lang, &none), "{lang} {key}");
+                looked += 1;
+            }
+            assert_eq!(catalog.message(&lang, "no.such.key"), None);
+        }
+        assert!(looked > 100, "{looked} texts");
+        assert_eq!(catalog.message("tlh", "pack.a"), None);
+        // The tag as a file or a setting writes it is the canonical one's.
+        assert_eq!(catalog.message("NL-be", "pack.a"), Some("een"));
+        assert_eq!(catalog.message("en", "pack.a"), Some("ONE"));
     }
 
     #[test]

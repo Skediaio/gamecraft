@@ -65,9 +65,9 @@ fn the_graphs_there_are_are_listed() {
     assert_eq!(graphs.len(), 2, "{listed}");
     assert_eq!(graphs[0]["id"], "locomotion");
     assert_eq!(graphs[0]["pack"], Value::Null);
-    assert_eq!(graphs[0]["states"], 11);
-    assert_eq!(graphs[0]["transitions"], 13);
-    assert_eq!(graphs[0]["parameters"], 6);
+    assert_eq!(graphs[0]["states"], 12);
+    assert_eq!(graphs[0]["transitions"], 15);
+    assert_eq!(graphs[0]["parameters"], 7);
     assert_eq!(graphs[0]["behaviour"], false, "clips are not doings");
     assert!(graphs[0]["summary"].as_str().is_some_and(|t| !t.is_empty()));
     assert_eq!(graphs[1]["id"], "behaviour");
@@ -137,8 +137,8 @@ fn a_graph_is_its_document() {
     assert_eq!(machine["gamecraft_graph"], 1);
     assert_eq!(machine["start"], "idle");
     assert_eq!(machine["fade_s"], 0.2);
-    assert_eq!(machine["states"].as_array().unwrap().len(), 11);
-    assert_eq!(machine["transitions"].as_array().unwrap().len(), 13);
+    assert_eq!(machine["states"].as_array().unwrap().len(), 12);
+    assert_eq!(machine["transitions"].as_array().unwrap().len(), 15);
     let walk = machine["states"]
         .as_array()
         .unwrap()

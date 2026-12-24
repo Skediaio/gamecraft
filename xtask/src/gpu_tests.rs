@@ -112,6 +112,9 @@ const GPU: &[Gpu] = &[
     // made for stills, 182 syncs with the mannequin uploaded and eight stills of 960x540,
     // times the 1.7 of the hosted runners.
     gpu("gamecraft-render", "carry_picture", 215),
+    // Measured 2026-12-23 on the build server's software adapter: five tests with a renderer
+    // each, 337 s.
+    gpu("gamecraft-render", "case_model", 337),
     gpu("gamecraft-render", "clips", 60),
     gpu("gamecraft-render", "colliders", 105),
     // An estimate until its first gate reports: the compaction scene's ten passes through the
@@ -120,6 +123,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "compacted_track", 150),
     gpu("gamecraft-render", "decals", 195),
     gpu("gamecraft-render", "depth", 155),
+    // Counted until its first gate reports: two renderers made for stills (40 s), four syncs
+    // with models uploaded (32 s), five pictures of 1280x720 (10 s), and 30 s for the rest.
+    gpu("gamecraft-render", "crew", 112),
     // Counted until its first gate reports: two renderers made for stills (40 s), two syncs with
     // the mannequin uploaded (16 s), nine pictures of 960x540 (9 s), and 30 s for the rest.
     gpu("gamecraft-render", "down_pose", 96),
@@ -194,9 +200,9 @@ const GPU: &[Gpu] = &[
     // A bowl of 400 x 400 twice, from above: about 20 s on a software adapter (2026-12-20).
     gpu("gamecraft-render", "shoreline", 20),
     gpu("gamecraft-render", "shadow_in_the_air", 55),
-    // Five pictures of 640x480 over a 400 m site and two whole builds of it: an estimate at
-    // the others'.
-    gpu("gamecraft-render", "soil_chunks", 120),
+    // Seven pictures of 640x480 over a 400 m site and four whole builds of it: 722 s measured
+    // on a software adapter, the file's tests one at a time (2026-12-22).
+    gpu("gamecraft-render", "soil_chunks", 722),
     // Six pictures of 640x480 over the same site and two whole builds of it, in four
     // renderers: counted as `soil_chunks`' (a sync without models, a picture, a whole build of
     // a site with three prisms, 30 s a binary): an estimate until its first gate reports.
@@ -214,6 +220,12 @@ const GPU: &[Gpu] = &[
     // Four pictures of 320x180 and five whole builds of two boxes, a wall and a chimney, half
     // of them with cells streamed: 254 s measured the same way (2026-12-22).
     gpu("gamecraft-render", "body_shapes", 254),
+    // An estimate until its first gate reports: three renderers made for stills, a town of
+    // 400 houses built once and 300 syncs of it without a picture, then twenty-two pictures of
+    // 480x270 and eleven whole builds of a yard, the last four with cells streamed.
+    gpu("gamecraft-render", "body_models", 600),
+    // A measurement: its one test is ignored.
+    gpu("gamecraft-render", "moving_models_bench", 0),
     // Two machines of Spoilbank on flat earth, 25 live frames of 320x180: moving, asleep and
     // woken (2026-12-22).
     gpu("gamecraft-render", "body_rest", 1046),
@@ -252,6 +264,9 @@ const GPU: &[Gpu] = &[
     // its bed cut, and the deeper one): the weight counts two of them, an estimate at the
     // others'.
     gpu("gamecraft-render", "water", 110),
+    // Sixty poses of two weapons in both persons and the stills of three stances: an estimate
+    // at `weapon_states`; its first gate replaces it with what it reports.
+    gpu("gamecraft-render", "reload_anim", 445),
     gpu("gamecraft-render", "weapon_states", 445),
     gpu("gamecraft-render", "wheels", 115),
     // Thirteen small pictures, two of them with a 70 x 70 map: an estimate; its first gate

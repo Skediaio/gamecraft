@@ -10,7 +10,8 @@ use gamecraft_project::streaming::StreamingSettings;
 use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{Build, BuildTimings};
 use gamecraft_render::{
-    CameraView, FarLevelFiles, Quality, RenderError, ShadowFilter, StreamingReport, WorldRenderer,
+    CameraView, FarLevelFiles, LiveTuning, Quality, RenderError, ShadowFilter, StreamingReport,
+    WorldRenderer,
 };
 use gamecraft_world::EntityId;
 use std::collections::BTreeMap;
@@ -140,6 +141,13 @@ pub struct GameView {
 }
 
 impl GameView {
+    /// The effects of the live frames from now on, and what the player's settings lay over
+    /// them.
+    pub fn set_live(&mut self, quality: Quality, tuning: LiveTuning) {
+        self.renderer.set_quality(quality);
+        self.renderer.set_live_tuning(tuning);
+    }
+
     /// A view on `device` with live frames of `quality` and, over the quality's own, the sun's
     /// shadow filter `shadow_filter` (`None`: the quality's), `width` x `height` pixels.
     /// Compiles the renderer's pipelines, so this takes a moment.
@@ -152,9 +160,9 @@ impl GameView {
     ) -> GameView {
         #[cfg(not(target_arch = "wasm32"))]
         let stills_on = (device.clone(), queue.clone());
-        let mut renderer = WorldRenderer::new(device, queue);
-        renderer.set_quality(quality);
-        renderer.set_shadow_filter(shadow_filter);
+        // Made for the live quality: made for another shading and told the quality after,
+        // the renderer compiled every pipeline of the scene twice (`WorldRenderer::new_live`).
+        let mut renderer = WorldRenderer::new_live(device, queue, quality, shadow_filter);
         renderer.resize(width, height);
         GameView {
             renderer,
@@ -183,6 +191,13 @@ impl GameView {
             menu_loads: 0,
             given_up: None,
         }
+    }
+
+    /// How many times the scene's pipelines were compiled since the view was made
+    /// (`WorldRenderer::pipeline_builds`): 1 for a view that kept its quality's shaders. A
+    /// count for tests and measurements.
+    pub fn pipeline_builds(&self) -> u32 {
+        self.renderer.pipeline_builds()
     }
 
     /// The renderer, for what a frame of loading asks of it ([`crate::loading`]).
@@ -623,6 +638,10 @@ impl GameView {
             .set_hands(game.session().live().map_or_else(Default::default, |sim| {
                 sim.carried_weapons()
                     .map(|(id, carried)| {
+                        // Hands that are on the vehicle hold no weapon: every slot is stowed.
+                        if sim.seat_place(id).is_some_and(|place| place.holds()) {
+                            return (id, gamecraft_render::held::Hands::EMPTY);
+                        }
                         (
                             id,
                             gamecraft_render::held::Hands {
@@ -758,8 +777,13 @@ impl GameView {
             .set_debug_shapes(game.session().debug_shapes());
         // What the launchers did in the steps: clips, kicks and flashes, on the clock drawn with.
         for shot in game.take_shots() {
-            self.renderer
-                .shot(shot.entity, shot.kind, shot.at_s, shot.point, shot.cycle);
+            if shot.mount {
+                self.renderer
+                    .mount_shot(shot.entity, shot.kind, shot.at_s, shot.point, shot.cycle);
+            } else {
+                self.renderer
+                    .shot(shot.entity, shot.kind, shot.at_s, shot.point, shot.cycle);
+            }
         }
         self.renderer
             .set_crosshair(game.first_person_view() && game.player().is_some() && game.crosshair());

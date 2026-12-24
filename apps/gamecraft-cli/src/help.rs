@@ -270,6 +270,7 @@ Usage: gamecraft-cli join ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]
                        [--walk YAW | --plan FILE]
        gamecraft-cli join ws://RELAY:PORT/ --file FILE --peers N --seat S [--pack DIR]
                        [--name NAME] [--ticks N] [--settle N] [--pace N] [--walk YAW | --script FILE]
+                       [--log FILE]
 
 A headless client of a server started with `serve --net`: it opens the same world file (the
 server refuses another world or another engine build, saying so), takes a seat, plays for
@@ -314,7 +315,11 @@ Options:
   --script FILE    Of a peer: the records it gives its characters, a JSON list of
                    {\"tick\": T, \"input\": {...sim.input's parameters...}}: each is given with
                    sim.input before the tick T is stepped, the same on every peer that plays
-                   the world alone (the oracle of docs/design/rollback.md)";
+                   the world alone (the oracle of docs/design/rollback.md)
+  --log FILE       Of a peer: write the records the session's confirmed ticks stepped on, of
+                   every peer, a JSON list of {\"tick\": T, \"records\": [{\"entity\": ID,
+                   \"input\": {...}}]} with a tick for each change: what was really played,
+                   the empty records of a peer that fell behind included";
 
 pub const MCP: &str = "\
 Usage: gamecraft-cli mcp [--automation-read-root DIR] [--automation-write-root DIR]

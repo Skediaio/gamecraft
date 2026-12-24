@@ -120,6 +120,36 @@ A language none of the files has falls back to `en` for every key.
 | `palette` | `default`, `deuteranopia`, `protanopia`, `tritanopia`, `high_contrast` | `ui.setting`, the pause menu, `--palette`, `?palette=` |
 | `reduce_motion` | on or off: a shot does not kick the camera for effect (the simulation's aim is unchanged) | `ui.setting`, the pause menu, `--reduce-motion`, `?reduce_motion=` |
 
+And since 2026-12-23 those of the view, the mouse and the picture, by `ui.setting` and by a menu's
+`choice` and `slider` (`ui.md`, *The player's settings in a menu*); null is the default:
+
+| Setting | Values | What it does |
+|---|---|---|
+| `fov` | 30 to 120 degrees, by 1; the world's | The vertical field of view of a player's view, unless the world's camera has its own (`--fov`, `?fov=`) |
+| `view` | `first`, `third`; the world's | The person, unless the world decides it (`--view`); the key that switches the view does not change it |
+| `mouse_sensitivity` | 0.1 to 5, by 0.05; 1 | Times the mouse's way |
+| `aim_sensitivity`, `optic_sensitivity` | 0.1 to 2, by 0.05; 1 | Times it again while aiming, or while aiming through what magnifies, as far as the weapon is at the eye |
+| `invert_look` | on, off; off | Up is down, for the mouse and the pads (`--invert-look` is the pads' alone) |
+| `window_mode` | `windowed`, `borderless`, `fullscreen` | How the window lies on the display |
+| `resolution` | `"1920x1080"`; as the display | The window's size, or the display mode's in full screen |
+| `vsync` | on, off; on | A frame waits for the display |
+| `frame_limit` | `none`, 30, 60, 90, 120, 144, 165, 240; `none` | Frames a second at most |
+| `render_scale` | 0.5 to 1, by 0.05; the quality's | The share of the window's size the frames are drawn at |
+| `quality` | `low`, `medium`, `high`; medium | The effects (`--quality`, `?quality=`) |
+| `shadows` | `low`, `medium`, `high`; the quality's | The sun's shadow maps: 2 of 1024, 3 of 2048, 4 of 2048 with a soft filter |
+| `plants` | `low`, `medium`, `high` | Kept, and said to be fixed by a window: the renderer has one detail for plants and things alike (`roadmap.md`) |
+| `draw_distance` | 0.5 to 2, by 0.1; 1 | Times every distance of detail |
+
+They touch nothing the simulation reads. The mouse's settings change the way of the mouse before
+the input record is made of it, so a replay needs no setting; pictures (`view.render`) are drawn
+without them. A flag or a page's address lies over the kept setting for the run and is not kept;
+changing the setting takes it away. What a host cannot change (a page: `window_mode`,
+`resolution`, `vsync`, `frame_limit`) it says to the session (`Session::set_host_settings`), and
+`ui.setting` refuses it with the reason.
+
+Each language file names itself (`language.name`: English, Nederlands (België)); the menu's
+list of languages shows those names, and a language without one its tag.
+
 The file a host keeps is `gamecraft/settings.json` in the config folder, version 1, every
 setting optional (left out is the default), the defaults removing the file:
 

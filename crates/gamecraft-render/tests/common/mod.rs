@@ -15,6 +15,7 @@
     clippy::indexing_slicing
 )]
 
+pub mod boxes;
 pub mod first_person;
 pub mod gear;
 pub mod glb;
@@ -627,6 +628,75 @@ pub fn run() -> Clip {
             dir_deg: 0.0,
         },
     )
+}
+
+/// The speed [`sprint`] was made for, metres per second, and its cycle, seconds.
+pub const SPRINT_SPEED: f32 = 5.5;
+pub const SPRINT_PERIOD: f32 = 0.56;
+/// How much of the cycle each foot of [`sprint`] is on the ground.
+pub const SPRINT_DUTY: f32 = 0.2;
+
+/// `sprint`: a run made from where the feet are, so that its foot is truly planted: for
+/// [`SPRINT_DUTY`] of the cycle the ankle goes straight back at [`SPRINT_SPEED`] at its rest
+/// height, and it swings forward in an arc between. In between the body flies.
+pub fn sprint() -> Clip {
+    let base = rest();
+    let space = rig().rest_space();
+    let at = |node: usize| space[node].transform_point3(Vec3::ZERO);
+    let ankle_y = at(FOOT_L).y;
+    let (thigh_m, shin_m) = (
+        (at(SHIN_L) - at(THIGH_L)).length(),
+        (at(FOOT_L) - at(SHIN_L)).length(),
+    );
+    const DROP_M: f32 = 0.09;
+    let hip_y = at(THIGH_L).y - DROP_M;
+    let step_m = SPRINT_SPEED * SPRINT_PERIOD * SPRINT_DUTY;
+    cycle("sprint", SPRINT_PERIOD, 40, |phase| {
+        let mut locals = base.clone();
+        locals[HIPS].translation[1] -= DROP_M;
+        for (thigh, shin, foot, shoulder, offset) in [
+            (THIGH_L, SHIN_L, FOOT_L, SHOULDER_L, 0.0),
+            (THIGH_R, SHIN_R, FOOT_R, SHOULDER_R, 0.5),
+        ] {
+            let p = (phase + offset).rem_euclid(1.0);
+            // The ankle: how far ahead of the hip, and how high over its rest.
+            let (ahead, up) = if p < SPRINT_DUTY {
+                (step_m * (0.5 - p / SPRINT_DUTY), 0.0)
+            } else {
+                let q = (p - SPRINT_DUTY) / (1.0 - SPRINT_DUTY);
+                (
+                    -0.5 * step_m * (PI * q).pcos(),
+                    0.42 * (PI * q).psin() * (1.0 - 0.45 * q),
+                )
+            };
+            let down = hip_y - ankle_y - up;
+            let reach = (ahead * ahead + down * down)
+                .sqrt()
+                .min((thigh_m + shin_m) * 0.9999);
+            // Two bones: the knee ahead of the line from the hip to the ankle.
+            let line = ahead.patan2(down);
+            let at_hip = ((thigh_m * thigh_m + reach * reach - shin_m * shin_m)
+                / (2.0 * thigh_m * reach))
+                .clamp(-1.0, 1.0)
+                .pacos();
+            let at_knee = ((thigh_m * thigh_m + shin_m * shin_m - reach * reach)
+                / (2.0 * thigh_m * shin_m))
+                .clamp(-1.0, 1.0)
+                .pacos();
+            let thigh_turn = line + at_hip;
+            let shin_turn = -(PI - at_knee);
+            let swing = (p * TAU).pcos();
+            for (node, turn) in [
+                (thigh, thigh_turn),
+                (shin, shin_turn),
+                (foot, -(thigh_turn + shin_turn)),
+                (shoulder, -0.8 * swing),
+            ] {
+                add_turn(&mut locals, node, Quat::from_rotation_x(turn));
+            }
+        }
+        locals
+    })
 }
 
 /// `crouch_idle`: the crouched stance, breathing.

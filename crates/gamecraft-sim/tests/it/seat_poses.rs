@@ -14,8 +14,8 @@
 )]
 
 use crate::common;
-use gamecraft_math::{DQuat, DVec3};
-use gamecraft_sim::{SeatPose, Sim};
+use gamecraft_math::{DQuat, DVec3, Portable};
+use gamecraft_sim::{EventKind, Input, Met, SeatPose, Sim, VehicleInput};
 use gamecraft_world::{
     Body, Character, Component, EntityDraft, EntityId, Launcher, Seat, Shape, ShapeKind, Vehicle,
     Wheel, seated_eye_rise,
@@ -229,4 +229,182 @@ fn a_seat_with_neither_is_posed_and_shot_from_as_it_always_was() {
     );
     // On foot, nothing.
     assert_eq!(sim.seat_pose(EntityId(999)), None);
+}
+
+/// The scene again with a changed document, everyone back on foot beside the car.
+fn again(
+    change: impl FnOnce(&mut gamecraft_world::World, EntityId),
+) -> (Sim, EntityId, [EntityId; 3]) {
+    let (sim, car, ids) = scene();
+    let mut world = sim.world().clone();
+    for (id, at) in ids.into_iter().zip([
+        [-1.6, GROUND, 99.5],
+        [1.6, GROUND, 100.6],
+        [1.6, GROUND, 99.5],
+    ]) {
+        world.entity_mut(id).unwrap().position = at;
+    }
+    change(&mut world, car);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(5);
+    (sim, car, ids)
+}
+
+/// What the simulation hits of the one in a standing seat is the body the picture draws: a
+/// standing capsule over the seat's floor. Over the car's box a ray and a round strike the
+/// gunner, as high as its head; under the box's top they strike the car, which hides its legs.
+#[test]
+fn a_standing_gunner_is_hit_as_it_stands_and_covered_by_the_vehicle_below() {
+    let everywhere = gamecraft_sim::Groups::EVERYWHERE;
+    let west = [-1.0, 0.0, 0.0];
+    let (sim, car, [_, ring, _]) = scene();
+    let base = sim.world().entity(ring).unwrap().position;
+    let (height, eye_height) = measures(&sim, ring);
+    // Straight at the gunner from its right, level, at that height over its floor.
+    let met = |over: f64| {
+        sim.raycast_moving(
+            [base[0] + 5.0, base[1] + over, base[2]],
+            west,
+            10.0,
+            everywhere,
+        )
+        .map(|hit| hit.met)
+    };
+    assert_eq!(met(0.3), Some(Met::Body(car)), "its legs are in the car");
+    for over in [0.9, eye_height, height - 0.05] {
+        assert_eq!(
+            met(over),
+            Some(Met::Character(ring)),
+            "{over} m over its floor"
+        );
+    }
+    assert_eq!(met(height + 0.05), None, "over its head");
+    // A round of one who stands on the ground beside the car, level from its eyes.
+    let mut shooter = EntityId(0);
+    let (mut sim, car, [_, ring, _]) = again(|world, _| {
+        shooter = world
+            .add_entity(EntityDraft {
+                name: "Shooter".into(),
+                position: [11.6, GROUND, 100.6],
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Launcher(rifle()),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    });
+    sim.enter(ring, car, Some("ring")).unwrap();
+    sim.step(1);
+    sim.take_events();
+    sim.fire(shooter, Some(90.0), Some(0.0)).unwrap();
+    sim.step(30);
+    let hit = sim.take_events().into_iter().find_map(|e| match e.kind {
+        EventKind::Hit { target, point, .. } => Some((target, point)),
+        _ => None,
+    });
+    let (target, point) = hit.expect("the round struck something");
+    assert_eq!(target, Some(ring), "{point:?}");
+}
+
+/// The points for the hands follow the ring, the cradle and the steering wheel as the
+/// simulation turns them, in the occupant's own frame; and saying them changes no state.
+#[test]
+fn the_hands_follow_the_mount_and_the_steering_wheel() {
+    let hands = |json: serde_json::Value| Some(serde_json::from_value(json).unwrap());
+    let run = |said: bool| {
+        let (mut sim, car, [low, ring, _]) = again(|world, car| {
+            let v = world.entity_mut(car).unwrap().vehicle_mut().unwrap();
+            v.seats[0].role = "driver".into();
+            v.seats[1].mount = Some(
+                serde_json::from_value(serde_json::json!({
+                    "ring": "ring", "cradle": "cradle", "trunnion": [0.4, 1.3, 0.2],
+                    "muzzle": [0.4, 1.4, -0.8], "ring_axis": [0.4, 1.0, 0.6],
+                    "traverse_deg_s": 90.0, "launcher": {}
+                }))
+                .unwrap(),
+            );
+            if said {
+                v.seats[0].steering_wheel = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "at": [-0.4, 0.7, -0.9], "axis": [0, 0, 1]
+                    }))
+                    .unwrap(),
+                );
+                v.seats[0].hands = hands(serde_json::json!({
+                    "left": {"at": [-0.6, 0.7, -0.9], "on": "steering_wheel"}
+                }));
+                v.seats[1].hands = hands(serde_json::json!({
+                    "left": {"at": [0.3, 1.3, 0.4], "on": "ring"},
+                    "right": {"at": [0.4, 1.4, -0.8], "on": "cradle"}
+                }));
+                v.seats[1].clip = Some("ring_stand".into());
+            }
+        });
+        assert_eq!(sim.seat_place(low), None, "on foot");
+        sim.enter(low, car, Some("low")).unwrap();
+        sim.enter(ring, car, Some("ring")).unwrap();
+        let look = Input {
+            yaw_deg: 60.0,
+            pitch_deg: 20.0,
+            ..Input::default()
+        };
+        sim.set_input(ring, look).unwrap();
+        let steer = VehicleInput {
+            steer: 1.0,
+            ..VehicleInput::default()
+        };
+        sim.set_input(
+            low,
+            Input {
+                right: -1.0,
+                ..Input::default()
+            },
+        )
+        .unwrap();
+        sim.set_vehicle_input(car, steer).unwrap();
+        sim.step(90);
+        (sim, car, low, ring)
+    };
+    let (sim, car, low, ring) = run(true);
+    let to_world = |id: EntityId, p: [f64; 3]| {
+        let e = sim.world().entity(id).unwrap();
+        let q: DQuat = e.orientation().quaternion();
+        (DVec3::from_array(e.position) + q * DVec3::from_array(p)).to_array()
+    };
+    let state = sim.mount(car, 1).unwrap();
+    assert!(state.bearing_deg.abs() > 30.0, "{state:?}");
+    let place = sim.seat_place(ring).unwrap();
+    assert!(place.holds() && place.vehicle == car && place.index == 1);
+    let [left, right] = place.hands;
+    // A point where the muzzle is goes where the simulation has the muzzle.
+    close(
+        to_world(ring, right.unwrap()),
+        sim.mount_aim_of(ring).unwrap().muzzle,
+        1e-6,
+        "on the cradle",
+    );
+    // The gunner turns with the ring, so a point on the ring stays put before it.
+    close(left.unwrap(), [-0.1, 1.3, -0.2], 1e-3, "on the ring");
+    // The rim turns to the left with the wheels, as far as an arm goes.
+    let deg = sim.steering_wheel_deg(sim.seated(low).unwrap()).unwrap();
+    assert!(deg.abs() > 80.0, "{deg}");
+    let (sin, cos) = (75f64.to_radians() * deg.signum()).psin_cos();
+    let [left, right] = sim.seat_place(low).unwrap().hands;
+    assert_eq!(right, None);
+    close(
+        to_world(low, left.unwrap()),
+        on_car(&sim, car, [-0.4 - 0.2 * cos, 0.7 - 0.2 * sin, -0.9]),
+        1e-6,
+        "on the steering wheel",
+    );
+    // For the picture alone: every body stands where it stands without them.
+    let (mute, ..) = run(false);
+    for id in [car, low, ring] {
+        assert_eq!(
+            sim.world().entity(id).unwrap().position,
+            mute.world().entity(id).unwrap().position
+        );
+    }
+    assert_eq!(mute.seat_place(ring).unwrap().hands, [None, None]);
 }

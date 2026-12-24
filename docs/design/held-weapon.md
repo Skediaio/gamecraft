@@ -516,6 +516,24 @@ weapon raised against a wall), and it is the only thing the simulation hears of 
 a script or an agent that sends `aiming` itself still aims. The shot leaves from the bore as
 before, and the flash shows at the drawn muzzle.
 
+**A picture** (since 2026-12-23, the sandbox game's request 106). While a simulation runs,
+`view.render` through a character's eyes shows the weapon where the window's comes to rest:
+`gamecraft_render::obstruct::settled`, the same ray (`obstruct::solid_cast`) and the same rule
+as the window's frame (`ahead_of`, `kept_clear`), with no time constant, since a picture is
+one frame. It casts without the simulation's index and looks at every entity, for the same
+answer. A character that aims against a solid is shown at the hip, the field of view not
+narrowed, as the window lets the aim go; the simulation still hears `aiming` from a script
+that sends it, and its shots are as narrow. The answer says what was done:
+
+```json
+"held": {"obstructed_m": 0.55, "drawn_back_m": 0.275, "raised_deg": 52.1}
+```
+
+`obstructed_m` is how far the muzzle would have gone past its clearance into the solid,
+`drawn_back_m` and `raised_deg` what the weapon did about it, and `lifted_m` is there only
+where the ground under the muzzle lifted it. There is no `held` when nothing is in the way, in
+the third person, and while nothing plays: a document's picture holds the weapon as it is held.
+
 **Lying.** A body lying on the ground (up to the crouch: 1 from prone's highest notch down, 0
 from the crouch's lowest notch up, by share in between as the body goes down and comes up)
 rests its weapon at the height of its sight: the hip pose's height gives way to the sight's,
@@ -563,8 +581,9 @@ at the half, seats it (0.64) and goes back to the handguard; a weapon that ran e
 to the charging handle (0.76), pulls it (0.86) and lets it go (0.93). The magazine part moves
 with the hand while it is drawn, carried and seated (its node, the one `drops` names or
 `magazine`); the charging handle (the node `charging_handle`) moves back 0.10 m with the
-pull. The numbers are **estimates**, to be matched by looking at the picture
-(`tests/weapon_states.rs` writes five stills of a reload in each person).
+pull. Until 2026-12-23 neither was drawn moved for a file without clips, though `reload_offsets`
+said so; it now says what the picture shows. The numbers are **estimates**, to be matched by
+looking at the picture (`tests/weapon_states.rs` writes five stills of a reload in each person).
 
 **The sockets.** The support hand finds the well at `socket_magazine_well` and the handle at
 `socket_charging_handle` of the weapon's file, as the handguard is `socket_handguard`; a
@@ -576,6 +595,101 @@ reload is, fitted to the reload's time as a shot's clip is to its cycle (*Its cl
 window no longer starts the clip from the shot that began the reload, it follows the
 simulation's phase, so a picture at any tick shows the reload as it is. A file without a clip
 plays the sequence by hand.
+
+**What the weapon says instead** (2026-12-23): where its hands go and how they close (*Hands on a
+weapon*), and a clip of the body for the whole of it (*A reload the body plays*). A weapon that
+says neither is drawn as above.
+
+## Hands on a weapon
+
+A hand is on a weapon at a **socket of the weapon's file, which is the frame of the palm**: its
+place and its turning. `socket_grip_r` is the right hand's, `socket_handguard` the left's, as they
+were; two more, both optional, are the left palm's in a reload:
+
+| Socket | The left palm on | Without it |
+|---|---|---|
+| `socket_magazine_grip` | the magazine, as it sits in its well | 0.10 m under `socket_magazine_well`, in the engine's own turning |
+| `socket_handle_grip` | the charging handle, at its rest | on `socket_charging_handle`, in the engine's own turning |
+
+The frame goes with the part: down the well, to the pouch, back with the pull. The turning is as
+the handguard's: the hand's own `socket_hand_l` is laid on it.
+
+**The fingers** close as the socket's node says, per finger its three joints from the knuckle to
+the tip, in degrees from the hand's rest (-45 to 120):
+
+```json
+{"name": "socket_handguard", "extras": {"gamecraft": {"fingers": {
+  "thumb": [10, 15, 10], "index": [40, 50, 30], "middle": [45, 55, 30]}}}}
+```
+
+A finger left out closes as the engine closes it (55, 70 and 45 degrees, the thumb 15, 25 and
+20). Between two places of a reload the fingers go with the hand from the one's to the other's. A
+grip that is mounted on a weapon is not read for the hand yet: its socket would be the mount's,
+and the hold is the weapon's own.
+
+A weapon that says none of it is held as before, to the byte. `asset.list` lists what a model
+says under `held` (`fingers`, by socket), and a value that is broken is a sentence there and in
+`model.check`.
+
+## A reload the body plays
+
+A weapon names, in its `extras.gamecraft.hold`, **clips of the character's own model** for the
+reload:
+
+```json
+{"hold": {"reload_clip": "reload_rifle", "reload_empty_clip": "reload_rifle_empty"}}
+```
+
+`reload_empty_clip` is for a weapon that ran empty; without it `reload_clip` is for both. Both
+the names and the clips are the pack's; the engine has none.
+
+- **The phase is the simulation's** (`Sim::reload_of`): the clip is at the reload's own share of
+  its length, whatever the length is, and while it plays the weapon's own `reload` clip is at the
+  same share of its own. Two clips authored together, second for second, stay in step.
+- **The upper body takes it**: the joints under the hips but the legs, and of those the ones the
+  clip has channels for. The legs stand, walk and crouch under it, and a clip of the arms alone
+  leaves the spine and the look alone. The weapon is in the right hand and goes where the clip
+  takes that hand.
+- **When the left hand holds a part, the clip says**, in its `extras.gamecraft` or in its recipe
+  of a clip list (`mocap.md`), in seconds of the clip:
+
+  ```json
+  {"left_hand": [
+    {"on": "handguard", "from_s": 0, "to_s": 0.15},
+    {"on": "magazine", "from_s": 0.4, "to_s": 1.1},
+    {"on": "charging_handle", "from_s": 1.35, "to_s": 1.6}]}
+  ```
+
+  In a span the palm is put on that part (the arm solved with two bones, the elbow on the side the
+  clip has it), eased over 0.08 s of the clip on both sides; outside the spans the hand is where
+  the clip has it. **The magazine is in the hand**: a weapon whose own clip moves its magazine
+  leads, and the hand follows it; a weapon without a clip has its magazine and its charging handle
+  go with the hand (the handle straight back, at most 0.10 m). One node stands for the old
+  magazine and the new one: they change where nobody sees it, at the pouch.
+- **In over 0.2 s, out over 0.2 s**, from wherever it was: a reload that is broken off (another
+  slot drawn) blends out of the pose it had into the hold. The parts are back at once, as the
+  simulation has them.
+- **Both persons, and a still, have it at the same tick.** Through the eyes the weapon stays where
+  its view has it, tilted by the view's own reload, and the left palm is on the same place of the
+  weapon as from outside. While the clip fades the two may differ by the share that is faded.
+  A still has no frames before it: the last reloads of a body are among the notes of its ticks
+  (`GaitTrack::reloads`; `animation.md`, *The gait follows the tick*).
+- **Without it, today's reload** (*A visible reload*): a body whose model has no clip of that name
+  or whose clip moves nothing of the upper body, said once in the picture's problems, and a body
+  that lies, whose arms are the ground's.
+
+It is the picture's alone: nothing of it is in a document or a hash.
+
+`model.check {"path": "models/rifle.glb", "body": "characters/soldier.glb"}` checks the two
+together: a clip the body has not (with those it has), a joint of an arm or of a finger that the
+weapon closes, a part the clip takes that the weapon has no socket for. The answer has it under
+`reload`, and in `problems`.
+
+**Checked** (`tests/reload_anim.rs`): the left palm, from the palette the body was drawn with, is
+within a centimetre of its place on the weapon and turned as it at five phases, standing, walking
+and crouched, in both persons, for a weapon whose magazine goes with the hand and for one whose
+clip leads; the blend out, in frames and in a still; the body without the clip, to the bit. The
+test clips are made by `tools/characters/reload_clip.py`.
 
 ## Lowered on a toggle
 
@@ -897,8 +1011,9 @@ takes the launcher and model of the slot in the hands.
 - ~~A visible lean or pose of the arms: the weapon is placed by the eye, the look and (lying)
   the height of its sight, nothing else.~~ The body takes the pose of the weapon since
   2026-12-04 (*The body in the first person*). A lean of the torso with the look is not there.
-- `view.render` does not keep the weapon out of a wall: a picture has no solids index. The
-  window does.
+- ~~`view.render` does not keep the weapon out of a wall: a picture has no solids index. The
+  window does.~~ While a simulation runs it does, since 2026-12-23 (*Out of the walls and off
+  the ground*, *A picture*).
 - A pack's model whose muzzle is not known (no `muzzle` socket, no measured bounds) is not
   kept out of anything: the window casts to no reach.
   only.

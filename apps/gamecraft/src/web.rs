@@ -586,36 +586,25 @@ fn assets_base() -> Option<String> {
     })
 }
 
-/// Fetches the files of every model `world` shows, its attachments included (a `.gltf` with the
-/// files it refers to, and the textures of the pack's store a `.glb` or a `.gltf` refers to by
-/// `../textures/...`, each once) from [`assets_base`], through [`crate::assets::load`], which
-/// also measures each model and gives `world` their bounding boxes, collision parts and
-/// sockets, as a native host does from a project (so solid models collide in the browser too).
-/// A model that cannot be fetched or read is told on the console and left out: the renderer
-/// draws its stand-in.
-pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
-    let used: std::collections::BTreeSet<String> = world
-        .entities()
-        .flat_map(|e| {
-            let models = e.model().into_iter().flat_map(|m| {
-                std::iter::once(m.asset.clone()).chain(
-                    gamecraft_world::attachments::shown(m)
-                        .into_iter()
-                        .map(|a| a.asset.clone()),
-                )
-            });
-            let slots = e
-                .weapons()
-                .into_iter()
-                .flat_map(|w| w.slots.iter().filter_map(|s| s.model.clone()));
-            models.chain(slots)
-        })
-        .collect();
-    let Some(base) = assets_base().filter(|_| !used.is_empty()) else {
-        return Vec::new();
+/// Fetches the files `world` names ([`crate::late::Wanted::of_world`]: its models with
+/// attachments, gear, weapon slots and the cases of its rounds, its images, and its prefabs',
+/// placed or not) from [`assets_base`]: the models through [`crate::assets::load`], which also
+/// fetches the files each refers to (a `.gltf`'s, and the textures of the pack's store by
+/// `../textures/...`, each once), measures each model and gives `world` their bounding boxes,
+/// collision parts and sockets, as a native host does from a project (so solid models collide
+/// in the browser too). A file that cannot be fetched or read is told on the console and left
+/// out: the renderer draws its stand-in. Gives the files, and what fetches those that `world`
+/// comes to name while it plays ([`fetch_late`]): `None` for a page without assets.
+pub async fn load_assets(
+    world: &mut World,
+) -> (Vec<(String, Vec<u8>)>, Option<crate::late::LateFiles>) {
+    let Some(base) = assets_base() else {
+        return (Vec::new(), None);
     };
     let base = base.as_str();
-    let loaded = crate::assets::load(used, |path: String| async move {
+    let wanted = crate::late::Wanted::of_world(world);
+    let late = crate::late::LateFiles::new(wanted.paths());
+    let loaded = crate::assets::load(wanted.models, |path: String| async move {
         fetch_bytes(&format!("{base}{path}")).await
     })
     .await;
@@ -632,14 +621,18 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     world.set_model_nodes(loaded.nodes);
     world.set_model_clips(loaded.clips);
     let mut files = loaded.files;
-    // The images of the views of their own the attachments declare (an overlay, a compass
-    // card, a font), fetched beside the models and handed to the renderer the same way.
-    let images: std::collections::BTreeSet<String> = world
-        .entities()
-        .filter_map(|e| e.model())
-        .flat_map(|m| gamecraft_world::held_view::views_of(m))
-        .flat_map(|view| view.images().map(str::to_string))
-        .collect();
+    files.extend(load_images(wanted.images).await);
+    (files, Some(late))
+}
+
+/// Fetches `images` (paths inside `assets/`) from [`assets_base`], for the view
+/// ([`crate::Game::provide_assets`]): those of a bundled game's HUD and menus, and those a
+/// world names. One that cannot be fetched is told on the console and left out.
+pub async fn load_images(images: impl IntoIterator<Item = String>) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let Some(base) = assets_base() else {
+        return files;
+    };
     for image in images {
         match fetch_bytes(&format!("{base}{image}")).await {
             Ok(bytes) => files.push((image, bytes)),
@@ -647,6 +640,23 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
         }
     }
     files
+}
+
+/// Where the answers to the asks of a running page wait for its next frame, by ask.
+pub type Arrived = std::rc::Rc<std::cell::RefCell<Vec<(u64, crate::late::Fetched)>>>;
+
+/// Fetches what ask `number` of a running page wants, while its frames go on; what came is put
+/// in `arrived`.
+pub fn fetch_late(number: u64, wanted: crate::late::Wanted, arrived: Arrived) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let base = assets_base().unwrap_or_default();
+        let base = base.as_str();
+        let fetched = crate::late::fetch(wanted, |path: String| async move {
+            fetch_bytes(&format!("{base}{path}")).await
+        })
+        .await;
+        arrived.borrow_mut().push((number, fetched));
+    });
 }
 
 /// Fetches the fonts of the bundled game's interface ([`bundle_fonts`]) from beside the world

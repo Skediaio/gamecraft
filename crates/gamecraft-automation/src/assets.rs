@@ -32,12 +32,12 @@ use gamecraft_project::{
     ASSETS_DIR, AssetRecord, License, ModelSummary, PackAsset, Project, credits, inspect,
     record_path,
 };
-use gamecraft_world::attachments::visit_assets;
 use gamecraft_world::held::LENS_MAGNIFICATION_MIN;
 use gamecraft_world::held::Lens;
+use gamecraft_world::named::{Named, visit_named};
 use gamecraft_world::{
-    Component, Entity, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, ModelCollider,
-    ModelHulls, ModelMeshes, Socket, World, is_image_path, is_model_path,
+    Component, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, ModelCollider, ModelHulls,
+    ModelMeshes, Socket, World, is_image_path, is_model_path,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -425,7 +425,7 @@ pub(crate) fn clips(
 /// What a model declares for the first person, for `asset.list`: its hold and the centre of
 /// its lens, or null for each it does not declare.
 fn held_json(s: &ModelSummary) -> Value {
-    json!({
+    let mut out = json!({
         "hold": s.held.hold.map(|h| json!({
             "hip_m": h.hip_m,
             "hip_deg": h.hip_deg,
@@ -441,7 +441,36 @@ fn held_json(s: &ModelSummary) -> Value {
             .map(|focus| json!({"zoom": focus.zoom, "steady": focus.steady})),
         // What the lens is as a telescope, when it declares anything of the kind.
         "lens": s.held.lens.as_ref().map(lens_json),
-    })
+    });
+    // How hands hold it and what a body plays to reload it: only what the file says.
+    if let Some(out) = out.as_object_mut() {
+        if !s.held.fingers.is_empty() {
+            let fingers = |f: &gamecraft_world::held::Fingers| -> Value {
+                gamecraft_world::held::FINGER_NAMES
+                    .iter()
+                    .zip(f.deg)
+                    .filter_map(|(name, deg)| Some((name.to_string(), json!(deg?))))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into()
+            };
+            let by_socket: serde_json::Map<_, _> = s
+                .held
+                .fingers
+                .iter()
+                .map(|(socket, f)| (socket.clone(), fingers(f)))
+                .collect();
+            out.insert("fingers".into(), by_socket.into());
+        }
+        for (key, clip) in [
+            ("reload_clip", &s.held.reload_clip),
+            ("reload_empty_clip", &s.held.reload_empty_clip),
+        ] {
+            if let Some(clip) = clip {
+                out.insert(key.into(), json!(clip));
+            }
+        }
+    }
+    out
 }
 
 /// What a lens declares of itself as a telescope, for `asset.list`: only what it declares.
@@ -566,6 +595,13 @@ fn animations_json(s: &ModelSummary) -> Value {
                     if let (Some(get_up), Some(object)) = (a.get_up, row.as_object_mut()) {
                         object.insert("get_up".to_string(), get_up.to_json());
                     }
+                    // And a clip that reloads a weapon says when its hand holds which part.
+                    if !a.left_hand.is_empty()
+                        && let Some(object) = row.as_object_mut()
+                    {
+                        let spans = a.left_hand.iter().map(|span| span.to_json());
+                        object.insert("left_hand".to_string(), spans.collect());
+                    }
                     row
                 }
             })
@@ -676,76 +712,12 @@ pub(crate) fn layer_images(world: &World) -> BTreeMap<String, Vec<String>> {
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
     for e in world.entities() {
-        if let Some(sound) = e.vehicle().and_then(|v| v.sound.as_ref()) {
-            if let Some(engine) = &sound.engine {
-                for loop_ in &engine.loops {
-                    for file in loop_.on_load.iter().chain(loop_.off_load.iter()) {
-                        count_sound(&mut out, file, e.id);
-                    }
-                }
-                for file in [&engine.starter, &engine.shutdown, &engine.shift]
-                    .into_iter()
-                    .flatten()
-                {
-                    count_sound(&mut out, file, e.id);
-                }
+        visit_named(world, &e.components, &mut |file| {
+            // An item's icon is the inventory screen's, not shown by the entity.
+            if file.kind != Named::Icon {
+                count(&mut out, file.inside(), e.id);
             }
-            for tyre in &sound.tyres {
-                count_sound(&mut out, &tyre.file, e.id);
-            }
-        }
-        // The sound of a tool (its cut loops, its one-shots) and of an actuator (its loop,
-        // its strain layer, its end stop): `docs/design/sound.md`, *Tools and actuators*.
-        if let Some(sound) = e.tool().and_then(|t| t.sound.as_ref()) {
-            for file in sound.cut.iter().map(|cut| &cut.file).chain(
-                [&sound.dump, &sound.spill, &sound.scrape]
-                    .into_iter()
-                    .flatten()
-                    .map(|sample| &sample.file),
-            ) {
-                count_sound(&mut out, file, e.id);
-            }
-        }
-        if let Some(sound) = e.actuator_sound() {
-            for file in [&sound.flow, &sound.end_stop]
-                .into_iter()
-                .flatten()
-                .map(|sample| &sample.file)
-                .chain(sound.strain.iter().map(|strain| &strain.file))
-            {
-                count_sound(&mut out, file, e.id);
-            }
-        }
-        if let Some(m) = e.model() {
-            count(&mut out, &m.asset, e.id);
-            visit_assets(m, &mut |asset| count(&mut out, asset, e.id));
-            // The images of the views of its own its attachments declare.
-            for view in gamecraft_world::held_view::views_of(m) {
-                for image in view.images() {
-                    count(&mut out, image, e.id);
-                }
-            }
-            if let Some(weapons) = e.weapons() {
-                for slot in &weapons.slots {
-                    if let Some(asset) = &slot.model {
-                        count(&mut out, asset, e.id);
-                    }
-                }
-            }
-        }
-        if let Some(images) = e.road().and_then(|r| r.material.as_ref()) {
-            for image in images.images() {
-                count(&mut out, image, e.id);
-            }
-        }
-        if let Some(d) = e.decal() {
-            count(&mut out, &d.image, e.id);
-        }
-        for name in e.sprite().map(|s| &s.sheet).into_iter().chain(sheet_of(e)) {
-            if let Some(sheet) = world.sheet(name) {
-                count(&mut out, &sheet.image, e.id);
-            }
-        }
+        });
     }
     for image in layer_images(world).into_keys() {
         out.entry(image).or_default();
@@ -753,52 +725,19 @@ fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     out
 }
 
-/// A sound file a vehicle names (under `assets/`), counted for the entity: the catalog lists
-/// it by its path inside `assets/`.
-fn count_sound(out: &mut BTreeMap<String, Vec<EntityId>>, file: &str, id: EntityId) {
-    count(out, file.strip_prefix("assets/").unwrap_or(file), id);
-}
-
 /// Levels of prefabs inside prefabs whose assets are handed over.
 const PREFAB_ASSET_NESTING: usize = 4;
 
-/// What the components of a prefab (its own, a child's) show, into `out`.
+/// What the components of a prefab (its own, a child's) show, into `out`: all they name but
+/// the sounds, which a picture of it does not play.
 fn take(world: &World, components: &[Component], out: &mut BTreeSet<String>) {
-    for component in components {
-        match component {
-            Component::Model(m) => {
-                out.insert(m.asset.clone());
-                visit_assets(m, &mut |asset| {
-                    out.insert(asset.to_string());
-                });
-                for view in gamecraft_world::held_view::views_of(m) {
-                    for image in view.images() {
-                        out.insert(image.to_string());
-                    }
-                }
-            }
-            Component::Item(i) => {
-                if let Some(icon) = &i.icon {
-                    out.insert(icon.clone());
-                }
-            }
-            Component::Decal(d) => {
-                out.insert(d.image.clone());
-            }
-            Component::Sprite(s) => {
-                if let Some(sheet) = world.sheet(&s.sheet) {
-                    out.insert(sheet.image.clone());
-                }
-            }
-            Component::TileMap(t) => {
-                if let Some(sheet) = world.sheet(&t.sheet) {
-                    out.insert(sheet.image.clone());
-                }
-            }
-            _ => {}
+    visit_named(world, components, &mut |file| {
+        if file.kind != Named::Sound {
+            out.insert(file.path.to_string());
         }
-    }
+    });
 }
+
 fn assets_of_prefab(
     world: &World,
     id: &str,
@@ -833,29 +772,29 @@ pub fn prefab_assets_of(world: &World, prefab: &str) -> BTreeSet<String> {
     out
 }
 
+thread_local! {
+    /// Prefabs read for the assets they show on this thread ([`prefab_asset_reads`]).
+    static PREFAB_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many prefabs were read for the assets they show on this thread since it started
+/// (every prefab of a world, each time all of them are asked): a measure for tests that
+/// assert a frame costs what changed (AGENTS.md rule 18); it is not part of any state.
+pub fn prefab_asset_reads() -> u64 {
+    PREFAB_READS.with(std::cell::Cell::get)
+}
+
 /// The assets the world's prefabs show, placed or not ([`prefab_assets_of`] of every one). An
 /// instance shows them once it is placed; a picture of a prefab alone (`prefab.picture`) shows
 /// them before, so they are handed over like an entity's.
 pub(crate) fn prefab_assets(world: &World) -> BTreeSet<String> {
+    PREFAB_READS.with(|reads| reads.set(reads.get().saturating_add(world.prefabs.len() as u64)));
     let mut out = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for definition in &world.prefabs {
         assets_of_prefab(world, &definition.id, 0, &mut seen, &mut out);
     }
     out
-}
-
-/// The names of the sheets `e`'s sprite and tile map show.
-fn sheet_of(e: &Entity) -> impl Iterator<Item = &String> {
-    e.sprite()
-        .map(|s| &s.sheet)
-        .into_iter()
-        .chain(e.tile_map().map(|m| &m.sheet))
-}
-
-/// The images of those sheets, when the world defines them.
-fn sheet_images<'a>(world: &'a World, e: &'a Entity) -> impl Iterator<Item = &'a str> {
-    sheet_of(e).filter_map(|name| world.sheet(name).map(|sheet| sheet.image.as_str()))
 }
 
 /// The specs of this module.
@@ -993,7 +932,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              entity's use too, and so are the roads whose material, the decals and the sprites \
              and tile maps that name an \
              image), and the names of the terrain layers whose material names it \
-             (`used_by_layers`). An image (a road material's, a terrain layer's, a decal's, a \
+             (`used_by_layers`), and the files of the menus and their styles that draw it, open \
+             or not (`used_by_menus`). An image (a road material's, a terrain layer's, a decal's, a \
              sheet's) is an asset of its own: `kind` `image`. A font file of the interface (`.ttf`, `.otf`; `design/ui.md`, *Fonts*) is \
              `kind` `font`, with what `font` reads of it (its glyph count, the characters its \
              character map covers, its units per em and where its outlines come from) or, for \
@@ -1001,7 +941,7 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              refused when the project opened). The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
              models that refer to it, the roads that name it (`used_by_roads`) and the terrain \
-             layers that do (`used_by_layers`). And the assets the world refers to (its models, \
+             layers and the menus' files that do (`used_by_layers`, `used_by_menus`). And the assets the world refers to (its models, \
              its roads' and terrain layers' images and its decal and sheet images) that no pack \
              has; one that only a terrain layer names has no entities.",
             vec![],
@@ -1012,21 +952,23 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
               [names], hides: {socket: [names]}, covers: {socket: [names]}, held: {hold: {hip_m, \
               hip_deg, eye_relief_m, sight_m, focus_zoom, focus_steady} | null, lens_m: [x, y, z] | \
               null, lens_focus: {zoom, steady} | null, lens: {magnification?, field_of_view_deg?, \
-              reticle_image?, eyepiece_diameter_m?, eye_relief_m?} | null}, reticles: [{node, shape, \
+              reticle_image?, eyepiece_diameter_m?, eye_relief_m?} | null, fingers?: {socket: \
+              {finger: [deg, deg, deg]}}, reload_clip?, reload_empty_clip?}, reticles: [{node, shape, \
               radius_moa, color_srgb, brightness, aperture_m, position, axis, focus_zoom, \
               focus_steady, magnification?, field_of_view_deg?, reticle_image?, \
               eyepiece_diameter_m?, eye_relief_m?}], \
               skeleton: \
              {skins: [{name, joints, root, depth, refused: sentence | null}], joints, root, \
              depth, names: [names], influences, bind_is_rest, warnings: [sentences]} | null, \
-             animations: [{name, duration_s, channels, joints, loop, blend_s}], autoplay, \
+             animations: [{name, duration_s, channels, joints, loop, blend_s, left_hand?: [{on, \
+             from_s, to_s}]}], autoplay, \
              lods: \
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
              [sentences], problem, \
-             used_by, used_by_layers: [names]}], textures: [{path, \
+             used_by, used_by_layers: [names], used_by_menus: [files]}], textures: [{path, \
              pack, bytes, license, author, source_url, title, changes, used_by: [models], \
-             used_by_roads: [entities], used_by_layers: [names]}], \
+             used_by_roads: [entities], used_by_layers: [names], used_by_menus: [files]}], \
              missing: [{asset, entities}]}",
             json!({}),
         ),
@@ -1307,17 +1249,25 @@ impl Host {
     /// Nothing without an open project or a world file's pack.
     ///
     /// After the first hand-over only the entities that changed since the last one are
-    /// looked at, each for everything it shows: its own model and every attachment's on it,
-    /// at any depth ([`visit_assets`]). A model that only an attachment names is handed over
-    /// by nobody else, so one mounted, swapped or nested after a picture gets its file at the
-    /// next picture. (Found on showcase.8: the first walk of the world had the attachments'
-    /// models, the walk of the changed entities only the entities' own.)
+    /// looked at ([`gamecraft_world::named::Looks`]), each for everything it names
+    /// ([`gamecraft_world::named::visit_named`]), and all of them once when a sheet, a round
+    /// or a marking kind changed. A model that
+    /// only an attachment or a weapon slot names is handed over by nobody else, so one that
+    /// comes after a picture gets its file at the next picture. (Twice the look over what
+    /// changed knew less than the whole one: on showcase.8 it had not the attachments' models,
+    /// and until 2026-12-23 not the weapon slots'.)
     pub fn hand_over_assets(&mut self, give: &mut dyn FnMut(&str, Vec<u8>)) {
         for want in self.wanted_assets() {
             if let Some((path, bytes)) = want.read() {
                 give(&path, bytes);
             }
         }
+    }
+
+    /// How many entities [`Host::wanted_assets`] has looked at for the files they name since
+    /// the host was made: a count of work, for a test that a frame looks at what changed only.
+    pub fn asset_looks(&self) -> u64 {
+        self.looks.count()
     }
 
     /// What [`Host::hand_over_assets`] would hand over now, listed and not read: each file by
@@ -1331,73 +1281,26 @@ impl Host {
         let world = self.session.current_world();
         // Only what changed since the last hand-over can name a model not handed over yet: a
         // frame in which one character walked looks at that character, not at every entity.
-        let sheets_changed = self
-            .handed
-            .as_ref()
-            .is_some_and(|before| before.sheets != world.sheets);
-        let wanted: Vec<String> = match self
-            .handed
-            .as_ref()
-            .and_then(|before| world.changed_entities_since(before))
-        {
-            Some(changed) if !sheets_changed => {
-                let mut assets = BTreeSet::new();
-                for id in changed {
-                    // An item's icon, for the inventory screen.
-                    if let Some(icon) = world
-                        .entity(id)
-                        .and_then(Entity::item)
-                        .and_then(|i| i.icon.clone())
-                    {
-                        assets.insert(icon);
-                    }
-                    if let Some(m) = world.entity(id).and_then(Entity::model) {
-                        assets.insert(m.asset.clone());
-                        visit_assets(m, &mut |asset| {
-                            assets.insert(asset.to_string());
-                        });
-                        for view in gamecraft_world::held_view::views_of(m) {
-                            for image in view.images() {
-                                assets.insert(image.to_string());
-                            }
-                        }
-                    }
-                    // The image of the sheet its sprite or tile map shows.
-                    if let Some(e) = world.entity(id) {
-                        for image in sheet_images(world, e) {
-                            assets.insert(image.to_string());
-                        }
-                    }
-                }
-                // The terrain's layers are no entity: when they changed, their images go
-                // with the rest.
-                let layers_before = self
-                    .handed
-                    .as_ref()
-                    .and_then(|before| before.terrain.as_ref().map(|t| &t.layers));
-                if world.terrain.as_ref().map(|t| &t.layers) != layers_before {
-                    assets.extend(layer_images(world).into_keys());
-                }
-                assets.into_iter().collect()
+        let look = self.looks.look(world);
+        let mut assets = BTreeSet::new();
+        look.visit(&mut |file| {
+            if !assets.contains(file.inside()) {
+                assets.insert(file.inside().to_string());
             }
-            // Everything: the first hand-over, one that cannot list what changed, or a sheet
-            // that came or got another image (it names an image no changed entity shows).
-            _ => used(world)
-                .into_keys()
-                .chain(
-                    world
-                        .entities()
-                        .filter_map(|e| e.item().and_then(|i| i.icon.clone())),
-                )
-                .collect(),
-        };
-        self.handed = Some(world.clone());
+        });
+        // The terrain's layers are no entity: when they changed, their images go with the rest.
+        if look.whole || look.layers {
+            assets.extend(layer_images(world).into_keys());
+        }
+        let mut wanted: Vec<String> = assets.into_iter().collect();
+        // What the prefabs show, placed or not: a picture of one alone (`prefab.picture`,
+        // the catalog's tiles) shows it before anything is placed. Read again only when they
+        // may name another file, so a frame in which something walked reads no prefab.
+        if look.prefabs {
+            wanted.extend(prefab_assets(world));
+        }
         // The map sheets' images, whenever the project declares sheets (`docs/design/map.md`):
         // handed over once, like a model's files.
-        let mut wanted = wanted;
-        // What the prefabs show, placed or not: a picture of one alone (`prefab.picture`,
-        // the catalog's tiles) shows it before anything is placed.
-        wanted.extend(prefab_assets(world));
         if let Some((project, _)) = self.project() {
             for sheet in project.maps().values() {
                 wanted.extend(sheet.image_paths().map(|(_, path)| path.to_string()));
@@ -1421,6 +1324,8 @@ impl Host {
         wanted.extend(self.session.hud_images());
         // And of the loading screens: their backgrounds and their widgets'.
         wanted.extend(self.session.loading_images());
+        // And of the menus, before the first one opens: their styles' and their scores'.
+        wanted.extend(self.session.menu_images());
         // And the inventory screen's: its layout's backgrounds and the items' icons.
         wanted.extend(self.session.ui_images());
         // The reticle images of the telescopic sights among the models that were wanted: the
@@ -1512,6 +1417,8 @@ impl Host {
         // them), which roads name one, and which terrain layers name an image.
         let layers = layer_images(self.session.current_world());
         let by_layers = |path: &str| layers.get(path).cloned().unwrap_or_default();
+        let menus = self.session.menus().images();
+        let by_menus = |path: &str| menus.get(path).cloned().unwrap_or_default();
         let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut road_users: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
         let prefix = format!("{ASSETS_DIR}/");
@@ -1553,6 +1460,7 @@ impl Host {
                     "used_by": users.get(path.as_str()).cloned().unwrap_or_default(),
                     "used_by_roads": road_users.get(path.as_str()).cloned().unwrap_or_default(),
                     "used_by_layers": by_layers(path),
+                    "used_by_menus": by_menus(path),
                 }));
                 continue;
             }
@@ -1644,6 +1552,7 @@ impl Host {
                 "problem": problem,
                 "used_by": uses.get(path).map_or(0, Vec::len),
                 "used_by_layers": by_layers(path),
+                "used_by_menus": by_menus(path),
             }));
         }
         let missing: Vec<Value> = uses
@@ -2124,7 +2033,7 @@ impl Host {
             },
         );
         self.provided.remove(to);
-        self.handed = None;
+        self.looks.forget();
         let all = bounds(&self.assets);
         self.session.set_model_bounds(all);
         self.session.set_model_parts(

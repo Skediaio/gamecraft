@@ -101,6 +101,7 @@ and a menu's list leaves it out. A pack no longer unbinds the three to keep its 
 | `map_erase` | button | window (while the map is open, its last line or marker: `design/map.md`, *The tools*) | Interface | `Delete`, `PadDpadLeft` |
 | `check_magazine` | button | window (feels the magazine's weight: `hud.check`, the HUD's `weapon.checking` and `weapon.recent` for 3 seconds: `design/hud.md`) | Combat | none by default (a pack or the player binds it) |
 | `inventory` | button | window (opens and closes the inventory screen: `ui.open`, `ui.close`, `design/ui.md`) | Interface | none by default |
+| `menu_tab_prev`, `menu_tab_next` | button | window (in an open menu with tabs: the tab before, the next one; `ui.act tab`; in no conflict with the game's use of the key, and listed where a menu has tabs; 2026-12-23) | Interface | `KeyQ`, `PageUp`, `PadLeftTrigger`; `KeyE`, `PageDown`, `PadRightTrigger` |
 | `inventory_take` | button | window (on the inventory screen: the item under the pointer into the own pane) | Interface | none by default |
 | `inventory_take_all` | button | window (on the inventory screen: everything of the other pane) | Interface | none by default |
 | `inventory_drop` | button | window (on the inventory screen: the item under the pointer onto the ground) | Interface | none by default |

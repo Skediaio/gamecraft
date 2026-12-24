@@ -1595,6 +1595,29 @@ impl Picker<'_> {
     }
 }
 
+/// Whether the threat `t` sees a body with its eyes and its chest where they are given, as the
+/// query weighs a place: a clear line to either, the threat and `me` itself blocking nothing;
+/// and the rays it cast to say so (one when it sees the eyes, else two).
+pub(crate) fn sees_body(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: &SpatialIndex,
+    me: EntityId,
+    t: &Threat,
+    [eyes, chest]: [[f64; 3]; 2],
+) -> (bool, CoverWork) {
+    let sees = |to: [f64; 3]| {
+        ray::line_of_sight_in(world, heights, Some(index), t.point, to, |id| {
+            id == me || Some(id) == t.entity
+        })
+        .is_some_and(|s| s.blocked_by.is_none())
+    };
+    if sees(eyes) {
+        return (true, CoverWork::RAY);
+    }
+    (sees(chest), CoverWork::RAY.plus(CoverWork::RAY))
+}
+
 /// Sorts best first; equal scores (and any score that is not a number, last) keep their
 /// order.
 fn sort_best_first(points: &mut [CoverPoint]) {

@@ -101,6 +101,9 @@ fn mount_car(
         posture: gamecraft_world::SeatPosture::Sit,
         cushion: None,
         feet: None,
+        clip: None,
+        hands: None,
+        steering_wheel: None,
         mount: None,
         controls: Vec::new(),
     };

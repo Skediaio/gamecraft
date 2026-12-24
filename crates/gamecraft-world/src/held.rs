@@ -35,6 +35,20 @@
 //! its magnification or its true field of view, the image of its reticle, the clear diameter of
 //! its eyepiece and its own eye relief.
 //!
+//! - `reload_clip` and `reload_empty_clip`: the clips of the **character's** model its upper
+//!   body plays while it reloads this weapon ([`HeldModel::reload_clip_of`]).
+//!
+//! Where a hand holds the weapon is a socket of it: the place of the palm and its turning
+//! (`socket_grip_r` in the right hand, `socket_handguard` in the left, and in a reload
+//! `socket_magazine_grip` and `socket_handle_grip`). How far the fingers close round it there
+//! is said on the same node, joint by joint from the knuckle to the tip, in degrees
+//! ([`Fingers`]):
+//!
+//! ```json
+//! {"name": "socket_handguard", "extras": {"gamecraft": {"fingers": {
+//!   "thumb": [10, 15, 10], "index": [40, 50, 30]}}}}
+//! ```
+//!
 //! All of this is derived data, measured by the host ([`HeldModel`]) and handed over with the
 //! sockets ([`crate::World::set_model_holds`]): it is in no file of a world, it changes no
 //! state hash, and the simulation knows nothing of it (a shot leaves along the look, whatever
@@ -256,6 +270,36 @@ impl Hold {
     }
 }
 
+/// The fingers of a hand, in the order of [`Fingers::deg`].
+pub const FINGER_NAMES: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"];
+/// Smallest and largest turn of a finger's joint, degrees: a little past straight, and past
+/// closed.
+pub const FINGER_MIN_DEG: f64 = -45.0;
+pub const FINGER_MAX_DEG: f64 = 120.0;
+/// Most characters in the name of a reload's clip.
+pub const MAX_RELOAD_CLIP_CHARS: usize = 128;
+
+/// How far the fingers of a hand close round what it holds at a socket
+/// (`extras.gamecraft.fingers` of the socket's node): per finger ([`FINGER_NAMES`]) its three
+/// joints from the knuckle to the tip, degrees from the hand's rest. A finger left out closes
+/// as the engine closes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fingers {
+    /// Per finger its joints; `None`: the engine's own.
+    pub deg: [Option<[f64; 3]>; 5],
+}
+
+impl Fingers {
+    /// Whether every number is finite and from [`FINGER_MIN_DEG`] to [`FINGER_MAX_DEG`].
+    pub fn is_valid(&self) -> bool {
+        self.deg
+            .iter()
+            .flatten()
+            .flatten()
+            .all(|v| (FINGER_MIN_DEG..=FINGER_MAX_DEG).contains(v))
+    }
+}
+
 /// What the host measured of a model asset for the first person: its hold, if its file
 /// declares one, and its lens. Derived data, never written to a file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -273,17 +317,38 @@ pub struct HeldModel {
     /// What the lens declares of itself as a telescope ([`Lens`]): `None` for a lens that
     /// declares nothing of the kind (a red dot) and without a lens.
     pub lens: Option<Lens>,
+    /// How the fingers close at its sockets, by socket name: only the ones that say so.
+    pub fingers: BTreeMap<String, Fingers>,
+    /// The clip of the character's model its upper body plays while it reloads this weapon
+    /// (`hold.reload_clip`); `None`: the engine's own reload.
+    pub reload_clip: Option<String>,
+    /// The one for a weapon that ran empty (`hold.reload_empty_clip`); `None`: the other.
+    pub reload_empty_clip: Option<String>,
 }
 
 impl HeldModel {
+    /// The clip the character plays for a reload of this weapon, that was `empty` or not.
+    pub fn reload_clip_of(&self, empty: bool) -> Option<&str> {
+        self.reload_empty_clip
+            .as_deref()
+            .filter(|_| empty)
+            .or(self.reload_clip.as_deref())
+    }
+
     /// The hold of a model: the one it declares, else the default.
     pub fn hold(&self) -> Hold {
         self.hold.unwrap_or_default()
     }
 
-    /// Whether nothing was measured (no hold, no lens): such an asset is not listed.
+    /// Whether nothing was measured (no hold, no lens, no fingers): such an asset is not
+    /// listed.
     pub fn is_empty(&self) -> bool {
-        self.hold.is_none() && self.lens_m.is_none() && self.lens.is_none()
+        self.hold.is_none()
+            && self.lens_m.is_none()
+            && self.lens.is_none()
+            && self.fingers.is_empty()
+            && self.reload_clip.is_none()
+            && self.reload_empty_clip.is_none()
     }
 
     /// Whether everything measured is finite and within its range (what
@@ -293,6 +358,7 @@ impl HeldModel {
             && self.lens_m.is_none_or(|p| p.iter().all(|v| v.is_finite()))
             && self.lens_focus.is_none_or(|focus| focus.is_valid())
             && self.lens.as_ref().is_none_or(Lens::is_valid)
+            && self.fingers.values().all(Fingers::is_valid)
     }
 }
 
@@ -420,7 +486,7 @@ mod tests {
             }),
             lens_m: Some([0.0, 0.034, -0.039]),
             lens_focus: Some(Focus::default()),
-            lens: None,
+            ..HeldModel::default()
         };
         assert!(!declared.is_empty());
         assert!(declared.is_valid());

@@ -7,7 +7,9 @@ use gamecraft_automation::{
 };
 use gamecraft_project::streaming::{StreamingReport, StreamingSettings};
 use gamecraft_render::foot_ik::{FootGround, under_feet};
+use gamecraft_render::held::Held;
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
+use gamecraft_render::obstruct::{self, Ahead};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
     Camera, CameraView, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer,
@@ -17,15 +19,10 @@ use gamecraft_sim::collisions_pass_over;
 use gamecraft_sim::ray;
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{CameraMode, EntityId, HeightField, World};
-use glam::Mat4;
+use glam::{DVec3, Mat4};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-/// Over how long a time between two pictures a character's facing is taken to have turned:
-/// the net turn over it is its turn rate; a longer time (a pause between pictures) turns
-/// nothing, as the window's turn rate covers a few ticks only.
-const TURN_WINDOW_S: f64 = 1.0;
 
 /// The host's [`Pictures`]. Without an adapter every picture is an error that says so.
 #[derive(Default)]
@@ -82,9 +79,6 @@ struct Gpu {
     /// `asset.reimport`): the scene is checked against them before the next picture, whatever
     /// the world's revision.
     assets_given: bool,
-    /// The facing of every character at the picture before, and that picture's clock: how fast
-    /// a facing turned since, for the renderer to pose a character that turns in place.
-    facings: BTreeMap<EntityId, (f64, f64)>,
     /// The lamps and the look the renderer was last given (`RenderRequest`).
     lamps: Lamps,
 }
@@ -101,7 +95,6 @@ fn open_gpu() -> Result<Gpu, String> {
             followed: None,
             hidden: None,
             assets_given: false,
-            facings: BTreeMap::new(),
             lamps: (BTreeMap::new(), None),
         }),
         Err(RenderError::NoGpu(why)) => Err(format!(
@@ -222,31 +215,69 @@ impl GpuPictures {
         if rehidden {
             gpu.renderer.set_hidden_character(request.hidden);
         }
-        // What the simulation has of each character's body, with how fast its facing turned
-        // since the picture before, for the renderer to pose a model skinned on the canonical
-        // skeleton (the window hands the same over every frame).
-        let mut facings = BTreeMap::new();
+        // Through that character's eyes its weapon is held to the eye: aimed when its input
+        // says so, resting at the height of its sight while its body lies (as the window
+        // holds it: the request carries the share the simulation's posture gives), and the
+        // view narrowed with it.
+        let carried = request
+            .hidden
+            .and(followed)
+            .and_then(|id| world.entity(id))
+            .and_then(|entity| {
+                let slot = request.hands.get(&entity.id).map(|hands| {
+                    gamecraft_render::held::Hands {
+                        active: hands.active,
+                        switching: hands.switching.map(|(from, to, progress)| {
+                            gamecraft_render::held::Switch { from, to, progress }
+                        }),
+                    }
+                    .held()
+                });
+                gamecraft_render::held::carried_in(world, entity, slot)
+            });
+        let mut held = request.hidden.map(|_| {
+            Held::settled(request.aiming)
+                .lying(request.lying)
+                .reloading(request.reload.map(|r| r.done))
+                .down(request.down.map_or(gamecraft_render::hold::Down::UP, |d| {
+                    gamecraft_render::hold::Down {
+                        lowered: d.lowered as f32,
+                        run: d.run as f32,
+                    }
+                }))
+        });
+        // While a simulation runs it is kept out of the solids in front of the eye and off the
+        // ground, where the window's comes to rest (`gamecraft_render::obstruct::settled`): the
+        // window's own ray, without the simulation's index, which finds the same.
+        let mut held_info = None;
+        if request.playing
+            && let (Some(base), Some(carried), Some(id)) = (held, &carried, request.hidden)
+        {
+            let eye = DVec3::from_array(camera.position);
+            let forward = DVec3::from_array(camera.target) - eye;
+            let layers = LayerTable::of(world);
+            let (kept, ahead) = obstruct::settled(
+                eye,
+                forward,
+                base,
+                carried,
+                &obstruct::solid_cast(world, heights, None, &layers, id),
+                &|x, z| heights.and_then(|h| h.height_at(x, z)),
+            );
+            held = Some(kept);
+            held_info = held_answer(&kept, &ahead);
+        }
+        // A weapon that left the sights at a solid is not at the shoulder of the body either.
+        let aim_let_go = request
+            .hidden
+            .filter(|_| request.aiming && held.is_some_and(|held| held.aim == 0.0));
+        // What the simulation has of each character's body, for the renderer to pose a model
+        // skinned on the canonical skeleton (the window hands the same over every frame).
         let motions: BTreeMap<EntityId, BodyMotion> = request
             .bodies
             .iter()
             .filter_map(|(id, state)| {
                 let e = world.entity(*id)?;
-                let turn_rate_deg = match gpu.facings.get(id) {
-                    Some(&(yaw, at)) => {
-                        let dt = request.time_s - at;
-                        if dt > 0.0
-                            && dt <= TURN_WINDOW_S
-                            && yaw.is_finite()
-                            && e.rotation_y_deg.is_finite()
-                        {
-                            ((e.rotation_y_deg - yaw + 180.0).rem_euclid(360.0) - 180.0) / dt
-                        } else {
-                            0.0
-                        }
-                    }
-                    None => 0.0,
-                };
-                facings.insert(*id, (e.rotation_y_deg, request.time_s));
                 Some((
                     *id,
                     BodyMotion {
@@ -256,10 +287,11 @@ impl GpuPictures {
                         head_pitch_deg: state.head_pitch_deg as f32,
                         reach_m: state.reach_m as f32,
                         velocity: state.velocity_mps,
-                        turn_rate_deg: turn_rate_deg as f32,
+                        // From the ticks handed over below.
+                        turn_rate_deg: 0.0,
                         grounded: state.grounded,
                         run: state.run,
-                        aiming: state.aiming,
+                        aiming: state.aiming && aim_let_go != Some(*id),
                         seat: gamecraft_render::seated::Seat::of(state.seat.parts()),
                         swimming: state.swimming,
                         under_water: state.under_water,
@@ -271,12 +303,21 @@ impl GpuPictures {
                             state.up_since_tick,
                         ),
                         carry: state.carry,
+                        place: state.place,
                     },
                 ))
             })
             .collect();
-        gpu.facings = facings;
         gpu.renderer.set_bodies(motions);
+        // How each of them moved tick by tick: where it is in its stride follows from the
+        // tick, whatever pictures were taken before.
+        gpu.renderer.set_gaits(Some((
+            request.tick as f64 * gamecraft_sim::DT,
+            request.gaits.clone(),
+        )));
+        // The ground of the picture before is not this one's: the feet are looked for from the
+        // pose on none, below.
+        gpu.renderer.set_feet_ground(BTreeMap::new());
         // What the simulation has of the launchers' separable parts: held by state, loose in
         // the world, and the nodes of a weapon's model that are out.
         gpu.renderer.set_held_parts(
@@ -406,36 +447,9 @@ impl GpuPictures {
             request.time_s,
             request.wind.map(|c| c as f32),
         );
-        // Through that character's eyes its weapon is held to the eye: aimed when its input
-        // says so, resting at the height of its sight while its body lies (as the window
-        // holds it: the request carries the share the simulation's posture gives), and the
-        // view narrowed with it.
-        let held = request.hidden.map(|_| {
-            gamecraft_render::held::Held::settled(request.aiming)
-                .lying(request.lying)
-                .reloading(request.reload.map(|r| r.done))
-                .down(request.down.map_or(gamecraft_render::hold::Down::UP, |d| {
-                    gamecraft_render::hold::Down {
-                        lowered: d.lowered as f32,
-                        run: d.run as f32,
-                    }
-                }))
-        });
         gpu.renderer.set_held(held);
         let mut camera = match held {
             Some(held) => {
-                let carried = followed.and_then(|id| world.entity(id)).and_then(|entity| {
-                    let slot = request.hands.get(&entity.id).map(|hands| {
-                        gamecraft_render::held::Hands {
-                            active: hands.active,
-                            switching: hands.switching.map(|(from, to, progress)| {
-                                gamecraft_render::held::Switch { from, to, progress }
-                            }),
-                        }
-                        .held()
-                    });
-                    gamecraft_render::held::carried_in(world, entity, slot)
-                });
                 // Aimed through a telescopic sight the lens magnifies the view
                 // (`docs/design/held-weapon.md`, *Magnification*), and the eyepiece is drawn
                 // over the picture when the eye is on its line.
@@ -570,16 +584,17 @@ impl GpuPictures {
                     gamecraft_render::Shot::Selector(mode)
                 }
             };
-            gpu.renderer.shot(
-                shot.entity,
-                kind,
-                shot.at_s,
-                shot.point,
-                shot.cycle.map(|c| gamecraft_render::Cycle {
-                    rate_s: c.rate_s,
-                    reload_s: c.reload_s,
-                }),
-            );
+            let cycle = shot.cycle.map(|c| gamecraft_render::Cycle {
+                rate_s: c.rate_s,
+                reload_s: c.reload_s,
+            });
+            if shot.mount {
+                gpu.renderer
+                    .mount_shot(shot.entity, kind, shot.at_s, shot.point, cycle);
+            } else {
+                gpu.renderer
+                    .shot(shot.entity, kind, shot.at_s, shot.point, cycle);
+            }
         }
         let mut scene_ms = None;
         // With cells streamed, where the picture is looked from is said before the scene is
@@ -715,7 +730,7 @@ impl GpuPictures {
         {
             info.insert("settings".into(), json!(settings));
         }
-        Ok(Some(Rendered {
+        let mut rendered = Rendered {
             png,
             info: json!({
                 "renderer": "gpu",
@@ -778,6 +793,9 @@ impl GpuPictures {
                         "kicks": drawn.kicks,
                         "clips": drawn.clips,
                     },
+                    // The levels' `until_m` times this are metres of this picture: a narrow
+                    // field keeps a model's detail as far as it magnifies.
+                    "detail_scale": picture.stats.detail_scale,
                     "models": picture.stats.models.iter().map(|m| {
                         json!({
                             "asset": m.asset,
@@ -805,7 +823,11 @@ impl GpuPictures {
                 "exposure": json!(exposure),
                 "problems": Value::from(picture.problems),
             }),
-        }))
+        };
+        if let (Some(held), Some(info)) = (held_info, rendered.info.as_object_mut()) {
+            info.insert("held".into(), held);
+        }
+        Ok(Some(rendered))
     }
 }
 
@@ -865,6 +887,16 @@ impl GpuPictures {
 }
 
 impl Pictures for GpuPictures {
+    fn menu_problems(
+        &mut self,
+        views: &[gamecraft_project::menu::MenuView],
+        ui_scale: f64,
+        fonts: [Option<&[u8]>; 2],
+    ) -> Vec<String> {
+        let measure = gamecraft_render::menu::EguiMeasure::with_fonts(fonts[0], fonts[1]);
+        gamecraft_render::menu::fit_problems(views, [1280.0, 720.0], ui_scale, &measure)
+    }
+
     fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         match &mut self.gpu {
             // A file handed over an open device replaces what the renderer read before: a
@@ -1025,6 +1057,28 @@ fn map_frame(map: &MapRequest, world: &World) -> Option<MapFrame> {
             .map(std::sync::Arc::new),
         compass,
     })
+}
+
+/// What a picture says of the held weapon in the first person (`view.render`'s `held`): how
+/// far its muzzle would have gone past its clearance into the solid ahead, and how far the
+/// weapon was drawn back, turned up and, where the ground is under its muzzle, lifted. `None`
+/// when nothing was in its way.
+fn held_answer(held: &Held, ahead: &Ahead) -> Option<Value> {
+    let kept = held.obstruct;
+    if kept.is_none() || !kept.is_finite() {
+        return None;
+    }
+    let mut said = json!({
+        "obstructed_m": if ahead.into_m.is_finite() { ahead.into_m.max(0.0) } else { 0.0 },
+        "drawn_back_m": kept.back_m,
+        "raised_deg": kept.raise_deg,
+    });
+    if kept.lift_m > 0.0
+        && let Some(said) = said.as_object_mut()
+    {
+        said.insert("lifted_m".into(), json!(kept.lift_m));
+    }
+    Some(said)
 }
 
 /// The held view a picture is raised into: the one the first model mounted on the character's

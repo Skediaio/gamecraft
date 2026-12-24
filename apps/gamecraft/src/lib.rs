@@ -17,6 +17,8 @@
 //!   window owns while frames are drawn, and hands them over in the order asked.
 //! - [`assets`] loads the model assets of a world shown without a project (the browser's
 //!   `web` fetches them): the files each model needs, and its measurement for the simulation.
+//! - [`late`] says which files a page still has to fetch while its game runs, each once, and
+//!   hands over what came in the order asked ([`in_order`], as the native reader does).
 //! - [`bundled`] (native) reads the marker of a game an export put beside the program, which
 //!   the window opens when no world is given; the page in a browser reads the same marker
 //!   itself (`web`), which the page's head names.
@@ -53,11 +55,14 @@ pub mod clock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
 pub mod diag;
+pub mod display;
 pub mod game;
 pub mod gamepads;
 pub mod heightmap;
+pub mod in_order;
 pub mod input;
 pub mod keys;
+pub mod late;
 pub mod limited;
 pub mod loading;
 pub mod notices;

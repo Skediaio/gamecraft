@@ -1493,7 +1493,10 @@ them: off they are nothing, on they are refused, by name, where there is nothing
     `steer_deg` and `spin_deg`). What the wheel hangs in, a steering knuckle or the lower
     end of a spring, is `hub_<i>`: a node at the same origin (under `wheel_<i>` or beside
     it), turned by the steer and never spun. A hub is optional: a wheel without one steers
-    and spins as one. A wheel without its node is drawn as a plain wheel of the component
+    and spins as one. Everything under either node goes with it, at any depth, parts with
+    levels of detail of their own included (`rim_0` over `rim_0_LOD0..2`); a part under both
+    goes with the nearer. Either may be there as its levels alone (`wheel_0_LOD0..2`). A wheel
+    without its node is drawn as a plain wheel of the component
     wheel's radius (the width is the picture's: a share of the radius, since the component
     has no width).
   - **Seats and cameras** are sockets, in the notation every model uses for them
@@ -1510,7 +1513,9 @@ them: off they are nothing, on they are refused, by name, where there is nothing
     socket that looks like one and is none (`wheel_fl`, `Wheel_1`, `wheel_4` for four wheels,
     `socket_seat_gunner` when nobody sits there) is a problem naming the nearest valid name
     (`wheel_0`, `wheel_1`, `wheel_3`, `socket_seat_driver`); a missing hub, a missing camera
-    socket and a model without collision nodes are notes. With `model.check` the verdict is
+    socket and a model without collision nodes are notes. A node with a mesh under a wheel or
+    a hub that is not drawn with it is a problem too, named with the reason: it hangs under one
+    level of detail and is drawn at none, its mesh has no triangle, or it is bound to a skin. With `model.check` the verdict is
     `drawn_with_problems` while there is any problem. A model without the vehicle's nodes is
     still a model: never refused for it, imported as it is, and drawn with cylinders for
     wheels. The report's `vehicle` lists what was found, wheel by wheel and seat by seat.
@@ -1529,10 +1534,12 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   the wheels' items follow between syncs, as a cable's ends do. `crate::wheels` is the
   GPU-free half (the frames, with their tests); a wheel that has no node of its own is
   [`crate::mesh::wheel`]: a tyre three fifths of its radius wide, a dark well, five spokes
-  and a hub cap, one item for all such wheels of the world. A vehicle's model has its wheel
-  and hub nodes drawn where the wheels are, and in the entity's own row they are left out
-  (as a loose part's node is), so nothing is drawn twice: at rest the picture is the plain
-  model's. A model that was resident before its entity became a vehicle is read again with
+  and a hub cap, one item for all such wheels of the world. The wheel and hub nodes of a
+  vehicle's model are moved in the entity's own row, as a clip moves a door's node, with
+  everything under them (since 2026-12-23: before, an item of its own drew the first node of
+  the name and what hung beside it was drawn by nothing, `decisions.md`), so nothing is drawn
+  twice, a wheel is at the level of detail of its vehicle, and at rest the picture is the
+  plain model's. A model that was resident before its entity became a vehicle is read again with
   the nodes as parts. The wheels are not merged into the far levels: far away, a vehicle
   with a shape is its box and one with a model rests on the wheels its file has. Proven by
   `gamecraft-render`'s `tests/wheels.rs` on a GPU (steered, spun by a spoke's share and half
@@ -1899,6 +1906,25 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   defaults, written only when given, refused by name), the sim's `seat_poses` (the eye over the
   cushion and a shot leaving from it, a standing gunner's eye at standing height over the
   floor, a plain seat as before) and the render crate's `seated` (below).
+- **A clip of its own, hands on the vehicle and a steering wheel (2026-12-23).** A seat may
+  name the clip of its occupant's model that poses it (`clip`), where its palms go (`hands`:
+  `left` and `right`, each a point `at` in the entity's own frame with every part at rest and
+  the part `on` which it is carried: `vehicle`, the default, `ring` or `cradle` of the seat's
+  `mount`, or `steering_wheel`), and the steering wheel (`steering_wheel`: `at` its centre,
+  `axis` out of it towards the driver, `turn_deg` its turn at full lock, 360, and the `node` of
+  the model that turns). A point is at most 4 m from `position`; one on a part the seat does
+  not have is refused, naming the field. `Sim::seat_place` says where the points are now, in
+  the occupant's own frame. They are the picture's alone: nothing of them is simulated or
+  hashed, and they are written only when given.
+  `{"id": "gunner", "role": "gunner", "position": [0, 0.6, 0.4], "exit": [1.6, 0, 0.4],
+  "posture": "stand", "hands": {"left": {"at": [-0.12, 1.95, -0.1], "on": "cradle"}, "right":
+  {"at": [0.12, 1.95, -0.1], "on": "cradle"}}, "mount": {...}}`.
+- **What the simulation uses for a standing gunner (2026-12-23).** The body the picture draws: a
+  standing capsule over the floor at `position`, its height the character's, its eyes a standing
+  body's. What of it is over the vehicle is hit, seen and aimed at there; what is inside is
+  covered by the vehicle's own collider and armour. `clip` and `hands` do not move that body, so
+  a clip that crouches or leans is drawn so and hit as standing. Proven by the sim's
+  `seat_poses`: rays and a round at the legs, the chest and the head.
 - **What a seated body sees, is seen from and hears from (2026-12-09).** The eyes of the one
   in a seat are one point, `Sim::eye`: the seat's `eye`, else over its `cushion` by
   `seated_eye_rise`, else a standing body's over the seat's base. Every reader of a
