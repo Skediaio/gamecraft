@@ -62,6 +62,7 @@ def controls():
             "gear_up": [],
             "gear_down": [],
             "clutch": [],
+            "seat_next": [],
             # Nothing of a walker's, a soldier's or a shooter's: the player drives.
             "move_forward": [],
             "move_right": [],

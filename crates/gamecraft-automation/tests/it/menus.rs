@@ -1083,7 +1083,8 @@ fn a_stance_key_on_the_key_that_cycles_the_stance_is_named_and_a_tap_beside_a_ho
     assert_eq!(listed_row(&state(&mut h), "reload").get("clash"), None);
 }
 
-/// No two actions share an input in the controls the examples ship.
+/// No two actions share an input in the controls the examples ship; in a game with keys of its
+/// own for a car, none of the game's is on one of the driver's seat either.
 #[test]
 fn the_examples_controls_have_no_clash() {
     let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -1100,6 +1101,16 @@ fn the_examples_controls_have_no_clash() {
         let text = std::fs::read_to_string(folder.join("controls.json")).unwrap();
         let mut map = gamecraft_engine::controls::ActionMap::defaults();
         map.set_pack(gamecraft_engine::controls::Layer::parse(&text).unwrap());
+        if text.contains("\"throttle\"") {
+            let mut seated = map.clone();
+            gamecraft_engine::controls::install_driving(&mut seated, true);
+            let shared = seated.clashes();
+            assert!(
+                shared.is_empty(),
+                "{} driving: {shared:?}",
+                folder.display()
+            );
+        }
         for conflict in map.conflicts() {
             let name = folder
                 .strip_prefix(&examples)
