@@ -76,6 +76,12 @@ impl Stretch {
         ] {
             println!("  {stage}: {:.3} ms, {:.1} %", ms / n, share(ms));
         }
+        let sum = s.tick + self.assets_ms + s.world + s.sync + s.frame + s.pose + s.encode;
+        println!(
+            "  the stages together: {:.3} ms, {:.1} % of the frame",
+            sum / n,
+            share(sum)
+        );
         println!(
             "  a frame: {:.1} walks over the entities, {:.1} prefabs read for their assets",
             self.walks as f64 / n,
@@ -140,9 +146,28 @@ fn ask<T>(name: &str, whole_ms: f64, mut call: impl FnMut() -> T) {
     );
 }
 
+/// The mannequin (`examples/characters/mannequin.glb`): a soldier's body.
+const BODY: &[u8] = include_bytes!("../../../examples/characters/mannequin.glb");
+const BODY_ASSET: &str = "characters/mannequin.glb";
+
+/// The town alone: nothing moves and nobody is armed.
 #[test]
 #[ignore = "a measurement: run it in release with --ignored --nocapture"]
 fn what_a_frame_asks_on_14k_entities() {
+    measure(0);
+}
+
+/// The town with sixty soldiers in it, each a character in the mannequin with a launcher,
+/// half of them walking: what a game with units looks like, which an idle town is not.
+#[test]
+#[ignore = "a measurement: run it in release with --ignored --nocapture"]
+fn what_a_frame_asks_with_sixty_soldiers() {
+    measure(60);
+}
+
+/// The frames and the asks, on the project filled to [`ENTITIES`] entities, `soldiers` of
+/// them armed characters of whom every second one walks.
+fn measure(soldiers: usize) {
     let (device, queue) = match headless_gpu() {
         Ok(gpu) => gpu,
         Err(e) => {
@@ -160,6 +185,44 @@ fn what_a_frame_asks_on_14k_entities() {
     game.session_mut()
         .run("var.set", &json!({"name": "phase", "value": 1}))
         .unwrap();
+    game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
+    let mut walkers = Vec::new();
+    for i in 0..soldiers {
+        let added = game
+            .session_mut()
+            .run(
+                "entity.add",
+                &json!({
+                    "name": format!("Soldier {i}"),
+                    "position": [60.0 + (i % 10) as f64 * 4.0, 0.0, 60.0 + (i / 10) as f64 * 4.0],
+                    "components": [
+                        {"type": "character"},
+                        {"type": "health", "max": 100.0, "current": 100.0},
+                        {
+                            "type": "launcher",
+                            "muzzle_velocity_mps": 800.0,
+                            "mass_kg": 0.0109,
+                            "rate_s": 0.8,
+                            "magazine": 10,
+                            "reload_s": 3.0,
+                        },
+                        {"type": "model", "asset": BODY_ASSET},
+                    ],
+                }),
+            )
+            .unwrap();
+        if i % 2 == 0 {
+            walkers.push(added["id"].as_u64().unwrap());
+        }
+    }
+    for id in &walkers {
+        game.session_mut()
+            .run(
+                "sim.input",
+                &json!({"entity": id, "forward": 1, "yaw_deg": 270}),
+            )
+            .unwrap();
+    }
     let have = game.session().current_world().entities().count();
     let shape = serde_json::to_value(gamecraft_world::Component::Shape(
         gamecraft_world::Shape::default(),
@@ -183,8 +246,9 @@ fn what_a_frame_asks_on_14k_entities() {
     }
     let world = game.session().current_world();
     println!(
-        "the project with {} entities, {} prefabs, {} triggers, {} scripts ({:.0} ms to add \
-         the boxes, a command each)",
+        "{soldiers} soldiers, {} of them walking; the project with {} entities, {} prefabs, \
+         {} triggers, {} scripts ({:.0} ms to add the boxes, a command each)",
+        walkers.len(),
         world.entities().count(),
         world.prefabs.len(),
         world.triggers.len(),

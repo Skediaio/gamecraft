@@ -286,6 +286,52 @@ fn a_walk_through_the_example_valley_in_both_views() {
 /// the drawn frames would have: the same walk, played with every frame drawn and with all but
 /// the last run undrawn, ends on the same picture (to within a thousandth of the pixels) and
 /// the frames played the same locomotion, state for state.
+/// The stages of a frame are parts of it, one after the other: together they take no longer
+/// than the frame from its first stage to its last. The stage of what the frame asks of the
+/// game ran on while the scene was posed and its commands recorded, so those two were in it
+/// and counted twice: the shares of a frame's stages said more than the whole.
+#[test]
+fn the_stages_of_a_frame_take_no_longer_than_the_frame() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let mut game = Game::new(example_world());
+    view.provide_assets(game.take_assets());
+    game.key(Key::Forward, true);
+    for drawn in [true, true, false, true] {
+        let started = std::time::Instant::now();
+        let ticks = game.frame(DT);
+        view.ticked(ticks, started.elapsed().as_secs_f64() * 1e3);
+        if drawn {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            view.draw(&mut game, &surface, &mut encoder).unwrap();
+            let whole = started.elapsed().as_secs_f64() * 1e3;
+            queue.submit([encoder.finish()]);
+            view.frame_over(0.0, whole);
+        } else {
+            view.advance(&mut game).unwrap();
+            view.frame_over(0.0, started.elapsed().as_secs_f64() * 1e3);
+        }
+        let whole = started.elapsed().as_secs_f64() * 1e3;
+        let s = view.profile().last();
+        let stages = s.tick + s.world + s.sync + s.frame + s.pose + s.encode;
+        assert!(
+            stages <= whole,
+            "drawn {drawn}: the stages take {stages:.3} ms of a frame of {whole:.3} ms: {s:?}"
+        );
+        assert!(s.frame >= 0.0 && s.world >= 0.0, "{s:?}");
+    }
+}
+
 #[test]
 fn frames_run_without_drawing_leave_the_next_frame_as_drawn_ones_would() {
     let Some((_one_at_a_time, device, queue)) = gpu() else {
