@@ -13280,3 +13280,25 @@ branch before the change), rule 16 (any wheel with a
 brake), rule 18 (a parked vehicle sleeps and costs nothing; it falls asleep after about 110 to
 140 ticks where the put-back let it after 62, and fifty machines of 28 t kept awake by their
 pedals step at 41 ticks a second for 47).
+
+### 2026-12-24: What a tool meets in the ground is resistance the solver works out, not a force
+
+An excavator with a full bucket that tipped over its front wheels was thrown metres high
+(`docs/design/physics.md`, *Tools on bodies*, with the trace: energy of the whole machine per
+tick, one variable changed at a time).
+
+- **The rule.** The ground holds an edge back against the way it really moves, with the soil's
+  resistance or what stops the edge, whichever is less. It is a motor to rest in the library's
+  solver, for one step, so the joints of the chain decide what stops the edge.
+- **A held tool is held.** One that is stalled or full, and whose machine moves it on, now
+  stands on the ground; it went through it as through air.
+- **Not chosen.** A cap by the mass of the bucket alone: a blade on a driving machine would no
+  longer load the machine. A cap by the mass the edge feels through the chain: the same answer
+  as the solver's, worked out twice, and wrong as soon as an actuator reaches its limit. A
+  limit on the force or the speed: it hides the fault.
+- **What hashes otherwise.** A world where a tool is stalled or full in the ground, or carried
+  into it. One pinned scene moves, `dump-body`, from the one tick (3718) its bucket,
+  full in its second curl, still has its edge in the ground; its loads, volumes and heap still pass their own checks.
+
+Why: rule 3 (one more joint in the order the tools step, gone after it), rule 11 (red before),
+rule 16 (any tool on any chain), rule 18 (a joint only on a tick a tool is held back).

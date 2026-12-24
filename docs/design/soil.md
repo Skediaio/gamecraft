@@ -681,10 +681,10 @@ and dumps it where it lets go: the layer's cut is its fill and what was carried,
 **Not here yet.** A bucket's load is one soil (a mix's main one, as a take's). Teeth, wear,
 a tool's own weight class. A tool's cut is decided by the drives' limits, not by the force
 they happen to give this tick (an actuator near its stall is as strong as one at rest). The
-ground's push is not put on a chain its actuators drive: the actuators hold, and the joint's
-`load` does not show what the edge met. A boom's actuator that sinks under a load near its
-limit takes its bucket down with it, and the bucket digs deeper as it goes
-(`design/physics.md`, *Tools on bodies*). A stick ordered in under a laden bucket overshoots
+ground holds back an edge that is held or that its machine carries in, but not one its own
+drives cut with: there the joint's `load` does not show what the edge met. A boom's actuator
+that sinks under a load near its limit takes its bucket down with it, and the bucket digs
+deeper as it goes (`design/physics.md`, *Tools on bodies*). A stick ordered in under a laden bucket overshoots
 its target by up to 25° and, with the boom, swings 7° short on its own: for the actuators'
 owner. Cohesion, layers of ground, compaction and water
 stay below.

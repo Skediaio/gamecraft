@@ -968,7 +968,7 @@ does. Where it says that the step holds, read that the vehicle may rest.)
 **The rule.** The brake holds a vehicle only while its locked tyres can: what pulls it along
 the ground is no more than what they give (Coulomb's). The pull is what the step knows works on
 the vehicle besides the ground and its own wheels: gravity on it and on all that is jointed to
-it, what rests on it, and a tool's push held for the step (`Physics::push_at`), less what
+it, what rests on it, and a tool's resistance over the step (`Physics::resist_at`), less what
 presses into the ground; the ground is the plane each wheel stands on, by the load its wheel
 carries. What the tyres give is that load times the friction
 of its tyre on the ground under it, as the wheel model's curves have it
@@ -1087,10 +1087,12 @@ at the next.
 
 **Not here.** The copy still reckons with everything a joint holds as one rigid body
 (*A vehicle's jointed bodies*): a turn of the undercarriage alone is stopped as if the house
-turned with it. A machine of 26 t with an arm that swings out and 1.5 t in its bucket, its belly
-clear of the ground, lifts off its tyres within two seconds, braked or not. It did so before
-this change too, but on the parking brake the put-back kept it down in three of the four cases
-tried, and nothing does now. Its cause is not traced.
+turned with it. That was held to be why a machine of 25 t with a full bucket was thrown off
+its tyres; it is not. With 2.25 t in the bucket (1.5 m³ of spoil) and the arm stretched out the
+rear axle carries a tenth of the machine, so let down onto its tyres it tips over its front
+axle, as it should; what threw it was the ground under its bucket (`design/physics.md`, *Tools
+on bodies*, what the ground gives back). Stepped without all that is jointed to it the copy is
+far worse: the same machine, standing on its tyres, is thrown 5 to 157 m.
 
 ## A resting load
 

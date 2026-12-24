@@ -1172,16 +1172,25 @@ bodies are stepped.
   already lowered to the edge. Above it nothing is cut, every actuated joint that moves the
   edge along the way is told to hold (its motor's target 0, its commanded speed 0, so the
   actuator's controller does not drive it on), and the tool is *stalled* after a quarter of a
-  second. **The ground's push is not put on the body** when its chain's drives move it: they
-  are told to hold or to go on. A steady force on a joint driven to a speed is not taken well
-  by the solver's velocity motors: a push of nine tenths of a slider's limit against a 50 kg
-  body on it (450 kN of 500 kN) drove the body *forward* at 7 m/s, the motor reading exactly
-  the push (measured 2026-12-21); a tenth under the limit, an equilibrium nothing holds, made
-  the edge creep back and forth. Gravity's own kick is 0.04 m/s a substep on any body and is
-  taken; 37 m/s is not. A chain no drive moves along the way is pushed back with the
-  resistance, or what stops the chain in a tick from its speed (at least 1 m/s when it stands
-  on a free slider), whichever is less: a blade that falls into the ground is stopped by its
-  momentum, a blade carried by a machine loads the machine.
+  second. **What the ground gives back** (since 2026-12-24): the edge is held back by the
+  resistance where the tool is held, and where something else than its own drives carries it
+  in (a blade that falls or is driven, a bucket whose machine tips over). A chain whose own
+  drives cut is not held back; they are taken to have the push.
+  `Physics::resist_at` is dry resistance over one step: against the way the edge *really*
+  moves (its drives may be asked another), and at most what stops it. The library solves it
+  with the joints, as a motor to rest between the world and the edge with that much force, for
+  what stops an edge depends on the whole chain: a bucket free on its pin gives way to a push
+  that hardly slows its machine.
+
+  Before, it was a force, at most what stopped the *whole chain* in a tick, along the way the
+  drives were asked, and none at all on a held tool. That threw machines: an excavator of 25 t
+  that tipped over its front wheels with 2.25 t in its bucket got up to 1.6 MN on the lip of a
+  bucket that weighs 3.5 t, downwards while its drives lifted, and won 1.5 MJ in six ticks
+  (its bucket went from -10 to 92 degrees against its limit) and 2.7 to 48.6 m of height. Now
+  it wins 3 kJ, which is within the reading, and stands on its bucket until it rolls back onto
+  its wheels. A steady force on a joint driven to a speed goes wrong the same way: nine tenths
+  of a slider's limit against a 50 kg body on it drove the body *forward* at 7 m/s (measured
+  2026-12-21).
 - **The load's mass** is an additional mass on the body (`Physics::weigh`, the library's
   `set_additional_mass`, which scales the inertia with it): the assembly is heavier by it and
   a joint above carries it (a hinge reads a hanging bucket's load to the newton-metre while
@@ -1189,7 +1198,7 @@ bodies are stepped.
   every tick a tool's load changes; a body that carries nothing is never touched (set to 0
   on every body at a take-over, it moved the pins of `bodies-600-ticks`: the library makes
   a body's mass properties whole again, and a world of bodies that roll is not bit for bit
-  the same after it). A force at a point over one step is `Physics::push_at` (the push back above).
+  the same after it). What holds a point back over one step is `Physics::resist_at` (above).
 - **The hash.** What each tool keeps and the soil layer are hashed under a mark of the
   tool's own, only while there is one.
 - **Found on the way, and open** (for the actuators' owner; all with a boom of 300 kg hinged
