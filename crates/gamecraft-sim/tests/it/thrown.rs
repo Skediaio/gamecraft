@@ -28,17 +28,17 @@ const SIZES: [[f64; 3]; 5] = [
     [0.38, 0.38, 2.9],
     [2.0, 1.0, 1.1],
 ];
-const MACHINE: EntityId = EntityId(1);
+pub const MACHINE: EntityId = EntityId(1);
 /// The joints of the ring, the boom, the stick and the bucket, by the body that hangs.
-const JOINTS: [EntityId; 4] = [EntityId(2), EntityId(3), EntityId(4), EntityId(5)];
+pub const JOINTS: [EntityId; 4] = [EntityId(2), EntityId(3), EntityId(4), EntityId(5)];
 /// Where the boom, the stick and the bucket go, degrees: the arm drawn in, and held out.
-const ARM_IN: [f64; 3] = [30.0, -60.0, -10.0];
-const ARM_OUT: [f64; 3] = [49.0, -49.0, -10.0];
+pub const ARM_IN: [f64; 3] = [30.0, -60.0, -10.0];
+pub const ARM_OUT: [f64; 3] = [49.0, -49.0, -10.0];
 /// How much lower than the machine's own its wheels hang in the second case, metres.
-const LOWER_M: f64 = 0.17;
+pub const LOWER_M: f64 = 0.17;
 /// How high the machine's hull starts over the ground, metres, beyond what its wheels are
 /// lower: where its tyres and struts carry it, and let down from 9 cm over that.
-const ON_ITS_TYRES_M: f64 = 0.09;
+pub const ON_ITS_TYRES_M: f64 = 0.09;
 const LET_DOWN_M: f64 = 0.18;
 /// How much energy the reading may find that nothing gave, joules: the
 /// drives are read once a tick and pushed in every substep. It is what lifts the machine 2 cm;
@@ -73,14 +73,19 @@ fn part(
 
 /// The arm's joints: driven toward their targets, or free on their pins.
 #[derive(Clone, Copy, PartialEq)]
-enum Arm {
+pub enum Arm {
     Goes([f64; 3]),
     Free,
 }
 
 /// The machine with its arm stretched out level, `over_m` over the ground on wheels that hang
 /// `lower_m` lower under it than the machine's own do.
-fn machine(arm: Arm, lower_m: f64, over_m: f64) -> Sim {
+pub fn machine(arm: Arm, lower_m: f64, over_m: f64) -> Sim {
+    playing(document(arm, lower_m, over_m), arm)
+}
+
+/// The world of [`machine`], as a document.
+pub fn document(arm: Arm, lower_m: f64, over_m: f64) -> Value {
     let up = lower_m + over_m;
     let drive =
         |speed_dps: f64, torque_nm: f64| (arm != Arm::Free).then_some([speed_dps, torque_nm]);
@@ -158,6 +163,11 @@ fn machine(arm: Arm, lower_m: f64, over_m: f64) -> Sim {
         "cut_resistance_mpa": 0.12}});
     document["terrain"] = json!({"size_m": 64.0, "cell_m": 2.0,
         "source": {"kind": "flat", "height_m": 0.0}});
+    document
+}
+
+/// The simulation of such a document, its arm on its way.
+pub fn playing(document: Value, arm: Arm) -> Sim {
     let mut sim = Sim::new(World::from_json(&document.to_string()).unwrap()).unwrap();
     if let Arm::Goes([boom, stick, bucket]) = arm {
         let targets = JOINTS.into_iter().zip([0.0, boom, stick, bucket]);
@@ -205,6 +215,14 @@ struct Seen {
     upright: f64,
 }
 
+/// Whether the hull of the machine touches the ground.
+pub fn on_its_belly(sim: &Sim) -> bool {
+    sim.physics()
+        .touching()
+        .iter()
+        .any(|touch| touch.a == MACHINE && touch.b.is_none())
+}
+
 fn watch(sim: &mut Sim, arm: Arm, ticks: u32) -> Seen {
     let read = |sim: &Sim| {
         JOINTS.map(|joint| match arm {
@@ -236,12 +254,7 @@ fn watch(sim: &mut Sim, arm: Arm, ticks: u32) -> Seen {
         let own = energy_j(sim) - given;
         least = least.min(own);
         seen.won_j = seen.won_j.max(own - least);
-        let hull = sim
-            .physics()
-            .touching()
-            .iter()
-            .any(|touch| touch.a == MACHINE && touch.b.is_none());
-        seen.belly += u32::from(hull);
+        seen.belly += u32::from(on_its_belly(sim));
         let wheels = &sim.vehicle(MACHINE).unwrap().wheels;
         for (off, wheel) in seen.off.iter_mut().zip(wheels) {
             *off = if wheel.contact { 0 } else { *off + 1 };

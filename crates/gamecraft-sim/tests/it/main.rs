@@ -91,6 +91,7 @@ mod relief_bound;
 mod reperfusion;
 mod reports;
 mod revive;
+mod ring;
 mod river;
 mod river_bed;
 mod roads;
