@@ -259,6 +259,48 @@ impl Quality {
     }
 }
 
+impl Quality {
+    /// The share of the window's size the live frames of it are drawn at, before they are
+    /// stretched to the window.
+    pub fn render_scale(self) -> f64 {
+        f64::from(renderer::live_quality(self, None, None).render_scale)
+    }
+
+    /// Which level of shadows of its own it draws ([`LiveTuning::shadows`]): the medium one
+    /// has the low one's maps.
+    pub fn shadow_level(self) -> Quality {
+        match self {
+            Quality::Low | Quality::Medium => Quality::Low,
+            Quality::High => Quality::High,
+        }
+    }
+}
+
+/// What a player lays over the [`Quality`] of the live frames
+/// ([`WorldRenderer::set_live_tuning`]); the default changes nothing. Pictures are drawn
+/// without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiveTuning {
+    /// The share of the window's size the frames are drawn at, 0.5 to 1; `None`: the
+    /// quality's.
+    pub render_scale: Option<f64>,
+    /// The sun's shadow maps: two of 1024 pixels at low, three of 2048 at medium, four of 2048
+    /// with a soft filter at high; `None`: the quality's.
+    pub shadows: Option<Quality>,
+    /// How many times as far everything is drawn, and drawn in detail, 0.5 to 2.
+    pub draw_distance: f64,
+}
+
+impl Default for LiveTuning {
+    fn default() -> LiveTuning {
+        LiveTuning {
+            render_scale: None,
+            shadows: None,
+            draw_distance: 1.0,
+        }
+    }
+}
+
 /// What to draw: the size, the camera, the animation clock, the sun's shadow filter and an
 /// exposure of the picture's own.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -13,10 +13,12 @@
 //! A menu whose file says `opens` shows itself while its condition over the world's variables
 //! holds ([`Session::sync_menus`]): a game-over screen a pack's script brings up.
 
-use crate::controls::{ActionMap, Binding, Listed, Owner, Source};
+use crate::controls::{self, ActionMap, Binding, Input, InputKind, Listed, Owner, Source, Trigger};
 use crate::session::Session;
+use gamecraft_project::locale::Translate;
 use gamecraft_project::menu::{
-    ActionRow, Catalog, Kind, MixRow, Notice, Outcome, ProfileRow, SaveRow, TabTo, Target, Values,
+    ActionRow, AxisNames, Catalog, Kind, MixRow, Notice, Outcome, ProfileRow, SaveRow, TabTo,
+    Target, Values,
 };
 use gamecraft_world::{CameraLook, Condition, WorldCamera};
 use serde_json::{Value, json};
@@ -878,7 +880,14 @@ impl Session {
             .camera
             .as_ref()
             .map_or(CameraLook::Free, WorldCamera::look);
-        let mut rows = action_rows(map, &|key, _| self.locale_text(key, &[]).0);
+        let mut rows = action_rows(map, &|key, _| self.locale_text(key, &[]).0, &self.texts());
+        // An action of a pack has its words in the pack's languages, when it gives them.
+        for row in rows.iter_mut().filter(|row| row.label_key.is_none()) {
+            let key = format!("{ACTION_KEY_PREFIX}{}", row.id);
+            if let Some(label) = self.locale_text_if_any(&key) {
+                row.label = label;
+            }
+        }
         // The keys of the tabs are listed by a game that has a menu with tabs.
         if !self.menus.has_tabs() {
             rows.retain(|row| !crate::controls::is_menu_action(&row.id));
@@ -915,7 +924,12 @@ fn key_text(binding: &Binding) -> String {
 /// Every listed action as a menu shows it: by group, then name, each of its bindings once.
 /// An engine action's label is its key's text (`action.jump`) as `label_of` gives it, with
 /// the label of `ACTIONS` when the key is missing; a pack's action keeps its own label.
-pub fn action_rows(map: &ActionMap, label_of: &dyn Fn(&str, &str) -> String) -> Vec<ActionRow> {
+/// `texts` has the words of the keys, as a menu shows them ([`shown_key`]).
+pub fn action_rows(
+    map: &ActionMap,
+    label_of: &dyn Fn(&str, &str) -> String,
+    texts: &dyn Translate,
+) -> Vec<ActionRow> {
     map.listed()
         .iter()
         .map(
@@ -933,18 +947,20 @@ pub fn action_rows(map: &ActionMap, label_of: &dyn Fn(&str, &str) -> String) -> 
                     label,
                     label_key,
                     group: action.group_name.to_string(),
-                    keys: keys_of(bindings),
+                    keys: each_once(bindings.iter().map(|(b, _)| key_text(b))),
+                    names: each_once(bindings.iter().map(|(b, _)| shown_key(b, texts))),
+                    axis: (action.kind == controls::Kind::Axis)
+                        .then(|| axis_names(bindings, texts)),
                 }
             },
         )
         .collect()
 }
 
-/// The bindings' texts, each once, in their order.
-fn keys_of(bindings: &[(Binding, Source)]) -> Vec<String> {
+/// The texts, each once, in their order.
+fn each_once(texts: impl Iterator<Item = String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (binding, _) in bindings {
-        let text = key_text(binding);
+    for text in texts {
         if !out.contains(&text) {
             out.push(text);
         }
@@ -952,17 +968,134 @@ fn keys_of(bindings: &[(Binding, Source)]) -> Vec<String> {
     out
 }
 
+/// The name of an input as a person reads it on the device, in the language of `texts`
+/// (`key.ShiftLeft`: Left Shift): a letter, a digit and a function key as they are, and one
+/// the language has no word for by its own name in words (`KanaMode`: Kana mode).
+fn input_name(input: Input, texts: &dyn Translate) -> String {
+    let label = input.label();
+    let name = input.name();
+    let is_function = name
+        .strip_prefix('F')
+        .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+    if label.chars().count() == 1 || is_function {
+        return label;
+    }
+    let key = format!("key.{name}");
+    let text = texts.text(&key, &[]);
+    if text != key {
+        return text;
+    }
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if i > 0 && (c.is_uppercase() || c.is_ascii_digit()) {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A binding as a menu shows it: its modifiers and its input by name (`Ctrl + F`), and what a
+/// press is when it is not a plain one, in words (`tap C`, `hold C`).
+fn shown_key(binding: &Binding, texts: &dyn Translate) -> String {
+    let mut parts: Vec<String> = binding
+        .modifiers
+        .names()
+        .into_iter()
+        .map(|name| texts.text(&format!("key.modifier.{name}"), &[]))
+        .collect();
+    parts.push(input_name(binding.input, texts));
+    let key = parts.join(" + ");
+    let words = match binding.trigger {
+        Trigger::Tap | Trigger::Click => "key.tap",
+        Trigger::Hold | Trigger::LongPress => "key.hold",
+        Trigger::DoubleTap => "key.twice",
+        Trigger::Press | Trigger::Release | Trigger::Toggle => return key,
+    };
+    texts.text(words, &[("key", json!(key))])
+}
+
+/// An axis's keys by the side they push to, and what is the whole axis (a stick, the mouse).
+fn axis_names(bindings: &[(Binding, Source)], texts: &dyn Translate) -> AxisNames {
+    let of = |keep: &dyn Fn(&Binding) -> bool| {
+        each_once(
+            bindings
+                .iter()
+                .map(|(b, _)| b)
+                .filter(|b| keep(b))
+                .map(|b| shown_key(b, texts)),
+        )
+    };
+    let is_whole = |b: &Binding| matches!(b.input.kind(), InputKind::Stick | InputKind::Motion);
+    AxisNames {
+        plus: of(&|b| !is_whole(b) && b.scale >= 0.0),
+        minus: of(&|b| !is_whole(b) && b.scale < 0.0),
+        whole: of(&is_whole),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
+
+    fn english() -> gamecraft_project::CatalogTexts {
+        gamecraft_project::CatalogTexts {
+            catalog: gamecraft_project::Catalog::engine(),
+            lang: "en".into(),
+        }
+    }
+
+    /// A key has the name a person reads on it, by language; the way of a press is in words;
+    /// an axis says which keys push which way.
+    #[test]
+    fn keys_have_names_a_person_reads() {
+        let map = ActionMap::defaults();
+        let rows = |lang: &str| {
+            let texts = gamecraft_project::CatalogTexts {
+                lang: lang.into(),
+                ..english()
+            };
+            action_rows(&map, &|_, label| label.to_string(), &texts)
+        };
+        let english = rows("en");
+        let of = |rows: &[ActionRow], id: &str| rows.iter().find(|r| r.id == id).cloned().unwrap();
+        let forward = of(&english, "move_forward").axis.unwrap();
+        assert_eq!(forward.plus.first().map(String::as_str), Some("W"));
+        assert_eq!(forward.minus.first().map(String::as_str), Some("S"));
+        assert_eq!(forward.whole, ["Left stick"]);
+        assert_eq!(of(&english, "jump").axis, None);
+        assert!(of(&english, "jump").names.contains(&"Space".to_string()));
+        assert!(
+            of(&rows("nl-BE"), "jump")
+                .names
+                .contains(&"Spatie".to_string())
+        );
+        // The two catalogs name every input the engine has.
+        for lang in ["en", "nl-BE"] {
+            let texts = gamecraft_project::CatalogTexts {
+                lang: lang.into(),
+                ..self::english()
+            };
+            for input in Input::ALL {
+                let name = input_name(*input, &texts);
+                assert!(
+                    !name.is_empty() && !name.contains("key.") && !name.contains("Pad D"),
+                    "{lang} {}: {name}",
+                    input.name()
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_rows_come_by_group_and_name_with_each_binding_once() {
         let mut map = ActionMap::defaults();
         map.bind("fire", Binding::press(crate::controls::Input::KeyG), false)
             .unwrap();
-        let rows = action_rows(&map, &|_, label| label.to_string());
+        let rows = action_rows(&map, &|_, label| label.to_string(), &english());
         let fire = rows.iter().find(|r| r.id == "fire").unwrap();
         assert_eq!(fire.label, "Fire");
         assert_eq!(fire.label_key.as_deref(), Some("action.fire"));
@@ -998,10 +1131,14 @@ mod tests {
             Vec::new(),
         );
         map.set_pack(pack);
-        let rows = action_rows(&map, &|key, label| {
-            assert!(key.starts_with(ACTION_KEY_PREFIX), "{key}");
-            format!("<{key}> {label}")
-        });
+        let rows = action_rows(
+            &map,
+            &|key, label| {
+                assert!(key.starts_with(ACTION_KEY_PREFIX), "{key}");
+                format!("<{key}> {label}")
+            },
+            &english(),
+        );
         let jump = rows.iter().find(|r| r.id == "jump").unwrap();
         assert_eq!(jump.label, "<action.jump> Jump");
         assert_eq!(jump.label_key.as_deref(), Some("action.jump"));

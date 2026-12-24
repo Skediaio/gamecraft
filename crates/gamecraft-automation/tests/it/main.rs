@@ -51,6 +51,7 @@ mod open_cells;
 mod open_oracle;
 mod pause_menu;
 mod peers;
+mod player_settings;
 mod prefab_picture;
 mod projects;
 mod protocol;

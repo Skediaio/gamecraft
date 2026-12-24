@@ -346,7 +346,8 @@ fn spoilbank_hud_shows_the_money_the_job_the_load_and_the_paid_card() {
     assert_eq!(ui["open"], json!(true), "{ui}");
     assert_eq!(ui["menu"], "start");
     assert_eq!(ui["title"], "Spoilbank");
-    assert!(ids_of(&ui["columns"][0]).contains(&"play"), "{ui}");
+    // At the foot, so that it is on the picture at every text size.
+    assert_eq!(ids_of(&ui["foot"]), ["play", "settings", "quit"], "{ui}");
 
     // The start and the first job on hand: the money, the job and how far it is, and the
     // machine's readings, in English.
@@ -495,22 +496,25 @@ fn spoilbank_paid_card_opens_by_itself_and_the_board_says_what_is_done() {
     assert_eq!(ui["title"], "Job board");
     assert_eq!(
         ids_of(&ui["columns"][0]),
-        [
-            "intro", "job1", "done1", "job2", "take2", "job3", "take3", "shop", "back"
-        ],
+        ["intro", "job1", "done1", "job2", "take2", "job3", "take3"],
         "{ui}"
     );
+    assert_eq!(ids_of(&ui["foot"]), ["shop", "back"], "{ui}");
     let column = ui["columns"][0].as_array().unwrap();
     assert_eq!(column[2]["text"], "Done.", "{ui}");
-    assert_eq!(
-        column[3]["text"],
-        "2. Level the building pad round the nine stakes, within 12 cm of its height. Pays €900.",
-        "{ui}"
-    );
+    assert_eq!(column[3]["heading"], "The building pad, €900", "{ui}");
+    assert_eq!(column[3]["text"], "Level it to within 12 cm.", "{ui}");
     // In Flemish Dutch too.
     s.ok("ui.setting", json!({"lang": "nl-BE"}));
     let ui = s.ok("ui.state", json!({}));
     assert_eq!(ui["title"], "Klussenbord");
+    // The pack's own actions have their words in its languages too.
+    let action = |id: &str| {
+        let of = ui["actions"].as_array().unwrap();
+        of.iter().find(|a| a["id"] == id).cloned().unwrap()
+    };
+    assert_eq!(action("jobs")["label"], "Het klussenbord");
+    assert_eq!(action("jobs")["keys"][0], "J");
     assert_eq!(
         ui["columns"][0].as_array().unwrap()[2]["text"],
         "Klaar.",
@@ -526,10 +530,11 @@ fn spoilbank_paid_card_opens_by_itself_and_the_board_says_what_is_done() {
     assert_eq!(
         ids_of(&ui["columns"][0]),
         [
-            "intro", "job1", "done1", "job2", "state2", "quit2", "job3", "take3", "shop", "back"
+            "intro", "job1", "done1", "job2", "state2", "quit2", "job3", "take3"
         ],
         "{ui}"
     );
+    assert_eq!(ids_of(&ui["foot"]), ["shop", "back"], "{ui}");
     let column = ui["columns"][0].as_array().unwrap();
     // The pad's middle stake stands on level ground from the start; the eight around it on
     // the mounds and in the hollows the site began with.
@@ -909,4 +914,57 @@ fn spoilbank_saves_by_slot_and_loads_back_to_its_tick_and_hash() {
         "the save root is the project's: {root}"
     );
     assert!(s.finish(), "serve did not end well");
+}
+
+/// Every file under `dir`, by its path from there, without Python's caches.
+fn files_under(dir: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(at) = left.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "__pycache__") {
+                    left.push(path);
+                }
+            } else {
+                let name = path.strip_prefix(dir).unwrap().to_path_buf();
+                files.insert(name, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// The pack's generator writes what the checkout holds, byte for byte: running it takes
+/// nothing back that was changed since. It runs on a copy.
+#[test]
+fn the_generator_changes_no_file_of_the_pack() {
+    let dir = Temp::new("spoilbank-generator");
+    let before = files_under(&game());
+    for (name, bytes) in &before {
+        let to = dir.path("spoilbank").join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, bytes).unwrap();
+    }
+    let copy = dir.path("spoilbank");
+    let run = match std::process::Command::new("python3")
+        .arg(copy.join("tools").join("generate.py"))
+        .output()
+    {
+        Ok(run) => run,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("skipped: no python3 on this machine");
+            return;
+        }
+        Err(error) => panic!("python3: {error}"),
+    };
+    assert!(run.status.success(), "{run:?}");
+    let after = files_under(&copy);
+    let changed: std::collections::BTreeSet<&PathBuf> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|name| before.get(*name) != after.get(*name))
+        .collect();
+    assert!(changed.is_empty(), "the generator changes {changed:?}");
 }

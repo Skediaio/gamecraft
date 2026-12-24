@@ -4,6 +4,8 @@
   "tabs": [
     "game",
     "picture",
+    "display",
+    "detail",
     "sound",
     "keys"
   ],
@@ -57,18 +59,8 @@
               },
               "help": {
                 "key": "sb.help_language"
-              }
-            },
-            {
-              "kind": "choice",
-              "id": "hud_profile",
-              "setting": "hud_profile",
-              "heading": {
-                "key": "menu.hud_profile"
               },
-              "help": {
-                "key": "sb.help_hud"
-              }
+              "min_rows": 1
             }
           ]
         }
@@ -132,6 +124,152 @@
               },
               "help": {
                 "key": "sb.help_motion"
+              }
+            },
+            {
+              "kind": "choice",
+              "id": "hud_profile",
+              "setting": "hud_profile",
+              "heading": {
+                "key": "menu.hud_profile"
+              },
+              "help": {
+                "key": "sb.help_hud"
+              },
+              "min_rows": 1
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "back",
+            "text": {
+              "key": "menu.back"
+            },
+            "act": {
+              "op": "back"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "display",
+      "title": {
+        "key": "menu.settings"
+      },
+      "tab": {
+        "key": "sb.tab_display"
+      },
+      "help": "foot",
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "choice",
+              "id": "window_mode",
+              "setting": "window_mode",
+              "unavailable": "disable",
+              "help": {
+                "key": "sb.help_window_mode"
+              }
+            },
+            {
+              "kind": "choice",
+              "id": "resolution",
+              "setting": "resolution",
+              "unavailable": "disable",
+              "help": {
+                "key": "sb.help_resolution"
+              }
+            },
+            {
+              "kind": "choice",
+              "id": "vsync",
+              "setting": "vsync",
+              "unavailable": "disable",
+              "help": {
+                "key": "sb.help_vsync"
+              }
+            },
+            {
+              "kind": "choice",
+              "id": "frame_limit",
+              "setting": "frame_limit",
+              "unavailable": "disable",
+              "help": {
+                "key": "sb.help_frame_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "back",
+            "text": {
+              "key": "menu.back"
+            },
+            "act": {
+              "op": "back"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "detail",
+      "title": {
+        "key": "menu.settings"
+      },
+      "tab": {
+        "key": "sb.tab_detail"
+      },
+      "help": "foot",
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "choice",
+              "id": "quality",
+              "setting": "quality",
+              "unavailable": "disable",
+              "help": {
+                "key": "sb.help_quality"
+              }
+            },
+            {
+              "kind": "choice",
+              "id": "shadows",
+              "setting": "shadows",
+              "unavailable": "disable",
+              "help": {
+                "key": "sb.help_shadows"
+              }
+            },
+            {
+              "kind": "slider",
+              "id": "draw_distance",
+              "setting": "draw_distance",
+              "unavailable": "disable",
+              "help": {
+                "key": "sb.help_draw_distance"
+              }
+            },
+            {
+              "kind": "slider",
+              "id": "render_scale",
+              "setting": "render_scale",
+              "unavailable": "disable",
+              "help": {
+                "key": "sb.help_render_scale"
               }
             }
           ]

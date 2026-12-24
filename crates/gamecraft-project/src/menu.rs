@@ -46,6 +46,8 @@ use crate::menu_style::{STYLE_KEY, Style, style_json};
 use crate::nearest::closest;
 use crate::palette::Palette;
 use crate::paths::is_plain_name;
+use crate::player::{PlayerRow, PlayerSetting, Takes, Unit};
+use crate::settings::json_number;
 use gamecraft_world::Condition;
 use gamecraft_world::format::Format;
 use serde::{Deserialize, Serialize};
@@ -118,8 +120,7 @@ pub fn id_of_file(path: &str) -> Result<String, String> {
 // ------------------------------------------------------------------------- the file
 
 /// A setting a `choice` item changes: what a click on its row sends through `ui.act`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
     /// A HUD profile: one row per profile the world allows (`hud`).
     HudProfile,
@@ -131,17 +132,32 @@ pub enum Setting {
     Palette,
     /// Reduced motion: one row, a click turns it on or off (`reduce_motion`).
     ReduceMotion,
+    /// A setting of the view, the mouse or the picture ([`crate::player`]), by its own name:
+    /// one row a click steps on, or a slider when it is a number (`setting`).
+    Player(PlayerSetting),
+}
+
+impl Serialize for Setting {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.name())
+    }
 }
 
 impl Setting {
-    /// The settings, as a file names them.
-    pub const NAMES: [&'static str; 5] = [
-        "hud_profile",
-        "language",
-        "text_size",
-        "palette",
-        "reduce_motion",
-    ];
+    /// The settings a `choice` changes, as a file names them.
+    pub fn names() -> Vec<&'static str> {
+        let own = [
+            "hud_profile",
+            "language",
+            "text_size",
+            "palette",
+            "reduce_motion",
+        ];
+        let player = PlayerSetting::ALL.into_iter().filter(|s| !is_number(*s));
+        own.into_iter()
+            .chain(player.map(PlayerSetting::name))
+            .collect()
+    }
 
     /// The setting `name` names.
     pub fn parse(name: &str) -> Option<Setting> {
@@ -151,7 +167,7 @@ impl Setting {
             "text_size" => Setting::TextSize,
             "palette" => Setting::Palette,
             "reduce_motion" => Setting::ReduceMotion,
-            _ => return None,
+            _ => return PlayerSetting::parse(name).map(Setting::Player),
         })
     }
 
@@ -163,18 +179,21 @@ impl Setting {
             Setting::TextSize => "text_size",
             Setting::Palette => "palette",
             Setting::ReduceMotion => "reduce_motion",
+            Setting::Player(setting) => setting.name(),
         }
     }
 
     /// The key of the engine's word for the setting.
-    fn name_key(self) -> &'static str {
+    fn name_key(self) -> String {
         match self {
+            Setting::Player(setting) => return setting.name_key(),
             Setting::HudProfile => "menu.hud_profile",
             Setting::Language => "menu.language",
             Setting::TextSize => "menu.text_size",
             Setting::Palette => "menu.colours",
             Setting::ReduceMotion => "menu.reduce_motion",
         }
+        .to_string()
     }
 
     /// Whether the setting is a list (a row per choice) rather than one row that steps.
@@ -192,6 +211,30 @@ impl Setting {
             _ => (1, 1),
         }
     }
+}
+
+/// Whether a setting is a number, which a slider changes rather than a choice.
+fn is_number(setting: PlayerSetting) -> bool {
+    matches!(setting.takes(), Takes::Number { .. })
+}
+
+/// What a slider moves.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SliderOf {
+    /// The player's own volume of the bus (`master`, `music`, ...).
+    Bus(String),
+    /// A setting that is a number (`fov`, `mouse_sensitivity`, ...).
+    Setting(PlayerSetting),
+}
+
+/// A row of a `bindings` item that names its actions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoundRow {
+    /// The actions, by id: one, or several whose keys are read together (the two axes of the
+    /// movement: `W A S D`).
+    pub actions: Vec<String>,
+    /// Its words; `None`: the first action's label.
+    pub text: Option<Words>,
 }
 
 /// What an item of a menu is.
@@ -217,11 +260,12 @@ pub enum Kind {
         /// The fewest rows a list shows with; `None`: the setting's own.
         min_rows: Option<usize>,
     },
-    /// A slider: the player's own volume of a bus (`audio.player.set`).
+    /// A slider: the player's own volume of a bus (`audio.player.set`), or a setting of the
+    /// player's that is a number (`ui.setting`; 2026-12-23).
     Slider {
-        /// The bus (`master`, `music`, ...).
-        bus: String,
-        /// Its words; `None`: the key `menu.volume.<bus>`, else the bus's name.
+        /// What it moves.
+        of: SliderOf,
+        /// Its words; `None`: the key `menu.volume.<bus>`, else the bus's name; a setting's own.
         text: Option<Words>,
     },
     /// The key bindings: every action of the controls with what is bound to it, or with
@@ -230,6 +274,8 @@ pub enum Kind {
     Bindings {
         /// Leave out the actions without a binding.
         bound_only: bool,
+        /// Only these rows, in this order (2026-12-23); `None`: every action.
+        actions: Option<Vec<BoundRow>>,
     },
     /// A line of words by key.
     Text {
@@ -368,15 +414,33 @@ impl Item {
                     map.insert("min_rows".into(), json!(n));
                 }
             }
-            Kind::Slider { bus, text } => {
-                map.insert("bus".into(), json!(bus));
+            Kind::Slider { of, text } => {
+                match of {
+                    SliderOf::Bus(bus) => map.insert("bus".into(), json!(bus)),
+                    SliderOf::Setting(of) => map.insert("setting".into(), json!(of.name())),
+                };
                 if let Some(text) = text {
                     map.insert("text".into(), text.to_value());
                 }
             }
-            Kind::Bindings { bound_only } => {
+            Kind::Bindings {
+                bound_only,
+                actions,
+            } => {
                 if *bound_only {
                     map.insert("bound_only".into(), json!(true));
+                }
+                if let Some(rows) = actions {
+                    let rows = rows
+                        .iter()
+                        .map(|row| match (&row.text, row.actions.first()) {
+                            (None, Some(id)) => json!(id),
+                            (text, _) => json!({
+                                "text": text.as_ref().map(Words::to_value),
+                                "actions": row.actions,
+                            }),
+                        });
+                    map.insert("actions".into(), rows.collect());
                 }
             }
             Kind::Text { text } => {
@@ -483,6 +547,9 @@ impl Item {
         if let Some(look) = &self.look {
             map.insert("look".into(), json!(look));
         }
+        if self.disable_fixed {
+            map.insert("unavailable".into(), json!("disable"));
+        }
         Value::Object(map)
     }
 }
@@ -518,6 +585,9 @@ pub struct Item {
     /// The named look of the button in the menu's style (`primary`, `danger`); `None`: the
     /// style's plain button.
     pub look: Option<String>,
+    /// A setting that cannot be changed here (the browser's, the world's) is drawn disabled
+    /// with its reason under it (`"unavailable": "disable"`; 2026-12-23) rather than left out.
+    pub disable_fixed: bool,
 }
 
 /// A confirm dialog an item asks before it acts (`"confirm": {"text": ..., "yes": ..., "no": ...}`).
@@ -532,6 +602,21 @@ pub struct Confirm {
 }
 
 impl Item {
+    /// The player setting the item changes, when it does.
+    pub fn player_setting(&self) -> Option<PlayerSetting> {
+        match &self.kind {
+            Kind::Choice {
+                setting: Setting::Player(setting),
+                ..
+            }
+            | Kind::Slider {
+                of: SliderOf::Setting(setting),
+                ..
+            } => Some(*setting),
+            _ => None,
+        }
+    }
+
     /// Whether the item is shown: it has no `when`, or `holds` says its condition does.
     pub fn shows(&self, holds: &dyn Fn(&Condition) -> bool) -> bool {
         self.when.as_ref().is_none_or(holds)
@@ -1026,6 +1111,13 @@ impl Menu {
                         text: Some(text), ..
                     } => add(text),
                     Kind::Score { sides, .. } => sides.iter().for_each(|side| add(&side.name)),
+                    Kind::Bindings {
+                        actions: Some(rows),
+                        ..
+                    } => rows
+                        .iter()
+                        .filter_map(|r| r.text.as_ref())
+                        .for_each(&mut add),
                     Kind::Choice { text: None, .. }
                     | Kind::Bindings { .. }
                     | Kind::Image { .. }
@@ -1034,6 +1126,36 @@ impl Menu {
                     Kind::Saves {
                         text: Some(text), ..
                     } => add(text),
+                }
+            }
+        }
+        out
+    }
+
+    /// The actions the menu's `bindings` name that `known` lacks, as sentences with the item,
+    /// the action and the nearest one (`menu.check`).
+    pub fn action_problems(&self, known: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for screen in &self.screens {
+            for item in Self::items(screen) {
+                let Kind::Bindings {
+                    actions: Some(rows),
+                    ..
+                } = &item.kind
+                else {
+                    continue;
+                };
+                for id in rows.iter().flat_map(|row| &row.actions) {
+                    if !known.contains(&id.as_str()) {
+                        out.push(format!(
+                            "menu {}, screen {}, item {:?}: the controls have no action {id:?}, so \
+                             its row is left out (input.actions lists them){}",
+                            self.id,
+                            screen.id,
+                            item.id,
+                            closest(id, known.iter().copied())
+                        ));
+                    }
                 }
             }
         }
@@ -1232,14 +1354,34 @@ impl Menu {
         // does (2026-12-22).
         let shown = |item: &Item| {
             let mut element = self.element(item, values, actions, &resolve, &variable, texts);
-            element.disabled = item.enabled.as_ref().is_some_and(|c| !holds(c));
+            element.fixed = fixed_of(item, values).map(|key| texts.text(key, &[]));
+            element.disabled =
+                element.fixed.is_some() || item.enabled.as_ref().is_some_and(|c| !holds(c));
             element
+        };
+        // A setting that cannot be changed here is left out unless its file wants it shown.
+        let offered = |item: &&Item| {
+            item.shows(holds) && (item.disable_fixed || fixed_of(item, values).is_none())
         };
         let mut columns = Vec::new();
         for column in &screen.columns {
             let mut elements: Vec<Element> = Vec::new();
-            for item in column.items.iter().filter(|item| item.shows(holds)) {
+            for item in column.items.iter().filter(offered) {
                 let element = shown(item);
+                // Why it cannot be changed, under it.
+                let reason = element.fixed.clone().map(|text| {
+                    let id = format!("{}.fixed", element.id);
+                    Element {
+                        id: id.clone(),
+                        text: text.clone(),
+                        rows: vec![ElementRow {
+                            id,
+                            text,
+                            ..ElementRow::default()
+                        }],
+                        ..Element::blank()
+                    }
+                });
                 // What came of the last press of the item: a line under it, in the error's or
                 // the success's colour (in the foot, the refusal line says it).
                 let outcome = values
@@ -1247,6 +1389,7 @@ impl Menu {
                     .as_ref()
                     .filter(|r| r.element == element.id && !r.text.is_empty());
                 elements.push(element);
+                elements.extend(reason);
                 if let Some(outcome) = outcome {
                     let id = format!("{}.result", outcome.element);
                     elements.push(Element {
@@ -1269,7 +1412,7 @@ impl Menu {
             .foot
             .items
             .iter()
-            .filter(|item| item.shows(holds))
+            .filter(offered)
             .map(&shown)
             .collect();
         // What the row a person is on means, where the screen shows it (2026-12-23): in the
@@ -1426,6 +1569,9 @@ impl Menu {
             disabled: false,
             look: item.look.clone(),
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: item.confirm.is_some(),
             done: item.done.as_ref().map(resolve),
         };
@@ -1516,7 +1662,63 @@ impl Menu {
                         .collect()
                 };
             }
-            Kind::Slider { bus, text } => {
+            Kind::Slider {
+                of: SliderOf::Setting(setting),
+                text,
+            } => {
+                element.kind = ElementKind::Slider;
+                element.setting = Some(Setting::Player(*setting));
+                element.text = match text {
+                    Some(words) => resolve(words),
+                    None => texts.text(&setting.name_key(), &[]),
+                };
+                if values.style.value_rows == Some(true) {
+                    element.name = Some(element.text.clone());
+                }
+                if let Takes::Number {
+                    least,
+                    most,
+                    step,
+                    unit,
+                    default,
+                } = setting.takes()
+                {
+                    let now = values
+                        .settings
+                        .player
+                        .get(setting.name())
+                        .and_then(|row| row.now.as_f64())
+                        .unwrap_or(default)
+                        .clamp(least, most);
+                    element.value = Some((now - least) / (most - least));
+                    element.shown = Some(match unit {
+                        Unit::Degrees => format!("{}\u{b0}", (now * 10.0).round() / 10.0),
+                        Unit::Percent => texts.text(
+                            "menu.percent",
+                            &[("percent", json!(format!("{:.0}", now * 100.0)))],
+                        ),
+                    });
+                    element.range = Some(SliderRange {
+                        least,
+                        most,
+                        step,
+                        now,
+                    });
+                    element.act = Some(json!({
+                        "op": "setting", "setting": setting.name(), "value": json_number(now),
+                    }));
+                }
+                element.rows = vec![ElementRow {
+                    id: setting.name().into(),
+                    text: element.text.clone(),
+                    act: element.act.clone(),
+                    ..ElementRow::default()
+                }];
+            }
+            Kind::Slider {
+                of: SliderOf::Bus(bus),
+                text,
+            } => {
                 element.kind = ElementKind::Slider;
                 element.bus = Some(bus.clone());
                 let key = format!("menu.volume.{bus}");
@@ -1545,30 +1747,52 @@ impl Menu {
                     act: element.act.clone(),
                 }];
             }
-            Kind::Bindings { bound_only } => {
+            Kind::Bindings {
+                bound_only,
+                actions: named,
+            } => {
                 element.kind = ElementKind::Bindings;
                 let waiting = values.rebinding.as_deref();
-                element.rows = actions
-                    .map(|rows| {
-                        rows.iter()
-                            .filter(|action| !bound_only || !action.keys.is_empty())
-                            .map(|action| ElementRow {
-                                id: action.id.clone(),
-                                text: action.label_in(&values.words),
-                                keys: action.keys.clone(),
-                                chosen: false,
-                                color: None,
-                                points: None,
-                                lit: None,
-                                act: Some(if waiting == Some(action.id.as_str()) {
-                                    json!({"op": "cancel_rebind"})
-                                } else {
-                                    json!({"op": "rebind", "action": action.id})
-                                }),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let known = actions.unwrap_or_default();
+                let row_of = |action: &ActionRow| ElementRow {
+                    id: action.id.clone(),
+                    text: action.label_in(&values.words),
+                    keys: action.shown().to_vec(),
+                    act: Some(if waiting == Some(action.id.as_str()) {
+                        json!({"op": "cancel_rebind"})
+                    } else {
+                        json!({"op": "rebind", "action": action.id})
+                    }),
+                    ..ElementRow::default()
+                };
+                element.rows = match named {
+                    None => known.iter().map(row_of).collect(),
+                    // The rows the file names, less an action the controls lack (menu.check
+                    // says it).
+                    Some(rows) => rows
+                        .iter()
+                        .filter_map(|bound| {
+                            let of: Vec<&ActionRow> = bound
+                                .actions
+                                .iter()
+                                .filter_map(|id| known.iter().find(|a| a.id == *id))
+                                .collect();
+                            let mut row = row_of(of.first()?);
+                            if let Some(words) = &bound.text {
+                                row.text = resolve(words);
+                            }
+                            if of.len() > 1 {
+                                // The keys of several actions: no one of them to change.
+                                row.keys = keys_together(&of);
+                                row.act = None;
+                            }
+                            Some(row)
+                        })
+                        .collect(),
+                };
+                element
+                    .rows
+                    .retain(|row| !bound_only || !row.keys.is_empty());
             }
             Kind::Image { image, height } => {
                 element.kind = ElementKind::Image;
@@ -1634,7 +1858,7 @@ impl Menu {
                             None => element
                                 .heading
                                 .take()
-                                .unwrap_or_else(|| texts.text(setting.name_key(), &[])),
+                                .unwrap_or_else(|| texts.text(&setting.name_key(), &[])),
                         });
                     }
                 }
@@ -1645,6 +1869,60 @@ impl Menu {
         }
         element
     }
+}
+
+/// Why the setting of `item` cannot be changed here, as a key of the language files.
+fn fixed_of<'a>(item: &Item, values: &'a Values) -> Option<&'a str> {
+    let setting = item.player_setting()?;
+    values.settings.player.get(setting.name())?.fixed.as_deref()
+}
+
+/// The keys of several actions read together: the first keys of two axes as they lie under a
+/// hand (forward, left, back, right: `W A S D`), then the second ones, then the sticks and
+/// the buttons, each once.
+fn keys_together(actions: &[&ActionRow]) -> Vec<String> {
+    let axes: Vec<&AxisNames> = actions.iter().filter_map(|a| a.axis.as_ref()).collect();
+    let sides: Vec<&Vec<String>> = match axes.as_slice() {
+        [ahead, aside] => vec![&ahead.plus, &aside.minus, &ahead.minus, &aside.plus],
+        _ => axes.iter().flat_map(|a| [&a.plus, &a.minus]).collect(),
+    };
+    let most = sides.iter().map(|side| side.len()).max().unwrap_or(0);
+    let mut out: Vec<String> = (0..most)
+        .map(|n| {
+            let keys: Vec<&str> = sides
+                .iter()
+                .filter_map(|side| side.get(n).map(String::as_str))
+                .collect();
+            keys.join(" ")
+        })
+        .collect();
+    let rest = actions.iter().flat_map(|a| match &a.axis {
+        Some(axis) => axis.whole.as_slice(),
+        None => a.shown(),
+    });
+    for name in rest {
+        if !out.contains(name) {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
+/// A choice's value as a person reads it, in the language in use.
+fn player_text(setting: PlayerSetting, now: &Value, texts: &dyn Translate) -> String {
+    let name = now.as_str().unwrap_or_default();
+    let key = match (setting, now) {
+        (_, Value::Bool(true)) => "menu.on".to_string(),
+        (_, Value::Bool(false)) => "menu.off".to_string(),
+        (PlayerSetting::Resolution, Value::Null) => "setting.resolution.auto".to_string(),
+        (PlayerSetting::Resolution, _) => return name.replace('x', " \u{d7} "),
+        (PlayerSetting::FrameLimit, _) if name != "none" => {
+            return texts.text("setting.frame_limit.fps", &[("n", json!(name))]);
+        }
+        (PlayerSetting::Shadows | PlayerSetting::Plants, _) => format!("setting.quality.{name}"),
+        _ => format!("setting.{}.{name}", setting.name()),
+    };
+    texts.text(&key, &[])
 }
 
 /// The rows of a `choice` of `setting`: a row per profile or language, with the `ui.act`
@@ -1678,7 +1956,8 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
         })
         .chain(settings.languages.iter().map(|tag| ElementRow {
             id: tag.clone(),
-            text: tag.clone(),
+            // The language's own name for itself, as its file gives it.
+            text: settings.language_names.get(tag).unwrap_or(tag).to_string(),
             keys: Vec::new(),
             chosen: settings.lang.as_deref() == Some(tag.as_str()),
             color: None,
@@ -1733,6 +2012,18 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             lit: None,
             act: Some(json!({"op": "reduce_motion", "on": !settings.reduce_motion})),
         }],
+        Setting::Player(setting) => {
+            let row = settings.player.get(setting.name()).cloned();
+            let row = row.unwrap_or_default();
+            vec![ElementRow {
+                id: setting.name().into(),
+                text: player_text(*setting, &row.now, texts),
+                act: Some(json!({
+                    "op": "setting", "setting": setting.name(), "value": row.next(),
+                })),
+                ..ElementRow::default()
+            }]
+        }
     }
 }
 
@@ -2256,6 +2547,87 @@ impl Catalog {
             None => format!("the menus are {}", self.ids().join(", ")),
         }
     }
+}
+
+/// Most rows a `bindings` item names, and most actions of one of them.
+const MAX_BOUND_ROWS: usize = 256;
+const MAX_ACTIONS_TOGETHER: usize = 8;
+
+/// The rows of a `bindings` item: an action's id each, or `{"text": words, "actions": [id]}`
+/// for the keys of several together. Whether the controls have the actions is `menu.check`'s.
+fn parse_bound_rows(
+    at: &Where<'_>,
+    path: &str,
+    value: &Value,
+) -> Result<Vec<BoundRow>, ProjectError> {
+    let id_of = |path: &str, v: &Value| -> Result<String, ProjectError> {
+        v.as_str()
+            .filter(|id| is_plain_name(id))
+            .map(str::to_string)
+            .ok_or_else(|| {
+                at.fail(
+                    path,
+                    format!(
+                        "is {}; it is an action's id, like \"jump\", or {{\"text\": {{\"key\": \
+                         ...}}, \"actions\": [ids]}}",
+                        shown(v)
+                    ),
+                )
+            })
+    };
+    let list = |path: &str, v: Option<&Value>, most: usize| -> Result<Vec<Value>, ProjectError> {
+        match v {
+            Some(Value::Array(list)) if (1..=most).contains(&list.len()) => Ok(list.clone()),
+            other => Err(at.fail(
+                path,
+                format!(
+                    "must be a list of 1 to {most} actions by id, like [\"jump\", \"run\"], got {}",
+                    other.map_or("nothing".to_string(), shown)
+                ),
+            )),
+        }
+    };
+    let mut out = Vec::new();
+    for (i, row) in list(path, Some(value), MAX_BOUND_ROWS)?.iter().enumerate() {
+        let path = format!("{path}[{i}]");
+        let Value::Object(map) = row else {
+            out.push(BoundRow {
+                actions: vec![id_of(&path, row)?],
+                text: None,
+            });
+            continue;
+        };
+        if let Some(unknown) = map
+            .keys()
+            .find(|k| !matches!(k.as_str(), "text" | "actions"))
+        {
+            return Err(at.fail(
+                &format!("{path}.{unknown}"),
+                format!(
+                    "is not a field of a row; the fields are text and actions{}",
+                    closest(unknown, ["text", "actions"])
+                ),
+            ));
+        }
+        let ids = format!("{path}.actions");
+        let actions = list(&ids, map.get("actions"), MAX_ACTIONS_TOGETHER)?
+            .iter()
+            .enumerate()
+            .map(|(j, id)| id_of(&format!("{ids}[{j}]"), id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let text = match map.get("text") {
+            None => None,
+            Some(v) => Some(menu_words(at, &format!("{path}.text"), v)?),
+        };
+        if text.is_none() && actions.len() > 1 {
+            return Err(at.fail(
+                &format!("{path}.text"),
+                "is missing: a row of several actions needs its words",
+            ));
+        }
+        out.push(BoundRow { actions, text });
+    }
+    Ok(out)
 }
 
 /// A confirm dialog of an item: `{"text": words, "yes"?: words, "no"?: words}`.
@@ -2843,7 +3215,10 @@ fn parse_item(
             .filter(|id| is_plain_name(id))
             .map(str::to_string)
             .unwrap_or_else(|| default_id(kind, index.saturating_sub(1))),
-        kind: Kind::Bindings { bound_only: false },
+        kind: Kind::Bindings {
+            bound_only: false,
+            actions: None,
+        },
         heading: None,
         help: None,
         space: None,
@@ -2852,6 +3227,7 @@ fn parse_item(
         confirm: None,
         done: None,
         look: None,
+        disable_fixed: false,
     };
     const KINDS: [&str; 9] = [
         "button", "choice", "slider", "bindings", "text", "field", "saves", "score", "image",
@@ -2862,10 +3238,37 @@ fn parse_item(
             "look",
         ],
         "choice" => &[
-            "id", "kind", "setting", "text", "heading", "help", "space", "max_rows", "min_rows",
+            "id",
+            "kind",
+            "setting",
+            "text",
+            "heading",
+            "help",
+            "space",
+            "max_rows",
+            "min_rows",
+            "unavailable",
         ],
-        "slider" => &["id", "kind", "bus", "text", "heading", "help", "space"],
-        "bindings" => &["id", "kind", "heading", "help", "space", "bound_only"],
+        "slider" => &[
+            "id",
+            "kind",
+            "bus",
+            "setting",
+            "text",
+            "heading",
+            "help",
+            "space",
+            "unavailable",
+        ],
+        "bindings" => &[
+            "id",
+            "kind",
+            "heading",
+            "help",
+            "space",
+            "bound_only",
+            "actions",
+        ],
         "text" => &["id", "kind", "text", "heading", "space"],
         "field" => &[
             "id",
@@ -2942,6 +3345,22 @@ fn parse_item(
                 ));
             }
         }
+    }
+    if let Some(v) = map.get("unavailable") {
+        item.disable_fixed = match v.as_str() {
+            Some("disable") => true,
+            Some("hide") => false,
+            _ => {
+                return Err(at.fail(
+                    &format!("{path}.unavailable"),
+                    format!(
+                        "is {}; a setting that cannot be changed where the game runs is left \
+                         out with \"hide\", or drawn disabled with its reason with \"disable\"",
+                        shown(v)
+                    ),
+                ));
+            }
+        };
     }
     if let Some(id) = map.get("id")
         && item.id != *id.as_str().unwrap_or("")
@@ -3020,11 +3439,22 @@ fn parse_item(
                     format!(
                         "is {}; the settings are {}{}",
                         shown(given),
-                        Setting::NAMES.join(", "),
-                        closest(given.as_str().unwrap_or_default(), Setting::NAMES)
+                        Setting::names().join(", "),
+                        closest(given.as_str().unwrap_or_default(), Setting::names())
                     ),
                 )
             })?;
+            if let Setting::Player(player) = setting
+                && is_number(player)
+            {
+                return Err(at.fail(
+                    &format!("{path}.setting"),
+                    format!(
+                        "is {}, a number: an item of the kind \"slider\" changes it",
+                        shown(given)
+                    ),
+                ));
+            }
             let rows = |field: &str| -> Result<Option<usize>, ProjectError> {
                 match map.get(field) {
                     None => Ok(None),
@@ -3058,10 +3488,9 @@ fn parse_item(
                     &format!("{path}.max_rows"),
                     format!(
                         "goes with a list ({}); {} is one row a click steps",
-                        Setting::NAMES
-                            .iter()
+                        Setting::names()
+                            .into_iter()
                             .filter(|n| Setting::parse(n).is_some_and(|s| s.is_list()))
-                            .cloned()
                             .collect::<Vec<_>>()
                             .join(", "),
                         setting.name()
@@ -3080,25 +3509,70 @@ fn parse_item(
             };
         }
         "slider" => {
-            let given = need("bus")?;
-            let bus = given
-                .as_str()
-                .filter(|bus| is_plain_name(bus))
-                .ok_or_else(|| {
-                    at.fail(
+            let sliders = || {
+                PlayerSetting::ALL
+                    .into_iter()
+                    .filter(|s| is_number(*s))
+                    .map(PlayerSetting::name)
+            };
+            let of = match (map.get("bus"), map.get("setting")) {
+                (Some(_), Some(_)) => {
+                    return Err(at.fail(
                         &format!("{path}.bus"),
-                        format!(
-                            "is {}; it is the name of a bus, like \"master\"",
-                            shown(given)
-                        ),
-                    )
-                })?
-                .to_string();
+                        "stands beside `setting`; a slider moves one of the two",
+                    ));
+                }
+                (None, None) => {
+                    return Err(at.fail(
+                        &format!("{path}.bus"),
+                        "is missing for a slider, which moves the volume of a `bus` or a `setting`",
+                    ));
+                }
+                (Some(given), None) => SliderOf::Bus(
+                    given
+                        .as_str()
+                        .filter(|bus| is_plain_name(bus))
+                        .ok_or_else(|| {
+                            at.fail(
+                                &format!("{path}.bus"),
+                                format!(
+                                    "is {}; it is the name of a bus, like \"master\"",
+                                    shown(given)
+                                ),
+                            )
+                        })?
+                        .to_string(),
+                ),
+                (None, Some(given)) => {
+                    let named = given.as_str().and_then(Setting::parse);
+                    match named {
+                        Some(Setting::Player(setting)) if is_number(setting) => {
+                            SliderOf::Setting(setting)
+                        }
+                        _ => {
+                            let steps = if named.is_some() {
+                                "; an item of the kind \"choice\" changes that one"
+                            } else {
+                                ""
+                            };
+                            let near = closest(given.as_str().unwrap_or_default(), sliders());
+                            return Err(at.fail(
+                                &format!("{path}.setting"),
+                                format!(
+                                    "is {}; the settings of a slider are {}{steps}{near}",
+                                    shown(given),
+                                    sliders().collect::<Vec<_>>().join(", ")
+                                ),
+                            ));
+                        }
+                    }
+                }
+            };
             let text = match map.get("text") {
                 None => None,
                 Some(v) => Some(menu_words(at, &format!("{path}.text"), v)?),
             };
-            item.kind = Kind::Slider { bus, text };
+            item.kind = Kind::Slider { of, text };
         }
         "bindings" => {
             // `bound_only` is a flag: true or false, left out for false.
@@ -3112,7 +3586,14 @@ fn parse_item(
                     ));
                 }
             };
-            item.kind = Kind::Bindings { bound_only };
+            let actions = match map.get("actions") {
+                None => None,
+                Some(v) => Some(parse_bound_rows(at, &format!("{path}.actions"), v)?),
+            };
+            item.kind = Kind::Bindings {
+                bound_only,
+                actions,
+            };
         }
         "text" => {
             let text = menu_words(at, &format!("{path}.text"), need("text")?)?;
@@ -3578,7 +4059,7 @@ pub struct ProfileRow {
 }
 
 /// An action of the controls as a menu lists it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActionRow {
     /// The action's id (`jump`, `fire`).
     pub id: String,
@@ -3593,9 +4074,37 @@ pub struct ActionRow {
     /// What is bound to it, as a person reads it (`W`, `Ctrl+WheelUp`, `MouseLeft`), each
     /// once; empty for an action nothing is bound to.
     pub keys: Vec<String>,
+    /// The same as a menu shows them, in the language in use: `Left Shift`, `hold C`, `Left
+    /// stick` (2026-12-23).
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// An axis's keys by the side they push to, for a row that shows several actions together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<AxisNames>,
+}
+
+/// The keys of an axis as a menu shows them, by side.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AxisNames {
+    /// The keys that push it up.
+    pub plus: Vec<String>,
+    /// The keys that push it down.
+    pub minus: Vec<String>,
+    /// The inputs that are the whole axis: a stick, the mouse.
+    pub whole: Vec<String>,
 }
 
 impl ActionRow {
+    /// Its keys as a menu shows them: their names, else the texts of `keys` where a host gives
+    /// no names.
+    pub fn shown(&self) -> &[String] {
+        if self.names.is_empty() {
+            &self.keys
+        } else {
+            &self.names
+        }
+    }
+
     /// The label as shown in a language whose words are `words`: the keyed one when the
     /// language has it, else the label.
     pub fn label_in(&self, words: &BTreeMap<String, String>) -> String {
@@ -3626,6 +4135,14 @@ pub struct SettingsView {
     pub palettes: Vec<String>,
     /// Whether motion is reduced.
     pub reduce_motion: bool,
+    /// Each language's own name for itself, by tag (`nl-BE`: Nederlands (België)); a language
+    /// whose file gives none is not there.
+    #[serde(default)]
+    pub language_names: BTreeMap<String, String>,
+    /// The settings of the view, the mouse and the picture, by name: the value in force, what
+    /// a choice steps through, and why one cannot be changed here.
+    #[serde(default)]
+    pub player: BTreeMap<String, PlayerRow>,
 }
 
 /// A slider of a menu: the player's own volume of a bus, 0 to 1 (1: as the world mixes it).
@@ -3699,6 +4216,25 @@ pub struct ElementRow {
     pub lit: Option<u32>,
 }
 
+/// What the slider of a setting moves between.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct SliderRange {
+    /// The least.
+    pub least: f64,
+    /// The most.
+    pub most: f64,
+    /// What the keys move it by, and what the pointer keeps to.
+    pub step: f64,
+    /// The value in force.
+    pub now: f64,
+}
+
+impl SliderRange {
+    fn on_step(&self, to: f64) -> f64 {
+        crate::player::on_step(to, self.least, self.most, self.step)
+    }
+}
+
 /// What one item of a menu shows and does.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Element {
@@ -3721,7 +4257,7 @@ pub struct Element {
     /// What it means, in the language in use ([`MenuView::help`] shows it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
-    /// A slider's volume, 0 to 1, as the knob shows it.
+    /// Where a slider's knob is, 0 to 1: a volume, or the share of a setting's way.
     pub value: Option<f64>,
     /// The gap before it, in capitals, instead of the layout's own.
     pub space: Option<f64>,
@@ -3761,6 +4297,17 @@ pub struct Element {
     /// came of its press (its id is the item's with `.result`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
+    /// What the slider of a setting moves between, and where it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<SliderRange>,
+    /// The value beside the slider of a setting, as a person reads it (`90°`, `150 %`);
+    /// `None`: its share of the way, in percent (a volume).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+    /// Why its setting cannot be changed here, in the language in use: it is `disabled`, and
+    /// the line under it (`<id>.fixed`) says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
     /// It asks before it acts (a confirm of its file).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub confirms: bool,
@@ -3885,8 +4432,48 @@ impl Element {
             disabled: false,
             look: None,
             tone: None,
+            range: None,
+            shown: None,
+            fixed: None,
             confirms: false,
             done: None,
+        }
+    }
+
+    /// The operation that puts a slider at `share` of its way, 0 to 1: the volume of its bus,
+    /// or its setting's value on the nearest step. `None` when it is no slider.
+    pub fn slide_to(&self, share: f64) -> Option<MenuOp> {
+        let share = if share.is_finite() {
+            share.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let (Some(bus), ElementKind::Slider) = (&self.bus, self.kind) {
+            return Some(MenuOp::Volume {
+                bus: bus.clone(),
+                volume: (share * 100.0).round() / 100.0,
+            });
+        }
+        let (Some(Setting::Player(setting)), Some(range)) = (self.setting, self.range) else {
+            return None;
+        };
+        let to = range.least + share * (range.most - range.least);
+        Some(MenuOp::Setting {
+            setting,
+            value: json_number(range.on_step(to)),
+        })
+    }
+
+    /// The operation of one step of a slider up or down (the keys, the pad): a tenth of a
+    /// volume, a step of a setting. `None` when it is no slider.
+    pub fn slide_by(&self, up: bool) -> Option<MenuOp> {
+        let sign = if up { 1.0 } else { -1.0 };
+        match (self.setting, self.range) {
+            (Some(Setting::Player(setting)), Some(range)) => Some(MenuOp::Setting {
+                setting,
+                value: json_number(range.on_step(range.now + sign * range.step)),
+            }),
+            _ => self.slide_to(self.value.unwrap_or(1.0) + sign * 0.1),
         }
     }
 
@@ -4331,6 +4918,14 @@ pub enum MenuOp {
         /// Which tab.
         to: TabTo,
     },
+    /// A setting of the player's of the view, the mouse or the picture (`ui.setting`;
+    /// 2026-12-23).
+    Setting {
+        /// The setting.
+        setting: PlayerSetting,
+        /// Its value, one the setting takes; null for the default.
+        value: Value,
+    },
     /// Run the operation that waits (`activate` with `defer`): what a window sends once it
     /// drew the row busy.
     Settle,
@@ -4440,7 +5035,7 @@ impl Nav {
 
 impl MenuOp {
     /// The ops, as `ui.act` names them.
-    pub const OPS: [&'static str; 24] = [
+    pub const OPS: [&'static str; 25] = [
         "resume",
         "hud",
         "language",
@@ -4465,6 +5060,7 @@ impl MenuOp {
         "confirm",
         "settle",
         "tab",
+        "setting",
     ];
 
     /// Whether the operation is the window's on the menu itself (a press of a row, a move of
@@ -4579,6 +5175,9 @@ impl MenuOp {
                 act
             }
             MenuOp::Settle => json!({"op": "settle"}),
+            MenuOp::Setting { setting, value } => {
+                json!({"op": "setting", "setting": setting.name(), "value": value})
+            }
             MenuOp::Tab { to } => match to {
                 TabTo::Screen(screen) => json!({"op": "tab", "screen": screen}),
                 TabTo::Next => json!({"op": "tab", "dir": "next"}),
@@ -4670,6 +5269,35 @@ impl MenuOp {
                 })
             }
             "cancel_rebind" => Ok(MenuOp::CancelRebind),
+            "setting" => {
+                let name = text("setting")?;
+                let setting = PlayerSetting::parse(&name).ok_or_else(|| {
+                    let names = PlayerSetting::ALL.map(PlayerSetting::name);
+                    format!(
+                        "`setting` is {name:?}; the settings are {}{}",
+                        names.join(", "),
+                        closest(&name, names)
+                    )
+                })?;
+                let given = map.get("value").cloned().unwrap_or(Value::Null);
+                // On the steps of its slider, as the pointer gives it.
+                let value = match (setting.takes(), given.as_f64()) {
+                    _ if given.is_null() => Value::Null,
+                    (
+                        Takes::Number {
+                            least, most, step, ..
+                        },
+                        Some(n),
+                    ) if (least..=most).contains(&n) => {
+                        json_number(crate::player::on_step(n, least, most, step))
+                    }
+                    _ => setting
+                        .read(&given)
+                        .map_err(|e| format!("`value`: {e}"))?
+                        .to_json(),
+                };
+                Ok(MenuOp::Setting { setting, value })
+            }
             "scroll" => {
                 let by = map
                     .get("by")
@@ -4947,6 +5575,7 @@ mod tests {
                 palette: "default".into(),
                 palettes: crate::PALETTE_NAMES.iter().map(|s| s.to_string()).collect(),
                 reduce_motion: false,
+                ..SettingsView::default()
             },
             mixer: MIXER
                 .iter()
@@ -5398,6 +6027,7 @@ mod tests {
                 label_key: Some("action.move_forward".into()),
                 group: "movement".into(),
                 keys: vec!["W".into(), "S".into()],
+                ..ActionRow::default()
             },
             ActionRow {
                 id: "jump".into(),
@@ -5405,6 +6035,7 @@ mod tests {
                 label_key: Some("action.jump".into()),
                 group: "movement".into(),
                 keys: vec![],
+                ..ActionRow::default()
             },
             ActionRow {
                 id: "crouch".into(),
@@ -5412,6 +6043,7 @@ mod tests {
                 label_key: None,
                 group: "movement".into(),
                 keys: vec!["KeyC".into()],
+                ..ActionRow::default()
             },
         ];
         let v = values();
@@ -5454,6 +6086,7 @@ mod tests {
             label_key: Some("action.run".into()),
             group: "movement".into(),
             keys: vec!["ShiftLeft".into()],
+            ..ActionRow::default()
         }];
         let view = menu.view(screen, &v, Some(&actions), &Words_);
         assert_eq!(view.menu, "pause");
@@ -5964,7 +6597,7 @@ mod tests {
             let why = read(bad.clone()).unwrap_err();
             assert!(why.contains(named), "{bad}: {why}");
         }
-        assert_eq!(MenuOp::OPS.len(), 24);
+        assert_eq!(MenuOp::OPS.len(), 25);
         // A press: the action's name is checked as a declaration's is, the character is an id
         // or a name or the window's own.
         for (act, action, who) in [
@@ -6832,7 +7465,7 @@ mod tests {
         assert!(
             read(json!({"op": "type", "field": "name", "value": "Lieselot \u{1F3F3}"})).is_ok()
         );
-        assert_eq!(MenuOp::OPS.len(), 24);
+        assert_eq!(MenuOp::OPS.len(), 25);
     }
 
     /// A `command` button's parameter that binds a text field (`{"bind": "field.<id>"}`) is

@@ -132,7 +132,8 @@ tyres on gravel and on grass.
   commands (`terrain.set` and a hundred `terrain.sculpt`, the layers and the paint, the two
   roads and the pond, the plants and the scatter, the machines, the markers, the camera, the
   variables, the three objectives and the fourteen scripts), and the pack's files:
-  `pack.json`, `controls.json`, `hud/spoilbank.json`, the seven menus and the two languages.
+  `pack.json`, `controls.json` and `hud/spoilbank.json`. The menus (`menus/`) and the two
+  languages (`lang/`) are written by hand; the script leaves them alone.
   `tools/make_sounds.py` writes the sounds.
 - **Scripts** (Rhai, `tools/rules/`): `start` seats the player in the loader at `phase` 1 and
   welcomes them; `seated` and `left` keep `machine` and `capacity`; `bucket` is the bucket

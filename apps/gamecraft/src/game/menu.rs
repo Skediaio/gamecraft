@@ -78,7 +78,7 @@ pub(super) struct Menu {
     /// The picture's size in pixels as the renderer last drew the menu.
     picture: [f64; 2],
     /// The slider whose button is held, and the volume last asked for it.
-    dragging: Option<(String, f64)>,
+    dragging: Option<(String, MenuOp)>,
     /// The renderer's fonts, with which the rows are measured for the hit test (the layout
     /// wraps a long label, so the window must measure as the picture does).
     measure: EguiMeasure,
@@ -433,27 +433,35 @@ impl Game {
         Some(view.confirm_card().unwrap_or(view))
     }
 
-    /// The slider that is held, if any, takes the volume at the pointer (a change of a
-    /// hundredth at least).
+    /// The slider that is held, if any, takes the volume or the value at the pointer (a change
+    /// of a step at least).
     fn menu_drag(&mut self) {
-        let Some((bus, last)) = self.menu.dragging.clone() else {
+        let Some((held, last)) = self.menu.dragging.clone() else {
             return;
         };
         let Some(at) = self.menu_cursor_px() else {
             return;
         };
-        let Some(volume) = self
-            .menu_placed()
-            .and_then(|placed| placed.slider_volume(&bus, [at[0] as f32, at[1] as f32]))
-        else {
+        let Some(op) = self.menu_hit_view().and_then(|view| {
+            let share = self
+                .place_view(&view)?
+                .slider_volume(&held, [at[0] as f32, at[1] as f32])?;
+            view.columns
+                .iter()
+                .flatten()
+                .chain(&view.foot)
+                .find(|e| {
+                    e.kind == ElementKind::Slider && e.rows.first().is_some_and(|r| r.id == held)
+                })?
+                .slide_to(share)
+        }) else {
             return;
         };
-        let volume = (volume * 100.0).round() / 100.0;
-        if (volume - last).abs() < 0.005 {
+        if op == last {
             return;
         }
-        self.menu.dragging = Some((bus.clone(), volume));
-        self.menu_op(&MenuOp::Volume { bus, volume }).ok();
+        self.menu.dragging = Some((held, op.clone()));
+        self.menu_op(&op).ok();
     }
 
     /// The key or button pressed while a rebind waits: bound to the waiting action, and taken
@@ -549,12 +557,19 @@ impl Game {
                 self.menu_settle().unwrap_or(answer)
             });
         }
-        let act = if element.kind == ElementKind::Slider {
-            let bus = element.bus.clone()?;
-            let volume = placed.slider_volume(&bus, [at[0] as f32, at[1] as f32])?;
-            let volume = (volume * 100.0).round() / 100.0;
-            self.menu.dragging = Some((bus.clone(), volume));
-            MenuOp::Volume { bus, volume }.to_value()
+        let act = if element.disabled && element.kind == ElementKind::Slider {
+            // One that cannot be moved here: the press says why.
+            MenuOp::Activate {
+                element: Some(drawn.id.clone()),
+                row: row.index,
+                defer: true,
+            }
+            .to_value()
+        } else if element.kind == ElementKind::Slider {
+            let share = placed.slider_volume(&row.id, [at[0] as f32, at[1] as f32])?;
+            let op = element.slide_to(share)?;
+            self.menu.dragging = Some((row.id.clone(), op.clone()));
+            op.to_value()
         } else if element.kind == ElementKind::Bindings
             && self.menu_rebinding().as_deref() == Some(row.id.as_str())
         {
@@ -672,7 +687,8 @@ impl Game {
     /// One notch of the wheel while a menu is open: the bindings list moves [`WHEEL_ROWS`]
     /// rows (up: towards its top), and no further than the row that puts its last row at the
     /// bottom of the list, or than the scroll that brings each column's last block into view
-    /// where they do not all fit ([`Placed::scroll_max`]); one counter serves both. The
+    /// where they do not all fit ([`Placed::scroll_max`]); one counter serves both. A
+    /// column of more than two pages moves by one block ([`Placed::blockwise`]). The
     /// pace's axis does not step meanwhile.
     pub(super) fn menu_wheel(&mut self, up: bool) {
         let Some(placed) = self.menu_placed() else {
@@ -682,12 +698,8 @@ impl Game {
         let scroll = i64::from(self.host.session().menu_scroll_pos());
         // Past what anything takes the scroll counts for nothing: it starts from there.
         let now = scroll.min(max);
-        let to = if up {
-            now - WHEEL_ROWS
-        } else {
-            now + WHEEL_ROWS
-        }
-        .clamp(0, max);
+        let step = if placed.blockwise { 1 } else { WHEEL_ROWS };
+        let to = if up { now - step } else { now + step }.clamp(0, max);
         if to != scroll {
             self.menu_op(&MenuOp::Scroll { by: to - scroll }).ok();
         }

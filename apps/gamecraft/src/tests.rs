@@ -7751,11 +7751,13 @@ fn the_key_lists_of_the_controls_are_whole_at_every_text_size_up_to_150_percent(
                                 action.id
                             );
                         }
+                        // A line that ends with the separator goes on with the next key, one
+                        // without it with the next word of the same key.
                         let joined = lines
                             .iter()
-                            .map(|line| line.text.trim_end_matches(" /").trim_end())
+                            .map(|line| line.text.as_str())
                             .collect::<Vec<&str>>()
-                            .join(" / ");
+                            .join(" ");
                         if scale <= 1.5 {
                             assert_eq!(
                                 joined, whole,
@@ -7787,11 +7789,11 @@ fn the_key_lists_of_the_controls_are_whole_at_every_text_size_up_to_150_percent(
                         }
                         if lines.len() > 1 {
                             keys_wrapped += 1;
+                            // The lines read on as the list does: a line that does not end
+                            // with the separator goes on with the next word of its key.
+                            let read = joined.trim_end_matches('\u{2026}').trim_end_matches(" /");
                             assert!(
-                                lines
-                                    .iter()
-                                    .take(lines.len() - 1)
-                                    .all(|line| line.text.ends_with(" /")),
+                                whole.starts_with(read),
                                 "{lang} {size:?} {scale} {}: {lines:?}",
                                 action.id
                             );
@@ -8062,9 +8064,9 @@ fn a_data_menu_saves_and_loads_by_slot_and_the_quick_save_is_a_slot_of_the_same_
 }
 
 /// The wheel scrolls any column that does not fit, as it does the bindings: eight groups of
-/// five buttons under a heading each, too tall at 150 % in 1280 x 720. One notch goes three
-/// blocks down, the last notch reaches the last block, and a notch up comes back; a menu
-/// that fits does not move.
+/// five buttons under a heading each, too tall at 150 % in 1280 x 720. The notches go past every
+/// button, the last one reaches the last block, and a notch up comes back; a menu that fits
+/// does not move.
 #[test]
 fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back() {
     use gamecraft_project::menu::Menu;
@@ -8125,10 +8127,19 @@ fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back(
         drawn_down.last() != drawn.last() && !drawn_down.contains(&"b0".to_string()),
         "{drawn_down:?}"
     );
-    // Notches to the end: the last block is in view.
+    // Notches to the end: the last block is in view, and every button was on the way.
+    let mut seen: std::collections::BTreeSet<String> =
+        drawn.iter().chain(&drawn_down).cloned().collect();
     for _ in 0..40 {
         game.wheel(false);
+        let placed = game.menu_placed().unwrap();
+        seen.extend(placed.elements.iter().map(|e| e.id.clone()));
     }
+    let missed: Vec<String> = (0..40)
+        .map(|n| format!("b{n}"))
+        .filter(|id| !seen.contains(id))
+        .collect();
+    assert!(missed.is_empty(), "the wheel went past {missed:?}");
     let end = game.menu_placed().unwrap();
     let drawn_end: Vec<String> = end
         .elements
@@ -10057,4 +10068,109 @@ fn a_row_that_loads_a_saved_game_says_a_load_begins_before_it_runs() {
         "said under the row: {state}"
     );
     assert_eq!(state["result"]["ok"], json!(false));
+}
+
+// ---- the player's settings of the view and the mouse -------------------------------------------------
+
+/// The heading and the tilt the mouse gives for `look`, after `settings`, aimed or not.
+fn looked(settings: Value, aimed: bool) -> (f64, f64) {
+    let mut game = Game::new(patrol(View::default()));
+    game.key(Key::ToggleView, true);
+    execute(&mut game, "ui.setting", settings);
+    if aimed {
+        game.aim(true);
+        game.frame(DT);
+        game.aim(false);
+        for _ in 0..60 {
+            game.frame(DT);
+        }
+    }
+    let (yaw, pitch) = (game.controls().yaw_deg(), game.controls().pitch_deg());
+    game.look(100.0, 40.0);
+    (
+        (game.controls().yaw_deg() - yaw + 180.0).rem_euclid(360.0) - 180.0,
+        game.controls().pitch_deg() - pitch,
+    )
+}
+
+#[test]
+fn the_mouse_s_sensitivity_and_inversion_count_before_the_input_is_written() {
+    let plain = looked(json!({"mouse_sensitivity": 1}), false);
+    assert!(
+        close(plain.0, -12.0, 1e-9) && close(plain.1, -4.8, 1e-9),
+        "{plain:?}"
+    );
+    let fast = looked(json!({"mouse_sensitivity": 1.5}), false);
+    assert!(
+        close(fast.0, -18.0, 1e-9) && close(fast.1, -7.2, 1e-9),
+        "{fast:?}"
+    );
+    let inverted = looked(json!({"invert_look": true}), false);
+    assert!(
+        close(inverted.0, -12.0, 1e-9) && close(inverted.1, 4.8, 1e-9),
+        "{inverted:?}"
+    );
+    // Aimed, the factor of the aim is over the mouse's own; not aimed, it is not there.
+    let aimed = looked(
+        json!({"mouse_sensitivity": 1.5, "aim_sensitivity": 0.5}),
+        true,
+    );
+    assert!(close(aimed.0, -9.0, 1e-6), "{aimed:?}");
+    let not_aimed = looked(
+        json!({"mouse_sensitivity": 1.5, "aim_sensitivity": 0.5}),
+        false,
+    );
+    assert!(close(not_aimed.0, -18.0, 1e-9), "{not_aimed:?}");
+}
+
+/// Twice the sensitivity over half the way of the mouse is the same input: the simulation
+/// cannot tell the two apart, so it ends on the same hash.
+#[test]
+fn a_faster_mouse_over_less_way_plays_the_same_game() {
+    let play = |settings: Value, dx: f64| {
+        let mut game = Game::new(patrol(View::default()));
+        execute(&mut game, "ui.setting", settings);
+        for _ in 0..30 {
+            game.look(dx, 0.0);
+            game.frame(DT);
+        }
+        execute(&mut game, "sim.state", json!({}))["hash"].clone()
+    };
+    let slow = play(json!({"mouse_sensitivity": 1}), 20.0);
+    assert!(!slow.is_null());
+    assert_eq!(slow, play(json!({"mouse_sensitivity": 2}), 10.0));
+    assert_ne!(slow, play(json!({"mouse_sensitivity": 2}), 20.0));
+}
+
+#[test]
+fn the_player_s_field_of_view_and_person_follow_the_settings_while_it_runs() {
+    let mut game = Game::new(patrol(View::default()));
+    execute(&mut game, "ui.setting", json!({"fov": 90, "view": "first"}));
+    game.frame(DT);
+    assert_eq!(game.fov_y_deg(), 90.0);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    // The key still switches the view for the moment; a start begins in the player's own.
+    game.key(Key::ToggleView, true);
+    game.frame(DT);
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    game.key(Key::Restart, true);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    execute(&mut game, "ui.setting", json!({"fov": null}));
+    assert_eq!(game.fov_y_deg(), View::default().fov_y_deg);
+    // What the command line asked for lies over the file for the run, until the player
+    // changes that setting.
+    let ask = Start {
+        fov: Some(80.0),
+        menu: false,
+        ..Start::default()
+    };
+    let mut game = Game::open(patrol(View::default()), &ask).unwrap();
+    assert_eq!(game.fov_y_deg(), 80.0);
+    assert_eq!(
+        execute(&mut game, "ui.state", json!({}))["result"]["settings"]["fov"],
+        Value::Null,
+        "the flag is not the player's kept setting"
+    );
+    execute(&mut game, "ui.setting", json!({"fov": 100}));
+    assert_eq!(game.fov_y_deg(), 100.0);
 }

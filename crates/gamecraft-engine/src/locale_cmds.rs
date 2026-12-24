@@ -16,7 +16,12 @@ use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::locale::{self, Catalog, Fallback, Translate, is_language_tag};
 use gamecraft_project::menu::SettingsView;
-use gamecraft_project::{Settings, UI_SCALE_CHOICES, UI_SCALE_RANGE};
+use gamecraft_project::settings::setting_names;
+use gamecraft_project::{
+    HostOffer, HostSettings, PlayerRow, PlayerSetting, PlayerValue, Settings, UI_SCALE_CHOICES,
+    UI_SCALE_RANGE,
+};
+use gamecraft_world::{CameraMode, CameraProjection, ViewMode};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,6 +53,11 @@ pub const MAX_MISSING: usize = 256;
 pub(crate) struct Locale {
     catalog: Catalog,
     settings: Settings,
+    /// What the command line or the page's address asked of the player's settings for this
+    /// run: over what the player chose, never kept.
+    over: BTreeMap<PlayerSetting, PlayerValue>,
+    /// What the host says of the player's settings: what it can change, and what they are.
+    host: HostSettings,
     /// The language of the system (the browser), as a host read it.
     system: Option<String>,
     /// The keys that fell back to `en` or to themselves in the language in use, each once.
@@ -60,6 +70,8 @@ impl Default for Locale {
         Locale {
             catalog: Catalog::engine(),
             settings: Settings::default(),
+            over: BTreeMap::new(),
+            host: HostSettings::new(),
             system: None,
             missing: std::cell::RefCell::new(BTreeSet::new()),
         }
@@ -104,6 +116,78 @@ impl Session {
     /// The player's settings, to change (a host applies what its command line says).
     pub fn locale_settings_mut(&mut self) -> &mut Settings {
         &mut self.locale.settings
+    }
+
+    /// What the host says of the player's settings of the view, the mouse and the picture: what
+    /// it cannot change, what they are while nobody chose, the resolutions it has. A window
+    /// says it; without it every setting can be changed, for a window to take up.
+    pub fn set_host_settings(&mut self, host: HostSettings) {
+        self.locale.host = host;
+    }
+
+    /// Lays `value` over the player's own `setting` for this run (`--fov`); `None` takes it
+    /// off. The player's change of the setting takes it off too.
+    pub fn set_setting_over(&mut self, setting: PlayerSetting, value: Option<PlayerValue>) {
+        match value {
+            Some(value) => self.locale.over.insert(setting, value),
+            None => self.locale.over.remove(&setting),
+        };
+    }
+
+    /// What was asked of `setting`: for this run, else the player's own; `None`: nothing.
+    pub fn player_choice(&self, setting: PlayerSetting) -> Option<&PlayerValue> {
+        self.locale
+            .over
+            .get(&setting)
+            .or_else(|| self.locale.settings.player.get(&setting))
+    }
+
+    /// The value of `setting` in force: what was asked, else the host's or the world's own,
+    /// else the table's. `None` only for a size nobody gave.
+    pub fn player_value(&self, setting: PlayerSetting) -> Option<PlayerValue> {
+        if let Some(asked) = self.player_choice(setting) {
+            return Some(asked.clone());
+        }
+        let view = &self.current_world().view;
+        match setting {
+            PlayerSetting::Fov => Some(PlayerValue::Number(
+                view.camera
+                    .as_ref()
+                    .map_or(view.fov_y_deg, |c| c.fov_deg(view.fov_y_deg, None)),
+            )),
+            PlayerSetting::View => Some(PlayerValue::Name(
+                match view.start {
+                    ViewMode::FirstPerson => "first",
+                    ViewMode::ThirdPerson => "third",
+                }
+                .to_string(),
+            )),
+            _ => {
+                let offer = self.locale.host.get(&setting);
+                offer
+                    .and_then(|offer| offer.now.clone())
+                    .or_else(|| setting.default())
+            }
+        }
+    }
+
+    /// Why `setting` cannot be changed here, as a key of the language files: the world decides
+    /// it, or the host cannot; `None`: it can be.
+    pub fn player_fixed(&self, setting: PlayerSetting) -> Option<&str> {
+        let view = &self.current_world().view;
+        let by_the_world = match setting {
+            PlayerSetting::View => view.camera.is_some() || !view.third_person,
+            // A camera that is not the player's own takes no field of view of the player's.
+            PlayerSetting::Fov => view.camera.as_ref().is_some_and(|c| {
+                c.projection == CameraProjection::Orthographic
+                    || !matches!(c.mode, CameraMode::FirstPerson | CameraMode::ThirdPerson)
+            }),
+            _ => false,
+        };
+        if by_the_world {
+            return Some("setting.fixed.world");
+        }
+        self.locale.host.get(&setting)?.fixed.as_deref()
     }
 
     /// What the host read of the system's language, as a tag (`nl-BE`) or as a locale names
@@ -162,6 +246,13 @@ impl Session {
             }
         }
         found
+    }
+
+    /// The key's text in the language in use when a language file has one; a key without is no
+    /// fault and not remembered.
+    pub(crate) fn locale_text_if_any(&self, key: &str) -> Option<String> {
+        let (text, _) = self.locale.catalog.text(&self.language(), key, &|_| None);
+        (text != key).then_some(text)
     }
 
     /// The keys the project's files use: the HUD profiles' and the inventory layout's.
@@ -234,7 +325,21 @@ impl Session {
                 .map(|s| s.to_string())
                 .collect(),
             reduce_motion: settings.reduce_motion,
+            language_names: self.locale.catalog.own_names(),
+            player: PlayerSetting::ALL
+                .into_iter()
+                .map(|setting| (setting.name().to_string(), self.player_row(setting)))
+                .collect(),
         }
+    }
+
+    /// A setting of the view, the mouse or the picture as a menu shows it.
+    fn player_row(&self, setting: PlayerSetting) -> PlayerRow {
+        let offer = HostOffer {
+            fixed: self.player_fixed(setting).map(str::to_string),
+            ..self.locale.host.get(&setting).cloned().unwrap_or_default()
+        };
+        PlayerRow::of(setting, self.player_value(setting), &offer)
     }
 
     /// The engine's own screens' words in the language in use, by key, and the layout's
@@ -457,11 +562,17 @@ fn setting_spec() -> CommandSpec {
          language of the interface (`lang`, a tag such as `nl-BE`, or null for the \
          system's), the text size (`ui_scale`, 0.75 to 2), the colour palette \
          (`palette`: default, deuteranopia, protanopia, tritanopia or high_contrast) and \
-         reduced motion (`reduce_motion`). Only the settings given change. They are the \
+         reduced motion (`reduce_motion`); and the view, the mouse and the picture as a window \
+         takes them up: `fov`, `view`, `mouse_sensitivity` with a factor aimed \
+         (`aim_sensitivity`) and one through an optic (`optic_sensitivity`), `invert_look`, \
+         `window_mode`, `resolution`, `vsync`, `frame_limit`, `render_scale`, `quality`, \
+         `shadows`, `plants` and `draw_distance`, each null for the default. One this host or \
+         the world does not let change is refused with the reason (ui.state's `settings` of an \
+         open menu lists them all). Only the settings given change. They are the \
          player's own, never in the world, the state hash or the journal: a host keeps them \
          where it keeps the controls' bindings. The answer is what `ui.state` reports of \
          them.",
-        vec![
+        [
             param(
                 "lang",
                 T::Any,
@@ -482,15 +593,30 @@ fn setting_spec() -> CommandSpec {
                 T::Boolean,
                 "No screen shake or camera kick for effect.",
             ),
-        ],
-        "{lang, ui_scale, palette, reduce_motion, changed: [name]}",
+        ]
+        .into_iter()
+        .chain(PlayerSetting::ALL.map(|setting| {
+            param(
+                setting.name(),
+                T::Any,
+                &format!(
+                    "{} Takes {}, or null for the default.",
+                    setting.summary(),
+                    setting.allowed()
+                ),
+            )
+        }))
+        .collect(),
+        "{lang, ui_scale, palette, reduce_motion, and each other setting by its name (null: not \
+         chosen), changed: [name]}",
         json!({"lang": "nl-BE", "ui_scale": 1.25}),
     )
     .play()
 }
 
 fn setting(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
-    let settings = &mut session.locale.settings;
+    // On a copy, so that a wrong value beside good ones changes nothing.
+    let mut settings = session.locale.settings.clone();
     let mut changed: Vec<&str> = Vec::new();
     if p.has("lang") || p.is_null("lang") {
         let tag = match p.value("lang") {
@@ -530,16 +656,38 @@ fn setting(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
         settings.reduce_motion = on;
         changed.push("reduce_motion");
     }
+    let mut chosen = Vec::new();
+    for setting in PlayerSetting::ALL {
+        let name = setting.name();
+        if p.is_null(name) {
+            settings.player.remove(&setting);
+        } else if let Some(given) = p.value(name) {
+            let value = setting.read(given).map_err(bad)?;
+            if let Some(key) = session.player_fixed(setting) {
+                let (why, _) = session.locale_text(key, &[]);
+                return Err(bad(format!("`{name}` cannot be changed here: {why}")));
+            }
+            settings.player.insert(setting, value);
+        } else {
+            continue;
+        }
+        chosen.push(setting);
+        changed.push(name);
+    }
     if changed.is_empty() {
-        return Err(bad(
-            "nothing to set; give lang, ui_scale, palette or reduce_motion (all left out \
-             changes nothing)",
-        ));
+        return Err(bad(format!(
+            "nothing to set; give one of {} (all left out changes nothing)",
+            setting_names()
+        )));
+    }
+    for setting in chosen {
+        session.set_setting_over(setting, None);
     }
     let mut out = settings.to_json();
     if let Value::Object(map) = &mut out {
         map.insert("changed".into(), json!(changed));
     }
+    session.locale.settings = settings;
     Ok(out)
 }
 

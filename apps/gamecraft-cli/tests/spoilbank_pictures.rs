@@ -224,7 +224,16 @@ fn the_stills_show_the_start_screen_the_haul_the_paid_card_the_board_and_the_don
     assert_eq!(state["pause"], json!(true), "{state}");
     let shown = words(&state).join(" | ");
     assert!(shown.contains("Take jobs from the board"), "{shown}");
-    assert!(shown.contains("F: bucket"), "the bucket's key: {shown}");
+    // Who plays for the first time can start from this screen alone.
+    for key in [
+        "W A S D: drive and steer",
+        "Space: brake",
+        "H: handbrake",
+        "F: bucket",
+        "E: get in or out",
+    ] {
+        assert!(shown.contains(key), "{key}: {shown}");
+    }
     let english = decode_rgba(&std::fs::read(_dir.path("start.png")).unwrap());
 
     // In Flemish Dutch the same screen says it in Flemish Dutch.
@@ -232,7 +241,15 @@ fn the_stills_show_the_start_screen_the_haul_the_paid_card_the_board_and_the_don
     let state = s.ok("ui.state", json!({}));
     let shown = words(&state).join(" | ");
     assert!(shown.contains("Neem klussen van het bord"), "{shown}");
-    assert!(shown.contains("F: bak"), "{shown}");
+    for key in [
+        "W A S D: rijden en sturen",
+        "Spatie: rem",
+        "H: handrem",
+        "F: bak",
+        "E: in of uit",
+    ] {
+        assert!(shown.contains(key), "{key}: {shown}");
+    }
     let flemish = s.reply("view.render", still("start-nl-BE.png", Some("start")));
     assert_eq!(flemish["result"]["problems"], json!([]), "{flemish}");
     let flemish = decode_rgba(&std::fs::read(_dir.path("start-nl-BE.png")).unwrap());
@@ -241,7 +258,13 @@ fn the_stills_show_the_start_screen_the_haul_the_paid_card_the_board_and_the_don
         differing(&english, &flemish, TEXTS) > 3_000,
         "the Flemish start screen draws the same as the English one"
     );
-    s.ok("ui.setting", json!({"lang": "en"}));
+    // Every line of it is on the screen at 150 % too, in both languages.
+    for lang in ["nl-BE", "en"] {
+        s.ok("ui.setting", json!({"lang": lang, "ui_scale": 1.5}));
+        let large = s.reply("view.render", still("start-150.png", Some("start")));
+        assert_eq!(large["result"]["problems"], json!([]), "{lang}: {large}");
+    }
+    s.ok("ui.setting", json!({"lang": "en", "ui_scale": 1.0}));
 
     // Work: the first leg of the playthrough, the loader leaving the yard on its order.
     s.ok("sim.start", json!({}));

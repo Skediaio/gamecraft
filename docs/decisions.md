@@ -8,6 +8,30 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: The settings of the view, the mouse and the picture are the player's, by `ui.setting` and a menu; a host says what it cannot change
+
+Asked for by a game on the engine: a settings menu needs more than language, text and sound.
+
+- **One table of settings** (`gamecraft_project::player`): name, values, step, default and words.
+  The command, the settings file, a menu's `choice` and `slider` and the window all read it, so a
+  setting cannot be in a menu and not in the command.
+- **None can reach the simulation.** They are outside the world, the hash and the journal. The
+  sensitivity changes the mouse's way before the input record is made, never the record: a replay
+  on another player's machine plays the same.
+- **Three sources, in order**: the command line or the page's address (this run, never kept),
+  what the player chose (kept), what the host or the world has.
+- **Who decides says so.** A world with a view or a lens of its own, a browser with its own
+  window: the setting is left out of the menu, or dim with the reason under it where the menu
+  asks for that, and the command refuses it with the same words. Chosen over a control that
+  moves and does nothing.
+- **`plants` is in the table and fixed in the window**: the renderer has one detail for
+  everything. It becomes a control when VisionCraft draws plants at their own.
+- **A key has the name on it, by language**, in menus only; JSON keeps the raw names beside it,
+  because a controls file is written with those.
+
+Why: rules 1 and 4 (a command and `ui.state` for each), rule 3 (the input record is the whole of
+what a player did), rule 13 (the renderer's settings stay behind its adapter).
+
 ### 2026-12-23: The hands on a weapon are sockets of its file, and a reload is a clip of the body that says when the hand holds what
 
 - **The palm is a socket's frame.** `socket_grip_r` and `socket_handguard` already gave a place
@@ -4433,7 +4457,8 @@ a key (F5) and a host file, which a menu of a pack could not reach. Decided:
   first as they always did (a list under its `min_rows` is dropped); when even that does not
   fit from the top, the items are blocks (a block starts at the first item and at each item
   with a heading, which stays over what it names), and the menu's one scroll counter moves them
-  up to the first block from which all the rest fit. Chosen over a scroll bar (the window's menu
+  up to the first block from which all the rest fit (since 2026-12-24 a column of more than two
+  pages goes one block a step, so that none is passed). Chosen over a scroll bar (the window's menu
   is driven by the wheel and by `ui.act {op: scroll}`, which an agent sends as a person scrolls)
   and over a per-column scroll (one counter, one state: `ui.state`'s `scroll`). Chosen also over
   making every button its own block: the settings column's four sliders under one heading are
