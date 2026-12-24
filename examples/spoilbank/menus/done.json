@@ -94,7 +94,16 @@
               "key": "sb.new_site"
             },
             "act": {
-              "op": "restart"
+              "op": "restart",
+              "then": [
+                {
+                  "command": "var.set",
+                  "params": {
+                    "name": "phase",
+                    "value": 1
+                  }
+                }
+              ]
             },
             "confirm": {
               "text": {
