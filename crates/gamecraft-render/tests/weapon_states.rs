@@ -17,6 +17,9 @@
     clippy::disallowed_methods
 )]
 
+mod common;
+
+use common::boxes::box_weapon;
 use gamecraft_render::held::Held;
 use gamecraft_render::reload::{self, ReloadPose};
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
@@ -27,7 +30,6 @@ use gamecraft_world::{
     WeaponSlot, World,
 };
 use glam::{DMat4, DVec3};
-use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -85,149 +87,6 @@ fn save(name: &str, p: &Picture) {
     let path = dir.join(name);
     std::fs::write(&path, encode_png(&p.rgba, p.width, p.height).unwrap()).unwrap();
     println!("wrote {}", path.display());
-}
-
-// A weapon of boxes, for a reload played by hand: a receiver, a magazine under it and a
-// charging handle on its left, the sockets the hold and the reload need, and no clip.
-
-/// The triangles of a box standing on a node's origin: `size` (width, height, depth), its
-/// bottom face at the origin.
-fn box_positions(size: [f64; 3]) -> Vec<[f32; 3]> {
-    let mut positions: Vec<[f32; 3]> = Vec::new();
-    for axis in 0..3 {
-        for sign in [0.0, 1.0] {
-            let (a, b) = match axis {
-                0 => (1, 2),
-                1 => (2, 0),
-                _ => (0, 1),
-            };
-            let corner = |u: f64, v: f64| {
-                let mut p = [0.0; 3];
-                p[axis] = (sign - 0.5) * size[axis];
-                p[a] = (u - 0.5) * size[a];
-                p[b] = (v - 0.5) * size[b];
-                p[1] += size[1] * 0.5;
-                p.map(|c| c as f32)
-            };
-            let (c00, c10, c11, c01) = (
-                corner(0.0, 0.0),
-                corner(1.0, 0.0),
-                corner(1.0, 1.0),
-                corner(0.0, 1.0),
-            );
-            let quad = if sign == 1.0 {
-                [c00, c10, c11, c00, c11, c01]
-            } else {
-                [c00, c11, c10, c00, c01, c11]
-            };
-            positions.extend(quad);
-        }
-    }
-    positions
-}
-
-/// A GLB of boxes, each at a node: (name, size, colour, translation), and the sockets, empty
-/// nodes: (name, translation, rotation `[x, y, z, w]`).
-type Boxed = (&'static str, [f64; 3], [f64; 4], [f64; 3]);
-type Plugged = (&'static str, [f64; 3], [f64; 4]);
-
-fn boxes_glb(parts: &[Boxed], sockets: &[Plugged]) -> Vec<u8> {
-    let mut bin = Vec::new();
-    let mut views = Vec::new();
-    let mut accessors = Vec::new();
-    let mut materials = Vec::new();
-    let mut meshes = Vec::new();
-    let mut nodes = Vec::new();
-    for (i, (_, size, colour, at)) in parts.iter().enumerate() {
-        let positions = box_positions(*size);
-        let offset = bin.len();
-        for p in &positions {
-            for v in p {
-                bin.extend_from_slice(&v.to_le_bytes());
-            }
-        }
-        views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
-        accessors.push(json!({
-            "bufferView": i, "componentType": 5126, "count": positions.len(), "type": "VEC3",
-            "min": [-size[0] * 0.5, 0.0, -size[2] * 0.5],
-            "max": [size[0] * 0.5, size[1], size[2] * 0.5],
-        }));
-        materials.push(
-            json!({"name": format!("paint{i}"), "pbrMetallicRoughness": {
-            "baseColorFactor": colour, "metallicFactor": 0.1, "roughnessFactor": 0.8}}),
-        );
-        meshes.push(json!({"primitives": [{"attributes": {"POSITION": i}, "material": i}]}));
-        nodes.push(json!({"name": parts[i].0, "mesh": i, "translation": at}));
-    }
-    for (name, at, rotation) in sockets {
-        nodes.push(json!({"name": name, "translation": at, "rotation": rotation}));
-    }
-    let doc = json!({
-        "asset": {"version": "2.0"},
-        "scene": 0,
-        "scenes": [{"nodes": (0..nodes.len()).collect::<Vec<_>>()}],
-        "nodes": nodes,
-        "meshes": meshes,
-        "materials": materials,
-        "buffers": [{"byteLength": bin.len()}],
-        "bufferViews": views,
-        "accessors": accessors,
-    });
-    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
-}
-
-/// A rifle of boxes in the example weapon's measures: the grip at `socket_grip_r`, the
-/// handguard socket turned as the example's, the magazine's top at the well, the charging
-/// handle on the left; no clip at all.
-fn box_weapon() -> Vec<u8> {
-    boxes_glb(
-        &[
-            (
-                "receiver",
-                [0.04, 0.06, 0.40],
-                [0.15, 0.16, 0.17, 1.0],
-                [0.0, 0.09, -0.05],
-            ),
-            (
-                "magazine",
-                [0.03, 0.20, 0.05],
-                [0.35, 0.12, 0.08, 1.0],
-                [0.0, -0.11, -0.08],
-            ),
-            (
-                "charging_handle",
-                [0.03, 0.02, 0.04],
-                [0.5, 0.5, 0.5, 1.0],
-                [-0.045, 0.12, -0.06],
-            ),
-            (
-                "grip",
-                [0.03, 0.09, 0.05],
-                [0.1, 0.1, 0.1, 1.0],
-                [0.0, -0.04, 0.045],
-            ),
-        ],
-        &[
-            ("socket_grip_r", [0.0, 0.05, 0.045], [0.0, 0.0, 0.0, 1.0]),
-            (
-                "socket_handguard",
-                [0.0, 0.09, -0.25],
-                [-0.5, -0.5, 0.5, 0.5],
-            ),
-            (
-                "socket_magazine_well",
-                [0.0, 0.09, -0.08],
-                [0.0, 0.0, 0.0, 1.0],
-            ),
-            (
-                "socket_charging_handle",
-                [-0.03, 0.13, -0.04],
-                [0.0, 0.0, 0.0, 1.0],
-            ),
-            ("socket_sight", [0.0, 0.17, 0.05], [0.0, 0.0, 0.0, 1.0]),
-            ("socket_muzzle", [0.0, 0.12, -0.25], [0.0, 0.0, 0.0, 1.0]),
-        ],
-    )
 }
 
 fn measured(files: &[(&str, &[u8])]) -> BTreeMap<String, BTreeMap<String, Socket>> {

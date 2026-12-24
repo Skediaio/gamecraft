@@ -129,6 +129,7 @@ pub mod playback;
 pub mod plays;
 pub mod pose;
 pub mod reload;
+pub mod reload_clip;
 mod renderer;
 pub mod reticle;
 pub mod rig;

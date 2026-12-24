@@ -425,7 +425,7 @@ pub(crate) fn clips(
 /// What a model declares for the first person, for `asset.list`: its hold and the centre of
 /// its lens, or null for each it does not declare.
 fn held_json(s: &ModelSummary) -> Value {
-    json!({
+    let mut out = json!({
         "hold": s.held.hold.map(|h| json!({
             "hip_m": h.hip_m,
             "hip_deg": h.hip_deg,
@@ -441,7 +441,36 @@ fn held_json(s: &ModelSummary) -> Value {
             .map(|focus| json!({"zoom": focus.zoom, "steady": focus.steady})),
         // What the lens is as a telescope, when it declares anything of the kind.
         "lens": s.held.lens.as_ref().map(lens_json),
-    })
+    });
+    // How hands hold it and what a body plays to reload it: only what the file says.
+    if let Some(out) = out.as_object_mut() {
+        if !s.held.fingers.is_empty() {
+            let fingers = |f: &gamecraft_world::held::Fingers| -> Value {
+                gamecraft_world::held::FINGER_NAMES
+                    .iter()
+                    .zip(f.deg)
+                    .filter_map(|(name, deg)| Some((name.to_string(), json!(deg?))))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into()
+            };
+            let by_socket: serde_json::Map<_, _> = s
+                .held
+                .fingers
+                .iter()
+                .map(|(socket, f)| (socket.clone(), fingers(f)))
+                .collect();
+            out.insert("fingers".into(), by_socket.into());
+        }
+        for (key, clip) in [
+            ("reload_clip", &s.held.reload_clip),
+            ("reload_empty_clip", &s.held.reload_empty_clip),
+        ] {
+            if let Some(clip) = clip {
+                out.insert(key.into(), json!(clip));
+            }
+        }
+    }
+    out
 }
 
 /// What a lens declares of itself as a telescope, for `asset.list`: only what it declares.
@@ -565,6 +594,13 @@ fn animations_json(s: &ModelSummary) -> Value {
                     // nothing of it (the row's shape is otherwise as it always was).
                     if let (Some(get_up), Some(object)) = (a.get_up, row.as_object_mut()) {
                         object.insert("get_up".to_string(), get_up.to_json());
+                    }
+                    // And a clip that reloads a weapon says when its hand holds which part.
+                    if !a.left_hand.is_empty()
+                        && let Some(object) = row.as_object_mut()
+                    {
+                        let spans = a.left_hand.iter().map(|span| span.to_json());
+                        object.insert("left_hand".to_string(), spans.collect());
                     }
                     row
                 }
@@ -903,14 +939,16 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
               [names], hides: {socket: [names]}, covers: {socket: [names]}, held: {hold: {hip_m, \
               hip_deg, eye_relief_m, sight_m, focus_zoom, focus_steady} | null, lens_m: [x, y, z] | \
               null, lens_focus: {zoom, steady} | null, lens: {magnification?, field_of_view_deg?, \
-              reticle_image?, eyepiece_diameter_m?, eye_relief_m?} | null}, reticles: [{node, shape, \
+              reticle_image?, eyepiece_diameter_m?, eye_relief_m?} | null, fingers?: {socket: \
+              {finger: [deg, deg, deg]}}, reload_clip?, reload_empty_clip?}, reticles: [{node, shape, \
               radius_moa, color_srgb, brightness, aperture_m, position, axis, focus_zoom, \
               focus_steady, magnification?, field_of_view_deg?, reticle_image?, \
               eyepiece_diameter_m?, eye_relief_m?}], \
               skeleton: \
              {skins: [{name, joints, root, depth, refused: sentence | null}], joints, root, \
              depth, names: [names], influences, bind_is_rest, warnings: [sentences]} | null, \
-             animations: [{name, duration_s, channels, joints, loop, blend_s}], autoplay, \
+             animations: [{name, duration_s, channels, joints, loop, blend_s, left_hand?: [{on, \
+             from_s, to_s}]}], autoplay, \
              lods: \
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \

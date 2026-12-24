@@ -1329,7 +1329,7 @@ fn undo(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // journal's end is the restored state's, as `record` writes it after this command.
     session.play_mut().pending_vars.clear();
     session.play_mut().script_operations = None;
-    session.play_mut().gaits.back_to(tick);
+    session.take_gaits_back();
     let mut result = Map::new();
     result.insert("tick".into(), json!(tick));
     result.insert("hash".into(), json!(hash));

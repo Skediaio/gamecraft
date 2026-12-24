@@ -615,3 +615,78 @@ fn the_fields_of_vehicle_dynamics_step_1_are_the_component_s_own_and_refuse_noth
         "{done}"
     );
 }
+
+/// The example weapon saying how it is held and which clips of a body reload it.
+fn reloaded_by(clip: &str) -> Vec<u8> {
+    let bytes = std::fs::read(repo().join("examples/models/example-weapon.glb")).unwrap();
+    let (doc, bin) = gamecraft_project::model::split_glb(&bytes).unwrap();
+    let mut doc: Value = serde_json::from_slice(doc).unwrap();
+    for node in doc["nodes"].as_array_mut().unwrap() {
+        if node["name"] == "socket_handguard" {
+            node["extras"]["gamecraft"] = json!({
+                "fingers": {"index": [40, 50, 30]},
+                "hold": {"reload_clip": clip},
+            });
+        }
+    }
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), bin).unwrap()
+}
+
+#[test]
+fn a_weapon_is_checked_in_the_hands_of_a_body() {
+    let dir = models();
+    std::fs::write(dir.join("rifle.glb"), reloaded_by("walk")).unwrap();
+    std::fs::write(dir.join("lost.glb"), reloaded_by("reload_rifle")).unwrap();
+    let mut h = host_in(&dir);
+    let check = |h: &mut _, path: &str, body: &str| {
+        ok(h, "model.check", json!({"path": path, "body": body}))
+    };
+    let fine = check(&mut h, "rifle.glb", "mannequin.glb");
+    assert_eq!(fine["verdict"], "ok", "{fine}");
+    assert_eq!(
+        fine["reload"]["clips"],
+        json!([{"name": "walk", "empty": false, "found": true, "left_hand": []}])
+    );
+    assert_eq!(fine["reload"]["body"], "mannequin.glb");
+
+    let lost = check(&mut h, "lost.glb", "mannequin.glb");
+    assert_eq!(lost["verdict"], "drawn_with_problems");
+    let said = lost["problems"].to_string();
+    assert!(
+        said.contains(
+            "lost.glb: its reload names the clip `reload_rifle`, which mannequin.glb does not \
+             have (its clips are: crawl, "
+        ),
+        "{said}"
+    );
+
+    // A body without arms and fingers.
+    let odd = check(&mut h, "rifle.glb", "weapon.glb");
+    let said = odd["reload"]["problems"].to_string();
+    assert!(said.contains("weapon.glb has no skin"), "{said}");
+    assert!(said.contains("weapon.glb has no `socket_hand_l`"), "{said}");
+
+    // A weapon that names no clip is only a note, and nothing is checked without a body.
+    let plain = check(&mut h, "weapon.glb", "mannequin.glb");
+    assert_eq!(plain["verdict"], "ok", "{plain}");
+    assert!(
+        plain["notes"]
+            .to_string()
+            .contains("names no `reload_clip`")
+    );
+    let alone = ok(&mut h, "model.check", json!({"path": "lost.glb"}));
+    assert!(alone.get("reload").is_none());
+
+    let cut = check(&mut h, "rifle.glb", "cut.glb");
+    assert!(
+        cut["reload"]["problems"]
+            .to_string()
+            .contains("cut.glb cannot be read")
+    );
+    let bad = err(
+        &mut h,
+        "model.check",
+        json!({"path": "rifle.glb", "body": "body.txt"}),
+    );
+    assert!(bad.contains("`body`"), "{bad}");
+}

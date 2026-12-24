@@ -15,6 +15,7 @@
     clippy::indexing_slicing
 )]
 
+pub mod boxes;
 pub mod first_person;
 pub mod gear;
 pub mod glb;

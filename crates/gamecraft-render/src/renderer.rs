@@ -30,6 +30,7 @@ use crate::playback::{self, Clip, Cycle, NodePlay, Play, Playback, Shot};
 use crate::plays;
 use crate::pose::Motion;
 use crate::reload::ReloadPose;
+use crate::reload_clip;
 use crate::reticle;
 use crate::rig::{BodyMotion, CharacterRig};
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
@@ -2361,7 +2362,7 @@ fn hold_kit(
     hands: &BTreeMap<EntityId, Hands>,
     skeleton: &crate::pose::Skeleton,
     models: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-) -> Option<(HoldKit, Option<String>)> {
+) -> Option<(HoldKit, String, Option<String>)> {
     let model = e.model()?;
     let carried = held::carried_in(world, e, Some(hands_of(hands, e).held()))?;
     let (socket_name, rel) = mount_socket(world, e, &carried.weapon, hands)?;
@@ -2403,8 +2404,24 @@ fn hold_kit(
         .get(asset)
         .and_then(|m| m.as_ref().ok())
         .map(|m| Vec3::new(0.0, 0.5 * sight.y, m.bounds.1.z));
+    // How the weapon says it is held: the palm on its parts and the fingers at each place.
+    let said = world.model_held(asset).map(|held| &held.fingers);
+    let fingers = |socket: &str| {
+        said.and_then(|by| by.get(socket))
+            .copied()
+            .unwrap_or_default()
+    };
+    let grips = hold::Grips {
+        magazine: frame(hold::MAGAZINE_GRIP_SOCKET),
+        handle: frame(hold::HANDLE_GRIP_SOCKET),
+        right_fingers: fingers(hold::GRIP_SOCKET),
+        handguard_fingers: fingers(hold::HANDGUARD_SOCKET),
+        magazine_fingers: fingers(hold::MAGAZINE_GRIP_SOCKET),
+        handle_fingers: fingers(hold::HANDLE_GRIP_SOCKET),
+    };
     Some((
         HoldKit {
+            grips,
             in_hand: rest.inverse() * rel.as_mat4() * grip.inverse(),
             grip,
             handguard,
@@ -2415,8 +2432,54 @@ fn hold_kit(
             handle: frame(crate::reload::HANDLE_SOCKET),
             butt,
         },
+        asset.to_string(),
         note,
     ))
+}
+
+/// The weapon model the character `e` holds in the slot `slot`, and the clip of its own body
+/// it names for a reload that was `empty` or not; `None` for one that names none.
+fn reload_clip_in(world: &World, e: &Entity, slot: Option<usize>, empty: bool) -> Option<String> {
+    let carried = held::carried_in(world, e, slot)?;
+    let asset = weapon_asset(e, &carried.weapon)?;
+    Some(world.model_held(asset)?.reload_clip_of(empty)?.to_string())
+}
+
+/// The magazine's node of the weapon the entity holds: the one its launcher's `drops` names,
+/// else the agreed name.
+fn magazine_node(world: Option<&World>, entity: EntityId) -> String {
+    world
+        .and_then(|w| {
+            w.entity(entity)
+                .and_then(|e| crate::held_item::launcher_of(w, e))
+        })
+        .and_then(|launcher| launcher.drops.as_ref())
+        .map(|d| d.node.as_str())
+        .filter(|node| !node.is_empty())
+        .unwrap_or(crate::reload::MAGAZINE_NODE)
+        .to_string()
+}
+
+/// The name of the entity, or its id when it has none.
+fn name_of(world: Option<&World>, id: EntityId) -> String {
+    world
+        .and_then(|w| w.entity(id))
+        .map(|e| e.name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| id.0.to_string())
+}
+
+/// The names of a model's clips in a sentence.
+fn clips_listed(animation: Option<&model::Animation>) -> String {
+    let mut names: Vec<&str> = animation
+        .map(|a| a.clips.iter().map(|c| c.name.as_str()).collect())
+        .unwrap_or_default();
+    names.sort_unstable();
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    }
 }
 
 /// Where each drawn level of a row ends, metres, as the skinned levels are chosen by
@@ -3382,6 +3445,11 @@ pub struct WorldRenderer {
     carrying: BTreeMap<EntityId, (gamecraft_sim::Carry, f32)>,
     /// The reloads under way, by entity ([`Self::set_reloads`]).
     reloads: BTreeMap<EntityId, ReloadPose>,
+    /// The reload each body plays by a clip of its own, or played last, by entity
+    /// ([`crate::reload_clip`]).
+    recent_reloads: BTreeMap<EntityId, Option<reload_clip::Recent>>,
+    /// What the clips of the last frame or picture did to the weapons, by entity.
+    reloaded: BTreeMap<EntityId, reload_clip::Reloaded>,
     /// The clip each character plays by name, by entity ([`Self::set_plays`]).
     plays: BTreeMap<EntityId, plays::ClipPlay>,
     /// What the water drew of each character in the frames before, so that a change of pose
@@ -4332,6 +4400,8 @@ impl WorldRenderer {
             raised: BTreeMap::new(),
             carrying: BTreeMap::new(),
             reloads: BTreeMap::new(),
+            recent_reloads: BTreeMap::new(),
+            reloaded: BTreeMap::new(),
             plays: BTreeMap::new(),
             waters: BTreeMap::new(),
             gaits: None,
@@ -4828,6 +4898,8 @@ impl WorldRenderer {
         self.take_locomotion();
         self.gaits = None;
         self.eased.clear();
+        self.recent_reloads.clear();
+        self.reloaded.clear();
     }
 
     /// What plays of each character's locomotion, by entity and model, out of the groups that
@@ -7673,6 +7745,8 @@ impl WorldRenderer {
             hidden,
             raised,
             reloads,
+            recent_reloads,
+            reloaded,
             plays,
             downs,
             waters,
@@ -7758,6 +7832,24 @@ impl WorldRenderer {
                     keep(raised, *id, past.raised);
                     keep(carrying, *id, past.carrying);
                     keep(waters, *id, past.water.clone());
+                    // The reload it had last, if the clip of it still fades out.
+                    let last = track.reloads.back().and_then(|last| {
+                        let w = world?;
+                        let clip = reload_clip_in(w, w.entity(*id)?, last.slot, last.reload.empty)?;
+                        let over = at_s - last.tick as f64 * gamecraft_sim::DT;
+                        Some(reload_clip::Recent {
+                            clip,
+                            phase: reload_clip::Phase {
+                                reload: ReloadPose {
+                                    done: last.reload.done,
+                                    empty: last.reload.empty,
+                                    total_s: last.reload.total_s,
+                                },
+                                over_s: Some(over.max(0.0)),
+                            },
+                        })
+                    });
+                    recent_reloads.insert(*id, last);
                 }
                 let played = waters.entry(*id).or_default().step(water, clips, dt);
                 let host = motion_of(world, *id, turned);
@@ -7982,6 +8074,27 @@ impl WorldRenderer {
                         rig.skeleton.carries(&mut drawn, &carry, weight, &motion);
                     }
                 }
+                // A reload its body plays by a clip of its own ([`crate::reload_clip`]), the
+                // one under way or the last while it fades out.
+                let recent = {
+                    let now = reloads.get(id).and_then(|r| {
+                        let w = world?;
+                        let e = w.entity(*id)?;
+                        let slot = Some(hands_of(hands, e).held());
+                        Some(reload_clip::Recent {
+                            clip: reload_clip_in(w, e, slot, r.empty)?,
+                            phase: reload_clip::Phase {
+                                reload: *r,
+                                over_s: None,
+                            },
+                        })
+                    });
+                    if now.is_none() && !recent_reloads.contains_key(id) {
+                        None
+                    } else {
+                        reload_clip::step(recent_reloads.entry(*id).or_default(), now, dt)
+                    }
+                };
                 // A character that holds a weapon in its right hand holds it (not one that is
                 // down): at the hip, or at the shoulder while its input aims, tilted while it
                 // reloads and low while its weapon is down. The one the first person is seen
@@ -7993,8 +8106,43 @@ impl WorldRenderer {
                     && corrects
                     && !e.is_down()
                     && !asked.holds()
-                    && let Some((kit, note)) = hold_kit(w, e, hands, &rig.skeleton, models)
+                    && let Some((kit, asset, note)) = hold_kit(w, e, hands, &rig.skeleton, models)
                 {
+                    // The clip of the body, if its model holds it and it does not lie: one
+                    // without it reloads the engine's own way.
+                    let by_clip = recent.and_then(|recent| {
+                        let animation = m.animation.as_ref();
+                        let clip = animation.and_then(|a| a.clips.get(a.clip(&recent.clip)?));
+                        let fault = match clip {
+                            Some(clip) if rig.skeleton.can_reload_by(clip) => {
+                                let lies = crate::locomotion::Band::of_upright(motion.upright)
+                                    == crate::locomotion::Band::Prone;
+                                return (!lies).then_some((clip, recent));
+                            }
+                            Some(_) => "moves no joint of its upper body".to_string(),
+                            None => format!(
+                                "is not in its model `{}`, whose clips are: {}",
+                                row.asset,
+                                clips_listed(animation)
+                            ),
+                        };
+                        let note = format!(
+                            "`{}` reloads `{asset}`, whose file names the clip \"{}\" for its \
+                             body; it {fault}; the engine's own reload is drawn",
+                            name_of(world, *id),
+                            recent.clip,
+                        );
+                        if !notes.contains(&note) {
+                            notes.push(note);
+                        }
+                        None
+                    });
+                    // What the hold under it does of a reload: nothing while the clip plays it.
+                    let own_reload = reloads.get(id).map(|r| hold::Reload {
+                        done: r.done as f32,
+                        empty: r.empty,
+                    });
+                    let asked_reload = own_reload.filter(|_| by_clip.is_none());
                     if let Some(note) = note
                         && !notes.contains(&note)
                     {
@@ -8017,18 +8165,14 @@ impl WorldRenderer {
                                 lowered: held.down as f32,
                                 run: held.run as f32,
                             };
-                            let reload = reloads
-                                .get(id)
-                                .map(|r| hold::Reload {
-                                    done: r.done as f32,
-                                    empty: r.empty,
-                                })
-                                .or_else(|| {
-                                    held.reload.map(|done| hold::Reload {
+                            let reload = asked_reload.or_else(|| {
+                                held.reload
+                                    .filter(|_| by_clip.is_none())
+                                    .map(|done| hold::Reload {
                                         done: done as f32,
                                         empty: false,
                                     })
-                                });
+                            });
                             rig.skeleton.hold_given(
                                 &mut drawn,
                                 &motion,
@@ -8047,15 +8191,34 @@ impl WorldRenderer {
                             None => f32::from(target),
                         };
                         raised.insert(*id, amount);
-                        let reload = reloads.get(id).map(|r| hold::Reload {
-                            done: r.done as f32,
-                            empty: r.empty,
-                        });
                         let down = downs.get(id).copied().unwrap_or(hold::Down::UP);
                         rig.skeleton
-                            .hold(&mut drawn, &motion, &kit, amount, reload, down)
+                            .hold(&mut drawn, &motion, &kit, amount, asked_reload, down)
                     };
-                    if let Some(report) = report {
+                    if let Some(mut report) = report {
+                        if let Some((clip, recent)) = by_clip {
+                            let animation = m.animation.as_ref();
+                            let spans = animation
+                                .and_then(|a| a.hands.get(&clip.name))
+                                .map_or(&[][..], Vec::as_slice);
+                            let weapon = models
+                                .get(&asset)
+                                .and_then(|m| m.as_ref().ok()?.animation.as_ref())
+                                .and_then(|a| {
+                                    let node = magazine_node(world, *id);
+                                    reload_clip::Parts::of(a, &recent.phase.reload, &node)
+                                });
+                            report.reloaded = rig.skeleton.reloads(
+                                &mut drawn,
+                                &kit,
+                                clip,
+                                spans,
+                                recent.phase,
+                                weapon,
+                                *hidden == Some(*id),
+                            );
+                            report.reload = own_reload;
+                        }
                         held_now.insert(*id, report);
                     }
                 }
@@ -8071,32 +8234,13 @@ impl WorldRenderer {
                         }
                         None => {
                             // Said once per model and clip, with what the model does hold.
-                            let mut names: Vec<&str> = m
-                                .animation
-                                .as_ref()
-                                .map(|a| a.clips.iter().map(|c| c.name.as_str()).collect())
-                                .unwrap_or_default();
-                            names.sort_unstable();
-                            let who = world.and_then(|w| w.entity(*id)).map_or_else(
-                                || id.0.to_string(),
-                                |e| {
-                                    if e.name.is_empty() {
-                                        id.0.to_string()
-                                    } else {
-                                        e.name.clone()
-                                    }
-                                },
-                            );
                             let note = format!(
-                                "`{who}` plays the clip \"{}\", which its model `{}` does not \
+                                "`{}` plays the clip \"{}\", which its model `{}` does not \
                                  hold; its clips are: {}",
+                                name_of(world, *id),
                                 play.clip,
                                 row.asset,
-                                if names.is_empty() {
-                                    "none".to_string()
-                                } else {
-                                    names.join(", ")
-                                }
+                                clips_listed(m.animation.as_ref())
                             );
                             if !notes.contains(&note) {
                                 notes.push(note);
@@ -8628,6 +8772,11 @@ impl WorldRenderer {
         raised.retain(|id, _| held_now.contains_key(id));
         // A character gone from the picture takes its carry with it.
         carrying.retain(|id, _| bodies.contains_key(id));
+        recent_reloads.retain(|id, last| last.is_some() && bodies.contains_key(id));
+        *reloaded = held_now
+            .iter()
+            .filter_map(|(id, report)| Some((*id, report.reloaded?)))
+            .collect();
         // What is kept of a character down and alive, and of one getting up, goes with the
         // character.
         lying.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());
@@ -9345,6 +9494,7 @@ impl WorldRenderer {
             playback: _,
             posed,
             reloads,
+            reloaded,
             reload_offsets,
             hands,
             last_world,
@@ -9352,6 +9502,8 @@ impl WorldRenderer {
         } = self;
         reload_offsets.clear();
         for (entity, reload) in reloads {
+            // What the body's own clip has the parts do, when it plays the reload.
+            let by_body = reloaded.get(entity);
             for row in built.rows_of(
                 *entity,
                 true,
@@ -9373,47 +9525,44 @@ impl WorldRenderer {
                         };
                         let fit = playback::fit(f64::from(clip.duration), Some(reload.total_s));
                         let since = reload.done * reload.total_s;
+                        // In step with the body's clip: at the same share of the reload.
+                        let at = match by_body {
+                            Some(body) => body.done * f64::from(clip.duration),
+                            None => fit.clip_time(since),
+                        };
                         if since.is_finite() && since >= 0.0 {
                             pose_row(
                                 renderer,
                                 row,
                                 &m.movers,
-                                Some((&animation.rig, clip, fit.clip_time(since), false)),
+                                Some((&animation.rig, clip, at, false)),
                                 None,
                                 posed,
                             );
                         }
                     }
                     None => {
-                        // The magazine's node: the one the launcher's `drops` names, else the
-                        // agreed name.
-                        let magazine = last_world
-                            .as_ref()
-                            .and_then(|w| {
-                                w.entity(*entity)
-                                    .and_then(|e| crate::held_item::launcher_of(w, e))
-                            })
-                            .and_then(|launcher| launcher.drops.as_ref())
-                            .map(|d| d.node.as_str())
-                            .filter(|node| !node.is_empty())
-                            .unwrap_or(crate::reload::MAGAZINE_NODE);
-                        let phase = crate::reload::pose_at(reload.done as f32, reload.empty);
-                        for (base, offset) in [
-                            (magazine, phase.magazine_offset()),
-                            (crate::reload::HANDLE_NODE, phase.handle_offset()),
+                        let magazine = magazine_node(last_world.as_ref(), *entity);
+                        let [out, pulled] = match by_body.and_then(|body| body.parts) {
+                            Some(parts) => [parts.magazine, parts.handle],
+                            None => {
+                                let phase =
+                                    crate::reload::pose_at(reload.done as f32, reload.empty);
+                                [phase.magazine_offset(), phase.handle_offset()]
+                                    .map(Mat4::from_translation)
+                            }
+                        };
+                        for (base, moved) in [
+                            (magazine.as_str(), out),
+                            (crate::reload::HANDLE_NODE, pulled),
                         ] {
-                            let Some(node) = node_of(animation, base) else {
+                            let Some(node) = animation.node_of(base) else {
                                 continue;
                             };
-                            if offset.length_squared() <= 0.0 {
-                                continue;
+                            if pose_row_node(renderer, row, node, moved, posed) {
+                                reload_offsets
+                                    .insert((*entity, base.to_owned()), moved.w_axis.truncate());
                             }
-                            reload_offsets.insert((*entity, base.to_owned()), offset);
-                            let mut space = animation.rig.rest_space();
-                            if let Some(at) = space.get_mut(node) {
-                                *at = Mat4::from_translation(offset) * *at;
-                            }
-                            pose_row_space(renderer, row, &m.movers, node, &space, posed);
                         }
                     }
                 }
@@ -9463,7 +9612,7 @@ impl WorldRenderer {
                     else {
                         continue;
                     };
-                    let Some(node) = node_of(animation, &part.node) else {
+                    let Some(node) = animation.node_of(&part.node) else {
                         continue;
                     };
                     let switch_play = row.slot.and_then(|slot| {
@@ -9793,7 +9942,7 @@ impl WorldRenderer {
     fn node_item(&mut self, asset: &str, node: &str) -> Option<NodeItem> {
         let m = self.models.get(asset)?.as_ref().ok()?;
         let animation = m.animation.as_ref()?;
-        let index = node_of(animation, node)?;
+        let index = animation.node_of(node)?;
         let mover = m.movers.iter().find(|mover| mover.node == index)?;
         let distances = LodDistances::resolve(
             m.read.levels,
@@ -12505,22 +12654,24 @@ fn pose_row_in_space(
     }
 }
 
-/// Puts the items of `row` that move with the animated node `node` where the rig's nodes at
-/// `space` have it (the rest with the node moved); the other items as they are.
-fn pose_row_space(
+/// Puts the parts of the row that move with the animated node `node` where `moved`, a
+/// displacement in the model's own axes, takes them from their rest. Whether any was put
+/// elsewhere: what the picture then shows.
+fn pose_row_node(
     r: &mut vc::Renderer,
     row: RowRef<'_>,
-    movers: &[Mover],
     node: usize,
-    space: &[Mat4],
+    moved: Mat4,
     posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
-) {
+) -> bool {
     let Some(&rest) = row.instances.get(row.at) else {
-        return;
+        return false;
     };
-    let Some(mover) = movers.iter().find(|m| m.node == node) else {
-        return;
-    };
+    let matrix = rest * moved;
+    if !matrix.is_finite() || matrix == rest {
+        return false;
+    }
+    let mut any = false;
     for item in row.items {
         if item.mover != Some(node) {
             continue;
@@ -12528,12 +12679,11 @@ fn pose_row_space(
         let Some(&index) = item.order.get(row.at) else {
             continue;
         };
-        let matrix = rest * mover.motion(space);
-        if matrix.is_finite() && matrix != rest {
-            r.set_instance(item.item, index as usize, matrix);
-            posed.push((item.item, index, rest));
-        }
+        r.set_instance(item.item, index as usize, matrix);
+        posed.push((item.item, index, rest));
+        any = true;
     }
+    any
 }
 
 fn switch_clip(switch: held::Switch) -> (&'static str, f64) {
@@ -12547,17 +12697,6 @@ fn switch_clip(switch: held::Switch) -> (&'static str, f64) {
 /// How big the instance of a node that is out still is, as a share of the model's: small
 /// enough that nothing of it shows (the renderer wants an affine matrix, so not zero).
 const OUT_SCALE: f32 = 1e-5;
-
-/// The node of `animation` whose base name is `base` ([`crate::parts::base_name`]): the first
-/// one, in the file's order; `None` when the file has none.
-fn node_of(animation: &model::Animation, base: &str) -> Option<usize> {
-    (0..animation.names.len()).find(|&i| {
-        animation
-            .names
-            .get(i)
-            .is_some_and(|name| parts::base_name(name) == base)
-    })
-}
 
 /// Whether a play of `entity` live at `time_s` has a channel on the node `node` of
 /// `animation`: the clip of the play, in this model, keys the node and is not over (a clip

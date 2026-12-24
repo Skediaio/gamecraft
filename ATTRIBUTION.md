@@ -56,6 +56,7 @@ change.
 | Where | Origin | Licence |
 |---|---|---|
 | `crates/gamecraft-render/tests/fixtures/get-up.clip.json` | Made by `tools/characters/get_up_clip.py`: the engine's own mannequin's `pose_prone` and `pose_stand` with the key poses between them aimed by hand (the legs and arms solved with two bones), for the tests of a get-up from a clip. Test data, not an asset the engine plays; nothing is captured and nothing is copied | CC0-1.0 |
+| `crates/gamecraft-render/tests/fixtures/reload.clip.json`, `reload-empty.clip.json` | Made by `tools/characters/reload_clip.py`: the arms of the engine's own mannequin solved, key by key, onto the places of a weapon of boxes, for the tests of a reload the body plays. Test data, not assets the engine plays; nothing is captured and nothing is copied | CC0-1.0 |
 
 ## Assets made from others' data
 

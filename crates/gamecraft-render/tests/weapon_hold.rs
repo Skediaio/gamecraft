@@ -15,14 +15,14 @@
 
 use gamecraft_render::held::{self, Held};
 use gamecraft_render::hold::{
-    Down, HoldKit, HoldReport, LOWERED_CROUCHED_DEG, LOWERED_PITCH_DEG, LOWERED_YAW_DEG,
+    Down, Grips, HoldKit, HoldReport, LOWERED_CROUCHED_DEG, LOWERED_PITCH_DEG, LOWERED_YAW_DEG,
     RUN_PITCH_DEG, RUN_YAW_DEG, Reload,
 };
 use gamecraft_render::model::{self, ModelData};
 use gamecraft_render::pose::{Motion, StancePose};
 use gamecraft_render::reload::{AT_POUCH, HANDLE_PULL_M, MAGAZINE_HOLD_M, MAGAZINE_OUT_M, PULLED};
 use gamecraft_render::rig::{BodyMotion, CharacterRig};
-use gamecraft_world::held::Hold;
+use gamecraft_world::held::{Fingers, Hold};
 use gamecraft_world::{Character, Socket};
 use glam::{DVec3, Mat4, Quat, Vec3};
 use std::collections::BTreeMap;
@@ -118,6 +118,7 @@ impl Scene {
         let rest = rig.skeleton.rig.rest_space()[hand];
         let rel = frame(&self.body_sockets["hand_r"]);
         HoldKit {
+            grips: Grips::default(),
             in_hand: rest.inverse() * rel * grip.inverse(),
             grip,
             handguard,
@@ -559,6 +560,79 @@ fn the_fingers_close() {
         println!("{name}: curled {angle:.1} degrees");
         assert!(angle > 10.0, "{name}: {angle}");
     }
+}
+
+/// A weapon says where the left palm is on its magazine, place and turning, and how the
+/// fingers close at each place ([`Grips`]): the hand is there within a centimetre and its
+/// fingers are as said, a finger left out as the engine closes it.
+#[test]
+fn a_weapon_says_how_each_hand_holds_it() {
+    let scene = scene();
+    let plain = scene.kit(true);
+    let well = plain.well.unwrap().w_axis.truncate();
+    let palm = Mat4::from_rotation_translation(
+        turn_of(plain.handguard.unwrap()) * Quat::from_rotation_y(0.2),
+        well + Vec3::new(-0.02, -0.08, 0.01),
+    );
+    let index = |deg: [f64; 3]| Fingers {
+        deg: [None, Some(deg), None, None, None],
+    };
+    let kit = HoldKit {
+        grips: Grips {
+            magazine: Some(palm),
+            right_fingers: index([11.0, 12.0, 13.0]),
+            handguard_fingers: index([21.0, 22.0, 23.0]),
+            magazine_fingers: index([31.0, 32.0, 33.0]),
+            ..Grips::default()
+        },
+        ..plain
+    };
+    let sk = &scene.rig().skeleton;
+    let rest = &sk.rig.rest;
+    let played = |kit: &HoldKit, reload: Option<Reload>| {
+        let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+        let report = sk
+            .hold(&mut drawn, &motion, kit, 0.0, reload, Down::UP)
+            .unwrap();
+        (drawn, report)
+    };
+    let curl = |drawn: &StancePose, joint: &str| {
+        let node = sk.node(sk.joint(joint)).unwrap();
+        Quat::from_array(drawn.pose.locals[node].rotation)
+            .angle_between(Quat::from_array(rest[node].rotation))
+            .to_degrees()
+    };
+    let near = |got: f32, wanted: f32| assert!((got - wanted).abs() < 0.1, "{got}, not {wanted}");
+
+    let (drawn, _) = played(&kit, None);
+    for (k, (right, left)) in [(11.0, 21.0), (12.0, 22.0), (13.0, 23.0)]
+        .iter()
+        .enumerate()
+    {
+        near(curl(&drawn, &format!("index_0{}_r", k + 1)), *right);
+        near(curl(&drawn, &format!("index_0{}_l", k + 1)), *left);
+    }
+    let (engine, _) = played(&plain, None);
+    for joint in ["middle_01_l", "thumb_01_r", "pinky_03_r"] {
+        near(curl(&drawn, joint), curl(&engine, joint));
+    }
+
+    // Halfway through the reload: at the well with the new magazine.
+    let half = Some(Reload {
+        done: 0.5,
+        empty: false,
+    });
+    let (drawn, report) = played(&kit, half);
+    assert!(report.left_reached, "{}", report.left_miss_m);
+    near(curl(&drawn, "index_01_l"), 31.0);
+    let g = sk.rig.space(&drawn.pose.locals);
+    let hand = g[sk.node(sk.joint("hand_l")).unwrap()] * kit.left_socket;
+    let wanted = scene.weapon_frame(&drawn, &kit)
+        * Mat4::from_translation(Vec3::new(0.0, -MAGAZINE_OUT_M, 0.0))
+        * palm;
+    let off = (hand.w_axis - wanted.w_axis).truncate().length();
+    let turned = turn_of(hand).angle_between(turn_of(wanted)).to_degrees();
+    assert!(off < 0.01 && turned < 1.0, "{off} m, {turned} degrees");
 }
 
 /// The same inputs give the same bits, and hostile numbers give no non-finite matrix.

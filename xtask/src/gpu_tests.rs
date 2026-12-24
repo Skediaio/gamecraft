@@ -264,6 +264,9 @@ const GPU: &[Gpu] = &[
     // its bed cut, and the deeper one): the weight counts two of them, an estimate at the
     // others'.
     gpu("gamecraft-render", "water", 110),
+    // Sixty poses of two weapons in both persons and the stills of three stances: an estimate
+    // at `weapon_states`; its first gate replaces it with what it reports.
+    gpu("gamecraft-render", "reload_anim", 445),
     gpu("gamecraft-render", "weapon_states", 445),
     gpu("gamecraft-render", "wheels", 115),
     // Thirteen small pictures, two of them with a 70 x 70 map: an estimate; its first gate

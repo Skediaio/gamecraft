@@ -8,6 +8,24 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: The hands on a weapon are sockets of its file, and a reload is a clip of the body that says when the hand holds what
+
+- **The palm is a socket's frame.** `socket_grip_r` and `socket_handguard` already gave a place
+  and a turning; a reload got two more of the same kind (`socket_magazine_grip`,
+  `socket_handle_grip`) rather than a table of numbers in the hold, so an artist moves a node and
+  sees it. The curl of the fingers is said on that node, in degrees a joint, and a weapon that
+  says nothing is held to the byte as before.
+- **The weapon names the clip, the body has it.** A rifle knows how it is reloaded and a body how
+  it moves, so the name is in the weapon's `hold` and the clip in the character's model or its
+  clip list. A body without it does the engine's own reload, and the picture says so.
+- **The clip says when the hand is on a part**, not the engine by watching distances: a hand near a
+  magazine is not a hand on it, and a span is exact in every stance. The weapon's own clip leads
+  where there is one, because it was authored for its parts; else the parts go with the hand.
+- **In step means at the same share of the reload**, for the clip of the body and of the weapon.
+  While no body clip plays, the weapon's keeps its own fit to the time, as every picture had it.
+- **The blend out needs a past, which a still takes from the ticks**: the last reloads are among the
+  gait's notes. Nothing of it is in the simulation, and no hash moved.
+
 ### 2026-12-23: The models of bodies follow them between builds
 
 A playtest of a pack with 13,900 entities ran at 8 to 10 frames a second on a strong machine

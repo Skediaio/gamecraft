@@ -763,7 +763,9 @@ the oldest dropped), and a still replays that track from its first run (`gamecra
 track back with the tick. A window still advances its gait frame by frame, and keeps it over a
 rebuild of its scene. The notes cost time on every tick and memory for every body, so a session
 takes them only for a host whose pictures draw a world on request (`Session::keep_gaits`, which
-`Host::set_pictures` calls); a window and a server keep none. **Checked** by the CLI's
+`Host::set_pictures` calls); a window and a server keep none. A track also has the body's last
+reloads (at most 4), so that a still blends one out that is over or was broken off
+(`held-weapon.md`, *A reload the body plays*). **Checked** by the CLI's
 `a_gait_is_where_its_tick_has_it_whatever_pictures_were_taken_before`. **Open**: the pose a
 body gets up from is still the one the last picture had it lying in.
 

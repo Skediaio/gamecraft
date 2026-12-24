@@ -97,6 +97,8 @@ const COVERS_KEY: &str = "covers";
 pub(crate) const MATERIAL_KEY: &str = "material";
 /// The key of the hold on any node of the scene ([`held`]).
 const HOLD_KEY: &str = "hold";
+/// How far the fingers of a hand close at a socket ([`gamecraft_world::held::Fingers`]).
+const FINGERS_KEY: &str = "fingers";
 /// Most digits of the level number in a name.
 const MAX_LEVEL_DIGITS: usize = 6;
 /// Most objects with one level only that one sentence names by name; the rest it counts.
@@ -1618,7 +1620,11 @@ fn read_declaration(
         // A reticle is read on every node, a socket's included, and so is the material of a
         // part (a socket node may be a collider node) and the hold (any node of the scene may
         // declare it, [`held`]).
-        if key == crate::reticle::RETICLE_KEY || key == MATERIAL_KEY || key == HOLD_KEY {
+        if key == crate::reticle::RETICLE_KEY
+            || key == MATERIAL_KEY
+            || key == HOLD_KEY
+            || key == FINGERS_KEY
+        {
             continue;
         }
         let (kind, names) = match key.as_str() {
@@ -2138,12 +2144,28 @@ pub(crate) fn held(
         else {
             continue;
         };
+        let name = node.name().unwrap_or("");
         if out.hold.is_none()
             && let Some(value) = fields.get(HOLD_KEY)
         {
-            let (hold, named) = read_hold(value, index, node.name().unwrap_or(""), warnings);
+            let (hold, named) = read_hold(value, index, name, warnings);
             out.hold = Some(hold);
             sight = named;
+            for (key, slot) in [
+                (RELOAD_CLIP_KEY, &mut out.reload_clip),
+                (RELOAD_EMPTY_CLIP_KEY, &mut out.reload_empty_clip),
+            ] {
+                *slot = read_reload_clip(value.get(key), key, index, name, warnings);
+            }
+        }
+        // The fingers round a socket; the first node of a name is the socket, as `declared`
+        // has it.
+        if let Some(value) = fields.get(FINGERS_KEY)
+            && let Some(socket) = gamecraft_world::attachments::socket_name_of(name)
+            && !out.fingers.contains_key(socket)
+            && let Some(fingers) = read_fingers(value, index, name, warnings)
+        {
+            out.fingers.insert(socket.to_string(), fingers);
         }
     }
     // The node `sight` names: where it stands in the asset's own axes. A name no node of the
@@ -2322,16 +2344,102 @@ fn read_hold(
     for key in fields.keys() {
         if !matches!(
             key.as_str(),
-            "hip_m" | "hip_deg" | "eye_relief_m" | "sight" | "focus_zoom" | "focus_steady"
+            "hip_m"
+                | "hip_deg"
+                | "eye_relief_m"
+                | "sight"
+                | "focus_zoom"
+                | "focus_steady"
+                | RELOAD_CLIP_KEY
+                | RELOAD_EMPTY_CLIP_KEY
         ) {
             warnings.push(format!(
                 "node {index} (`{node}`): `extras.{SETTINGS_KEY}.hold.{key}` is not known; \
-                 `hip_m`, `hip_deg`, `eye_relief_m`, `sight`, `focus_zoom` and `focus_steady` \
-                 are read"
+                 `hip_m`, `hip_deg`, `eye_relief_m`, `sight`, `focus_zoom`, `focus_steady`, \
+                 `{RELOAD_CLIP_KEY}` and `{RELOAD_EMPTY_CLIP_KEY}` are read"
             ));
         }
     }
     (hold, sight)
+}
+
+/// The keys of a hold that name the character's clips for a reload of the weapon.
+const RELOAD_CLIP_KEY: &str = "reload_clip";
+const RELOAD_EMPTY_CLIP_KEY: &str = "reload_empty_clip";
+
+/// The name of a character's clip in the hold of node `index` (`node`): `None` for a key that
+/// is not there, and, said, for a value that is not a name.
+fn read_reload_clip(
+    value: Option<&Value>,
+    key: &str,
+    index: usize,
+    node: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let value = value?;
+    let name = value.as_str().map(str::trim).filter(|n| {
+        !n.is_empty() && n.chars().count() <= gamecraft_world::held::MAX_RELOAD_CLIP_CHARS
+    });
+    if name.is_none() {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.{HOLD_KEY}.{key} is {}, not the name \
+             of a clip of the character's model; the engine's own reload is drawn",
+            short(value)
+        ));
+    }
+    name.map(str::to_string)
+}
+
+/// The `extras.gamecraft.fingers` of the socket node `index` (`node`); a finger that is not
+/// one, or whose joints are not three degrees within the limits, is said and left to the
+/// engine. `None` when nothing is left.
+fn read_fingers(
+    value: &Value,
+    index: usize,
+    node: &str,
+    warnings: &mut Vec<String>,
+) -> Option<gamecraft_world::held::Fingers> {
+    use gamecraft_world::held as h;
+    let mut say = |field: &str, value: &Value, what: String| {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.{FINGERS_KEY}{field} is {}, not \
+             {what}; the engine's own is used",
+            short(value)
+        ));
+    };
+    let known = h::FINGER_NAMES.map(|n| format!("`{n}`")).join(", ");
+    let Some(fields) = value.as_object() else {
+        say("", value, format!("an object of the fingers {known}"));
+        return None;
+    };
+    let mut out = h::Fingers::default();
+    for (key, value) in fields {
+        let slot = h::FINGER_NAMES
+            .iter()
+            .position(|n| n == key)
+            .and_then(|at| out.deg.get_mut(at));
+        let Some(slot) = slot else {
+            say(&format!(".{key}"), value, format!("a finger ({known})"));
+            continue;
+        };
+        let joints = value.as_array().and_then(|_| triple_of(value)).filter(|v| {
+            v.iter()
+                .all(|deg| (h::FINGER_MIN_DEG..=h::FINGER_MAX_DEG).contains(deg))
+        });
+        match joints {
+            Some(joints) => *slot = Some(joints),
+            None => say(
+                &format!(".{key}"),
+                value,
+                format!(
+                    "3 numbers of degrees (knuckle, middle, tip), each from {} to {}",
+                    h::FINGER_MIN_DEG,
+                    h::FINGER_MAX_DEG
+                ),
+            ),
+        }
+    }
+    (out != h::Fingers::default()).then_some(out)
 }
 
 /// The number of a focus field: one from `low` to `high` as it is; anything else (not a
