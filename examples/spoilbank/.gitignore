@@ -7,3 +7,4 @@ probe-out/
 shots/
 .spin.txt
 .trace.txt
+shots-bundle/

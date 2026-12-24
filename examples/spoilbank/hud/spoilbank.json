@@ -437,9 +437,55 @@
             "value": 1
           },
           {
-            "bind": "var.machine",
-            "op": "!=",
-            "value": ""
+            "bind": "var.kind",
+            "op": "==",
+            "value": 1
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_bucket",
+        "args": {
+          "pct": {
+            "bind": "var.fill_pct"
+          },
+          "m3": {
+            "bind": "var.load_m3"
+          }
+        }
+      },
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_left",
+      "offset": [
+        0.03,
+        -0.04
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.kind",
+            "op": "==",
+            "value": 2
           }
         ]
       },
@@ -466,12 +512,98 @@
     },
     {
       "kind": "text",
+      "anchor": "bottom_left",
+      "offset": [
+        0.03,
+        -0.085
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.kind",
+            "op": "==",
+            "value": 2
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_tip",
+        "args": {
+          "deg": {
+            "bind": "var.tip_deg"
+          }
+        }
+      },
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_left",
+      "offset": [
+        0.03,
+        -0.04
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.kind",
+            "op": "==",
+            "value": 3
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_blade",
+        "args": {
+          "cm": {
+            "bind": "var.blade_cm"
+          }
+        }
+      },
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ]
+    },
+    {
+      "kind": "text",
       "anchor": "bottom",
       "offset": [
         0.0,
         -0.11
       ],
-      "size": 0.034,
+      "size": 0.03,
       "when": {
         "all": [
           {
@@ -509,7 +641,7 @@
         0.0,
         -0.11
       ],
-      "size": 0.034,
+      "size": 0.03,
       "when": {
         "all": [
           {
@@ -547,7 +679,7 @@
         0.0,
         -0.11
       ],
-      "size": 0.034,
+      "size": 0.03,
       "when": {
         "all": [
           {
@@ -596,7 +728,7 @@
           {
             "bind": "var.hint",
             "op": "==",
-            "value": 4
+            "value": 5
           }
         ]
       },
@@ -605,44 +737,6 @@
         0.95,
         0.98,
         0.85
-      ],
-      "format": {
-        "key": "sb.hint4"
-      },
-      "backing": [
-        0.08,
-        0.1,
-        0.16,
-        0.6
-      ]
-    },
-    {
-      "kind": "text",
-      "anchor": "bottom",
-      "offset": [
-        0.0,
-        -0.11
-      ],
-      "size": 0.034,
-      "when": {
-        "all": [
-          {
-            "bind": "var.phase",
-            "op": "==",
-            "value": 1
-          },
-          {
-            "bind": "var.hint",
-            "op": "==",
-            "value": 5
-          }
-        ]
-      },
-      "color": [
-        1.0,
-        0.62,
-        0.18,
-        1
       ],
       "format": {
         "key": "sb.hint5"

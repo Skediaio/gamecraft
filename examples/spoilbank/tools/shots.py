@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Renders the pictures of the example over its project (so the pack's HUD, menus and language
-are used): the start screen in English and in Flemish Dutch, the site from above, three
-moments of the work (on the haul road, a bucket scooped at the stockpile, the first load
-dumped at the crusher), the paid card, the job board with the first job done, the shop's
-refusal, the pause menu and the card of a finished site. Needs a built CLI and something
-that draws.
+are used): the start screen in English and in Flemish Dutch, the site from above, the first
+job's work along the playthrough (the excavator digging with its bucket in the stockpile, the
+dumper laden by it, the dumper tipping its load at the crusher), the paid card, the shop's
+refusal, the job board with the first job done, the dumper tipping into the hollow (job 3),
+the dozer at the start of its pass over the building pad (job 2) and the card of a finished
+site (set by hand). Needs a built CLI and something that draws.
 
     python3 examples/spoilbank/tools/shots.py [OUT_DIR] [GAMECRAFT_CLI] [--file PROJECT]
 
 (default: the checkout's CLI and project). The pictures land in OUT_DIR as start.png,
-start-nl-BE.png, site.png, haul.png, scoop.png, crusher.png, paid.png, jobs.png, shop.png,
-pause.png and done.png.
+start-nl-BE.png, site.png, dig.png, laden.png, tip.png, paid.png, shop.png, jobs.png,
+fill.png, dozer.png and done.png. `tools/bundle_shots.sh` runs it with an
+exported bundle's `AppRun` and the project folder inside it.
 """
 
 import json
@@ -24,12 +26,11 @@ ROOT = os.path.abspath(os.path.join(GAME, "..", ".."))
 sys.path.insert(0, HERE)
 from cli import Cli, build  # noqa: E402
 
-# From the south-east above the yard: the pit with its stockpile, the haul road, the crusher
-# and the building pad.
 # Over the yard, along the haul road into the pit: the depth of the cut shows from here.
 SITE = {"position": [34.0, 21.0, 46.0], "target": [-58.0, -6.0, -42.0], "fov_y_deg": 55}
-# A picture of the loader at work: the camera behind it and to its right, over its shoulder.
-BACK_M, UP_M, SIDE_M, AHEAD_M = 13.0, 5.5, 5.0, 5.0
+# A machine at work, seen from beside it: this far from what it works on, this high, at this
+# angle off its line.
+SIDE_M, UP_M, OFF_DEG = 11.0, 4.5, 60.0
 
 
 class Script:
@@ -39,44 +40,35 @@ class Script:
         self.cli = cli
         self.lines = json.loads(open(path).read())
         self.i = 0
-        self.ticks = 0
 
-    def run_to(self, end):
-        """Sends the commands from where it stands up to the one before index `end`."""
-        while self.i < end:
-            self.advance()
-
-    def run_ticks(self, up_to):
-        """Plays on until the steps add up to `up_to` ticks since the start, cutting the
-        step it stops in (the rest of that step is played by the next call)."""
-        while self.i < len(self.lines) and self.ticks < up_to:
-            self.advance(up_to - self.ticks)
-
-    def advance(self, most=None):
-        """Sends the next command; a step plays at most `most` ticks when told to."""
+    def advance(self):
+        """Sends the next command."""
         command, params = self.lines[self.i]
-        if command == "sim.step":
-            n = params["ticks"] if most is None else min(most, params["ticks"])
-            self.cli.ask("sim.step", ticks=n)
-            self.ticks += n
-            if n < params["ticks"]:
-                self.lines[self.i] = [command, dict(params, ticks=params["ticks"] - n)]
-                return
-        else:
-            self.cli.ask(command, **params)
+        self.cli.ask(command, **params)
         self.i += 1
 
     def run_all(self):
-        self.run_to(len(self.lines))
+        while self.i < len(self.lines):
+            self.advance()
 
-    def drives(self):
-        """The indices of the orders to drive (one a leg)."""
-        return [i for i, (c, _) in enumerate(self.lines) if c == "ai.drive"]
-
-    def presses(self, action):
-        """The indices of the presses of `action` that turn it on."""
-        return [i for i, (c, p) in enumerate(self.lines)
-                if c == "sim.input" and p.get("actions", {}).get(action) is True]
+    def until(self, test, piece=10):
+        """Plays on until the world's variables pass `test`, looked at every `piece` ticks
+        (a step is played in pieces: the same ticks in the same order); answers them."""
+        while self.i < len(self.lines):
+            command, params = self.lines[self.i]
+            if command != "sim.step":
+                self.advance()
+                continue
+            n = min(piece, params["ticks"])
+            self.cli.ask("sim.step", ticks=n)
+            if n < params["ticks"]:
+                self.lines[self.i] = [command, dict(params, ticks=params["ticks"] - n)]
+            else:
+                self.i += 1
+            v = self.cli.ask("scenario.inspect")["result"]["vars"]
+            if test(v):
+                return v
+        raise RuntimeError("the playthrough ended before what was asked for")
 
 
 def main():
@@ -87,10 +79,10 @@ def main():
             project = sys.argv[i + 1]
             args.remove(sys.argv[i + 1])
     out = os.path.abspath(args[0] if args else os.path.join(GAME, "shots"))
-    cli_path = args[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else ""
-    cli_path = cli_path or "target/debug/gamecraft-cli"
-    if os.environ.get("CARGO_TARGET_DIR"):
+    cli_path = args[1] if len(args) > 1 else ""
+    if not cli_path and os.environ.get("CARGO_TARGET_DIR"):
         cli_path = os.path.join(os.environ["CARGO_TARGET_DIR"], "debug", "gamecraft-cli")
+    cli_path = cli_path or "target/debug/gamecraft-cli"
     os.makedirs(out, exist_ok=True)
     if cli_path == "target/debug/gamecraft-cli":
         build(ROOT)
@@ -101,6 +93,11 @@ def main():
         # interface but not its controls.
         cli = Cli(ROOT, cli=cli_path, write=True)
         cli.ask("project.open", path=os.path.relpath(GAME, ROOT))
+    elif os.path.isdir(project):
+        # A project folder, as an exported bundle holds it: opened with its own pack, by the
+        # bundle's `AppRun` (whose command line follows a first word `cli`) or by any CLI.
+        pre = ("cli",) if os.path.basename(cli_path) == "AppRun" else ()
+        cli = Cli(ROOT, cli=cli_path, file_=project, write=True, pre=pre)
     else:
         cli = Cli(ROOT, cli=cli_path, file_=project, write=True, extra=("--pack", pack))
     rel = os.path.relpath(out, ROOT)
@@ -115,15 +112,23 @@ def main():
         stats = r.get("stats") or {}
         print(f"  triangles={stats.get('triangles')} draws={stats.get('draws')}")
 
-    def chase():
-        """The camera behind the loader, looking over it along its heading (it faces -z)."""
-        e = cli.ask("entity.get", id="Loader")["result"]
-        x, y, z = e["position"]
-        yaw = math.radians(e["rotation_y_deg"])
-        f = (-math.sin(yaw), -math.cos(yaw))
-        r = (-f[1], f[0])
-        return {"position": [x - BACK_M * f[0] + SIDE_M * r[0], y + UP_M, z - BACK_M * f[1] + SIDE_M * r[1]],
-                "target": [x + AHEAD_M * f[0], y + 1.5, z + AHEAD_M * f[1]], "fov_y_deg": 55}
+    def where(name):
+        """Where a machine or a part of one is now: its centre of mass in the running world
+        (a jointed part's document position is where it was built, not where it is)."""
+        r = cli.ask("body.assembly", entity=name)["result"]["assembly"]
+        return r["centre_of_mass"]
+
+    def beside(at, of, off_deg=OFF_DEG, side_m=SIDE_M, up_m=UP_M):
+        """A camera on `at` (a point), from `side_m` away along the line from `of` (another
+        point: the machine that works there) turned `off_deg` round, `up_m` up."""
+        a = math.atan2(at[0] - of[0], at[2] - of[2]) + math.radians(off_deg)
+        return {"position": [at[0] + side_m * math.sin(a), at[1] + up_m,
+                             at[2] + side_m * math.cos(a)],
+                "target": [at[0], at[1] + 0.5, at[2]], "fov_y_deg": 50}
+
+    def edge():
+        a, b = cli.ask("tool.inspect", entity="Excavator bucket")["result"]["edge"]
+        return [(a[k] + b[k]) / 2.0 for k in range(3)]
 
     try:
         picture("start", "start")
@@ -133,34 +138,46 @@ def main():
         picture("site", camera=SITE)
         cli.ask("sim.start")
         play = Script(cli, os.path.join(GAME, "playthrough.json"))
-        legs, presses = play.drives(), play.presses("bucket")
-        play.run_ticks(480)              # the yard road: the loader leaves the yard
-        play.run_ticks(2600)             # halfway down the descent, its first bend
-        picture("haul", camera=chase())
-        play.run_to(presses[0] + 4)        # the first scoop pressed, its tick, the key let go
-        cli.ask("sim.step", ticks=6)
-        picture("scoop", camera=chase())
-        play.run_to(presses[1] + 4)        # the first dump at the crusher, its ticks
-        cli.ask("sim.step", ticks=6)
-        picture("crusher", camera=chase())
-        play.run_to(presses[3] + 4)        # the second load dumped: the judge pays
-        cli.ask("sim.step", ticks=6)
+        # The first bucket: half full, its teeth still in the stockpile.
+        play.until(lambda v: v.get("kind") == 1 and v.get("load_m3", 0) >= 0.7)
+        picture("dig", camera=beside(edge(), where("Excavator")))
+        # The dumper laden, the player in its cab: from behind its body, over it.
+        play.until(lambda v: v.get("kind") == 2 and v.get("load_m3", 0) >= 6.0)
+        body = where("Dumper body")
+        picture("laden", camera=beside(body, where("Dumper"), off_deg=150.0, side_m=9.0,
+                                       up_m=5.0))
+        # Tipping at the crusher: the body up, the load leaving through its tail.
+        # (before the judge pays: the load leaves the body on its way up, and the readings
+        # stop with the paid card).
+        play.until(lambda v: v.get("tip_deg", 0) >= 30 or v.get("phase") == 2)
+        picture("tip", camera=beside(where("Dumper body"), where("Dumper"), off_deg=110.0,
+                                     side_m=12.0, up_m=3.0))
+        # The judge pays: the card opens by itself. No command of the stills' own changes the
+        # play (a tick or a variable more, and the walk to the dozer later on missed it): the
+        # screens are drawn by name.
+        play.until(lambda v: v.get("phase") == 2)
         picture("paid", "paid")
-        cli.ask("var.set", name="open_jobs", value=1)
-        cli.ask("sim.step", ticks=6)
-        picture("jobs", "jobs")
-        play.run_all()                     # the board's back, the shop, its refusal, job 3
-        cli.ask("sim.step", ticks=6)
+        # The board: the first job done. The shop with 1200: refused.
+        play.until(lambda v: v.get("shop_refused") == 1)
         picture("shop", "shop")
-        cli.ask("var.set", name="screen", value=0)
-        cli.ask("sim.step", ticks=6)
-        picture("pause", "pause")
-        # The whole site done: the levelling job marked done with the count, the hollow filled
-        # by hand with job 3 on hand; the judge pays the third job and the done card opens.
-        cli.ask("var.set", name="screen", value=0)
-        cli.ask("var.set", name="job2_done", value=1)
-        cli.ask("var.set", name="jobs_done", value=2)
-        cli.ask("var.set", name="filled_m3", value=20)
+        play.until(lambda v: v.get("job") == 3)
+        picture("jobs", "jobs")
+        # Job 3: the dumper tips its load into the hollow, the soil seen leaving its body.
+        play.until(lambda v: v.get("job") == 3 and v.get("tip_deg", 0) >= 40)
+        picture("fill", camera=beside(where("Dumper body"), where("Dumper"), off_deg=100.0,
+                                      side_m=13.0, up_m=4.0))
+        # Job 2: the player in the dozer, its blade down a few metres into its pass, where
+        # the playthrough ends; the dozer's own HUD (its blade's height).
+        play.run_all()
+        blade = where("Dozer blade")
+        picture("dozer", camera=beside(blade, where("Dozer"), off_deg=150.0, side_m=12.0,
+                                       up_m=5.0))
+        # The site done, set by hand (the playthrough ends early in job 2's pass: the dozer's
+        # pass does not get over the spoil yet): the other two jobs marked done, the level the
+        # job last paid, the phase of a finished site.
+        for name, value in (("screen", 0), ("job2_done", 1), ("jobs_done", 3),
+                            ("paid_job", "level"), ("job", 0), ("phase", 3)):
+            cli.ask("var.set", name=name, value=value)
         cli.ask("sim.step", ticks=6)
         picture("done", "done")
     finally:

@@ -43,9 +43,10 @@ def controls():
     """The keys of the game. The driving keys are the engine's own, installed while the
     player sits in a driver's seat (`design/controls.md`, *Driving*): the pack repeats them
     to add the arrow keys, and unbinds what of a walker's, a shooter's and a map's the game
-    does not use. Getting in and out is E (the engine also binds F, the bucket's key here).
-    The pack's own actions are the bucket (`bucket`), the job board (`jobs`) and the shop
-    (`shop`)."""
+    does not use. Getting in and out is E (the engine also binds F, a tool's key here).
+    The pack's own actions are the four axes that drive the machines' tools from the
+    driver's seat, two keys each (`machines.ACTIONS`: the seats' `controls` name them), the
+    job board (`jobs`) and the shop (`shop`)."""
     off = {name: [] for name in (
         "move_forward", "move_right", "run", "jump", "vault", "crouch", "prone", "stance_cycle",
         "stance_up", "stance_down", "stance_adjust", "pace_adjust", "lean_left", "lean_right",
@@ -63,15 +64,24 @@ def controls():
                   {"input": "KeyD", "scale": -1}, {"input": "ArrowRight", "scale": -1},
                   {"input": "PadLeftStickX", "scale": -1}],
         "brake": [{"input": "Space", "scale": 1}, {"input": "PadSouth", "scale": 1}],
-        "handbrake": [{"input": "KeyH", "scale": 1}, {"input": "ShiftLeft", "scale": 1},
-                      {"input": "PadRightThumb", "scale": 1}],
+        # H is the bucket's now: the handbrake keeps Left Shift and the pad.
+        "handbrake": [{"input": "ShiftLeft", "scale": 1}, {"input": "PadRightThumb", "scale": 1}],
         "interact": [{"input": "KeyE"}, {"input": "PadWest"}],
+        # The right stick works the arm (below): the view looks round with the mouse only.
+        "look_x": [{"input": "MouseX", "scale": 1}],
+        "look_y": [{"input": "MouseY", "scale": 1}],
     })
+    pads = {"tool_lift": "PadRightStickY", "swing": "PadRightStickX"}
+    tools = []
+    for name, label, up, down in machines.ACTIONS:
+        keys = [{"input": up, "scale": 1}, {"input": down, "scale": -1}]
+        if name in pads:
+            keys.append({"input": pads[name], "scale": -1 if name == "swing" else 1})
+        tools.append({"name": name, "kind": "axis", "label": label, "group": "vehicles",
+                      "bindings": keys})
     return {
         "gamecraft_controls": 1,
-        "actions": [
-            {"name": "bucket", "kind": "button", "label": "Scoop, dump or level",
-             "group": "vehicles", "bindings": [{"input": "KeyF"}, {"input": "PadNorth"}]},
+        "actions": tools + [
             {"name": "jobs", "kind": "button", "label": "The job board",
              "group": "interface", "bindings": [{"input": "KeyJ"}, {"input": "PadEast"}]},
             {"name": "shop", "kind": "button", "label": "The shop",
@@ -83,8 +93,9 @@ def controls():
 
 def hud():
     """The HUD of the working site: the money, the job on hand and how far it is, the
-    machine's readings and what the bucket key does here. Everything is drawn from world
-    variables, so the same numbers are in `world.inspect` and in the state hash."""
+    machine's readings, what its tool holds and the keys of its tool. Everything is drawn
+    from world variables, so the same numbers are in `world.inspect` and in the state
+    hash."""
     white = [1, 1, 1, 1]
     soft = [0.93, 0.95, 0.98, 0.85]
     orange = [1.0, 0.62, 0.18, 1]
@@ -148,18 +159,26 @@ def hud():
             {"kind": "bar", "anchor": "bottom_right", "offset": [-0.03, -0.16], "size": 0.012,
              "bind": "vehicle.engine_rpm", "when": when(driving), "range": [0, 2300],
              "length": 0.2, "color": [0.95, 0.45, 0.12, 0.95], "back_color": [0.08, 0.09, 0.14, 0.6]},
+            # What the machine's tool holds and how it stands (the rules read it from the
+            # world six times a second): the bucket's fill, the body's load and tip, the
+            # blade's height over the ground.
+            text("bottom_left", [0.03, -0.04], 0.034, soft, "sb.hud_bucket",
+                 {"pct": bound("fill_pct"), "m3": bound("load_m3")},
+                 conditions=(v("kind", "==", 1),), backing=ink),
             text("bottom_left", [0.03, -0.04], 0.034, soft, "sb.hud_load",
-                 {"m3": bound("load_m3")}, conditions=(driving,), backing=ink),
-            # What the bucket key does here (the rules' `hint`, ten times a second).
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint1", conditions=(v("hint", "==", 1),),
+                 {"m3": bound("load_m3")}, conditions=(v("kind", "==", 2),), backing=ink),
+            text("bottom_left", [0.03, -0.085], 0.034, soft, "sb.hud_tip",
+                 {"deg": bound("tip_deg")}, conditions=(v("kind", "==", 2),), backing=ink),
+            text("bottom_left", [0.03, -0.04], 0.034, soft, "sb.hud_blade",
+                 {"cm": bound("blade_cm")}, conditions=(v("kind", "==", 3),), backing=ink),
+            # The keys of this machine's tool (the rules' `hint`).
+            text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint1", conditions=(v("hint", "==", 1),),
                  backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint2", conditions=(v("hint", "==", 2),),
+            text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint2", conditions=(v("hint", "==", 2),),
                  backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint3", conditions=(v("hint", "==", 3),),
+            text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint3", conditions=(v("hint", "==", 3),),
                  backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, soft, "sb.hint4", conditions=(v("hint", "==", 4),),
-                 backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint5", conditions=(v("hint", "==", 5),),
+            text("bottom", [0.0, -0.11], 0.034, soft, "sb.hint5", conditions=(v("hint", "==", 5),),
                  backing=hint),
             # The notices of the rules, under the job block (its second line ends at 0.13 of
             # the height): a hint over it hid the job's progress in the first stills.

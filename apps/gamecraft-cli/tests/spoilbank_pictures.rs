@@ -1,8 +1,8 @@
 //! Spoilbank's stills, each with the game's own HUD profile or a menu over it, over the
 //! checkout's project: the start screen as the game opens (in English and in Flemish Dutch),
-//! the loader on the haul road with the HUD's job, speed and gear, the paid card that opens
-//! by itself when the first job is done (gold, the colour of the hauling), the job board with
-//! the first job done, and the done card. They need a GPU. Without an adapter these tests
+//! the excavator digging with the HUD's job, its bucket's load and its keys, the paid card
+//! that opens by itself when the first job is done (gold, the colour of the hauling), the job
+//! board with the first job done, and the done card. They need a GPU. Without an adapter these tests
 //! print one line and pass, unless `GAMECRAFT_REQUIRE_GPU=1`, which turns a missing adapter
 //! into a failure.
 #![allow(
@@ -149,13 +149,11 @@ fn still(file: &str, ui: Option<&str>) -> Value {
     p
 }
 
-/// The playthrough's steps, sent in order up to a number of ticks, halfway through a step if
-/// need be; a later call goes on from there.
+/// The playthrough's steps, sent in order until the world's variables after a step pass a
+/// test; a later call goes on from there.
 struct Play {
     steps: Vec<Value>,
     at: usize,
-    ticks: u64,
-    pending: u64,
 }
 
 impl Play {
@@ -167,49 +165,28 @@ impl Play {
         Play {
             steps: script.as_array().unwrap().clone(),
             at: 0,
-            ticks: 0,
-            pending: 0,
         }
     }
 
-    /// The ticks the steps add up to, from the start.
-    fn total(&self) -> u64 {
-        self.steps
-            .iter()
-            .filter(|s| s[0] == "sim.step")
-            .map(|s| s[1]["ticks"].as_u64().unwrap())
-            .sum()
-    }
-
-    fn to(&mut self, s: &mut Server, up_to: u64) {
-        while self.ticks < up_to && self.at < self.steps.len() {
+    fn until(&mut self, s: &mut Server, what: &str, test: impl Fn(&Value) -> bool) {
+        while self.at < self.steps.len() {
             let step = &self.steps[self.at];
-            let (command, params) = (step[0].as_str().unwrap(), step[1].clone());
-            if command != "sim.step" {
-                s.ok(command, params);
-                self.at += 1;
-                continue;
-            }
-            let n = if self.pending > 0 {
-                self.pending
-            } else {
-                params["ticks"].as_u64().unwrap()
-            };
-            let now = n.min(up_to - self.ticks);
-            s.ok(command, json!({"ticks": now}));
-            self.ticks += now;
-            if now < n {
-                self.pending = n - now;
-            } else {
-                self.pending = 0;
-                self.at += 1;
+            let (command, params) = (step[0].as_str().unwrap().to_owned(), step[1].clone());
+            s.ok(&command, params);
+            self.at += 1;
+            if command == "sim.step" {
+                let vars = s.ok("scenario.inspect", json!({}))["vars"].clone();
+                if test(&vars) {
+                    return;
+                }
             }
         }
+        panic!("the playthrough ended before {what}");
     }
 }
 
 #[test]
-fn the_stills_show_the_start_screen_the_haul_the_paid_card_the_board_and_the_done_card() {
+fn the_stills_show_the_start_screen_the_dig_the_paid_card_the_board_and_the_done_card() {
     let (_dir, mut s) = open("spoilbank-stills");
     // The start screen, as the game opens: the document's `phase` is 0.
     let start = s.reply("view.render", still("start.png", Some("start")));
@@ -228,8 +205,10 @@ fn the_stills_show_the_start_screen_the_haul_the_paid_card_the_board_and_the_don
     for key in [
         "W A S D: drive and steer",
         "Space: brake",
-        "H: handbrake",
-        "F: bucket",
+        "Left Shift: handbrake",
+        "R F: boom, body or blade",
+        "Y H: bucket",
+        "Z X: swing",
         "E: get in or out",
     ] {
         assert!(shown.contains(key), "{key}: {shown}");
@@ -244,8 +223,10 @@ fn the_stills_show_the_start_screen_the_haul_the_paid_card_the_board_and_the_don
     for key in [
         "W A S D: rijden en sturen",
         "Spatie: rem",
-        "H: handrem",
-        "F: bak",
+        "Linker Shift: handrem",
+        "R F: giek, laadbak of schild",
+        "Y H: graafbak",
+        "Z X: zwenken",
         "E: in of uit",
     ] {
         assert!(shown.contains(key), "{key}: {shown}");
@@ -266,37 +247,36 @@ fn the_stills_show_the_start_screen_the_haul_the_paid_card_the_board_and_the_don
     }
     s.ok("ui.setting", json!({"lang": "en", "ui_scale": 1.0}));
 
-    // Work: the first leg of the playthrough, the loader leaving the yard on its order.
+    // Work: the excavator's first bucket half full, its teeth in the stockpile.
     s.ok("sim.start", json!({}));
     let mut play = Play::new("playthrough.json");
-    play.to(&mut s, 900);
-    let haul = s.ok("view.render", still("haul.png", None));
-    assert_eq!(haul["hud"]["profile"], json!("spoilbank"), "{haul}");
-    assert_eq!(haul["problems"], json!([]), "{haul}");
+    play.until(&mut s, "a bucket half full", |v| {
+        v["kind"] == json!(1.0) && v["load_m3"].as_f64().unwrap_or(0.0) >= 0.7
+    });
+    let dig = s.ok("view.render", still("dig.png", None));
+    assert_eq!(dig["hud"]["profile"], json!("spoilbank"), "{dig}");
+    assert_eq!(dig["problems"], json!([]), "{dig}");
     // The HUD is the one of whoever sits in the vehicle the camera follows (the player, in
-    // the loader): the job, the dashboard, the load.
+    // the excavator): the job, the dashboard, the bucket and the arm's keys.
     assert!(
-        haul["hud"]["drawn"].as_u64().unwrap() >= 6,
-        "the HUD's widgets: {haul}"
+        dig["hud"]["drawn"].as_u64().unwrap() >= 6,
+        "the HUD's widgets: {dig}"
     );
     let state = s.ok("hud.state", json!({"profile": "spoilbank"}));
     assert!(drawn(&state, "sb.hud_job1"), "{state}");
-    assert!(drawn(&state, "sb.hud_load"), "{state}");
-    assert!(!drawn(&state, "sb.hud_nojob"), "{state}");
-    assert!(drawn(&state, "vehicle.gear"), "{state}");
-    assert!(!drawn(&state, "sb.hint5"), "in the loader: {state}");
-    let picture = decode_rgba(&std::fs::read(_dir.path("haul.png")).unwrap());
+    assert!(drawn(&state, "sb.hud_bucket"), "{state}");
+    assert!(drawn(&state, "sb.hint1"), "{state}");
+    assert!(!drawn(&state, "sb.hud_load"), "a body's load: {state}");
+    assert!(!drawn(&state, "sb.hint5"), "in the excavator: {state}");
+    let picture = decode_rgba(&std::fs::read(_dir.path("dig.png")).unwrap());
     // The site without a menu over it: most of the picture is the world's own colours.
     assert!(
         differing(&picture, &english, (0, 0, 1280, 720)) > 600_000,
-        "the haul still shows the start screen"
+        "the dig still shows the start screen"
     );
 
-    // The second load dumped at the crusher, and the six ticks the judge needs: paid. Of the
-    // playthrough's last 86 ticks, 78 are the shop's and the board's visit; the 8 before
-    // them settle the loader, press and release the bucket key.
-    let end = play.total();
-    play.to(&mut s, end - 78);
+    // The load tipped at the crusher, and the ticks the judge and the card need: paid.
+    play.until(&mut s, "the first job paid", |v| v["phase"] == json!(2.0));
     s.ok("sim.step", json!({"ticks": 6}));
     let state = s.ok("ui.state", json!({}));
     assert_eq!(
@@ -340,14 +320,20 @@ fn the_stills_show_the_start_screen_the_haul_the_paid_card_the_board_and_the_don
     assert_eq!(board["ui"]["menu"], json!("jobs"), "{board}");
     assert_eq!(board["problems"], json!([]), "{board}");
 
-    // The site done: the board closed, the levelling job marked done with the count, job 3
-    // on hand and the hollow filled by hand; the judge pays the third job, and with three
-    // jobs done the done card opens.
+    // The site done, set by hand (this test plays no further than the first job paid): the
+    // board closed, the other two jobs marked done with the count, the fill the job last
+    // paid, and the phase of a finished site: the done card opens.
     s.ok("var.set", json!({"name": "screen", "value": 0}));
-    s.ok("var.set", json!({"name": "pick", "value": 3}));
-    s.ok("var.set", json!({"name": "job2_done", "value": 1}));
-    s.ok("var.set", json!({"name": "jobs_done", "value": 2}));
-    s.ok("var.set", json!({"name": "filled_m3", "value": 20}));
+    for (name, value) in [
+        ("job2_done", json!(1)),
+        ("job3_done", json!(1)),
+        ("jobs_done", json!(3)),
+        ("paid_job", json!("fill")),
+        ("job", json!(0)),
+        ("phase", json!(3)),
+    ] {
+        s.ok("var.set", json!({"name": name, "value": value}));
+    }
     s.ok("sim.step", json!({"ticks": 6}));
     let state = s.ok("ui.state", json!({}));
     assert_eq!(state["menu"], json!("done"), "{state}");

@@ -2085,22 +2085,18 @@ fn the_ridgeback_run_roofed_script_loses() {
     assert_eq!(lost, "failed");
 }
 
-/// The state hash after Spoilbank's first job is hauled and paid (two loads of 3 m³ up the
-/// ring road) and 253 s in all, as the CLI test of the example pins the playthrough's end
-/// (`apps/gamecraft-cli/tests/spoilbank.rs`); its `haul.json` steps go on to tick 15170.
-/// Re-pinned 2026-12-23, the haul as paid as before: an order that drives plans its stop with
-/// the brake the vehicle has (`docs/design/ai.md`, *Driving*).
-/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
-/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
-/// speed is as before, to the bit.
-const SPOILBANK_HAUL_HASH: &str = "f60a93d421e89a55";
+/// The state hash after Spoilbank's first job is hauled and paid (five buckets dug into the
+/// dumper, driven up out of the pit and tipped at the crusher) and 185 s in all, as the CLI
+/// test of the example pins the playthrough's end (`apps/gamecraft-cli/tests/spoilbank.rs`);
+/// its `haul.json` steps go on to tick 11063.
+const SPOILBANK_HAUL_HASH: &str = "d94dffd9d5ba2738";
 
 #[test]
 fn the_spoilbank_haul_is_paid() {
     let o = outcome("spoilbank-haul");
-    assert_eq!(o.hashes.len(), 253 + 1 + 1, "{:?}", labels(&o));
-    assert_eq!(o.hashes[253].0, "tick 15180");
-    assert_eq!(o.hashes[253].1, SPOILBANK_HAUL_HASH, "golden hash changed");
+    assert_eq!(o.hashes.len(), 185 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[185].0, "tick 11100");
+    assert_eq!(o.hashes[185].1, SPOILBANK_HAUL_HASH, "golden hash changed");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective haul");
     assert_eq!(won, "done");
