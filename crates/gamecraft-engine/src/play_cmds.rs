@@ -799,6 +799,19 @@ fn start_spec() -> CommandSpec {
 }
 
 fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
+    crate::starting::whole(session)
+}
+
+/// What `sim.start` says of the world it began with, before anything that waits for the start.
+#[derive(Clone)]
+pub(crate) struct Begun {
+    characters: Vec<u64>,
+    bodies: Vec<u64>,
+}
+
+/// The first part of `sim.start`: the simulation of the document, before the triggers and the
+/// scripts that wait for the start ([`crate::starting`]).
+pub(crate) fn begin(session: &mut Session) -> Result<Begun, CommandError> {
     if session.is_playing() {
         return Err(failed(
             "a simulation is already running; stop it first with sim.stop",
@@ -816,13 +829,19 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     // The graphs the packs gave: a behaviour that names one it cannot run keeps the engine's
     // own, said in the problems of this answer.
     let _ = sim.set_behaviour_graphs(graphs);
-    let ids: Vec<u64> = sim.bodies().map(|(id, _)| id.0).collect();
-    let rigid: Vec<u64> = sim.rigid_bodies().map(|b| b.id.0).collect();
+    let begun = Begun {
+        characters: sim.bodies().map(|(id, _)| id.0).collect(),
+        bodies: sim.rigid_bodies().map(|b| b.id.0).collect(),
+    };
     session.start_live(sim, world);
     // The vehicles' engines at tick 0: one running from the first tick starts here.
     session.engines_tick();
     triggers::begin_report(session);
-    triggers::happen(session, 0, Happening::Start)?;
+    Ok(begun)
+}
+
+/// The last part of `sim.start`, once everything that waits for the start ran: its answer.
+pub(crate) fn finish(session: &mut Session, begun: Begun) -> Result<Value, CommandError> {
     let report = triggers::take_report(session);
     // The behaviours that walk the navigation mesh get their routes before the first tick.
     crate::walk::sync_walks(session);
@@ -840,8 +859,8 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     let mut result = Map::new();
     result.insert("tick".into(), json!(sim.tick()));
     result.insert("hash".into(), json!(hash(sim)));
-    result.insert("characters".into(), json!(ids));
-    result.insert("bodies".into(), json!(rigid));
+    result.insert("characters".into(), json!(begun.characters));
+    result.insert("bodies".into(), json!(begun.bodies));
     put_problems(&mut result, sim);
     report.into_answer(&mut result);
     Ok(Value::Object(result))
