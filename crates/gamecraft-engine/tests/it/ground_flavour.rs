@@ -1,5 +1,5 @@
 //! One ground through the session (`docs/decisions.md`, 2026-12-22, *One ground*): on
-//! Spoilbank's document, which opens with moved ground and has roads that level it, the ground
+//! a quarry's document, which opens with moved ground and has roads that level it, the ground
 //! a host is handed to draw (`Session::current_ground`) is bit for bit a whole build of the
 //! world it shows, heights and painted weights: at open, after a paint edit of next to nothing
 //! and moved ground in edit mode, while the world plays and its ground is moved, after the
@@ -19,12 +19,19 @@ use gamecraft_engine::Session;
 use gamecraft_world::{HeightField, World};
 use serde_json::{Value, json};
 
-fn spoilbank() -> World {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/spoilbank/world.gamecraft"
-    );
-    World::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
+/// A quarry that opens with moved ground in two tiles, a stockpile and three heaps on a building
+/// pad, and has roads that level it: the commands that build it.
+fn build_script() -> Vec<(String, Value)> {
+    serde_json::from_str(include_str!("../fixtures/moved_ground_build.json")).unwrap()
+}
+
+/// The quarry's document.
+fn quarry() -> World {
+    let mut s = Session::new(World::new("Quarry", 21));
+    for (command, params) in build_script() {
+        run(&mut s, &command, params);
+    }
+    s.current_world().clone()
 }
 
 /// Where two fields part: how many samples differ in height and in weights, and the first;
@@ -69,7 +76,7 @@ fn run(s: &mut Session, c: &str, p: Value) -> Value {
     s.run(c, &p).unwrap_or_else(|e| panic!("{c}: {e}"))
 }
 
-/// A paint edit of next to nothing at Spoilbank's building pad.
+/// A paint edit of next to nothing at the quarry's building pad.
 fn paint(s: &mut Session) {
     run(
         s,
@@ -93,11 +100,11 @@ fn move_ground(s: &mut Session) {
 }
 
 #[test]
-fn spoilbank_s_ground_is_a_whole_build_s_at_open_after_edits_and_after_save_and_load() {
-    let doc = spoilbank();
+fn a_quarry_s_ground_is_a_whole_build_s_at_open_after_edits_and_after_save_and_load() {
+    let doc = quarry();
     assert!(
         doc.soil.as_ref().is_some_and(|s| !s.is_empty()),
-        "Spoilbank opens with moved ground"
+        "the quarry opens with moved ground"
     );
     let mut s = Session::new(doc.clone());
     assert_whole(&s, "at open");
@@ -135,24 +142,15 @@ fn spoilbank_s_ground_is_a_whole_build_s_at_open_after_edits_and_after_save_and_
     assert_whole(&fresh, "a paint edit after the load");
 }
 
-/// The commands of Spoilbank's build script.
-fn build_script() -> Vec<(String, Value)> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/spoilbank/build.json"
-    );
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
 /// What a command makes of a document does not depend on how the session came by it: every
-/// soil command of Spoilbank's build script (a stockpile in one tile, then three heaps on the
+/// soil command of the quarry's build script (a stockpile in one tile, then three heaps on the
 /// building pad in another) gives the session that ran the script so far the same moved
 /// ground as a session opened on the document as it was, and the ground is a whole build's.
 /// Settling stands on the firm ground: one that held the stockpile already let the pile slump
 /// again with every heap put on the pad, 150 m away.
 #[test]
-fn spoilbank_s_build_script_moves_the_ground_as_sessions_opened_on_each_step_do() {
-    let mut s = Session::new(World::new("Spoilbank", 21));
+fn a_quarry_s_build_script_moves_the_ground_as_sessions_opened_on_each_step_do() {
+    let mut s = Session::new(World::new("Quarry", 21));
     let mut puts = 0;
     for (n, (command, params)) in build_script().into_iter().enumerate() {
         if command != "soil.put" {

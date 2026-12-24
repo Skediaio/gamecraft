@@ -10,7 +10,7 @@ developer as a recommendation.
 
 ### 2026-12-22: One ground: a ground rebuilt in place is the whole build's, under the soil too
 
-Spoilbank's ground had two flavours. The ground a running world reached through its tools'
+The ground of Spoilbank's site with real machines had two flavours. The ground a running world reached through its tools'
 ticks (and a save loaded, which replays them) was not the ground a whole build of the same
 document gives, nor the one any rebuild of the terrain gives (a paint edit, a save loaded and
 then edited): a few per cent of light and the poles' shadows off their feet in the chunks of the
@@ -26,7 +26,7 @@ neighbours. The pictures showed it; the numbers said where.
   Under a levelling road (Spoilbank's haul roads) that kept the moved soil of every other tile
   in `Ground::firm`, the ground before the soil layer; the next tool's tick there
   (`World::reground_soil`) took that as the firm ground and laid the soil on again, so a heap
-  stood twice. Without a road it dropped the moved soil of the other tiles from the field
+  stood on itself, once more with every rebuild and tick that followed. Without a road it dropped the moved soil of the other tiles from the field
   itself. The take, the tools' digging and the slump pass read the same wrong firm ground.
 - **Which is right.** The whole build of the document as it is: the world document is the
   source of truth (AGENTS.md rule 2), so whatever is derived from it in place equals what a
@@ -43,8 +43,15 @@ neighbours. The pictures showed it; the numbers said where.
   `gamecraft-render`'s `soil_chunks` (a heap of the opened document, a dig in another tile and
   a tool's tick on the heap, each replaced in place: the picture is a fresh whole build's).
 - **What moves.** The ground of a world whose moved soil lies in more than one tile, after its
-  first rebuild in place: Spoilbank's pad after the first job. Its stills after the first
-  ground change are now those of a whole build of the document.
+  first rebuild in place. No example that is released has one; Spoilbank's site with real
+  machines, which is still being made, has, and its heaps and records are made again on this
+  ground. `gamecraft-engine`'s `ground_flavour` holds each soil command of a quarry's build
+  script to what a session opened on the document at that step makes of it.
+
+  The answer of a `soil.settle` that finds everything at rest moves too: it computed no tile
+  again and told the height range of the ground without its moved soil (0 to 0 m in the
+  `soil-dig-dump` scene of `gamecraft-wasmcheck`, which lies between -1 and 1.056 m). The
+  ground itself was right there; one pinned answer was made again.
 
 ### 2026-12-22: Menus answer every press, and their look is a style file of the menus folder
 
