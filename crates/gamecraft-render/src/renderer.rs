@@ -9397,14 +9397,15 @@ impl WorldRenderer {
         // one by one; the world walked only when no sync listed them.
         let vehicles: Vec<&Entity> = match &self.vehicles {
             Some(ids) => ids.iter().filter_map(|id| world.entity(*id)).collect(),
-            None => world
-                .entities()
-                .filter(|e| e.vehicle().is_some())
-                .collect(),
+            None => world.entities().filter(|e| e.vehicle().is_some()).collect(),
         };
         let vehicles_of = || vehicles.iter().copied();
-        let wheeled: Vec<_> = vehicles_of().filter_map(crate::wheels::vehicle_of).collect();
-        let mounted: Vec<_> = vehicles_of().filter_map(crate::mounts::vehicle_of).collect();
+        let wheeled: Vec<_> = vehicles_of()
+            .filter_map(crate::wheels::vehicle_of)
+            .collect();
+        let mounted: Vec<_> = vehicles_of()
+            .filter_map(crate::mounts::vehicle_of)
+            .collect();
         let Self {
             renderer,
             built,
