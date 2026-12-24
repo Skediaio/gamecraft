@@ -2789,6 +2789,41 @@ fn a_catalog_that_changes_hands_over_what_its_users_name_now() {
     }
 }
 
+/// The same when a prefab alone uses them, though no prefab changed; and a picture after
+/// which nothing changed reads no prefab.
+#[test]
+fn a_catalog_that_changes_hands_over_what_a_prefab_names_now() {
+    let (_dir, mut h, given) = late_project("late-prefab-catalogs");
+    ok(
+        &mut h,
+        "prefab.add",
+        json!({"id": "street", "components": [
+            {"type": "model", "asset": "models/rifle.glb"},
+            {"type": "launcher", "ammo": "blank"},
+            {"type": "road", "points": [[0, 0], [10, 0]], "markings": [{"kind": "arrow"}]}]}),
+    );
+    let first = files_of_a_picture(&mut h, &given);
+    assert!(first.contains("models/case.glb"), "{first:?}");
+    assert!(first.contains("images/arrow.png"), "{first:?}");
+    let read = gamecraft_automation::prefab_asset_reads();
+    assert!(files_of_a_picture(&mut h, &given).is_empty());
+    assert_eq!(gamecraft_automation::prefab_asset_reads(), read);
+    h.session_mut()
+        .set_ammo_catalog(blanks_with("models/case2.glb"));
+    assert_eq!(
+        files_of_a_picture(&mut h, &given),
+        BTreeSet::from(["models/case2.glb".to_string()]),
+        "a round"
+    );
+    h.session_mut()
+        .set_marking_catalog(arrows_with("images/wall.png"));
+    assert_eq!(
+        files_of_a_picture(&mut h, &given),
+        BTreeSet::from(["images/wall.png".to_string()]),
+        "a marking"
+    );
+}
+
 /// An ammunition catalog of a blank whose case is `asset`.
 fn blanks_with(asset: &str) -> Vec<gamecraft_world::Ammo> {
     let blank = json!({"id": "blank", "name": "Blank", "calibre": "standard", "fires": "blank",

@@ -374,19 +374,23 @@ pub struct Look<'a> {
     pub whole: bool,
     /// Whether the terrain's layers may name another image: they are no entity.
     pub layers: bool,
+    /// Whether a prefab may name another file ([`visit_prefabs`]): at the first look, when a
+    /// prefab changed, and when a catalog did that its components refer to by name.
+    pub prefabs: bool,
 }
 
 impl Looks {
     /// The next look, at `world`.
     pub fn look<'a>(&mut self, world: &'a World) -> Look<'a> {
         let before = self.before.as_ref();
-        let changed = before
-            .filter(|before| world.sheets == before.sheets && world.same_catalogs(before))
-            .and_then(|before| world.changed_entities_since(before));
+        let same_names =
+            before.filter(|before| world.sheets == before.sheets && world.same_catalogs(before));
+        let changed = same_names.and_then(|before| world.changed_entities_since(before));
         let layers_before = before.map(|before| before.terrain.as_ref().map(|t| &t.layers));
         let look = Look {
             whole: changed.is_none(),
             layers: layers_before != Some(world.terrain.as_ref().map(|t| &t.layers)),
+            prefabs: same_names.is_none_or(|before| world.prefabs != before.prefabs),
             entities: match changed {
                 Some(changed) => changed
                     .into_iter()

@@ -28,7 +28,7 @@
 //! ([`SpatialIndex::near_counted`] says how many it looked at).
 
 use gamecraft_math::{Portable, deg_to_rad};
-use gamecraft_world::{Entity, EntityId, ModelPart, World};
+use gamecraft_world::{Entity, EntityId, Measure, ModelPart, World};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -413,11 +413,18 @@ impl SpatialIndex {
     pub fn update(&mut self, before: &World, world: &World) {
         // Built again with the plants it was given: they stay members whatever changed.
         let plants = Arc::clone(&self.plants);
-        if world.all_model_bounds() != before.all_model_bounds()
-            || world.all_model_parts() != before.all_model_parts()
-            || world.all_model_hulls() != before.all_model_hulls()
-            || world.all_model_meshes() != before.all_model_meshes()
-            || world.all_model_defaults() != before.all_model_defaults()
+        // Asked of the pieces the worlds hold them in: two worlds that share a piece are
+        // told the same there without a look at a triangle (`gamecraft_world::Measured`).
+        let footprints = [
+            Measure::Bounds,
+            Measure::Parts,
+            Measure::Hulls,
+            Measure::Meshes,
+            Measure::Defaults,
+        ];
+        if !footprints
+            .iter()
+            .all(|what| world.measured().same(*what, before.measured()))
         {
             *self = SpatialIndex::build_with_plants(world, plants);
             return;
