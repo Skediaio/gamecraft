@@ -129,12 +129,15 @@ use serde::Serialize;
 use crate::SeatedBody;
 use crate::index::SpatialIndex;
 use crate::ray;
-use crate::solid::Solids;
+use crate::solid::{Solid, Solids};
 use crate::stance::Stance;
 use crate::vegetation::{self, PlantSpecies};
 
 /// How far beyond the character's radius the points around a solid lie, metres.
 pub const COVER_CLEARANCE_M: f64 = 0.3;
+/// How much farther than a character's radius the solids are looked for that it may overlap,
+/// metres: more than the rounding of a box's edge.
+const TOUCH_MARGIN_M: f64 = 0.01;
 /// Points on each of the two sample rings.
 pub const RING_SAMPLES: usize = 12;
 /// Most candidates one query makes.
@@ -397,7 +400,9 @@ pub(crate) fn shelter_m(
     c: &CoverPoint,
     threat: [f64; 3],
 ) -> Option<f64> {
-    let (owner, solid) = solids.with_owners().find(|(id, _)| Some(*id) == c.around)?;
+    let (owner, solid) = c
+        .around
+        .and_then(|id| solids.of_owner(id).next().map(|solid| (id, solid)))?;
     let [mut cx, mut cz] = solid.centre();
     // A lying trunk is asked of its axis: the nearest point of it to the place.
     if c.source == CoverSource::Trunk
@@ -449,23 +454,45 @@ pub struct CoverWork {
     pub rays: u64,
     /// The places weighed.
     pub weighs: u64,
+    /// The solids looked at to say which lie near the character and whether a place is free:
+    /// what a query costs beside its rays, and what must not grow with the size of the world.
+    pub solids: u64,
 }
 
 impl CoverWork {
     /// The work of nothing.
-    pub const ZERO: CoverWork = CoverWork { rays: 0, weighs: 0 };
+    pub const ZERO: CoverWork = CoverWork {
+        rays: 0,
+        weighs: 0,
+        solids: 0,
+    };
 
     /// One ray.
-    const RAY: CoverWork = CoverWork { rays: 1, weighs: 0 };
+    const RAY: CoverWork = CoverWork {
+        rays: 1,
+        ..CoverWork::ZERO
+    };
 
     /// One weigh.
-    const WEIGH: CoverWork = CoverWork { rays: 0, weighs: 1 };
+    const WEIGH: CoverWork = CoverWork {
+        weighs: 1,
+        ..CoverWork::ZERO
+    };
+
+    /// So many solids looked at.
+    fn solids(count: usize) -> CoverWork {
+        CoverWork {
+            solids: u64::try_from(count).unwrap_or(u64::MAX),
+            ..CoverWork::ZERO
+        }
+    }
 
     /// The two added, count by count (saturating: a query never overflows).
     pub fn plus(self, other: CoverWork) -> CoverWork {
         CoverWork {
             rays: self.rays.saturating_add(other.rays),
             weighs: self.weighs.saturating_add(other.weighs),
+            solids: self.solids.saturating_add(other.solids),
         }
     }
 }
@@ -582,7 +609,7 @@ pub(crate) fn evaluate(
     if threats.is_empty() || !sane {
         return Vec::new();
     }
-    let solid_ids: BTreeSet<EntityId> = solids.with_owners().map(|(id, _)| id).collect();
+    crate::profile::mark("behaviours");
     // A seated body that is not numbers weighs nothing: the character is weighed as it stands.
     let seated = ask
         .seated
@@ -595,11 +622,11 @@ pub(crate) fn evaluate(
         plants,
         ask,
         threats: &threats,
-        solid_ids,
         seated,
         work: Cell::new(CoverWork::ZERO),
     };
     let found = picker.run();
+    crate::profile::mark("cover: the rest");
     *work = work.plus(picker.work.get());
     found
 }
@@ -612,7 +639,6 @@ struct Picker<'a> {
     plants: &'a BTreeMap<String, PlantSpecies>,
     ask: &'a CoverAsk<'a>,
     threats: &'a [Threat],
-    solid_ids: BTreeSet<EntityId>,
     /// The character's body where it sits, for the candidate where it is ([`CoverAsk::seated`]).
     seated: Option<SeatedBody>,
     /// What the query did so far ([`CoverWork`]); the picker only reads its world, so the
@@ -740,8 +766,9 @@ impl Picker<'_> {
     }
 
     fn run(&self) -> Vec<CoverPoint> {
-        let mut points: Vec<CoverPoint> = self
-            .candidates()
+        let candidates = self.candidates();
+        crate::profile::mark("cover: candidates");
+        let mut points: Vec<CoverPoint> = candidates
             .into_iter()
             .filter_map(|seed| match seed {
                 Seed::Point { xz, source, around } => {
@@ -942,9 +969,13 @@ impl Picker<'_> {
         // beside was nearer than the row ahead, took the whole cap, and the query never saw
         // the cover to bound to (2026-12-07).
         let bearing = self.ask.towards.and_then(|t| bearing(self.ask.feet, t));
-        let mut near: Vec<(f64, EntityId, &crate::solid::Solid)> = self
-            .solids
-            .with_owners()
+        let around = match self.index {
+            Some(index) => self.solids.ringed(index, [fx, fz], search, clearance),
+            None => self.solids.with_owners().collect(),
+        };
+        self.count(CoverWork::solids(around.len()));
+        let mut near: Vec<(f64, EntityId, &Solid)> = around
+            .into_iter()
             .filter_map(|(id, s)| {
                 let [cx, cz] = s.centre();
                 let d = horizontal(self.ask.feet, [cx, self.ask.feet[1], cz]);
@@ -1224,10 +1255,22 @@ impl Picker<'_> {
 
     /// Whether a character `height_m` tall standing at `feet` overlaps a solid.
     fn blocked(&self, feet: [f64; 3], height_m: f64) -> bool {
-        self.solids.with_owners().any(|(_, s)| {
-            s.push([feet[0], feet[2]], self.ask.radius_m, feet[1], height_m)
-                .is_some()
-        })
+        let at = [feet[0], feet[2]];
+        let mut looked = 0;
+        let mut meets = |s: &Solid| {
+            looked += 1;
+            s.push(at, self.ask.radius_m, feet[1], height_m).is_some()
+        };
+        let blocked = match self.index {
+            Some(index) => self
+                .solids
+                .around_point(index, at, self.ask.radius_m + TOUCH_MARGIN_M)
+                .any(|(_, s)| meets(s)),
+            None => self.solids.with_owners().any(|(_, s)| meets(s)),
+        };
+        self.count(CoverWork::solids(looked));
+        crate::profile::mark("cover: is the place free");
+        blocked
     }
 
     /// Whether a point on the ground lies within the search radius of where the character
@@ -1310,8 +1353,8 @@ impl Picker<'_> {
     }
 
     /// A candidate with its stance, protection, the shape that gives it, crowding and first
-    /// score, the character's body being `body`; `None` where it cannot stand. Two lines are
-    /// cast per threat (eyes and chest), twice the rays of the chest alone, and two more per
+    /// score, the character's body being `body`; `None` where it cannot stand. A line is
+    /// cast per threat to the eyes, one to the chest where the eyes are hidden, and two more per
     /// threat the relief hides it from, from the highest ground within [`ARRIVAL_SLACK_M`]
     /// when that is higher than the place: a query stays well within its budget
     /// ([`MAX_COVER_CANDIDATES`] candidates, [`MAX_COVER_THREATS`] threats).
@@ -1340,13 +1383,17 @@ impl Picker<'_> {
         // The threats the relief hides it from (no solid in the way), one bit each.
         let mut by_relief = 0u32;
         for (i, t) in self.threats.iter().enumerate() {
-            let to_eyes = self.sight(t, eyes);
-            let to_chest = self.sight(t, chest);
             // Hidden as `sees` is false: blocked by a solid or by the relief, or a line too
             // far to measure.
             let hidden_from =
                 |s: &Option<ray::Sight>| !s.as_ref().is_some_and(|s| s.blocked_by.is_none());
-            if !(hidden_from(&to_eyes) && hidden_from(&to_chest)) {
+            // Seen by the eyes it is no cover, whatever hides the chest: no line to that.
+            let to_eyes = self.sight(t, eyes);
+            if !hidden_from(&to_eyes) {
+                continue;
+            }
+            let to_chest = self.sight(t, chest);
+            if !hidden_from(&to_chest) {
                 continue;
             }
             hidden += 1;
@@ -1427,9 +1474,12 @@ impl Picker<'_> {
     fn sight(&self, t: &Threat, to: [f64; 3]) -> Option<ray::Sight> {
         self.count(CoverWork::RAY);
         let me = self.ask.me;
-        ray::line_of_sight_in(self.world, self.heights, self.index, t.point, to, |id| {
-            Some(id) == me || Some(id) == t.entity
-        })
+        let sight =
+            ray::line_of_sight_in(self.world, self.heights, self.index, t.point, to, |id| {
+                Some(id) == me || Some(id) == t.entity
+            });
+        crate::profile::mark("cover: rays of sight");
+        sight
     }
 
     /// Whether the threat sees `to`: a clear line of sight, the threat and the character
@@ -1481,10 +1531,9 @@ impl Picker<'_> {
         let me = self.ask.me;
         let from = [a[0], a[1] + KNEE_HEIGHT_M, a[2]];
         let to = [b[0], b[1] + KNEE_HEIGHT_M, b[2]];
-        let solids = &self.solid_ids;
         self.count(CoverWork::RAY);
         match ray::line_of_sight_in(self.world, None, self.index, from, to, |id| {
-            Some(id) == me || !solids.contains(&id)
+            Some(id) == me || self.solids.of_owner(id).next().is_none()
         }) {
             Some(s) => match s.blocked_by {
                 None => Ok(()),
@@ -1507,9 +1556,8 @@ impl Picker<'_> {
         let clearance = self.ask.radius_m + COVER_CLEARANCE_M;
         let corners: Vec<[f64; 3]> = self
             .solids
-            .with_owners()
-            .filter(|(id, _)| *id == in_the_way)
-            .flat_map(|(_, s)| s.around(clearance).into_iter().skip(4))
+            .of_owner(in_the_way)
+            .flat_map(|s| s.around(clearance).into_iter().skip(4))
             .map(|c| self.stand(c))
             .filter(|c| !self.blocked(*c, self.ask.height_m))
             .collect();
@@ -1630,5 +1678,91 @@ fn score_key(c: &CoverPoint) -> f64 {
         f64::NEG_INFINITY
     } else {
         c.score
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_math::Rng;
+    use gamecraft_world::{Component, EntityDraft, Shape};
+
+    /// 400 solids of every kind strewn over 300 m: upright and turned boxes, columns, balls,
+    /// long thin beams and logs that lie, and boxes tipped.
+    fn strewn(seed: u64) -> World {
+        let mut world = World::new("strewn", seed);
+        let mut rng = Rng::new(seed);
+        for i in 0..400 {
+            // A round solid is as wide along z as along x, a ball as tall too.
+            let (wide, long) = (rng.range(0.5, 9.0), rng.range(3.0, 40.0));
+            let (kind, size, pitch_deg) = match i % 6 {
+                0 => (ShapeKind::Box, [wide, 2.5, 0.4], 0.0),
+                1 => (ShapeKind::Cylinder, [wide, 3.0, wide], 0.0),
+                2 => (ShapeKind::Sphere, [wide; 3], 0.0),
+                3 => (ShapeKind::Cylinder, [0.7, long, 0.7], 90.0),
+                4 => (ShapeKind::Box, [1.0, long, 1.0], 80.0),
+                _ => (ShapeKind::Box, [2.0, 1.0, 2.0], 20.0),
+            };
+            world
+                .add_entity(EntityDraft {
+                    name: format!("solid {i}"),
+                    position: [rng.range(-150.0, 150.0), 0.0, rng.range(-150.0, 150.0)],
+                    rotation_y_deg: rng.range(0.0, 360.0),
+                    pitch_deg,
+                    components: vec![Component::Shape(Shape {
+                        kind,
+                        size,
+                        solid: true,
+                        ..Shape::default()
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        world
+    }
+
+    /// The solids found through the index are those a walk over all of them finds: the answer
+    /// is the same to the bit, and a question looks at a part of them only.
+    #[test]
+    fn the_index_and_a_walk_over_every_solid_give_one_answer() {
+        for seed in 1..=4 {
+            let world = strewn(seed);
+            let kept = CoverWorld::of(&world);
+            let index = SpatialIndex::build(&world);
+            let mut rng = Rng::new(seed + 100);
+            for _ in 0..12 {
+                let feet = [rng.range(-140.0, 140.0), 0.0, rng.range(-140.0, 140.0)];
+                let threats = [Threat {
+                    point: [feet[0] + rng.range(-60.0, 60.0), 1.6, feet[2] + 45.0],
+                    entity: None,
+                }];
+                let ask = CoverAsk {
+                    me: None,
+                    feet,
+                    height_m: 1.8,
+                    chest_m: 1.17,
+                    eye_m: 1.6,
+                    radius_m: 0.3,
+                    search_m: rng.range(5.0, 25.0),
+                    threats: &threats,
+                    friends: &[],
+                    concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
+                    towards: (seed % 2 == 0).then_some(threats[0].point),
+                    upright: 1.0,
+                    seated: None,
+                };
+                let asked = |index: Option<&SpatialIndex>| {
+                    let mut work = CoverWork::ZERO;
+                    let none = BTreeMap::new();
+                    let found = evaluate(&world, None, index, &kept.solids, &none, &ask, &mut work);
+                    (found, work)
+                };
+                let ((through, work), (walked, all)) = (asked(Some(&index)), asked(None));
+                assert_eq!(through, walked, "seed {seed}, {feet:?}");
+                assert_eq!((work.rays, work.weighs), (all.rays, all.weighs));
+                assert!(work.solids < all.solids, "{work:?} against {all:?}");
+            }
+        }
     }
 }

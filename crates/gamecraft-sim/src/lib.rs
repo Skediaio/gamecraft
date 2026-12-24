@@ -1612,6 +1612,8 @@ pub struct Sim {
     cover_rays: u64,
     /// The places those queries have weighed so far: the work ([`Sim::cover_weighs`]).
     cover_weighs: u64,
+    /// The solids those queries have looked at so far: the work ([`Sim::cover_solids`]).
+    cover_solids: u64,
     /// How many characters the held check has looked at so far: the work
     /// ([`Sim::held_looks`]).
     held_looks: u64,
@@ -2180,6 +2182,7 @@ impl Sim {
             actuator_commands: 0,
             cover_rays: 0,
             cover_weighs: 0,
+            cover_solids: 0,
             held_looks: 0,
             held_solid_tests: 0,
             tick_work: TickWork::ZERO,
@@ -4331,6 +4334,12 @@ impl Sim {
         self.cover_weighs
     }
 
+    /// The solids the behaviours' cover queries have looked at since the start
+    /// ([`cover::CoverWork::solids`]): the work of a run, in no hash.
+    pub fn cover_solids(&self) -> u64 {
+        self.cover_solids
+    }
+
     /// How many characters the held check has looked at in the ticks since the start
     /// ([`TickWork::held_looks`]): the work of a run, for a test that divides by its ticks,
     /// as [`Sim::solid_tests`] is read. Not in any hash and not listed by `sim.state`.
@@ -5252,6 +5261,7 @@ impl Sim {
         // The cover queries of the tick's decisions are the run's sums' ([`Sim::cover_rays`]).
         self.cover_rays = self.cover_rays.saturating_add(cover_work.rays);
         self.cover_weighs = self.cover_weighs.saturating_add(cover_work.weighs);
+        self.cover_solids = self.cover_solids.saturating_add(cover_work.solids);
         // Asked for, giving way and climbing again from this tick on: what the last tick
         // asked is gone.
         self.wanted.clear();
