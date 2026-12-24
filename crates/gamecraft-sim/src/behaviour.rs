@@ -2644,7 +2644,9 @@ impl Mind<'_> {
         let (enemy, spotted, reaction_s, error_mrad) = match brain.ai.as_mut() {
             None => (self.enemy(), true, b.reaction_s, b.aim_error_mrad),
             Some(ai) => {
+                crate::profile::mark("think: ready to decide");
                 let seen = self.perceived();
+                crate::profile::mark("think: whom it sees");
                 self.learn(ai, &seen, time_factor);
                 let enemy = self.noticed(ai, &seen);
                 let spotted = enemy.is_some_and(|t| ai.knows(t.id) >= ai::SPOTTED);
@@ -2652,6 +2654,7 @@ impl Mind<'_> {
                 (enemy, spotted, b.reaction_s * time_factor, error_mrad)
             }
         };
+        crate::profile::mark("think: what it knows");
         let (stress, knows) = brain
             .ai
             .as_ref()
@@ -2758,6 +2761,7 @@ impl Mind<'_> {
                 .and_then(Doing::parse)
         }
         .unwrap_or(before.doing());
+        crate::profile::mark("think: state machine");
         brain.graph.problems = found;
         let mut problems = brain.graph.problems.clone();
         problems.extend(said);

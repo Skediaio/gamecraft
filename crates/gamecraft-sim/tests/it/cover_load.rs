@@ -43,7 +43,7 @@ const PROPS: usize = 12;
 
 /// A town of houses in rows, each with [`PROPS`] low walls and crates around it: about 13 000
 /// solids over [`TOWN_M`]. Without `whole`, only those of the fight.
-fn town(whole: bool) -> World {
+pub fn town(whole: bool) -> World {
     let mut w = World::new("town", 5);
     w.terrain = Some(Terrain {
         size_m: 1024.0,
@@ -141,7 +141,7 @@ fn regular(team: &str, cover_search_m: f64) -> Behaviour {
 
 /// `men` red soldiers in the streets of the fight, who look for cover within 12 m, and a blue
 /// one to every four of them at the north end of the same streets, who fire first.
-fn fight(w: &mut World, men: usize) -> Vec<EntityId> {
+pub fn fight(w: &mut World, men: usize) -> Vec<EntityId> {
     // The streets that run north to south, x = -80, -60, .. 80, four men abreast.
     let street = |i: usize| -80.0 + 20.0 * (i % 9) as f64;
     let reds = (0..men)
@@ -170,7 +170,7 @@ fn fight(w: &mut World, men: usize) -> Vec<EntityId> {
 }
 
 /// The middle and the largest of `of`.
-fn middle_and_worst(mut of: Vec<f64>) -> (f64, f64) {
+pub fn middle_and_worst(mut of: Vec<f64>) -> (f64, f64) {
     of.sort_by(f64::total_cmp);
     (
         of.get(of.len() / 2).copied().unwrap_or(0.0),
@@ -287,7 +287,7 @@ fn one_question_in_a_large_town_and_in_a_small_one() {
 /// A platoon that comes under fire in the open: 24 men who look for cover, between low walls
 /// and houses, and `shooters` in the open 70 m up the field who fire first. Counted over
 /// 60 s: how many of either side go down, and when the last man had his first cover.
-fn platoon(seed: u64, shooters: u32) -> (World, Vec<EntityId>, Vec<EntityId>) {
+pub fn platoon(seed: u64, shooters: u32) -> (World, Vec<EntityId>, Vec<EntityId>) {
     let mut w = World::new("field", seed);
     w.terrain = Some(Terrain {
         size_m: 512.0,
@@ -390,7 +390,7 @@ fn a_platoon_against(shooters: u32) {
 
 /// One fight: men down, shooters down, the ticks from the first cover to the last man's, the
 /// most rays in a tick.
-fn one_platoon(seed: u64, shooters: u32) -> [f64; 4] {
+pub fn one_platoon(seed: u64, shooters: u32) -> [f64; 4] {
     let (w, reds, blues) = platoon(seed, shooters);
     let mut sim = Sim::new(w).unwrap();
     let mut covered = std::collections::BTreeSet::new();
@@ -550,13 +550,13 @@ fn he_does_not_stand_in_the_open_while_he_waits() {
 
 /// Where the time goes, stage by stage (`cargo test --features profile`).
 #[cfg(feature = "profile")]
-mod stages {
+pub mod stages {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    type Sums = Rc<RefCell<BTreeMap<&'static str, Duration>>>;
+    pub type Sums = Rc<RefCell<BTreeMap<&'static str, Duration>>>;
 
     /// Adds up the time of the stages of this thread's ticks from here on.
     pub fn start() -> Sums {
@@ -568,6 +568,14 @@ mod stages {
             last = Instant::now();
         })));
         sums
+    }
+
+    /// The sums so far as milliseconds, which start again from nothing.
+    pub fn take(sums: &Sums) -> BTreeMap<&'static str, f64> {
+        std::mem::take(&mut *sums.borrow_mut())
+            .into_iter()
+            .map(|(stage, t)| (stage, t.as_secs_f64() * 1000.0))
+            .collect()
     }
 
     /// Prints the sums as milliseconds a tick, the largest first, and stops adding.

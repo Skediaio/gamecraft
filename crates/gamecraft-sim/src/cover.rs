@@ -609,7 +609,7 @@ pub(crate) fn evaluate(
     if threats.is_empty() || !sane {
         return Vec::new();
     }
-    crate::profile::mark("behaviours");
+    crate::profile::mark("think: what it does");
     // A seated body that is not numbers weighs nothing: the character is weighed as it stands.
     let seated = ask
         .seated

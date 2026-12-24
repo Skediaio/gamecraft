@@ -5149,6 +5149,7 @@ impl Sim {
             &self.taken_over,
             self.tick,
         ));
+        profile::mark("think: teams");
         // How many workers hold each task, as the tick began: kept as they take and let go.
         let mut claims: BTreeMap<EntityId, u32> = BTreeMap::new();
         for held in self.task_minds.values() {
@@ -5270,6 +5271,7 @@ impl Sim {
             } else {
                 continue;
             };
+            profile::mark("think: what it does");
             cover_work = cover_work.plus(mind.work.get());
             decided.push((id, next, decision, steer));
         }
@@ -6175,7 +6177,7 @@ impl Sim {
             for kind in self.think() {
                 self.push_event(stepping, kind);
             }
-            profile::mark("behaviours");
+            profile::mark("think: applied");
             self.drive_all();
             self.swing_doors();
             self.turn_all();

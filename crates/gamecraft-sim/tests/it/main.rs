@@ -107,6 +107,7 @@ mod seat_weapons;
 mod seats;
 mod settings_and_care;
 mod sides;
+mod sight_load;
 mod sight_water;
 mod soft_ground;
 mod soil_collider;

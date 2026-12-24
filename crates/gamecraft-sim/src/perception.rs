@@ -258,10 +258,16 @@ impl Sight<'_> {
     /// Whether the line from `eye` to `to` is clear of the terrain and every shape but those
     /// of `a` and `b`.
     fn clear(&self, a: &Entity, b: &Entity, eye: [f64; 3], to: [f64; 3]) -> bool {
-        ray::line_of_sight_in(self.world, self.heights, Some(self.index), eye, to, |id| {
-            id == a.id || id == b.id
-        })
-        .is_some_and(|s| s.blocked_by.is_none())
+        let (sight, looked) =
+            ray::line_of_sight_counted(self.world, self.heights, Some(self.index), eye, to, |id| {
+                id == a.id || id == b.id
+            });
+        count(SightWork {
+            lines: 1,
+            looked: looked as u64,
+            ..SightWork::default()
+        });
+        sight.is_some_and(|s| s.blocked_by.is_none())
     }
 }
 
@@ -302,6 +308,10 @@ pub(crate) fn sight_of(s: &Sight, a: &Entity, b: &Entity) -> Option<f64> {
     if a.id == b.id {
         return None;
     }
+    count(SightWork {
+        asked: 1,
+        ..SightWork::default()
+    });
     let (eye, their_eye, chest) = s.points(a, b)?;
     let (view, fov) = a
         .behaviour()
@@ -370,6 +380,42 @@ pub(crate) fn best_line(s: &Sight, a: &Entity, b: &Entity) -> Option<SightLine> 
         visibility,
         under_water_m: best.under_water_m,
     })
+}
+
+/// What the questions of who sees whom did on a thread ([`sight_work`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SightWork {
+    /// Pairs asked: whether one character sees another.
+    pub asked: u64,
+    /// Lines cast for them, to the eyes and to the chest.
+    pub lines: u64,
+    /// Entities those lines were tested against.
+    pub looked: u64,
+}
+
+thread_local! {
+    static SIGHT_WORK: std::cell::Cell<SightWork> = const {
+        std::cell::Cell::new(SightWork { asked: 0, lines: 0, looked: 0 })
+    };
+}
+
+/// What the simulations of this thread did since it started to say which character sees which:
+/// a measure for tests, as [`things_visited`] is. It never affects a world and is not part of
+/// any state.
+pub fn sight_work() -> SightWork {
+    SIGHT_WORK.with(std::cell::Cell::get)
+}
+
+/// Adds `done` to [`sight_work`].
+fn count(done: SightWork) {
+    SIGHT_WORK.with(|kept| {
+        let so_far = kept.get();
+        kept.set(SightWork {
+            asked: so_far.asked.wrapping_add(done.asked),
+            lines: so_far.lines.wrapping_add(done.lines),
+            looked: so_far.looked.wrapping_add(done.looked),
+        });
+    });
 }
 
 thread_local! {
