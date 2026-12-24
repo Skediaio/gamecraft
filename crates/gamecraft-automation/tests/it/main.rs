@@ -43,6 +43,8 @@ mod locale;
 mod map;
 mod mcp;
 mod menu_feedback;
+mod menu_guide;
+mod menu_tabs;
 mod menus;
 mod model_check;
 mod open_cells;

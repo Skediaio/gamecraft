@@ -66,7 +66,8 @@ fn a_button_opens_another_menu_and_back_returns_to_the_one_it_replaced() {
     assert_eq!(answer["screen"], json!("settings"));
     assert_eq!(
         answer["actions"].as_array().unwrap().len(),
-        h.controls().listed().len()
+        // Every one but the keys of a menu's tabs, which no menu here has (2026-12-23).
+        h.controls().listed().len() - 2
     );
     assert_eq!(h.session().open_menu(), Some(("settings", "settings")));
     let e = err(&mut h, "ui.act", json!({"op": "open", "menu": "nope"}));
@@ -396,7 +397,8 @@ fn a_picture_of_any_menu_is_view_render_with_its_id() {
     assert_eq!(menu.view.rebinding, None, "closed: at rest");
     assert_eq!(
         menu.view.actions.as_ref().unwrap().len(),
-        h.controls().listed().len()
+        // Every one but the keys of a menu's tabs, which no menu here has (2026-12-23).
+        h.controls().listed().len() - 2
     );
     // Open with a rebind waiting: the picture of that menu shows it, another's does not.
     ok(&mut h, "ui.open", json!({"menu": "settings"}));
@@ -762,6 +764,51 @@ fn a_menu_image_no_pack_has_is_a_problem_of_the_menu_that_draws_it() {
     );
     let check = ok(&mut h, "menu.check", json!({"id": "pause"}));
     assert_eq!(check["ok"], json!(true), "{check}");
+}
+
+/// A menu file that is read again and now has an `image` item and a screen with a backdrop of
+/// its own: both reach the renderer with the next hand-over, and one no pack has is said.
+#[test]
+fn the_images_of_a_menu_read_again_are_handed_over_too() {
+    let (dir, mut h) = project_with_pictured_menus();
+    let game = dir.join("game");
+    for name in ["map", "night"] {
+        for end in ["png", "png.license.json"] {
+            fs::copy(
+                game.join(format!("assets/ui/back.{end}")),
+                game.join(format!("assets/ui/{name}.{end}")),
+            )
+            .unwrap();
+        }
+    }
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    let mut handed = Vec::new();
+    h.hand_over_assets(&mut |path, _| handed.push(path.to_string()));
+    assert!(!handed.contains(&"ui/map.png".to_string()), "{handed:?}");
+    let menu = |map: &str| {
+        json!({"gamecraft_menu": 1, "id": "own", "screens": [{"id": "first", "title": "Own",
+            "style": {"backdrop_image": "ui/night.png"},
+            "columns": [{"items": [{"kind": "image", "id": "map", "image": map}]}]}]})
+        .to_string()
+    };
+    fs::write(game.join("menus/own.json"), menu("ui/map.png")).unwrap();
+    let again = ok(&mut h, "menu.reload", json!({}));
+    assert_eq!(again["problems"], json!([]), "{again}");
+    let mut handed = Vec::new();
+    h.hand_over_assets(&mut |path, _| handed.push(path.to_string()));
+    handed.sort();
+    assert_eq!(handed, ["ui/map.png", "ui/night.png"]);
+    fs::write(game.join("menus/own.json"), menu("ui/lost.png")).unwrap();
+    let again = ok(&mut h, "menu.reload", json!({}));
+    assert!(
+        again["problems"].to_string().contains("`ui/lost.png`"),
+        "{again}"
+    );
+    let check = ok(&mut h, "menu.check", json!({"id": "own"}));
+    assert!(
+        check["problems"].to_string().contains("`ui/lost.png`"),
+        "{check}"
+    );
 }
 
 /// An export with its assets takes the menus' pictures and their records along, and the world

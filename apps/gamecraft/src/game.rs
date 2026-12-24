@@ -1596,6 +1596,10 @@ impl Game {
         if self.menu_field_key(input, pressed) {
             return None;
         }
+        // The keys of an open menu's tabs (2026-12-23), before what the game does with them.
+        if self.menu_tab_key(input, pressed) {
+            return None;
+        }
         // The keys and the pad move over the open menu and press its rows (2026-12-22).
         if self.menu_nav_key(input, pressed) {
             return None;

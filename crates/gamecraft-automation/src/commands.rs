@@ -751,6 +751,23 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "menu.reload",
+            "Read Menus Again",
+            "Reads the menu files, their styles and the language files of the open packs again \
+             while the game runs (docs/design/ui.md, See what you write): the open menu is \
+             drawn from them at once, on the screen it showed when the new file still has it. A \
+             file that cannot be read leaves the last one that could be in its place, and the \
+             open menu shows the sentence that says why (ui.state's `file_problem`) until it \
+             can. A window does it by itself within half a second of a file being written. \
+             What was typed into a menu's fields is forgotten. The document does not change.",
+            vec![],
+            "{menus: [id], styles: [id], unread: [sentence], problems: [sentence]}; unread are \
+             the files that could not be read, problems all that is wrong with the menus, as \
+             menu.list says them; without an open pack there is nothing to read and all but the \
+             engine's problems are empty",
+            json!({}),
+        ),
+        host_spec(
             "view.loading",
             "Loading",
             "What the window is loading (docs/design/hud.md, Loading screens): while a world \
@@ -1711,6 +1728,9 @@ impl Host {
                 .session
                 .run(command, params)
                 .map_err(|e| e.to_string())?;
+            if command == "menu.check" {
+                self.check_menu_pictures(params, &mut out);
+            }
             // A command may change a variable a menu's `opens` reads (a script's `var.set`
             // ends the game): the menus a condition opens follow the world at once.
             self.session.sync_menus();
@@ -2026,6 +2046,8 @@ impl Host {
             "map.list" => self.map_list(),
             #[cfg(not(target_arch = "wasm32"))]
             "asset.credits" => self.asset_credits(),
+            #[cfg(not(target_arch = "wasm32"))]
+            "menu.reload" => Ok(self.menu_reload()),
             #[cfg(not(target_arch = "wasm32"))]
             "terrain.import" => self.terrain_import(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -3566,6 +3588,7 @@ impl Host {
         self.provided.clear();
         self.looks.forget();
         self.pack = None;
+        self.menu_files = None;
         self.clear_pack_controls();
         self.session.set_ambience(Vec::new());
         self.session.set_locale_tables(&[]);
@@ -3639,6 +3662,7 @@ impl Host {
         // the session. Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
+        let mut watched = None;
         let (pack_json, assets, pack_dir, sounds, locale, hud, menus, loading) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
@@ -3662,7 +3686,9 @@ impl Host {
                     hud,
                     menus,
                     loading,
+                    folders,
                 } = opened;
+                watched = Some(folders);
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
                 let count = catalog.len();
@@ -3765,6 +3791,10 @@ impl Host {
         // of the pack the file found, as a project's; a file without a pack has the engine's.
         self.session.set_hud_catalog(hud);
         self.session.set_menus(menus);
+        self.menu_files = None;
+        if let Some(folders) = watched {
+            self.watch_menu_files(folders);
+        }
         self.session.set_loading_screens(loading);
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);

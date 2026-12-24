@@ -1190,6 +1190,21 @@ pub trait Pictures {
         )
     }
 
+    /// What does not fit on a picture of the menus in `views` at the text size `ui_scale`, as
+    /// sentences (a title that is cut, a value wider than its column), measured without
+    /// drawing: what `menu.check` adds. `fonts` are the bytes of the pack's fonts, the body's
+    /// and the titles'. A renderer answers with `gamecraft_render::menu::fit_problems`. The
+    /// default measures nothing.
+    fn menu_problems(
+        &mut self,
+        views: &[gamecraft_project::menu::MenuView],
+        ui_scale: f64,
+        fonts: [Option<&[u8]>; 2],
+    ) -> Vec<String> {
+        let _ = (views, ui_scale, fonts);
+        Vec::new()
+    }
+
     /// Hands over the bytes of an asset file the world's models need, by its path inside a
     /// pack's `assets/` folder (`models/crate.glb`; a `.gltf`'s buffers and images under their
     /// own paths), and of a state machine graph the project has, by its path in a pack
@@ -1580,6 +1595,10 @@ pub struct Host {
     /// pack of the open world file.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pack: Option<PathBuf>,
+    /// The menu files of the packs that are open, read again when they change
+    /// ([`Host::poll_menu_files`]); `None` without a pack.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) menu_files: Option<crate::menu_files::MenuFiles>,
     /// The pack a world file takes its assets from when `file.open` names none (the host's
     /// `--pack DIR`); it overrides the pack above the file too.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1658,6 +1677,8 @@ impl Host {
             looks: gamecraft_world::named::Looks::default(),
             #[cfg(not(target_arch = "wasm32"))]
             pack: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            menu_files: None,
             #[cfg(not(target_arch = "wasm32"))]
             default_pack: None,
             #[cfg(not(target_arch = "wasm32"))]

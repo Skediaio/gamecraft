@@ -9753,6 +9753,75 @@ fn a_text_field_of_a_data_menu_is_typed_into_in_the_window_and_read_by_a_button(
     assert_eq!(name.placeholder, None);
 }
 
+// ----------------------------------------------------------------- a menu's tabs (2026-12-23)
+
+/// Q and E, Page Up and Page Down and the pad's shoulders go from tab to tab, a click on one
+/// opens it, and Escape leaves the menu from any of them. A key bound to another action goes
+/// by its binding, and without tabs the keys are nobody's.
+#[test]
+fn the_tabs_of_a_menu_open_by_their_keys_the_pad_and_a_click() {
+    use std::sync::Arc;
+    let (mut game, _, _, _) = looting_game();
+    let screen = |id: &str| {
+        json!({"id": id, "title": "Settings", "tab": id, "columns": [{"items": [
+            {"kind": "button", "id": format!("go-{id}"), "text": "Go", "act": {"op": "resume"}}
+        ]}]})
+    };
+    let text = json!({"gamecraft_menu": 1, "id": "options", "tabs": true,
+        "screens": [screen("one"), screen("two"), screen("three")]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "t",
+        &[Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "options.json").unwrap(),
+        )],
+    );
+    game.host_mut().session_mut().set_menus(catalog);
+    escape(&mut game);
+    execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "open", "menu": "options"}),
+    );
+    let on = |game: &mut Game| game.menu_state()["screen"].as_str().unwrap().to_string();
+    for (input, opens) in [
+        (Input::KeyE, "two"),
+        (Input::PageDown, "three"),
+        (Input::PadRightTrigger, "one"),
+        (Input::KeyQ, "three"),
+        (Input::PageUp, "two"),
+        (Input::PadLeftTrigger, "one"),
+    ] {
+        game.input(input, true);
+        game.input(input, false);
+        assert_eq!(on(&mut game), opens, "{input:?}");
+    }
+    // Rebound, the key is the one it is bound to.
+    execute(
+        &mut game,
+        "input.bind",
+        json!({"action": "menu_tab_next", "binding": "KeyT", "replace": true}),
+    );
+    game.input(Input::KeyE, true);
+    game.input(Input::KeyE, false);
+    assert_eq!(on(&mut game), "one");
+    game.input(Input::KeyT, true);
+    game.input(Input::KeyT, false);
+    assert_eq!(on(&mut game), "two");
+    // A click on the third.
+    let _ = game.menu_frame(1280, 720);
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    answered(game.menu_click(at(placed.tabs[2].area.centre())));
+    assert_eq!(on(&mut game), "three");
+    // Escape leaves the menu for the one it was opened from, whatever tabs were looked at.
+    escape(&mut game);
+    assert_eq!(game.menu_state()["menu"], json!("pause"));
+    escape(&mut game);
+    assert!(!game.menu_open());
+}
+
 // ------------------------------------------------------------- a menu's feedback (2026-12-22)
 
 /// The keys move a ring over the rows of the open menu and Enter presses the selected one:

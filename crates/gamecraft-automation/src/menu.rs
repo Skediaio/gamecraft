@@ -13,10 +13,11 @@ use crate::host::Host;
 use gamecraft_engine::controls::{Binding, unknown_action};
 use gamecraft_engine::spec::ParamType;
 use gamecraft_project::menu::{
-    ElementKind, MenuOp, MenuView, Nav, Outcome, Target, is_field_binding,
+    ElementKind, HELP_ID, Menu, MenuOp, MenuView, Nav, Outcome, Target, is_field_binding,
 };
 use gamecraft_world::EntityId;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 impl Host {
     /// What the open menu shows now, with this host's controls; `None` when no menu is open.
@@ -69,6 +70,70 @@ impl Host {
         }
         out.push(sent(self, "sim.start", json!({})).0);
         out
+    }
+
+    /// Adds to the engine's answer to `menu.check` what only a host knows: what does not fit
+    /// on a picture of 1280x720 at the text size in use, when this host's pictures can measure
+    /// ([`crate::Pictures::menu_problems`]).
+    pub(crate) fn check_menu_pictures(&mut self, params: &Value, answer: &mut Value) {
+        let session = self.session();
+        let mut catalog = session.menus().clone();
+        let menu = match (params.get("id").and_then(Value::as_str), params.get("menu")) {
+            // One that could not be read is said already.
+            (Some(id), _) if catalog.unread(id).is_none() => {
+                catalog.get(id).map(|entry| Arc::clone(&entry.menu))
+            }
+            (None, Some(inline)) => {
+                let menu = Menu::parse(&inline.to_string(), "`menu`")
+                    .ok()
+                    .map(Arc::new);
+                if let Some(menu) = &menu {
+                    catalog.add_pack("", std::slice::from_ref(menu));
+                }
+                menu
+            }
+            _ => None,
+        };
+        let Some(menu) = menu else {
+            return;
+        };
+        let rows = session.menu_rows(self.controls());
+        let views = session.menu_views(&menu, &catalog, Some(&rows));
+        let ui_scale = session.settings().ui_scale;
+        let fonts = self.menu_fonts();
+        let Some(pictures) = self.pictures.as_mut() else {
+            return;
+        };
+        let fonts = [fonts.0.as_deref(), fonts.1.as_deref()];
+        let problems = pictures.menu_problems(&views, ui_scale, fonts);
+        if problems.is_empty() {
+            return;
+        }
+        if let Some(Value::Array(list)) = answer.get_mut("problems") {
+            list.extend(problems.into_iter().map(Value::String));
+        }
+        if let Some(ok) = answer.get_mut("ok") {
+            *ok = json!(false);
+        }
+    }
+
+    /// The bytes of the open project's fonts, the body's and the titles'; `None` each when no
+    /// pack names one or it cannot be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn menu_fonts(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let Some((body, title)) = self.font_paths() else {
+            return (None, None);
+        };
+        let read = |path: &str| {
+            let folder = &self.assets.get(path)?.dir;
+            std::fs::read(folder.join(gamecraft_project::ASSETS_DIR).join(path)).ok()
+        };
+        (read(&body), title.as_deref().and_then(read))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn menu_fonts(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        (None, None)
     }
 
     /// Whether a window draws this host and takes the request to restart itself: then the
@@ -257,6 +322,9 @@ impl Preview {
         if self.hover.is_some() {
             values.hover = self.hover.clone();
         }
+        if let Some(on) = self.selected.as_ref().or(self.hover.as_ref()) {
+            values.attention = Some(on.clone());
+        }
         if self.busy.is_some() {
             values.busy = self.busy.clone();
         }
@@ -319,6 +387,29 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             host.session_mut().menu_hover(target);
         }
         MenuOp::Confirm { yes, defer } => return answer_confirm(host, yes, defer),
+        MenuOp::Tab { to } => {
+            // A tab: another screen of the same menu, no step of `back`. Who moves by the keys
+            // stands on its first row.
+            if host.session().menu_confirming().is_some() {
+                return Err(ANSWER_FIRST.to_string());
+            }
+            if let Some((busy, _)) = host.session().menu_busy() {
+                return Err(still_running(&busy.element));
+            }
+            let by_keys = host.session().menu_selected().is_some();
+            let before = host.session().open_menu().map(|(_, s)| s.to_string());
+            host.session_mut().menu_tab(&to)?;
+            let changed = host.session().open_menu().map(|(_, s)| s.to_string()) != before;
+            if changed {
+                host.session_mut().menu_cue("click");
+                if by_keys {
+                    let first = host
+                        .menu_view()
+                        .and_then(|v| Nav::Down.step(&v.targets(), None));
+                    host.session_mut().menu_select(first);
+                }
+            }
+        }
         MenuOp::Settle => {
             return match host.session_mut().menu_set_busy(None) {
                 Some((target, act)) => run(host, &target, &act),
@@ -489,6 +580,18 @@ fn state(host: &mut Host, sent_out: Vec<Value>) -> Value {
     out
 }
 
+/// Why a press waits while a confirm dialog is open.
+const ANSWER_FIRST: &str = "a confirm dialog is open: answer it first (ui.act {op: \"confirm\", \
+                            yes: true or false})";
+
+/// Why a press waits while the operation of `element` does.
+fn still_running(element: &str) -> String {
+    format!(
+        "`{element}` is still running: a menu takes one press at a time (ui.act {{op: \"settle\"}} \
+         runs it)"
+    )
+}
+
 /// The words of the engine's key `key` in the language in use, with `{name}` filled.
 fn word(view: &MenuView, key: &str, name: &str, value: &str) -> String {
     view.text_with(key, name, value)
@@ -518,19 +621,11 @@ fn activate(
         return match target.element.as_str() {
             "confirm_yes" => answer_confirm(host, true, defer),
             "confirm_no" => answer_confirm(host, false, defer),
-            _ => Err(
-                "a confirm dialog is open: answer it first (ui.act {op: \"confirm\", yes: true \
-                 or false})"
-                    .to_string(),
-            ),
+            _ => Err(ANSWER_FIRST.to_string()),
         };
     }
     if let Some((busy, _)) = host.session().menu_busy() {
-        return Err(format!(
-            "`{}` is still running: a menu takes one press at a time (ui.act {{op: \"settle\"}} \
-             runs it)",
-            busy.element
-        ));
+        return Err(still_running(&busy.element));
     }
     let view = host
         .menu_view()
@@ -541,7 +636,7 @@ fn activate(
             .iter()
             .flatten()
             .chain(&view.foot)
-            .filter(|e| e.tone.is_none())
+            .filter(|e| e.tone.is_none() && e.id != HELP_ID)
             .map(|e| e.id.as_str())
             .collect();
         return Err(format!(

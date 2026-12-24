@@ -2926,9 +2926,19 @@ the eye kept out of walls, falls and the reload's simulation (its picture is bei
   done 2026-12-22 (`design/ui.md`, *Feedback*). ~~A menu's style as a file of the menus folder,
   layered by id, `default` for every menu, bad fields a sentence and never a refusal;
   `view.render`'s `menu_state` to preview any menu in any state; *Make your own menu*~~ done
-  2026-12-22 (*A menu's style*), with Spoilbank restyled through data alone. Open: menu files
-  reloaded while the window runs (today the project is opened again), a `ui` bus of its own
+  2026-12-22 (*A menu's style*), with Spoilbank restyled through data alone. ~~Menu files
+  reloaded while the window runs~~ done 2026-12-23 (below). Open: a `ui` bus of its own
   for the cues, the loading screen behind `Game::loading_begins` (its own card).
+- ~~**Menus that explain themselves, with tabs and pictures**~~: done 2026-12-23
+  (`design/ui.md`, *Tabs*, *What a row means*, *A row with its value*, *Pictures in a menu*,
+  *See what you write*): a `help` on every row and where a screen shows it, a setting as one row
+  with its value, the colours of the words under the pointer and on the selected row, a row of
+  tabs by pointer, keys and pad that Escape leaves as one, a dialog and a notice with a fill of
+  their own, an image as an item and a backdrop per screen that covers any shape of window, a
+  title that is cut said by `menu.check`, and the menu files read again while the window runs.
+  `examples/spoilbank`'s settings use them; `docs/menus.md` builds such a menu from nothing and
+  is run by a test.
+
 **Done when:** a pack's menus (start, pause, settings, key bindings), HUD and inventory are data,
 drawn with egui in the window and headless, every element operable through commands, and every
 example uses them for its score and its menus.

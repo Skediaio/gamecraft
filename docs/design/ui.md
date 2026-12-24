@@ -297,6 +297,8 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
   screen; the pause menu has no condition and is opened by Escape).
 - A screen may be a **`card`** (`true`, 2026-12-19): drawn as a panel as tall as what it
   shows, centred on the picture (*A card, a tint and a score*), for a result or a game over.
+- A menu may have **`tabs`** and a screen a **`help`** place (*Tabs* and *What a row means*,
+  below; 2026-12-23).
 - A screen may have a **`tint`**: `{"bind": "var.winner", "colors": {"Liese": [r, g, b],
   "Senne": [r, g, b]}, "else": [r, g, b]}`, the colour of its title band by the value of a
   world variable (the winner's colour; `else` the one of any other value, and without it the
@@ -582,6 +584,79 @@ may share a key, and `input.conflicts` reports it.
 From the engine alone (`gamecraft_engine`) the menu's `ui.act` is an error that says the
 operations are a host's, and `ui.state` lists no controls.
 
+## Tabs
+
+Since 2026-12-23. `"tabs": ["picture", "sound", "keys"]` on a menu makes those screens its tabs,
+in that order (`true`: every screen). A screen that is one is drawn with a row of them under the
+title, the open one marked; a tab's words are the screen's `tab`, else its `title`. A menu
+without `tabs` is drawn as it always was.
+
+- **Going from one to the next**: a click; `menu_tab_prev` and `menu_tab_next`, two bindable
+  actions (Q and Page Up, E and Page Down, the pad's shoulders by default; round at the ends);
+  or `ui.act {op: "tab", screen}` and `{op: "tab", dir: "next" | "prev"}`. The two actions act
+  while such a menu is open and never together with the game's, so they are in no conflict with
+  what the game does with the same keys, and the controls list shows them in a game that has a
+  menu with tabs. Who moves by the keys stands on the first row of the tab that opens.
+- **A change of tab is no step of `back`**, whether by a tab or by a button whose `open` names
+  another tab. Escape and `back` leave the menu from any tab to where it was opened from. A
+  screen that is no tab is a step as before: back from it goes to the tab it was opened from.
+- **More tabs than fit**: the row shows the open one with as many beside it as there is room
+  for, and an arrow at each end that has more; a click on it goes to the tab beside the open one.
+  A tab whose words are wider than the whole row is a problem of the picture.
+- `ui.state` has `tabs: [{screen, text, open}]`, only on a screen that is one. `menu.check` names
+  a tab that is no screen of the menu, one named twice, and a `tab` on a screen that is none.
+- A style's looks **`tab`** and **`tab_open`** give the tabs their colours (`fill`, `hover`,
+  `text`, `text_hover`, `radius`); the mark under the open one is the `accent`.
+
+## What a row means
+
+Since 2026-12-23. Any item may have a **`help`** (words): what the row does or changes. A
+screen says where it is shown, `"help": "foot"` (a band over the foot) or `"help": {"column": 1}`
+(the end of a column, from 0, under the row's name). It is the help of the row a person is on:
+the last one selected by the keys or the pad or under the pointer, whichever came last.
+
+The band over the foot is as tall as the longest help of the screen (four lines at most), so no
+row moves from one to the next; a longer one is cut with a line that says so and is a problem of
+the picture. In a column it wraps and scrolls as a `text` item does.
+
+`ui.state` has `help: {place, element, title, text}` on a screen with a place (`text` is empty on
+a row without help), and each element its own `help`. `menu.check` names an item's help on a
+screen that shows none, and a column the screen has not.
+
+## A row with its value
+
+Since 2026-12-23. A style with **`value_rows`** (`true`) draws a slider and a `choice` of one row
+as **one row**: the name at the left, the value at the right (a slider's track before it). The menu
+file need not change: a slider's name is its `text` (else the bus's), a choice's its `text`, else
+its `heading` (which is then no band over it), else the engine's word for the setting. A name too
+long for its half wraps, or has the value under it; nothing of it is cut. Without `value_rows` a
+choice's `text` is the band over it, as its `heading` is.
+
+## Pictures in a menu
+
+Since 2026-12-23. An item of the kind **`image`** is a picture of the pack in its column: `{"kind":
+"image", "id": "map", "image": "ui/map.png", "height": 12}`, a PNG or JPEG inside `assets/`,
+whole at its own proportions and centred in a place `height` capitals tall (12 when left out, 1 to
+60, and never taller than its column). There is nothing to press. An image no open pack has is a
+problem of `menu.check` and of the picture, and its place is drawn empty.
+
+A **backdrop per screen** is the screen's own style: `"style": {"backdrop_image": "ui/night.png"}`
+on a screen lies over the menu's and the `default`'s. A `backdrop_image` **covers** the picture
+whatever its shape: at its own proportions, cropped about its middle, never stretched (before
+2026-12-23 it was stretched). Keep what matters in the middle of it. A `panel_image` is stretched
+over the panel, as before.
+
+## See what you write
+
+Since 2026-12-23. While a window runs, the files of the open packs' `menus/` (menus and styles)
+and `lang/` folders are read again within half a second of being written, and the open menu is
+drawn from them on the screen it shows. A file that cannot be read leaves the last one that
+could be, and the window says over the picture which file and what is wrong (`ui.state`'s
+`file_problem`) until it can be read. `menu.reload` reads them at once, for an agent and for a
+host without a window. The world is not touched. An image of the open packs is drawn as soon as a
+menu names it; an image file that is new on the disk is known after `project.open`. A page of the
+browser has no files to read again.
+
 ## The window
 
 - Escape opens the pause menu and closes whatever menu is open. Escape closes one thing at a
@@ -681,14 +756,29 @@ Every field is optional:
 | `panel`, `panel_edge`, `backdrop` | colours of the panel, its edge and what lies over the world behind it |
 | `panel_rect` | `[x, y, w, h]` of the panel, shares of the picture (0 to 1) |
 | `panel_radius` | the panel's corner, a share of a line's height |
+| `confirm_panel`, `notice_panel` | the fill of the confirm dialog's card and of a notice; left out, the panel's colour made opaque |
+| `value_rows` | `true`: a slider and a one-row choice are one row, name left, value right (*A row with its value*) |
 | `panel_image`, `backdrop_image` | a pack's PNG drawn over the panel, and over the whole picture (a path inside `assets/`, handed to the renderer when the project opens; one no pack has is a problem of `project.open` and `menu.check`) |
 | `title_align` | `left` or `center` |
 | `title_size`, `text_size` | the title's size in lines, and a factor of every word (0.5 to 2) |
 | `focus_width` | the ring's width in pixels of a 720-pixel picture |
-| `button` | the look of every button: `fill`, `hover`, `pressed`, `selected`, `disabled`, `edge`, `text`, `text_disabled` (colours), `radius`, `edge_width` |
+| `button` | the look of every button: `fill`, `hover`, `pressed`, `selected`, `disabled`, `edge`, `text`, `text_disabled`, `text_hover`, `text_selected`, `selected_fill` (colours), `radius`, `edge_width` |
 | `looks` | named looks, each with the fields of `button`, over it: what an item's `look` names (16 at most) |
 | `sounds` | a cue's sound event, `{"click": "pack.ui.click"}` |
 | `fade_s`, `notice_s` | how long a screen fades in (0 to 2 s), and how long a notice stays (0 to 30 s) |
+
+`text_hover` is the colour of the words under the pointer and `text_selected` of the row the keys
+are on, for a light `hover` or `selected_fill` under dark words; `selected` is the ring's colour
+and `selected_fill` the fill within it. Each is left as at rest when a look does not give it.
+
+**A dialog and a notice are opaque** (since 2026-12-23): they lie over a menu's words, so where a
+`panel` lets the world through, their fill is the same colour without its alpha. This changed the
+pictures of a dialog and a notice in a style with such a panel, on purpose; `confirm_panel` and
+`notice_panel` with an alpha of their own bring it back. A dialog's card draws neither
+`backdrop_image` nor `panel_image` again.
+
+**A title that is cut is said** (since 2026-12-23): one wider than its panel is a problem of
+`view.render` and of `menu.check`, as a line that does not fit is.
 
 A colour is `[r, g, b]` or `[r, g, b, a]` from 0 to 1, or `"#rrggbb"` / `"#rrggbbaa"`. High
 contrast (`ui.setting {palette: "high_contrast"}`) keeps the engine's colours over a style's.
@@ -759,14 +849,17 @@ gamecraft-cli run mygame/worlds/main.json --script - <<'JSON'
 JSON
 ```
 
-`examples/spoilbank` is restyled this way through data alone (its `menus/default.json`).
+`examples/spoilbank` is restyled this way through data alone (its `menus/default.json`; its
+`menus/settings.json` has tabs, help and rows with their value).
+
+**A settings menu from nothing in ten minutes**, step by step and run by a test: `docs/menus.md`.
 
 ## Approximations and open points
 
 - A refusal is cut to one line with `...`; the whole sentence is in `ui.state`.
+- `menu.check` measures at 1280x720 and the text size in use, and leaves out what only scrolls;
+  another size is `view.render`'s to say.
 - A menu's sound cue plays on the effects path at the listener, not on a `ui` bus of its own.
-- Menu files are read when the project opens; a change while the window runs needs the
-  project opened again (`project.open`).
 - The menu does not pause: a pause in the session would be a decision of its own (the
   simulation is deterministic and shared; see `docs/decisions.md`).
 - Quit closes the window; a browser page cannot close itself, so there it only ends the loop.

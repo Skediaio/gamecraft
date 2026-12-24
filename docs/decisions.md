@@ -8,6 +8,32 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: A menu's tabs are its screens and one step of `back`; the help's place is the screen's; a broken menu file leaves the last good one
+
+- **A tab is a screen.** `tabs` names screens of the menu; a change of tab goes through the way
+  every screen opens, and pushes nothing on the stack of `back`. Leaving a tab drops the steps of
+  its own menu as well, so Escape always goes to where the menu was opened from. Chosen over a new
+  kind of container with its own open state: a screen has its columns, foot, style and `ui.open`
+  already.
+- **The keys of the tabs are actions** (`menu_tab_prev`, `menu_tab_next`), in no conflict with
+  the game's: an open menu takes the keys, so a press is never both. The game's resolver does not
+  read them, and the controls list shows them only where a menu has tabs, so a game without them
+  lists and draws what it did.
+- **The help of a row is said where the screen says** (the foot or a column), of the row last
+  selected or pointed at. The band over the foot is as tall as the longest help of the screen:
+  rows that move while a person reads them are worse than a band that is not full.
+- **One row with its value is the style's** (`value_rows`), not the menu file's: the same file is
+  drawn both ways.
+- **A dialog and a notice are opaque by default**, though that changes the pictures of styles
+  whose panel lets the world through: words over words are read by nobody.
+- **A menu file read again** is taken whole or not at all, per file: the last one that could be
+  read stays and the sentence that says why is over the picture, not in a log.
+- **What does not fit is said by `menu.check`** where the host's pictures can measure: the layout
+  needs fonts and no GPU. The engine alone has neither and says what it knows.
+
+Why: rules 1 and 4 (every step is `ui.act` and in `ui.state`), rule 9 (the layout stays above the
+engine), rule 16 (mechanisms; the pictures and words are a pack's).
+
 ### 2026-12-23: A renderer that draws live frames is made for them: a window's view compiled every pipeline of the scene twice
 
 The window's picture tests (`apps/gamecraft/tests/offscreen.rs`, 17 renderers in 10 tests) took

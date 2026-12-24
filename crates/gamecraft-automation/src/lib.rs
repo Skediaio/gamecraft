@@ -53,6 +53,8 @@ pub mod mcp;
 mod menu;
 pub use menu::{PressBegun, Preview as MenuPreview};
 #[cfg(not(target_arch = "wasm32"))]
+mod menu_files;
+#[cfg(not(target_arch = "wasm32"))]
 mod model_check;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;

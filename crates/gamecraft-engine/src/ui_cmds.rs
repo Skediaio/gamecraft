@@ -1511,7 +1511,10 @@ fn act_spec() -> CommandSpec {
          (up, down, left, right, next, prev) moves the `selected` row as the keys and the \
          pad's cross do (left and right move a selected slider's volume); `hover` with \
          `element` and `row` is the pointer's row (left out, none); `confirm` with `yes` \
-         answers the open dialog, with `defer` as for activate. A failed press is said under \
+         answers the open dialog, with `defer` as for activate. `tab` opens another tab of a \
+         menu that has them (ui.state's `tabs`): the one of `screen`, or with `dir` next or prev \
+         the one beside it, round at the ends; it is no step of `back`, which leaves the menu \
+         from any tab. A failed press is said under \
          its row (ui.state's `result`), a press of a row with `done` shows a `notice`, and \
          `cues` lists the sound cues to play (ui.click, ui.hover, …, which a pack binds). \
          Each change is the command, answered under `sent`.",
@@ -1523,7 +1526,7 @@ fn act_spec() -> CommandSpec {
                  drop, scroll, fold, split, split_count or split_cancel; on a menu resume, hud, \
                  language, text_size, palette, reduce_motion, rebind, cancel_rebind, scroll, \
                  volume, quit, restart, open, command, back, press, type, focus, activate, \
-                 nav, hover, confirm or settle.",
+                 nav, hover, confirm, settle or tab.",
             )
             .required()
             .allowed(&[
@@ -1560,6 +1563,7 @@ fn act_spec() -> CommandSpec {
                 "hover",
                 "confirm",
                 "settle",
+                "tab",
             ]),
             param(
                 "item",
@@ -1650,7 +1654,8 @@ fn act_spec() -> CommandSpec {
             param(
                 "screen",
                 T::String,
-                "For open: one of the menu's screens (ui.state's `screens`); left out, the first.",
+                "For open: one of the menu's screens (ui.state's `screens`); left out, the first. \
+                 For tab: the tab to open, its screen as ui.state's `tabs` give it.",
             ),
             param(
                 "command",
@@ -1717,8 +1722,13 @@ fn act_spec() -> CommandSpec {
                  `settle`, as the window does.",
             )
             .default(json!(false)),
-            param("dir", T::String, "For nav: where the selection moves.")
-                .allowed(&["up", "down", "left", "right", "next", "prev"]),
+            param(
+                "dir",
+                T::String,
+                "For nav: where the selection moves. For tab: next or prev, the tab beside the \
+                 open one.",
+            )
+            .allowed(&["up", "down", "left", "right", "next", "prev"]),
             param(
                 "yes",
                 T::Boolean,

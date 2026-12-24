@@ -355,7 +355,8 @@ fn a_picture_of_the_menu_is_view_render_with_ui_pause() {
     assert_eq!(menu.view.scroll, 2);
     assert_eq!(
         menu.view.actions.as_ref().unwrap().len(),
-        h.controls().listed().len()
+        // Every one but the keys of a menu's tabs, which no menu here has (2026-12-23).
+        h.controls().listed().len() - 2
     );
     let e = err(
         &mut h,

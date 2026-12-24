@@ -175,7 +175,7 @@ pub(crate) fn hud_profiles(
 /// The menu files of a pack (`menus/<id>.json`), in the order of their paths, each with its
 /// text. A file that cannot be read, or whose name is no id, refuses nothing: it is a
 /// [`crate::menu::Menu::unreadable`], which the catalog turns into a problem.
-pub(crate) fn menus_of(source: &PackSource) -> Vec<(std::sync::Arc<crate::menu::Menu>, String)> {
+pub fn menus_of(source: &PackSource) -> Vec<(std::sync::Arc<crate::menu::Menu>, String)> {
     let mut out = Vec::new();
     for (path, text) in &source.files {
         let Some(name) = path.strip_prefix("menus/") else {
@@ -192,6 +192,14 @@ pub(crate) fn menus_of(source: &PackSource) -> Vec<(std::sync::Arc<crate::menu::
         out.push((std::sync::Arc::new(menu), text.clone()));
     }
     out
+}
+
+/// The language files of a pack (`lang/<tag>.json`), a tag to its texts: what a host that
+/// reads them again while a game runs parses, as the open did.
+pub fn languages_of(
+    source: &PackSource,
+) -> Result<BTreeMap<String, crate::locale::Table>, ProjectError> {
+    crate::locale::pack_tables(&source.files, &source.location)
 }
 
 /// The manifest of a pack's files.
