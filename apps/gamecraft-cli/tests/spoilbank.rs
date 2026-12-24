@@ -912,3 +912,56 @@ fn spoilbank_saves_by_slot_and_loads_back_to_its_tick_and_hash() {
     );
     assert!(s.finish(), "serve did not end well");
 }
+
+/// Every file under `dir`, by its path from there, without Python's caches.
+fn files_under(dir: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(at) = left.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "__pycache__") {
+                    left.push(path);
+                }
+            } else {
+                let name = path.strip_prefix(dir).unwrap().to_path_buf();
+                files.insert(name, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// The pack's generator writes what the checkout holds, byte for byte: running it takes
+/// nothing back that was changed since. It runs on a copy.
+#[test]
+fn the_generator_changes_no_file_of_the_pack() {
+    let dir = Temp::new("spoilbank-generator");
+    let before = files_under(&game());
+    for (name, bytes) in &before {
+        let to = dir.path("spoilbank").join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, bytes).unwrap();
+    }
+    let copy = dir.path("spoilbank");
+    let run = match std::process::Command::new("python3")
+        .arg(copy.join("tools").join("generate.py"))
+        .output()
+    {
+        Ok(run) => run,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("skipped: no python3 on this machine");
+            return;
+        }
+        Err(error) => panic!("python3: {error}"),
+    };
+    assert!(run.status.success(), "{run:?}");
+    let after = files_under(&copy);
+    let changed: std::collections::BTreeSet<&PathBuf> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|name| before.get(*name) != after.get(*name))
+        .collect();
+    assert!(changed.is_empty(), "the generator changes {changed:?}");
+}

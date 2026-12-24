@@ -66,7 +66,7 @@
     "sb.play": "Aan het werk",
     "sb.quit_job": "Leg deze klus terug op het bord",
     "sb.rules1": "Neem klussen van het bord: elke klus betaalt.",
-    "sb.rules2": "Schep bij de hoop, stort bij de breker of in de kuil, effen het terrein.",
+    "sb.rules2": "Schep bij de hoop, stort bij de breker of in de kuil, effen.",
     "sb.save_heading": "Sla de site op per sleuf",
     "sb.save_slot": "Sla op in sleuf {n}",
     "sb.saves_heading": "Opgeslagen sites (klik om te laden)",
@@ -117,6 +117,7 @@
     "sb.place2": "Het bouwterrein, €900",
     "sb.place3": "De kuil, €1800",
     "sb.work_heading": "De bak",
-    "sb.keys_heading": "Toetsen"
+    "sb.keys_heading": "Toetsen",
+    "sb.drive": "W A S D: rijden en sturen.  Spatie: rem.  H: handrem."
   }
 }

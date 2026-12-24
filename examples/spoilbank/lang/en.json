@@ -66,7 +66,7 @@
     "sb.play": "Start work",
     "sb.quit_job": "Put this job back on the board",
     "sb.rules1": "Take jobs from the board: each one pays.",
-    "sb.rules2": "Scoop at the pile, dump at the crusher or in the hollow, level the pad.",
+    "sb.rules2": "Scoop at the pile, dump at the crusher or hollow, level.",
     "sb.save_heading": "Save the site by slot",
     "sb.save_slot": "Save in slot {n}",
     "sb.saves_heading": "Saved sites (click to load)",
@@ -117,6 +117,7 @@
     "sb.place2": "The building pad, €900",
     "sb.place3": "The hollow, €1800",
     "sb.work_heading": "The bucket",
-    "sb.keys_heading": "Keys"
+    "sb.keys_heading": "Keys",
+    "sb.drive": "W A S D: drive and steer.  Space: brake.  H: handbrake."
   }
 }

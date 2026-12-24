@@ -30,12 +30,19 @@
             },
             {
               "kind": "text",
-              "id": "keys",
+              "id": "drive",
               "text": {
-                "key": "sb.keys"
+                "key": "sb.drive"
               },
               "heading": {
                 "key": "sb.keys_heading"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "keys",
+              "text": {
+                "key": "sb.keys"
               }
             },
             {
