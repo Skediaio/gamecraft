@@ -292,6 +292,9 @@ pub struct Placed {
     /// of the bindings list (its rows past the ones that fit) and of each column that does
     /// not fit whole (its blocks); 0 when nothing scrolls.
     pub scroll_max: usize,
+    /// Whether a column of more than two pages moves by one block for each step of the scroll:
+    /// a longer step goes past some of its blocks.
+    pub blockwise: bool,
     /// The most lines a bindings row takes at this size, its label's and its keys' together:
     /// as many as fit the room of its list, so one row never fills the column nor crosses into
     /// the foot. Beyond them a label is cut on its last line with an ellipsis ([`label_cut`])
@@ -978,7 +981,8 @@ struct ItemBox<'a> {
 /// top when it fits, its lists giving way first as they always did. When even that does not
 /// fit, its items are **blocks** and the menu's `scroll` moves them: from the top while it is
 /// 0, else by the scroll up to the first block from which all the rest fit, so its last
-/// block is reached at every size; a column with a list scrolls as one without
+/// block is reached at every size (a column of more than two pages block by block, so none
+/// between is passed: [`Placed::blockwise`]); a column with a list scrolls as one without
 /// ([`Placed::scroll_max`] says how far the scroll goes). A block starts at the first item
 /// and at each item with a heading (a heading stays over what it names, up to the next
 /// heading). A block too tall for the column even alone has its items drawn one by one as
@@ -1016,6 +1020,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 fits: 0,
             },
             scroll_max: 0,
+            blockwise: false,
             row_lines: 0,
             foot_top: 0.0,
             problems: Vec::new(),
@@ -1335,6 +1340,7 @@ fn place_in(
         fits: 0,
     };
     let mut scroll_max = 0usize;
+    let mut blockwise = false;
     let mut row_lines = 0usize;
     for (c, (col, elems)) in columns.iter().zip(view.columns.iter()).enumerate() {
         if elems.is_empty() {
@@ -1549,15 +1555,6 @@ fn place_in(
         let end = (0..total)
             .find(|&b| fits_from(&items, b))
             .unwrap_or(total.saturating_sub(1));
-        let first = if !over || view.scroll == 0 {
-            0
-        } else {
-            let from = (view.scroll as usize).min(total.saturating_sub(1));
-            (from..total)
-                .chain((0..from).rev())
-                .find(|&b| fits_from(&items, b))
-                .unwrap_or(total.saturating_sub(1))
-        };
         // How many blocks fit from the top: past that the scroll moves the column (its
         // last block is reached with one notch, whatever the scroll then is).
         let mut fits_top = 0;
@@ -1574,6 +1571,18 @@ fn place_in(
             used += gap + block_height(&items, b);
             fits_top += 1;
         }
+        // A column of more than two pages goes block by block, since a jump to its end would
+        // pass the blocks between that and what the top shows (its first block, at least).
+        let by_block = over && end > fits_top.max(1);
+        blockwise |= by_block;
+        let from = (view.scroll as usize).min(total.saturating_sub(1));
+        let first = if !over || from == 0 {
+            0
+        } else if by_block {
+            from
+        } else {
+            from.max(end)
+        };
         if over {
             scroll_max = scroll_max.max(total.saturating_sub(1));
         }
@@ -1604,7 +1613,7 @@ fn place_in(
             // fault, as a line below the foot is none.
             let block = block_of.get(i).copied().unwrap_or(0);
             let is_reached = over
-                && block >= end
+                && (block >= end || by_block && block > 0)
                 && gives_way(&items, starts.get(block).copied().unwrap_or(0))
                     .get(i)
                     .is_some_and(Option::is_none);
@@ -1988,6 +1997,7 @@ fn place_in(
         list,
         blocks,
         scroll_max,
+        blockwise,
         row_lines,
         foot_top,
         problems,
@@ -5454,6 +5464,42 @@ mod tests {
         assert_eq!(ids, ["saves"], "{ids:?}");
     }
 
+    /// A column of more than two pages shows each of its blocks whole at some scroll, those in
+    /// its middle too, at every text size, and the last scroll shows its end.
+    #[test]
+    fn every_block_of_a_long_column_is_whole_at_some_scroll() {
+        let blocks = 12;
+        let mut column = Vec::new();
+        for b in 0..blocks {
+            for n in 0..3 {
+                let mut button = item(&format!("b{b}-{n}"), ElementKind::Button, "Press");
+                if n == 0 {
+                    button.heading = Some(format!("Group {b}"));
+                }
+                column.push(button);
+            }
+        }
+        let mut view = view_of(vec![column]);
+        for scale in [1.0, 1.5, 2.0] {
+            let theme = Theme::new(Palette::Default, scale);
+            view.scroll = 0;
+            let max = place(&view, [1280.0, 720.0], &theme, &measure()).scroll_max;
+            let mut whole = vec![false; blocks];
+            for scroll in 0..=max {
+                view.scroll = scroll as u32;
+                let placed = place(&view, [1280.0, 720.0], &theme, &measure());
+                for (b, seen) in whole.iter_mut().enumerate() {
+                    *seen |= (0..3).all(|n| placed.element(&format!("b{b}-{n}")).is_some());
+                }
+                if scroll == max {
+                    assert!(placed.element("b11-2").is_some(), "{scale}");
+                }
+            }
+            let missed: Vec<usize> = (0..blocks).filter(|b| !whole[*b]).collect();
+            assert!(missed.is_empty(), "{scale}: no scroll shows {missed:?}");
+        }
+    }
+
     #[test]
     fn a_block_taller_than_its_column_says_what_no_scroll_reaches() {
         // Forty buttons under no heading: one block, taller than the column at 150 % in
@@ -5490,7 +5536,8 @@ mod tests {
             "{said}"
         );
         // A heading on every fifth makes eight blocks the wheel reaches: nothing is a
-        // problem, and the scroll goes to the block from which all the rest fit.
+        // problem, and the scroll goes block by block to the end (before 2026-12-24 any scroll
+        // went to the block from which all the rest fit, past those between).
         let groups: Vec<Element> = (0..40)
             .map(|n| {
                 let mut e = item(
@@ -5523,7 +5570,7 @@ mod tests {
         assert_eq!(top.first().unwrap(), "b0");
         view.scroll = 3;
         let down = ids(&view);
-        assert!(down[0] != "b0" && down[0] != "b15", "{down:?}");
+        assert_eq!(down[0], "b15", "block 3 is not passed by: {down:?}");
         view.scroll = 99;
         let end = ids(&view);
         assert_eq!(end.last().unwrap(), "b39", "{end:?}");

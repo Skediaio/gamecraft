@@ -4107,7 +4107,8 @@ a key (F5) and a host file, which a menu of a pack could not reach. Decided:
   first as they always did (a list under its `min_rows` is dropped); when even that does not
   fit from the top, the items are blocks (a block starts at the first item and at each item
   with a heading, which stays over what it names), and the menu's one scroll counter moves them
-  up to the first block from which all the rest fit. Chosen over a scroll bar (the window's menu
+  up to the first block from which all the rest fit (since 2026-12-24 a column of more than two
+  pages goes one block a step, so that none is passed). Chosen over a scroll bar (the window's menu
   is driven by the wheel and by `ui.act {op: scroll}`, which an agent sends as a person scrolls)
   and over a per-column scroll (one counter, one state: `ui.state`'s `scroll`). Chosen also over
   making every button its own block: the settings column's four sliders under one heading are

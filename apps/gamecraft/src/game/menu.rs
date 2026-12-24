@@ -687,7 +687,8 @@ impl Game {
     /// One notch of the wheel while a menu is open: the bindings list moves [`WHEEL_ROWS`]
     /// rows (up: towards its top), and no further than the row that puts its last row at the
     /// bottom of the list, or than the scroll that brings each column's last block into view
-    /// where they do not all fit ([`Placed::scroll_max`]); one counter serves both. The
+    /// where they do not all fit ([`Placed::scroll_max`]); one counter serves both. A
+    /// column of more than two pages moves by one block ([`Placed::blockwise`]). The
     /// pace's axis does not step meanwhile.
     pub(super) fn menu_wheel(&mut self, up: bool) {
         let Some(placed) = self.menu_placed() else {
@@ -697,12 +698,8 @@ impl Game {
         let scroll = i64::from(self.host.session().menu_scroll_pos());
         // Past what anything takes the scroll counts for nothing: it starts from there.
         let now = scroll.min(max);
-        let to = if up {
-            now - WHEEL_ROWS
-        } else {
-            now + WHEEL_ROWS
-        }
-        .clamp(0, max);
+        let step = if placed.blockwise { 1 } else { WHEEL_ROWS };
+        let to = if up { now - step } else { now + step }.clamp(0, max);
         if to != scroll {
             self.menu_op(&MenuOp::Scroll { by: to - scroll }).ok();
         }

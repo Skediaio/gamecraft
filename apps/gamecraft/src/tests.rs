@@ -7961,9 +7961,9 @@ fn a_data_menu_saves_and_loads_by_slot_and_the_quick_save_is_a_slot_of_the_same_
 }
 
 /// The wheel scrolls any column that does not fit, as it does the bindings: eight groups of
-/// five buttons under a heading each, too tall at 150 % in 1280 x 720. One notch goes three
-/// blocks down, the last notch reaches the last block, and a notch up comes back; a menu
-/// that fits does not move.
+/// five buttons under a heading each, too tall at 150 % in 1280 x 720. The notches go past every
+/// button, the last one reaches the last block, and a notch up comes back; a menu that fits
+/// does not move.
 #[test]
 fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back() {
     use gamecraft_project::menu::Menu;
@@ -8024,10 +8024,19 @@ fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back(
         drawn_down.last() != drawn.last() && !drawn_down.contains(&"b0".to_string()),
         "{drawn_down:?}"
     );
-    // Notches to the end: the last block is in view.
+    // Notches to the end: the last block is in view, and every button was on the way.
+    let mut seen: std::collections::BTreeSet<String> =
+        drawn.iter().chain(&drawn_down).cloned().collect();
     for _ in 0..40 {
         game.wheel(false);
+        let placed = game.menu_placed().unwrap();
+        seen.extend(placed.elements.iter().map(|e| e.id.clone()));
     }
+    let missed: Vec<String> = (0..40)
+        .map(|n| format!("b{n}"))
+        .filter(|id| !seen.contains(id))
+        .collect();
+    assert!(missed.is_empty(), "the wheel went past {missed:?}");
     let end = game.menu_placed().unwrap();
     let drawn_end: Vec<String> = end
         .elements

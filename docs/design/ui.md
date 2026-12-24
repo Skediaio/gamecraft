@@ -479,7 +479,9 @@ fits, its lists giving way first as always. When even that does not fit, its ite
 **blocks**: a block starts at the first item and at each item with a heading (a heading stays
 over what it names, up to the next heading). From the top while the scroll is 0; else the
 scroll moves them up to the first block from which all the rest fit, so the last block is
-reached at every text size; the bindings list and the columns share the one counter, and
+reached at every text size. A column of more than two pages moves by one block for each step of
+the scroll and each notch of the wheel (2026-12-24; before, the first notch went to its end and
+the blocks between were on no scroll); the bindings list and the columns share the one counter, and
 `Placed::scroll_max` says how far it goes (the window's wheel stops there). The first block
 that does not fit has its items drawn one by one as far as the foot (a text item cut there as
 above), so a column is never left empty and what is below is seen. What a block too tall for
