@@ -1083,9 +1083,9 @@ fn a_stance_key_on_the_key_that_cycles_the_stance_is_named_and_a_tap_beside_a_ho
     assert_eq!(listed_row(&state(&mut h), "reload").get("clash"), None);
 }
 
-/// What two actions share in the controls the examples ship: nothing that is not listed here.
+/// No two actions share an input in the controls the examples ship.
 #[test]
-fn the_examples_controls_have_no_clash_that_is_not_known() {
+fn the_examples_controls_have_no_clash() {
     let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let mut found = Vec::new();
     let mut folders: Vec<_> = std::fs::read_dir(&examples)
@@ -1117,9 +1117,7 @@ fn the_examples_controls_have_no_clash_that_is_not_known() {
             found.push(format!("{name}: {input} is {}", actions.join(" and ")));
         }
     }
-    // The pad's east button opens the map by the engine's default and asks for a rematch by the
-    // game's own controls. Known, and for the game to settle.
-    assert_eq!(found, ["kindle-isle: PadEast is map and rematch"]);
+    assert_eq!(found, Vec::<String>::new());
 }
 
 /// A game-over screen a condition opens: on a host no window draws, `restart` plays again at
