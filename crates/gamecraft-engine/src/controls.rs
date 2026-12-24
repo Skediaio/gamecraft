@@ -3081,37 +3081,15 @@ impl ActionMap {
     /// (`docs/design/controls.md`, *A click and a hold on one button*). An action of an open
     /// menu's tabs and one of the game are none either: a press is the menu's or the game's.
     pub fn conflicts(&self) -> Vec<Conflict> {
-        let mut by_key: BTreeMap<(Input, Modifiers), Bound> = BTreeMap::new();
-        for listed in self.listed() {
-            for (binding, source) in listed.bindings {
-                by_key
-                    .entry((binding.input, binding.modifiers))
-                    .or_default()
-                    .push((listed.action.id.to_string(), source, binding.trigger));
-            }
-        }
-        by_key
+        self.bound_by_key()
             .into_iter()
             .filter_map(|((input, modifiers), bound)| {
                 // A binding is in conflict with one of another action that is not its
                 // click-and-hold complement.
-                let clashing = |me: usize| {
-                    let Some((mine, own)) = bound.get(me).map(|(id, _, t)| (id.as_str(), *t))
-                    else {
-                        return false;
-                    };
-                    bound.iter().enumerate().any(|(other, (id, _, trigger))| {
-                        other != me
-                            && id != mine
-                            && is_menu_action(id) == is_menu_action(mine)
-                            && !shares_a_press(*trigger, own)
-                    })
-                };
                 let actions: Vec<(String, Source)> = bound
                     .iter()
-                    .enumerate()
-                    .filter(|(index, _)| clashing(*index))
-                    .map(|(_, (id, source, _))| (id.clone(), *source))
+                    .filter(|mine| bound.iter().any(|other| both_act(mine, other)))
+                    .map(|(id, source, _)| (id.clone(), *source))
                     .collect();
                 let first = actions
                     .first()
@@ -3123,6 +3101,40 @@ impl ActionMap {
                 })
             })
             .collect()
+    }
+
+    /// Every input with its modifiers and what is bound to it, in the listing's order.
+    fn bound_by_key(&self) -> BTreeMap<(Input, Modifiers), Bound> {
+        let mut by_key: BTreeMap<(Input, Modifiers), Bound> = BTreeMap::new();
+        for listed in self.listed() {
+            for (binding, source) in listed.bindings {
+                by_key
+                    .entry((binding.input, binding.modifiers))
+                    .or_default()
+                    .push((listed.action.id.to_string(), source, binding.trigger));
+            }
+        }
+        by_key
+    }
+
+    /// The conflicts seen from each action: for an action and an input with its modifiers, the
+    /// other actions a press of that input acts on with it, each once, in the listing's order.
+    /// What a person reads beside a key of the controls list. [`ActionMap::conflicts`] lists
+    /// the same pairs by input, and those a mode shares on purpose too ([`shared_by_a_mode`]).
+    pub fn clashes(&self) -> BTreeMap<(String, Input, Modifiers), Vec<String>> {
+        let mut out: BTreeMap<(String, Input, Modifiers), Vec<String>> = BTreeMap::new();
+        for ((input, modifiers), bound) in self.bound_by_key() {
+            for mine in &bound {
+                let clashing = |other: &&_| both_act(mine, other) && !shared_by_a_mode(mine, other);
+                for other in bound.iter().filter(clashing) {
+                    let with = out.entry((mine.0.clone(), input, modifiers)).or_default();
+                    if !with.contains(&other.0) {
+                        with.push(other.0.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The conflicts that touch `id`.
@@ -3267,6 +3279,23 @@ impl ActionMap {
         }
     }
 }
+
+/// Whether one press acts on both `a` and `b`, two bindings of one input with the same
+/// modifiers: they are two actions', both the game's or both an open menu's, and no press is
+/// the one's or the other's by its time alone ([`shares_a_press`]).
+fn both_act(a: &(String, Source, Trigger), b: &(String, Source, Trigger)) -> bool {
+    a.0 != b.0 && is_menu_action(&a.0) == is_menu_action(&b.0) && !shares_a_press(a.2, b.2)
+}
+
+/// Whether `a` and `b` share their key because a mode of the engine means them to: its own
+/// layer puts its keys over the defaults (in a driver's seat the walking keys are the pedals)
+/// and may give one key two uses (the back pedal brakes and reverses). Nobody chose that key,
+/// so it is no clash to a person; a pack's or the player's own key on one of a mode's is.
+fn shared_by_a_mode(a: &(String, Source, Trigger), b: &(String, Source, Trigger)) -> bool {
+    let shipped = |source| matches!(source, Source::Default | Source::Mode);
+    (a.1 == Source::Mode || b.1 == Source::Mode) && shipped(a.1) && shipped(b.1)
+}
+
 /// Whether a press of one input can act on both `a` and `b`: it cannot for a `click` and a
 /// `hold` (the click is over before the hold begins, and a press that lasts is no click), nor
 /// for a `tap` beside a `hold` or a `long_press` (the tap is over before either begins, and a
@@ -4505,6 +4534,25 @@ mod tests {
             .unwrap(),
         );
         assert!(map.conflicts().is_empty(), "{:?}", map.conflicts());
+    }
+
+    #[test]
+    fn a_mode_s_own_keys_are_no_clash_to_a_person_and_a_pack_s_key_on_one_is() {
+        // In a driver's seat W is the engine and walks nowhere, S brakes and reverses: listed
+        // as conflicts, marked beside no key.
+        let mut map = ActionMap::defaults();
+        install_driving(&mut map, true);
+        assert!(!map.conflicts().is_empty());
+        assert!(map.clashes().is_empty(), "{:?}", map.clashes());
+        // The player's own key on one of the mode's is a clash, seen from both.
+        map.set_user(
+            Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"reload": ["KeyG"]}}"#).unwrap(),
+        );
+        let at = |id: &str| (id.to_string(), Input::KeyG, Modifiers::NONE);
+        let clashes = map.clashes();
+        assert_eq!(clashes.len(), 2, "{clashes:?}");
+        assert_eq!(clashes[&at("reload")], ["diff_lock"]);
+        assert_eq!(clashes[&at("diff_lock")], ["reload"]);
     }
 
     #[test]

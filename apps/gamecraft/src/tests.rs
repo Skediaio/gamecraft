@@ -7906,30 +7906,24 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         .area;
     game.menu_click(at(jump.centre()));
     assert_eq!(game.menu_rebinding().as_deref(), Some("jump"));
-    // A mouse button is a key too. One another action has is refused with a sentence, shown
-    // on the menu, and the wait goes on; a free key is bound.
+    // A mouse button is a key too. One another action has is asked about, on the menu; "another
+    // key" goes on waiting, and a free key is bound.
     let pressed = game
         .menu_press(Input::MouseRight)
         .expect("the button was the rebind's");
-    assert_eq!(pressed["ok"], json!(false), "{pressed}");
-    assert!(
-        pressed["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("`MouseRight` is bound to `"),
-        "{pressed}"
+    assert_eq!(pressed["asked"]["key"], json!("MouseRight"), "{pressed}");
+    assert_eq!(game.menu_rebinding(), None, "the question first");
+    assert_eq!(
+        game.menu_state()["confirm"]["clash"],
+        pressed["asked"],
+        "the menu asks"
     );
+    let dialog = game.menu_placed().unwrap();
+    click(&mut game, dialog.row("confirm_no").unwrap().area.centre());
     assert_eq!(
         game.menu_rebinding().as_deref(),
         Some("jump"),
         "still waiting"
-    );
-    assert!(
-        game.menu_state()["refusal"]
-            .as_str()
-            .unwrap()
-            .starts_with("`MouseRight` is bound to `"),
-        "the menu shows why"
     );
     game.input(Input::MouseRight, false);
     let pressed = game
@@ -9029,7 +9023,7 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
     game.input(Input::KeyW, false);
     game.frame(DT);
     // While a rebind waits for its key, F9 is the rebind's: it is `quick_load`'s key, so the
-    // menu refuses it, says why and goes on waiting, and nothing is loaded.
+    // menu asks what to do with it, and nothing is loaded.
     escape(&mut game);
     let _ = game.menu_frame(1280, 720);
     let placed = game.menu_placed().unwrap();
@@ -9044,15 +9038,26 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
     let tick = game.session().live().unwrap().tick();
     game.input(Input::F9, true);
     game.input(Input::F9, false);
-    assert_eq!(
-        game.menu_rebinding().as_deref(),
-        Some("run"),
-        "F9 was the rebind's, and was refused"
-    );
     assert_eq!(game.session().live().unwrap().tick(), tick, "no quick load");
     let state = game.menu_state();
-    let refusal = state["refusal"].as_str().unwrap_or_default();
-    assert!(refusal.contains("`quick_load`"), "{state}");
+    let asked = &state["confirm"]["clash"];
+    assert_eq!(asked["action"], json!("run"), "{state}");
+    assert_eq!(asked["with"], json!(["quick_load"]), "{state}");
+    // Its third button takes the key off the other action: from then on it runs, and loads
+    // nothing.
+    let dialog = game.menu_placed().unwrap();
+    click(&mut game, dialog.row("confirm_only").unwrap().area.centre());
+    assert_eq!(game.menu_state()["confirm"], json!(null));
+    assert_eq!(game.menu_rebinding(), None);
+    assert!(game.host().controls().conflicts().is_empty());
+    let keys = |game: &Game, id: &str| {
+        let listed = game.host().controls().listed();
+        let of_id = listed.into_iter().filter(|l| l.action.id == id);
+        let bound = of_id.flat_map(|l| l.bindings);
+        bound.map(|(b, _)| b.input).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&game, "run"), [Input::F9]);
+    assert!(!keys(&game, "quick_load").contains(&Input::F9));
     assert!(game.menu_open());
 }
 

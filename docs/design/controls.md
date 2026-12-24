@@ -395,8 +395,9 @@ world, never hashed and never in a journal. `input.actions` says the hold's time
 drives them over a window's control
 channel (`gamecraft --stdin` or `--control`), and the window's keys follow at once. In the
 browser the page keeps the map it is given: rebinding there through the menu is not tried
-yet. The window's menu changes the map only through `input.bind`, and refuses a key another
-action has (`design/ui.md`, *A conflict is refused*).
+yet. The window's menu changes the map only through `input.bind` and `input.unbind`. It names the
+other actions of a key it is given and asks whether both keep it, and its list marks every pair
+`input.conflicts` lists but those a mode makes with the engine's own keys (`design/ui.md`, *A key another action has is asked about*).
 
 ### A pack's own actions
 

@@ -309,6 +309,7 @@ impl Game {
             self.menu_op(&MenuOp::Confirm {
                 yes: false,
                 defer: false,
+                take: false,
             })
             .ok();
             return;
@@ -570,8 +571,13 @@ impl Game {
         let element = view.element(&drawn.id)?;
         // The confirm dialog's answer: yes waits a frame, drawn busy, as a press does.
         if view.confirm.is_none() && view.screen.ends_with(".confirm") {
-            let yes = drawn.id == "confirm_yes";
-            let answer = self.menu_op(&MenuOp::Confirm { yes, defer: yes });
+            let take = drawn.id == "confirm_only";
+            let yes = take || drawn.id == "confirm_yes";
+            let answer = self.menu_op(&MenuOp::Confirm {
+                yes,
+                defer: yes,
+                take,
+            });
             return Some(if wait {
                 answer
             } else {

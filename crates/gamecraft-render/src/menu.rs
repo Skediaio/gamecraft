@@ -3337,6 +3337,8 @@ fn paint_view(
                     let ink = match (waiting, is_own) {
                         (true, _) => highlight,
                         (false, true) => label_ink,
+                        // A key that does two things is seen from afar.
+                        (false, false) if element_row.clash => inks.error,
                         (false, false) => dim,
                     };
                     let right = area.x + area.w - pad;
@@ -3497,6 +3499,7 @@ mod tests {
                 keys: vec!["F".into()],
                 names: vec!["F".into()],
                 axis: None,
+                clashes: Vec::new(),
             })
             .collect()
     }
@@ -6162,6 +6165,8 @@ mod tests {
             yes: "Wipe".into(),
             no: "Keep".into(),
             look: Some("danger".into()),
+            only: None,
+            clash: None,
         });
         view.notice = Some(Notice {
             text: "Saved to slot 2".into(),
@@ -6506,6 +6511,8 @@ mod tests {
                 yes: "Yes".into(),
                 no: "No".into(),
                 look: None,
+                only: None,
+                clash: None,
             });
             view.notice = Some(Notice {
                 text: "Saved".into(),
