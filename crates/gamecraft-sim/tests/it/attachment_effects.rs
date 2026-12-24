@@ -20,11 +20,11 @@ use crate::common;
 use common::{add_character, flat_world, settle};
 use gamecraft_math::Portable;
 use gamecraft_sim::combat::aim_direction;
-use gamecraft_sim::{DT, Input, Sim, weapon::BREATH_STEADY};
+use gamecraft_sim::{DT, Input, Sim, Stance, weapon::BREATH_STEADY};
 use gamecraft_world::attachments::Attachment;
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Factors, Health, Launcher, Model, Recoil, Sway,
-    World,
+    Character, Component, EntityDraft, EntityId, Factors, Health, Launcher, Model, Recoil, Rest,
+    RestStance, Sway, World,
 };
 
 const TOL: f64 = 1e-9;
@@ -624,4 +624,83 @@ fn a_mount_taken_off_while_the_world_plays_is_let_go_from_the_next_tick() {
     sim.step(60);
     assert_ne!(sim.state_hash(), before, "the world goes on");
     assert_eq!(sim.kick(a), None);
+}
+
+#[test]
+fn a_rest_multiplies_with_the_mounts_no_less_than_a_tenth_and_only_while_still() {
+    let crouched = Input {
+        stance: Stance::Crouch,
+        ..Input::default()
+    };
+    // The kick of a shot and the amplitude of the sway, crouched and still, by the mounts'
+    // share and the rest's.
+    let run = |mount: Option<f64>, rest: Option<f64>| {
+        let launcher = Launcher {
+            rest: rest.map(|share| {
+                Box::new(Rest {
+                    stances: vec![RestStance::Crouch],
+                    recoil_scale: share,
+                    sway_scale: share,
+                })
+            }),
+            ..gun(Some(RECOIL))
+        };
+        let character = Character {
+            sway: Some(Sway {
+                stand_mrad: 3.0,
+                crouch_mrad: 2.0,
+                ..Sway::default()
+            }),
+            ..Character::default()
+        };
+        let (mut sim, a) = playing(character, launcher, vec![sight(mount, mount, None, vec![])]);
+        assert!(
+            sim.rested(a).is_none(),
+            "standing is not one of its stances"
+        );
+        sim.set_input(a, crouched.clone()).unwrap();
+        sim.step(120);
+        assert_eq!(sim.rested(a).is_some(), rest.is_some());
+        let sway = sim.sway_amplitude_mrad(a);
+        sim.fire(a, Some(0.0), Some(0.0)).unwrap().unwrap();
+        let kick = kick_of(&sim, a)[0];
+        sim.step(30);
+        (kick, sway, sim, a)
+    };
+    for (mount, rest, share) in [
+        (None, None, 1.0),
+        (None, Some(0.4), 0.4),
+        (Some(0.8), Some(0.4), 0.8 * 0.4),
+        // The product stops at a tenth.
+        (Some(0.2), Some(0.2), 0.1),
+        // A mount that worsens it is still helped by the rest.
+        (Some(2.0), Some(0.5), 1.0),
+    ] {
+        let (kick, sway, sim, a) = run(mount, rest);
+        assert!(
+            (kick - 2.0 * share).abs() < TOL && (sway - 2.0 * share).abs() < TOL,
+            "{mount:?} and {rest:?}: {kick} mrad of kick, {sway} mrad of sway"
+        );
+        // The mounts' own factors are not touched, and a second run ends on the same hash.
+        assert_eq!(sim.weapon_factors(a).recoil_scale, mount.unwrap_or(1.0));
+        assert_eq!(run(mount, rest).2.state_hash(), sim.state_hash());
+    }
+    // A rest never leaves more than the mounts do alone, whatever they leave.
+    assert_eq!(Rest::share(0.05, 0.5), 0.05);
+    assert_eq!(Rest::share(0.5, f64::NAN), 0.5);
+    // Walking, it is not rested; still again, it is.
+    let (_, _, mut sim, a) = run(None, Some(0.4));
+    sim.set_input(
+        a,
+        Input {
+            forward: 1.0,
+            ..crouched.clone()
+        },
+    )
+    .unwrap();
+    sim.step(30);
+    assert!(sim.rested(a).is_none(), "on the move");
+    sim.set_input(a, crouched).unwrap();
+    sim.step(60);
+    assert!(sim.rested(a).is_some());
 }

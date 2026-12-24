@@ -22,7 +22,7 @@ use gamecraft::rig::ViewMode;
 use gamecraft_math::DVec3;
 use gamecraft_render::Camera;
 use gamecraft_render::held::{Held, carried, root_frame};
-use gamecraft_render::obstruct::{CLEARANCE_M, GROUND_CLEARANCE_M, Obstruct};
+use gamecraft_render::obstruct::{self, CLEARANCE_M, GROUND_CLEARANCE_M, HYSTERESIS_M, Obstruct};
 use gamecraft_sim::DT;
 use gamecraft_world::attachments::{Attachment, Socket};
 use gamecraft_world::held::Hold;
@@ -234,6 +234,65 @@ fn a_wall_in_front_of_the_muzzle_draws_the_weapon_back_and_turns_it_up() {
         }
         assert!(!game.obstructed(), "{held:?}");
         assert_eq!(held.obstruct, Obstruct::NONE);
+    }
+}
+
+/// Where a picture of the view holds the weapon (`view.render`, through
+/// `gamecraft_render::obstruct::settled`): the pose of a picture, the ray without the
+/// simulation's index. How far the muzzle would have gone into the solid, too.
+fn pictured(game: &Game, aiming: bool) -> (Held, f64) {
+    let player = game.player().unwrap();
+    let sim = game.session().live().unwrap();
+    let world = sim.world();
+    let carried = carried(world, world.entity(player).unwrap()).expect("a weapon is carried");
+    let (eye, forward, _) = view_of(game);
+    let lying = sim.posture(player).map_or(0.0, |p| p.lying());
+    let layers = gamecraft_world::layers::LayerTable::of(world);
+    let (held, ahead) = obstruct::settled(
+        eye,
+        forward,
+        Held::settled(aiming).lying(lying),
+        &carried,
+        &obstruct::solid_cast(world, sim.heights(), None, &layers, player),
+        &|x, z| sim.heights().and_then(|h| h.height_at(x, z)),
+    );
+    (held, ahead.into_m)
+}
+
+#[test]
+fn a_picture_shows_the_weapon_where_the_windows_comes_to_rest() {
+    for (ahead_m, aiming) in [
+        (None, false),
+        (Some(3.0), false),
+        (Some(0.6), false),
+        (Some(0.4), false),
+        (Some(0.4), true),
+    ] {
+        let mut game = open(world(ahead_m, true));
+        frames(&mut game, 5);
+        game.aim(aiming);
+        game.aim(false);
+        let mut held = draw(&mut game).unwrap();
+        for _ in 0..180 {
+            held = draw(&mut game).unwrap();
+        }
+        let (picture, into_m) = pictured(&game, aiming);
+        let (seen, settled) = (held.obstruct, picture.obstruct);
+        assert!(
+            (seen.back_m - settled.back_m).abs() < 1e-4
+                && (seen.raise_deg - settled.raise_deg).abs() < 0.02
+                && (seen.lift_m - settled.lift_m).abs() < 1e-4,
+            "{ahead_m:?} m, aiming {aiming}: the window {seen:?}, the picture {settled:?}"
+        );
+        assert!(
+            (held.aim - picture.aim).abs() < 1e-6,
+            "{held:?} {picture:?}"
+        );
+        assert_eq!(
+            game.obstructed(),
+            into_m > -HYSTERESIS_M,
+            "{ahead_m:?} m: {into_m}"
+        );
     }
 }
 

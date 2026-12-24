@@ -516,6 +516,24 @@ weapon raised against a wall), and it is the only thing the simulation hears of 
 a script or an agent that sends `aiming` itself still aims. The shot leaves from the bore as
 before, and the flash shows at the drawn muzzle.
 
+**A picture** (since 2026-12-23, the sandbox game's request 106). While a simulation runs,
+`view.render` through a character's eyes shows the weapon where the window's comes to rest:
+`gamecraft_render::obstruct::settled`, the same ray (`obstruct::solid_cast`) and the same rule
+as the window's frame (`ahead_of`, `kept_clear`), with no time constant, since a picture is
+one frame. It casts without the simulation's index and looks at every entity, for the same
+answer. A character that aims against a solid is shown at the hip, the field of view not
+narrowed, as the window lets the aim go; the simulation still hears `aiming` from a script
+that sends it, and its shots are as narrow. The answer says what was done:
+
+```json
+"held": {"obstructed_m": 0.55, "drawn_back_m": 0.275, "raised_deg": 52.1}
+```
+
+`obstructed_m` is how far the muzzle would have gone past its clearance into the solid,
+`drawn_back_m` and `raised_deg` what the weapon did about it, and `lifted_m` is there only
+where the ground under the muzzle lifted it. There is no `held` when nothing is in the way, in
+the third person, and while nothing plays: a document's picture holds the weapon as it is held.
+
 **Lying.** A body lying on the ground (up to the crouch: 1 from prone's highest notch down, 0
 from the crouch's lowest notch up, by share in between as the body goes down and comes up)
 rests its weapon at the height of its sight: the hip pose's height gives way to the sight's,
@@ -897,8 +915,9 @@ takes the launcher and model of the slot in the hands.
 - ~~A visible lean or pose of the arms: the weapon is placed by the eye, the look and (lying)
   the height of its sight, nothing else.~~ The body takes the pose of the weapon since
   2026-12-04 (*The body in the first person*). A lean of the torso with the look is not there.
-- `view.render` does not keep the weapon out of a wall: a picture has no solids index. The
-  window does.
+- ~~`view.render` does not keep the weapon out of a wall: a picture has no solids index. The
+  window does.~~ While a simulation runs it does, since 2026-12-23 (*Out of the walls and off
+  the ground*, *A picture*).
 - A pack's model whose muzzle is not known (no `muzzle` socket, no measured bounds) is not
   kept out of anything: the window casts to no reach.
   only.

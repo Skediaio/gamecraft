@@ -8,6 +8,31 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: A picture settles the held weapon by the window's rule, a rest is a stance, and shares stop at a tenth
+
+The sandbox game asked four things of the held weapon (its requests 106 to 109).
+
+- **One rule for the window and the picture** (`gamecraft_render::obstruct`: `solid_cast`,
+  `ahead_of`, `kept_clear`, `settled`): the window eases towards it, a picture shows where it
+  ends. The picture casts without the simulation's index, over every entity: a picture is one
+  frame, and the answer is the same. Only while a simulation runs, so a picture of a document,
+  and every pinned picture of one, stays as it was.
+- **`character.sway.moving` is a factor of the character, eased**, kept and hashed only for a
+  character whose block says another than 1. The share is of the *walking* speed and stops at
+  1: what a run adds is `after_run`'s.
+- **`launcher.rest` names stances and looks for nothing under the weapon.** Whether a bipod
+  stands on something is a deliberate deployment, with an input and an arc of its own: a later
+  field (`deploy`) of the same block, not a guess now. Derived every time it is asked, so there
+  is no state to keep in step.
+- **Mounts and rest multiply, the product no less than a tenth** (`Rest::share`), the least a
+  single mount may leave: two generous numbers from two hands cannot make a weapon without a
+  kick. A product the mounts alone bring under a tenth is not raised, so no world changes.
+- **The catalog is held to the parser**: a test asks the parser which fields it reads, of the
+  component and of each of its blocks, and compares them with `component.list`, for the
+  launcher and the character. It found eleven fields missing, eight of the launcher
+  and three of the character, and two each of the character's
+  `throw` and `transfers`.
+
 ### 2026-12-22: One ground: a ground rebuilt in place is the whole build's, under the soil too
 
 The ground of Spoilbank's site with real machines had two flavours. The ground a running world reached through its tools'

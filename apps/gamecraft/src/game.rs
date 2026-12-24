@@ -44,7 +44,6 @@ use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim, collisions_pass_over};
 use gamecraft_world::Focus;
-use gamecraft_world::held::Hold;
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{
     CameraLook, CameraMode, CameraTarget, Character, Entity, EntityId, HeightField, World,
@@ -2341,7 +2340,7 @@ impl Game {
         let eye = DVec3::from_array(camera.position);
         let forward = DVec3::from_array(camera.target) - eye;
         let (carried, ahead) = self.ahead(&base, eye, forward);
-        let mut clear = self.obstruction.follow(ahead.target, self.clock_s);
+        let clear = self.obstruction.follow(ahead.target, self.clock_s);
         // A solid met is still met until it has receded a little beyond the muzzle's
         // clearance: the aim is not taken and given back at an edge.
         let hysteresis_m = if self.obstructed {
@@ -2350,22 +2349,12 @@ impl Game {
             0.0
         };
         self.obstructed = ahead.is_met(hysteresis_m);
-        if let Some(carried) = &carried {
-            let sight = Hold {
-                sight_m: carried.sight_m,
-                ..carried.hold
-            };
-            let ground = self.ground();
-            clear.lift_m = obstruct::lift(
-                eye,
-                forward,
-                base.clear_of(clear),
-                &sight,
-                carried.muzzle_m,
-                &ground,
-            );
-        }
-        Some(base.clear_of(clear))
+        Some(match &carried {
+            Some(carried) => {
+                obstruct::kept_clear(eye, forward, base, carried, clear, &self.ground())
+            }
+            None => base.clear_of(clear),
+        })
     }
 
     /// Whether a solid is in front of the player's eye where its weapon would go (and until
@@ -2387,11 +2376,7 @@ impl Game {
         let Some(cast) = self.solid_cast() else {
             return (Some(carried), Ahead::OPEN);
         };
-        let sight = Hold {
-            sight_m: carried.sight_m,
-            ..carried.hold
-        };
-        let ahead = obstruct::target(eye, forward, base, &sight, carried.muzzle_m, &cast);
+        let ahead = obstruct::ahead_of(eye, forward, base, &carried, &cast);
         (Some(carried), ahead)
     }
 
@@ -2432,30 +2417,18 @@ impl Game {
         gamecraft_render::held::carried_in(world, entity, slot)
     }
 
-    /// A ray cast in the running world as the engine's queries cast one: from a point along a
-    /// direction, up to `reach` metres, to the first of the terrain, a road's surface, a
-    /// solid's shape and a solid model's collider boxes ([`ray::cast_in`]), saying how far it
-    /// is. What the player's collisions pass over
-    /// ([`gamecraft_sim::collisions_pass_over`]) is passed over. `None` while nothing plays:
+    /// The ray that finds what is solid in front of the player in the running world
+    /// ([`obstruct::solid_cast`], through the simulation's index). `None` while nothing plays:
     /// the index is the simulation's.
     fn solid_cast(&self) -> Option<impl Fn(DVec3, DVec3, f64) -> Option<f64> + '_> {
         let sim = self.session().live()?;
-        let (world, heights, index, layers) =
-            (sim.world(), sim.heights(), sim.index(), sim.layers());
-        let player = self.player()?;
-        Some(move |from: DVec3, along: DVec3, reach: f64| {
-            let direction = ray::normalize(along.to_array())?;
-            ray::cast_in(
-                world,
-                heights,
-                Some(index),
-                from.to_array(),
-                direction,
-                reach,
-                |id| collisions_pass_over(world, layers, player, id),
-            )
-            .map(|found| found.hit.distance_m)
-        })
+        Some(obstruct::solid_cast(
+            sim.world(),
+            sim.heights(),
+            Some(sim.index()),
+            sim.layers(),
+            self.player()?,
+        ))
     }
 
     /// The height of the ground under (x, z) in the world shown, where there is any.

@@ -7,7 +7,9 @@ use gamecraft_automation::{
 };
 use gamecraft_project::streaming::{StreamingReport, StreamingSettings};
 use gamecraft_render::foot_ik::{FootGround, under_feet};
+use gamecraft_render::held::Held;
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
+use gamecraft_render::obstruct::{self, Ahead};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
     Camera, CameraView, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer,
@@ -17,7 +19,7 @@ use gamecraft_sim::collisions_pass_over;
 use gamecraft_sim::ray;
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{CameraMode, EntityId, HeightField, World};
-use glam::Mat4;
+use glam::{DVec3, Mat4};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -222,6 +224,62 @@ impl GpuPictures {
         if rehidden {
             gpu.renderer.set_hidden_character(request.hidden);
         }
+        // Through that character's eyes its weapon is held to the eye: aimed when its input
+        // says so, resting at the height of its sight while its body lies (as the window
+        // holds it: the request carries the share the simulation's posture gives), and the
+        // view narrowed with it.
+        let carried = request
+            .hidden
+            .and(followed)
+            .and_then(|id| world.entity(id))
+            .and_then(|entity| {
+                let slot = request.hands.get(&entity.id).map(|hands| {
+                    gamecraft_render::held::Hands {
+                        active: hands.active,
+                        switching: hands.switching.map(|(from, to, progress)| {
+                            gamecraft_render::held::Switch { from, to, progress }
+                        }),
+                    }
+                    .held()
+                });
+                gamecraft_render::held::carried_in(world, entity, slot)
+            });
+        let mut held = request.hidden.map(|_| {
+            Held::settled(request.aiming)
+                .lying(request.lying)
+                .reloading(request.reload.map(|r| r.done))
+                .down(request.down.map_or(gamecraft_render::hold::Down::UP, |d| {
+                    gamecraft_render::hold::Down {
+                        lowered: d.lowered as f32,
+                        run: d.run as f32,
+                    }
+                }))
+        });
+        // While a simulation runs it is kept out of the solids in front of the eye and off the
+        // ground, where the window's comes to rest (`gamecraft_render::obstruct::settled`): the
+        // window's own ray, without the simulation's index, which finds the same.
+        let mut held_info = None;
+        if request.playing
+            && let (Some(base), Some(carried), Some(id)) = (held, &carried, request.hidden)
+        {
+            let eye = DVec3::from_array(camera.position);
+            let forward = DVec3::from_array(camera.target) - eye;
+            let layers = LayerTable::of(world);
+            let (kept, ahead) = obstruct::settled(
+                eye,
+                forward,
+                base,
+                carried,
+                &obstruct::solid_cast(world, heights, None, &layers, id),
+                &|x, z| heights.and_then(|h| h.height_at(x, z)),
+            );
+            held = Some(kept);
+            held_info = held_answer(&kept, &ahead);
+        }
+        // A weapon that left the sights at a solid is not at the shoulder of the body either.
+        let aim_let_go = request
+            .hidden
+            .filter(|_| request.aiming && held.is_some_and(|held| held.aim == 0.0));
         // What the simulation has of each character's body, with how fast its facing turned
         // since the picture before, for the renderer to pose a model skinned on the canonical
         // skeleton (the window hands the same over every frame).
@@ -259,7 +317,7 @@ impl GpuPictures {
                         turn_rate_deg: turn_rate_deg as f32,
                         grounded: state.grounded,
                         run: state.run,
-                        aiming: state.aiming,
+                        aiming: state.aiming && aim_let_go != Some(*id),
                         seat: gamecraft_render::seated::Seat::of(state.seat.parts()),
                         swimming: state.swimming,
                         under_water: state.under_water,
@@ -406,36 +464,9 @@ impl GpuPictures {
             request.time_s,
             request.wind.map(|c| c as f32),
         );
-        // Through that character's eyes its weapon is held to the eye: aimed when its input
-        // says so, resting at the height of its sight while its body lies (as the window
-        // holds it: the request carries the share the simulation's posture gives), and the
-        // view narrowed with it.
-        let held = request.hidden.map(|_| {
-            gamecraft_render::held::Held::settled(request.aiming)
-                .lying(request.lying)
-                .reloading(request.reload.map(|r| r.done))
-                .down(request.down.map_or(gamecraft_render::hold::Down::UP, |d| {
-                    gamecraft_render::hold::Down {
-                        lowered: d.lowered as f32,
-                        run: d.run as f32,
-                    }
-                }))
-        });
         gpu.renderer.set_held(held);
         let mut camera = match held {
             Some(held) => {
-                let carried = followed.and_then(|id| world.entity(id)).and_then(|entity| {
-                    let slot = request.hands.get(&entity.id).map(|hands| {
-                        gamecraft_render::held::Hands {
-                            active: hands.active,
-                            switching: hands.switching.map(|(from, to, progress)| {
-                                gamecraft_render::held::Switch { from, to, progress }
-                            }),
-                        }
-                        .held()
-                    });
-                    gamecraft_render::held::carried_in(world, entity, slot)
-                });
                 // Aimed through a telescopic sight the lens magnifies the view
                 // (`docs/design/held-weapon.md`, *Magnification*), and the eyepiece is drawn
                 // over the picture when the eye is on its line.
@@ -715,7 +746,7 @@ impl GpuPictures {
         {
             info.insert("settings".into(), json!(settings));
         }
-        Ok(Some(Rendered {
+        let mut rendered = Rendered {
             png,
             info: json!({
                 "renderer": "gpu",
@@ -805,7 +836,11 @@ impl GpuPictures {
                 "exposure": json!(exposure),
                 "problems": Value::from(picture.problems),
             }),
-        }))
+        };
+        if let (Some(held), Some(info)) = (held_info, rendered.info.as_object_mut()) {
+            info.insert("held".into(), held);
+        }
+        Ok(Some(rendered))
     }
 }
 
@@ -1025,6 +1060,28 @@ fn map_frame(map: &MapRequest, world: &World) -> Option<MapFrame> {
             .map(std::sync::Arc::new),
         compass,
     })
+}
+
+/// What a picture says of the held weapon in the first person (`view.render`'s `held`): how
+/// far its muzzle would have gone past its clearance into the solid ahead, and how far the
+/// weapon was drawn back, turned up and, where the ground is under its muzzle, lifted. `None`
+/// when nothing was in its way.
+fn held_answer(held: &Held, ahead: &Ahead) -> Option<Value> {
+    let kept = held.obstruct;
+    if kept.is_none() || !kept.is_finite() {
+        return None;
+    }
+    let mut said = json!({
+        "obstructed_m": if ahead.into_m.is_finite() { ahead.into_m.max(0.0) } else { 0.0 },
+        "drawn_back_m": kept.back_m,
+        "raised_deg": kept.raise_deg,
+    });
+    if kept.lift_m > 0.0
+        && let Some(said) = said.as_object_mut()
+    {
+        said.insert("lifted_m".into(), json!(kept.lift_m));
+    }
+    Some(said)
 }
 
 /// The held view a picture is raised into: the one the first model mounted on the character's

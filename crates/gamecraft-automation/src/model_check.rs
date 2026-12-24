@@ -519,6 +519,7 @@ impl Host {
             natural: None,
             hidden: None,
             aiming: false,
+            playing: false,
             aim_zoom: 1.0,
             reload: None,
             down: None,

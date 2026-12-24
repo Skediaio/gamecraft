@@ -3509,3 +3509,202 @@ fn a_picture_after_an_echo_shows_the_surfaces_the_sound_found() {
     );
     assert!(s.finish());
 }
+
+/// A weapon as a glTF file for the pixel count below: one magenta box 0.9 m long along -Z, its
+/// origin 0.2 m from its rear, with the `muzzle` socket in the middle of its front face and one
+/// for the left hand. No other thing in the scene is magenta.
+fn magenta_gun_glb() -> Vec<u8> {
+    let (min, max) = ([-0.02_f32, 0.05, -0.7], [0.02_f32, 0.11, 0.2]);
+    let corner = |i: usize| {
+        [
+            if i & 1 == 0 { min[0] } else { max[0] },
+            if i & 2 == 0 { min[1] } else { max[1] },
+            if i & 4 == 0 { min[2] } else { max[2] },
+        ]
+    };
+    // Each face by its corners, counter-clockwise from outside, with its normal.
+    let faces: [([usize; 4], [f32; 3]); 6] = [
+        ([4, 5, 7, 6], [0.0, 0.0, 1.0]),
+        ([1, 0, 2, 3], [0.0, 0.0, -1.0]),
+        ([5, 1, 3, 7], [1.0, 0.0, 0.0]),
+        ([0, 4, 6, 2], [-1.0, 0.0, 0.0]),
+        ([6, 7, 3, 2], [0.0, 1.0, 0.0]),
+        ([0, 1, 5, 4], [0.0, -1.0, 0.0]),
+    ];
+    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for (n, (corners, normal)) in faces.iter().enumerate() {
+        for c in corners {
+            positions.extend(corner(*c).iter().flat_map(|v| v.to_le_bytes()));
+            normals.extend(normal.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        let base = (n * 4) as u16;
+        for i in [0, 1, 2, 0, 2, 3] {
+            indices.extend((base + i).to_le_bytes());
+        }
+    }
+    let (p, n, i) = (positions.len(), normals.len(), indices.len());
+    let bin = [positions, normals, indices].concat();
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [{"name": "gun", "mesh": 0},
+                  {"name": "socket_handguard", "translation": [0.0, 0.05, -0.3]},
+                  {"name": "socket_muzzle", "translation": [0.0, 0.08, -0.7]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2,
+                                    "material": 0}]}],
+        "materials": [{"name": "gun", "pbrMetallicRoughness": {
+            "baseColorFactor": [0.9, 0.02, 0.9, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9}}],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": p},
+            {"buffer": 0, "byteOffset": p, "byteLength": n},
+            {"buffer": 0, "byteOffset": p + n, "byteLength": i},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3", "min": min, "max": max},
+            {"bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5123, "count": 36, "type": "SCALAR"},
+        ],
+    });
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+/// Whether a pixel is the magenta of [`magenta_gun_glb`], lit or in shadow.
+fn is_magenta(p: &[u8; 4]) -> bool {
+    let (r, g, b) = (u32::from(p[0]), u32::from(p[1]), u32::from(p[2]));
+    r > 24 && b > 24 && r * 2 > g * 3 && b * 2 > g * 3
+}
+
+/// The size of the pictures of the held weapon at a slab.
+const SLAB_SHOT: (usize, usize) = (640, 360);
+
+/// A picture through the Gunner's eyes, kept as `out/held-slab/<name>.png`: the answer and its
+/// pixels.
+fn at_the_slab(s: &mut Server, dir: &Temp, name: &str) -> (Value, (u32, u32, Vec<u8>)) {
+    let file = format!("{name}.png");
+    let answer = s.ok(
+        "view.render",
+        json!({"width": SLAB_SHOT.0, "height": SLAB_SHOT.1, "path": file,
+               "follow": {"entity": "Gunner", "view": "first_person"}}),
+    );
+    assert_eq!(answer["problems"], json!([]), "{answer}");
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/held-slab");
+    std::fs::create_dir_all(&out).unwrap();
+    let _ = std::fs::copy(dir.path(&file), out.join(&file));
+    let rgba = decode_rgba(&std::fs::read(dir.path(&file)).unwrap());
+    (answer, rgba)
+}
+
+/// While a simulation runs a picture keeps the held weapon out of a solid, as the window does
+/// (`docs/design/held-weapon.md`, *Out of the walls and off the ground*): 0.45 m from a slab
+/// 0.10 m thick the weapon is drawn back and turned up, settled, and `held` says by how much.
+/// That no pixel of it is beyond the slab is counted: the same picture with the slab solid but
+/// not drawn shows no more of the weapon than the one with the slab does. In the open, and
+/// before the simulation starts, the answer says nothing.
+#[test]
+fn a_picture_keeps_the_held_weapon_out_of_a_slab_as_the_window_does() {
+    let Some((dir, mut s)) = dressed_server("held-slab", json!([])) else {
+        return;
+    };
+    std::fs::write(dir.path("downloads/magenta.glb"), magenta_gun_glb()).unwrap();
+    s.ok(
+        "asset.import",
+        json!({"file": "downloads/magenta.glb", "to": "magenta.glb", "license": "CC0-1.0",
+               "author": "GameCraft", "source_url": "https://example.org/", "title": "magenta.glb"}),
+    );
+    let slab = |visible: bool| {
+        json!({"type": "shape", "kind": "box", "size": [3.0, 3.0, 0.1],
+               "color": [0.6, 0.6, 0.55], "visible": visible})
+    };
+    // Its face 0.45 m in front of the Gunner, who looks along -Z.
+    s.ok(
+        "entity.add",
+        json!({"name": "Slab", "at": [0, -0.5], "components": [slab(true)]}),
+    );
+    // Nothing plays: the weapon as it is held, and nothing said.
+    let (still, _) = at_the_slab(&mut s, &dir, "not-playing");
+    assert!(still.get("held").is_none(), "{}", still["held"]);
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 30}));
+    let (kept, _) = at_the_slab(&mut s, &dir, "example-weapon");
+    let number = |held: &Value, key: &str| {
+        held[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("`{key}` in {held}"))
+    };
+    let held = &kept["held"];
+    // The muzzle 0.95 m ahead of the eye: 0.55 m past its clearance of 0.05 m into a face at
+    // 0.45 m; half of that back, the rest raised.
+    let into = number(held, "obstructed_m");
+    assert!((into - 0.55).abs() < 0.03, "{held}");
+    assert!(
+        (number(held, "drawn_back_m") - into / 2.0).abs() < 1e-9,
+        "{held}"
+    );
+    let raised = number(held, "raised_deg");
+    assert!((30.0..80.0).contains(&raised), "{held}");
+    // Aimed against the slab the view leaves the sights, as the window lets the aim go.
+    let hip_fov = kept["camera"]["fov_y_deg"].as_f64().unwrap();
+    s.ok("sim.input", json!({"entity": "Gunner", "aiming": true}));
+    s.ok("sim.step", json!({"ticks": 30}));
+    let (aimed, _) = at_the_slab(&mut s, &dir, "example-weapon-aiming");
+    assert_eq!(aimed["camera"]["fov_y_deg"].as_f64(), Some(hip_fov));
+    for key in ["obstructed_m", "drawn_back_m", "raised_deg"] {
+        let (hip, let_go) = (number(held, key), number(&aimed["held"], key));
+        assert!((hip - let_go).abs() < 0.05, "{key}: {hip} and {let_go}");
+    }
+    s.ok("sim.stop", json!({}));
+
+    // The magenta weapon: how much of it the slab hides. A spare lies behind the Gunner: its
+    // `model` has the file handed to the renderer.
+    s.ok(
+        "entity.add",
+        json!({"name": "Spare", "at": [0, 20], "components": [{"type": "model", "asset": "magenta.glb"}]}),
+    );
+    s.ok(
+        "entity.set_component",
+        json!({"id": "Gunner", "component": {"type": "weapons", "slots": [
+            {"name": "rifle", "launcher": {}, "model": "magenta.glb",
+             "held_socket": "hand_r", "stowed_socket": "back"}]}}),
+    );
+    let mut shown = Vec::new();
+    for (name, visible) in [("slab", true), ("slab-not-drawn", false)] {
+        s.ok(
+            "entity.set_component",
+            json!({"id": "Slab", "component": slab(visible)}),
+        );
+        s.ok("sim.start", json!({}));
+        s.ok("sim.step", json!({"ticks": 30}));
+        let (answer, picture) = at_the_slab(&mut s, &dir, name);
+        s.ok("sim.stop", json!({}));
+        shown.push((answer["held"].clone(), picture));
+    }
+    let magenta: Vec<Vec<bool>> = shown
+        .iter()
+        .map(|(_, (_, _, px))| px.as_chunks::<4>().0.iter().map(is_magenta).collect())
+        .collect();
+    let whole = magenta[1].iter().filter(|m| **m).count();
+    // A pixel on the weapon's outline is blended with what is behind it, the slab in one
+    // picture and the sky in the other: what lies inside the outline is the weapon's alone.
+    let (w, h) = SLAB_SHOT;
+    let inside = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        (y.saturating_sub(1)..=(y + 1).min(h - 1))
+            .all(|y| (x.saturating_sub(1)..=(x + 1).min(w - 1)).all(|x| magenta[1][y * w + x]))
+    };
+    let beyond = (0..w * h).filter(|i| inside(*i) && !magenta[0][*i]).count();
+    println!("the weapon covers {whole} pixels, {beyond} of them beyond the slab's face");
+    assert!(whole > 1500, "the weapon is in the picture: {whole}");
+    assert_eq!(beyond, 0, "of the weapon's {whole} pixels");
+    assert!(shown[0].0["obstructed_m"].as_f64() > Some(0.0));
+    assert_eq!(shown[0].0, shown[1].0, "the same solid, drawn or not");
+
+    // In the open the picture says nothing of it.
+    s.ok("entity.remove", json!({"id": "Slab"}));
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 30}));
+    let (open, _) = at_the_slab(&mut s, &dir, "open");
+    assert!(open.get("held").is_none(), "{}", open["held"]);
+    assert!(s.finish());
+}

@@ -300,8 +300,13 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 .unit("EV"),
             ],
             "{mime: \"image/png\", base64, width, height, shadow: {filter, radius_m} | null, \
-             exposure: stops, ...the renderer's info}, or with path \
-             {path, bytes, width, height, shadow, exposure, ...the renderer's info}",
+             exposure: stops, held?: {obstructed_m, drawn_back_m, raised_deg, lifted_m?} (first \
+             person, while a simulation runs: what keeps the held weapon out of the solid in \
+             front of the eye and off the ground, as in the window: how far its muzzle would go \
+             past its clearance into the solid, how far it is drawn back and turned up, and how \
+             far the ground under its muzzle lifts it; absent when nothing is in its way), \
+             ...the renderer's info}, or with path \
+             {path, bytes, width, height, shadow, exposure, held?, ...the renderer's info}",
             json!({"width": 320, "height": 180, "follow": {"entity": "Scout", "view": "third_person", "distance_m": 8}}),
         ),
         host_spec(
@@ -2168,6 +2173,7 @@ impl Host {
             natural: self.session.current_ground().and_then(|g| g.natural),
             hidden: None,
             aiming: false,
+            playing: self.session.live().is_some(),
             aim_zoom: 1.0,
             focus: 0.0,
             held_view: false,
@@ -2931,6 +2937,7 @@ impl Host {
             hidden,
             plays: self.live_plays(),
             aiming,
+            playing: self.session.live().is_some(),
             aim_zoom,
             reload,
             focus,

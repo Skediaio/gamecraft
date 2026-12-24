@@ -237,6 +237,10 @@ pub const SILENCING_MAX_DB: f64 = 60.0;
 /// weapon on a rest, and no part of a weapon makes either ten times worse.
 pub const MOUNT_FACTOR_MIN: f64 = 0.1;
 pub const MOUNT_FACTOR_MAX: f64 = 10.0;
+/// Largest share a launcher's `rest` leaves of the kick of its shots or of the sway of the aim:
+/// all of it. The smallest is [`MOUNT_FACTOR_MIN`], a tenth, and with what the mounts of the
+/// weapon leave the product stops there too.
+pub const REST_FACTOR_MAX: f64 = 1.0;
 /// Largest loss of one solid to sound (`sound.solid_db`), decibels: a heavy wall.
 pub const SOLID_DB_MAX: f64 = 100.0;
 /// Largest air absorption (`sound.air_db_per_km`), decibels per kilometre.
@@ -1685,6 +1689,10 @@ pub const SWAY_MAX_MRAD: f64 = DISPERSION_MAX_MRAD;
 /// **estimate**: a sprint's heaving breath).
 pub const SWAY_AFTER_RUN: f64 = 2.5;
 pub const SWAY_FADE_S: f64 = 10.0;
+/// What the sway is multiplied by at the walking speed when the `sway` block gives no `moving`
+/// (nothing changes), and the most it may give.
+pub const SWAY_MOVING: f64 = 1.0;
+pub const SWAY_MOVING_MAX: f64 = 10.0;
 /// Largest `character.sway.after_run` and largest `character.sway.fade_s`, seconds.
 pub const SWAY_AFTER_RUN_MAX: f64 = 10.0;
 pub const SWAY_FADE_MAX_S: f64 = 600.0;

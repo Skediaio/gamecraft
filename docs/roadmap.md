@@ -2681,8 +2681,15 @@ Pulled forward in part (2026-11-28, play tests):
   its muzzle stays over the ground; since 2026-12-08 a picture rests it there too (the lie
   share is the simulation's `Posture::lying`, handed to a renderer by `RenderRequest.lying`;
   before, only the window worked it out and a still of a lying character drew its weapon 20 cm
-  under the eye). Open: `view.render` has no solids index, so a picture is not kept out of a
-  wall.
+  under the eye). Since 2026-12-23 `view.render` keeps it out of a wall too while a simulation
+  runs, by the window's own rule, and says so as `held` (the next item).
+- ~~**The held weapon's handling, four requests**~~ (the sandbox game's requests 106 to 109):
+  done 2026-12-23 (`decisions.md` of that date). A picture keeps the held weapon out of a solid
+  as the window does (`design/held-weapon.md`, *A picture*); `character.sway.moving` widens the
+  wander at a walk and `launcher.rest` narrows the kick and the wander while the shooter is
+  still in one of its stances, with `rested` in `sim.state` (`design/ballistics.md`);
+  `component.list` names every field of a launcher and a character, held to the parser by a
+  test. Open: a deliberate deployment of a bipod (`rest.deploy`), with an input and an arc.
 - ~~**The magnified picture of an optic draws the shooter's own front sight**~~ (a game's
   request 101): done 2026-12-08 (`design/held-weapon.md`, *Magnification*;
   `decisions.md`). Since the held model was built, aiming through a 4x prism sight drew the

@@ -132,7 +132,9 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      it took; what its shots leave along; only while it has a launcher to act and any sway: \
      `design/ballistics.md`, *The sway of the sight line*), kick_mrad?: [up, side] (how far the \
      shots of a launcher with `recoil` kicked its aim, positive up and to the left; only while \
-     any is left: `design/ballistics.md`, *Recoil*), lamp_on?: boolean (only while it carries a light), \
+     any is left: `design/ballistics.md`, *Recoil*), rested?: boolean (whether its weapon is \
+     rested, so that its shots kick and its sight line wanders by the shares of its launcher's \
+     `rest`; only while the launcher has one: `design/ballistics.md`, *A rested weapon*), lamp_on?: boolean (only while it carries a light), \
      actions?: {name: value} (the actions a pack declares that are on), weapons?: {active, \
      switching_s?, slots: [{name, rounds}]} (the weapons it carries, `design/held-weapon.md`, \
      *Carried in slots*: the slot in its hands, the switch under way while one is, and the \
@@ -492,6 +494,13 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 {
                     fields.insert("sway_mrad".to_owned(), json!([sway[0], sway[1]]));
                 }
+            }
+            // Whether its weapon is rested, only while its launcher has a rest.
+            if sim.mount_at(id).is_none()
+                && sim.launcher_of(id).is_some_and(|l| l.rest.is_some())
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert("rested".to_owned(), json!(sim.rested(id).is_some()));
             }
             if let Some(kick) = sim.kick(id)
                 && let Value::Object(fields) = &mut listed

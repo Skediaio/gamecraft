@@ -402,6 +402,7 @@ data is the character's, with **estimates** to be matched by a play test:
 | `stand_mrad`, `crouch_mrad`, `prone_mrad` | The amplitude of the wander in each stance, milliradians, 0 to `DISPERSION_MAX_MRAD` | `SWAY_STAND_MRAD` 2, `SWAY_CROUCH_MRAD` 1.2, `SWAY_PRONE_MRAD` 0.5 |
 | `after_run` | What the amplitude comes to at most once a run has gone on long enough, as a factor, 1 to `SWAY_AFTER_RUN_MAX` (10) | `SWAY_AFTER_RUN` 2.5 |
 | `fade_s` | Over how many seconds the run's share builds up while the character runs and wears off once it stops | `SWAY_FADE_S` 10 |
+| `moving` | What the amplitude comes to at the walking speed, as a factor, 1 to `SWAY_MOVING_MAX` (10); below the walk, in the share of the walking speed moved at (since 2026-12-23) | `SWAY_MOVING` 1: a walk sways as standing does |
 
 A character without the block sways by the engine's numbers; a block of zeros is a rifle
 fixed in a rest. Each field is written only when it is not the engine's own.
@@ -416,7 +417,12 @@ dispersion the character's breath leaves ([`Breath::spread`](#hold-breath): 0.4 
 is held, 1.6 once it is spent), times what the load it carries does to its aim
 ([`inventory.md`](inventory.md)), times the run's factor in the share of it the character
 still carries: the share rises by a `fade_s`'s worth a tick while it moves on the ground
-faster than it walks and falls by the same once it stops. Since 2026-12-08 it is also
+faster than it walks and falls by the same once it stops. A block that says `moving` has one
+factor more, `1 + (moving - 1) x share`, where the share is the speed on the ground over the
+walking speed (its load's, 0 to 1: a run counts as a walk here, and `after_run` is on top of
+it), eased from standing to the walk over `sway::MOVING_EASE_S` 0.2 s, twelve ticks, and back,
+so that a step does not jump the line. Off the ground, swimming, on a vault, on a ladder or in
+a seat the share goes to nothing. Since 2026-12-08 it is also
 multiplied by what the mounts of the weapon in its hands leave of it (`sway_scale` on an
 attachment, [`attachments.md`](attachments.md), *What an attachment changes about its
 weapon*): a 0.5 mount halves the wander exactly, and without such a mount, or with one of 1,
@@ -425,7 +431,9 @@ camera is on the narrowed line as the rounds are.
 
 **Nothing of the wander is kept**: the offset follows from the tick, so no state hash moves
 but through the rounds that fly along it; only the run's share is state, and it is hashed only
-while it is not nothing (`HASH_MARK_WIND`), so a world where nobody ran hashes as it did.
+while it is not nothing (`HASH_MARK_WIND`), so a world where nobody ran hashes as it did. The
+walk's share is state too, kept and hashed (`HASH_MARK_WALK_SHARES`) only for a character whose
+block says a `moving` other than 1.
 Every shot, a character's or a behaviour's, leaves along the look turned by the offset of its
 tick and the kick. `query.aim` takes the kick off its answer (`recoil: false`) but never the
 wander: a launcher's zero is solved for the look. `sim.state` says `sway_mrad: [pitch, yaw]`
@@ -473,6 +481,41 @@ world whose launchers declare no `recoil` hashes as before. `sim.state` says it 
 when nothing kicked the aim, for a gun test). The window's camera turns with it, always, since
 it is where the next round goes; the picture's own kick of the held model (2 degrees up, 5 cm
 back; [`held-weapon.md`](held-weapon.md)) stays and is still dropped by reduced motion.
+
+### A rested weapon
+
+A launcher with a `rest` block kicks and sways less while whoever holds it is still in one of
+the block's stances: a machine gun fired prone from its bipod (since 2026-12-23, the sandbox
+game's request 108).
+
+| Field of `launcher.rest` | Meaning | Range |
+|---|---|---|
+| `stances` | The stances it is rested in, any of `stand`, `crouch`, `prone`, each once | 1 to 3 of them, required |
+| `recoil_scale` | The share of the launcher's `recoil` a shot gives at rest | `MOUNT_FACTOR_MIN` 0.1 to `REST_FACTOR_MAX` 1, left out 1 |
+| `sway_scale` | The share of the sway of the sight line that stays at rest | the same |
+
+`{"stances": ["prone"], "recoil_scale": 0.4, "sway_scale": 0.3}` is a bipod under a machine gun
+(an **estimate**, to settle in play). A launcher without the block handles in every stance as it
+did.
+
+- **At rest** (`Sim::rested`) is on foot on the ground, in one of the stances, at no more than
+  `REST_SPEED_MPS` (0.05 m/s) over it: not crawling, swimming, on a vault, on a ladder or in a
+  seat. A gunner serving a ring mount shoots the mount's launcher, whose `rest` is not read: the
+  cradle holds it. It follows from the document and the body, so nothing of it is kept and
+  nothing is hashed but the shots it changes. The stance is the body's own, so a character on
+  its way down is rested from the tick its posture is that stance.
+- **With the weapon's mounts** (`recoil_scale` and `sway_scale` of an attachment,
+  [`attachments.md`](attachments.md)) the shares multiply, and the product stops at a tenth
+  (`Rest::share`): a foregrip of 0.8 on a gun rested at 0.4 leaves 0.32 of the kick, and two
+  shares of 0.2 leave 0.1, not 0.04. Mounts that alone leave less than a tenth keep what they
+  leave: a rest never makes a weapon worse. `attachment_factors` in the state stays what the
+  mounts say.
+- **The state says it**: `sim.state` has `rested`, true or false, for a character whose
+  launcher has a `rest`, and nothing for any other.
+- **Left for later: a deliberate deployment.** The engine does not look for what the weapon
+  stands on, and nothing is pressed: the stance is the whole rule. A bipod set down by an input,
+  on a wall or a sill, with a limited arc, is a field of its own beside `stances` in this block
+  (`deploy`), which the parser refuses today, so a document of now keeps its meaning then.
 
 ### A reload
 

@@ -12,10 +12,11 @@ use crate::limits::{
     DISPERSION_MAX_MRAD, EJECT_SPEED_MAX_MPS, EJECT_SPIN_MAX_RPS, EJECT_SPREAD_MAX_DEG,
     FRAGMENTS_MAX, HEALTH_MAX, INCAPACITATION_BLEED_OUT_MAX_S, INCAPACITATION_DAMAGE_MAX,
     LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX,
-    MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
-    PENETRATION_MAX_MM, PENETRATION_REF_MPS_MAX, PENETRATION_REF_MPS_MIN, PENETRATOR_MAX,
-    PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, RECOIL_MAX_MRAD, SELECT_RULES_MAX,
-    SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MOUNT_FACTOR_MIN,
+    MUZZLE_VELOCITY_MAX_MPS, PENETRATION_MAX_MM, PENETRATION_REF_MPS_MAX, PENETRATION_REF_MPS_MIN,
+    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, RECOIL_MAX_MRAD,
+    REST_FACTOR_MAX, SELECT_RULES_MAX, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M,
+    TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use crate::{Ammo, AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,8 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
-/// The default of [`Launcher::penetrator`]: a plain lead-core ball round.
+/// The default of [`Launcher::penetrator`] (a plain lead-core ball round) and of the shares of
+/// a [`Rest`] (all of it).
 fn one() -> f64 {
     1.0
 }
@@ -319,6 +321,13 @@ pub struct Launcher {
     /// Boxed, as `parts` and `ejects` are, to keep the component small. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recoil: Option<Box<Recoil>>,
+    /// What a rest leaves of the kick and of the sway while whoever holds the weapon is still
+    /// in one of its stances: a bipod or the ground under a machine gun fired prone
+    /// (`docs/design/ballistics.md`, *A rested weapon*). Left out: the weapon handles in every
+    /// stance as it does from the shoulder, as every launcher did before. Written only when
+    /// set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<Box<Rest>>,
     /// Seconds the weapon takes to come up, from lowered (`sim.input`'s `raise_held`) or
     /// from the run's pose, above 0 and at most [`LAUNCHER_TIME_MAX_S`]; nothing fires until
     /// it is up, and a shot asked meanwhile fires once it is (`docs/design/held-weapon.md`,
@@ -657,6 +666,98 @@ impl Recoil {
     }
 }
 
+/// A stance a weapon is rested in ([`Rest::stances`]), by the names `sim.input` gives them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestStance {
+    /// Upright: the weapon on a wall or a sill at the shoulder's height.
+    Stand,
+    /// Knees bent.
+    Crouch,
+    /// On the ground, behind its bipod.
+    Prone,
+}
+
+impl RestStance {
+    /// The name, as a document and a command give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            RestStance::Stand => "stand",
+            RestStance::Crouch => "crouch",
+            RestStance::Prone => "prone",
+        }
+    }
+}
+
+/// The rest of a [`Launcher`] (`docs/design/ballistics.md`, *A rested weapon*): what is left of
+/// the kick of its shots and of the sway of the sight line while the character that holds it is
+/// in one of the stances and does not move. They multiply with what the weapon's mounts leave
+/// ([`Rest::share`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rest {
+    /// The stances the weapon is rested in, 1 to 3, each once.
+    pub stances: Vec<RestStance>,
+    /// The share of the launcher's `recoil` a shot gives at rest, [`MOUNT_FACTOR_MIN`] to
+    /// [`REST_FACTOR_MAX`]. Default 1: all of it.
+    #[serde(default = "one")]
+    pub recoil_scale: f64,
+    /// The share of the sway of the sight line that stays at rest, the same range. Default 1.
+    #[serde(default = "one")]
+    pub sway_scale: f64,
+}
+
+impl Rest {
+    /// What is left of a kick or of the sway of which the mounts leave `mounts` and this rest
+    /// `rest`: their product, no less than [`MOUNT_FACTOR_MIN`] (a tenth is what a weapon on a
+    /// rest keeps) and never more than the mounts leave alone. `mounts` for a rest that is no
+    /// number above 0 (a document is checked, a world built in code is not).
+    pub fn share(mounts: f64, rest: f64) -> f64 {
+        if !(rest.is_finite() && rest > 0.0) {
+            return mounts;
+        }
+        (mounts * rest).max(MOUNT_FACTOR_MIN).min(mounts)
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        let listed = || {
+            self.stances
+                .iter()
+                .map(|stance| stance.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if self.stances.is_empty() {
+            return Err(ctx.invalid(
+                "launcher.rest.stances",
+                "[]",
+                "it must list 1 to 3 of stand, crouch and prone; leave `rest` out for a weapon \
+                 that is never rested",
+            ));
+        }
+        for (at, stance) in self.stances.iter().enumerate() {
+            if self
+                .stances
+                .get(..at)
+                .is_some_and(|before| before.contains(stance))
+            {
+                return Err(ctx.invalid(
+                    "launcher.rest.stances",
+                    listed(),
+                    format!("`{}` is listed twice", stance.name()),
+                ));
+            }
+        }
+        for (field, value) in [
+            ("launcher.rest.recoil_scale", self.recoil_scale),
+            ("launcher.rest.sway_scale", self.sway_scale),
+        ] {
+            ctx.range(field, value, MOUNT_FACTOR_MIN, REST_FACTOR_MAX, "")?;
+        }
+        Ok(())
+    }
+}
+
 impl Launcher {
     /// The sound pressure level at 1 m of a shot of a launcher that says none: a rifle of
     /// about 5.56 to 7.62 mm (`docs/design/sound.md`).
@@ -704,6 +805,7 @@ impl Default for Launcher {
             chamber: false,
             reload_empty_s: None,
             recoil: None,
+            rest: None,
             start_mode: None,
             raise_s: None,
             barrel_m: None,
@@ -869,6 +971,9 @@ impl Launcher {
         }
         if let Some(recoil) = &self.recoil {
             recoil.validate(ctx)?;
+        }
+        if let Some(rest) = &self.rest {
+            rest.validate(ctx)?;
         }
         if let Some(seconds) = self.raise_s {
             ctx.positive("launcher.raise_s", seconds, " seconds")?;
