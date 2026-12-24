@@ -2671,6 +2671,29 @@ impl Sim {
     /// round ([`Self::top_round`]; with the top round itself while the magazine is empty). A
     /// world without loose parts or top rounds has none.
     pub fn out_nodes(&self) -> BTreeMap<EntityId, Vec<String>> {
+        self.out_nodes_among(self.armed.iter().filter_map(|id| self.world.entity(*id)))
+    }
+
+    /// [`Sim::out_nodes`] asked of every entity of the world by a walk over it, as it was
+    /// asked before the simulation kept [`Sim::armed`]: the answer the kept list must give,
+    /// for the tests that hold the two equal after every way the world changes.
+    pub fn out_nodes_by_a_walk(&self) -> BTreeMap<EntityId, Vec<String>> {
+        self.out_nodes_among(self.world.entities())
+    }
+
+    /// The entities of the running world a launcher can act for and that wear a model, in id
+    /// order: a launcher, a carrier of `weapons` or a character, each with a `model`. Kept
+    /// level with the world at every take-over; the same entities in the same order as a
+    /// walk over the world for those components gives (AGENTS.md rule 18).
+    pub fn armed(&self) -> &[EntityId] {
+        &self.armed
+    }
+
+    /// [`Sim::out_nodes`] with the top rounds asked of `entities`.
+    fn out_nodes_among<'a>(
+        &'a self,
+        entities: impl Iterator<Item = &'a Entity>,
+    ) -> BTreeMap<EntityId, Vec<String>> {
         let mut out: BTreeMap<EntityId, Vec<String>> = BTreeMap::new();
         for part in self.loose.parts() {
             let ejects = self
@@ -2720,7 +2743,7 @@ impl Sim {
         // others go out; an empty magazine takes every variant and the top round itself out.
         // Asked of the entities a launcher can act for and that wear a model (`Sim::armed`
         // lists them): no other has a magazine, or a model to show its top round on.
-        for entity in self.armed.iter().filter_map(|id| self.world.entity(*id)) {
+        for entity in entities {
             let Some(magazine) = self.magazine_of(entity.id) else {
                 continue;
             };
