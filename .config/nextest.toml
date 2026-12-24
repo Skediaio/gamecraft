@@ -82,6 +82,7 @@ binary_id(=gamecraft-render::loading_screen) |
 binary_id(=gamecraft-render::body_shapes) |
 binary_id(=gamecraft-render::body_models) |
 binary_id(=gamecraft-render::moving_models_bench) |
+binary_id(=gamecraft-render::char_move) |
 binary_id(=gamecraft-render::body_rest) |
 binary_id(=gamecraft-render::ssao) |
 binary_id(=gamecraft-render::skinned_poses) |
