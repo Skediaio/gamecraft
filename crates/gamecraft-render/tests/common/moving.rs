@@ -141,6 +141,16 @@ pub fn cubes_glb(nodes: &[Node], colours: &[[f64; 3]]) -> Vec<u8> {
 /// The car: a grey body, the ring (blue) at the trunnion with the cradle (red barrel, grey
 /// breech) under it, and each wheel's `wheel_<i>` (red) and `hub_<i>` (blue).
 pub fn car_glb() -> Vec<u8> {
+    car(false)
+}
+
+/// The same car with a rim (`rim_<i>`, blue) under each wheel's node, on its outer face: a
+/// part the simulation never names, which goes with the wheel over it.
+pub fn car_with_rims_glb() -> Vec<u8> {
+    car(true)
+}
+
+fn car(rims: bool) -> Vec<u8> {
     let mut nodes = vec![
         Node::cube("body", [0.0, BODY[1] / 2.0, 0.0], BODY, 0),
         Node::empty("ring", TRUNNION, vec![2, 3]),
@@ -159,9 +169,23 @@ pub fn car_glb() -> Vec<u8> {
                 [0.4, 2.0 * RADIUS, 2.0 * RADIUS],
                 1,
             )
-            .over(vec![wheel + 1]),
+            .over(if rims {
+                vec![wheel + 1, wheel + 2]
+            } else {
+                vec![wheel + 1]
+            }),
         );
         nodes.push(Node::cube(&format!("hub_{index}"), centre, [0.12; 3], 2));
+        if rims {
+            // In the wheel's own scale: proud of its outer face, off its middle, so that a
+            // turn of the wheel shows.
+            nodes.push(Node::cube(
+                &format!("rim_{index}"),
+                [0.6 * x.signum(), 0.15, 0.0],
+                [0.3, 0.5, 0.3],
+                2,
+            ));
+        }
     }
     cubes_glb(
         &nodes,
@@ -192,12 +216,22 @@ pub fn badge_png() -> Vec<u8> {
 
 /// Hands a renderer every file of the yard.
 pub fn provide(r: &mut WorldRenderer) {
+    provide_early(r);
+    provide_late(r);
+}
+
+/// The files of [`provide`] but the rack on the car's socket and the crate's model.
+pub fn provide_early(r: &mut WorldRenderer) {
     r.provide_asset(CAR, car_glb());
-    r.provide_asset(RACK, block_glb([1.2, 0.3, 0.8], [0.1, 0.45, 0.12]));
-    r.provide_asset(CRATE, block_glb([1.0, 1.0, 1.0], [0.55, 0.4, 0.2]));
     r.provide_asset(LID, block_glb([1.1, 0.12, 1.1], [0.8, 0.75, 0.2]));
     r.provide_asset(HOUSE, block_glb([6.0, 5.0, 6.0], [0.7, 0.68, 0.62]));
     r.provide_asset(BADGE, badge_png());
+}
+
+/// The rack on the car's socket and the crate's model: the rest of [`provide`].
+pub fn provide_late(r: &mut WorldRenderer) {
+    r.provide_asset(RACK, block_glb([1.2, 0.3, 0.8], [0.1, 0.45, 0.12]));
+    r.provide_asset(CRATE, block_glb([1.0, 1.0, 1.0], [0.55, 0.4, 0.2]));
 }
 
 /// Who is who in the yard.

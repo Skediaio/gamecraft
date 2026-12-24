@@ -127,11 +127,26 @@ fn same_as_a_whole_build(
     camera: Camera,
     name: &str,
 ) -> Picture {
-    assert_eq!(r.sync(world, field), Vec::<String>::new());
+    let (moved, problems) = as_a_whole_build(r, whole, world, field, camera, name);
+    assert_eq!(problems, Vec::<String>::new(), "{name}");
+    moved
+}
+
+/// [`same_as_a_whole_build`] for a world of which a file may not have come yet: with the
+/// picture, what the syncs said is wrong, which is the same for both.
+fn as_a_whole_build(
+    r: &mut WorldRenderer,
+    whole: &mut WorldRenderer,
+    world: &World,
+    field: Option<&HeightField>,
+    camera: Camera,
+    name: &str,
+) -> (Picture, Vec<String>) {
+    let problems = r.sync(world, field);
     let moved = picture(r, camera);
     whole.release_world();
     let builds = whole.rebuild_count();
-    assert_eq!(whole.sync(world, field), Vec::<String>::new());
+    assert_eq!(whole.sync(world, field), problems, "{name}");
     assert_eq!(
         whole.rebuild_count(),
         builds + 1,
@@ -147,7 +162,7 @@ fn same_as_a_whole_build(
         0,
         "{name}: the moved bodies draw as a whole build of the same document draws"
     );
-    moved
+    (moved, problems)
 }
 
 /// A town for the count: `n` houses in a grid round the yard, 12 m apart.
@@ -455,4 +470,103 @@ fn a_frame_in_which_bodies_with_models_moved_is_the_picture_of_a_whole_build() {
         "streamed: no part was built, no item made, nothing uploaded"
     );
     assert!(differing(&streamed_rest, &streamed_moved) > 400);
+}
+
+/// What hangs under a wheel's node without a name the simulation knows (a rim) goes with the
+/// wheel, and the wheel with the body, without a build.
+#[test]
+fn a_part_under_a_wheel_follows_a_moving_body() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut world = moving::earth(512.0, 8.0);
+    let yard = moving::yard(&mut world, [0.0, 0.0]);
+    let ground = world.build_ground().unwrap().unwrap();
+    let field = Some(&*ground.field);
+    let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    let mut whole = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    let mut bare = WorldRenderer::new_for_stills(device, queue);
+    for renderer in [&mut r, &mut whole, &mut bare] {
+        moving::provide(renderer);
+    }
+    for renderer in [&mut r, &mut whole] {
+        renderer.provide_asset(moving::CAR, moving::car_with_rims_glb());
+    }
+    let camera = near([0.0, 0.0]);
+    same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "rims-rest");
+    let before = held(&r);
+    let mut last: Option<Picture> = None;
+    for (name, at, yaw, rolled) in [
+        ("rims-driven", [-1.0, -1.5], 20.0, 40.0),
+        ("rims-on", [-2.0, -2.5], 35.0, 130.0),
+    ] {
+        moving::drive(&mut world, &yard, at, yaw, 0.0);
+        for renderer in [&mut r, &mut whole, &mut bare] {
+            renderer.set_wheels(moving::wheels(&yard, rolled, 15.0));
+        }
+        let moved = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, name);
+        assert_eq!(held(&r), before, "{name}: nothing was built for the move");
+        // The rims are in the picture: a car without them is another one.
+        assert_eq!(bare.sync(&world, field), Vec::<String>::new());
+        let without = picture(&mut bare, camera);
+        assert!(
+            differing(&moved, &without) > 30,
+            "{name}: the rims are drawn on the car where it is now: {}",
+            differing(&moved, &without)
+        );
+        if let Some(last) = &last {
+            assert!(differing(last, &moved) > 200, "{name}: the car moved");
+        }
+        last = Some(moved);
+    }
+}
+
+/// A model that comes while its body moves: the box that stands in for it follows, the
+/// arrival builds once, and from then on the model follows as one that was there at first.
+#[test]
+fn a_model_that_arrives_late_follows_a_moving_body() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut world = moving::earth(512.0, 8.0);
+    let yard = moving::yard(&mut world, [0.0, 0.0]);
+    let ground = world.build_ground().unwrap().unwrap();
+    let field = Some(&*ground.field);
+    let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    let mut whole = WorldRenderer::new_for_stills(device, queue);
+    for renderer in [&mut r, &mut whole] {
+        moving::provide_early(renderer);
+    }
+    let camera = near([0.0, 0.0]);
+    let (_, problems) = as_a_whole_build(&mut r, &mut whole, &world, field, camera, "late-missing");
+    assert!(!problems.is_empty(), "two files have not come");
+    let missing = held(&r);
+    moving::drive(&mut world, &yard, [-1.0, -1.5], 20.0, 0.0);
+    moving::push(&mut world, &yard, [4.0, -2.0], 30.0);
+    let (stand_ins, _) =
+        as_a_whole_build(&mut r, &mut whole, &world, field, camera, "late-stand-ins");
+    assert_eq!(held(&r), missing, "the boxes that stand in follow unbuilt");
+
+    // The files come in a frame in which the bodies move on.
+    for renderer in [&mut r, &mut whole] {
+        moving::provide_late(renderer);
+    }
+    moving::drive(&mut world, &yard, [-1.5, -2.0], 28.0, 0.0);
+    moving::push(&mut world, &yard, [3.8, -1.6], 45.0);
+    let came = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "late-came");
+    assert!(differing(&stand_ins, &came) > 200);
+    let after = held(&r);
+    assert_eq!(after.0, missing.0 + 1, "the arrival builds the scene once");
+
+    moving::drive(&mut world, &yard, [-2.0, -2.5], 35.0, 0.0);
+    moving::push(&mut world, &yard, [3.5, -1.0], 60.0);
+    let placed = r.model_moves();
+    let on = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "late-moved");
+    assert_eq!(held(&r), after, "nothing was built for the move");
+    assert_eq!(
+        r.model_moves() - placed,
+        4,
+        "the car, its late rack, the late crate and its lid"
+    );
+    assert!(differing(&came, &on) > 200);
 }
