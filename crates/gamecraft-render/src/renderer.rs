@@ -75,6 +75,7 @@ use web_time::Instant;
 
 pub(crate) mod far_cache;
 mod ground;
+mod move_models;
 pub(crate) mod plant_files;
 pub(crate) mod prepare;
 mod stream_parts;
@@ -383,6 +384,14 @@ struct Built {
     /// The heaps of the loads of soil this build draws ([`Scene::loads`]): one on a body the
     /// simulation moves is placed again at every sync ([`WorldRenderer::move_shapes`]).
     loads: Vec<Heap>,
+    /// The magenta boxes that stand in for the models of entities that are no characters and
+    /// whose file cannot be drawn ([`Scene::models`]), one item: one on a body the simulation
+    /// moves follows it ([`WorldRenderer::move_models`]).
+    stand_ins: Option<move_models::StandIns>,
+    /// Where the models of the entities the simulation moves are among the rows
+    /// ([`Built::models`]) and the stand-ins: made at the first sync after a build
+    /// ([`WorldRenderer::move_models`]), gone with the rows.
+    followers: Option<move_models::Followers>,
 }
 
 /// What one item of the prisms draws ([`Built::prisms`]): its mesh, and the entities merged
@@ -461,8 +470,8 @@ struct GlowItem {
 /// One glow of an item: placed again at every sync while its entity walks.
 struct PlacedGlow {
     id: EntityId,
-    /// The entity is a character that walks (no shape or plant with it): it moves without a
-    /// rebuild, and so does its glow.
+    /// The entity is a character that walks (no shape or plant with it) or what the
+    /// simulation moves ([`rolls`]): it moves without a rebuild, and so does its glow.
     walks: bool,
 }
 
@@ -471,8 +480,8 @@ struct PlacedGlow {
 struct PlacedDecal {
     id: EntityId,
     placed: decals::Placed,
-    /// The entity is a character that walks (no shape or plant with it): it moves without a
-    /// rebuild, and so does its decal.
+    /// The entity is a character that walks (no shape or plant with it) or what the
+    /// simulation moves ([`rolls`]): it moves without a rebuild, and so does its decal.
     walks: bool,
 }
 
@@ -544,25 +553,26 @@ pub(crate) fn moved_by_the_simulation(world: &World) -> BTreeSet<EntityId> {
     moved
 }
 
-/// Whether `e` is moved by the simulation ([`moved_by_the_simulation`]) and draws nothing in
-/// its own place but a shape with a unit mesh (a box, a sphere or a cylinder): the item's
-/// instance follows it between builds ([`WorldRenderer::move_shapes`]), so where it stands is
-/// not of the scene's key and it takes no part in a cell's far level ([`HlodPlan::of`]), as a
-/// character does not. Anything else it draws (a model, a prism, a plant, a decal) is built
-/// where it stood, so it is built again when it moves, as before.
+/// Whether what `e` draws in its own place follows it between builds: it is moved by the
+/// simulation ([`moved_by_the_simulation`]) and draws a shape with a unit mesh (a box, a sphere
+/// or a cylinder: [`WorldRenderer::move_shapes`]), a model with what is mounted on it
+/// ([`WorldRenderer::move_models`]), the wheels of a vehicle
+/// ([`WorldRenderer::place_wheels`]), a decal, a glow or a sprite ([`WorldRenderer::move_decals`],
+/// [`WorldRenderer::move_glows`], [`WorldRenderer::move_sprites`]), and nothing that is built
+/// where it stands. Where it stands is then not of the scene's key and it takes no part in a
+/// cell's far level ([`HlodPlan::of`]), as a character does not: a body that came to rest is
+/// in no merged cell either, so it does not go into one and out again. A character follows by
+/// its own way ([`walks`]); a prism, a plant, a road, a water, a cable and a tile map are built
+/// where the entity stood, so an entity with one of them is built again when it moves.
 pub(crate) fn rolls(e: &Entity, moved: &BTreeSet<EntityId>) -> bool {
     moved.contains(&e.id)
-        && e.visible_shape()
-            .is_some_and(|s| s.kind != ShapeKind::Prism)
+        && draws(e)
         && e.character().is_none()
-        && e.model().is_none()
+        && e.visible_shape().is_none_or(|s| s.kind != ShapeKind::Prism)
         && e.standing_plant().is_none()
         && e.road().is_none()
         && e.water().is_none()
         && e.cable().is_none()
-        && e.decal().is_none()
-        && e.visible_glow().is_none()
-        && e.sprite().is_none()
         && e.tile_map().is_none()
 }
 
@@ -1884,6 +1894,10 @@ struct ModelItem {
     /// The items the row draws with when it is a static row (empty for the row that only
     /// counts a character group, whose items are the group's).
     items: Vec<RowItem>,
+    /// Where the model of each instance of a static row sits on its entity, as `ids` orders
+    /// them: what places it again when the simulation moves the entity
+    /// ([`WorldRenderer::move_models`]). Empty for the row of a character group.
+    mounts: Vec<Mount>,
     /// The item's instances, as last handed to the renderer.
     instances: Vec<Mat4>,
     /// Triangles each level submits per instance, finest first (the moving parts' included).
@@ -3205,6 +3219,9 @@ pub struct WorldRenderer {
     sea_level: Option<f64>,
     /// How many times the scene's geometry was built.
     rebuilds: u64,
+    /// How many instances of models followed the bodies the simulation moves, placed again
+    /// between builds ([`WorldRenderer::move_models`]).
+    model_moves: u64,
     units: Option<UnitMeshes>,
     /// The unit wheel ([`mesh::wheel`]) on the GPU, when it could be uploaded: without it the
     /// wheels of a vehicle that have no node of their own are not drawn.
@@ -4110,6 +4127,7 @@ impl WorldRenderer {
             ground: None,
             sea_level: None,
             rebuilds: 0,
+            model_moves: 0,
             quality: Quality::Low,
             shadow_filter: None,
             ambient_occlusion: None,
@@ -4594,6 +4612,7 @@ impl WorldRenderer {
             self.refresh_tiles(world, changed);
         }
         self.move_shapes(source);
+        self.move_models(source, changed);
         self.move_decals(world);
         self.move_glows(world);
         self.move_sprites(world);
@@ -6907,16 +6926,21 @@ impl WorldRenderer {
         if self.built.shapes.iter().all(|group| group.ids.is_empty()) {
             return;
         }
-        let moved = moved_by_the_simulation(world);
-        if moved.is_empty() {
-            return;
-        }
+        // Who the simulation moves is looked up once a build, not once a sync
+        // ([`move_models::Followers`]).
+        self.index_followers(world);
         let Self {
             renderer,
             built,
             instance_lists,
             ..
         } = self;
+        let Some(moved) = built.followers.as_ref().map(move_models::Followers::moved) else {
+            return;
+        };
+        if moved.is_empty() {
+            return;
+        }
         for group in &mut built.shapes {
             let ShapeGroup {
                 item,
@@ -12526,6 +12550,8 @@ fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.decals.clear();
     built.marking_items = 0;
     built.loads.clear();
+    built.stand_ins = None;
+    built.followers = None;
     built.glows.clear();
     built.sprites.clear();
     built.sprite_list.clear();
@@ -14458,6 +14484,7 @@ impl Scene<'_> {
             }
         }
         let mut missing: Vec<Mat4> = Vec::new();
+        let mut missing_of: Vec<(EntityId, Mount)> = Vec::new();
         let mut missing_characters: Vec<Source<'_>> = Vec::new();
         for (asset, entities) in by_asset {
             let Some(Ok(m)) = resident.get(&asset) else {
@@ -14490,17 +14517,12 @@ impl Scene<'_> {
                     }
                     // A small magenta box where the model would stand: at the entity, or on
                     // its socket, where the engine places the attachment.
-                    let stand_in = if s.mount.is_own() {
-                        let size = MISSING_MODEL_SIZE_M * model.scale;
-                        placement_of(e, e.scale.times([size; 3]))
-                    } else {
-                        let Some(at) = static_pose(world, e, model, &s.mount, &BTreeMap::new())
-                        else {
-                            continue;
-                        };
-                        at * Mat4::from_scale(Vec3::splat(MISSING_MODEL_SIZE_M as f32))
+                    let Some(stand_in) = move_models::stand_in_pose(world, e, model, &s.mount)
+                    else {
+                        continue;
                     };
                     missing.push(stand_in);
+                    missing_of.push((e.id, s.mount.clone()));
                 }
                 continue;
             };
@@ -14797,6 +14819,7 @@ impl Scene<'_> {
                     );
                     if let Some(row) = self.built.models.get_mut(before) {
                         row.items = items;
+                        row.mounts = statics.iter().map(|s| s.mount.clone()).collect();
                     }
                 }
                 if !characters.is_empty() {
@@ -14900,7 +14923,12 @@ impl Scene<'_> {
         let Some(units) = units else { return };
         if !missing.is_empty() {
             let material = self.color(MISSING_MODEL_COLOR);
-            self.add_item(&[(units.cube, material)], &missing);
+            let item = self.add_item(&[(units.cube, material)], &missing);
+            self.built.stand_ins = Some(move_models::StandIns {
+                item,
+                of: missing_of,
+                instances: missing,
+            });
         }
         if !missing_characters.is_empty() {
             let material = self.color(MISSING_MODEL_COLOR);
@@ -15035,6 +15063,7 @@ impl Scene<'_> {
             own_until_m,
             ids: ids.to_vec(),
             items: Vec::new(),
+            mounts: Vec::new(),
             instances,
             triangles: levels.iter().map(|l| l.triangles).collect(),
             covered: covered.to_vec(),
@@ -15351,6 +15380,8 @@ impl Scene<'_> {
     ) {
         let mut groups: BTreeMap<DecalKey, (Vec<PlacedDecal>, f64)> = BTreeMap::new();
         let mut shown_by: BTreeMap<&str, usize> = BTreeMap::new();
+        // The bodies the simulation moves, looked up when the first decal is met.
+        let mut moved: Option<BTreeSet<EntityId>> = None;
         for e in world.entities() {
             let Some(d) = e.decal() else { continue };
             match decals::place(e, d) {
@@ -15359,10 +15390,11 @@ impl Scene<'_> {
                     let drawn = decals::draw_distance_m(placed.width_m, placed.height_m);
                     let (list, until) = groups.entry(DecalKey::of(d)).or_default();
                     *until = until.max(drawn);
+                    let moved = moved.get_or_insert_with(|| moved_by_the_simulation(world));
                     list.push(PlacedDecal {
                         id: e.id,
                         placed,
-                        walks: walks(e),
+                        walks: walks(e) || rolls(e, moved),
                     });
                 }
                 None => self.problems.push(format!(
@@ -15559,6 +15591,8 @@ impl Scene<'_> {
     /// drawn as the plain glow, and one problem line says so.
     fn glows(&mut self, world: &World, rooms: &mut RoomAtlases) {
         let mut groups: BTreeMap<glow::Key, GlowGroup> = BTreeMap::new();
+        // The bodies the simulation moves, looked up when the first glow is met.
+        let mut moved: Option<BTreeSet<EntityId>> = None;
         for e in world.entities() {
             let Some(g) = e.visible_glow() else { continue };
             match glow::matrix(e, g) {
@@ -15569,10 +15603,11 @@ impl Scene<'_> {
                         placed: Vec::new(),
                     });
                     group.names.push(format!("{} (\"{}\")", e.id, e.name));
+                    let moved = moved.get_or_insert_with(|| moved_by_the_simulation(world));
                     group.placed.push((
                         PlacedGlow {
                             id: e.id,
-                            walks: walks(e),
+                            walks: walks(e) || rolls(e, moved),
                         },
                         at,
                     ));
@@ -15855,7 +15890,9 @@ mod tests {
         assert!(!moved.contains(&chimney), "a child of what stands still");
         assert_eq!(moved.len(), 3);
         // The body's own shape rolls; a child without a shape draws nothing in its own
-        // place; a body with a model beside its shape is built where it stands, as before.
+        // place; a body with a model beside its shape rolls too, since 2026-12-23 (its rows
+        // follow it: `renderer/move_models.rs`); with a plant beside it, it is built where it
+        // stands, as before.
         assert!(rolls(world.entity(crate_).unwrap(), &moved));
         assert!(!rolls(world.entity(lid).unwrap(), &moved));
         assert!(!rolls(world.entity(wall).unwrap(), &moved));
@@ -15868,9 +15905,24 @@ mod tests {
                 Component::Body(gamecraft_world::Body::of_mass(10.0)),
             ],
         );
+        let potted = add(
+            &mut world,
+            "Potted",
+            vec![
+                Component::Model(gamecraft_world::Model::of("pot.glb")),
+                Component::Body(gamecraft_world::Body::of_mass(10.0)),
+            ],
+        );
+        // Put there as it is: what the world would say of a plant on a body is not the point.
+        let plant: Component =
+            serde_json::from_value(serde_json::json!({"type": "plant", "species": "oak"})).unwrap();
+        world.entity_mut(potted).unwrap().components.push(plant);
         let moved = moved_by_the_simulation(&world);
         assert!(moved.contains(&statue));
-        assert!(!rolls(world.entity(statue).unwrap(), &moved));
+        assert!(rolls(world.entity(statue).unwrap(), &moved));
+        assert!(moved.contains(&potted));
+        assert!(world.entity(potted).unwrap().standing_plant().is_some());
+        assert!(!rolls(world.entity(potted).unwrap(), &moved));
     }
 
     /// Spoilbank's site: flat ground 400 m across at 2 m cells, with a road along x through
