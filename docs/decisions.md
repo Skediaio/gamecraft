@@ -8,6 +8,15 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: The viewer's own body goes with the eye while its stance changes; nobody else's does
+
+In the first person the eye was inside the own body for up to half a second of a change of
+stance: the eye follows the posture, a clip stands at its own stance's height until the
+posture is half way. The body is moved, not hidden: a player who looks down keeps his legs.
+Only the viewer's own is, since for everybody else the clips' own feet and height are what looks
+right, and no picture of another body changes (`docs/design/held-weapon.md`, *The body in the
+first person*).
+
 ### 2026-12-24: A moved instance costs one instance
 
 *The models of bodies follow them* (2026-12-23, below) left a driving frame without a build but

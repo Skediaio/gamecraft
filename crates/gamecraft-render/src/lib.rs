@@ -94,6 +94,7 @@ mod debug_draw;
 pub mod decals;
 pub mod downpose;
 pub mod effects;
+pub mod eye_follow;
 pub mod foot_ik;
 pub mod gait;
 pub mod getup;
