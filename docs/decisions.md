@@ -13182,6 +13182,79 @@ Why: rule 18 (the work is counted), rule 2 (derived data, handed over and thrown
 will, never in the text), rule 3 (no hash moves), rule 16 (a mechanism of the engine, found by
 a game).
 
+### 2026-12-24: A take-over costs what the command changed: no walk, no text read for the hash
+
+- **A World command on a large running world still cost the world.** The take-over was
+  already kept to the entities a change touched (`Sim::takeover_reads`), yet a variable set
+  on a town of 13 900 entities took 26 to 49 ms, and the start of a run whose trigger sends
+  60 commands froze for seconds. Measured apart before anything was changed (a probe of the
+  take-over's sections, in a release build): of 32 ms, 20 ms was the static hash (its whole
+  text put together again and read for the hash), 6.3 ms a comparison of every collision
+  triangle of the packs, 1.6 ms a walk for the convex parts, 1.4 ms two walks for the bodies
+  that ask for contact events, 1.3 ms a walk for the runoff's sources and 1.2 ms the check
+  of the change, most of it the prefabs. Everything else together was under 0.3 ms.
+- **The static hash is taken when it is asked for.** It is FNV-1a over the whole text, one
+  byte after the other, and the text's length comes first, so no change can be brought into
+  it: it is read whole or not at all. A take-over now marks it stale and
+  `Sim::state_hash` takes it once (`Still::hash`). Sixty commands between two hashes read
+  the text once. The value is the one it was, to the bit: the text and the assets it is
+  taken of are kept as they were when the world was taken over.
+- **The text is kept in its pieces** (`gamecraft_world::Text`): what comes before the
+  entities (the prefabs apart), a piece an entity, what comes after. The pieces are in runs of 64 a copy shares,
+  so a copy of a simulation costs a reference count a run and a change copies one run; the
+  text in one string is put together only for who asks (`Text::as_str`; the hash reads the
+  pieces in order, `Text::for_each_chunk`). What comes after the entities (variables,
+  triggers, materials) is written with every update; what comes before them (the terrain,
+  the environment, the prefabs) only when any of it may differ, asked so that it cannot say
+  "the same" wrongly: the world with its entities, what the host measured and every field
+  known to be written after the entities taken from the world before must be that world
+  (`World::same_head`). A field added later counts as written before the entities until it
+  is listed.
+- **Which entities read which asset for the hash** (`still.rs`, `Assets`) is one piece the
+  copies of a simulation share; an entity without a model leaves it alone.
+- **The spatial index asks whether the measured pieces are the same pieces**
+  (`Measured::same`) where it compared the maps behind them value by value: 36 MB of
+  triangles with every take-over, which the counter of 2026-12-23 could not see (it counts
+  the comparisons of the pieces, and this one went around them).
+- **The walks are gone from a listed take-over.** The convex parts are looked for among the
+  entities that differ from the world of the take-over before (the change's, and what the
+  ticks changed, made or took away since); so are the runoff's sources; the bodies that ask
+  for contact events are looked for only while something is remembered to touch (there is
+  nothing to forget otherwise). The check of a change does not read the prefabs again when
+  they are the list the world before had.
+- **A window reads the prefabs for their assets when a prefab or a sheet changed**
+  (`Host::wanted_assets`), not with every frame: with both as at the last hand-over every
+  asset they name was looked at then.
+- **Equal to the whole take-over, to the bit** (`take_over.rs`,
+  `a_run_of_commands_of_every_kind_is_taken_over_as_the_whole_one`): a variable, a trigger
+  added, switched and removed, an entity added, moved, set and removed, a model that
+  collides as its triangles, the triangles handed over again, a prefab changed, the terrain
+  edited and an earlier world taken over again, each taken over as the change it is by one
+  simulation and whole by another, the same state and hash after each and after the ticks
+  that follow; and the same run with the hash asked for at its end only.
+- **Counted** (`gamecraft_world::entity_walks`, `text_bytes_written`,
+  `gamecraft_sim::static_bytes_hashed`; `a_command_on_a_large_world_walks_no_entity_and_hashes_no_text`):
+  on a world of 4 001 entities a variable set, a trigger switched and an entity moved
+  walked the entities four times each, wrote 1.86 MB of text and read 1.86 MB for the hash;
+  each now walks none, reads none and writes under 4 kB, and the hash asked for afterwards
+  reads the text once. On the town of 13 900 entities, in a release build on a busy
+  machine: a take-over of one variable set 37.6 ms to 0.75 ms, of one entity moved 37.7 ms
+  to 1.3 ms; a start whose trigger sends 60 commands 2.7 s to 0.41 s; with 200 models that
+  collide as their triangles a take-over 113 ms to 1.2 ms (the hash, when asked, 85 ms).
+- **Open.** The hash still reads the whole text and the triangles of every model that
+  collides as its triangles when it is asked for: a journal that hashes after every entry
+  (the default; a window hashes at checkpoints) pays it with every command, 6.5 MB on the
+  town. A changed entity that is an instance with children from its prefab still walks the
+  entities for them (`Text::update`). A world in which a body asks for contact events and
+  something touches is still walked twice for the askers. After a World command the
+  session looks through the entities once for the characters that are told to walk
+  (`walk::sync_walks`). A change to a prefab cannot be listed and is taken over whole. A
+  window still asks the catalogs (HUD, loading screens, menus, the inventory's layout and
+  the prefabs' icons) for their images with every frame.
+
+Why: rule 18 (the work is counted), rule 3 (no hash moves; the equivalence is the test),
+rule 6 (a running world takes the same commands, and a game master sends many).
+
 ### 2026-12-22: What a simulation derives from the world is shared by its copies
 
 - **Every copy of a simulation copied every list it derives.** A copy is made often: a peer
