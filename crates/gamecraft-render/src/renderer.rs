@@ -4803,6 +4803,10 @@ impl WorldRenderer {
             Some(changed) => key.matches_changed(world, heights, self.assets_revision, changed),
             None => key.matches(world, heights, self.assets_revision),
         });
+        // What this sync builds: nothing yet, and nothing in a sync that finds no change (the
+        // last build's time stood here until the next build, in every frame between).
+        self.timings.build_ms = 0.0;
+        self.timings.plants_ms = 0.0;
         if unchanged {
             self.move_characters(world);
             self.move_cables(world);
@@ -4839,8 +4843,6 @@ impl WorldRenderer {
                     .is_none_or(|list| Self::standing_changed(source, before, list));
             // What the build took, apart from the looking over that found it due.
             let build_clock = Instant::now();
-            self.timings.build_ms = 0.0;
-            self.timings.plants_ms = 0.0;
             // A change of the moved ground alone redraws the chunks it touched, where they
             // stand (`renderer/ground.rs`); any other change builds the scene as before.
             let ground = scene_inputs

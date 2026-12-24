@@ -943,7 +943,12 @@ impl GameView {
         }
         let rest_ms = ms_since(clock);
         self.timings = (scene_ms, rest_ms);
-        self.profile.stages().frame = rest_ms;
+        // The stages are parts of the frame, one after the other. The rest ran on while the
+        // scene was posed and its commands recorded, which are stages of their own; and what
+        // the frame handed the renderer before the sync belongs with the world as shown.
+        let stages = self.profile.stages();
+        stages.frame = (rest_ms - stages.pose - stages.encode).max(0.0);
+        stages.world += (scene_ms - stages.sync).max(0.0);
         fresh
     }
 
