@@ -282,7 +282,8 @@ const GPU: &[Gpu] = &[
     // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
     // no picture (2026-12-22, an estimate).
     gpu("gamecraft", "loading_window", 90),
-    // The start of a game a slice at a time: no picture (2026-12-24, an estimate).
+    // The start of a game a slice at a time, two pictures of 640x360 of its loading screen
+    // (2026-12-24, an estimate).
     gpu("gamecraft", "start_window", 120),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "sbframe_bench", 0),
@@ -437,7 +438,9 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "net"),
     ("gamecraft", "obstruct"),
     ("gamecraft", "peer_warning"),
+    ("gamecraft", "play_again"),
     ("gamecraft", "relay_page"),
+    ("gamecraft", "start_order"),
     ("gamecraft", "stderr_pipe"),
     ("gamecraft-cli", "bake"),
     ("gamecraft-cli", "bake_terrain"),
