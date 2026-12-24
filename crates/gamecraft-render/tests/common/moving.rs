@@ -411,6 +411,15 @@ pub fn yard(world: &mut World, at: [f64; 2]) -> Yard {
 /// simulation writes a body and what hangs on it at a tick; the driver goes with it in his
 /// seat (the simulation places an occupant; nothing hangs him under the car).
 pub fn drive(world: &mut World, yard: &Yard, at: [f64; 2], yaw_deg: f64, pitch_deg: f64) {
+    drive_empty(world, yard, at, yaw_deg, pitch_deg);
+    let seat = seat_in_world(at, yaw_deg);
+    let driver = world.entity_mut(yard.driver).unwrap();
+    driver.position = seat;
+    driver.rotation_y_deg = yaw_deg;
+}
+
+/// The car alone to `at`, as [`drive`] moves it: for a yard whose driver is gone.
+pub fn drive_empty(world: &mut World, yard: &Yard, at: [f64; 2], yaw_deg: f64, pitch_deg: f64) {
     world
         .place_entity_oriented(
             yard.car,
@@ -422,10 +431,6 @@ pub fn drive(world: &mut World, yard: &Yard, at: [f64; 2], yaw_deg: f64, pitch_d
             },
         )
         .unwrap();
-    let seat = seat_in_world(at, yaw_deg);
-    let driver = world.entity_mut(yard.driver).unwrap();
-    driver.position = seat;
-    driver.rotation_y_deg = yaw_deg;
 }
 
 /// Where the driver's seat is with the car at `at`, turned `yaw_deg` (a yaw turns

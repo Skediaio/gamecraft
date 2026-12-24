@@ -94,14 +94,16 @@ fn a_vehicle_drives_through_a_town_of_13_900_entities() {
     let frames = number("GAMECRAFT_BENCH_FRAMES", 60);
     let mut r = WorldRenderer::new(device.clone(), queue.clone());
     moving::provide(&mut r);
-    // One vehicle, then ten: `GAMECRAFT_BENCH_VEHICLES` says another number, alone.
+    // One vehicle, then ten, then ten with nobody in them (a driver is a character that
+    // moves, and a character's lists are given whole): `GAMECRAFT_BENCH_VEHICLES` says
+    // another number, alone, with its drivers.
     let runs = match number("GAMECRAFT_BENCH_VEHICLES", 0) {
-        0 => vec![1, 10],
-        vehicles => vec![vehicles],
+        0 => vec![(1, true), (10, true), (10, false)],
+        vehicles => vec![(vehicles, true)],
     };
-    for vehicles in runs {
+    for (vehicles, drivers) in runs {
         r.release_world();
-        drive(&device, &queue, &mut r, n, frames, vehicles);
+        drive(&device, &queue, &mut r, n, frames, (vehicles, drivers));
     }
 }
 
@@ -113,7 +115,7 @@ fn drive(
     r: &mut WorldRenderer,
     n: usize,
     frames: usize,
-    vehicles: usize,
+    (vehicles, drivers): (usize, bool),
 ) {
     let mut world = moving::earth(2048.0, 16.0);
     // The yards stand 14 m apart across the way they drive.
@@ -121,6 +123,11 @@ fn drive(
     let yards: Vec<moving::Yard> = (0..vehicles)
         .map(|k| moving::yard(&mut world, base(k)))
         .collect();
+    if !drivers {
+        for yard in &yards {
+            world.remove_entity(yard.driver).unwrap();
+        }
+    }
     let rest = n.saturating_sub(world.entity_count());
     town(&mut world, rest);
     let field = world.terrain.as_ref().unwrap().build().unwrap();
@@ -181,6 +188,8 @@ fn drive(
     // The lists the syncs gave and the lists the frames gave; the shadow maps drawn again;
     // the parts of the pose, summed.
     let (mut lists_sync, mut lists_frame, mut maps) = (0, 0, 0);
+    let (mut quiet, writes) = (0, r.instance_writes());
+    let mut walks_frame = 0;
     let mut parts: BTreeMap<String, f64> = BTreeMap::new();
     for i in 1..=frames {
         // Along the diagonal into the town, 0.25 m a frame (15 m/s at 60 frames a second).
@@ -189,7 +198,11 @@ fn drive(
         let mut wheels = BTreeMap::new();
         for (k, yard) in yards.iter().enumerate() {
             let [x, z] = base(k);
-            moving::drive(&mut world, yard, [x + at[0], z + at[1]], -135.0, 0.0);
+            if drivers {
+                moving::drive(&mut world, yard, [x + at[0], z + at[1]], -135.0, 0.0);
+            } else {
+                moving::drive_empty(&mut world, yard, [x + at[0], z + at[1]], -135.0, 0.0);
+            }
             wheels.extend(moving::wheels(yard, i as f64 * 40.0, 0.0));
         }
         r.set_wheels(wheels);
@@ -199,10 +212,13 @@ fn drive(
         let _ = r.sync(&world, Some(&field));
         walks += entity_walks() - walked;
         lists_sync += r.instance_lists() - lists;
+        let before_frame = lists;
         let built = r.rebuild_count() > builds;
-        let lists = r.instance_lists();
+        let (lists, walked) = (r.instance_lists(), entity_walks());
         frame(r, at, i as f64 / 60.0);
+        walks_frame += entity_walks() - walked;
         lists_frame += r.instance_lists() - lists;
+        quiet += usize::from(r.instance_lists() == before_frame);
         maps += r.shadow_maps_drawn();
         if let serde_json::Value::Object(map) = r.last_pose_timings().to_json() {
             for (part, ms) in map {
@@ -219,11 +235,16 @@ fn drive(
     }
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     println!(
-        "BENCH {vehicles} vehicles, {frames} frames: lists given by the syncs {:.1} a frame, by \
-         the frames {:.1} a frame; shadow maps drawn again {:.1} a frame; the pose in parts, ms \
-         a frame: {}",
+        "BENCH {vehicles} vehicles{}, {frames} frames: lists given by the syncs {:.1} a frame, by \
+         the frames {:.1} a frame, frames that gave none {}; instances written in place {:.1} a \
+         frame; walks of the world by the frames {:.1} a frame; shadow maps drawn again {:.1} a \
+         frame; the pose in parts, ms a frame: {}",
+        if drivers { "" } else { " with nobody in them" },
         lists_sync as f64 / frames as f64,
         lists_frame as f64 / frames as f64,
+        quiet,
+        (r.instance_writes() - writes) as f64 / frames as f64,
+        walks_frame as f64 / frames as f64,
         maps as f64 / frames as f64,
         parts
             .iter()
