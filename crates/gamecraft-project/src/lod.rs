@@ -21,9 +21,10 @@
 //!   the same node gives each level's least share of the view (GameCraft reads the share as a
 //!   share of the view's height).
 //!
-//! Every level of a group is drawn where the group's finest node in the scene stands, with
-//! that node's transform; a level keeps its own rotation and scale, not its translation (a
-//! modelling tool lays the levels out side by side). A level without geometry is left out; as
+//! Every level of a group is drawn where the group's finest node in the scene stands: at that
+//! node's place, under its parent. A level keeps its own rotation and scale and loses its
+//! translation (a modelling tool lays the levels out side by side); the finest node's own
+//! rotation and scale are not on it. A level without geometry is left out; as
 //! the last level of a file that means "draw nothing beyond here". The other geometry of the
 //! scene, without a level in its name, is drawn at every level. A node of one group may hold
 //! groups of its own (a building with a roof that has levels of its own). Whatever is broken
@@ -1272,6 +1273,12 @@ fn unshifted(t: &gltf::scene::Transform) -> [f64; 16] {
     DMat4::from_scale_rotation_translation(scale, rotation, DVec3::ZERO).to_cols_array()
 }
 
+/// A node's translation alone, column-major: what [`unshifted`] leaves out.
+fn placed(t: &gltf::scene::Transform) -> [f64; 16] {
+    let [_, _, _, [x, y, z, _]] = t.clone().matrix().map(|column| column.map(f64::from));
+    DMat4::from_translation(DVec3::new(x, y, z)).to_cols_array()
+}
+
 /// The mask of levels `lo..hi`: bits `lo` to `hi - 1` set (none for an empty range).
 fn mask(lo: u8, hi: u8) -> u8 {
     if lo >= hi || hi > 8 {
@@ -1281,9 +1288,9 @@ fn mask(lo: u8, hi: u8) -> u8 {
 }
 
 /// Walks the default scene of `document` by [`Plan`] and gives every primitive to draw with
-/// its model-to-world matrix and its levels. The levels of a group are drawn in the place
-/// and the transform of its anchor (the finest node of the group that is in the scene), each
-/// over its own range of the levels, keeping its own rotation and scale; a coarser level met
+/// its model-to-world matrix and its levels. The levels of a group are drawn in the place of
+/// its anchor (the finest node of the group that is in the scene), each over its own range of
+/// the levels, with its own rotation and scale and not the anchor's; a coarser level met
 /// where it stands in the file stands in there instead, and a node the plan leaves out is
 /// not drawn. Geometry of no group is drawn at every level; a name with one level is drawn at
 /// that level alone, where it stands. An error, never a panic, for a file without a scene
@@ -1367,7 +1374,9 @@ pub fn walk<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a>>, S
                 draw(node, world, k, end, &mut out);
                 continue;
             }
-            // Every level of the group stands here, each over its own range of the levels.
+            // Every level of the group stands here, each over its own range of the levels: the
+            // finest with its transform, a coarser one at its place alone.
+            let place = mul(&parent, &placed(&node.transform()));
             for (j, &member) in group.members.iter().enumerate() {
                 let start = lo.saturating_add(u8::try_from(j).unwrap_or(u8::MAX));
                 let end = if j + 1 < group.members.len() {
@@ -1385,7 +1394,7 @@ pub fn walk<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a>>, S
                     );
                     draw(node, world, start, end, &mut out);
                 } else {
-                    stack.push((member, world, depth + 1, start, end, true));
+                    stack.push((member, place, depth + 1, start, end, true));
                 }
             }
             continue;

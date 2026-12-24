@@ -845,7 +845,7 @@ the store in place*).
   extension (the finest node carries `extensions.MSFT_lod.ids`, the indices of the coarser
   nodes, usually left out of the scene). Every level of a group is drawn where the group's
   finest node in the scene stands, keeping its own rotation and scale but not its
-  translation; geometry without a level in its name is drawn at every level; a level without
+  translation (the finest node's own rotation and scale are not on it); geometry without a level in its name is drawn at every level; a level without
   geometry is left out (as the last one: nothing is drawn beyond where it would have started);
   a group's node may hold groups of its own. A number named twice cannot be told apart: only
   the finest level is drawn and the rest is left out, with a warning. **A name with one level**

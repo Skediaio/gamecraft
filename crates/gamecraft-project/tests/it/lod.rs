@@ -638,3 +638,47 @@ fn a_level_keeps_its_own_rotation_and_scale_and_stands_where_the_finest_one_does
         );
     }
 }
+
+/// The finest node's own rotation and scale are not on the coarser levels: each stands at its
+/// place with the rotation and the scale of its own node, under the parent they share. A node
+/// below the finest one moves with it, as any child.
+#[test]
+fn a_level_does_not_take_the_scale_and_the_rotation_of_the_finest_one() {
+    use gamecraft_project::lod;
+    let mut root = Node::new("Root", None).at(1.0, 0.0, 0.0).scaled(2.0);
+    root.children = vec![1, 2];
+    let mut fine = Node::new("Thing_LOD0", Some(0))
+        .at(10.0, 0.0, 0.0)
+        .turned(90.0)
+        .scaled(3.0);
+    fine.children = vec![3];
+    let model = Model::new(
+        &[Mesh(1), Mesh(1), Mesh(1)],
+        vec![
+            root,
+            fine,
+            Node::new("Thing_LOD1", Some(1))
+                .at(7.0, 0.0, 0.0)
+                .scaled(0.5),
+            Node::new("Bolt", Some(2)).at(1.0, 0.0, 0.0),
+        ],
+        &[0],
+    );
+    let bytes = model.glb();
+    let (doc, _) = gamecraft_project::model::open(&bytes).unwrap();
+    let (json, _) = gamecraft_project::model::split_glb(&bytes).unwrap();
+    let plan = lod::plan(&doc, json);
+    let visits = lod::walk(&doc, &plan).unwrap();
+    // Where the node `node` puts the point 1 m along its own x.
+    let at = |node: usize| {
+        let m = visits.iter().find(|v| v.node == node).unwrap().world;
+        [0, 1, 2].map(|k| m[k] + m[12 + k])
+    };
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
+    // The finest: 21 m along x, turned (x to -z), three times as large under a parent of 2.
+    assert!(near(at(1), [21.0, 0.0, -6.0]), "{:?}", at(1));
+    // Its child: with it.
+    assert!(near(at(3), [21.0, 0.0, -12.0]), "{:?}", at(3));
+    // The coarser: at the same place, half as large under the same parent, not turned.
+    assert!(near(at(2), [22.0, 0.0, 0.0]), "{:?}", at(2));
+}
