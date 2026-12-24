@@ -334,6 +334,20 @@ fn measure(soldiers: usize) {
     #[cfg(feature = "profile")]
     gamecraft_sim::profile::set_hook(None);
     idle.tell("nobody at the keys");
+    // For a comparison of two builds in rounds: only this stretch, so many times.
+    let rounds = std::env::var("FRAMEASKS_IDLE_ROUNDS")
+        .ok()
+        .and_then(|rounds| rounds.parse::<u32>().ok());
+    if let Some(rounds) = rounds {
+        for _ in 1..rounds {
+            let mut again = Stretch::default();
+            for _ in 0..FRAMES {
+                frame(&mut game, &mut view, &device, &queue, &target, &mut again);
+            }
+            again.tell("nobody at the keys");
+        }
+        return;
+    }
     #[cfg(feature = "profile")]
     {
         let stages = stages.borrow();

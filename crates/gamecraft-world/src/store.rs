@@ -98,7 +98,7 @@ fn counted(n: u64) {
 
 /// How many times the entities of a world were walked on this thread since it started
 /// (`World::entities`, validation, serialisation: every visit of all
-/// entries counts once): a measure for tests that assert a frame or a tick costs work in
+/// entries counts once, and a visit of a world without an entity is none): a measure for tests that assert a frame or a tick costs work in
 /// proportion to what changed or moved and not to the number of entities (AGENTS.md rule 18).
 /// It never affects a world and is not part of any state.
 pub fn entity_walks() -> u64 {
