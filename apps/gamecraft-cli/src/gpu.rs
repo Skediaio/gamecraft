@@ -1123,6 +1123,7 @@ fn camera_for(
                 return Ok(Camera::first_person_from(
                     eye.position.into(),
                     eye.looking_deg,
+                    eye.pitch_deg,
                 ));
             }
             Camera::first_person(e).ok_or_else(|| {

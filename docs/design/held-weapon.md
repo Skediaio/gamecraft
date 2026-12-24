@@ -535,7 +535,8 @@ before, and the flash shows at the drawn muzzle.
 `view.render` through a character's eyes shows the weapon where the window's comes to rest:
 `gamecraft_render::obstruct::settled`, the same ray (`obstruct::solid_cast`) and the same rule
 as the window's frame (`ahead_of`, `kept_clear`), with no time constant, since a picture is
-one frame. It casts without the simulation's index and looks at every entity, for the same
+one frame. The camera looks up and down as the player does (since 2026-12-24, level before:
+`gamecraft_automation::Eye::of`), and the weapon goes with it. It casts without the simulation's index and looks at every entity, for the same
 answer. A character that aims against a solid is shown at the hip, the field of view not
 narrowed, as the window lets the aim go; the simulation still hears `aiming` from a script
 that sends it, and its shots are as narrow. The answer says what was done:

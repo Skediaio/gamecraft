@@ -852,7 +852,8 @@ the journal, so a replay derives them again.
 
 - The first-person camera of a picture does not take the picture's spring kick of the player's
   own shot: the window raises its camera's pitch by it ([`WorldRenderer::recoil_deg`], not
-  under reduced motion), `view.render`'s first-person camera is level. The weapon's kick, the
+  under reduced motion), `view.render`'s first-person camera looks along the character's look
+  without it, and without the simulation's own kick and sway. The weapon's kick, the
   flash and the clips reach a picture since 2026-12-08 (*The shot*). (A character's clip by
   name is `anim.play`, above, and every host hands its plays over.)
 - A weapon's play is still one clip, once. Looping a part's clip, blending two of them, a

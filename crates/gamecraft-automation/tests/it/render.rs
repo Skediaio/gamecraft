@@ -1491,3 +1491,41 @@ fn only_a_host_that_draws_worlds_has_the_gaits_noted() {
         "a window"
     );
 }
+
+/// The eye a first-person picture is handed looks as the player looks: the tilt of the aim and
+/// of the head together, at most straight up or down, whether the picture names the character
+/// or the world's own camera is the first person.
+#[test]
+fn a_first_person_picture_is_handed_the_pitch_of_the_look() {
+    let (mut h, seen) = host_with_pictures(host());
+    ok(&mut h, "sim.start", json!({}));
+    let eyes = json!({"follow": {"entity": "scout", "view": "first_person"}});
+    let own = json!({"camera": {"mode": "first_person"}});
+    for (aim, head, want) in [
+        (0, 0, 0.0),
+        (-40, 0, -40.0),
+        (-30, 45, 15.0),
+        (80, 60, 89.0),
+    ] {
+        ok(
+            &mut h,
+            "sim.input",
+            json!({"entity": "scout", "pitch_deg": aim, "head_pitch_deg": head}),
+        );
+        ok(&mut h, "sim.step", json!({"seconds": 2}));
+        for params in [&eyes, &own] {
+            ok(&mut h, "view.render", params.clone());
+            let camera = seen.borrow().last().unwrap().request.camera.clone();
+            let (CameraRequest::FirstPerson { eye, .. } | CameraRequest::Configured { eye, .. }) =
+                camera
+            else {
+                panic!("a first-person camera: {camera:?}")
+            };
+            let eye = eye.expect("an eye while it runs");
+            assert!(
+                (eye.pitch_deg - want).abs() < 1e-6,
+                "{aim}, {head}: {eye:?}"
+            );
+        }
+    }
+}

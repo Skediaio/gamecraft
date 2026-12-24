@@ -196,6 +196,56 @@ fn first_person_picture_reports_aim_and_focus_field_of_view() {
     assert!(s.finish());
 }
 
+/// A picture through a character's eyes looks up and down as its player does: the tilt of the
+/// aim and of the head together, in every stance, never past straight up or down; and level
+/// again once nothing plays.
+#[test]
+fn a_first_person_picture_looks_up_and_down_as_the_player_does() {
+    let dir = Temp::new("eye-pitch");
+    let mut s = Server::start("serve", &[], &dir.0);
+    s.ok("file.new", json!({"name": "F"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    s.ok(
+        "entity.add",
+        json!({"name": "Scout", "at": [0, 0], "components": [{"type": "character"}]}),
+    );
+    s.ok("sim.start", json!({}));
+    let eyes =
+        json!({"width": 64, "height": 64, "follow": {"entity": "Scout", "view": "first_person"}});
+    for (stance, aim, head, want) in [
+        ("stand", 0.0, 0.0, 0.0),
+        ("stand", -40.0, 0.0, -40.0),
+        ("stand", -30.0, -10.0, -40.0),
+        ("crouch", 0.0, -40.0, -40.0),
+        ("prone", -10.0, 30.0, 20.0),
+        ("stand", -80.0, -60.0, -89.0),
+    ] {
+        s.ok(
+            "sim.input",
+            json!({"entity": "Scout", "stance": stance, "pitch_deg": aim, "head_pitch_deg": head}),
+        );
+        s.ok("sim.step", json!({"seconds": 2.5}));
+        let reply = s.reply("view.render", eyes.clone());
+        if reply["ok"] != true && !has_gpu(reply["error"].as_str().unwrap_or("")) {
+            return;
+        }
+        assert_eq!(reply["ok"], true, "{reply}");
+        let camera = &reply["result"]["camera"];
+        let at = |which: &str, k: usize| camera[which][k].as_f64().unwrap();
+        let ahead = [0, 1, 2].map(|k| at("target", k) - at("position", k));
+        let pitch = ahead[1].patan2(ahead[0].phypot(ahead[2])).to_degrees();
+        println!("{stance}, aim {aim}, head {head}: looks {pitch:.2} degrees up");
+        assert!((pitch - want).abs() < 0.5, "{stance}: {pitch}, not {want}");
+    }
+    s.ok("sim.stop", json!({}));
+    let camera = s.ok("view.render", eyes)["camera"].clone();
+    assert_eq!(camera["target"][1], camera["position"][1], "{camera}");
+    assert!(s.finish());
+}
+
 /// Decodes a PNG into RGBA8 pixels (width, height, rgba).
 fn decode_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))

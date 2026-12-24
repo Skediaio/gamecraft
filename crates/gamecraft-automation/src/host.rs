@@ -493,6 +493,32 @@ pub struct Eye {
     pub position: [f64; 3],
     /// Where it looks, degrees counter-clockwise from north: the facing turned by the head.
     pub looking_deg: f64,
+    /// How far up from level it looks, degrees.
+    pub pitch_deg: f64,
+}
+
+impl Eye {
+    /// Where the character `id` looks from and along, as its player does in the window: from
+    /// its eye along its look, the aim's tilt with the head's, or along the bore of the mount
+    /// it serves. The kick of its shots and the sway of its sight line are left out: a picture
+    /// of a look is the same at every tick. `None` when it is not a character.
+    pub fn of(sim: &gamecraft_sim::Sim, id: EntityId) -> Option<Eye> {
+        let position = sim.eye(id)?;
+        let facing = sim.world().entity(id)?.rotation_y_deg;
+        let looking = sim.looking_deg(id)?;
+        let [yaw, tilt] = sim.mount_aim_of(id).map_or_else(
+            || [looking, sim.input(id).map_or(0.0, |i| i.pitch_deg)],
+            |bore| [bore.yaw_deg + looking - facing, bore.pitch_deg],
+        );
+        let head = sim.posture(id).map_or(0.0, |p| p.head_pitch_deg);
+        let limit = gamecraft_sim::MAX_PITCH_DEG;
+        let or_level = |deg: f64| if deg.is_finite() { deg } else { 0.0 };
+        Some(Eye {
+            position,
+            looking_deg: or_level(yaw),
+            pitch_deg: or_level(tilt + head).clamp(-limit, limit),
+        })
+    }
 }
 
 /// What the running simulation has of a character's body when a picture is taken, for a

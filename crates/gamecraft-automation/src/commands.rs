@@ -170,7 +170,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      (third_person only); held_view (first_person only) looks through what the \
                      character carries, raised as the window's raise_held key raises it: the \
                      field of view narrowed, the overlay and the compass face over the picture \
-                     (design/held-weapon.md, *Held view*). Through its eyes the picture is the \
+                     (design/held-weapon.md, *Held view*). Through the eyes of a running \
+                     character the picture looks where its player looks, up and down too \
+                     (`pitch_deg` with `head_pitch_deg` of sim.input). Through its eyes the picture is the \
                      aimed one while its stored input holds `aiming`: the field of view \
                      narrowed as the window narrows it, and magnified by the `aim_zoom` of the \
                      mounts of the weapon it holds (attachment.add; design/attachments.md, *What \
@@ -2083,13 +2085,7 @@ impl Host {
         };
         let eye = entity
             .filter(|_| settings.mode == CameraMode::FirstPerson)
-            .and_then(|entity| {
-                let sim = self.session.live()?;
-                Some(Eye {
-                    position: sim.eye(entity)?,
-                    looking_deg: sim.looking_deg(entity).unwrap_or(0.0),
-                })
-            });
+            .and_then(|entity| Eye::of(self.session.live()?, entity));
         Ok(CameraRequest::Configured {
             settings: Box::new(settings),
             entity,
@@ -2649,14 +2645,11 @@ impl Host {
                 focus = focused;
                 let mut camera = camera;
                 // A running character is seen from where its posture puts its eyes, looking
-                // where its head looks; a standing body in a document from its `eye_height_m`.
+                // where its player looks, up and down too; a standing body in a document from its `eye_height_m`.
                 if let CameraRequest::FirstPerson { entity, eye } = &mut camera
                     && let Some(sim) = self.session.live()
                 {
-                    *eye = sim.eye(*entity).map(|position| Eye {
-                        position,
-                        looking_deg: sim.looking_deg(*entity).unwrap_or(0.0),
-                    });
+                    *eye = Eye::of(sim, *entity);
                 }
                 camera
             }
