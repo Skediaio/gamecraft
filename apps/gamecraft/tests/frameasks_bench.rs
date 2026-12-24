@@ -1,0 +1,308 @@
+//! A measurement, not a gate: what a window's frame asks of the game and its host although
+//! nothing changed, on a project with its own HUD, menus and prefabs and 14 000 entities.
+//! Sixty frames of play with nobody at the keys, then sixty in which the HUD shows a number
+//! that changes with every frame. The frame's stages are the window's own
+//! (`gamecraft::profile::Stages`); the asks are then timed one by one, each sixty times,
+//! with the walks over the entities and the prefabs read that each of them cost. Run it in
+//! release:
+//!
+//! `cargo test --release -p gamecraft --test frameasks_bench -- --ignored --nocapture`
+//!
+//! Skips with one printed line when no GPU adapter exists (a software one will do: the
+//! stages before the GPU are the processor's either way).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods
+)]
+
+use gamecraft::game::{Game, Start};
+use gamecraft::profile::Stages;
+use gamecraft::view::GameView;
+use gamecraft_render::{Quality, headless_gpu};
+use serde_json::json;
+use std::path::Path;
+use std::time::Instant;
+
+const WIDTH: u32 = 320;
+const HEIGHT: u32 = 180;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const FPS: f64 = 60.0;
+/// Frames of a stretch.
+const FRAMES: u32 = 60;
+/// Entities the world holds when the frames are measured.
+const ENTITIES: usize = 14_000;
+
+/// The work counted on this thread: walks over the entities and prefabs read for their
+/// assets.
+fn work() -> (u64, u64) {
+    (
+        gamecraft_world::entity_walks(),
+        gamecraft_automation::prefab_asset_reads(),
+    )
+}
+
+/// What a stretch of frames cost a frame: the stages, the hand-over of assets, the whole,
+/// and the work.
+#[derive(Default)]
+struct Stretch {
+    stages: Stages,
+    assets_ms: f64,
+    whole_ms: f64,
+    walks: u64,
+    prefabs: u64,
+}
+
+impl Stretch {
+    fn tell(&self, name: &str) {
+        let n = f64::from(FRAMES);
+        let s = &self.stages;
+        let cpu = self.whole_ms / n;
+        println!(
+            "== {name}: {cpu:.3} ms a frame on the processor (the GPU's own time is not in it)"
+        );
+        let share = |ms: f64| 100.0 * ms / self.whole_ms.max(f64::MIN_POSITIVE);
+        for (stage, ms) in [
+            ("tick (Game::frame)", s.tick),
+            ("assets (Game::poll_assets)", self.assets_ms),
+            ("world (display_world)", s.world),
+            ("sync", s.sync),
+            ("frame (what the frame asks of the game)", s.frame),
+            ("pose", s.pose),
+            ("encode", s.encode),
+        ] {
+            println!("  {stage}: {:.3} ms, {:.1} %", ms / n, share(ms));
+        }
+        println!(
+            "  a frame: {:.1} walks over the entities, {:.1} prefabs read for their assets",
+            self.walks as f64 / n,
+            self.prefabs as f64 / n
+        );
+    }
+}
+
+/// One frame as the window runs it, drawn into `target`, added to `into`.
+fn frame(
+    game: &mut Game,
+    view: &mut GameView,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    target: &wgpu::TextureView,
+    into: &mut Stretch,
+) {
+    let (walks, prefabs) = work();
+    let started = Instant::now();
+    let ticks = game.frame(1.0 / FPS);
+    let tick_ms = started.elapsed().as_secs_f64() * 1e3;
+    let clock = Instant::now();
+    let files = game.poll_assets();
+    into.assets_ms += clock.elapsed().as_secs_f64() * 1e3;
+    view.provide_assets(files);
+    view.provide_models_ahead(game.take_models_ahead());
+    view.ticked(ticks, tick_ms);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let _ = view.draw(game, target, &mut encoder).unwrap();
+    // Until here the processor's part of the frame; what follows is the GPU's.
+    let whole = started.elapsed().as_secs_f64() * 1e3;
+    queue.submit([encoder.finish()]);
+    view.frame_over(0.0, whole);
+    let last = view.profile().last();
+    let s = &mut into.stages;
+    s.tick += last.tick;
+    s.world += last.world;
+    s.sync += last.sync;
+    s.frame += last.frame;
+    s.pose += last.pose;
+    s.encode += last.encode;
+    into.whole_ms += whole;
+    let (walks_after, prefabs_after) = work();
+    into.walks += walks_after - walks;
+    into.prefabs += prefabs_after - prefabs;
+}
+
+/// One ask, `FRAMES` times: its time a call and the work it did.
+fn ask<T>(name: &str, whole_ms: f64, mut call: impl FnMut() -> T) {
+    let (walks, prefabs) = work();
+    let clock = Instant::now();
+    for _ in 0..FRAMES {
+        std::hint::black_box(call());
+    }
+    let ms = clock.elapsed().as_secs_f64() * 1e3 / f64::from(FRAMES);
+    let (walks_after, prefabs_after) = work();
+    println!(
+        "  {name}: {ms:.4} ms, {:.2} % of the frame; a call: {} walks, {} prefabs read",
+        100.0 * ms / whole_ms.max(f64::MIN_POSITIVE),
+        (walks_after - walks) / u64::from(FRAMES),
+        (prefabs_after - prefabs) / u64::from(FRAMES),
+    );
+}
+
+#[test]
+#[ignore = "a measurement: run it in release with --ignored --nocapture"]
+fn what_a_frame_asks_on_14k_entities() {
+    let (device, queue) = match headless_gpu() {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            println!("skipping the frame asks bench: {e}");
+            return;
+        }
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let start = Start {
+        menu: false,
+        ..Start::default()
+    };
+    let mut game = Game::from_project(&root.join("examples/spoilbank"), &start).unwrap();
+    // The working day: the HUD shows the cash.
+    game.session_mut()
+        .run("var.set", &json!({"name": "phase", "value": 1}))
+        .unwrap();
+    let have = game.session().current_world().entities().count();
+    let shape = serde_json::to_value(gamecraft_world::Component::Shape(
+        gamecraft_world::Shape::default(),
+    ))
+    .unwrap();
+    let clock = Instant::now();
+    for i in 0..ENTITIES.saturating_sub(have) {
+        game.session_mut()
+            .run(
+                "entity.add",
+                &json!({
+                    "position": [
+                        150.0 + (i % 120) as f64 * 3.0,
+                        0.0,
+                        150.0 + (i / 120) as f64 * 3.0
+                    ],
+                    "components": [shape.clone()],
+                }),
+            )
+            .unwrap();
+    }
+    let world = game.session().current_world();
+    println!(
+        "the project with {} entities, {} prefabs, {} triggers, {} scripts ({:.0} ms to add \
+         the boxes, a command each)",
+        world.entities().count(),
+        world.prefabs.len(),
+        world.triggers.len(),
+        world.scripts.len(),
+        clock.elapsed().as_secs_f64() * 1e3
+    );
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::default(),
+        None,
+        (WIDTH, HEIGHT),
+    );
+    view.provide_assets(game.take_assets());
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("frame asks bench target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    // The first frames build the scene and settle the hand-over of assets.
+    let mut settle = Stretch::default();
+    let clock = Instant::now();
+    for _ in 0..30 {
+        frame(&mut game, &mut view, &device, &queue, &target, &mut settle);
+    }
+    println!(
+        "30 frames to settle: {:.0} ms",
+        clock.elapsed().as_secs_f64() * 1e3
+    );
+
+    let mut idle = Stretch::default();
+    for _ in 0..FRAMES {
+        frame(&mut game, &mut view, &device, &queue, &target, &mut idle);
+    }
+    idle.tell("nobody at the keys");
+
+    let mut counting = Stretch::default();
+    for i in 0..FRAMES {
+        game.session_mut()
+            .run("var.set", &json!({"name": "cash", "value": 100 + i}))
+            .unwrap();
+        frame(
+            &mut game,
+            &mut view,
+            &device,
+            &queue,
+            &target,
+            &mut counting,
+        );
+    }
+    counting.tell(
+        "the HUD shows a number that changes every frame (a var.set a frame, in the tick's share)",
+    );
+
+    // The asks one by one, on the world as it stands after the frames: nothing changes
+    // between two calls of one.
+    let whole = idle.whole_ms / f64::from(FRAMES);
+    println!("== the asks, each {FRAMES} times in a row, against the idle frame of {whole:.3} ms");
+    ask(
+        "Game::poll_assets (Host::wanted_assets and the reader)",
+        whole,
+        || game.poll_assets().len(),
+    );
+    ask("Session::hud_images", whole, || {
+        game.session().hud_images().len()
+    });
+    ask("Session::loading_images", whole, || {
+        game.session().loading_images().len()
+    });
+    ask("Session::menu_images", whole, || {
+        game.session().menu_images().len()
+    });
+    ask("Session::ui_images", whole, || {
+        game.session().ui_images().len()
+    });
+    ask("Game::display_world", whole, || {
+        game.display_world().name.len()
+    });
+    ask("Game::hud_frame", whole, || game.hud_frame().is_some());
+    ask("Game::menu_frame", whole, || {
+        game.menu_frame(WIDTH, HEIGHT).is_some()
+    });
+    ask("Game::inventory_frame", whole, || {
+        game.inventory_frame(WIDTH, HEIGHT).is_some()
+    });
+    ask("Game::gm_panels", whole, || {
+        game.gm_panels(WIDTH, HEIGHT).is_some()
+    });
+    ask("Game::effects", whole, || game.effects().tracers.len());
+    ask("Game::bodies", whole, || game.bodies().len());
+    ask("Game::parts", whole, || game.parts().held.len());
+    ask("Game::lamps", whole, || game.lamps().0.len());
+    ask("Game::particle_runs", whole, || {
+        game.particle_runs().0.len()
+    });
+    ask("Game::title", whole, || game.title().len());
+    ask("Game::follows", whole, || game.follows());
+    ask("Game::hud_text", whole, || game.hud_text().len());
+    ask("Game::camera", whole, || {
+        game.camera(f64::from(WIDTH) / f64::from(HEIGHT)).position
+    });
+    ask("Game::frame of no time (no tick)", whole, || {
+        game.frame(0.0)
+    });
+    ask("Game::frame of a sixtieth (its ticks)", whole, || {
+        game.frame(1.0 / FPS)
+    });
+    for line in game.take_notices() {
+        println!("told: {line}");
+    }
+}
