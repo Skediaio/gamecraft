@@ -619,53 +619,76 @@ fn sounds_summary(sounds: &Value) -> Value {
 
 /// The commands whose answers say what the packs give beside the world, in the order
 /// [`pack_content`] reads them.
-const CONTENT_COMMANDS: [&str; 3] = ["menu.list", "hud.list", "locale.list"];
+const CONTENT_COMMANDS: [&str; 8] = [
+    "menu.list",
+    "hud.list",
+    "locale.list",
+    "map.list",
+    "graph.list",
+    "marking.list",
+    "effect.presets",
+    "input.actions",
+];
 
-/// What the packs give beside the world, from the answers of [`CONTENT_COMMANDS`]: the menus
-/// and the HUD profiles as `id@pack` (the engine's own: `id@engine`), the languages as
+/// The parts of [`pack_content`] that list things by their ids: the name of each and the list
+/// of the answer it is, `None` for the languages.
+const CONTENT_PARTS: [(&str, Option<&str>); 8] = [
+    ("menus", Some("menus")),
+    ("profiles", Some("profiles")),
+    ("languages", None),
+    ("maps", Some("maps")),
+    ("graphs", Some("graphs")),
+    ("markings", Some("markings")),
+    ("effects", Some("presets")),
+    ("actions", Some("actions")),
+];
+
+/// What the packs give beside the world, from the answers of [`CONTENT_COMMANDS`]: the menus,
+/// the HUD profiles, the map sheets, the state machines, the kinds of road marking, the effect
+/// presets and the actions as `id@pack` (what names no pack: `id@engine`), the languages as
 /// `lang:keys`, each list sorted. Two openings of one project give the same value wherever its
 /// files are; a file of a pack that is not copied changes it.
 fn pack_content(answers: &[Value]) -> Value {
-    // The answer at `index`, or null when the engine gave fewer.
-    let at = |index: usize| answers.get(index).cloned().unwrap_or(Value::Null);
-    let of = |answer: &Value| {
-        answer
+    let rows = |answer: &Value, list: &str| -> Vec<String> {
+        let mut out: Vec<String> = answer
             .get("result")
-            .cloned()
-            .unwrap_or_else(|| answer.clone())
-    };
-    let list = |answer: &Value, list: &str| -> Vec<String> {
-        let mut out: Vec<String> = of(answer)
+            .unwrap_or(answer)
             .get(list)
             .and_then(Value::as_array)
-            .map(|rows| {
-                rows.iter()
-                    .map(|row| match row.get("pack").and_then(Value::as_str) {
-                        Some(pack) => format!(
-                            "{}@{pack}",
-                            row.get("id").and_then(Value::as_str).unwrap_or("?")
-                        ),
-                        None => format!(
-                            "{}@engine",
-                            row.get("id").and_then(Value::as_str).unwrap_or("?")
-                        ),
-                    })
-                    .collect()
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                let text = |keys: [&str; 2]| {
+                    let mut found = keys.iter().filter_map(|key| row.get(key)?.as_str());
+                    found.next().map(str::to_string)
+                };
+                format!(
+                    "{}@{}",
+                    text(["id", "name"]).unwrap_or_else(|| "?".to_string()),
+                    text(["pack", "origin"]).unwrap_or_else(|| "engine".to_string())
+                )
             })
-            .unwrap_or_default();
+            .collect();
         out.sort();
         out
     };
-    let menus = list(&at(0), "menus");
-    let profiles = list(&at(1), "profiles");
-    let languages = languages_of(&at(2));
-    json!({"menus": menus, "profiles": profiles, "languages": languages})
+    let mut out = serde_json::Map::new();
+    for (index, (part, list)) in CONTENT_PARTS.iter().enumerate() {
+        // Null when the engine gave fewer answers.
+        let answer = answers.get(index).unwrap_or(&Value::Null);
+        let value = match list {
+            Some(list) => rows(answer, list),
+            None => languages_of(answer),
+        };
+        out.insert((*part).to_string(), json!(value));
+    }
+    Value::Object(out)
 }
 
-/// The `menus` or the `profiles` of [`pack_content`] by id, each with whether a pack gives it
-/// (`id@pack`) or the engine (`id@engine`), sorted: what a project and its exported world
-/// file must agree on, whatever the packs are named.
-fn interface_ids(content: &Value, part: &str) -> Vec<String> {
+/// A part of [`pack_content`] by id (`menus`, `profiles`, `maps`, ...), each with whether a
+/// pack gives it (`id@pack`) or the engine (`id@engine`), sorted: what a project and its
+/// exported world file must agree on, whatever the packs are named.
+fn ids_of(content: &Value, part: &str) -> Vec<String> {
     let mut out: Vec<String> = content
         .get(part)
         .and_then(Value::as_array)
@@ -815,6 +838,15 @@ fn export(
                     "project.export wrote no world file; `{}` is not in the bundle",
                     world_file
                 ));
+            }
+            for warning in exported
+                .get("warnings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                println!("export: warning: {warning}");
             }
             // The sounds of every pack, layered, as a manifest beside the world file: the
             // page reads the world's sounds from it.
@@ -1271,17 +1303,13 @@ fn check(
         }
         Target::Web => {
             let file = bundled.join(text_of("file")?);
-            // The world file as a host opens it, then what it gives: its languages, its menus
-            // and its HUD profiles, for the checks below.
-            let asked: Vec<(&str, Value)> = vec![
-                ("file.open", json!({"path": file.display().to_string()})),
-                ("locale.list", json!({})),
-                ("menu.list", json!({})),
-                ("hud.list", json!({})),
-            ];
+            // The world file as a host opens it, then what it gives, for the checks below.
+            let mut asked: Vec<(&str, Value)> =
+                vec![("file.open", json!({"path": file.display().to_string()}))];
+            asked.extend(CONTENT_COMMANDS.map(|command| (command, json!({}))));
             let answers = cli.ask(bundled, engine_out, &asked)?;
             let again = answers.first().cloned().unwrap_or(Value::Null);
-            let bundled_languages = languages_of(answers.get(1).unwrap_or(&Value::Null));
+            let bundled_content = pack_content(answers.get(1..).unwrap_or(&[]));
             let count = |answer: &Value, key: &str| answer.get(key).and_then(Value::as_u64);
             if count(opened, "entities") != count(&again, "entities") {
                 return Err(format!(
@@ -1301,11 +1329,10 @@ fn check(
                      were not copied"
                 ));
             }
-            // Without a manifest (of the sounds, or of the HUD profiles) the `assets/` folder
-            // stands for a pack, found beside the file; with one, the file finds that pack
-            // above it, in its own folder.
+            // Without a manifest the `assets/` folder stands for a pack, found beside the
+            // file; with one, the file finds that pack above it, in its own folder.
             let sounds = document.get("sounds").and_then(Value::as_str);
-            let manifest = sounds.is_some() || document.get("hud").is_some();
+            let manifest = bundled.join("pack.json").is_file();
             let found = again
                 .get("pack")
                 .and_then(|p| p.get("found"))
@@ -1335,42 +1362,22 @@ fn check(
                     ));
                 }
             }
-            // Its languages are the project's: every pack's, layered, beside the file.
-            let project_languages = source
-                .content
-                .get("languages")
-                .and_then(Value::as_array)
-                .map(|rows| {
-                    rows.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            // Its interface is the project's: the menus and the HUD profiles a host lists for
-            // the file are those it lists for the project, by id, the engine's own apart from
-            // the packs' (in the bundle the packs' are one pack's, `export`).
-            let bundled_content = pack_content(&[
-                answers.get(2).cloned().unwrap_or(Value::Null),
-                answers.get(3).cloned().unwrap_or(Value::Null),
-            ]);
-            for part in ["menus", "profiles"] {
-                let of_project = interface_ids(&source.content, part);
-                let of_bundle = interface_ids(&bundled_content, part);
+            // What it gives beside the world is the project's: by id, the engine's own apart
+            // from the packs' (in the bundle the packs' are one pack's, `export`), and the
+            // languages with how much each says.
+            for (part, listed) in CONTENT_PARTS {
+                let of = |content: &Value| match listed {
+                    Some(_) => json!(ids_of(content, part)),
+                    None => content.get(part).cloned().unwrap_or(Value::Null),
+                };
+                let (of_project, of_bundle) = (of(&source.content), of(&bundled_content));
                 if of_project != of_bundle {
                     return Err(format!(
                         "the exported world file does not give the project's {part}: the project \
-                         has {of_project:?} and the file {of_bundle:?}; a file of a pack's interface \
-                         was not written beside the world file (docs/design/hud.md, A bundle)",
+                         has {of_project} and the file {of_bundle}; a file of a pack was not \
+                         written beside the world file (docs/design/projects.md, An export)",
                     ));
                 }
-            }
-            if bundled_languages != project_languages {
-                return Err(format!(
-                    "the exported world file does not give the project's languages: the project \
-                     has {project_languages:?} and the file {bundled_languages:?}; a language file of a \
-                     pack was not written beside the world file",
-                ));
             }
         }
     }
@@ -1470,13 +1477,23 @@ mod tests {
         let locale = answer(
             json!({"languages": [{"lang": "nl-BE", "keys": 40}, {"lang": "en", "keys": 44}]}),
         );
-        let full = super::pack_content(&[menus.clone(), hud.clone(), locale.clone()]);
+        let maps = answer(json!({"maps": [{"name": "paper"}]}));
+        let effects = answer(json!({"presets": [
+            {"id": "smoke", "origin": "engine"}, {"id": "embers", "origin": "courier"}
+        ]}));
+        let none = Value::Null;
+        let full = super::pack_content(&[menus, hud, locale, maps, none.clone(), none, effects]);
         assert_eq!(
             full,
             json!({
                 "menus": ["pause@engine", "start@courier"],
                 "profiles": ["builtin@engine", "courier@courier"],
                 "languages": ["en:44", "nl-BE:40"],
+                "maps": ["paper@engine"],
+                "graphs": [],
+                "markings": [],
+                "effects": ["embers@courier", "smoke@engine"],
+                "actions": [],
             })
         );
         // The bundle without the pack's files: the engine's start menu stands in for the
@@ -1860,7 +1877,6 @@ mod tests {
             id: "skirmish".into(),
             name: "Skirmish".into(),
             version: "0.1.0".into(),
-            fonts: None,
         };
         let run = app_run(&game, "skirmish-0.1.0-x86_64.AppImage");
         assert!(run.starts_with("#!/bin/sh\n"), "{run}");
@@ -1917,7 +1933,6 @@ mod tests {
             id: "skirmish-night".into(),
             name: "Skirmish at night".into(),
             version: "0.1.0".into(),
-            fonts: None,
         };
         let run = dir.join("AppRun");
         std::fs::write(&run, app_run(&game, "skirmish-night-0.1.0-x86_64.AppImage")).unwrap();
