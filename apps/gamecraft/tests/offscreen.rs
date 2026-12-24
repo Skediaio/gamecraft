@@ -330,7 +330,10 @@ fn the_stages_of_a_frame_take_no_longer_than_the_frame() {
         );
         assert!(s.frame >= 0.0 && s.world >= 0.0, "{s:?}");
         // What the sync built is a part of the sync: nothing in a frame that built nothing.
-        assert!(s.build <= s.sync && s.plants <= s.sync, "drawn {drawn}: {s:?}");
+        assert!(
+            s.build <= s.sync && s.plants <= s.sync,
+            "drawn {drawn}: {s:?}"
+        );
     }
 }
 
@@ -380,7 +383,7 @@ fn a_frame_in_which_nothing_changed_walks_no_entity() {
     let mut game = Game::new(world);
     game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
     view.provide_assets(game.take_assets());
-    let mut frame = |game: &mut Game, view: &mut GameView| {
+    let frame = |game: &mut Game, view: &mut GameView| {
         let ticks = game.frame(DT);
         view.provide_assets(game.take_assets());
         view.ticked(ticks, 0.0);

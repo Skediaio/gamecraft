@@ -2621,18 +2621,25 @@ impl Game {
             }
         };
         let index = sim.map(Sim::index);
-        world
-            .entities()
-            .filter_map(|e| {
-                e.character()?;
-                let feet = renderer.character_feet(e.id)?;
-                let ankles: Vec<[f32; 3]> = feet.iter().map(|at| at.to_array()).collect();
-                Some((
-                    e.id,
-                    ground_under(world, heights, index, layers, e, &ankles),
-                ))
-            })
-            .collect()
+        let under = |e: &Entity| {
+            e.character()?;
+            let feet = renderer.character_feet(e.id)?;
+            let ankles: Vec<[f32; 3]> = feet.iter().map(|at| at.to_array()).collect();
+            Some((
+                e.id,
+                ground_under(world, heights, index, layers, e, &ankles),
+            ))
+        };
+        match sim {
+            // While the world plays the simulation names its characters: they are asked,
+            // and no other entity is looked at for a foot it has not.
+            Some(sim) => sim
+                .bodies()
+                .filter_map(|(id, _)| world.entity(id))
+                .filter_map(under)
+                .collect(),
+            None => world.entities().filter_map(under).collect(),
+        }
     }
 
     /// What the simulation has of the launchers' separable parts for the picture
