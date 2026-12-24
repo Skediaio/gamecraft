@@ -15,6 +15,7 @@
 
 use crate::placement::Placement;
 use crate::{Changes, Entity, EntityId};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Bits of the id per level.
@@ -31,6 +32,54 @@ thread_local! {
     static ENTITY_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Entries two stores' diffs looked at on this thread ([`EntityMap::changes`]).
     static ENTITY_DIFFS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The walks of this thread by the place that asked for them ([`entity_walk_places`]).
+    static WALK_PLACES: std::cell::RefCell<BTreeMap<(&'static str, u32), u64>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// One walk more, asked for at `place`.
+fn walked(place: &'static std::panic::Location<'static>) {
+    ENTITY_WALKS.with(|walks| walks.set(walks.get().saturating_add(1)));
+    WALK_PLACES.with(|places| {
+        // Nothing here asks again while the table is held; were it so, the walk is counted
+        // above and only its place is not.
+        if let Ok(mut places) = places.try_borrow_mut() {
+            let count = places.entry((place.file(), place.line())).or_default();
+            *count = count.saturating_add(1);
+        }
+    });
+}
+
+/// The walks over all the entities of a world on this thread since it started
+/// ([`entity_walks`]), by the place in the source that asked for each (`file:line`, of the
+/// call to `World::entities` or to what walks inside this crate): which code looked at every
+/// entity, for a test that asserts a frame or a command looks at none and names the ones that
+/// did. Two readings are compared with [`entity_walk_places_since`]. It never affects a world
+/// and is not part of any state.
+pub fn entity_walk_places() -> BTreeMap<String, u64> {
+    WALK_PLACES.with(|places| {
+        places.try_borrow().map_or_else(
+            |_| BTreeMap::new(),
+            |places| {
+                places
+                    .iter()
+                    .map(|((file, line), count)| (format!("{file}:{line}"), *count))
+                    .collect()
+            },
+        )
+    })
+}
+
+/// The walks since `before` was read ([`entity_walk_places`]), by place: the places that
+/// walked in between, each with how often.
+pub fn entity_walk_places_since(before: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
+    entity_walk_places()
+        .into_iter()
+        .filter_map(|(place, count)| {
+            let more = count.saturating_sub(before.get(&place).copied().unwrap_or(0));
+            (more > 0).then_some((place, more))
+        })
+        .collect()
 }
 
 /// How many entries the diffs between two entity stores of a world looked at on this thread
@@ -224,12 +273,14 @@ impl EntityMap {
     }
 
     /// Every entry, in key order.
+    #[track_caller]
     pub(crate) fn iter(&self) -> Iter<'_> {
-        ENTITY_WALKS.with(|walks| walks.set(walks.get().saturating_add(1)));
+        walked(std::panic::Location::caller());
         self.iter_uncounted()
     }
 
     /// Every entity, in key order.
+    #[track_caller]
     pub(crate) fn values(&self) -> impl Iterator<Item = &Entity> {
         self.iter().map(|(_, e)| e)
     }

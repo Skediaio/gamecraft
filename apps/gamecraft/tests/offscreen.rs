@@ -329,7 +329,81 @@ fn the_stages_of_a_frame_take_no_longer_than_the_frame() {
             "drawn {drawn}: the stages take {stages:.3} ms of a frame of {whole:.3} ms: {s:?}"
         );
         assert!(s.frame >= 0.0 && s.world >= 0.0, "{s:?}");
+        // What the sync built is a part of the sync: nothing in a frame that built nothing.
+        assert!(s.build <= s.sync && s.plants <= s.sync, "drawn {drawn}: {s:?}");
     }
+}
+
+/// A frame in which nothing changed looks at no entity it has no reason to: the game's
+/// frame, the hand-over of assets and all the view asks of the game and hands its renderer
+/// walk over the entities of the world not once, with armed characters standing in a town
+/// and nobody at the keys. The places that walk are named (`entity_walk_places`).
+#[test]
+fn a_frame_in_which_nothing_changed_walks_no_entity() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let mut world = example_world();
+    for i in 0..300 {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Box {i}"),
+                position: [40.0 + f64::from(i % 20) * 3.0, 0.0, f64::from(i / 20) * 3.0],
+                components: vec![Component::Shape(gamecraft_world::Shape::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    for i in 0..6 {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Soldier {i}"),
+                position: [f64::from(i) * 2.0, 0.0, 12.0],
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Launcher(gamecraft_world::Launcher::default()),
+                    Component::Model(Model::of(BODY_ASSET)),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let mut game = Game::new(world);
+    game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
+    view.provide_assets(game.take_assets());
+    let mut frame = |game: &mut Game, view: &mut GameView| {
+        let ticks = game.frame(DT);
+        view.provide_assets(game.take_assets());
+        view.ticked(ticks, 0.0);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let problems = view.draw(game, &surface, &mut encoder).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        queue.submit([encoder.finish()]);
+        view.frame_over(0.0, 0.0);
+    };
+    // The first frames build the scene and settle the hand-over of assets.
+    for _ in 0..4 {
+        frame(&mut game, &mut view);
+    }
+    let before = gamecraft_world::entity_walk_places();
+    const FRAMES: u64 = 5;
+    for _ in 0..FRAMES {
+        frame(&mut game, &mut view);
+    }
+    let walked = gamecraft_world::entity_walk_places_since(&before);
+    assert!(
+        walked.is_empty(),
+        "{FRAMES} frames in which nothing changed walked the entities, by place: {walked:#?}"
+    );
 }
 
 #[test]

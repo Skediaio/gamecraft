@@ -1620,7 +1620,9 @@ impl World {
     }
 
     /// All entities, in id order. Every call counts as one walk of the world
-    /// ([`crate::entity_walks`]).
+    /// ([`crate::entity_walks`]), told by the place that called
+    /// ([`crate::entity_walk_places`]).
+    #[track_caller]
     pub fn entities(&self) -> impl Iterator<Item = &Entity> {
         self.entities.values()
     }
