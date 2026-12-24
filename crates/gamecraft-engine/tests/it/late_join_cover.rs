@@ -114,16 +114,20 @@ fn waiting(session: &Session, reds: &[EntityId]) -> Vec<(EntityId, u64)> {
         .collect()
 }
 
-/// A frame of the sessions, peer by peer: each steps up to one tick, none beyond `until` and
-/// none while it waits for another, and its packets are there for the others at once.
+/// A frame of the sessions, peer by peer: each steps a tick, and those it is behind the others
+/// by (a late joiner), none beyond `until` and none while it waits for another. Its packets are
+/// there for the others at once.
 fn frame(peers: &mut [Session], until: u64) {
     for seat in 0..peers.len() {
         let session = &mut peers[seat];
-        let next = session.rollback().unwrap().tick() + 1;
-        let ready = next <= until && session.rollback().unwrap().waiting_for(next).is_empty();
-        session
-            .run("sim.step", &json!({"ticks": u64::from(ready)}))
-            .unwrap();
+        let rollback = session.rollback().unwrap();
+        let next = rollback.tick() + 1;
+        let ticks = if next <= until && rollback.waiting_for(next).is_empty() {
+            1 + rollback.catch_up_ticks()
+        } else {
+            0
+        };
+        session.run("sim.step", &json!({"ticks": ticks})).unwrap();
         for (to, packet) in session.rollback_take_outbox() {
             if let Some(other) = peers.get_mut(to) {
                 other.rollback_deliver(seat, packet);
@@ -151,6 +155,10 @@ fn a_peer_that_joins_while_men_wait_their_turn_for_cover_stands_on_the_same_turn
         .unwrap();
     peers[0].rollback_peer_joined(1, Some(vec![bob])).unwrap();
     peers[1].rollback_peer_joined(0, Some(vec![ann])).unwrap();
+    // Nobody waits for the seat that is empty at the start.
+    for peer in &mut peers {
+        peer.rollback_peer_left(2).unwrap();
+    }
     // The two play, one of them walking, until men wait their turn at a tick both know for
     // good. The turns at each tick, as the first stepped it.
     let mut turns = vec![Vec::new()];

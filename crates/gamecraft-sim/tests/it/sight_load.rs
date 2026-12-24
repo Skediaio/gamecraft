@@ -124,3 +124,50 @@ fn where_a_quiet_tick_goes() {
         }
     }
 }
+
+/// How often each fight of [`what_a_tick_costs_on_a_busy_machine`] is run.
+const ROUNDS: usize = 7;
+
+/// The ticks of the first 10 s under fire, each at the shortest time of [`ROUNDS`] runs. A
+/// fight is the same in every run, so what a tick took longer was the machine's other work.
+#[test]
+#[ignore = "a measurement: minutes in a release build"]
+fn what_a_tick_costs_on_a_busy_machine() {
+    for scene in ["town", "field", "town, men with a shape"] {
+        for men in [20, 60, 120] {
+            let mut w = if scene == "field" {
+                open_field()
+            } else {
+                town(true)
+            };
+            fight(&mut w, men);
+            if scene.ends_with("shape") {
+                embodied(&mut w);
+            }
+            // Of each tick: the shortest time, and whether somebody searched for cover.
+            let mut ticks = vec![(f64::INFINITY, false); 10 * 60];
+            for _ in 0..ROUNDS {
+                let mut sim = Sim::new(w.clone()).unwrap();
+                for tick in &mut ticks {
+                    let from = Instant::now();
+                    sim.step(1);
+                    let ms = from.elapsed().as_secs_f64() * 1000.0;
+                    sim.take_events();
+                    sim.take_fired();
+                    *tick = (tick.0.min(ms), sim.tick_work().cover_weighs > 0);
+                }
+            }
+            let of = |some: &dyn Fn(bool) -> bool| {
+                let ms: Vec<f64> = ticks.iter().filter(|t| some(t.1)).map(|t| t.0).collect();
+                let late = ms.iter().filter(|ms| **ms > 16.0).count();
+                let (middle, worst) = middle_and_worst(ms.clone());
+                format!(
+                    "{} ticks, median {middle:.2} ms, worst {worst:.2}, {late} over 16 ms",
+                    ms.len()
+                )
+            };
+            println!("TICK {scene}, {men} men, quiet: {}", of(&|busy| !busy));
+            println!("TICK {scene}, {men} men, searching: {}", of(&|busy| busy));
+        }
+    }
+}
