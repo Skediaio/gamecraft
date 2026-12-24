@@ -158,7 +158,9 @@ then the body was left out and the weapon floated on its own.
   crouch, 48 to prone. The viewer's own body, and only that one, is now moved by what the
   posture is off the one its clips were made for (`LocomotionPose::made_for`,
   `Skeleton::follow_eye`), up or down and along the reach, with its legs solved back to the
-  feet the clip put down. It keeps the eye where the stances themselves have it: at least 7 cm
+  feet the clip put down. A foot keeps its height over the ground: where the bent legs of a
+  crouch do not reach as far down as the body has risen, the foot is drawn in over the ground,
+  and a body no leg can hold up that high rises less. It keeps the eye where the stances themselves have it: at least 7 cm
   from the skin at every tick of every change (4 cm with the head turned aside or bowed), the
   middle of a level picture free (CPU tests, `weapon_hold.rs`). The move follows from the
   posture and the clips alone, so a window, a still and a change broken off are one case, and in

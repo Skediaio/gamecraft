@@ -2065,6 +2065,9 @@ struct FirstPerson<'a> {
     locomotion: gamecraft_render::locomotion::LocomotionState,
     /// Whether the body follows the eye, as the renderer has it; without, as it was.
     follows: bool,
+    /// How much higher over the ground than the clip put it the last tick had an ankle, the
+    /// highest of the two; under 0 when both are lower.
+    lifted: f32,
 }
 
 /// What a tick of [`FirstPerson`] shows.
@@ -2107,6 +2110,7 @@ impl<'a> FirstPerson<'a> {
             id,
             locomotion: Default::default(),
             follows,
+            lifted: 0.0,
         }
     }
 
@@ -2144,8 +2148,13 @@ impl<'a> FirstPerson<'a> {
         } else {
             0.0
         };
-        let off = self
-            .ankles(&drawn)
+        let after = self.ankles(&drawn);
+        self.lifted = after
+            .iter()
+            .zip(&before)
+            .map(|(a, b)| a.y - b.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let off = after
             .iter()
             .zip(&before)
             .map(|(a, b)| (*a - *b).length())
@@ -2540,6 +2549,36 @@ fn a_change_of_stance_broken_off_keeps_the_eye_out_too() {
                         "{from} to {to}, after {after} ticks {then}: {worst:.3?}"
                     ));
                 }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// While the viewer's own body goes up or down with its eye, its feet stay on the ground: no
+/// ankle is a centimetre higher than the clip has it, at any tick of any change of stance,
+/// whatever else the player does. (From crouching to standing the legs of the crouch do not
+/// reach as far down as the body has risen: the feet came 17 cm off the ground.)
+#[test]
+fn no_foot_leaves_the_ground_through_a_change_of_stance() {
+    let scene = scene();
+    let mut wrong = Vec::new();
+    for (what, more) in doings() {
+        for (from, to) in CHANGES {
+            let mut run = FirstPerson::new(&scene, true);
+            for _ in 0..150 {
+                run.tick(&asks(from, &more));
+            }
+            let (mut worst, mut at) = (0.0f32, 0);
+            for tick in 1..=80 {
+                run.tick(&asks(to, &more));
+                if run.lifted > worst {
+                    (worst, at) = (run.lifted, tick);
+                }
+            }
+            println!("{what}, {from} to {to}: {worst:.3} m at tick {at}");
+            if worst > 0.01 {
+                wrong.push(format!("{what}, {from} to {to}: {worst:.3} m at tick {at}"));
             }
         }
     }
