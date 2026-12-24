@@ -1810,6 +1810,41 @@ impl CharacterGroup {
 }
 
 impl CharacterGroup {
+    /// Where the renderer keeps each instance of the list that differs in `now`, in every item
+    /// that has it, with what to write there: for a list as long as the one held whose moved
+    /// instances all stay in their ground cells ([`move_models::stays`]), so that each can be
+    /// written in its place and no list is given. A plain item has the whole list; a skinned
+    /// one has the instances of its level, in the list's order ([`send_at_level`]). `None`
+    /// when a list must be given instead: an instance left its cell or is not finite, the
+    /// skinned items still wait for their list (`resend`), or an item does not hold what the
+    /// levels say (a wearer that was not posed, a group not posed yet).
+    fn places_of_moved(&self, now: &[Mat4]) -> Option<Vec<(vc::ItemId, u32, Mat4)>> {
+        if self.resend || !move_models::stays(&self.instances, now) {
+            return None;
+        }
+        let n = now.len();
+        let mut places = Vec::new();
+        for item in &self.items {
+            // The instances of the list the item has, in its order: all of them, or those of
+            // its level as the levels were when its list was given.
+            let listed = match item.skin {
+                None => (0..n).collect(),
+                Some(_) if self.skin_levels.len() != n => return None,
+                Some(s) => skinned_lod::at_level(&self.skin_levels, s.level),
+            };
+            if item.order.len() != listed.len() {
+                return None;
+            }
+            for (index, at) in item.order.iter().zip(listed) {
+                let (before, to) = (self.instances.get(at)?, now.get(at)?);
+                if before != to {
+                    places.push((item.item, *index, *to));
+                }
+            }
+        }
+        Some(places)
+    }
+
     /// The group's instance list for `world`: every entry the list keeps, each where it
     /// stands now ([`mount_pose`]); told apart are the entries it leaves out, by their place
     /// among the ids. Left out is a hidden character's own model (which would fill a view
@@ -7127,7 +7162,25 @@ impl WorldRenderer {
         } = &mut self.built;
         for group in characters {
             let (instances, left_out) = group.placed_in(world, hidden, &self.hands, &hidden_joints);
-            if instances != group.instances || left_out != group.left_out {
+            // The list is the one the items hold but for instances that moved within their
+            // ground cells: each is written where every item has it, and no list is given
+            // (`renderer/move_models.rs`; `docs/decisions.md`, 2026-12-24).
+            if left_out == group.left_out
+                && instances != group.instances
+                && let Some(places) = group.places_of_moved(&instances)
+            {
+                for (item, index, now) in places {
+                    self.renderer.set_instance(item, index as usize, now);
+                    self.instance_lists.writes.fetch_add(1, Ordering::Relaxed);
+                    // What a play moved of it is put back from where it is now.
+                    self.posed
+                        .retain(|(moved, at, _)| !(*moved == item && *at == index));
+                }
+                if let Some(row) = group.model.and_then(|i| models.get_mut(i)) {
+                    row.instances.clone_from(&instances);
+                }
+                group.instances = instances;
+            } else if instances != group.instances || left_out != group.left_out {
                 // Every item of the row at rest again, each instance where the list has it
                 // now; what a play moved is put back from there.
                 let order = vc::Renderer::instance_order(&instances);
