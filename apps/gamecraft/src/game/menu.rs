@@ -29,7 +29,9 @@
 //! closes the menu and starts the simulation; Escape and the keys of the other screens leave
 //! the start menu where it is while nothing plays; Quit closes the window. F5 plays too. A
 //! pack's own start menu closes by the condition it opens on once its Play's command changed
-//! the world: the game begins when the menu is gone and nothing plays ([`Game::menu_act`]).
+//! the world. Such a command is for the game that begins: the simulation starts first and the
+//! command changes the running world (2026-12-24), so the rules that wait for what it changed
+//! run, and the document is not touched ([`Game::menu_act`]).
 //!
 //! **A button's move.** A `command` button whose `act` says `move: true` is the move of a
 //! world played in turns (`docs/design/turns.md`): the host sends `sim.step {ticks: 1, move:
@@ -39,7 +41,9 @@
 
 use super::Game;
 use gamecraft_engine::controls::{Input, Modifiers};
-use gamecraft_project::menu::{ElementKind, MenuOp, MenuView, Nav, PAUSE_ID, TabTo, Target};
+use gamecraft_project::menu::{
+    ElementKind, MenuCommand, MenuOp, MenuView, Nav, PAUSE_ID, TabTo, Target,
+};
 use gamecraft_render::menu::{EguiMeasure, FrameLook, MenuFrame, Placed, TabHit, place};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -126,14 +130,15 @@ impl Game {
 
     /// Whether the open menu makes the game wait: its file says `pause` (a game's own start,
     /// pause and game-over screens), and the window holds the simulation's ticks until it
-    /// closes.
+    /// closes. The start menu always does, and so does a menu opened from it.
     pub fn menu_waits(&self) -> bool {
-        self.menu_open() && self.session().menu_pauses()
+        self.menu_open()
+            && (self.session().menu_pauses() || self.session().menu_open_or_behind(START_ID))
     }
 
-    /// Takes the request to play again from a document (`ui.act` with `restart`): `true` once
-    /// for each; the window restarts as its own restart does.
-    pub fn take_restart(&mut self) -> bool {
+    /// Takes the request to play again from a document (`ui.act` with `restart`), once for
+    /// each: the commands for the new world. The window restarts with [`Game::restart_then`].
+    pub fn take_restart(&mut self) -> Option<Vec<MenuCommand>> {
         self.session_mut().take_restart()
     }
 
@@ -256,6 +261,22 @@ impl Game {
                 .is_some_and(|(menu, _)| menu == START_ID)
     }
 
+    /// Whether the start menu stays where Escape, the inventory's key and the map's would
+    /// replace it: while nothing plays, and over a running world (a `restart` that asks again)
+    /// when it opened by its own condition, which only its rows end.
+    pub(super) fn start_menu_stays(&self) -> bool {
+        let session = self.session();
+        self.showing_start()
+            || (!self.net.busy()
+                && session
+                    .open_menu()
+                    .is_some_and(|(menu, _)| menu == START_ID)
+                && session
+                    .menus()
+                    .get(START_ID)
+                    .is_some_and(|entry| entry.menu.opens.is_some()))
+    }
+
     /// Shows the start menu where the simulation would start ([`Start::menu`]). Whether it
     /// opened: a project without a menu `start` cannot have it open, and starts at once.
     pub(super) fn show_start_menu(&mut self) -> bool {
@@ -280,8 +301,8 @@ impl Game {
         }
     }
 
-    /// Escape: closes the open menu, or opens the pause menu. The start menu stays while
-    /// nothing plays: Play or Quit ends it.
+    /// Escape: closes the open menu, or opens the pause menu. The start menu stays
+    /// ([`Game::start_menu_stays`]): Play or Quit ends it.
     pub(super) fn menu_pressed(&mut self) {
         // An open confirm dialog is called off first (2026-12-22).
         if self.session().menu_confirming().is_some() {
@@ -297,7 +318,7 @@ impl Game {
             self.menu_op(&MenuOp::Back).ok();
             return;
         }
-        if self.showing_start() {
+        if self.start_menu_stays() {
             return;
         }
         if self.menu_open() {
@@ -622,8 +643,20 @@ impl Game {
         // plays, as Play does: every peer starts from tick 0 of the same world, and the
         // engine refuses net.open and net.join while nothing plays.
         let started_for_peers = at_start && !self.session().is_playing() && opens_peers(act);
-        if started_for_peers {
-            self.start();
+        // A row of the start menu, or of a menu opened from it, that changes the world chooses
+        // for the game that begins: the simulation starts first and the running world is
+        // changed, as on a host without a window. On the document the change would be the
+        // developer's (it would outlive the game, and a `restart` would not ask again), and no
+        // rule waits for a change of the document. A row that loads a world is none of these.
+        let started_to_choose = !self.session().is_playing()
+            && self.session().menu_open_or_behind(START_ID)
+            && self.changes_world(act);
+        if started_for_peers || started_to_choose {
+            let failed = self.start();
+            if started_to_choose && let Some(why) = failed {
+                self.session_mut().menu_refusal(Some(why.clone()));
+                return Err(why);
+            }
         }
         // A press of a declared action for the character this window plays: in its next
         // record, as a tap of the action's key is (the host's own `sim.input` would be
@@ -641,7 +674,8 @@ impl Game {
         self.net_command_ran(was_serving, was_joined, was_peering);
         // The session's button was refused (a name left empty, a relay nobody runs): the world
         // waits again as before the press, the start menu on its screen with the refusal.
-        if started_for_peers && !self.peering() && refused(&answer) {
+        // So it does when the row's change was refused.
+        if (started_for_peers && !self.peering() || started_to_choose) && refused(&answer) {
             self.unstart();
         }
         if self.session().resume_revision() != resume {
@@ -651,10 +685,7 @@ impl Game {
         if let Err(why) = &answer {
             self.told.push(format!("The menu: {why}"));
         }
-        // Play on the start menu starts the simulation once the menu closed and nothing
-        // plays: `resume` closes the engine's, and a pack's own start menu closes by the
-        // condition it opens on once its Play's command changed the world (`var.set`), as
-        // `game/menu.rs` of the engine says; until then nothing plays.
+        // `resume` on the start menu starts the simulation: the menu closed and nothing plays.
         if at_start && !self.menu_open() && !self.session().is_playing() {
             self.start();
         }
@@ -682,6 +713,16 @@ impl Game {
         self.refresh_controls();
         self.player_stale = true;
         answer
+    }
+
+    /// Whether a menu button's `act` is a command that changes the world.
+    fn changes_world(&self, act: &Map<String, Value>) -> bool {
+        act.get("op").and_then(Value::as_str) == Some("command")
+            && act
+                .get("command")
+                .and_then(Value::as_str)
+                .and_then(|command| self.session().spec(command))
+                .is_some_and(|spec| spec.scope == gamecraft_engine::Scope::World)
     }
 
     /// One notch of the wheel while a menu is open: the bindings list moves [`WHEEL_ROWS`]

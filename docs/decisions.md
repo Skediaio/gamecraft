@@ -13838,3 +13838,26 @@ branch before the change), rule 16 (any wheel with a
 brake), rule 18 (a parked vehicle sleeps and costs nothing; it falls asleep after about 110 to
 140 ticks where the put-back let it after 62, and fifty machines of 28 t kept awake by their
 pedals step at 41 ticks a second for 47).
+
+### 2026-12-24: The start menu's command changes the running world, in a window too
+
+A window ran the command of a row of the start menu on the document and started the simulation
+after it; a host without a window started first. So in a window no rule heard the choice (the
+player of Spoilbank was not seated, the clock of Ridgeback Run never started, its race in the
+rain never left the start menu), the choice stayed in the document as a step to undo, and
+`restart` skipped the start menu.
+
+- **Chosen.** The window starts first and then runs the command, as the other hosts do: a command
+  that changes the world, on the start menu or on a menu opened from it. A refused one ends the
+  simulation again. Rows that load a world or a session keep their order.
+- **Play again.** A plain `restart` asks once more where the start menu opens by a condition: that
+  is "Quit to main menu". A menu's `restart` takes commands for the new world (`then`), run before
+  anything of it is shown, so "Play again" goes straight into play (`docs/menus.md`, *A start menu,
+  and Play again*). They are commands that change the world and no other.
+- **Ridgeback Run.** Its race in the rain is begun by a rule, and no rule runs while the menu makes
+  the game wait: the row says `move: true`, the one tick a button's move already has.
+- **Not chosen.** Raising `var` events for a change of the document at the start: rules would run
+  on what an editor wrote as well. Writing the difference down and keeping it: every example's
+  rules would need a second way to begin.
+
+Why: rule 2 (the document is the author's), rule 6 (a running world takes the same commands).

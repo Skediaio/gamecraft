@@ -177,7 +177,8 @@ def menus():
         text("keys", "rr.keys"),
         button("play", "rr.play_dry", {"op": "command", "command": "var.set",
                                        "params": {"name": "phase", "value": 1}}, space=1),
-        button("play_wet", "rr.play_wet", {"op": "command", "command": "var.set",
+        # A move: the rule `weather` ends this menu, and the game waits while it is open.
+        button("play_wet", "rr.play_wet", {"op": "command", "command": "var.set", "move": True,
                                            "params": {"name": "wet", "value": 1}}),
         button("settings", "menu.settings", {"op": "open", "menu": "settings"}),
     ], opens={"var": "phase", "op": "==", "value": 0}, foot=[quit_])

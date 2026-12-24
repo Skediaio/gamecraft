@@ -75,8 +75,8 @@ impl Game {
 
     /// The `inventory` key: opens the player's screen on the ground within reach, or closes it.
     pub(super) fn inventory_pressed(&mut self) {
-        // The start menu stays while nothing plays (`game/menu.rs`).
-        if self.showing_start() {
+        // The start menu stays (`game/menu.rs`).
+        if self.start_menu_stays() {
             return;
         }
         if self.inventory_open() {
