@@ -13893,3 +13893,26 @@ rain never left the start menu), the choice stayed in the document as a step to 
   rules would need a second way to begin.
 
 Why: rule 2 (the document is the author's), rule 6 (a running world takes the same commands).
+
+### 2026-12-24: An exported game is the project's packs as one pack
+
+`project.export {with_assets: true}` had grown by one kind of file at a time (sounds, languages,
+HUD, menus), and what nobody had added was missing for every player: the map sheets, the loading
+screens, the controls, the rounds, the road markings, the effect presets, the state machines, the
+inventory's layout, the images of reticles, and each model that only a command or a script names.
+
+- **Chosen.** One value holds what the packs give beside the world (`PackCatalogs`), read by one
+  reader for a project, a world file's pack and the page. The export writes it as the one pack
+  `export` beside the world file (`Project::bundle`) and reads it back before it answers. The
+  export of a game compares by id what the bundle lists with what the project lists.
+- **Names.** What a prefab, an icon, a menu, a trigger's command or a text in a script names is
+  carried. A name a script makes up is a warning that names the script, and a pack lists such
+  files in `named_in_play`.
+- **Not chosen.** Copying the whole `assets/` of every pack into a web export: a player would
+  download what no world of the game shows. Running the scripts to see what they name: they
+  depend on what the player does.
+- **Not chosen.** The packs' folders beside a web export's world file: the page would need the
+  layering of a project and one request for each entity file.
+
+Why: rule 2 (one reader, derived data checked), rule 4 (what an export cannot know is said),
+rule 16 (any pack).

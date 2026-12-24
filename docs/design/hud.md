@@ -65,8 +65,13 @@ carries its languages (`design/locale.md`, *A bundle*; 2026-12-16):
   that cannot be read is an error naming the file, as it is for a project; `pack: null` and a
   new world have the engine's own.
 
-The export is checked: the menus and the profiles the exported world file lists are compared
-with the project's by id, as its languages are.
+The loading screens go the same way (2026-12-24): `loading/<id>.json` beside the world file with
+their images in `assets/`, named by the marker's `catalogs` (`design/formats.md`, *A bundled
+game*), so the page and the native window show the game's own.
+
+The export is checked: what the exported world file lists is compared with the project's by id
+(menus, profiles, map sheets, state machines, road markings, effect presets, actions), and its
+languages with how much each says.
 
 ## A profile file
 

@@ -738,7 +738,9 @@ drops the earlier layer of its name).
 - `project.export {path}` writes the resolved world as one `.gamecraft` file, the format for
   tests and exchange; its answer names the pack that has the world's models (`pack`), the files
   it needs of one (`needs`) and the models none has (`missing`). The file draws its models when it
-  lies inside that pack or is opened with `--pack DIR`. With `with_assets: true` those files are
+  lies inside that pack or is opened with `--pack DIR`. Read its `warnings`: a script that makes
+  up an asset's name is there, and the pack must list what it may be (`named_in_play` in
+  `pack.json`, `docs/design/projects.md`). With `with_assets: true` those files are
   also copied into `assets/` beside the file, and the tiles of the world's heightmap into
   `terrain/heightmap/` beside it: one folder to hand over, which `render`, `run`, `play`
   and the window open without a pack, taking the ground of a heightmap from the tiles beside
