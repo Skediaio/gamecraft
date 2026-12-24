@@ -627,7 +627,8 @@ Each is run through the host's own `execute`, as an agent would send it, and ans
 meant, so it is not forbidden, and it is never made unseen. When a press of the chosen key would
 act on another action too (`design/controls.md`: a tap beside a hold is no such pair), nothing is
 bound yet: the confirm dialog names the key and the other actions, "C is also the key of:
-Crouch. One press then does both.", with three answers. **Keep both** binds it.
+Crouch. One press then does both.", under the name of the action the key was chosen for, with
+three answers. **Keep both** binds it.
 **Only** with the action's name binds it and takes the key off the others (`input.unbind` after the
 `input.bind`; their other keys stay). **Another key**, and Escape, binds nothing and waits again.
 `ui.state` has the question as `confirm`, with `only`, the words of the second answer, and `clash:
@@ -754,7 +755,7 @@ agent sees and does what a player does; the window draws the same view.
 | Busy | the row's label followed by dots, drawn for a frame before its operation runs | `busy: {element, row}` | `activate {defer: true}`, then `settle` |
 | Disabled | the row's words dim; a press says why under it | `columns[..][..].disabled` | |
 | Result | a line under the row that failed, in the style's `error` colour | `result: {element, ok, text}` | |
-| Confirm | a card over the menu with the question and two buttons, the safe one selected | `confirm: {element, row, text, yes, no}` | `confirm {yes}` |
+| Confirm | a card over the menu with the question and two buttons, the safe one selected | `confirm: {element, row, title?, text, yes, no}` | `confirm {yes}` |
 | Notice | a toast at the top of the picture, over no button, ("Saved in slot 2") for the style's `notice_s` | `notice: {text, ok, seq}` | |
 | Cues | the sounds the window plays | `cues: [cue]`, taken once by the window | |
 

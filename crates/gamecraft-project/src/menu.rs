@@ -1474,9 +1474,12 @@ impl Menu {
             let words = |key: &str, of: &[String]| {
                 clash_words(&values.words, key, &ask.name, of, known, usize::MAX)
             };
+            let name = known.iter().find(|a| a.id == ask.action);
+            let name = name.map_or_else(|| ask.action.clone(), |a| a.label_in(&values.words));
             ConfirmView {
                 element: target.element.clone(),
                 row: target.row,
+                title: Some(short_name(name, TITLE_NAME_CHARS)),
                 text: words("menu.clash", &ask.with),
                 yes: words("menu.clash_both", &ask.with),
                 only: Some(words("menu.clash_only", own)),
@@ -1501,6 +1504,7 @@ impl Menu {
             Some(ConfirmView {
                 element: target.element.clone(),
                 row: target.row,
+                title: None,
                 text: resolve(&asked.text),
                 yes: word(&asked.yes, "menu.confirm_yes"),
                 no: word(&asked.no, "menu.confirm_no"),
@@ -1965,6 +1969,10 @@ const MARK_NAME_CHARS: usize = 44;
 
 /// What the screen of a confirm dialog adds to the id of the screen it lies over.
 const QUESTION: &str = ".confirm";
+
+/// The most characters of an action's name as the title of the question about its key: what a
+/// title of the dialog's width holds at a text size of 150 %.
+const TITLE_NAME_CHARS: usize = 18;
 
 /// `name` whole when it has at most `longest` characters; else its words within them, with an
 /// ellipsis.
@@ -4184,6 +4192,10 @@ pub struct ConfirmView {
     /// The row that asked.
     pub element: String,
     pub row: usize,
+    /// What is asked about, over the question: the action a key was chosen for. `None`: the
+    /// menu's title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The question.
     pub text: String,
     /// The words of the button that goes on.
@@ -4798,7 +4810,8 @@ impl MenuView {
         self.card && self.screen.ends_with(QUESTION)
     }
 
-    /// The confirm dialog as a screen of its own: a card titled by the menu's title, the
+    /// The confirm dialog as a screen of its own: a card titled by what it asks about, else by
+    /// the menu's title, the
     /// question as its line and yes and no as its buttons (`ui.act` with `confirm` and
     /// `yes`), drawn over the menu and hit-tested in its place while it is open.
     pub fn confirm_card(&self) -> Option<MenuView> {
@@ -4858,6 +4871,7 @@ impl MenuView {
         ));
         Some(MenuView {
             screen: format!("{}{QUESTION}", self.screen),
+            title: confirm.title.as_ref().unwrap_or(&self.title).clone(),
             card: true,
             tint: None,
             tabs: Vec::new(),

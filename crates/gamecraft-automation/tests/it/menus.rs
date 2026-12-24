@@ -961,6 +961,7 @@ fn a_key_another_action_has_is_asked_about_in_the_menu() {
         ]
     );
     assert_eq!(dialog["clash"], asked["asked"]);
+    assert_eq!(dialog["title"], json!("Jump"), "the action, not the menu");
     assert_eq!(shown["refusal"], json!(null), "asked, not refused");
     assert!(conflicts(&mut h).is_empty(), "nothing is bound yet");
     // Another key: the menu waits for it.

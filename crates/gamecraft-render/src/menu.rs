@@ -6166,6 +6166,7 @@ mod tests {
         view.confirm = Some(ConfirmView {
             element: "wipe".into(),
             row: 0,
+            title: None,
             text: "Wipe everything?".into(),
             yes: "Wipe".into(),
             no: "Keep".into(),
@@ -6512,6 +6513,7 @@ mod tests {
             view.confirm = Some(ConfirmView {
                 element: "back".into(),
                 row: 0,
+                title: None,
                 text: "Leave?".into(),
                 yes: "Yes".into(),
                 no: "No".into(),
@@ -6570,6 +6572,7 @@ mod tests {
                 view.confirm = Some(ConfirmView {
                     element: "back".into(),
                     row: 0,
+                    title: None,
                     text: "Leave?".into(),
                     yes: "Yes".into(),
                     no: "No".into(),
