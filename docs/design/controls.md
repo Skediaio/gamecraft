@@ -248,10 +248,26 @@ A binding is an input, the modifiers it wants, a trigger and, for an axis, a sca
 
 A button that turns on is *tapped* until the next tick, so a tap shorter than a tick (at 60
 ticks per second) still reaches one, for the actions a tap must do (`jump`, `interact`,
-`reload`, the stance and leaning); what is held follows the key at once (`run`, `fire`). A
-held axis is what is held: a tap of a walking key moves nothing. The last device used owns a
-group's held axes: a stick moved off centre takes the walking axes from the keys, a walking
-key pressed takes them back, and a stick at rest leaves them to the keys.
+`reload`, the stance and leaning); what is held follows the key at once (`run`, and `fire` but
+for a click shorter than a frame, below). A held axis is what is held: a tap of a walking key
+moves nothing. The last device used owns a group's held axes: a stick moved off centre takes the
+walking axes from the keys, a walking key pressed takes them back, and a stick at rest leaves
+them to the keys.
+
+**A press lasts as long as it lasted, not as many frames.** The time of a tap, a hold, a double
+tap, a long press and a double click is the events' own, from the window; the simulation still
+hears of the controls once a tick, as data. Three rules (2026-12-24, from a play test at 7 to 10
+frames a second, where short taps of the stance key lay the character down):
+
+- An event with a time of its own is placed at that time: a gamepad's natively, and a key's or
+  a mouse button's on a page (a page's gamepad is read once a frame and has none). A hold that began and ended within one slow frame still acts.
+- A desktop window gives its keys and mouse buttons no time, and hands over what came during a
+  frame once that frame is done. Such an event happened somewhere between that frame's start and
+  its end, and what is measured from it is **the shortest it can have been**: a tap is never taken
+  for a hold, and a hold turns on up to a frame later than the key was down for it.
+- A press and its release within one frame are both seen, in their order. `fire` follows the key,
+  and a click of it that no tick saw held still fires its shot on the next one; a click made on a
+  menu, the map or the inventory, or while the game is paused, does not.
 
 When two actions are bound to the same input with the same modifiers, **both act** when it is
 pressed: `input.conflicts` reports it, and nothing is overwritten. Two bindings of one action

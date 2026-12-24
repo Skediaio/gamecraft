@@ -71,7 +71,7 @@ pub use spawn::Prefab;
 pub use waypoints::{Chain, Group, Stop};
 
 use gamecraft_engine::Session;
-use gamecraft_engine::controls::Input;
+use gamecraft_engine::controls::{Input, Seen};
 use gamecraft_math::{DVec3, Portable, wrap_deg, yaw_forward};
 use gamecraft_project::locale::Translate;
 use gamecraft_render::panel::PanelFrame;
@@ -276,6 +276,8 @@ pub struct Gm {
     /// The second press of a double-click went down and is not up yet: the camera zooms then.
     zoom_at: Option<[f64; 2]>,
     clock_s: f64,
+    /// When the event being handled happened, since the last frame ([`Gm::happened`]).
+    seen: Seen,
     hud: Hud,
     told: Vec<String>,
     /// The `gm.overview` rows of the selection, by id, as last read.
@@ -374,6 +376,7 @@ impl Gm {
             last_press: None,
             zoom_at: None,
             clock_s: 0.0,
+            seen: Seen::default(),
             hud: Hud::default(),
             told: Vec::new(),
             panel: BTreeMap::new(),
@@ -609,6 +612,7 @@ impl Gm {
         if dt_s.is_finite() && dt_s > 0.0 {
             self.clock_s += dt_s;
         }
+        self.seen = Seen::default();
         match self.state {
             State::Camera => {}
             State::TakenOver(id) => {
@@ -1431,6 +1435,22 @@ impl Gm {
         }
     }
 
+    /// The events that come next happened at `seen`, counted from the last frame
+    /// ([`Event::Frame`]): the window says it, so a click, a hold and a double click are told
+    /// apart by the events' own time. It stands until the next frame or the next call.
+    pub fn happened(&mut self, seen: Seen) {
+        self.seen = Seen::between(seen.from_ms, seen.to_ms);
+    }
+
+    /// The mode's clock at the first and at the last moment the event being handled can have
+    /// happened, seconds.
+    pub(crate) fn seen_s(&self) -> (f64, f64) {
+        (
+            self.clock_s + self.seen.from_ms / 1000.0,
+            self.clock_s + self.seen.to_ms / 1000.0,
+        )
+    }
+
     /// How long the right button is held before the order bar springs, from the controls'
     /// hold (`ActionMap::hold_ms`: the user's, a pack's or the engine's default): the window
     /// hands it over with the keys. A time that is not a positive number leaves the mode's
@@ -1469,8 +1489,9 @@ impl Gm {
         if self.grab_waypoint() {
             return;
         }
+        let (from_s, to_s) = self.seen_s();
         let double = self.last_press.is_some_and(|(was, t)| {
-            self.clock_s - t <= DOUBLE_CLICK_S && apart(was, at) <= CLICK_SLOP_PX
+            from_s - t <= DOUBLE_CLICK_S && apart(was, at) <= CLICK_SLOP_PX
         });
         if double {
             self.last_press = None;
@@ -1478,7 +1499,7 @@ impl Gm {
             self.zoom_at = Some(at);
             return;
         }
-        self.last_press = Some((at, self.clock_s));
+        self.last_press = Some((at, to_s));
         self.drag = Some(Drag {
             button: Input::MouseLeft,
             from: at,
@@ -2272,6 +2293,30 @@ mod tests {
         gm.restart();
         assert_eq!(gm.state(), State::Playing, "on again: a restart plays");
         assert!(gm.selection().is_empty());
+    }
+
+    #[test]
+    fn a_double_click_is_one_at_long_frames_too() {
+        // The two presses are 300 ms apart, within the 350 of a double-click; at 170 ms frames
+        // the mode hears of them 340 ms apart, or 510.
+        let (mut gm, mut session) = camera(true);
+        gm.look_from(DVec3::new(0.0, 60.0, 8.0), DVec3::ZERO);
+        let point = DVec3::new(3.0, 0.0, 0.0);
+        gm.happened(Seen::handed_over(170.0, None));
+        click(&mut gm, &mut session, Input::MouseLeft, point);
+        for _ in 0..3 {
+            frame(&mut gm, &mut session, 0.17);
+        }
+        assert!(gm.last_press.is_some());
+        gm.happened(Seen::handed_over(170.0, None));
+        let _ = gm.handle(
+            Event::Button(Input::MouseLeft, true),
+            &mut Ctx {
+                session: &mut session,
+                view: view(),
+            },
+        );
+        assert!(gm.zoom_at.is_some(), "the second press of a double-click");
     }
 
     #[test]

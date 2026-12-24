@@ -3292,6 +3292,47 @@ fn describe_bindings(bindings: &[Binding]) -> String {
     format!("its bindings are {}", written.join(", "))
 }
 
+/// When a device's event happened, in milliseconds since a moment the caller names (the
+/// window's last frame): no earlier than `from_ms`, no later than `to_ms`. A device that
+/// dates its events knows the moment, and the two are one ([`Seen::at`]). Where the platform
+/// hands them over undated, all that came during a frame at once, the event happened somewhere
+/// between the last time the window looked and now ([`Seen::between`]), and what is measured
+/// from it is the shortest it can have been: a slow frame never makes a hold of a tap.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// The earliest moment it can have happened.
+    pub from_ms: f64,
+    /// The latest.
+    pub to_ms: f64,
+}
+
+impl Seen {
+    /// It happened at `ms`.
+    pub fn at(ms: f64) -> Seen {
+        Seen::between(ms, ms)
+    }
+
+    /// It happened between `from_ms` and `to_ms`. Not a number, or a moment before the
+    /// caller's, is the caller's moment itself, and the end is never before the start.
+    pub fn between(from_ms: f64, to_ms: f64) -> Seen {
+        let clean = |ms: f64| if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+        let from_ms = clean(from_ms);
+        Seen {
+            from_ms,
+            to_ms: clean(to_ms).max(from_ms),
+        }
+    }
+
+    /// An event handed over `elapsed_ms` after the caller's moment, which happened `age_ms`
+    /// before that: `None`, or an age that is no time, where the platform does not say.
+    pub fn handed_over(elapsed_ms: f64, age_ms: Option<f64>) -> Seen {
+        match age_ms {
+            Some(age) if age.is_finite() && age >= 0.0 => Seen::at(elapsed_ms - age),
+            _ => Seen::between(0.0, elapsed_ms),
+        }
+    }
+}
+
 /// Turns device events and a time into actions: the levels and edges of the buttons, the
 /// values of the held axes and the pending changes of the relative ones. Held by a window
 /// next to its map ([`ActionMap`]); rebuilt when the map changes ([`Resolver::rebind`]).
@@ -3462,7 +3503,7 @@ impl Resolver {
             let winners = self.winners(*input, Modifiers::of(&held));
             self.won.insert(*input, winners.clone());
             for index in winners {
-                self.press(index, now_ms, true);
+                self.press(index, Seen::at(now_ms), true);
             }
         }
         self.held = held;
@@ -3496,11 +3537,23 @@ impl Resolver {
 
     /// A button (a key, a mouse button, a pad button) went down or up at `now_ms`.
     pub fn button(&mut self, input: Input, pressed: bool, now_ms: f64) {
+        self.button_seen(input, pressed, Seen::at(now_ms));
+    }
+
+    /// As [`Resolver::button`], for a button that went down or up at the moment `seen` tells,
+    /// on the resolver's own clock. A press is measured from the last moment it can have
+    /// begun to the first it can have ended; the holds and the long presses that are due by
+    /// then come first, so one that began and ended between two calls of
+    /// [`Resolver::advance`] is not lost.
+    pub fn button_seen(&mut self, input: Input, pressed: bool, seen: Seen) {
         if !matches!(input.kind(), InputKind::Button | InputKind::Wheel) {
             return;
         }
-        let now_ms = clean_time(now_ms, self.now_ms);
-        self.now_ms = self.now_ms.max(now_ms);
+        let from_ms = clean_time(seen.from_ms, self.now_ms);
+        let to_ms = clean_time(seen.to_ms, from_ms).max(from_ms);
+        // What the other inputs, or this one, held long enough by then.
+        self.advance(from_ms);
+        self.now_ms = self.now_ms.max(to_ms);
         if pressed {
             // A pad is read every frame and says "held" again: not a new press.
             if !self.held.insert(input) {
@@ -3508,14 +3561,14 @@ impl Resolver {
             }
             let winners = self.winners(input, Modifiers::of(&self.held));
             for &index in &winners {
-                self.press(index, now_ms, false);
+                self.press(index, Seen { from_ms, to_ms }, false);
             }
             self.won.insert(input, winners);
         } else {
             self.held.remove(&input);
             if let Some(winners) = self.won.remove(&input) {
                 for index in winners {
-                    self.release(index, now_ms, false);
+                    self.release(index, from_ms, false);
                 }
             }
         }
@@ -3608,8 +3661,9 @@ impl Resolver {
         }
     }
 
-    /// What a press at `now_ms` does to the binding `index`.
-    fn press(&mut self, index: usize, now_ms: f64, quiet: bool) {
+    /// What a press at the moment `seen` tells does to the binding `index`.
+    fn press(&mut self, index: usize, seen: Seen, quiet: bool) {
+        let now_ms = seen.to_ms;
         let Some(binding) = self.effective.get(index).map(|(_, b)| *b) else {
             return;
         };
@@ -3640,7 +3694,10 @@ impl Resolver {
                 }
             }
             Trigger::DoubleTap if quiet => Outcome::Nothing,
-            Trigger::DoubleTap => match state.last_tap_ms.filter(|t| now_ms - t <= DOUBLE_TAP_MS) {
+            Trigger::DoubleTap => match state
+                .last_tap_ms
+                .filter(|t| seen.from_ms - t <= DOUBLE_TAP_MS)
+            {
                 Some(_) => {
                     state.last_tap_ms = None;
                     state.latched = !state.latched;
@@ -3665,7 +3722,8 @@ impl Resolver {
         self.apply(index, outcome, quiet);
     }
 
-    /// What a release at `now_ms` does to the binding `index`; `forced` when the window let
+    /// What a release at `now_ms`, the first moment it can have happened, does to the binding
+    /// `index`: never before the press it ends; `forced` when the window let
     /// the button go itself (the pointer was released), which is nobody's click.
     fn release(&mut self, index: usize, now_ms: f64, forced: bool) {
         let Some((action, binding)) = self.effective.get(index) else {
@@ -3674,6 +3732,7 @@ impl Resolver {
         let cycle = action.id == "stance_cycle";
         let binding = *binding;
         let mut state = self.state.get(index).copied().unwrap_or_default();
+        let now_ms = now_ms.max(state.since_ms);
         state.held = false;
         let outcome = match binding.trigger {
             Trigger::Press | Trigger::Hold => Outcome::Off,
@@ -3835,6 +3894,16 @@ impl Resolver {
             .iter()
             .filter_map(|index| self.state.get(*index))
             .any(|state| state.tapped)
+    }
+
+    /// Forgets that button `action` was pressed since the last tick: what a screen over the
+    /// game took is no press of the game's. What is held stays held.
+    pub fn forget_press(&mut self, action: &str) {
+        for index in self.by_action.get(action).into_iter().flatten() {
+            if let Some(state) = self.state.get_mut(*index) {
+                state.tapped = false;
+            }
+        }
     }
 
     /// The change of relative axis `action` since the last tick (the wheel's steps), read
@@ -4545,6 +4614,36 @@ mod tests {
         assert!(close(r.axis("move_forward"), 1.0));
         r.button(Input::KeyW, false, 22.0);
         assert_eq!(r.axis("move_forward"), 0.0);
+    }
+
+    #[test]
+    fn a_button_heard_of_late_is_measured_by_the_shortest_it_can_have_been() {
+        let map = ActionMap::defaults();
+        // Down at some moment between 0 and 140 ms, up between 140 and 280: a click.
+        let mut r = Resolver::new(&map);
+        r.button_seen(Input::MouseRight, true, Seen::between(0.0, 140.0));
+        r.advance(280.0);
+        assert!(!r.level("focus"), "held for 140 ms at the least");
+        r.button_seen(Input::MouseRight, false, Seen::between(280.0, 420.0));
+        assert!(r.level("aim"), "a click");
+        // Down and up between the same two frames: a click too.
+        r.button_seen(Input::MouseRight, true, Seen::between(420.0, 900.0));
+        r.button_seen(Input::MouseRight, false, Seen::between(420.0, 900.0));
+        assert!(!r.level("aim"), "a second click");
+        // A hold that ended before the time moved on still fired, and is no click.
+        let _ = r.take_fired();
+        r.button(Input::MouseRight, true, 1000.0);
+        r.button(Input::MouseRight, false, 1000.0 + HOLD_MS);
+        assert_eq!(r.take_fired(), ["focus"]);
+        assert!(!r.level("aim") && !r.level("focus"));
+        // Times that are none count as the caller's moment, and the end never comes first.
+        assert_eq!(Seen::between(f64::NAN, -5.0), Seen::at(0.0));
+        assert_eq!(Seen::between(9.0, 3.0), Seen::at(9.0));
+        assert_eq!(Seen::handed_over(140.0, Some(20.0)), Seen::at(120.0));
+        assert_eq!(Seen::handed_over(140.0, Some(500.0)), Seen::at(0.0));
+        for age in [None, Some(f64::NAN), Some(-1.0)] {
+            assert_eq!(Seen::handed_over(140.0, age), Seen::between(0.0, 140.0));
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use super::Game;
 use crate::input::InputRecord;
 use gamecraft_automation::Host;
-use gamecraft_engine::controls::Input;
+use gamecraft_engine::controls::{Input, Seen};
 use gamecraft_math::DVec3;
 use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::{Camera, Tracer};
@@ -41,6 +41,8 @@ impl Game {
     pub(super) fn gm_fired(&mut self) {}
 
     /// Nothing.
+    pub(super) fn gm_happened(&mut self, _seen: Seen) {}
+
     pub(super) fn gm_input(&mut self, _input: Input, _pressed: bool) {}
 
     /// Nothing.
