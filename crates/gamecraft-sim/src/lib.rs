@@ -1590,6 +1590,12 @@ pub struct Sim {
     /// slot in the hands acts ([`weapons`] docs), listed when the world is taken over as
     /// [`Sim::bodies`] names the characters.
     slotted: Derived<Vec<EntityId>>,
+    /// The entities of the running world a launcher can act for and that wear a model, in id
+    /// order: a launcher, a carrier of `weapons` or a character (who may hold a weapon item or
+    /// sit at a mount), each with a `model`. The only ones whose magazine can show a top round
+    /// ([`Sim::out_nodes`]), listed when the world is taken over as [`Sim::bodies`] names the
+    /// characters, so that a picture asks them and not every entity.
+    armed: Derived<Vec<EntityId>>,
     /// The characters of the running world whose `character` has a `swim` block, on or off,
     /// in id order: the ones [`Sim::state_hash`] writes the swimming of, so it never walks the
     /// world ([`water`], *Swimming*). Listed when the world is taken over, as [`Sim::bodies`]
@@ -2244,6 +2250,7 @@ impl Sim {
             dropped: Vec::new(),
             kit_events: Vec::new(),
             slotted: Derived::default(),
+            armed: Derived::default(),
             swimmers: Derived::default(),
             brains: BTreeMap::new(),
             graphs: behaviour::Graphs::default(),
@@ -2711,7 +2718,9 @@ impl Sim {
         // The magazine's visible top round shows the next round (*The round in the shot*):
         // of a model's `round_top.<ammo id>` variants the one of the next round stays and the
         // others go out; an empty magazine takes every variant and the top round itself out.
-        for entity in self.world.entities() {
+        // Asked of the entities a launcher can act for and that wear a model (`Sim::armed`
+        // lists them): no other has a magazine, or a model to show its top round on.
+        for entity in self.armed.iter().filter_map(|id| self.world.entity(*id)) {
             let Some(magazine) = self.magazine_of(entity.id) else {
                 continue;
             };
@@ -8193,6 +8202,7 @@ impl Sim {
                 self.characters = Derived::default();
                 self.things = Derived::default();
                 self.slotted = Derived::default();
+                self.armed = Derived::default();
                 self.swimmers = Derived::default();
                 self.rigids = Derived::default();
                 self.joints = Derived::default();
@@ -8220,6 +8230,7 @@ impl Sim {
                         &mut self.characters,
                         &mut self.things,
                         &mut self.slotted,
+                        &mut self.armed,
                         &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
@@ -8272,6 +8283,7 @@ impl Sim {
                         &mut self.characters,
                         &mut self.things,
                         &mut self.slotted,
+                        &mut self.armed,
                         &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
@@ -8310,6 +8322,7 @@ impl Sim {
                             &mut self.characters,
                             &mut self.things,
                             &mut self.slotted,
+                            &mut self.armed,
                             &mut self.swimmers,
                             &mut self.rigids,
                             &mut self.healths,
@@ -11644,6 +11657,7 @@ fn gather(
     characters: &mut Derived<Vec<EntityId>>,
     things: &mut Derived<Vec<EntityId>>,
     slotted: &mut Derived<Vec<EntityId>>,
+    armed: &mut Derived<Vec<EntityId>>,
     swimmers: &mut Derived<Vec<EntityId>>,
     rigids: &mut Derived<Vec<EntityId>>,
     healths: &mut Derived<Vec<EntityId>>,
@@ -11672,6 +11686,13 @@ fn gather(
     }
     if perception::thing_kind(entity).is_some() {
         insert_sorted(things.own(), entity.id);
+    }
+    if entity.model().is_some()
+        && (entity.launcher().is_some()
+            || entity.weapons().is_some()
+            || entity.character().is_some())
+    {
+        insert_sorted(armed.own(), entity.id);
     }
     if entity.body().is_some() {
         insert_sorted(rigids.own(), entity.id);
