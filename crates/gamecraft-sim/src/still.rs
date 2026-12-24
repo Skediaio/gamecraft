@@ -196,6 +196,19 @@ fn leave(
     }
 }
 
+thread_local! {
+    /// Bytes the static hash read on this thread ([`static_bytes_hashed`]).
+    static BYTES_HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many bytes of the running world's text the static hash was taken of on this thread
+/// since it started: the whole text every time the hash is taken again. A measure for tests
+/// that assert a take-over costs what changed (AGENTS.md rule 18); it is not part of any
+/// state.
+pub fn static_bytes_hashed() -> u64 {
+    BYTES_HASHED.with(std::cell::Cell::get)
+}
+
 /// What the static hash is taken of: the running world's text in pieces, with its characters
 /// at rest, and the assets that collide. All of it is as the world `made_for` is, the one it
 /// was last made or brought up to date for: a later world is compared with that one, not
@@ -340,6 +353,7 @@ impl Still {
         // The text as one string: its length, then its bytes.
         hasher.write_u64(self.text.len() as u64);
         hasher.write_bytes(self.text.as_str().as_bytes());
+        BYTES_HASHED.with(|bytes| bytes.set(bytes.get().saturating_add(self.text.len() as u64)));
         let bounded: Vec<(&str, &gamecraft_world::ModelBounds)> = self
             .used
             .keys()

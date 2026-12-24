@@ -751,3 +751,293 @@ fn play(listed: &mut Sim, whole: &mut Sim, player: EntityId, input: Input, ticks
         sim.step(ticks);
     }
 }
+
+/// A trigger that sets a variable when the run starts.
+fn trigger(id: &str) -> gamecraft_world::Trigger {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "when": {"event": "start"},
+        "do": [{"command": "var.set", "params": {"name": "n", "value": 1}}],
+    }))
+    .unwrap()
+}
+
+/// The triangles of a wall of `n` triangles, `lift` metres up.
+fn wall_of(n: u32, lift: f64) -> BTreeMap<String, gamecraft_world::ModelMeshes> {
+    let positions = (0..n + 2)
+        .map(|i| [f64::from(i / 2) * 0.5, f64::from(i % 2) * 2.0 + lift, 0.0])
+        .collect();
+    let indices = (0..n).flat_map(|i| [i, i + 1, i + 2]).collect();
+    BTreeMap::from([(
+        "models/ruin.glb".to_string(),
+        gamecraft_world::ModelMeshes {
+            meshes: vec![gamecraft_world::ModelMesh {
+                name: "Wall".into(),
+                material: None,
+                mesh: gamecraft_world::TriMesh::new(positions, indices),
+            }],
+            notes: Vec::new(),
+        },
+    )])
+}
+
+/// A model of the ruin that collides as its triangles.
+fn ruin(at: [f64; 3]) -> EntityDraft {
+    EntityDraft {
+        name: "ruin".into(),
+        position: at,
+        components: vec![Component::Model(Model {
+            collider: ModelCollider::Trimesh,
+            ..Model::of("models/ruin.glb")
+        })],
+        ..EntityDraft::default()
+    }
+}
+
+/// The heart of a take-over that costs what changed: a run of commands of every kind a game
+/// master sends (a variable, a trigger, an entity added, moved, set and removed, a model
+/// that collides as its triangles, the triangles handed over again, a prefab changed, the
+/// terrain edited, an earlier world taken over again as an undo does), each taken over as
+/// the change it is by the one simulation and whole by the other: the same state and the
+/// same hash after each, and after the ticks that follow it. Then the same run with the hash
+/// asked for only at its end: several take-overs between two hashes give the hash of the
+/// last.
+#[test]
+fn a_run_of_commands_of_every_kind_is_taken_over_as_the_whole_one() {
+    type Change = Box<dyn Fn(&mut World)>;
+    let earlier = std::rc::Rc::new(std::cell::RefCell::new(None::<World>));
+    let kept = std::rc::Rc::clone(&earlier);
+    let again = std::rc::Rc::clone(&earlier);
+    let run: Vec<(&str, Change)> = vec![
+        (
+            "a variable set",
+            Box::new(|w| {
+                w.vars
+                    .insert("score".into(), gamecraft_world::VarValue::Number(3.0));
+            }),
+        ),
+        (
+            "a trigger added",
+            Box::new(|w| w.triggers.push(trigger("first"))),
+        ),
+        (
+            "a trigger switched off",
+            Box::new(|w| w.triggers[0].enabled = false),
+        ),
+        (
+            "a model of triangles added with what the host measured of it",
+            Box::new(|w| {
+                w.add_entity(ruin([-8.0, 0.0, 8.0])).unwrap();
+                w.set_model_bounds(BTreeMap::from([(
+                    "models/ruin.glb".to_string(),
+                    ModelBounds {
+                        min: [0.0, 0.0, -0.1],
+                        max: [2.0, 2.0, 0.1],
+                    },
+                )]));
+                w.set_model_meshes(wall_of(8, 0.0));
+            }),
+        ),
+        (
+            "a second model of the same triangles",
+            Box::new(|w| {
+                w.add_entity(ruin([-8.0, 0.0, 12.0])).unwrap();
+            }),
+        ),
+        (
+            "the world kept for later, and a variable set again",
+            Box::new(move |w| {
+                *kept.borrow_mut() = Some(w.clone());
+                w.vars
+                    .insert("score".into(), gamecraft_world::VarValue::Number(4.0));
+            }),
+        ),
+        (
+            "the model moved",
+            Box::new(|w| {
+                let id = w.entities().find(|e| e.name == "ruin").unwrap().id;
+                w.entity_mut(id).unwrap().position = [-9.0, 0.0, 9.0];
+            }),
+        ),
+        (
+            "the triangles handed over again, others",
+            Box::new(|w| w.set_model_meshes(wall_of(6, 0.25))),
+        ),
+        (
+            "health set",
+            Box::new(|w| {
+                w.entity_mut(A)
+                    .unwrap()
+                    .set_component(Component::Health(Health {
+                        current: 40.0,
+                        ..Health::default()
+                    }));
+            }),
+        ),
+        (
+            "a prefab changed",
+            Box::new(|w| {
+                let mut prefab = w.prefab("crate").unwrap().clone();
+                prefab.children[0].offset = [0.0, 1.5, 0.0];
+                w.put_prefab(prefab).unwrap();
+            }),
+        ),
+        (
+            "the terrain edited",
+            Box::new(|w| {
+                w.terrain
+                    .as_mut()
+                    .unwrap()
+                    .edits
+                    .push(gamecraft_world::TerrainEdit::Lower {
+                        center: [40.0, 40.0],
+                        radius_m: 6.0,
+                        strength_m: 1.0,
+                        falloff: 0.5,
+                    });
+            }),
+        ),
+        (
+            "the first model removed",
+            Box::new(|w| {
+                let id = w.entities().find(|e| e.name == "ruin").unwrap().id;
+                w.remove_entity(id).unwrap();
+            }),
+        ),
+        (
+            "the trigger removed",
+            Box::new(|w| {
+                w.triggers.clear();
+            }),
+        ),
+        (
+            "the world kept before, taken over again",
+            Box::new(move |w| *w = again.borrow().clone().unwrap()),
+        ),
+        (
+            "a variable set after the undo",
+            Box::new(|w| {
+                w.vars
+                    .insert("score".into(), gamecraft_world::VarValue::Number(5.0));
+            }),
+        ),
+    ];
+
+    // The hash asked for after every command, and after the ticks that follow it.
+    let (mut listed, mut whole) = pair(&world(), 40);
+    for (what, change) in &run {
+        both(&mut listed, &mut whole, change, what);
+    }
+    let asked = listed.state_hash();
+
+    // The same run, the hash asked for at its end only.
+    *earlier.borrow_mut() = None;
+    let (mut quiet, _) = pair(&world(), 40);
+    for (what, change) in &run {
+        let mut next = quiet.world().clone();
+        change(&mut next);
+        quiet
+            .replace_world(next)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        quiet.step(7);
+    }
+    assert_eq!(quiet.tick(), listed.tick());
+    assert_eq!(
+        quiet.state_hash(),
+        asked,
+        "the hash after a run in which nobody asked for it"
+    );
+    agree(&quiet, &whole, "the run nobody asked the hash in");
+}
+
+/// The work oracle of a World command on a large running world (AGENTS.md rule 18): a
+/// variable set, a trigger switched and one entity moved are taken over without a walk over
+/// the entities, without a byte of the static hash's text read for the hash, and with the
+/// text of what changed written, however many entities there are. The hash is taken when
+/// somebody asks for it: once, of the whole text, and it is the hash of a simulation that
+/// took the same world over whole.
+#[test]
+fn a_command_on_a_large_world_walks_no_entity_and_hashes_no_text() {
+    use gamecraft_sim::static_bytes_hashed;
+    use gamecraft_world::{entity_walks, text_bytes_written};
+
+    let mut world = flat_world(0.0);
+    let a = add_character(&mut world, [0.0, 0.0, 100.0]);
+    let mut last = EntityId(0);
+    for i in 0..4_000u64 {
+        let x = -100.0 + (i % 80) as f64 * 2.5;
+        let z = -100.0 + (i / 80) as f64 * 2.5;
+        last = add_shape(
+            &mut world,
+            ShapeKind::Box,
+            [2.0, 2.0, 2.0],
+            [x, 0.0, z],
+            0.0,
+            true,
+        );
+    }
+    world.triggers.push(trigger("first"));
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_input(a, walk(0.0)).unwrap();
+    sim.step(3);
+    let text = sim.world().to_json_unchecked().unwrap().len() as u64;
+    assert!(text > 400_000, "the text of the world is {text} bytes");
+
+    type Change = fn(&mut World, EntityId);
+    let kinds: [(&str, Change, u64); 3] = [
+        (
+            "a variable set",
+            |w, _| {
+                w.vars
+                    .insert("score".into(), gamecraft_world::VarValue::Number(3.0));
+            },
+            // What is not an entity: a few hundred bytes of this world.
+            4_096,
+        ),
+        (
+            "a trigger switched",
+            |w, _| w.triggers[0].enabled = false,
+            4_096,
+        ),
+        (
+            "an entity moved",
+            |w, last| w.entity_mut(last).unwrap().position[1] = 1.0,
+            // Its piece, and that of the character the ticks moved.
+            4_096,
+        ),
+    ];
+    for (what, change, text_written) in kinds {
+        let mut next = sim.world().clone();
+        change(&mut next, last);
+        let (walks, hashed, written) =
+            (entity_walks(), static_bytes_hashed(), text_bytes_written());
+        sim.replace_world(next).unwrap();
+        let (walks, hashed, written) = (
+            entity_walks() - walks,
+            static_bytes_hashed() - hashed,
+            text_bytes_written() - written,
+        );
+        assert_eq!(
+            (walks, hashed),
+            (0, 0),
+            "{what}: walks over the 4 001 entities, bytes of text read for the hash \
+             ({written} bytes of text written)"
+        );
+        assert!(
+            written <= text_written,
+            "{what}: {written} bytes of text written, of a text of {text}"
+        );
+        assert!(sim.takeover_reads() <= 2, "{what}: {}", sim.takeover_reads());
+        // Asked for, the hash is taken once, of the whole text.
+        let before = static_bytes_hashed();
+        let hash = sim.state_hash();
+        let once = static_bytes_hashed() - before;
+        assert!(once >= text / 2 && once <= text * 2, "{what}: {once} bytes");
+        assert_eq!(sim.state_hash(), hash);
+        assert_eq!(static_bytes_hashed() - before, once, "{what}: asked again");
+        let mut whole = sim.clone();
+        whole.replace_world_whole(sim.world().clone()).unwrap();
+        assert_eq!(whole.state_hash(), hash, "{what}: the whole take-over");
+        sim.step(2);
+    }
+}

@@ -45,6 +45,25 @@ pub struct Text {
     without_wetness: bool,
 }
 
+thread_local! {
+    /// Bytes of text written on this thread ([`text_bytes_written`]).
+    static BYTES_WRITTEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many bytes of a document's text in pieces were written on this thread since it
+/// started: the pieces and the frame a [`Text`] was made of or brought up to date with, and
+/// the text put together in one piece. A measure for tests that assert a change costs the
+/// text of what changed and not of the world (AGENTS.md rule 18); it is not part of any
+/// state.
+pub fn text_bytes_written() -> u64 {
+    BYTES_WRITTEN.with(std::cell::Cell::get)
+}
+
+/// Counts `n` bytes of text written.
+fn wrote(n: usize) {
+    BYTES_WRITTEN.with(|bytes| bytes.set(bytes.get().saturating_add(n as u64)));
+}
+
 /// Where an entity's piece is in the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Piece {
@@ -202,6 +221,7 @@ impl Text {
             })
             .collect();
         let written = pieces.len();
+        wrote(text.len());
         Ok(Text {
             text,
             pieces,
@@ -355,6 +375,7 @@ impl Text {
             text.push_str("\n  ");
         }
         text.push_str(tail);
+        wrote(text.len());
         self.text = text;
         self.pieces = pieces;
         self.written = written;

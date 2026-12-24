@@ -365,6 +365,7 @@ pub use compaction::{
     WRITE_EVERY_TICKS as COMPACTION_WRITE_EVERY_TICKS,
 };
 pub use derived::{copied_elements, sim_copies};
+pub use still::static_bytes_hashed;
 pub use dive::{
     BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, DROWNED_FLOAT_DEPTH_M,
     Diving,
