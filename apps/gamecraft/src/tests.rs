@@ -3877,6 +3877,46 @@ fn a_window_frame_walks_no_entity_however_big_the_world() {
     }
 }
 
+/// A window asks with every frame which assets it must hand its renderer. What the prefabs
+/// show is read once, and again only when a prefab or a sheet changed: a frame in which the
+/// player walks reads no prefab, however many the packs hold. Each frame read them all.
+#[test]
+fn a_window_frame_reads_no_prefab_for_the_assets_it_shows() {
+    let mut world = town(40);
+    for i in 0..50 {
+        world
+            .put_prefab(
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("hut-{i}"),
+                    "name": format!("Hut {i}"),
+                    "components": [{"type": "model", "asset": "models/hall.glb"}],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let reads = gamecraft_automation::prefab_asset_reads;
+    let before = reads();
+    let mut game = Game::new(world);
+    game.key(Key::Forward, true);
+    frames(&mut game, 3);
+    let _ = game.take_assets();
+    assert!(
+        reads() > before,
+        "the prefabs were read for the first frame"
+    );
+    let before = reads();
+    for _ in 0..10 {
+        game.frame(DT);
+        let _ = game.take_assets();
+    }
+    assert_eq!(
+        reads() - before,
+        0,
+        "ten frames read the world's 50 prefabs for the assets they show"
+    );
+}
+
 /// A window's frame copies the world several times (the world as shown, the world the assets
 /// were last handed over for, the world its navigation was made for) and compares it as
 /// often; none of it writes or reads what the host measured of the model assets, here 60 000
