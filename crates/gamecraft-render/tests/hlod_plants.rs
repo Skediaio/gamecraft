@@ -580,6 +580,7 @@ impl Drop for TempDir {
 }
 
 /// A folder of cooked far levels as a test host keeps it: a file per level, by its name.
+/// `reads` counts the far levels looked for; the plants kept beside them are not counted.
 struct Folder {
     dir: PathBuf,
     reads: Rc<Cell<usize>>,
@@ -587,7 +588,9 @@ struct Folder {
 
 impl FarLevelFiles for Folder {
     fn load(&mut self, name: &str) -> Option<Vec<u8>> {
-        self.reads.set(self.reads.get() + 1);
+        if !name.ends_with(".plant") {
+            self.reads.set(self.reads.get() + 1);
+        }
         std::fs::read(self.dir.join(name)).ok()
     }
 
@@ -661,7 +664,7 @@ fn the_pictures_are_the_same_without_the_cache_cold_and_warm() {
             damaged: 0,
         }
     );
-    assert_eq!(reads.get(), 3, "each was looked for once");
+    assert_eq!(reads.get(), 3, "each far level was looked for once");
     for (name, (a, b)) in [
         ("3 km", (&plain_pictures[0], &warm_pictures[0])),
         ("above", (&plain_pictures[1], &warm_pictures[1])),

@@ -13,9 +13,11 @@ use crate::sculpt::{
     self, Grid, PaintRule, Rect, TerrainEdit, TerrainLayer, WEIGHT_SLOTS, eval_heights,
     eval_weights,
 };
+use crate::tiles::{all_tiles, tile_rect};
 use crate::{GridHeights, Heightmap, WorldError};
 use gamecraft_math::noise::fbm2;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Frequency ratio between successive noise octaves.
 const NOISE_LACUNARITY: f64 = 2.0;
@@ -276,7 +278,7 @@ impl Terrain {
     }
 
     /// The number of cells per side, after checking every rule.
-    fn cells(&self) -> Result<usize, WorldError> {
+    pub(crate) fn cells(&self) -> Result<usize, WorldError> {
         let ctx = Ctx::WORLD;
         ctx.range(
             "terrain.size_m",
@@ -652,6 +654,24 @@ impl Terrain {
     }
 }
 
+/// A rectangle of the ground plane, metres, that holds every point whose ground moved between
+/// two fields of one grid ([`HeightField::moved_from`]): `min` and `max` are its corners, and
+/// both lie on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MovedRect {
+    /// The corner with the smallest coordinates, `[x, z]`.
+    pub min: [f64; 2],
+    /// The corner with the largest coordinates, `[x, z]`.
+    pub max: [f64; 2],
+}
+
+impl MovedRect {
+    /// Whether the point of the ground plane lies in the rectangle, corners included.
+    pub fn contains(&self, x: f64, z: f64) -> bool {
+        x >= self.min[0] && x <= self.max[0] && z >= self.min[1] && z <= self.max[1]
+    }
+}
+
 /// A height field rebuilt from an earlier one ([`Terrain::rebuild`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rebuilt {
@@ -885,6 +905,88 @@ impl HeightField {
                 *slot = *v;
             }
         }
+    }
+
+    /// Where the ground moved from `before` to this field, for what else is derived from the
+    /// ground and kept up to date in place, as the water on it is (`gamecraft_sim`'s `runoff`):
+    /// for each tile of `tiles`, the tiles whose heights or weights were computed again to
+    /// make this field ([`crate::Ground::tiles`]; every tile of the grid when the list is
+    /// empty), the bounding rectangle of the samples whose height or weights differ from
+    /// `before`, grown by one cell on every side. A sample carries the four facets round it:
+    /// inside that rectangle the ground may be another height than it was, and outside it is
+    /// the same. One rectangle over the whole field when the two are not fields of one grid
+    /// (another cell, another size, another corner, other layers), or when the tiles are not
+    /// the fields' to compare: everything moved then. The tiles are visited in order and a
+    /// tile named twice is looked at once. Nothing differs: nothing is named.
+    pub fn moved_from(&self, before: &HeightField, tiles: &[[usize; 2]]) -> Vec<MovedRect> {
+        let whole = MovedRect {
+            min: self.min,
+            max: self.max(),
+        };
+        if self.cols != before.cols
+            || self.rows != before.rows
+            || self.cell_m != before.cell_m
+            || self.min != before.min
+            || self.layers != before.layers
+            || self.heights.len() != before.heights.len()
+            || self.weights.len() != before.weights.len()
+        {
+            return vec![whole];
+        }
+        let grid = Grid {
+            cols: self.cols,
+            rows: self.rows,
+            cell: self.cell_m,
+            min: self.min,
+        };
+        let tiles: BTreeSet<[usize; 2]> = if tiles.is_empty() {
+            all_tiles(&grid).into_iter().collect()
+        } else {
+            tiles.iter().copied().collect()
+        };
+        let (cols, cell, [x0, z0]) = (self.cols, self.cell_m, self.min);
+        let mut out = Vec::new();
+        for tile in tiles {
+            let rect = tile_rect(&grid, tile);
+            let mut moved: Option<Rect> = None;
+            for (c, r) in rect_samples(rect) {
+                let i = r.saturating_mul(cols).saturating_add(c);
+                let same = |now: &[f32], was: &[f32]| matches!((now.get(i), was.get(i)), (Some(a), Some(b)) if a == b);
+                let height_same = same(&self.heights, &before.heights);
+                // No weights on either side is no difference (a terrain without layers).
+                let weights_same = match (self.weights.get(i), before.weights.get(i)) {
+                    (Some(a), Some(b)) => a == b,
+                    (None, None) => true,
+                    _ => false,
+                };
+                if height_same && weights_same {
+                    continue;
+                }
+                moved = Some(match moved {
+                    Some(m) => Rect {
+                        c0: m.c0.min(c),
+                        r0: m.r0.min(r),
+                        c1: m.c1.max(c),
+                        r1: m.r1.max(r),
+                    },
+                    None => Rect {
+                        c0: c,
+                        r0: r,
+                        c1: c,
+                        r1: r,
+                    },
+                });
+            }
+            if let Some(m) = moved {
+                // Grown by the cell: a sample carries the facets round it.
+                let (c0, r0, c1, r1) = (m.c0 as f64, m.r0 as f64, m.c1 as f64, m.r1 as f64);
+                out.push(MovedRect {
+                    min: [x0 + (c0 - 1.0) * cell, z0 + (r0 - 1.0) * cell],
+                    max: [x0 + (c1 + 1.0) * cell, z0 + (r1 + 1.0) * cell],
+                });
+            }
+        }
+        out
     }
 
     /// An empty field of `grid` with `layers` layers, to fill tile by tile.
@@ -1209,5 +1311,135 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A flat field of `size_m` metres in cells of `cell_m`, from `-size_m / 2`, with
+    /// `layers` painted layers (so that it keeps weights).
+    fn flat(size_m: f64, cell_m: f64, layers: usize) -> HeightField {
+        let mut terrain = Terrain::new(size_m, cell_m, TerrainSource::Flat { height_m: 1.5 });
+        terrain.layers = (0..layers)
+            .map(|i| TerrainLayer {
+                name: format!("layer{i}"),
+                color: [0.5, 0.5, 0.5],
+                roughness: 0.8,
+                material: None,
+                made_of: None,
+            })
+            .collect::<Vec<_>>()
+            .into();
+        terrain.build().unwrap()
+    }
+
+    /// A sample moved, and only that one, is named by one rectangle round it, a cell wide on
+    /// every side; and it says the truth: outside it no point of the ground is another than
+    /// it was.
+    #[test]
+    fn a_moved_sample_is_named_by_the_rectangle_round_it() {
+        let before = flat(16.0, 2.0, 0);
+        let mut after = before.clone();
+        after.set_sample(4, 5, 7.0);
+        let moved = after.moved_from(&before, &[]);
+        assert_eq!(
+            moved,
+            vec![MovedRect {
+                min: [-2.0, 0.0],
+                max: [2.0, 4.0]
+            }],
+            "sample (4, 5) is at (0, 2)"
+        );
+        assert_eq!(after.height_at(0.0, 2.0), Some(7.0));
+        assert_eq!(before.height_at(0.0, 2.0), Some(1.5));
+        // Outside the rectangle the ground is the same, on a lattice over the whole field.
+        let cell = 0.25;
+        let mut points = 0;
+        let mut x = -8.0;
+        while x <= 8.0 {
+            let mut z = -8.0;
+            while z <= 8.0 {
+                if !moved[0].contains(x, z) {
+                    assert_eq!(
+                        after.height_at(x, z),
+                        before.height_at(x, z),
+                        "at ({x}, {z})"
+                    );
+                    points += 1;
+                }
+                z += cell;
+            }
+            x += cell;
+        }
+        assert!(points > 3000, "{points} points looked at");
+    }
+
+    /// Nothing that differs names nothing; and a weight that differs alone is named as a
+    /// sample that moved is (the material under the water is another then).
+    #[test]
+    fn what_differs_is_named_and_nothing_else() {
+        let before = flat(16.0, 2.0, 1);
+        let same = before.clone();
+        assert!(same.moved_from(&before, &[]).is_empty());
+
+        let mut repainted = before.clone();
+        repainted.put_weights(
+            Rect {
+                c0: 6,
+                r0: 2,
+                c1: 6,
+                r1: 2,
+            },
+            &[[0, 255, 0, 0, 0, 0, 0, 0]],
+        );
+        assert_eq!(
+            repainted.heights, before.heights,
+            "a weight alone moves no ground"
+        );
+        let moved = repainted.moved_from(&before, &[]);
+        assert_eq!(
+            moved,
+            vec![MovedRect {
+                min: [2.0, -6.0],
+                max: [6.0, -2.0]
+            }],
+            "sample (6, 2) is at (4, -4)"
+        );
+    }
+
+    /// Two samples moved in two tiles are two rectangles, in the order of their tile; only
+    /// the tiles named are compared, for they are the ones that were computed again; and two
+    /// fields of another grid (another cell) are one rectangle over everything.
+    #[test]
+    fn moved_ground_is_named_tile_by_tile() {
+        let before = flat(300.0, 1.0, 0);
+        let mut after = before.clone();
+        after.set_sample(10, 10, 9.0);
+        after.set_sample(290, 10, 9.0);
+        let grid = Grid {
+            cols: before.cols(),
+            rows: before.rows(),
+            cell: before.cell_m(),
+            min: before.min(),
+        };
+        assert_eq!(
+            all_tiles(&grid).len(),
+            9,
+            "301 samples of 128 cells a tile: 3 by 3"
+        );
+        let moved = after.moved_from(&before, &[]);
+        assert_eq!(moved.len(), 2, "{moved:?}");
+        assert!(moved[0].max[0] < moved[1].min[0], "{moved:?}");
+        assert!(moved[0].contains(-140.0, -140.0) && moved[1].contains(140.0, -140.0));
+        // Named twice, looked at once; and a tile not named is not looked at.
+        assert_eq!(
+            after.moved_from(&before, &[[0, 0], [2, 0], [2, 0]]).len(),
+            2
+        );
+        assert_eq!(after.moved_from(&before, &[[0, 0]]).len(), 1);
+        assert!(after.moved_from(&before, &[[1, 0]]).is_empty());
+
+        let other = flat(300.0, 2.0, 0);
+        let whole = other.moved_from(&before, &[]);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(whole[0].min, other.min());
+        assert_eq!(whole[0].max, other.max());
     }
 }

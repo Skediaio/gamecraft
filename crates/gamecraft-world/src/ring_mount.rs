@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 /// A ring mount: a weapon on a ring a gunner traverses and a cradle that raises and lowers
 /// it, on a seat of a vehicle (`docs/design/physics.md`, *A ring mount*).
 ///
-/// The ring turns about the vehicle's own +y through the `trunnion`; the cradle turns about
-/// the ring's own +x through it. The `bearing` is the ring's turn in the entity's own frame
+/// The ring turns about the vehicle's own +y through its `ring_axis` (left out: through the
+/// `trunnion`); the cradle turns about the ring's own +x through the `trunnion`, which the ring
+/// carries round with it. The `bearing` is the ring's turn in the entity's own frame
 /// (0: the weapon points the vehicle's way, -z; positive to the left, as a yaw) and the
 /// `elevation` the cradle's, up from level. `muzzle` is where a round leaves at a bearing of
 /// 0 and an elevation of 0, in the entity's own frame as the model rests; it turns with the
@@ -32,20 +33,28 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct RingMount {
     /// The name of the ring's node in the vehicle's model: the part that turns with the
-    /// bearing about the `trunnion`, with the triangles of every node under it that no other
-    /// part moves; its origin in the file may be anywhere. Required.
+    /// bearing about the ring's axis ([`Self::axis`]), with the triangles of every node under
+    /// it that no other part moves; its origin in the file may be anywhere. Required.
     pub ring: String,
     /// The name of the cradle's node in the vehicle's model: the part that turns with the
     /// elevation about the `trunnion`, the weapon among its nodes; its origin in the file may be
     /// anywhere. Required.
     pub cradle: String,
-    /// Where the cradle's axis meets the ring's: the ring turns about the vehicle's +y
-    /// through it and the cradle about the ring's +x through it, in the entity's own frame
-    /// (metres from its base along its own axes). Required.
+    /// The cradle's pivot: the cradle turns about the ring's +x through it, in the entity's
+    /// own frame (metres from its base along its own axes), and the ring turns about the
+    /// vehicle's +y through it too unless `ring_axis` says where the ring's own axis is.
+    /// Required.
     pub trunnion: [f64; 3],
     /// Where a round leaves the weapon at a bearing of 0 and an elevation of 0, in the
     /// entity's own frame: the muzzle node of the cradle as the model rests. Required.
     pub muzzle: [f64; 3],
+    /// A point on the axis the ring turns about, in the entity's own frame (since
+    /// 2026-12-22): the ring turns about the vehicle's +y through it, and only its x and z
+    /// count. The centre of a roof hatch's ring, the origin of the `ring` node where the file
+    /// puts it there, when the weapon stands on a pintle ahead of it. Left out: the
+    /// `trunnion`, a weapon on the ring's own axis. Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_axis: Option<[f64; 3]>,
     /// What it fires, a launcher as every other is (`docs/design/ballistics.md`): its rate,
     /// its magazine, its reloads, its zero, its rounds. Its `recoil`, `parts`, `ejects` and
     /// `drops` are not read for a mount: the cradle takes the kick, and nothing is thrown.
@@ -101,17 +110,38 @@ impl RingMount {
         Self::orientation(bearing_deg, elevation_deg).turn([0.0, 0.0, -1.0])
     }
 
-    /// Where a round leaves at `bearing_deg` and `elevation_deg`: the `muzzle` turned with
-    /// the cradle about the `trunnion` and with the ring, in the entity's own frame.
+    /// Where a round leaves at `bearing_deg` and `elevation_deg`: the `muzzle` raised with
+    /// the cradle about the `trunnion`, then carried with the ring about its axis, in the
+    /// entity's own frame.
     pub fn muzzle_at(&self, bearing_deg: f64, elevation_deg: f64) -> [f64; 3] {
         let [tx, ty, tz] = self.trunnion;
-        let [dx, dy, dz] = [
+        let ahead = [
             self.muzzle[0] - tx,
             self.muzzle[1] - ty,
             self.muzzle[2] - tz,
         ];
-        let [x, y, z] = Self::orientation(bearing_deg, elevation_deg).turn([dx, dy, dz]);
-        [tx + x, ty + y, tz + z]
+        if self.ring_axis.is_none() {
+            // The ring's axis through the trunnion: one turn, bit for bit as before
+            // `ring_axis` was read, so a world without it keeps its hashes.
+            let [x, y, z] = Self::orientation(bearing_deg, elevation_deg).turn(ahead);
+            return [tx + x, ty + y, tz + z];
+        }
+        let [x, y, z] = Self::orientation(0.0, elevation_deg).turn(ahead);
+        self.on_ring(bearing_deg, [tx + x, ty + y, tz + z])
+    }
+
+    /// A point on the axis the ring turns about: the `ring_axis`, else the `trunnion`.
+    pub fn axis(&self) -> [f64; 3] {
+        self.ring_axis.unwrap_or(self.trunnion)
+    }
+
+    /// Where `point`, a point the ring carries given as the model rests (the entity's own
+    /// frame), is at `bearing_deg`: turned about the vehicle's +y through the ring's axis.
+    pub fn on_ring(&self, bearing_deg: f64, point: [f64; 3]) -> [f64; 3] {
+        let [ax, _, az] = self.axis();
+        let turned =
+            Self::orientation(bearing_deg, 0.0).turn([point[0] - ax, point[1], point[2] - az]);
+        [ax + turned[0], turned[1], az + turned[2]]
     }
 
     /// The bearing (degrees, -180 to 180) and the elevation (degrees, -90 to 90) whose bore
@@ -269,7 +299,12 @@ impl RingMount {
                 ),
             ));
         }
-        for (field, point) in [("trunnion", &self.trunnion), ("muzzle", &self.muzzle)] {
+        let axis = self.ring_axis.unwrap_or(self.trunnion);
+        for (field, point) in [
+            ("trunnion", &self.trunnion),
+            ("muzzle", &self.muzzle),
+            ("ring_axis", &axis),
+        ] {
             for (axis, &v) in point.iter().enumerate() {
                 ctx.range(
                     || at(&format!("{field}[{axis}]")),
@@ -462,6 +497,76 @@ mod tests {
         );
     }
 
+    /// A weapon on a pintle ahead of its ring's axis (request 111): the ring turns about its
+    /// own axis, so a point of its collar stays on the hatch's ring and the trunnion and the
+    /// muzzle go round that axis, at every bearing; the elevation still turns the barrel
+    /// about the trunnion.
+    #[test]
+    fn a_ring_with_its_own_axis_turns_about_it_and_the_cradle_about_the_trunnion() {
+        let axis = [0.0, 1.495, 0.1];
+        let m: RingMount = serde_json::from_value(serde_json::json!({
+            "ring": "ring", "cradle": "cradle",
+            "trunnion": [0.0, 1.84, -0.365], "muzzle": [0.0, 1.9, -1.6],
+            "ring_axis": axis,
+            "launcher": {"muzzle_velocity_mps": 850.0, "magazine": 100, "reload_s": 6.0}
+        }))
+        .unwrap();
+        assert_eq!(m.axis(), axis);
+        let from_axis = |p: [f64; 3]| (p[0] - axis[0]).phypot(p[2] - axis[2]);
+        // A point of the collar, 0.43 m to the right of the axis on the hatch's ring.
+        let collar = [0.43, 1.52, 0.1];
+        for bearing in [0.0, 90.0, 113.0, 270.0] {
+            let at = m.on_ring(bearing, collar);
+            assert!(
+                (from_axis(at) - 0.43).abs() < 1e-9 && (at[1] - 1.52).abs() < 1e-12,
+                "{bearing}: the collar at {at:?} left the hatch's ring"
+            );
+            let trunnion = m.on_ring(bearing, m.trunnion);
+            assert!(
+                (from_axis(trunnion) - 0.465).abs() < 1e-9,
+                "{bearing}: the trunnion at {trunnion:?} is not 0.465 m from the axis"
+            );
+            // Level, the muzzle is the rest's muzzle carried round the ring's axis.
+            let muzzle = m.muzzle_at(bearing, 0.0);
+            let carried = m.on_ring(bearing, m.muzzle);
+            for k in 0..3 {
+                assert!(
+                    (muzzle[k] - carried[k]).abs() < 1e-9,
+                    "{bearing}: {muzzle:?} vs {carried:?}"
+                );
+            }
+            assert!(
+                (from_axis(muzzle) - 1.7).abs() < 1e-9,
+                "{bearing}: {muzzle:?}"
+            );
+        }
+        // A quarter turn to the left: the gun, ahead of the axis, swings to the left of it.
+        let left = m.muzzle_at(90.0, 0.0);
+        assert!(
+            (left[0] + 1.7).abs() < 1e-9 && (left[2] - 0.1).abs() < 1e-9,
+            "{left:?}"
+        );
+        // Raised at the rest's bearing: about the trunnion, which stays where it is.
+        let up = m.muzzle_at(0.0, 90.0);
+        assert!(
+            up[0].abs() < 1e-9
+                && (up[1] - (1.84 + 1.235)).abs() < 1e-9
+                && (up[2] - (-0.365 + 0.06)).abs() < 1e-9,
+            "{up:?}"
+        );
+        // Without `ring_axis` the ring turns about the trunnion, as before.
+        let mut plain = m.clone();
+        plain.ring_axis = None;
+        assert_eq!(plain.axis(), plain.trunnion);
+        let text = serde_json::to_value(&plain).unwrap();
+        assert_eq!(text.get("ring_axis"), None, "not written when left out");
+        let turned = plain.muzzle_at(90.0, 0.0);
+        assert!(
+            (turned[0] + 1.235).abs() < 1e-9 && (turned[2] + 0.365).abs() < 1e-9,
+            "{turned:?}"
+        );
+    }
+
     #[test]
     fn the_angles_of_a_bore_are_its_bearing_and_elevation() {
         let (bearing, elevation) = RingMount::angles_towards([-0.5, 0.25, -0.5]).unwrap();
@@ -565,6 +670,13 @@ mod tests {
                                   "muzzle": [0.0, 2.0, 0.0], "launcher": {}}),
                 "mount.muzzle",
                 "ahead of its cradle",
+            ),
+            (
+                serde_json::json!({"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 2.0, 0.0],
+                                  "muzzle": [0.0, 2.1, -1.0], "launcher": {},
+                                  "ring_axis": [0.0, 1.0e9, 0.0]}),
+                "mount.ring_axis[1]",
+                "metres",
             ),
             (
                 serde_json::json!({"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 2.0, 0.0],

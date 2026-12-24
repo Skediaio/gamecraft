@@ -145,13 +145,15 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      was empty; only while one is: `design/held-weapon.md`, *A visible reload*), \
      weapon_down?: {by, raising_s, raise_s} (its weapon is down: by `lowered` on a toggle, \
      by `run` while it runs or by `seat` while it sits in a seat whose `weapons` is false, \
-     since 2026-12-09; `raising_s` is the time until it is up, 0 while it stays down, \
+     since 2026-12-09, or at a ring mount it serves, since 2026-12-22; `raising_s` is the time until it is up, 0 while it stays down, \
      over the whole `raise_s`; nothing fires until then; only while it is: \
      `design/held-weapon.md`, *Lowered on a toggle*), \
-     seated?: {vehicle, seat, role, weapons, throttle, steer, brake, handbrake?, clutch?, \
-     gear_up?, gear_down?, diff_lock?} (only while it sits in a seat of a \
+     seated?: {vehicle, seat, role, weapons, active_weapon, throttle, steer, brake, \
+     handbrake?, clutch?, gear_up?, gear_down?, diff_lock?} (only while it sits in a seat of a \
      vehicle: which, whether the seat lets it use its own weapon (`weapons`: false keeps it \
-     quiet while it sits there, since 2026-12-09), and what its input asks of the vehicle, \
+     quiet while it sits there, since 2026-12-09), which weapon its `fire` acts on \
+     (`active_weapon`: `mount` at a seat's ring mount whatever it holds, `own`, or `none`; \
+     since 2026-12-22), and what its input asks of the vehicle, \
      which drives it from a driver's seat; `design/physics.md`, *Seats*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
@@ -406,6 +408,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
                     "seat": seat.id,
                     "role": seat.role,
                     "weapons": seat.weapons,
+                    "active_weapon": active_weapon(sim, id),
                     "throttle": input.map_or(0.0, |i| i.throttle),
                     "steer": input.map_or(0.0, |i| i.steer),
                     "brake": input.map_or(0.0, |i| i.brake),
@@ -864,6 +867,7 @@ fn stop(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let keep = p.bool("keep")?.unwrap_or(false);
     let sim = session.take_live().ok_or_else(not_playing)?;
     session.mixer_mut().engines.clear();
+    session.mixer_mut().tools.clear();
     let tick = sim.tick();
     if keep {
         let world = session.rearm_once_triggers(sim.into_world());
@@ -1103,6 +1107,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if in_rollback {
         crate::rollback::prepare(session, ticks, frame_ticks)?;
     }
+    gamecraft_sim::profile::mark("engine: the command's start");
     triggers::begin_report(session);
     triggers::run_pending(session, start)?;
     let mut shots = Vec::new();
@@ -1120,7 +1125,9 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let mut result = Map::new();
     result.insert("tick".into(), json!(sim.tick()));
     result.insert("time_s".into(), json!(sim.time_s()));
+    gamecraft_sim::profile::mark("engine: before the answer");
     put_hash(&mut result, sim, &p)?;
+    gamecraft_sim::profile::mark("engine: the answer's state hash");
     result.insert("characters".into(), json!(characters(sim)));
     result.insert("bodies".into(), json!(bodies_json(sim)));
     put_problems(&mut result, sim);
@@ -1130,6 +1137,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if ticks > 0 {
         session.bump_view();
     }
+    gamecraft_sim::profile::mark("engine: the answer");
     Ok(Value::Object(result))
 }
 
@@ -1214,6 +1222,7 @@ pub(crate) fn step_one_tick(
     } else {
         Vec::new()
     };
+    gamecraft_sim::profile::mark("engine: before the tick");
     sim.step(1);
     let tick = sim.tick();
     let events = sim.take_events();
@@ -1236,12 +1245,14 @@ pub(crate) fn step_one_tick(
             .note_shots(&fired, tick as f64 * gamecraft_sim::DT);
         shots.extend(fired);
     }
+    gamecraft_sim::profile::mark("engine: marks, effects, HUD notes");
     for event in events {
         triggers::happen(session, event.tick, Happening::Sim(event.kind))?;
     }
     triggers::run_pending(session, tick)?;
     triggers::ticking(session, tick)?;
     triggers::expire_messages(session, tick);
+    gamecraft_sim::profile::mark("engine: triggers and scripts");
     // A character whose order is done takes the next one of its queue.
     crate::order_queue::sync(session, tick);
     // The ways towards what moves, asked for by this tick's decisions, are planned over
@@ -1250,6 +1261,7 @@ pub(crate) fn step_one_tick(
     // A character the last ticks held back by something the mesh does not know gets a way
     // round it, or its order fails and says why.
     crate::held::sync(session);
+    gamecraft_sim::profile::mark("engine: orders and ways");
     // A world that steps on its input keeps the tick that just ended as a turn: the
     // simulation as it stands now is what sim.undo gives back for it. The first one
     // keeps where it started too.
@@ -1920,7 +1932,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // record is kept for the tick it is for (the input delay), not stored on the simulation
     // (`docs/design/rollback.md`). What is refused is refused before anything is read.
     let in_rollback = session.rollback().is_some();
-    let (early_id, kept, tick_now) = if in_rollback {
+    let (early_id, kept, mut look_follows, tick_now) = if in_rollback {
         let Some(sim) = session.live() else {
             return Err(not_playing());
         };
@@ -1948,6 +1960,16 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         let Some(rollback) = session.rollback() else {
             return Err(not_playing());
         };
+        let stored = sim.input(id).cloned();
+        let kept = rollback.kept_input(id, tick_now);
+        // Whether the host has a look to patch: the record kept for a tick to come, else the
+        // one the simulation stores. Without either the character has no record, and the
+        // look the host does not give is its facing when the record's tick steps
+        // (`EntityInput::look_follows`), not the facing of now: a peer samples `1 + d` ticks
+        // early, and a seat turns the character as its machine turns.
+        let look_follows = kept
+            .as_ref()
+            .map_or(stored.is_none(), |kept| kept.look_follows);
         if entity.character().is_some() && !rollback.owns(id) {
             let who = rollback
                 .peer_of(id)
@@ -1970,11 +1992,12 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         (
             Some(id),
-            rollback.kept_input(id, tick_now).cloned(),
+            kept.map(|kept| kept.input).or(stored),
+            look_follows,
             tick_now,
         )
     } else {
-        (None, None, 0)
+        (None, None, false, 0)
     };
     let sim = running(session)?;
     let id = match early_id {
@@ -2053,6 +2076,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(v) = p.f64("yaw_deg")? {
         record.yaw_deg = v;
         record.face = None;
+        look_follows = false;
     }
     if p.is_null("face") || p.is_null("face_entity") {
         record.face = None;
@@ -2067,6 +2091,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         // The simulation turns the stored input towards it, now and every tick.
         record.face = Some(Face::Point([x, z]));
+        look_follows = false;
     }
     if let Some(target) = face_entity {
         record.face = Some(Face::Entity {
@@ -2074,6 +2099,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             pitch: (entity.launcher().is_some() || entity.weapons().is_some())
                 && !p.has("pitch_deg"),
         });
+        look_follows = false;
     } else if p.has("pitch_deg")
         && let Some(Face::Entity { id: target, .. }) = record.face
     {
@@ -2254,14 +2280,38 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let stored = if in_rollback {
         // Kept for the tick it is for (the tick the simulation is at, plus one and the
         // delay), and written into the simulation when that tick steps, here and on every
-        // peer (`crate::rollback`).
+        // peer (`crate::rollback`). Kept as the simulation stores it: a record the host
+        // gives again while it is held is then no change, whatever the simulation brings it
+        // to (an action of 0 off, a yaw wrapped), and not a new record on the wire each
+        // time the tick that stored it passed (2026-12-21).
+        let tidied = sim.tidied_input(id, &record).map_err(failed)?;
+        let facing = entity.rotation_y_deg;
+        let record = crate::rollback::EntityInput {
+            entity: id,
+            input: tidied,
+            look_follows,
+        };
+        let base = crate::rollback::EntityInput {
+            entity: id,
+            input: base,
+            look_follows,
+        };
         let Some(rollback) = session.rollback_mut() else {
             return Err(not_playing());
         };
         rollback
-            .queue_input(rollback.input_tick(tick_now), id, record.clone(), &base)
+            .queue_input(rollback.input_tick(tick_now), record.clone(), &base)
             .map_err(failed)?;
-        record
+        // Answered as kept: a look that follows the character's facing is shown as the
+        // facing of now; the one it steps with is the facing of its tick.
+        if look_follows {
+            Input {
+                yaw_deg: facing,
+                ..record.input
+            }
+        } else {
+            record.input
+        }
     } else {
         sim.set_input(id, record.clone()).map_err(failed)?;
         // A move for a turn-based world: the command names a control and the record it leaves is
@@ -2672,7 +2722,8 @@ fn state_spec() -> CommandSpec {
              trigger_errors: [{{trigger or script, tick, error}}], \
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              task_looks, cover_rays, cover_weighs, physics: {{awake_bodies, sleeping_bodies, \
-             contact_pairs, touching_pairs, joints, wheel_casts}}}}, ruts: {{cells, cap, \
+             contact_pairs, touching_pairs, joints, wheel_casts}}, poses_written?, \
+             actuator_commands?}}, ruts: {{cells, cap, \
              evicted}}, compaction?: {{pending, writes, samples, settled_m3}}, clock: {{date, \
              time_of_day_h, time_scale}}, wetness?, turns?, move_pending?}}"
         ),
@@ -2818,6 +2869,8 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
 pub(crate) fn work_json(sim: &Sim) -> Value {
     let work = sim.tick_work();
     let (work_runoff_cells, work_runoff_visits) = (work.runoff_cells, work.runoff_visits);
+    let work_poses_written = work.poses_written;
+    let work_actuator_commands = work.actuator_commands;
     let mut work = json!({
         "solid_tests": work.solid_tests,
         "character_tests": work.character_tests,
@@ -2842,8 +2895,30 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
         if work_runoff_visits > 0 {
             map.insert("runoff_visits".into(), json!(work_runoff_visits));
         }
+        // The poses of rigid bodies the tick wrote and the actuators it told, only in a tick
+        // that did: a world whose bodies all rest keeps the answer it always had.
+        if work_poses_written > 0 {
+            map.insert("poses_written".into(), json!(work_poses_written));
+        }
+        if work_actuator_commands > 0 {
+            map.insert("actuator_commands".into(), json!(work_actuator_commands));
+        }
     }
     work
+}
+
+/// Which weapon `fire` acts on for the seated character `id` (`sim.state`'s
+/// `seated.active_weapon`; design/physics.md, *Seats* and *A ring mount*): `mount` in a seat
+/// with a ring mount (its own weapon down, whatever it holds), `own` in a seat that lets it use
+/// its own, `none` in one whose `weapons` is false.
+fn active_weapon(sim: &gamecraft_sim::Sim, id: gamecraft_world::EntityId) -> &'static str {
+    if sim.mount_at(id).is_some() {
+        "mount"
+    } else if sim.may_use_own_weapon(id) {
+        "own"
+    } else {
+        "none"
+    }
 }
 
 #[cfg(test)]

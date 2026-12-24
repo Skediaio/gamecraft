@@ -12,8 +12,11 @@
 //! - **It fires through the ballistics.** `fire` held fires the mount's launcher from its
 //!   muzzle along its bore, with the vehicle's velocity added to the round; a normal
 //!   projectile, with the launcher's rate, magazine, reloads, dispersion, zero and fire modes.
-//!   The gunner's own weapon stays quiet while it sits there. The cradle takes the recoil: a
-//!   mount's aim is never kicked and nothing of it moves the vehicle.
+//!   The gunner's own weapon stays quiet while it sits there, whatever it holds: a weapon in
+//!   its hands is down while it serves the mount (`DownBy::Seat`) and up again the moment it
+//!   leaves the seat (since 2026-12-22, request 110: before it, a gunner with a weapon in its
+//!   hands fired nothing at all). The cradle takes the recoil: a mount's aim is never kicked
+//!   and nothing of it moves the vehicle.
 //! - **Nothing is hidden.** `vehicle.inspect` and `sim.state` say where each mount stands and
 //!   where it is going, and `query.aim` solves for the mount's muzzle and the vehicle's motion.
 //! - **The hash.** What a mount keeps is in the state hash under a mark of its own, only from
@@ -586,7 +589,8 @@ impl Sim {
 
     /// The mounts whose gunner holds `fire` shoot: as [`Sim::shoot`] does for a character's
     /// launcher, from the mount's muzzle along its bore with the vehicle's velocity added.
-    /// A gunner that is down or holds a body in its hands fires nothing. The sound of each
+    /// A gunner that is down or holds a body in its hands fires nothing; a weapon in its
+    /// hands is down while it serves the mount, and the mount fires. The sound of each
     /// shot is the simulation's to spread; the events are the caller's.
     pub(crate) fn shoot_mounts(&mut self) -> Vec<crate::EventKind> {
         let mut events = Vec::new();
@@ -608,10 +612,8 @@ impl Sim {
             };
             let live = self.world.entity(gunner).is_some_and(|entity| {
                 entity.character().is_some()
-                        && !entity.is_down()
-                        && !self.holding.contains_key(&gunner)
-                        // A gunner with a weapon in its hands fires that, not the mount.
-                        && crate::kit::held_weapon(&self.world, entity).is_none()
+                    && !entity.is_down()
+                    && !self.holding.contains_key(&gunner)
             }) && self.projectiles.len() < crate::combat::MAX_PROJECTILES;
             let Some(mut state) = self.mounts.get(&at).copied() else {
                 continue;

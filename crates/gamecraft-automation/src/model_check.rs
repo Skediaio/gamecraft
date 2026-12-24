@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 /// `wheels` and the seats' `id`s are read for a check; the rest are the component's own,
 /// `wheel_substeps` and `anti_roll` (vehicle dynamics step 1) among them. Every parameter of
 /// `vehicle.add` but its `entity` is among them, and a test keeps it so.
-const VEHICLE_FIELDS: [&str; 17] = [
+const VEHICLE_FIELDS: [&str; 18] = [
     "type",
     "wheels",
     "max_steer_deg",
@@ -37,6 +37,7 @@ const VEHICLE_FIELDS: [&str; 17] = [
     "anti_roll",
     "drivetrain",
     "brakes",
+    "tracks",
     "steering",
     "zones",
     "sound",
@@ -185,10 +186,10 @@ pub(crate) fn vehicle_shape(command: &str, p: &Fields) -> Result<Option<VehicleS
             ));
         }
     }
-    // The drivetrain, the brakes and the sound are the component's own (the design's step 3
-    // and sound.md): they are taken as `vehicle.add` takes them, an object or null, and are
+    // The drivetrain, the brakes, the tracks and the sound are the component's own (the
+    // design's step 3, its *Tracks* and sound.md): they are taken as `vehicle.add` takes them, an object or null, and are
     // not read here.
-    for block in ["drivetrain", "brakes", "sound"] {
+    for block in ["drivetrain", "brakes", "tracks", "sound"] {
         if let Some(given) = v.get(block)
             && !given.is_object()
         {
@@ -552,6 +553,7 @@ impl Host {
             debug_shapes: Default::default(),
             ui: None,
             menu: None,
+            loading: None,
             look: None,
         };
         // A revision of its own per file: the renderer syncs this world, not the open one.
@@ -664,7 +666,7 @@ mod tests {
         );
     }
 
-    /// A vehicle's `drivetrain` and `brakes` are taken as `vehicle.add` takes them, an object
+    /// A vehicle's `drivetrain`, `brakes` and `tracks` are taken as `vehicle.add` takes them, an object
     /// or null, and are not read; anything else is refused by name.
     #[test]
     fn a_drivetrain_and_brakes_that_are_not_objects_are_refused_by_name() {
@@ -674,7 +676,7 @@ mod tests {
             vehicle_shape("model.check", &p)
         }
         for good in [
-            json!({"wheels": [{"position": [0.8, 0, -1.3]}], "drivetrain": {}, "brakes": {}}),
+            json!({"wheels": [{"position": [0.8, 0, -1.3]}], "drivetrain": {}, "brakes": {}, "tracks": {}}),
             json!({"wheels": [{"position": [0.8, 0, -1.3]}], "drivetrain": null, "brakes": null,
                 "zones": [{"name": "engine", "box": {"at": [0.0, 0.9, -1.6], "size": [1.4, 0.8, 1.0]}}]}),
             json!({"wheels": [{"position": [0.8, 0, -1.3]}]}),
@@ -690,7 +692,11 @@ mod tests {
                 "{refused}"
             );
         }
-        for (block, given) in [("drivetrain", json!(300)), ("brakes", json!([1, 2]))] {
+        for (block, given) in [
+            ("drivetrain", json!(300)),
+            ("brakes", json!([1, 2])),
+            ("tracks", json!(2)),
+        ] {
             let vehicle = json!({"wheels": [{"position": [0.8, 0, -1.3]}], block: given});
             let refused = check(&vehicle).unwrap_err();
             assert!(

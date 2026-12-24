@@ -5,9 +5,10 @@
 //! `rotation_y_deg` are the panel's closed pose**, always: standing in its frame, the box's x
 //! along the wall and its z through it. `open` says whether it stands open, `locked` whether
 //! only a key or `door.unlock` moves it, `open_s` how long the swing takes, `swing_deg` how
-//! far it turns (its sign: into the entity's front (-z) when positive, its back when
-//! negative), `hinge` which of its two vertical edges stays (`left`: its -x edge, seen from
-//! its own front), `key` the item that unlocks it and `close_after_s` after how many seconds
+//! far it turns (its sign: into the entity's front (-z) when positive and its back (+z) when
+//! negative on a `left` hinge, the other way on a `right` hinge), `hinge` which of its two
+//! vertical edges stays (`left`: its -x edge, seen from its own front), `key` the item that
+//! unlocks it and `close_after_s` after how many seconds
 //! standing open it closes by itself (the simulation's, `gamecraft_sim::doors`).
 //!
 //! **It swings by its own animation, not on a joint.** While the simulation runs it turns
@@ -119,8 +120,8 @@ pub struct Door {
     pub open_s: f64,
     /// How far it turns from its closed pose, degrees: -[`DOOR_SWING_MAX_DEG`] to
     /// [`DOOR_SWING_MAX_DEG`], never 0. Positive: the panel swings into the entity's front
-    /// (-z); negative: into its back. Default [`DOOR_SWING_DEFAULT_DEG`]; written only when
-    /// another.
+    /// (-z) on a `left` hinge and into its back (+z) on a `right` hinge; negative: the other
+    /// way. Default [`DOOR_SWING_DEFAULT_DEG`]; written only when another.
     #[serde(default = "default_swing", skip_serializing_if = "is_default_swing")]
     pub swing_deg: f64,
     /// Which of the panel's vertical edges stays. Default `left`; written only when `right`.
@@ -215,6 +216,25 @@ impl Door {
     /// How far the panel has turned, in degrees from its closed pose, when it is open.
     pub fn open_angle(&self) -> f64 {
         self.swing_deg
+    }
+
+    /// How far the panel of a door with the swing `swing_deg` has turned from its closed
+    /// pose where it stands as `open` says: its whole swing when it stands open, nothing
+    /// when it stands closed. The one place that says so. A simulation gives a door this
+    /// angle at its take-over and as the end of its swing (`gamecraft_sim::doors`), and the
+    /// queries of a document put the panel there for a door that stands open
+    /// ([`Door::standing_pose`]), so the two cannot meet the panel in two places.
+    pub fn standing_angle(open: bool, swing_deg: f64) -> f64 {
+        if open { swing_deg } else { 0.0 }
+    }
+
+    /// Where the entity of the door stands as `open` says it stands: [`Door::pose`] on the
+    /// closed pose `entity` has, turned by [`Door::standing_angle`]. `open` is the
+    /// component's own for a door as its component says it stands; a simulation gives the
+    /// flag a door was asked to. `None` as for [`Door::pose`]: no panel to swing, or a place
+    /// outside the world.
+    pub fn standing_pose(&self, open: bool, entity: &Entity) -> Option<DoorPose> {
+        self.pose(entity, Self::standing_angle(open, self.swing_deg))
     }
 
     /// Where the entity of the door stands when its panel has turned `angle_deg` from its

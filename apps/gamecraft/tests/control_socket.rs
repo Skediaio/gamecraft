@@ -2,7 +2,8 @@
 //! window runs between two frames (`gamecraft::control::Control::serve` on a `Game`, a
 //! `ControlSocket` underneath), with an agent at the other end of the socket. A window cannot
 //! open on a machine without a display, so this stands in for it; the GPU is not here, so the
-//! frame `view.screenshot` answers and what it played for `graph.state` are a stand-in's too.
+//! frame `view.screenshot` answers, what it played for `graph.state` and what its frames cost
+//! for `view.stats` are a stand-in's too.
 //!
 //! Native and Unix only.
 
@@ -27,7 +28,7 @@ use gamecraft_sim::DT;
 use gamecraft_world::EntityId;
 use gamecraft_world::statemachine::Value as GraphValue;
 use serde_json::{Value, json};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -125,6 +126,8 @@ fn run_window(
 struct StandIn {
     asked: Rc<Cell<usize>>,
     scout: Option<EntityId>,
+    /// The `reset` of every `view.stats` the control asked for, in their order.
+    stats_asked: Rc<RefCell<Vec<bool>>>,
 }
 
 impl Window for StandIn {
@@ -167,6 +170,89 @@ impl Window for StandIn {
         }
         played
     }
+
+    fn stats(&mut self, _game: &mut Game, reset: bool) -> Result<Value, String> {
+        self.stats_asked.borrow_mut().push(reset);
+        Ok(json!({"frames": self.asked.get(), "reset_asked": reset}))
+    }
+}
+
+/// `view.stats` over the socket: the window is asked right before each line that runs it,
+/// with the line's `reset`, and its answer is the command's; a wrong `reset` is refused
+/// before the window is asked, and a window's game without a frame says so.
+#[test]
+fn view_stats_over_the_socket_is_the_window_s() {
+    let dir = temp_dir();
+    let path = dir.join("control.sock");
+    let mut game = Game::new(example_world());
+    let frame = LatestFrame::new();
+    game.set_frame(Box::new(frame.clone()));
+    let socket = ControlSocket::listen(&path, || {}).unwrap();
+    let mut control = Control::new(frame.clone()).with_socket(socket);
+    let mut out = Vec::new();
+    let asked = Rc::new(Cell::new(0usize));
+    let stats_asked = Rc::new(RefCell::new(Vec::new()));
+    let mut window = StandIn {
+        asked: asked.clone(),
+        scout: None,
+        stats_asked: stats_asked.clone(),
+    };
+    let (let_go, next_go) = channel();
+    let (replies, agent) = spawn_agent(
+        &path,
+        vec![
+            request(1, "view.stats", json!({})),
+            request(2, "view.stats", json!({"reset": true})),
+            request(3, "view.stats", json!({"reset": "later"})),
+            request(4, "entity.get", json!({"id": "Scout"})),
+        ],
+        next_go,
+    );
+    run_window(
+        &mut control,
+        &mut game,
+        &agent,
+        0,
+        &mut window,
+        &mut out,
+        &let_go,
+    );
+    agent.join().unwrap();
+    let got: Vec<Value> = replies
+        .iter()
+        .map(|r| serde_json::from_str(r.as_str()).unwrap())
+        .collect();
+    assert_eq!(got.len(), 4, "{got:#?}");
+    let by_id = |id: u64| got.iter().find(|r| r["id"] == id).unwrap();
+    let first = by_id(1);
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["result"]["frames"], 0, "{first}");
+    assert_eq!(first["result"]["reset_asked"], false, "{first}");
+    let second = by_id(2);
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["result"]["reset_asked"], true, "{second}");
+    // Asked once per line that runs it, with that line's `reset`: not for a line whose
+    // parameters are refused, and not for any other command.
+    assert_eq!(*stats_asked.borrow(), vec![false, true]);
+    assert_eq!(asked.get(), 0, "no line asked for a frame");
+    let third = by_id(3);
+    assert_eq!(third["ok"], false, "{third}");
+    assert!(
+        third["error"].as_str().unwrap().contains("`reset`"),
+        "{third}"
+    );
+    assert_eq!(by_id(4)["ok"], true, "{}", by_id(4));
+    assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
+
+    // A window's game without a frame: no statistics, said so.
+    let mut bare = Game::new(example_world());
+    let reply: Value =
+        serde_json::from_str(&bare.control(&request(5, "view.stats", json!({}))).unwrap()).unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"].as_str().unwrap().contains("no window"),
+        "{reply}"
+    );
 }
 
 #[test]
@@ -184,6 +270,7 @@ fn an_agent_changes_the_window_s_world_over_the_socket_and_the_journal_replays()
     let mut window = StandIn {
         asked: asked.clone(),
         scout: Some(scout),
+        stats_asked: Rc::new(RefCell::new(Vec::new())),
     };
 
     let (let_go, next_go) = channel();

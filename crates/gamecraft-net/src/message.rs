@@ -8,10 +8,13 @@
 //!   control protocol for the server's session, answered by a **reply**,
 //!   `{"reply": {"id", "ok", "result" | "error"}}`;
 //! - an **edit of the document**, `{"doc": {"journal", "command", "next_entity_id",
-//!   "entities", "environment", "scenario"}}`: what one journaled command, or the ticks since
-//!   the last edit, changed of what every client holds (the entities that do not move, the
-//!   environment, and the scenario's variables and objectives, whole when one changed), as
-//!   records (`[id, entity]`, or `[id, null]` for one that is gone);
+//!   "entities", "environment", "scenario", "soils", "soil", "terrain"}}`: what one journaled
+//!   command, or the ticks since the last edit, changed of what every client holds (the
+//!   entities that do not move, the environment, the scenario's variables and objectives,
+//!   whole when one changed, the soils the world knows, the soil layer's samples that
+//!   moved: a dig, a dump, a rut, and the terrain's strokes: a bump a game master raised),
+//!   as records (`[id, entity]`, or `[id, null]` for one that is gone), as samples
+//!   ([`SoilEdit`]) and as strokes ([`TerrainChange`]);
 //! - the **records** of moving entities, `{"records": [[id, entity | null], ...]}`: the
 //!   document record of an entity that moves travels to a client with its first replica and
 //!   leaves with it, without its pose, which the replicas carry;
@@ -26,12 +29,19 @@
 //!   whose records it keeps, all of them each time they change, and, at its join and when it
 //!   first says where it looks, whether it makes its whole document a view of them first
 //!   ([`ResidentCells`]).
+//!
+//! What a tool or a body holds travels in its record, as its `load` component: a digging
+//! bucket's record goes again each time what it holds changed.
 
 use std::collections::BTreeMap;
 
 use gamecraft_engine::{Keyed, Recipient};
 use gamecraft_project::cells::{CELL_SIZE_MAX_M, CELL_SIZE_MIN_M, Cell, MAX_AREA_CELLS};
-use gamecraft_world::{Entity, EntityId, Environment, Objective, VarValue};
+use gamecraft_world::{
+    Entity, EntityId, Environment, Objective, PaintRule, SoilEntry, SoilSample, Terrain,
+    TerrainEdit, TerrainLayer, TerrainSource, VarValue,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::NetError;
@@ -73,6 +83,137 @@ pub struct DocEdit {
     /// The scenario's variables and objectives, whole, when one of them changed: what a
     /// player's interface reads (a score, a round's end).
     pub scenario: Option<ScenarioState>,
+    /// The soils the world knows, whole, when the table changed (`soil.define`,
+    /// `soil.forget`): a sample names its soil by a name the client must know.
+    pub soils: Option<BTreeMap<String, SoilEntry>>,
+    /// The soil layer's change ([`SoilEdit`]): `None` when no sample moved since the edit
+    /// before. A seat with resident cells gets the samples that stand in them.
+    pub soil: Option<SoilEdit>,
+    /// The terrain's change ([`TerrainChange`]): `None` when no stroke was added, taken
+    /// out or undone and the recipe under them stands, since the edit before. It is whole
+    /// for every seat: the ground is rebuilt from it wherever a seat looks.
+    pub terrain: Option<TerrainChange>,
+}
+
+/// The most strokes one edit of the terrain names: the document's own cap
+/// (`MAX_TERRAIN_EDITS`).
+pub const MAX_TERRAIN_STROKES: usize = gamecraft_world::limits::MAX_TERRAIN_EDITS;
+
+/// The most samples one edit names: the layer's own cap (`SOIL_SAMPLES_MAX`).
+pub const MAX_SOIL_SAMPLES: usize = gamecraft_world::limits::SOIL_SAMPLES_MAX;
+
+/// What moved in the soil layer since the edit before (`docs/design/soil.md`, *Where the
+/// moved soil lives*): a difference, never the layer, for the ground moves a sample at a
+/// time (a bucket's cut, a heap let go, a wheel's rut written). Each sample travels as the
+/// document writes it, so the client's ground is the server's to the bit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SoilEdit {
+    /// The samples as they are now, in the order of the layer: new ones, and those whose cut,
+    /// fill or compacted part changed.
+    pub set: Vec<SoilSample>,
+    /// The samples that went out of the layer, `[col, row]`: the ground there is as the
+    /// document opened (an undo, a load).
+    pub gone: Vec<[u32; 2]>,
+}
+
+impl SoilEdit {
+    /// Whether nothing moved.
+    pub fn is_empty(&self) -> bool {
+        self.set.is_empty() && self.gone.is_empty()
+    }
+
+    /// The samples it names, set and gone.
+    pub fn len(&self) -> usize {
+        self.set.len().saturating_add(self.gone.len())
+    }
+
+    /// The samples that stand in one of `cells`, cells of `cell_m` metres on a side:
+    /// `place` says where a sample stands on the ground (`World::soil_sample_at`).
+    pub fn in_cells(
+        self,
+        cells: &std::collections::BTreeSet<Cell>,
+        cell_m: f64,
+        place: &impl Fn([u32; 2]) -> Option<[f64; 2]>,
+    ) -> SoilEdit {
+        let keeps =
+            |at: [u32; 2]| place(at).is_some_and(|[x, z]| cells.contains(&Cell::of(x, z, cell_m)));
+        SoilEdit {
+            set: self.set.into_iter().filter(|s| keeps(s.at)).collect(),
+            gone: self.gone.into_iter().filter(|at| keeps(*at)).collect(),
+        }
+    }
+
+    /// The edit as it travels: `{"set": [sample, ...], "gone": [[col, row], ...]}`.
+    pub(crate) fn to_json(&self) -> Result<Value, NetError> {
+        let set = serde_json::to_value(&self.set)
+            .map_err(|e| malformed(format!("the soil layer cannot be written: {e}")))?;
+        let gone: Vec<Value> = self.gone.iter().map(|at| json!([at[0], at[1]])).collect();
+        Ok(json!({ "set": set, "gone": gone }))
+    }
+
+    /// Reads an edit's soil; any value whatever gives one or an error.
+    fn from_json(value: Value) -> Result<SoilEdit, NetError> {
+        let Value::Object(mut body) = value else {
+            return Err(malformed("an edit's `soil` is not an object"));
+        };
+        let set = match take(&mut body, "set") {
+            Value::Null => Vec::new(),
+            Value::Array(list) => {
+                if list.len() > MAX_SOIL_SAMPLES {
+                    return Err(NetError::TooLarge {
+                        what: "the samples an edit sets,",
+                        size: list.len(),
+                        max: MAX_SOIL_SAMPLES,
+                    });
+                }
+                let list = Value::Array(list);
+                serde_json::from_value(list)
+                    .map_err(|e| malformed(format!("an edit's soil samples cannot be read: {e}")))?
+            }
+            _ => return Err(malformed("an edit's `soil.set` is not a list")),
+        };
+        let gone =
+            match take(&mut body, "gone") {
+                Value::Null => Vec::new(),
+                Value::Array(list) => {
+                    if list.len() > MAX_SOIL_SAMPLES {
+                        return Err(NetError::TooLarge {
+                            what: "the samples an edit says are gone,",
+                            size: list.len(),
+                            max: MAX_SOIL_SAMPLES,
+                        });
+                    }
+                    let mut out = Vec::with_capacity(list.len());
+                    for item in list {
+                        let Value::Array(pair) = item else {
+                            return Err(malformed("a gone soil sample is not a pair [col, row]"));
+                        };
+                        let mut pair = pair.into_iter();
+                        let index =
+                            |v: Value| {
+                                v.as_u64().and_then(|i| u32::try_from(i).ok()).ok_or_else(|| {
+                            malformed("a gone soil sample's `at` is not a pair of whole numbers")
+                        })
+                            };
+                        let (Some(c), Some(r), None) = (pair.next(), pair.next(), pair.next())
+                        else {
+                            return Err(malformed("a gone soil sample is not a pair [col, row]"));
+                        };
+                        out.push([index(c)?, index(r)?]);
+                    }
+                    out
+                }
+                _ => return Err(malformed("an edit's `soil.gone` is not a list")),
+            };
+        if !body.is_empty() {
+            let names: Vec<String> = body.keys().map(|name| format!("`{name}`")).collect();
+            return Err(malformed(format!(
+                "an edit's `soil` has fields that are not `set` or `gone`: {}",
+                names.join(", ")
+            )));
+        }
+        Ok(SoilEdit { set, gone })
+    }
 }
 
 /// The state of a scenario every client holds: its variables and its objectives
@@ -128,6 +269,256 @@ impl ScenarioState {
         let objectives = serde_json::from_value(take(&mut body, "objectives"))
             .map_err(|e| malformed(format!("the objectives cannot be read: {e}")))?;
         Ok(ScenarioState { vars, objectives })
+    }
+}
+
+/// The terrain's recipe without its strokes: what the strokes lie over
+/// (`gamecraft_world::Terrain`). A heightmap's samples never travel with it: they are the
+/// ones the client opened its document with, which `content` names; the document is the
+/// recipe, and the samples are the host's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainRest {
+    /// Side of the square, metres.
+    pub size_m: f64,
+    /// Distance between height samples, metres.
+    pub cell_m: f64,
+    /// Where the heights come from.
+    pub source: TerrainSource,
+    /// The painted materials.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<TerrainLayer>,
+    /// The automatic paint rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paint_rules: Vec<PaintRule>,
+    /// What its ground is made of where a projectile meets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+}
+
+impl TerrainRest {
+    /// The recipe of `terrain`.
+    pub fn of(terrain: &Terrain) -> TerrainRest {
+        TerrainRest {
+            size_m: terrain.size_m,
+            cell_m: terrain.cell_m,
+            source: terrain.source.clone(),
+            layers: terrain.layers.to_vec(),
+            paint_rules: terrain.paint_rules.to_vec(),
+            material: terrain.material.clone(),
+        }
+    }
+
+    /// Whether `terrain` lies over this recipe.
+    pub fn is_under(&self, terrain: &Terrain) -> bool {
+        self.size_m == terrain.size_m
+            && self.cell_m == terrain.cell_m
+            && self.source == terrain.source
+            && self.layers.as_slice() == terrain.layers.as_slice()
+            && self.paint_rules.as_slice() == terrain.paint_rules.as_slice()
+            && self.material == terrain.material
+    }
+
+    /// This recipe with the strokes `edits` over it. A heightmap the client holds the
+    /// samples of (`held`, the same `content`) keeps them: a message carries none.
+    fn with_edits(&self, edits: Vec<TerrainEdit>, held: Option<&Terrain>) -> Terrain {
+        let source = match (&self.source, held) {
+            (TerrainSource::Heightmap { content, .. }, Some(held)) => match &held.source {
+                TerrainSource::Heightmap {
+                    content: own,
+                    tiles,
+                    ..
+                } if own == content && !tiles.is_empty() => held.source.clone(),
+                _ => self.source.clone(),
+            },
+            _ => self.source.clone(),
+        };
+        let mut terrain = Terrain::new(self.size_m, self.cell_m, source);
+        terrain.layers = self.layers.clone().into();
+        terrain.paint_rules = self.paint_rules.clone().into();
+        terrain.edits = edits.into();
+        terrain.material = self.material.clone();
+        terrain
+    }
+}
+
+/// What changed of the terrain since the edit before: its strokes as a difference, never
+/// the ground (AGENTS.md rule 2: the document holds recipes, and the height field is
+/// rebuilt from it). The clients rebuild the ground wherever they look, so what a game
+/// master sculpts stands on every seat at once.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TerrainChange {
+    /// The terrain is gone (`terrain.clear`).
+    Gone,
+    /// The client keeps the first `keep` of its strokes, which are the server's, and its
+    /// strokes from `keep` on are `set`: one appended (`keep` is the length of its list), one
+    /// taken out or undone (`keep` is where they differ), or several at once. `rest` is the
+    /// recipe the strokes lie over, whole, when any of it changed; `None` when only the
+    /// strokes did.
+    Strokes {
+        /// How many of the strokes the client holds it keeps.
+        keep: usize,
+        /// The strokes from `keep` on.
+        set: Vec<TerrainEdit>,
+        /// The recipe under the strokes, when it changed.
+        rest: Option<TerrainRest>,
+    },
+}
+
+impl TerrainChange {
+    /// How many strokes it names.
+    pub fn strokes(&self) -> usize {
+        match self {
+            TerrainChange::Gone => 0,
+            TerrainChange::Strokes { set, .. } => set.len(),
+        }
+    }
+
+    /// What changed of the terrain from the one the clients hold (`before`) to the
+    /// server's (`now`): `None` when nothing did.
+    pub fn between(before: Option<&Terrain>, now: Option<&Terrain>) -> Option<TerrainChange> {
+        match (before, now) {
+            (None, None) => None,
+            (Some(_), None) => Some(TerrainChange::Gone),
+            (None, Some(now)) => Some(TerrainChange::whole(now)),
+            (Some(before), Some(now)) => {
+                if before == now {
+                    return None;
+                }
+                let keep = before
+                    .edits
+                    .iter()
+                    .zip(now.edits.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                Some(TerrainChange::Strokes {
+                    keep,
+                    set: now.edits.iter().skip(keep).cloned().collect(),
+                    rest: (!TerrainRest::of(before).is_under(now)).then(|| TerrainRest::of(now)),
+                })
+            }
+        }
+    }
+
+    /// The whole terrain, as a join edit gives it: whatever the client holds, its strokes
+    /// and its recipe, comes to the server's.
+    pub fn whole(now: &Terrain) -> TerrainChange {
+        TerrainChange::Strokes {
+            keep: 0,
+            set: now.edits.to_vec(),
+            rest: Some(TerrainRest::of(now)),
+        }
+    }
+
+    /// The terrain a client holds after the change, over the one it holds (`None` without
+    /// one): an edit that keeps strokes the client does not hold, or names a terrain that
+    /// is not valid, is an error that says so.
+    pub fn applied(&self, held: Option<&Terrain>) -> Result<Option<Terrain>, NetError> {
+        let terrain = match self {
+            TerrainChange::Gone => return Ok(None),
+            TerrainChange::Strokes { keep, set, rest } => {
+                // The strokes the client keeps are its own, as far as the server says they
+                // are the server's; an edit that keeps more than the client holds names a
+                // list it was never given.
+                let mut strokes: Vec<TerrainEdit> = match held {
+                    Some(held) if *keep <= held.edits.len() => {
+                        held.edits.iter().take(*keep).cloned().collect()
+                    }
+                    Some(held) => {
+                        return Err(malformed(format!(
+                            "an edit's terrain keeps {keep} strokes of the document's, which \
+                             holds {}",
+                            held.edits.len()
+                        )));
+                    }
+                    None => Vec::new(),
+                };
+                strokes.extend(set.iter().cloned());
+                match (rest, held) {
+                    (Some(rest), held) => rest.with_edits(strokes, held),
+                    (None, Some(held)) => {
+                        let mut terrain = held.clone();
+                        terrain.edits = strokes.into();
+                        terrain
+                    }
+                    (None, None) => {
+                        return Err(malformed(
+                            "an edit's terrain gives strokes and no recipe, and the document \
+                             holds no terrain",
+                        ));
+                    }
+                }
+            }
+        };
+        terrain
+            .validate()
+            .map_err(|e| malformed(format!("an edit's terrain is not valid: {e}")))?;
+        Ok(Some(terrain))
+    }
+
+    /// The change as it travels.
+    pub(crate) fn to_json(&self) -> Result<Value, NetError> {
+        match self {
+            TerrainChange::Gone => Ok(json!({"cleared": true})),
+            TerrainChange::Strokes { keep, set, rest } => {
+                let edits = serde_json::to_value(set).map_err(|e| {
+                    malformed(format!("the terrain's strokes cannot be written: {e}"))
+                })?;
+                let rest = match rest {
+                    Some(rest) => serde_json::to_value(rest).map_err(|e| {
+                        malformed(format!("the terrain's recipe cannot be written: {e}"))
+                    })?,
+                    None => Value::Null,
+                };
+                Ok(json!({"keep": keep, "edits": edits, "rest": rest}))
+            }
+        }
+    }
+
+    /// Reads a change from what travelled; any value whatever gives one or an error.
+    fn from_json(value: Value) -> Result<TerrainChange, NetError> {
+        let Value::Object(mut body) = value else {
+            return Err(malformed("an edit's `terrain` is not an object"));
+        };
+        if let Some(Value::Bool(true)) = body.get("cleared") {
+            body.remove("cleared");
+            if !body.is_empty() {
+                return Err(malformed(
+                    "an edit's `terrain` is cleared and says more beside `cleared`",
+                ));
+            }
+            return Ok(TerrainChange::Gone);
+        }
+        let keep = usize::try_from(number(&mut body, "keep")?).unwrap_or(usize::MAX);
+        let set = match take(&mut body, "edits") {
+            Value::Array(set) => set,
+            _ => return Err(malformed("an edit's `terrain.edits` is not a list")),
+        };
+        if keep.saturating_add(set.len()) > MAX_TERRAIN_STROKES {
+            return Err(NetError::TooLarge {
+                what: "the strokes one edit of the terrain names,",
+                size: keep.saturating_add(set.len()),
+                max: MAX_TERRAIN_STROKES,
+            });
+        }
+        let set = serde_json::from_value(Value::Array(set))
+            .map_err(|e| malformed(format!("the terrain's strokes cannot be read: {e}")))?;
+        let rest = match take(&mut body, "rest") {
+            Value::Null => None,
+            value => Some(
+                serde_json::from_value(value)
+                    .map_err(|e| malformed(format!("the terrain's recipe cannot be read: {e}")))?,
+            ),
+        };
+        if !body.is_empty() {
+            let names: Vec<String> = body.keys().map(|name| format!("`{name}`")).collect();
+            return Err(malformed(format!(
+                "an edit's `terrain` has fields that are not `keep`, `edits`, `rest` or \
+                 `cleared`: {}",
+                names.join(", ")
+            )));
+        }
+        Ok(TerrainChange::Strokes { keep, set, rest })
     }
 }
 
@@ -725,6 +1116,19 @@ impl Message {
                 if let Some(scenario) = &edit.scenario {
                     doc.insert("scenario".into(), scenario.to_json()?);
                 }
+                if let Some(soils) = &edit.soils {
+                    doc.insert(
+                        "soils".into(),
+                        serde_json::to_value(soils)
+                            .map_err(|e| malformed(format!("the soils cannot be written: {e}")))?,
+                    );
+                }
+                if let Some(soil) = &edit.soil {
+                    doc.insert("soil".into(), soil.to_json()?);
+                }
+                if let Some(terrain) = &edit.terrain {
+                    doc.insert("terrain".into(), terrain.to_json()?);
+                }
                 json!({ "doc": Value::Object(doc) })
             }
             Message::Records(records) => json!({ "records": records_json(records)? }),
@@ -803,6 +1207,22 @@ impl Message {
                     Value::Null => None,
                     value => Some(ScenarioState::from_json(value)?),
                 };
+                let soils = match take(&mut body, "soils") {
+                    Value::Null => None,
+                    value => Some(
+                        serde_json::from_value(value)
+                            .map_err(|e| malformed(format!("the soils cannot be read: {e}")))?,
+                    ),
+                };
+                let soil = match take(&mut body, "soil") {
+                    Value::Null => None,
+                    value => Some(SoilEdit::from_json(value)?),
+                };
+                // Not there, as a server before the terrain sent one: the ground stands.
+                let terrain = match take(&mut body, "terrain") {
+                    Value::Null => None,
+                    value => Some(TerrainChange::from_json(value)?),
+                };
                 Ok(Message::Document(Box::new(DocEdit {
                     journal,
                     command,
@@ -810,6 +1230,9 @@ impl Message {
                     entities,
                     environment,
                     scenario,
+                    soils,
+                    soil,
+                    terrain,
                 })))
             }
             "notice" => Ok(Message::Notice(Box::new(Notice::from_json(body)?))),
@@ -826,7 +1249,9 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamecraft_world::{EntityDraft, World};
+    use std::collections::BTreeSet;
+
+    use gamecraft_world::{EntityDraft, Soil, World};
 
     fn notice() -> Notice {
         Notice {
@@ -846,6 +1271,59 @@ mod tests {
             shown_at_s: 2.0,
             until_s: 6.0,
         }
+    }
+
+    fn soil_edit() -> SoilEdit {
+        SoilEdit {
+            set: vec![
+                SoilSample::new([127, 111], 0.1, 0.0, Some("sand")),
+                SoilSample::new([128, 111], 0.0, 0.25, Some("sand")).with_compacted(0.05, 0.1),
+            ],
+            gone: vec![[130, 111]],
+        }
+    }
+
+    fn stroke(center: [f64; 2], strength_m: f64) -> TerrainEdit {
+        TerrainEdit::Raise {
+            center,
+            radius_m: 3.0,
+            strength_m,
+            falloff: 0.5,
+        }
+    }
+
+    fn terrain_change() -> TerrainChange {
+        TerrainChange::Strokes {
+            keep: 1,
+            set: vec![
+                stroke([4.0, -2.5], 1.0),
+                TerrainEdit::Paint {
+                    layer: "grass".to_string(),
+                    center: [0.0, 0.0],
+                    radius_m: 2.0,
+                    strength: 0.5,
+                    falloff: 0.5,
+                },
+            ],
+            rest: Some(TerrainRest {
+                size_m: 128.0,
+                cell_m: 1.0,
+                source: TerrainSource::Noise {
+                    seed: 7,
+                    relief_m: 12.0,
+                    feature_m: 90.0,
+                    octaves: 4,
+                    roughness: 0.5,
+                },
+                layers: Vec::new(),
+                paint_rules: Vec::new(),
+                material: Some("earth".to_string()),
+            }),
+        }
+    }
+
+    fn flat(size_m: f64) -> Terrain {
+        Terrain::new(size_m, 1.0, TerrainSource::Flat { height_m: 0.0 })
     }
 
     fn seat() -> SeatChange {
@@ -905,6 +1383,12 @@ mod tests {
                     ]))
                     .unwrap(),
                 }),
+                soils: Some(BTreeMap::from([(
+                    "sand".to_string(),
+                    SoilEntry::of(Soil::SAND),
+                )])),
+                soil: Some(soil_edit()),
+                terrain: Some(terrain_change()),
             })),
             Message::Records(vec![(EntityId(1), Some(entity()))]),
             Message::Notice(Box::new(notice())),
@@ -942,6 +1426,286 @@ mod tests {
                 Message::decode(&message.encode().unwrap()).unwrap(),
                 message
             );
+        }
+    }
+
+    #[test]
+    fn an_edit_of_an_older_client_carries_no_soil_and_one_of_too_many_samples_is_refused() {
+        // A message without the two fields, as a client before the soil sent one: both absent.
+        let Message::Document(edit) =
+            Message::decode(br#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": []}}"#)
+                .unwrap()
+        else {
+            panic!("not a document");
+        };
+        assert!(edit.soils.is_none() && edit.soil.is_none() && edit.terrain.is_none());
+        // The cap of the layer bounds a message: one sample more is an error that names it.
+        let too_many: Vec<Value> = (0..=MAX_SOIL_SAMPLES)
+            .map(|i| json!({"at": [i, 0], "cut_m": 0.1}))
+            .collect();
+        let text = json!({"doc": {
+            "journal": 1, "next_entity_id": 1, "entities": [],
+            "soil": {"set": too_many}
+        }})
+        .to_string();
+        match Message::decode(text.as_bytes()) {
+            Err(NetError::TooLarge { max, .. }) => assert_eq!(max, MAX_SOIL_SAMPLES),
+            other => panic!("not the cap's error: {other:?}"),
+        }
+        let gone: Vec<Value> = (0..=MAX_SOIL_SAMPLES).map(|i| json!([i, 0])).collect();
+        let text = json!({"doc": {
+            "journal": 1, "next_entity_id": 1, "entities": [],
+            "soil": {"gone": gone}
+        }})
+        .to_string();
+        match Message::decode(text.as_bytes()) {
+            Err(NetError::TooLarge { max, .. }) => assert_eq!(max, MAX_SOIL_SAMPLES),
+            other => panic!("not the cap's error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_edit_of_soil_is_cut_to_the_cells_a_seat_holds() {
+        let mut world = World::new("soil-cells", 7);
+        world.terrain = Some(gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 0.25,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+            ..gamecraft_world::Terrain::default()
+        });
+        // A block of samples four columns wide (127 to 130) and six rows (111 to 116), and
+        // two gone. Column 127 stands at x -0.25 m, in cell -1 of 8 m; columns 128 to 130 at
+        // 0 to 0.5 m, in cell 0; every row stands at z -4.25 to -3 m, in cell -1.
+        let edit = SoilEdit {
+            set: (0..24)
+                .map(|i| SoilSample::new([127 + i % 4, 111 + i / 4], 0.1, 0.0, Some("sand")))
+                .collect(),
+            gone: vec![[127, 111], [130, 116]],
+        };
+        assert_eq!(edit.len(), 26);
+        let place = |at: [u32; 2]| world.soil_sample_at(at);
+        let one = BTreeSet::from([Cell { x: 0, z: -1 }]);
+        let cut = edit.clone().in_cells(&one, 8.0, &place);
+        assert_eq!(cut.set.len(), 18, "the three columns of cell (0, -1)");
+        assert!(cut.set.iter().all(|sample| sample.at[0] >= 128));
+        assert_eq!(cut.gone, vec![[130, 116]]);
+        let both = BTreeSet::from([Cell { x: -1, z: -1 }, Cell { x: 0, z: -1 }]);
+        assert_eq!(edit.clone().in_cells(&both, 8.0, &place), edit);
+        let elsewhere = BTreeSet::from([Cell { x: 5, z: 5 }]);
+        assert!(edit.in_cells(&elsewhere, 8.0, &place).is_empty());
+    }
+
+    #[test]
+    fn a_change_of_the_terrain_is_a_difference_of_the_strokes_and_the_recipe_when_it_moved() {
+        let mut before = flat(64.0);
+        before.edits = vec![stroke([0.0, 0.0], 1.0), stroke([5.0, 0.0], 2.0)].into();
+        before.validate().unwrap();
+        assert!(TerrainChange::between(Some(&before), Some(&before)).is_none());
+        assert!(TerrainChange::between(None, None).is_none());
+        // A stroke appended: the client keeps the two it holds and takes the third.
+        let mut now = before.clone();
+        now.edits.push(stroke([-5.0, 0.0], 0.5));
+        let added = TerrainChange::between(Some(&before), Some(&now)).unwrap();
+        assert_eq!(
+            added,
+            TerrainChange::Strokes {
+                keep: 2,
+                set: vec![stroke([-5.0, 0.0], 0.5)],
+                rest: None,
+            }
+        );
+        assert_eq!(added.strokes(), 1);
+        assert_eq!(added.applied(Some(&before)).unwrap(), Some(now.clone()));
+        // The first one taken out: both strokes after it come again.
+        let mut now = before.clone();
+        now.edits.remove(0);
+        let removed = TerrainChange::between(Some(&before), Some(&now)).unwrap();
+        assert_eq!(
+            removed,
+            TerrainChange::Strokes {
+                keep: 0,
+                set: vec![stroke([5.0, 0.0], 2.0)],
+                rest: None,
+            }
+        );
+        assert_eq!(removed.applied(Some(&before)).unwrap(), Some(now.clone()));
+        // The recipe moved under the same strokes: it travels whole, with no stroke.
+        let mut now = before.clone();
+        now.material = Some("earth".to_string());
+        let repainted = TerrainChange::between(Some(&before), Some(&now)).unwrap();
+        assert_eq!(
+            repainted,
+            TerrainChange::Strokes {
+                keep: 2,
+                set: Vec::new(),
+                rest: Some(TerrainRest::of(&now)),
+            }
+        );
+        assert_eq!(repainted.applied(Some(&before)).unwrap(), Some(now.clone()));
+        // Gone, and whole as a join gives it.
+        assert_eq!(
+            TerrainChange::between(Some(&before), None),
+            Some(TerrainChange::Gone)
+        );
+        assert_eq!(
+            TerrainChange::between(None, Some(&now)),
+            Some(TerrainChange::whole(&now))
+        );
+        assert_eq!(
+            TerrainChange::whole(&now).applied(None).unwrap(),
+            Some(now.clone())
+        );
+        assert_eq!(TerrainChange::Gone.applied(Some(&now)).unwrap(), None);
+        // An edit that keeps what the client does not hold, or gives strokes to a world
+        // without a terrain or a recipe, is an error that says so.
+        let bare = flat(64.0);
+        let refused = added.applied(Some(&bare)).unwrap_err().to_string();
+        assert!(refused.contains("keeps 2 strokes"), "{refused}");
+        // So with a recipe beside: the strokes kept are looked for before it is laid under.
+        let refused = repainted.applied(Some(&bare)).unwrap_err().to_string();
+        assert!(refused.contains("keeps 2 strokes"), "{refused}");
+        let refused = added.applied(None).unwrap_err().to_string();
+        assert!(refused.contains("no recipe"), "{refused}");
+        // The strokes as they travel.
+        let Message::Document(edit) = Message::Document(Box::new(DocEdit {
+            terrain: Some(added.clone()),
+            ..empty_edit()
+        })) else {
+            panic!("not a document");
+        };
+        let Message::Document(back) = Message::decode(edit_text(&edit).as_bytes()).unwrap() else {
+            panic!("not a document");
+        };
+        assert_eq!(back.terrain, Some(added));
+    }
+
+    #[test]
+    fn a_heightmap_keeps_the_samples_a_client_holds_and_takes_none_from_a_message() {
+        let samples = gamecraft_world::Heightmap::from_samples(3, 3, |c, r| {
+            f64::from(c) + 10.0 * f64::from(r)
+        })
+        .unwrap();
+        let content = gamecraft_world::Heightmap::content_text(samples.content_hash());
+        let mut held = flat(64.0);
+        held.source = TerrainSource::Heightmap {
+            cols: 3,
+            rows: 3,
+            content: content.clone(),
+            tiles: samples.clone(),
+        };
+        held.validate().unwrap();
+        // The same heightmap under other strokes: the samples are the client's own.
+        let mut now = held.clone();
+        now.edits.push(stroke([1.0, 1.0], 1.0));
+        let change = TerrainChange::between(Some(&held), Some(&now)).unwrap();
+        assert_eq!(
+            change,
+            TerrainChange::Strokes {
+                keep: 0,
+                set: now.edits.to_vec(),
+                rest: None
+            }
+        );
+        let after = change.applied(Some(&held)).unwrap().unwrap();
+        assert_eq!(after.heightmap(), Some(&samples));
+        // Another heightmap: a message carries no samples, so what comes has none, and
+        // says it needs them (the server never sends one: `NetServer` counts it).
+        let rest = TerrainRest {
+            source: TerrainSource::Heightmap {
+                cols: 3,
+                rows: 3,
+                content: "0000000000000000".to_string(),
+                tiles: gamecraft_world::Heightmap::new(),
+            },
+            ..TerrainRest::of(&held)
+        };
+        let come = TerrainChange::Strokes {
+            keep: 0,
+            set: Vec::new(),
+            rest: Some(rest),
+        };
+        let after = come.applied(Some(&held)).unwrap().unwrap();
+        assert!(after.needs_samples());
+    }
+
+    fn empty_edit() -> DocEdit {
+        DocEdit {
+            journal: 1,
+            command: None,
+            next_entity_id: 1,
+            entities: Vec::new(),
+            environment: None,
+            scenario: None,
+            soils: None,
+            soil: None,
+            terrain: None,
+        }
+    }
+
+    fn edit_text(edit: &DocEdit) -> String {
+        String::from_utf8(Message::Document(Box::new(edit.clone())).encode().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_change_of_the_terrain_that_is_not_well_formed_is_an_error_never_a_panic() {
+        let with = |terrain: Value| {
+            json!({
+                "doc": {
+                    "journal": 1, "next_entity_id": 1, "entities": [], "terrain": terrain
+                }
+            })
+            .to_string()
+        };
+        for terrain in [
+            json!(3),
+            json!([]),
+            json!({"cleared": true, "keep": 1}),
+            json!({"keep": 1}),
+            json!({"keep": -1, "edits": []}),
+            json!({"keep": 0.5, "edits": []}),
+            json!({"edits": []}),
+            json!({"keep": 0, "edits": 3}),
+            json!({"keep": 0, "edits": [{"op": "raise"}]}),
+            json!({"keep": 0, "edits": [{"op": "nope"}]}),
+            json!({"keep": 0, "edits": [], "rest": 3}),
+            json!({"keep": 0, "edits": [], "other": 1}),
+        ] {
+            let refused = Message::decode(with(terrain).as_bytes())
+                .unwrap_err()
+                .to_string();
+            assert!(!refused.is_empty(), "{refused}");
+        }
+        // The cap of the document bounds a message: one stroke more is an error that names it.
+        let too_many: Vec<Value> = (0..=MAX_TERRAIN_STROKES)
+            .map(|i| json!({"op": "raise", "center": [i, 0], "radius_m": 1, "strength_m": 1}))
+            .collect();
+        for terrain in [
+            json!({"keep": 0, "edits": too_many}),
+            json!({"keep": MAX_TERRAIN_STROKES + 1, "edits": []}),
+        ] {
+            match Message::decode(with(terrain).as_bytes()) {
+                Err(NetError::TooLarge { max, .. }) => assert_eq!(max, MAX_TERRAIN_STROKES),
+                other => panic!("not the cap's error: {other:?}"),
+            }
+        }
+        // A stroke that is not valid reads, and is refused before a client holds it: the
+        // terrain that comes out of an edit is checked as a document's is, so a radius
+        // under nought or a paint that names a layer the terrain lacks never builds.
+        for stroke in [
+            json!({"op": "raise", "center": [0, 0], "radius_m": -1, "strength_m": 1}),
+            json!({"op": "paint", "layer": "grass", "center": [0, 0], "radius_m": 2}),
+        ] {
+            let text = with(json!({"keep": 0, "edits": [stroke]}));
+            let Message::Document(edit) = Message::decode(text.as_bytes()).unwrap() else {
+                panic!("not a document: {text}");
+            };
+            let refused = edit
+                .terrain
+                .unwrap()
+                .applied(Some(&flat(64.0)))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("not valid"), "{refused}");
         }
     }
 
@@ -994,6 +1758,23 @@ mod tests {
             r#"{"resident": {"cell_m": 512, "cells": [[0]], "drop_rest": false}}"#,
             r#"{"resident": {"cell_m": 512, "cells": [[1.5, 0]], "drop_rest": false}}"#,
             r#"{"resident": {"cell_m": 512, "cells": [], "drop_rest": "yes"}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": 3}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": []}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": 3}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": 3}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": [3]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": [{"at": [1]}]}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": [{"cut_m": 0}]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [3]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1]]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1, 2, 3]]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1, "x"]]}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1, -2]]}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"gone": [[1, 1.5]]}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soil": {"set": [], "other": 1}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soils": 3}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soils": {"sand": 3}}}"#,
+            r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "soils": {"sand": {"other": 1}}}}"#,
         ] {
             assert!(Message::decode(text.as_bytes()).is_err(), "{text}");
         }

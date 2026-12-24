@@ -53,6 +53,16 @@ fn renderer() -> Option<WorldRenderer> {
 /// A flat square world of `size_m` (the terrain is centred on the origin) with a 2 m cube of
 /// its own colour every `spacing` metres over it, where `keeps` wants one.
 fn yard(size_m: f64, spacing: usize, keeps: impl Fn(usize, usize) -> bool) -> (World, HeightField) {
+    yard_of(size_m, spacing, 2.0, keeps)
+}
+
+/// As [`yard`], with cubes of `cube_m` metres.
+fn yard_of(
+    size_m: f64,
+    spacing: usize,
+    cube_m: f64,
+    keeps: impl Fn(usize, usize) -> bool,
+) -> (World, HeightField) {
     let mut world = World::new("streaming evidence", 7);
     let terrain = Terrain {
         size_m,
@@ -80,7 +90,7 @@ fn yard(size_m: f64, spacing: usize, keeps: impl Fn(usize, usize) -> bool) -> (W
                     components: vec![Component::Shape(Shape {
                         visible: true,
                         kind: ShapeKind::Box,
-                        size: [2.0; 3],
+                        size: [cube_m; 3],
                         color: [
                             0.2 + 0.6 * (i % 3) as f32 / 2.0,
                             0.2 + 0.6 * (j % 3) as f32 / 2.0,
@@ -1317,6 +1327,204 @@ fn a_picture_holds_the_cells_its_cameras_frustum_meets() {
 /// The camera of the frustum's picture, turned round.
 fn camera_back() -> Camera {
     camera([-180.0, 6.0, 8.0], [-360.0, 2.0, 8.0])
+}
+
+/// How many pixels of two pictures differ by more than two levels in a channel.
+fn differing(a: &Picture, b: &Picture) -> usize {
+    a.rgba
+        .iter()
+        .zip(&b.rgba)
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count()
+}
+
+/// The camera of a picture from `height` above `(x, z)`, pitched `deg` down towards +x, with
+/// 60 degrees up its picture.
+fn steep_camera(x: f64, height: f64, z: f64, deg: f64) -> Camera {
+    let along = height * deg.to_radians().cos() / deg.to_radians().sin();
+    Camera {
+        position: [x, height, z],
+        target: [x + along, 0.0, z],
+        fov_y_deg: 60.0,
+    }
+}
+
+/// A picture from high above, of a camera pitched 75 degrees down: the picture lands on the
+/// ground round, behind and ahead of the point under the camera, and with `frustum_far_m` the
+/// cells that footprint covers are resident, so the cubes across the picture are drawn. The
+/// round of 48 m alone holds the cubes near the point under the camera, and most of the
+/// picture is bare ground; with the footprint the picture is the whole build's, save for the
+/// tops of the cubes that stand just beyond the footprint's far edge. A camera straight down,
+/// which had no wedge, holds a rectangle round the point under it. The report says the form
+/// and the footprint's corners.
+#[test]
+fn a_picture_from_high_above_holds_the_cells_its_picture_lands_on() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (world, heights) = yard_of(512.0, 24, 6.0, |_, _| true);
+    let steep = steep_camera(-180.0, 150.0, 8.0, 75.0);
+    renderer
+        .set_streaming(settings(48.0, 0.0, 32.0, 4))
+        .unwrap();
+    let round = take(
+        &mut renderer,
+        &world,
+        &heights,
+        steep,
+        "frustum-down-round.png",
+    );
+    let round_cells: BTreeSet<Cell> = renderer.streaming().unwrap().resident.into_iter().collect();
+    assert_eq!(round_cells, within(48.0, 32.0, -180.0, 8.0));
+    assert_eq!(renderer.streaming().unwrap().frustum, None);
+
+    renderer
+        .set_streaming(StreamingSettings {
+            frustum_far_m: Some(400.0),
+            ..settings(48.0, 0.0, 32.0, 4)
+        })
+        .unwrap();
+    let down = take(
+        &mut renderer,
+        &world,
+        &heights,
+        steep,
+        "frustum-down-footprint.png",
+    );
+    let report = renderer.streaming().unwrap();
+    let frustum = report.frustum.unwrap();
+    assert_eq!(frustum.form, Some("footprint"));
+    assert_eq!(frustum.half_deg, None);
+    // 150 m up, 75 degrees down, 60 up and about 92 across the picture: the top row lands
+    // 150 m ahead of the point under the camera, the bottom row 40 m behind it.
+    let footprint = frustum.footprint.unwrap();
+    assert!(footprint.len() >= 4, "{footprint:?}");
+    assert!(
+        footprint.iter().any(|c| (c[0] - -30.0).abs() < 1.0),
+        "a corner 150 m ahead: {footprint:?}"
+    );
+    assert!(
+        footprint.iter().any(|c| (c[0] - -220.0).abs() < 1.0),
+        "a corner 40 m behind: {footprint:?}"
+    );
+    let resident: BTreeSet<Cell> = report.resident.iter().copied().collect();
+    assert!(
+        round_cells.iter().all(|c| resident.contains(c)),
+        "the round is the floor"
+    );
+    assert_eq!(frustum.resident_beyond, resident.len() - round_cells.len());
+    assert!(frustum.resident_beyond > 20);
+    // Ahead of the point under the camera and to its sides, where the picture lands:
+    // resident. Far ahead, far to the sides and far behind: not.
+    for at in [
+        [-60.0, 8.0],
+        [-120.0, 150.0],
+        [-120.0, -130.0],
+        [-200.0, 60.0],
+        [-40.0, 8.0],
+    ] {
+        assert!(
+            resident.contains(&Cell::of(at[0], at[1], 32.0)),
+            "{at:?} in the picture's ground"
+        );
+    }
+    for not in [
+        [60.0, 8.0],
+        [-180.0, 300.0],
+        [-180.0, -300.0],
+        [-300.0, 8.0],
+        [150.0, 150.0],
+    ] {
+        assert!(
+            !resident.contains(&Cell::of(not[0], not[1], 32.0)),
+            "{not:?}"
+        );
+    }
+    for cell in &resident {
+        let dx = (f64::from(cell.x) * 32.0 - -180.0)
+            .max(-180.0 - f64::from(cell.x + 1) * 32.0)
+            .max(0.0);
+        let dz = (f64::from(cell.z) * 32.0 - 8.0)
+            .max(8.0 - f64::from(cell.z + 1) * 32.0)
+            .max(0.0);
+        assert!(
+            (dx * dx + dz * dz).sqrt() <= 400.0,
+            "{cell}: within the far distance"
+        );
+    }
+    assert!(
+        down.stats.streaming.entities > round.stats.streaming.entities,
+        "{} cubes with the footprint, {} in the round",
+        down.stats.streaming.entities,
+        round.stats.streaming.entities
+    );
+    assert!(down.stats.streaming.entities_left_out > 0, "those beyond");
+
+    // Against the whole build: the round alone leaves most of the cubes of the picture out,
+    // the footprint leaves only the tops out that stand just beyond its far edge.
+    renderer.stop_streaming();
+    let whole = take(
+        &mut renderer,
+        &world,
+        &heights,
+        steep,
+        "frustum-down-whole.png",
+    );
+    let bare = differing(&round, &whole);
+    let edge = differing(&down, &whole);
+    assert!(
+        bare > 500,
+        "{bare} pixels differ between the round alone and the whole build"
+    );
+    assert!(
+        edge * 10 < bare,
+        "{edge} pixels differ with the footprint, {bare} with the round alone"
+    );
+
+    // Straight down from 300 m over the yard's centre, 90 up the picture: a look that had no
+    // wedge holds the rectangle of its picture, 535 m to each side and 300 m before and behind
+    // the point under the camera, cut at the far distance of 400 m on the ground.
+    let camera = camera([0.0, 300.0, 0.0], [0.0, 0.0, 0.001]);
+    renderer
+        .set_streaming(StreamingSettings {
+            frustum_far_m: Some(400.0),
+            ..settings(48.0, 0.0, 32.0, 4)
+        })
+        .unwrap();
+    take(
+        &mut renderer,
+        &world,
+        &heights,
+        camera,
+        "frustum-straight-down.png",
+    );
+    let report = renderer.streaming().unwrap();
+    let frustum = report.frustum.unwrap();
+    assert_eq!(frustum.form, Some("footprint"));
+    assert_eq!(frustum.heading, None);
+    assert!(frustum.footprint.unwrap().len() >= 4);
+    let resident: BTreeSet<Cell> = report.resident.iter().copied().collect();
+    for at in [
+        [200.0, 0.0],
+        [0.0, 200.0],
+        [-200.0, -200.0],
+        [0.0, 0.0],
+        [380.0, 0.0],
+    ] {
+        assert!(resident.contains(&Cell::of(at[0], at[1], 32.0)), "{at:?}");
+    }
+    for not in [
+        [600.0, 0.0],
+        [0.0, 600.0],
+        [500.0, 500.0],
+        [480.0, 0.0],
+        [0.0, 400.0],
+    ] {
+        assert!(
+            !resident.contains(&Cell::of(not[0], not[1], 32.0)),
+            "{not:?}"
+        );
+    }
 }
 
 /// What the last build kept and left out, as a picture and the report say it: the entities

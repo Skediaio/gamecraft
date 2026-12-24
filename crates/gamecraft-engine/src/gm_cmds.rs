@@ -18,7 +18,8 @@ use gamecraft_math::{Portable, yaw_forward, yaw_of};
 use gamecraft_sim::aim::aim_point;
 use gamecraft_sim::behaviour::{STANCE_TAG_PREFIX, team_of};
 use gamecraft_sim::perception::{
-    DEFAULT_FOV_DEG, DEFAULT_VIEW_RANGE_M, effective_range_m, light_factor, visibility_m,
+    DEFAULT_FOV_DEG, DEFAULT_VIEW_RANGE_M, effective_range_m, light_factor, thing_kind,
+    visibility_m,
 };
 use gamecraft_sim::stance::look_yaw_deg;
 use gamecraft_sim::{BrainState, Sim, Stretch, Walk, ray};
@@ -207,18 +208,25 @@ fn area(p: &Params<'_>) -> Result<Option<([f64; 2], f64)>, CommandError> {
     Ok(Some((near, radius)))
 }
 
+/// The characters of a simulation's world, in id order: its bodies ([`Sim::bodies`]), each
+/// entity looked up. The same entities a search of the world for its `character` components
+/// gives, in the same order, without walking a large world (AGENTS.md rule 18): what
+/// `gm.sight` iterates while playing and while editing (the session's kept simulation of the
+/// document, [`Session::perception_world`]).
+pub(crate) fn bodies_of(sim: &Sim) -> impl Iterator<Item = &Entity> + '_ {
+    sim.bodies()
+        .map(|(id, _)| id)
+        .filter_map(|id| sim.world().entity(id))
+}
+
 /// The characters of the world a session shows ([`Session::current_world`]), in id order:
-/// while playing the simulation's bodies ([`Sim::bodies`]), each entity looked up; a search
-/// of the document while editing. The same entities a search of the world gives, in the
-/// same order, without walking a large world for every answer of the game master (AGENTS.md
-/// rule 18).
+/// while playing the simulation's bodies ([`bodies_of`]); a search of the document while
+/// editing, for the answers that build no simulation (`gm.overview`). The same entities a
+/// search of the world gives, in the same order, without walking a large world for every
+/// answer of the game master while it plays (AGENTS.md rule 18).
 pub(crate) fn characters_of(session: &Session) -> Box<dyn Iterator<Item = &Entity> + '_> {
     match session.live() {
-        Some(sim) => Box::new(
-            sim.bodies()
-                .map(|(id, _)| id)
-                .filter_map(|id| sim.world().entity(id)),
-        ),
+        Some(sim) => Box::new(bodies_of(sim)),
         None => Box::new(
             session
                 .document()
@@ -543,36 +551,28 @@ fn sight_spec() -> CommandSpec {
     .query()
 }
 
-/// The kind of a thing `gm.sight` lists, `None` for what it leaves out.
-fn thing_kind(e: &Entity) -> Option<&'static str> {
-    if e.character().is_some() {
-        None
-    } else if e.shape().is_some() {
-        Some("shape")
-    } else if e.zone().is_some() {
-        Some("zone")
-    } else if e.interactable().is_some() {
-        Some("interactable")
-    } else if e.light().is_some() {
-        Some("light")
-    } else {
-        None
-    }
+fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    sight_over(session, p, false)
 }
 
-fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
-    let built;
+/// [`sight`], looking at the things around the eye (the simulation's cells:
+/// [`Sim::things_near`]) or, with `every_thing`, at every thing of the simulation
+/// ([`Sim::things`]), as the question did before the things were kept by cell. The answer is
+/// the same; the tests hold the one against the other.
+fn sight_over(session: &Session, p: Params<'_>, every_thing: bool) -> Result<Value, CommandError> {
+    // While nothing plays, the document as the simulation sees it, with its plants hiding as
+    // they do while playing: the session keeps one simulation of the document from question to
+    // question, built again when the document changed (`Session::perception_world`). The
+    // question then reads what a running one reads: the simulation's bodies for the
+    // characters ([`bodies_of`]) and its list of things for the shapes, zones, interactables
+    // and lights, so it walks the world never; and of the things it looks at those in the
+    // cells its range covers ([`Sim::things_near`]), not at all of them.
+    let kept;
     let sim = match session.live() {
         Some(sim) => sim,
         None => {
-            // The plants hide in the document as they do while playing.
-            built = Sim::with_plants(
-                session.document().clone(),
-                session.document_ground_shared(),
-                session.plant_species(),
-            )
-            .map_err(failed)?;
-            &built
+            kept = session.perception_world()?;
+            kept.as_ref()
         }
     };
     let world = sim.world();
@@ -601,7 +601,7 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     // does of one seated in a seat that says so (`Sim::eye`; `design/physics.md`, *Seats*).
     let eye = sim.eye(id).unwrap_or(me.position);
     let looking_deg = look_yaw_deg(me.rotation_y_deg, &posture);
-    let characters: Vec<Value> = characters_of(session)
+    let characters: Vec<Value> = bodies_of(sim)
         .filter(|o| o.id != id && sim.sees(id, o.id))
         .map(|o| {
             let theirs = team_of(o);
@@ -631,8 +631,16 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let forward = yaw_forward(looking_deg);
     let half = (fov / 2.0).to_radians().pcos();
     let mut things: Vec<(f64, &Entity, &str)> = Vec::new();
-    for o in world.entities() {
-        // An item in a slot has no place in the world: nobody sees it.
+    // Every thing within the range is among the things near the eye, and each is measured
+    // below as it always was, so the list that comes out is the one every thing gave.
+    let candidates: Box<dyn Iterator<Item = &Entity> + '_> = if every_thing {
+        Box::new(sim.things())
+    } else {
+        Box::new(sim.things_near(eye, range))
+    };
+    for o in candidates {
+        // An item in a slot has no place in the world: nobody sees it. The list keeps it; the
+        // world says so here.
         if world.is_stowed(o.id) {
             continue;
         }
@@ -1478,4 +1486,740 @@ pub(crate) fn no_walk_reason(session: &Session, entity: &Entity) -> Option<Strin
              in a straight line: {e}"
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_world::entity_walks;
+    use serde_json::{Value, json};
+
+    fn ok(s: &mut Session, c: &str, p: Value) -> Value {
+        s.run(c, &p).unwrap_or_else(|e| panic!("{c} {p}: {e}"))
+    }
+
+    /// A flat field of 256 m by day.
+    fn field(name: &str) -> Session {
+        let mut s = Session::new(World::new(name, 3));
+        ok(
+            &mut s,
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+        );
+        ok(
+            &mut s,
+            "environment.set",
+            json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+        );
+        s
+    }
+
+    fn add(s: &mut Session, name: &str, at: [f64; 2], components: Value) -> Value {
+        ok(
+            s,
+            "entity.add",
+            json!({"name": name, "at": at, "components": components}),
+        )
+    }
+
+    /// A document with every kind of character `gm.sight` reads a field of (health, down, a
+    /// launcher, tags with a team, a behaviour with a team and a stance, a character that is a
+    /// shape too, a prefab's character child), every kind of thing it lists (a solid shape, one
+    /// that blocks nothing, a zone, an interactable, a light, a prefab's shape child, an item in
+    /// a slot) and what it leaves out (a plant, a road, water, tags only, an entity without a
+    /// component, a container).
+    fn mixed() -> Session {
+        let mut s = field("mixed");
+        add(&mut s, "Plain", [0.0, 0.0], json!([{"type": "character"}]));
+        add(
+            &mut s,
+            "Hurt",
+            [1.0, 0.0],
+            json!([
+                {"type": "character"},
+                {"type": "health", "max": 100, "current": 0},
+            ]),
+        );
+        add(
+            &mut s,
+            "Armed",
+            [0.0, 10.0],
+            json!([
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "launcher"},
+                {"type": "tags", "tags": ["player", "team:blue"]},
+            ]),
+        );
+        ok(
+            &mut s,
+            "entity.add",
+            json!({"name": "Guard", "at": [0.0, -10.0], "rotation_y_deg": 180.0, "components": [
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "behaviour", "mode": "guard", "team": "red"},
+                {"type": "tags", "tags": ["team:red", "stance:crouch"]},
+            ]}),
+        );
+        add(
+            &mut s,
+            "Statue",
+            [2.0, 0.0],
+            json!([
+                {"type": "character"},
+                {"type": "shape", "kind": "box", "size": [1, 2, 1]},
+            ]),
+        );
+        ok(
+            &mut s,
+            "prefab.add",
+            json!({"id": "squad", "name": "Squad", "children": [
+                {"name": "Trooper", "offset": [1.0, 0.0, 0.0], "components": [
+                    {"type": "character"}]},
+            ]}),
+        );
+        ok(
+            &mut s,
+            "prefab.spawn",
+            json!({"prefab": "squad", "at": [10.0, 0.0]}),
+        );
+        add(
+            &mut s,
+            "Wall",
+            [3.0, 0.0],
+            json!([{"type": "shape", "kind": "box", "size": [1, 0.5, 1], "solid": true}]),
+        );
+        add(
+            &mut s,
+            "Mark",
+            [-3.0, 0.0],
+            json!([{"type": "shape", "kind": "sphere", "size": [0.5, 0.5, 0.5], "solid": false}]),
+        );
+        add(
+            &mut s,
+            "Yard",
+            [20.0, 0.0],
+            json!([{"type": "zone", "radius_m": 3.0}]),
+        );
+        add(
+            &mut s,
+            "Switch",
+            [0.0, 0.5],
+            json!([{"type": "interactable"}]),
+        );
+        add(&mut s, "Lamp", [0.0, 3.0], json!([{"type": "light"}]));
+        add(
+            &mut s,
+            "Oak",
+            [5.0, 5.0],
+            json!([{"type": "plant", "species": "quercus-robur"}]),
+        );
+        add(
+            &mut s,
+            "Road",
+            [0.0, 15.0],
+            json!([{"type": "road", "points": [[-5.0, 0.0], [5.0, 0.0]]}]),
+        );
+        add(
+            &mut s,
+            "Pond",
+            [-20.0, 0.0],
+            json!([{"type": "water", "level_m": 0.3, "outline": [
+                [-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]}]),
+        );
+        add(
+            &mut s,
+            "Sign",
+            [30.0, 0.0],
+            json!([{"type": "tags", "tags": ["sign"]}]),
+        );
+        add(&mut s, "Bare", [40.0, 0.0], json!([]));
+        add(
+            &mut s,
+            "Chest",
+            [-30.0, 0.0],
+            json!([{"type": "container", "slots": [{"name": "in"}]}]),
+        );
+        ok(
+            &mut s,
+            "prefab.add",
+            json!({"id": "torch", "name": "Torch", "components": [
+                {"type": "item"},
+                {"type": "shape", "kind": "cylinder", "size": [0.1, 0.4, 0.1]},
+            ]}),
+        );
+        ok(
+            &mut s,
+            "inventory.spawn",
+            json!({"prefab": "torch", "into": {"container": "Chest", "slot": "in"}}),
+        );
+        s
+    }
+
+    /// The car of `tests/it/seat_eye.rs`, with one seat: Low beside it and an enemy to the
+    /// north.
+    fn car() -> Session {
+        let mut s = field("seat");
+        ok(
+            &mut s,
+            "entity.add",
+            json!({"name": "Car", "at": [0, 20], "offset_m": 0.65, "components": [
+                {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+                {"type": "body"},
+                {"type": "vehicle", "wheels": [
+                    {"position": [-0.8, 0.0, -1.3], "steer": true},
+                    {"position": [0.8, 0.0, -1.3], "steer": true},
+                    {"position": [-0.8, 0.0, 1.3], "drive": true},
+                    {"position": [0.8, 0.0, 1.3], "drive": true}],
+                 "seats": [{"id": "low", "position": [-1.3, 0.1, -0.5],
+                            "exit": [-2.6, 0.0, -0.5], "cushion": [-1.3, 0.15, -0.4]}],
+                 "engine_force_n": 4000, "drag": 40},
+            ]}),
+        );
+        add(
+            &mut s,
+            "Low",
+            [-2.6, 19.5],
+            json!([{"type": "character"}, {"type": "tags", "tags": ["team:blue"]}]),
+        );
+        add(
+            &mut s,
+            "Enemy",
+            [0.0, 5.0],
+            json!([{"type": "character"}, {"type": "tags", "tags": ["team:red"]}]),
+        );
+        s
+    }
+
+    /// The paths of the leaves where `a` and `b` differ, under `path`.
+    fn leaves(a: &Value, b: &Value, path: &str, out: &mut Vec<String>) {
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) => {
+                for (key, value) in x {
+                    match y.get(key) {
+                        Some(other) => leaves(value, other, &format!("{path}{key}."), out),
+                        None => out.push(format!("{path}{key}")),
+                    }
+                }
+                for key in y.keys() {
+                    if !x.contains_key(key) {
+                        out.push(format!("{path}{key}"));
+                    }
+                }
+            }
+            (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+                for (i, (one, other)) in x.iter().zip(y).enumerate() {
+                    leaves(one, other, &format!("{path}{i}."), out);
+                }
+            }
+            _ if a == b => {}
+            _ => out.push(path.trim_end_matches('.').to_owned()),
+        }
+    }
+
+    /// The characters of the kept simulation of the document ([`Session::perception_world`])
+    /// are those [`characters_of`] finds in the document: the same ids in the same order. What
+    /// is given back is where the entities differ, field by field, each as `name (id): path`.
+    fn characters_differ(session: &Session, what: &str) -> Vec<String> {
+        let sim = session.perception_world().unwrap();
+        let searched: Vec<&Entity> = characters_of(session).collect();
+        let bodies: Vec<&Entity> = bodies_of(&sim).collect();
+        assert!(!searched.is_empty(), "{what}: no character to compare");
+        let ids = |list: &[&Entity]| list.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&bodies),
+            ids(&searched),
+            "{what}: the bodies of the simulation and a search of the document name other \
+             characters, or in another order"
+        );
+        let mut differences = Vec::new();
+        for (from_document, from_simulation) in searched.iter().zip(&bodies) {
+            let mut paths = Vec::new();
+            leaves(
+                &json!(from_document),
+                &json!(from_simulation),
+                "",
+                &mut paths,
+            );
+            for path in paths {
+                differences.push(format!(
+                    "{} ({}): {path}",
+                    from_document.name, from_document.id.0
+                ));
+            }
+        }
+        differences
+    }
+
+    /// `id` and kind of everything a looker sees in `entities`, in their order.
+    fn kinded<'a>(entities: impl Iterator<Item = &'a Entity>) -> Vec<(EntityId, &'static str)> {
+        entities
+            .filter_map(|e| thing_kind(e).map(|kind| (e.id, kind)))
+            .collect()
+    }
+
+    /// The things of the kept simulation of the document ([`Session::perception_world`]) are
+    /// what a search of the document gives, in id order and with the same kinds, and what a
+    /// search of the simulation's own world gives; reading the characters and the things walks
+    /// the world never; and the simulation is the one a host builds of the document and its
+    /// ground. How many things there are.
+    fn things_are_the_document_s(session: &Session, what: &str) -> usize {
+        let sim = session.perception_world().unwrap();
+        let listed = kinded(sim.things());
+        assert!(!listed.is_empty(), "{what}: no thing to compare");
+        assert_eq!(
+            listed,
+            kinded(session.document().entities()),
+            "{what}: the things of the document and those the simulation lists differ"
+        );
+        assert_eq!(
+            listed,
+            kinded(sim.world().entities()),
+            "{what}: what the simulation lists is not what a search of its world gives"
+        );
+        let characters = session
+            .document()
+            .entities()
+            .filter(|e| e.character().is_some())
+            .count();
+        let before = entity_walks();
+        let read = (bodies_of(&sim).count(), sim.things().count());
+        assert_eq!(
+            entity_walks() - before,
+            0,
+            "{what}: reading the characters and the things walked the world"
+        );
+        assert_eq!(read, (characters, listed.len()), "{what}: what was read");
+        let fresh = Sim::with_ground(session.document().clone(), session.current_ground()).unwrap();
+        assert_eq!(
+            *fresh.world(),
+            *sim.world(),
+            "{what}: a host's build of the document is not the simulation the session keeps"
+        );
+        listed.len()
+    }
+
+    /// While editing, `gm.sight` reads the session's kept simulation of the document: its
+    /// characters are what a search of the document gives, the same entities in the same order
+    /// and field for field, and its things likewise with their kinds. So the answer is the one
+    /// the search gave, on a document with every kind of each and on the example valley.
+    #[test]
+    fn the_kept_simulation_s_characters_and_things_are_the_document_s() {
+        let differences = characters_differ(&mixed(), "the mixed document");
+        assert!(differences.is_empty(), "{differences:#?}");
+        things_are_the_document_s(&mixed(), "the mixed document");
+        let valley = Session::new(crate::example_world());
+        let differences = characters_differ(&valley, "the example valley");
+        assert!(differences.is_empty(), "{differences:#?}");
+        things_are_the_document_s(&valley, "the example valley");
+        // An empty world: nothing of either.
+        let empty = Session::new(World::new("empty", 1));
+        let sim = empty.perception_world().unwrap();
+        assert_eq!(bodies_of(&sim).count(), 0);
+        assert_eq!(sim.things().count(), 0);
+    }
+
+    /// The kept simulation follows the document: after edits, after undo and after redo it is
+    /// again what a search of the document gives.
+    #[test]
+    fn the_kept_simulation_follows_the_document() {
+        let mut s = mixed();
+        let first = things_are_the_document_s(&s, "before the edits");
+        // A character moved, one that is a shape now, one gone and one added; a thing added
+        // and one gone.
+        ok(
+            &mut s,
+            "entity.set",
+            json!({"id": "Plain", "position": [4.0, 0.0, 4.0]}),
+        );
+        ok(
+            &mut s,
+            "entity.set_component",
+            json!({"id": "Plain", "component": {
+                "type": "shape", "kind": "box", "size": [0.5, 1.8, 0.5]}}),
+        );
+        ok(&mut s, "entity.remove", json!({"id": "Hurt"}));
+        add(
+            &mut s,
+            "Late",
+            [0.0, 30.0],
+            json!([{"type": "character"}, {"type": "health"}]),
+        );
+        add(&mut s, "Beacon", [0.0, -30.0], json!([{"type": "light"}]));
+        ok(&mut s, "entity.remove", json!({"id": "Yard"}));
+        let differences = characters_differ(&s, "after the edits");
+        assert!(differences.is_empty(), "{differences:#?}");
+        // A character that is a shape is a character still, so no thing came of it: the
+        // beacon came and the yard went.
+        let after = things_are_the_document_s(&s, "after the edits");
+        assert_eq!(after, first);
+        for _ in 0..6 {
+            s.undo().unwrap();
+        }
+        let differences = characters_differ(&s, "after undo");
+        assert!(differences.is_empty(), "{differences:#?}");
+        assert_eq!(things_are_the_document_s(&s, "after undo"), first);
+        for _ in 0..6 {
+            s.redo().unwrap();
+        }
+        let differences = characters_differ(&s, "after redo");
+        assert!(differences.is_empty(), "{differences:#?}");
+        assert_eq!(things_are_the_document_s(&s, "after redo"), after);
+    }
+
+    /// A kept run leaves a character in a seat, and the document says so. The simulation built
+    /// of that document takes the seat off the component (it is the run's, and the body is
+    /// seated again from it) and is otherwise the document, field for field: where it stands
+    /// and where it faces are the seat's in both.
+    #[test]
+    fn a_character_a_kept_run_left_seated_differs_in_the_seat_alone() {
+        let mut s = car();
+        ok(&mut s, "sim.start", json!({}));
+        ok(&mut s, "sim.step", json!({"ticks": 30}));
+        ok(
+            &mut s,
+            "vehicle.enter",
+            json!({"entity": "Low", "vehicle": "Car", "seat": "low"}),
+        );
+        ok(&mut s, "sim.step", json!({"ticks": 30}));
+        ok(&mut s, "sim.stop", json!({"keep": true}));
+        let low = s.document().entities().find(|e| e.name == "Low").unwrap();
+        assert!(
+            low.character().unwrap().seated.is_some(),
+            "seated in the document"
+        );
+        let differences = characters_differ(&s, "after a kept run");
+        for difference in &differences {
+            assert!(
+                difference.ends_with(".seated"),
+                "more differs than the seat the simulation takes: {differences:#?}"
+            );
+        }
+        assert_eq!(differences.len(), 1, "{differences:#?}");
+        things_are_the_document_s(&s, "after a kept run");
+    }
+
+    /// A generated field of 2 km by day: things of every kind scattered over it, a third of
+    /// them in a village around the origin (walls among them, which hide what stands
+    /// behind), signs a looker does not see, cubes with a body up in the air, and lookers
+    /// with a view range from 3 m to 3 km and a field of view from 30 to 360 degrees, facing
+    /// anywhere. The lookers, the things and the cubes, by id.
+    fn generated(seed: u64, things: usize) -> (Session, Vec<u64>, Vec<u64>, Vec<u64>) {
+        let mut s = Session::new(World::new("generated", seed));
+        ok(
+            &mut s,
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 2048, "cell_m": 8}),
+        );
+        ok(
+            &mut s,
+            "environment.set",
+            json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+        );
+        let mut rng = gamecraft_math::Rng::new(seed);
+        let place = |rng: &mut gamecraft_math::Rng, village: bool| {
+            let half = if village { 60.0 } else { 900.0 };
+            [rng.range(-half, half), 0.0, rng.range(-half, half)]
+        };
+        let id = |v: Value| v["id"].as_u64().unwrap();
+        let mut listed = Vec::new();
+        for i in 0..things {
+            let at = place(&mut rng, i % 3 == 0);
+            let components = match rng.below(8) {
+                0 => json!([{"type": "tags", "tags": ["sign"]}]),
+                1 | 2 => json!([{"type": "shape", "kind": "box", "solid": true,
+                    "size": [rng.range(0.5, 6.0), rng.range(0.5, 4.0), rng.range(0.5, 6.0)]}]),
+                3 => json!([{"type": "shape", "kind": "sphere", "size": [0.5, 0.5, 0.5],
+                    "solid": false}]),
+                4 | 5 => json!([{"type": "zone", "radius_m": 3.0}]),
+                6 => json!([{"type": "interactable"}]),
+                _ => json!([{"type": "light"}]),
+            };
+            listed.push(id(ok(
+                &mut s,
+                "entity.add",
+                json!({"name": format!("Thing {i}"), "position": at, "components": components}),
+            )));
+        }
+        let mut cubes = Vec::new();
+        for i in 0..10 {
+            let at = place(&mut rng, i % 2 == 0);
+            cubes.push(id(ok(
+                &mut s,
+                "entity.add",
+                json!({"name": format!("Cube {i}"),
+                    "position": [at[0], rng.range(3.0, 25.0), at[2]],
+                    "components": [
+                        {"type": "shape", "kind": "box", "size": [1, 1, 1], "solid": true},
+                        {"type": "body", "mass_kg": 10}]}),
+            )));
+        }
+        let mut lookers = Vec::new();
+        for i in 0..16 {
+            let at = place(&mut rng, i % 2 == 0);
+            let range = match i % 6 {
+                0 => 3.0,
+                1 => rng.range(5.0, 40.0),
+                2 => rng.range(40.0, 150.0),
+                3 => 300.0,
+                4 => rng.range(300.0, 1200.0),
+                _ => 3000.0,
+            };
+            let fov = if i % 4 == 0 {
+                360.0
+            } else {
+                rng.range(30.0, 200.0)
+            };
+            lookers.push(id(ok(
+                &mut s,
+                "entity.add",
+                json!({"name": format!("Looker {i}"), "position": at,
+                    "rotation_y_deg": rng.range(0.0, 360.0),
+                    "components": [
+                        {"type": "character"},
+                        {"type": "health"},
+                        {"type": "behaviour", "mode": "guard", "team": "red",
+                         "view_range_m": range, "fov_deg": fov}]}),
+            )));
+        }
+        (s, lookers, listed, cubes)
+    }
+
+    /// The id of the entity a command just added.
+    fn id_of_new(added: Value) -> u64 {
+        added["id"].as_u64().unwrap()
+    }
+
+    /// For every looker still there: `gm.sight` is, as JSON, the answer that measures every
+    /// thing of the simulation against the eye. How many things the answers list in all.
+    fn the_answers_are_those_of_every_thing(s: &mut Session, lookers: &[u64], what: &str) -> usize {
+        let mut seen = 0;
+        for &from in lookers {
+            if s.current_world().entity(EntityId(from)).is_none() {
+                continue;
+            }
+            let p = json!({"from": from});
+            let answer = ok(s, "gm.sight", p.clone());
+            let every = sight_over(s, Params::new(p.as_object()), true)
+                .unwrap_or_else(|e| panic!("{what}: looker {from}: {e}"));
+            assert_eq!(
+                answer, every,
+                "{what}: looker {from}: the things around the eye and every thing give \
+                 another answer"
+            );
+            seen += answer["entities"].as_array().unwrap().len();
+        }
+        seen
+    }
+
+    /// Changes `rounds` times a few things at random and compares the answers after each: a
+    /// thing moved, by a step or across the field, removed, added; a sign that becomes a
+    /// thing and a thing that stops being one (its component taken, or made a character); a
+    /// looker moved and turned.
+    fn changed_at_random(
+        s: &mut Session,
+        rng: &mut gamecraft_math::Rng,
+        lookers: &[u64],
+        things: &mut Vec<u64>,
+        rounds: usize,
+        what: &str,
+    ) -> usize {
+        let mut seen = 0;
+        for round in 0..rounds {
+            for _ in 0..1 + rng.below(3) {
+                let at = things[rng.below(things.len() as u64) as usize];
+                let Some(entity) = s.current_world().entity(EntityId(at)).cloned() else {
+                    continue;
+                };
+                match rng.below(7) {
+                    0 => {
+                        let p = entity.position;
+                        ok(
+                            s,
+                            "entity.set",
+                            json!({"id": at, "position":
+                            [p[0] + rng.range(-50.0, 50.0), p[1], p[2] + rng.range(-50.0, 50.0)]}),
+                        );
+                    }
+                    1 => {
+                        ok(
+                            s,
+                            "entity.set",
+                            json!({"id": at, "position":
+                            [rng.range(-900.0, 900.0), 0.0, rng.range(-900.0, 900.0)]}),
+                        );
+                    }
+                    2 => {
+                        ok(s, "entity.remove", json!({"id": at}));
+                    }
+                    3 => {
+                        let new = ok(
+                            s,
+                            "entity.add",
+                            json!({
+                            "name": format!("{what} {round}"),
+                            "position": [rng.range(-80.0, 80.0), 0.0, rng.range(-80.0, 80.0)],
+                            "components": [{"type": "zone", "radius_m": 2.0}]}),
+                        );
+                        things.push(new["id"].as_u64().unwrap());
+                    }
+                    // A sign becomes a thing; a zone, a switch or a lamp stops being one.
+                    4 => match thing_kind(&entity) {
+                        None => {
+                            ok(
+                                s,
+                                "entity.set_component",
+                                json!({"id": at, "component":
+                                {"type": "light"}}),
+                            );
+                        }
+                        Some(kind) if kind != "shape" => {
+                            ok(
+                                s,
+                                "entity.remove_component",
+                                json!({"id": at, "type": kind}),
+                            );
+                        }
+                        Some(_) => {}
+                    },
+                    // A thing made a character: a character from then on, no thing.
+                    5 if thing_kind(&entity).is_some() => {
+                        ok(
+                            s,
+                            "entity.set_component",
+                            json!({"id": at, "component":
+                            {"type": "character"}}),
+                        );
+                    }
+                    _ => {
+                        let who = lookers[rng.below(lookers.len() as u64) as usize];
+                        if s.current_world().entity(EntityId(who)).is_some() {
+                            ok(
+                                s,
+                                "entity.set",
+                                json!({"id": who,
+                                "position": [rng.range(-200.0, 200.0), 0.0, rng.range(-200.0, 200.0)],
+                                "rotation_y_deg": rng.range(0.0, 360.0)}),
+                            );
+                        }
+                    }
+                }
+            }
+            seen += the_answers_are_those_of_every_thing(s, lookers, &format!("{what} {round}"));
+        }
+        seen
+    }
+
+    /// Equal answers (the oracle of the things by cell): on a generated world, for lookers
+    /// with every range, `gm.sight` answers what it answered when it measured every thing of
+    /// the simulation, as JSON: the same things in the same order with the same numbers.
+    /// While editing and after edits; while playing, as the ticks move things (cubes that
+    /// fall and are thrown across the field) with no take-over in between; and after
+    /// commands on the running world (listed take-overs) that move things, remove and add
+    /// them and make an entity a thing or stop it being one.
+    #[test]
+    fn the_answers_are_those_of_measuring_every_thing() {
+        for seed in [11, 12] {
+            let (mut s, lookers, mut things, cubes) = generated(seed, 260);
+            let mut rng = gamecraft_math::Rng::new(seed ^ 0x5157);
+            let mut seen = the_answers_are_those_of_every_thing(&mut s, &lookers, "the document");
+            assert!(
+                seen > 100,
+                "the lookers see {seen} things in all: too few to tell"
+            );
+            seen += changed_at_random(&mut s, &mut rng, &lookers, &mut things, 6, "edit");
+            ok(&mut s, "sim.start", json!({}));
+            seen += the_answers_are_those_of_every_thing(&mut s, &lookers, "started");
+            // The cubes are thrown: they cross the field while they fall.
+            for cube in &cubes {
+                ok(
+                    &mut s,
+                    "body.set_velocity",
+                    json!({"entity": cube, "velocity_mps":
+                    [rng.range(-40.0, 40.0), rng.range(0.0, 10.0), rng.range(-40.0, 40.0)]}),
+                );
+            }
+            let before: Vec<[f64; 3]> = cubes
+                .iter()
+                .map(|id| s.current_world().entity(EntityId(*id)).unwrap().position)
+                .collect();
+            for round in 0..5 {
+                ok(&mut s, "sim.step", json!({"ticks": 20}));
+                seen += the_answers_are_those_of_every_thing(
+                    &mut s,
+                    &lookers,
+                    &format!("after {round} rounds of ticks"),
+                );
+            }
+            let moved = cubes
+                .iter()
+                .zip(&before)
+                .filter(|(id, was)| {
+                    horizontal(
+                        s.current_world().entity(EntityId(**id)).unwrap().position,
+                        **was,
+                    ) > 32.0
+                })
+                .count();
+            assert!(
+                moved >= 5,
+                "{moved} of the cubes crossed a cell while they fell"
+            );
+            // A thing the simulation moves with no take-over, from far outside the cells a
+            // looker's range covers to right beside it: the watcher stands alone in a corner
+            // of the field and sees 25 m all around. The cube put 4 m from it is the one thing
+            // it sees, and gone again when the cube is put back.
+            let watcher = id_of_new(ok(
+                &mut s,
+                "entity.add",
+                json!({"name": "Watcher", "position": [980.0, 0.0, 980.0], "components": [
+                    {"type": "character"},
+                    {"type": "behaviour", "mode": "guard", "team": "red",
+                     "view_range_m": 25.0, "fov_deg": 360.0}]}),
+            ));
+            let cube = cubes[0];
+            let was = s.current_world().entity(EntityId(cube)).unwrap().position;
+            assert!(horizontal(was, [980.0, 0.0, 980.0]) > 100.0, "{was:?}");
+            let alone = the_answers_are_those_of_every_thing(&mut s, &[watcher], "alone");
+            assert_eq!(alone, 0, "the watcher sees nothing in its corner");
+            ok(
+                &mut s,
+                "body.teleport",
+                json!({"entity": cube, "position": [984.0, 0.0, 980.0], "still": true}),
+            );
+            for (ticks, what) in [(0, "the cube put beside it"), (3, "and after ticks")] {
+                if ticks > 0 {
+                    ok(&mut s, "sim.step", json!({"ticks": ticks}));
+                }
+                let answer = ok(&mut s, "gm.sight", json!({"from": watcher}));
+                assert_eq!(
+                    answer["entities"].as_array().unwrap().len(),
+                    1,
+                    "{what}: {answer}"
+                );
+                assert_eq!(answer["entities"][0]["id"], json!(cube), "{what}: {answer}");
+                the_answers_are_those_of_every_thing(&mut s, &[watcher], what);
+            }
+            ok(
+                &mut s,
+                "body.teleport",
+                json!({"entity": cube, "position": was, "still": true}),
+            );
+            let back = the_answers_are_those_of_every_thing(&mut s, &[watcher], "put back");
+            assert_eq!(back, 0, "the cube is back where it lay");
+            // Commands on the running world, ticks in between.
+            for round in 0..6 {
+                seen += changed_at_random(&mut s, &mut rng, &lookers, &mut things, 1, "play");
+                ok(&mut s, "sim.step", json!({"ticks": 5}));
+                seen += the_answers_are_those_of_every_thing(
+                    &mut s,
+                    &lookers,
+                    &format!("play {round}, after ticks"),
+                );
+            }
+            ok(&mut s, "sim.stop", json!({}));
+            seen += the_answers_are_those_of_every_thing(&mut s, &lookers, "stopped");
+            assert!(seen > 2_000, "{seen}");
+        }
+    }
 }

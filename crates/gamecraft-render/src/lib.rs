@@ -108,12 +108,14 @@ mod interior;
 pub mod inventory;
 pub mod keyframes;
 mod light;
+pub mod loading;
 pub mod locomotion;
 pub mod map;
 pub mod marks;
 pub mod menu;
 pub mod mesh;
 pub mod model;
+pub mod mound;
 pub mod mounts;
 pub mod obstruct;
 pub mod overlay;
@@ -144,6 +146,7 @@ mod streaming_view;
 pub mod swim;
 pub mod terrain_surface;
 pub mod theme;
+pub mod tracks;
 mod ui;
 mod water;
 pub mod wheels;
@@ -198,6 +201,8 @@ pub use mounts::MountPose;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;
+pub use renderer::plant_files::PlantCacheStats;
+pub use renderer::prepare::{PrepareStage, Preparing};
 pub use reticle::{Dot, dot, drawn_radius_px, radius_px};
 pub use shadows::{DEFAULT_PCSS_MAX_RADIUS_M, DEFAULT_RADIUS_M, ShadowFilter, ShadowFilterKind};
 pub use theme::Theme;
@@ -450,6 +455,99 @@ pub struct FrameStats {
     /// Triangles the view pass submitted (not the shadows, the reflection or the
     /// post-processing).
     pub forward_triangles: u64,
+    /// Triangles submitted in every pass (the shadows, the depth, the reflection, the view,
+    /// the post-processing): what the GPU was asked to shade, beyond the view's.
+    pub triangles: u64,
+}
+
+/// What a sync of the world builds: nothing, the chunks of the moved ground a change
+/// touched, or the scene whole ([`WorldRenderer::foretell`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Build {
+    /// Nothing: what is drawn did not change.
+    Nothing,
+    /// The chunks of the moved ground the change touched, where they stand.
+    Ground,
+    /// The scene whole.
+    Scene,
+}
+
+impl Build {
+    /// Its name, as a measurement prints it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Build::Nothing => "nothing",
+            Build::Ground => "ground",
+            Build::Scene => "scene",
+        }
+    }
+}
+
+/// What the last sync and the last live frame took, in milliseconds
+/// ([`WorldRenderer::last_timings`]): for a window that says where the time of its frames
+/// goes, and for measurements. Zeros before any.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameTimings {
+    /// The last sync ([`WorldRenderer::sync`]): the scene looked over against the world.
+    pub sync_ms: f64,
+    /// The part of it that built: the scene whole, or the chunks and items a change of the
+    /// moved ground touched. 0 when nothing was built.
+    pub build_ms: f64,
+    /// The part of a whole build that drew the plants ([`WorldRenderer::plants_generated`]):
+    /// the plants generated and their meshes uploaded. 0 in a frame that built nothing.
+    pub plants_ms: f64,
+    /// The last live frame's scene posed for the view ([`WorldRenderer::draw_view`] before
+    /// it draws): the camera and the shadows' cascades, the characters' skins and poses, the
+    /// far cells, the held item.
+    pub pose_ms: f64,
+    /// The same frame's commands recorded: the renderer's passes, the picture copied to the
+    /// target, the sprites over it. The GPU's own time is not in it.
+    pub encode_ms: f64,
+}
+
+/// Where the time of the last whole build of the scene went, in milliseconds
+/// ([`WorldRenderer::last_build_timings`]): for a measurement that says what a build costs.
+/// Zeros before any. The parts are in the order the build runs in and add up to a little
+/// less than the build's own time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BuildTimings {
+    /// The models of the world that were not resident, read and uploaded.
+    pub models_ms: f64,
+    /// The plan of the far levels (the plants' farthest levels are made before it and
+    /// counted with the plants), and the decals' and the sheets' images.
+    pub plan_ms: f64,
+    /// The build before freed, the terrain's layers and the ground's field built where the
+    /// host gives none.
+    pub prepare_ms: f64,
+    /// The roads and the terrain's chunks.
+    pub ground_ms: f64,
+    /// What stands in its own place: shapes, cables, prisms, wheels, models, ponds and
+    /// characters.
+    pub entities_ms: f64,
+    /// The plants: made ahead of the plan, both levels (read from the host's files or
+    /// generated: [`WorldRenderer::plant_cache_stats`]), and the middle one uploaded.
+    pub plants_ms: f64,
+    /// Decals, glows and sheets, then the far levels of the cells and of the blocks.
+    pub far_ms: f64,
+    /// The rest: the materials that go, the wheel nodes, the ruts and the runoff, the
+    /// environment.
+    pub other_ms: f64,
+}
+
+impl BuildTimings {
+    /// The parts as a JSON object, for a measurement.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "models": self.models_ms,
+            "plan": self.plan_ms,
+            "prepare": self.prepare_ms,
+            "ground": self.ground_ms,
+            "entities": self.entities_ms,
+            "plants": self.plants_ms,
+            "far": self.far_ms,
+            "other": self.other_ms,
+        })
+    }
 }
 
 /// What one level of detail of a model drew.

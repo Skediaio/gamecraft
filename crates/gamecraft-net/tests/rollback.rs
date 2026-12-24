@@ -17,6 +17,7 @@ use std::rc::Rc;
 use gamecraft_engine::rollback::RollbackSettings;
 use gamecraft_engine::{Session, example_world};
 use gamecraft_net::{Counters, Duplex, Link, Loopback, Peer, Profile};
+use gamecraft_sim::{copied_elements, sim_copies};
 use gamecraft_world::{Character, Component, EntityDraft, EntityId, World};
 use serde_json::{Value, json};
 
@@ -625,4 +626,186 @@ fn a_frame_of_unchanged_input_is_a_small_packet() {
     // acknowledged.
     let second = frame_a(&mut p);
     assert!(second < 200, "{second} bytes");
+}
+
+/// The long runs over the links of the internet: 120 ms (7 ticks) with a tick of jitter and
+/// five frames in a hundred lost, and a worse one, 200 ms (12 ticks) with a tick of jitter
+/// and a hundred in a thousand lost, over 330 ticks, eight seeds each. Before 2026-12-22 the
+/// first profile parted the peers at tick 300 for seed 1 (`docs/design/rollback.md`, *As
+/// built: a rollback asked for is kept*): a late record that came in a frame the barrier
+/// refused asked for a rollback that was dropped with the refusal, and the tick was never
+/// stepped again. Every run ends on one hash, that of a session alone replaying the log of
+/// what the peers stepped, with no desync and no record beyond the window.
+#[test]
+fn long_runs_over_lossy_links_end_on_one_hash() {
+    let long = [
+        (
+            "120 ms, 5 % lost",
+            Profile {
+                latency_ticks: 7,
+                jitter_ticks: 1,
+                loss_per_mille: 50,
+                duplicate_per_mille: 0,
+            },
+        ),
+        (
+            "200 ms, 10 % lost",
+            Profile {
+                latency_ticks: 12,
+                jitter_ticks: 1,
+                loss_per_mille: 100,
+                duplicate_per_mille: 0,
+            },
+        ),
+    ];
+    let mut parted = Vec::new();
+    for (name, profile) in long {
+        for seed in 1..=8_u64 {
+            let mut p = pair(profile, 2, seed);
+            run(&mut p, 330);
+            let log = p.a.session().rollback().unwrap().log_since(1);
+            let mut expected = reference_of_log(&log, 330);
+            let want = hash_of(&mut expected);
+            let hash_a = hash_of_peer(&mut p.a);
+            let hash_b = hash_of_peer(&mut p.b);
+            let desync_a = p.a.state().unwrap()["desync"].clone();
+            let desync_b = p.b.state().unwrap()["desync"].clone();
+            eprintln!(
+                "{name}, seed {seed}: a {hash_a}, b {hash_b}, the log's {want}; desync a \
+                 {desync_a}, b {desync_b}; rollbacks a {}, b {}; frames {}",
+                counted(&p.a, "rollbacks"),
+                counted(&p.b, "rollbacks"),
+                p.now
+            );
+            let one = hash_a == want && hash_b == want;
+            if one
+                && desync_a.is_null()
+                && desync_b.is_null()
+                && counted(&p.a, "records_beyond_window") == 0
+                && counted(&p.b, "records_beyond_window") == 0
+            {
+                continue;
+            }
+            parted.push(format!(
+                "{name}, seed {seed}: a {hash_a}, b {hash_b}, the log's {want}; desync a \
+                 {desync_a}, b {desync_b}"
+            ));
+        }
+    }
+    assert!(
+        parted.is_empty(),
+        "the peers parted:\n{}",
+        parted.join("\n")
+    );
+}
+
+/// What a frame of two peers makes of a simulation, counted with `gamecraft_sim::sim_copies`
+/// and `copied_elements` (never timed): a peer's frame that steps a tick makes two copies of
+/// its simulation, the snapshot its `sim.step` command takes and the one the ring keeps of
+/// it (`gamecraft-engine`'s `rollback.rs`); a rollback makes one more, for the snapshot it
+/// puts back, and two for every tick it steps again. A command steps through `Session::run`,
+/// which keeps no copy: a host that runs its requests inside a transaction, as the automation
+/// host does, keeps one a request (the engine's `tick_walks.rs` counts that). So a whole run
+/// makes, for each peer, exactly `2 x ticks + rollbacks + 2 x ticks stepped again` copies.
+/// Not one of them copies anything of what the simulation derives from the world.
+#[test]
+fn a_frame_makes_the_copies_a_tick_needs_and_none_copies_a_list() {
+    for (name, profile) in profiles() {
+        for seed in [1_u64, 2] {
+            let mut p = pair(profile, 2, seed);
+            let (copies, copied) = (sim_copies(), copied_elements());
+            run(&mut p, 120);
+            let mut expected = 0;
+            for peer in [&p.a, &p.b] {
+                expected += 2 * peer.tick()
+                    + counted(peer, "rollbacks")
+                    + 2 * counted(peer, "resimulated_ticks");
+            }
+            assert_eq!(
+                sim_copies() - copies,
+                expected,
+                "{name}, seed {seed}: copies of a simulation over 120 ticks"
+            );
+            assert_eq!(
+                copied_elements() - copied,
+                0,
+                "{name}, seed {seed}: elements of what the simulation derives that the copies \
+                 copied"
+            );
+            // Over the link with latency the records come late and the peers roll back; over
+            // the other they never do (as the run of one hash above shows).
+            let late = profile.latency_ticks > 0;
+            assert_eq!(
+                counted(&p.a, "rollbacks") > 0,
+                late,
+                "{name}, seed {seed}: a rolled back"
+            );
+            assert_eq!(
+                counted(&p.b, "rollbacks") > 0,
+                late,
+                "{name}, seed {seed}: b rolled back"
+            );
+        }
+    }
+}
+
+/// One frame at a time, over a link without latency, both peers stepping: the copies of a
+/// frame are the ones its ticks need (two a peer that steps: the snapshot the command takes
+/// and the ring's), a frame that steps nothing makes none, and they copy no list.
+#[test]
+fn a_frame_that_steps_a_tick_makes_two_copies_a_peer_and_copies_no_list() {
+    let (_, profile) = profiles()
+        .into_iter()
+        .next()
+        .expect("the link without latency");
+    let mut p = pair(profile, 2, 1);
+    for at in 1..=12 {
+        let (a, b) = records(at);
+        frame(&mut p, Some(a), b, true, true);
+    }
+    assert_eq!((p.a.tick(), p.b.tick()), (12, 12));
+    assert_eq!(
+        (counted(&p.a, "rollbacks"), counted(&p.b, "rollbacks")),
+        (0, 0)
+    );
+
+    // Without an input: the snapshot the command takes and the one the ring keeps, on each
+    // peer that steps.
+    let (copies, copied) = (sim_copies(), copied_elements());
+    frame(&mut p, None, None, true, true);
+    assert_eq!((p.a.tick(), p.b.tick()), (13, 13));
+    assert_eq!(
+        sim_copies() - copies,
+        4,
+        "a frame that steps a tick makes two copies of the simulation on each peer"
+    );
+    assert_eq!(copied_elements() - copied, 0, "a copy copied a list");
+
+    // With an input on `a`: the input is a command like any other and keeps no copy of its
+    // own; the two a peer that steps are the same.
+    let (copies, copied) = (sim_copies(), copied_elements());
+    let (a, _) = records(14);
+    frame(&mut p, Some(a), None, true, true);
+    assert_eq!((p.a.tick(), p.b.tick()), (14, 14));
+    assert_eq!(
+        sim_copies() - copies,
+        4,
+        "a frame with an input makes two copies on each peer that steps, as a frame without"
+    );
+    assert_eq!(copied_elements() - copied, 0, "a copy copied a list");
+
+    // A frame that steps nothing on `b` (its host waits): no copy there, two on `a`.
+    let (copies, copied) = (sim_copies(), copied_elements());
+    frame(&mut p, None, None, true, false);
+    assert_eq!((p.a.tick(), p.b.tick()), (15, 14));
+    assert_eq!(
+        sim_copies() - copies,
+        2,
+        "a frame that steps nothing makes no copy of the simulation"
+    );
+    assert_eq!(copied_elements() - copied, 0, "a copy copied a list");
+    assert_eq!(
+        (counted(&p.a, "rollbacks"), counted(&p.b, "rollbacks")),
+        (0, 0)
+    );
 }

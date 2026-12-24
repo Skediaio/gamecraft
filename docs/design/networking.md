@@ -157,7 +157,13 @@ rare (a game master's hand, a script's action) and must arrive. An entity that m
 announced to everyone: its document record (its components) travels with its first replica,
 to the clients it is relevant to, and is dropped by them when it leaves. So a client's
 document is what is near: since 2026-12-11 the records of the cells round its view points and
-what is relevant, and not the static world whole (*As built: a client's resident set*).
+what is relevant, and not the static world whole (*As built: a client's resident set*). The
+ground a tool or a wheel moves travels the same way, as a difference of the samples that
+changed, reliably and in order with the document (*As built: moved ground and tools*). So
+does the ground a game master sculpts: the terrain is a recipe (where its heights come from,
+its layers and its strokes), and what travels is the strokes as a difference and the recipe
+when it changed, never the height field, which every client rebuilds (*As built: sculpted
+ground*).
 
 **Events, once** (built in step 8, *As built: step 8*). A shot, an impact, a sound, a notice: what the
 simulation raises in a tick and nobody can ask for later. The server sends an event to the
@@ -629,7 +635,8 @@ picture. `wss://` is not spoken: TLS ends in a proxy in front.
   `host` (`sim.start`, `sim.stop`, `sim.step`, `sim.undo`, `sim.save`, `sim.load`), `own` (acts
   for a character: `sim.input`, `sim.fire`, `sim.release`, `vehicle.enter`, `vehicle.exit`,
   `body.pick_up`, `body.put_down`, `body.throw` by their `entity`, `vehicle.aim` by the
-  `vehicle` one of the player's characters sits in), `anyone` when it only reads
+  `vehicle` one of the player's characters sits in, and since 2026-12-22 `vehicle.park` by
+  the `entity`, a vehicle one of them sits in), `anyone` when it only reads
   (`sim.state`, the inspections, the physics queries) and `game_master` otherwise; what is the
   player's own (`hud.*`, `ui.*`, `music.*`, `audio.player.set`, `record.*`) is `local`.
   `engine.commands` gives `right` with every command; the host's own commands are `host`'s.
@@ -1381,6 +1388,143 @@ own Chromium (`apps/gamecraft/browser-smoke/hearthward-smoke.mjs`).
 | `gamecraft` `net` `a_plan_kept_before_a_window_joined_starts_on_the_server_s_clock` | a plan kept before the window joined a server 7000 ticks into its run runs both its steps; it is not begun on the window's joined ticks |
 | `gamecraft` `app` `a_page_joins_once_its_frames_run_steady_and_by_the_twelfth_frame_at_the_latest` | three quick frames join at the third, a slow machine at the twelfth, a long frame starts the count again, a frame without a number is not quick |
 | `gamecraft-automation` `it` `protocol` `a_socket_hosts_joins_leaves_and_profiles_and_the_rest_names_why_it_cannot` | `net.host {play: false}` reaches the backend with it, its answer says `play` false, and a `play` that is no boolean names the parameter |
+
+## As built: moved ground and tools (2026-12-21)
+
+Spoilbank's co-op over M9: a dig, a tool's load, a rut and its compaction, in the two
+networked modes (`design/soil.md`, `design/rollback.md`). Until this day the server mode
+carried nothing of the soil layer: an edit of the document held the journal, the command, the
+entities, the environment and the scenario, and the server called the shown world its own
+after each edit, so it believed its clients held a layer they were never told of. Found by
+reading, then measured.
+
+**What travels.** The edit of the document (`{"doc": ...}`, the reliable channel) has two
+fields more, read only when present, so a message of an older client still decodes:
+
+- `soils`: the soils table, whole, when a command changed it (`soil.define`, `soil.forget`).
+- `soil`: a *difference of the soil layer*, never the layer: `{"set": [sample, ...], "gone":
+  [[col, row], ...]}`. A sample travels as the document writes it (its position, cut, fill,
+  the packed and covered depths, its soil), so the client's ground is the server's to the
+  bit; a position that left the layer is a pair. The layer's own cap bounds a message
+  (`MAX_SOIL_SAMPLES`), and anything malformed is an error, never a panic. The server takes
+  the difference of the layer it described and the layer it holds, in one walk of both.
+
+**When.** A command's change of the layer goes out at once, with its edit (a game master's
+`soil.take`, an undo). What the ticks change (a bucket's cut, a heap let go, a compaction
+write, every thirty ticks) goes out at most every `SessionConfig::soil_every_ticks` (15 by
+default, four times a second; the analogue of `environment_every_ticks`). Between two the
+server keeps the layer it described as the one it shows, so the next difference is from what
+the clients hold.
+
+**Who.** A seat with resident cells gets the samples that stand in them: in its join edit
+(what moved since the document was opened, cut to its cells), in every edit after it, and,
+as an edit of soil alone, when a cell comes in (the samples of that cell as the layer is
+then, before the cell's records). A seat without a view (a game master, a spectator) gets the
+whole change. The client puts the samples it is sent into the layer it holds, drops the layer
+when it holds nothing, and when it makes its document a view of new cells keeps of the layer
+only what stands in them. `world_version` moves with the ground: a client's predictor starts
+again from what it holds.
+
+**A tool's load** needs nothing new: the simulation writes what a bucket holds to the
+entity's `load` component as it changes, so it travels in the bucket's record, to the seats
+that are shown the machine, as any component of a mover does. A body's `received_m3` will
+travel the same way. The cost is the record again each time the load changes (measured
+below).
+
+**Counted**, in `net.state`: per seat `document.soil_edits`, `soil_samples_sent` and
+`soil_bytes`; per session `soil_edits` and `soil_samples_sent`; per client
+`document.soil_edits`, `soil_samples` and `soil_samples_held`.
+
+**Measured** (the tests below; cells of 25 cm for the dig and of 2 m for the heap; links of
+three ticks and up to two more, two frames in a hundred lost):
+
+| | bytes to one client | samples | edits | largest edit |
+|---|---|---|---|---|
+| one bucket of sand dug, lifted and let go (18 s) | 22 196 of soil, 14 456 of the bucket's record (26 times, 556 bytes) | 377 | 10 | 4 296 |
+| one pass of the car over a metre of loose earth (14 s) | 6 972 of soil | 77 | 5 | 1 808 |
+
+A sample costs 59 bytes as it travels. The bounds the tests hold are a tenth of *The budget*
+(24 kB/s) for the time the work takes: 43 200 bytes for the dig with its records, and 72 000
+for the pass; and a quarter of a second's budget (6 000 bytes) for the soil of one edit. A
+client whose cells hold none of the ground is sent none of it.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `soil` `a_client_s_ground_is_the_server_s_and_the_dig_reaches_the_cells_that_hold_it` | the driver, a watcher five metres off, a game master and a client 34 m off are connected over links that lose and repeat frames, and one more joins after the dig; the server cut and set down a bucket of sand; at every tick every sample a client holds was the server's within sixty ticks and stands in one of its cells, and the bucket's `load` was the server's too; at rest each client's layer is the server's as far as its cells go, to the bit, and `query.soil` and `query.ground_height` answer the same at five points of the trench and on the heap; the far client was sent no soil until it walked near, and the joiner holds the dig from its join edit alone; the bytes are under the bounds above |
+| `gamecraft-net` `soil` `the_digger_digs_a_bucket_of_sand_through_its_driver_s_actions` | the same script on one session: the bucket is full (0.6 m³) when the curl ends, the layer lost and gained as much, a trench lies under the bucket's way and a heap where it let go |
+| `gamecraft-net` `soil` `a_wheel_s_compaction_of_the_heap_is_written_and_reaches_the_cells_that_hold_it` | the car of the compaction scene crosses a metre of loose earth in 820 ticks; the server packed 105 samples and the track at the heap's centre 37 mm deep; the watcher six metres off the track holds the server's layer as far as its cells go and reads the same soil and ground height at the track and four points of the rut; the client sixty metres off is sent no soil and holds none |
+| `gamecraft-net` `rollback_dig` `two_peers_dig_the_same_ground_and_end_on_one_hash` | one peer drives the excavator from its seat through the `actions` of its record and digs while the other watches, over a loopback of 0 ms and of 120 ms with a tick of jitter and 5 % loss, three seeds each: both end on one hash, the hash of a session alone replaying the log of what they stepped, `desync` null, every hash check matched; without loss they stepped the script at the ticks it is for and never rolled back; with it the watcher's peer resimulated some 900 ticks with the ground they moved, and the dig is another than the script's, the same on both |
+| `gamecraft-net` `relay_dig` `three_peers_dig_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joiner` | three peers over sockets and a relay with delay, jitter, loss and duplicates: the driver digs, the second watches, the third joins at tick 900 while the bucket lifts its load, replays 839 ticks from the start through the cut, and the three end on one hash, the loopback's own without loss, with the same ground cut and set down |
+
+## As built: sculpted ground (2026-12-21)
+
+The review of soilnet left one hole: an edit made with `terrain.sculpt` in a running server
+world reached the server only. Joined clients and late joiners kept the old ground, and their
+state hashes drifted from the server's. The terrain commands all change the *recipe*
+(`architecture.md`, the world document; `gamecraft_world::Terrain`): the document holds where
+the heights come from, the layers and the paint rules, and the strokes of `terrain.sculpt` and
+`terrain.paint` in order, at most 1024 (`MAX_TERRAIN_EDITS`); the height field is derived and
+rebuilt. So the strokes travel, never samples (AGENTS.md rule 2).
+
+**What travels.** The edit of the document has one field more, read only when present, so a
+message of an older client still decodes: `terrain`, one of
+
+- `{"cleared": true}`: the terrain is gone (`terrain.clear`);
+- `{"keep": k, "edits": [stroke, ...], "rest": recipe | null}`: the client keeps the first
+  `k` of its strokes, which are the server's, and its strokes from `k` on are `edits`: a
+  stroke appended (`k` is the length of its list), one taken out or undone (`k` is where the
+  two lists differ), or several at once. `rest` is the recipe under the strokes, whole, when
+  any of it moved (`terrain.set`, `terrain.layers`, `terrain.paint_rule`,
+  `terrain.remove_paint_rule`, a material); `null` when only the strokes did. A stroke
+  travels as the document writes it. The document's own cap bounds a message
+  (`MAX_TERRAIN_STROKES`), and the terrain that comes out of an edit is checked as a
+  document's is before a client holds it: an edit that keeps strokes the client was never
+  given, or names a terrain that is not valid, is an error, never a panic.
+
+The server takes the difference of the terrain it described and the one it holds, by their
+common prefix. It is looked at **at every sync**, with a command and with the ticks: a stroke
+is rare and small, and a rule of the world may sculpt inside a tick (a trigger's
+`terrain.sculpt`), where no command tells of it. No `terrain_every_ticks`: a stroke is a line, and the
+recipe travels only when a command changed it (a grid's nodes with it, which are the
+document's own).
+
+**Who.** Whole, to every seat, whatever its cells: a stroke is a recipe, the ground is rebuilt
+wherever a seat looks, and a seat whose cells hold nothing of the bump must find the ground
+right when it walks there. A join edit carries the server's strokes and recipe whole when
+they differ from the opened document's, so a late joiner (and a client that returns with its
+token, which may hold more strokes than the document it opened had) comes to the server's from
+that edit alone.
+
+**A heightmap the clients cannot hold.** The samples of a heightmap are the host's: they are
+never in a document and never in a message. When a served world's terrain becomes a heightmap
+the clients were not given (`terrain.bake`), the change is not sent, `terrain_edits_unsent`
+counts it once and `terrain_clients_hold` is false: the clients keep the ground they were last
+given. When the server's terrain moves on to one they can hold (the bake undone), the
+difference from what they hold goes out.
+
+**The peer mode** needs nothing of this: a game master's world command is refused by the gate
+of a session of peers at the host's level, and a stroke made by a rule inside a tick runs on
+every peer alike and is replayed to the bit across rollbacks (`design/rollback.md`).
+
+**Counted**, in `net.state`: per seat `document.terrain_edits`, `terrain_strokes_sent` and
+`terrain_bytes`; per session `terrain_edits`, `terrain_strokes_sent`, `terrain_edits_unsent`
+and `terrain_clients_hold`; per client `document.terrain_edits`, `terrain_strokes` and
+`terrain_strokes_held`.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `sculpt` `a_sculpt_on_the_server_reaches_the_clients_and_their_predictions_are_the_server_s_again` | a flat field with a predicting player on the place of the bump, a player sixty metres off whose cells hold none of it, and one that joins after: the server raised a metre's bump under the first at tick 240, two strokes far off in one tick, and took the first of the two out; every client's terrain is the server's and `query.ground_height` answers the same at eight points; the joiner holds the strokes from its join edit alone; the first two seats were told four edits of 454 bytes, the joiner one of 259; the predicting player was corrected once, while the stroke was under way, and from two round trips after it every tick it predicts is the server's state to the bit |
+| `gamecraft-net` `sculpt` `strokes_added_removed_and_undone_in_the_editor_reach_the_clients` | not playing: three strokes between two ticks are one edit; the editor's undo and redo reach the clients; a game master over the network adds a layer, paints with it and takes the first stroke out: the recipe travels with the strokes and the ground answers as the server's; `terrain.clear` clears it on the clients; no bad message |
+| `gamecraft-net` `sculpt` `a_sculpt_undone_with_sim_undo_leaves_the_clients_too` | a world that steps on its input: one move, a bump in play, then `sim.undo`: the server's ground is flat again and the client's with it |
+| `gamecraft-net` `sculpt` `a_baked_heightmap_the_clients_cannot_hold_is_counted_and_the_clients_keep_their_ground` | a bump reaches a client, then `terrain.bake` in play makes a heightmap whose samples are the server's: nothing of it is sent, `terrain_edits_unsent` is 1 over the ticks that follow and `terrain_clients_hold` false, and the client keeps the stroke and its ground; `terrain.set` to a flat terrain goes out as the difference from what the client holds, and `terrain_clients_hold` is true again |
+| `gamecraft-net` `message` unit | the change is a difference of the strokes and the recipe when it moved; a heightmap keeps the samples a client holds and takes none from a message; a malformed change, one over the cap, or a stroke that is not valid is an error, never a panic |
+| `gamecraft-net` `rollback_sculpt` `two_peers_sculpt_the_same_ground_across_rollbacks_and_end_on_one_hash` | a rule raises the ground under both characters by a metre at 2.5 s, inside its tick; over 0 ms, 60 ms with jitter and 5 % loss, and 120 ms with jitter, three seeds each, 330 ticks: both end on one hash, that of a session alone replaying the log of what they stepped, `desync` null, every hash check matched, the ground up a metre and the scout standing on it; with latency the scout's peer rolled back some 240 times and stepped 400 to 1400 ticks again across the sculpted ground |
+
+**A limit found, not of the sculpt:** at 120 ms with jitter and 5 % loss over 330 ticks, seed
+1, the peers part at tick 302 with and without the sculpt: a record of the walker lost and
+sent again the frame after stands at the edge of the window of eight ticks, and one that comes
+back beyond it is not stepped again (a desync is final, by design). `rollback_sculpt` runs that
+profile without loss, and the loss at 60 ms; `tests/rollback.rs` runs it for 120 ticks.
 
 ## The step plan
 

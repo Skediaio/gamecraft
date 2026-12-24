@@ -318,9 +318,10 @@ fn plant_cylinder(e: &Entity) -> Option<PlantCylinder> {
 
 /// The nearest hit within `max_m` of a ray with a unit `dir` in the current world, through
 /// its spatial index: only the entities the ray's ground projection crosses are looked at.
-/// With `plants`, a plant is hit as [`plant_cylinder`] says.
-/// The nearest hit within `max_m` of a ray with a unit `dir` in the current world, through
-/// its spatial index, with the entities `skip` names passed through.
+/// With `plants`, a plant is hit as [`plant_cylinder`] says. The ray is cast in the world as
+/// its queries read it ([`Session::with_query_world`]): while nothing plays, a door that
+/// stands open is met where its panel stands, as a running world meets it. The entities
+/// `skip` names are passed through.
 fn cast_skipping(
     session: &Session,
     origin: [f64; 3],
@@ -329,8 +330,8 @@ fn cast_skipping(
     plants: bool,
     skip: &dyn Fn(EntityId) -> bool,
 ) -> Option<Found> {
-    session.with_index(|index| {
-        let (world, heights) = (session.current_world(), session.current_heights());
+    session.with_query_world(|world, index| {
+        let heights = session.current_heights();
         if plants {
             // No plant is skipped: a plant has no collision layers beyond the default.
             ray::cast_counted_with_plants(
@@ -417,7 +418,9 @@ fn raycast_spec() -> CommandSpec {
              of the hole it is in; `solid` says whether it blocks), a \
              rigid body at the pose of the tick (kind body, through the physics, while a \
              simulation runs) or a character's capsule (kind character, while a simulation \
-             runs). With plants: true a plant is hit too, as an upright cylinder standing on its \
+             runs). A door that stands open (door.open) is met where its panel stands, in a \
+             document as in a running world. With plants: true a plant is hit too, as an upright \
+             cylinder standing on its \
              position: its trunk where the species has one (a tree's or a conifer's stem up to \
              its crown base, a palm's up to its crown), else the cylinder around the whole \
              plant; both sized by the plant's growth and the entity's scale, and the answer's \
@@ -587,15 +590,15 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     // The leaves along the way up to the hit, when asked: each crown with the visibility left
     // after it, and what is left at the end, as query.line_of_sight counts the same way.
     let extra = if leaves {
-        let world = session.current_world();
         let table = session.plant_species();
         let reach = nearest.as_ref().map_or(max_m, Nearest::distance_m);
-        let (crowns, visibility) = session.with_index(|index| {
+        let (crowns, visibility) = session.with_query_world(|world, index| {
             (
                 vegetation::leaves_along(world, Some(index), &table, origin, dir, reach),
                 vegetation::visibility_along(world, Some(index), &table, origin, dir, reach),
             )
         });
+        let world = session.current_world();
         let mut depth_so_far = 0.0;
         let list: Vec<Value> = crowns
             .iter()
@@ -721,8 +724,10 @@ fn line_of_sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError
     let plants = p.bool("plants")?.unwrap_or(false);
     // What the leaves and the water leave of the line, as a character's sight counts them:
     // whether it asks for plants to block or not.
-    let (sight, visibility, under, stretches) = session.with_index(|index| {
-        let (world, heights) = (session.current_world(), session.current_heights());
+    // Asked in the world as its queries read it ([`Session::with_query_world`]): while
+    // nothing plays, a door that stands open is met where its panel stands.
+    let (sight, visibility, under, stretches) = session.with_query_world(|world, index| {
+        let heights = session.current_heights();
         let sight = if plants {
             ray::line_of_sight_counted_with_plants(
                 world,

@@ -8,6 +8,531 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-22: Menus answer every press, and their look is a style file of the menus folder
+
+Asked for on 2026-12-22: menus and loading screens must give feedback, and a game's developer
+must be able to make their own menus without Rust (`design/ui.md`, *Feedback*, *A menu's
+style*, *Make your own menu*). An audit of every example game's menus at 1280 x 720 in en and
+nl-BE found no hover or pressed state worth the name, no keyboard or pad navigation, no sign
+that a press was taken or still runs, refusals only in one line at the foot, no confirm before
+Quit, a new site or a load over unsaved play, and no word after a save. Decisions:
+
+- **Every state is the session's and `ui.state`'s, the window only draws it.** Selected, hover,
+  busy, the open confirm, the last result and the notice are fields of the open menu in the
+  engine; `ui.act` drives each (`activate`, `nav`, `hover`, `confirm`, `settle`). An agent sees
+  and does what a player does (rule 4), and a test of the host is a test of the window.
+- **A press waits one frame, drawn busy.** The window sends `activate` with `defer`, draws the
+  row busy and runs it at the next frame by the same path; a slow command never looks like a
+  dead button. Chosen over a thread per command (the session is single-threaded and
+  deterministic) and over drawing nothing until it returns.
+- **The loading screen has one entry point.** Before a deferred row that loads a world runs,
+  the window calls `Game::loading_begins` with what loads; the loading screen is built on its
+  own card and hooks in there.
+- **Confirm dialogs, disabled rows, notices and looks are fields of an item** (`confirm`,
+  `enabled`, `done`, `look`). The engine's pause menu asks before Quit; Escape and the pad's
+  east button go back to the menu this one was opened from, or call a dialog off.
+- **A style is a file of the menus folder** (`"gamecraft_menu_style": 1`), layered by id, named
+  by a menu or a screen, extending another, with `default` styling every menu without one. In
+  the menus folder so that packs, exports, bundles and the browser carry it with no new path.
+  This replaces the 2026-12-05 view that the menu files hold content and layout and no style:
+  a developer who cannot restyle a menu without Rust cannot make a game of their own look.
+  Named looks have no engine defaults, so a menu without a style is drawn as before and the
+  pinned pictures stand.
+- **A broken style never refuses the project.** Each wrong field is left out with a sentence
+  naming the file and the field, and the engine's look stands in; `menu.check` and
+  `view.render` say the sentences.
+- **Nor does a broken menu file.** It used to; now the menu before it stays (an earlier pack's,
+  the engine's), and a sentence names the file, the field and the nearest valid value, as for a
+  loading screen: a player keeps a game, and a developer sees what to mend. A button that opens
+  or sends what there is not is only a problem: the menu stays with its other rows. Chosen over
+  dropping that menu whole, because one misspelt credits menu would then take along the start
+  menu that opens it.
+- **The engine ships no sound.** The session queues cues; the window plays the pack's event
+  `ui.<cue>` (or the style's name for it) and nothing when the pack has none. The cue is played
+  at the listener on the effects path, not a `ui` bus of its own: an approximation.
+- **Fades honour reduced motion**, and last 0.12 s unless the style says otherwise.
+
+### 2026-12-22: A whole build is prepared in slices behind a loading screen; a loading screen is a pack file in the HUD's vocabulary
+
+The developer asked for loading screens that give feedback (2026-12-22), and that a game can
+make its own easily. Opening Spoilbank held the window about 20 s with nothing shown: the
+renderer's first whole build made 560 plants' farthest levels for the plan of the far levels
+and their near meshes in one call.
+
+- **Slices, not a thread.** wasm cannot block and has no threads for the renderer, and a
+  worker thread would need the renderer's state behind locks. A whole build is *prepared* on
+  the main thread instead: the plants it would generate are made one at a time into the caches
+  the build takes them from (`WorldRenderer::begin_preparation`, `prepare_some`), a frame's
+  budget at a time (12 ms and one plant), and the build after it generates none. The result is
+  a whole build's by construction (same recipes, same caches, the build's own order of asking),
+  checked by the bytes of a picture. Models and the ground are not sliced: they are a small
+  part of the build, and preparing them would change which problems a build reports.
+- **And threads for the generator alone** (2026-12-23, joined with the entry below on the kept
+  plants). The generator needs a recipe and nothing of the renderer, so the slices do not
+  generate where the machine has threads: they read the kept files, hand recipes to the threads
+  and put what comes back into the caches. The bar moves and every core works. The browser
+  generates in the slices as above.
+- **The screen is data in the HUD's vocabulary.** A loading screen is `loading/<id>.json`:
+  a background, tips and HUD widgets bound to `loading.*` values by name. The menus' panel
+  layout fits a list of rows; a loading screen is placed elements, which is what the HUD's
+  anchored widgets are, so their reader, painter and words by key are reused and nothing
+  parallel is made. The engine's `default` is one such file. The failure's sentence and Back
+  button are the engine's panel, so a broken file can never hide a failure.
+- **A bad file falls back.** A loading screen that cannot be read is a sentence naming the file
+  and the field, and the engine's screen is shown: unlike a menu, which a game cannot run
+  without, a loading screen is never a reason to refuse a project.
+- **When it shows.** A first open and a join at once; a rebuild of a world on screen after
+  250 ms (`SHOW_AFTER_MS`), keeping the old picture until then.
+
+### 2026-12-22: The plants of a world are made ahead of a build, side by side, and kept in the project's cache
+
+Opening Spoilbank took 19.8 s before its first frame on a fast desktop, 19.7 s of it the plants
+(*The shapes of bodies follow them*, below, open item 2). Counted first (rule 18): its 560
+plants are **560 recipes** (three species, one growth, a seed of its own for every tree), so
+nothing was to be had from sharing a recipe's mesh among its plants; the renderer did that
+already. Each recipe was generated twice, one after another on one thread: at its farthest
+level when the plan of the far levels counted its cell's vertices, at its middle level when its
+own item was made. And measured in the generator (`measure_the_generator` in
+`gamecraft-render`, release): growing a tree's skeleton is nearly all of a generation. An oak's
+middle level on its own took 204 ms on the build server and its farthest 207 ms, the three
+levels off one skeleton 229 ms (a birch 96, 90 and 102 ms).
+
+- **Made ahead, in one go.** Before a build plans its far levels the renderer collects the
+  recipes the build will ask for and no cache holds (`renderer::plant_files`,
+  `PlantFiles::prepare`): the farthest level of every plant, and in a build of the whole world
+  the middle level of every plant that stands. What it makes it puts in the two caches the
+  build reads (`plants::Coarsest`, `PlantMeshes`), so the plan and the plants' items find
+  every plant there. The build's own asking stays as it was, and is what a recipe that was
+  not made ahead falls back on.
+- **Both levels off one skeleton.** A recipe wanted at both levels is generated with the
+  library's `generate_levels`, which grows the skeleton once for all its levels; the library's
+  own tests hold each of them to the level generated alone, bit for bit, and ours do too
+  (`the_levels_made_side_by_side_are_the_levels_made_one_by_one`). The nearest level comes
+  with it and is thrown away: its cards cost little beside a second skeleton.
+- **Side by side.** The recipes are generated on the machine's threads (32 at the most;
+  scoped threads, all joined before the build goes on; one thread in the browser). A plant
+  follows from its recipe alone and each answer is put at its recipe's place, so the result
+  does not depend on the number of threads. A thread that cannot be started or does not finish
+  costs nothing but its speed: its recipes are generated by the build, as before.
+- **Kept in the project's cache.** Where the host keeps the cooked far levels
+  (`worlds/<world>/far-levels/cache/`, *The far levels of a project are cooked to its cache*,
+  2026-11-29) the renderer keeps the plants too, through the same `FarLevelFiles`: no host
+  changed. A file per recipe and level, `plant_<hash>_<level>.plant` (the hash of species, seed
+  and growth; nothing of the species' name, so no name leads out of the folder). The file is
+  little-endian: `GCPLANT` and a zero, the format (u32), the generator's version (u64,
+  `plants::GENERATOR_VERSION`), the level (u8: 1 the middle, 2 the farthest), the seed and the
+  bits of the growth (u64), the species' byte length (u32) and name, the bits of the foliage
+  tint (three u32), the number of parts (u32), then each part: its kind (u8), its vertices and
+  indices (u32), its positions, normals, texture coordinates, wind weights and indices.
+- **Safe on any file.** A file is used only when its head names the recipe, the level and the
+  generator asked for now, its lengths fit its bytes exactly, every number is finite, the
+  parts are of distinct kinds in their order and every index points at a vertex. Another plant
+  or generator in the head (a moved VisionCraft pin raises `GENERATOR_VERSION`) is no event:
+  the plant is generated and kept again. A damaged file (cut short, garbage, empty) is
+  generated again and said of among the renderer's problems, the first eight by name; a host
+  that may write keeps it again, a read-only one is told which file to delete. Nothing is read
+  on trust: a count too large for the bytes is refused before anything is allocated.
+- **Counted** (rule 4): `WorldRenderer::plants_generated` and `far_plants_generated` (a level
+  read from a file is not generated), `plant_cache_stats` (`{loaded, generated, written,
+  damaged}`, in `view.render`'s `stats.plants`), and the plants' part of
+  `last_build_timings`, which now holds both levels. `apps/gamecraft/tests/sbframe_bench.rs`
+  has `spoilbank_opens`, the first frame alone.
+- **Measured** (release, the build server's software adapter, 32 threads, shared with other
+  work; Spoilbank's first frame, its 560 trees):
+
+  | | the plants' two levels | the first frame | generated (middle + farthest) |
+  |---|---|---|---|
+  | before (two runs) | 121.2 s and 113.8 s (plan 57.9 + plants 63.3; 54.4 + 59.4) | 201.4 s and 176.4 s | 560 + 560, one by one |
+  | after, no folder (three runs) | 22.0 s, 14.5 s and 12.4 s | 99.9 s, 91.1 s and 78.5 s | 560 + 560, side by side off 560 skeletons |
+  | after, as a project, no file yet | 38.2 s (1,120 files written, 413 MB) | 127.7 s | 560 + 560, and kept |
+  | after, as a project, from its files (two runs) | 5.0 s and 4.6 s | 80.3 s and 73.4 s | 0 + 0 (1,120 levels read) |
+
+  The server ran other builds meanwhile (a load of 70 to 140 on its 32 threads), so the times
+  move by tens of per cent from run to run; the counts do not. What is left of the first frame
+  there (65 to 88 s) is the shapes' and the models' part of the build on a software adapter,
+  which was 0.15 s on the desktop where the plants were 19.7 s of 19.8 s.
+- **Pictures do not change**: a level made ahead, alone or with its pair, on one thread or on
+  many, or read from its file, is the level generated before, bit for bit; the plant picture
+  tests pass as they were, and a still of Spoilbank's first scene has the sha256 it had
+  (`4ff94ac1…e2729b` before, twice, and after without a folder, cold and from the files).
+- **What it costs.** The files of a large tree are about 0.8 MB (11,300 vertices at the middle
+  level, 5,100 at the farthest): 413 MB for Spoilbank's 560, in a folder git ignores and a
+  bundle leaves out. A world whose plants share recipes keeps far less.
+- **Open.** (1) With cells streamed only the farthest levels are made ahead; the middle level of
+  a cell's plants is generated as the cell comes in, one by one, and is not kept in a file.
+  (2) The nearest level that comes with a pair is thrown away: a generator that makes two
+  levels of one skeleton without the third is VisionCraft's to offer.
+
+Why: rule 2 (derived data, rebuilt from the recipe and thrown away at will; the document
+holds nothing of it), rule 3 (the answers are merged in a fixed order and no simulation reads
+them), rule 12 and *Never crash* (a file is input: checked, never trusted), rule 13 (the
+generator stays behind `gamecraft-render`'s adapter), rule 18 (counted before and after).
+
+### 2026-12-22: A vehicle that rests may sleep, and an actuator that holds wakes nothing
+
+Spoilbank's machines never rested (the entry below, open item 1): left alone, the poses of all
+eleven bodies differed at every tick, so every frame gave the renderer nine instance lists
+again and drew every shadow map again, and every tick stepped them all. Counted over 600 idle
+ticks (AGENTS.md rule 18; `crates/gamecraft-sim/tests/it/body_sleep.rs` keeps the measurement):
+three machines stood and shook within a millimetre or so, the excavator crept 9 mm a second,
+and none slept. The library's sleeping was never the obstacle (its defaults, untouched: 5 cm/s
+for half a second, by island). Two things of ours woke the machines at every tick: a vehicle
+was woken whenever a wheel touched the ground, because asleep its wheels are not stepped, and
+an actuator that holds its place woke its chain each time it corrected what it holds with
+(2.8 times a tick over seven actuators).
+
+- **A vehicle that rests is no longer kept awake.** Asked nothing new, on wheels that stand on
+  firm, still ground, slower than 2 cm/s for half a second, it is left to the library, which
+  lets it and everything jointed to it sleep as one island. Asleep it is not stepped at all:
+  no wheel casts, no wheel model, no actuator looked at, and all it keeps is the same to the
+  bit until something wakes it.
+- **Holding is not going.** An actuator within half a degree (5 mm) of its target with no
+  axis given tells its motor without waking anything; one that goes somewhere wakes its chain
+  as before.
+- **Everything that can move it wakes it**: an input, an actuator's axis or target, a push or
+  an impulse, a load, a hit, a touch, a change to its entity, a collider under a wheel that
+  goes, the terrain changed within half a metre of a wheel (and not a dig elsewhere), the
+  document's surfaces, soils or materials, rain and running water. The wheels stand on casts
+  and not on contacts, so the simulation tells a sleeping vehicle of the ground itself.
+- **Why a speed and a time, and not the bit.** The rest that was there (`REST_SPEED_MPS`,
+  a millionth of a metre a second) never held for a machine with parts on actuators: its
+  joints and springs answer each other for ever. Two centimetres a second is over what the
+  heaviest machine's shake reaches and far under any drive; a vehicle that rolls off down a
+  slope passes it in a tick or two and never sleeps. A push, a load, a set speed and any
+  waking start the half second anew, and an engine still spinning down is awaited. The price is a little static friction:
+  a vehicle that would gain less than 4 cm/s in a second from a standstill stops.
+- **Not on soft ground, in rain or with a leak**: a wheel in a rut, a ground that wets and a
+  tank that drains keep their vehicle awake, as each needs the tick.
+- **Before and after, idle Spoilbank, a tick:** 11 poses written, 16 wheel casts, 11 bodies
+  awake and 2.8 actuators told, for ever; after, the same for the four seconds the machines
+  take to settle and sleep (tick 240), then 0 of each. **A frame** (two of the machines on flat ground, a software adapter,
+  `crates/gamecraft-render/tests/body_rest.rs`): 5 instance lists given again before, 0 once
+  they sleep, and nothing built; Spoilbank's nine follow the poses, of which none is written.
+- **The shadow pass is not spared by it, and that is the renderer's.** The same scene drew
+  48 shadow draws a frame while the machines moved and 48 while they slept: VisionCraft draws
+  its near cascades at every frame and the middle ones on alternate frames whatever stands in
+  them, and keeps only the far one, which a list given again dropped. A sleeping world no
+  longer drops it; drawing no cascade in which nothing moved is a change in VisionCraft
+  (rule 13), open below.
+- **The hash moves where a vehicle comes to rest**, and only there: a body's sleep is in the
+  state hash. The pins that held a resting vehicle were pinned again once, in a commit of
+  their own.
+- **Open.** (1) The shadow maps of a scene in which nothing moved are still drawn (above):
+  for VisionCraft. (2) A tool on a sleeping body is still looked at every tick (it does
+  nothing, but it is not free). (3) A vehicle standing in a rut it made, or in the rain, never
+  sleeps.
+
+### 2026-12-22: A seat's mount is the weapon of the one in it, whatever he holds; the ring turns about its own axis
+
+Salvo's requests 110 to 113 (the M1114's ring mount): a gunner with a weapon in his hands fired
+nothing from a seat with a mount, the ring turned about the trunnion of a gun that stands on a
+pintle ahead of the ring's centre, the shield the ring carries was not drawn with a mount, and
+the mount's flash was a white square. Decided by the orchestrator (2026-12-22):
+
+- **The mount is the active weapon of its seat.** As engines with mounted guns do, the one
+  seated at a mount serves it whatever he holds: `fire`, `reload`, `fire_mode` and
+  `zero_adjust` act on the mount, the weapon in his hands is lowered while he sits there
+  (`weapon_down.by` `"seat"`, a read, nothing kept) and stays in its slot, and it is up again
+  the moment he leaves the seat. Nothing new is stowed or moved, so a kept world and a replay
+  are what they were. `sim.state` says it: `seated.active_weapon` is `"mount"`, `"own"` or
+  `"none"`. Chosen over an input that puts the held weapon away (one more step for every
+  player and agent who sits down at a gun) and over keeping the rule "a weapon in the hands
+  fires that": a seat at a mount has nothing to fire it from.
+- **`ring_axis`, a field of the mount.** The simulation reads no model, so the ring's axis is
+  data, as the trunnion is: a point whose x and z the ring turns about; left out, the
+  trunnion's, so every world without it fires and hashes as before, bit for bit (the old
+  single turn is kept on that path). The cradle turns about the trunnion the ring carries round.
+  Chosen over moving the trunnion onto the ring's axis (the elevation's pivot would be 0.465 m
+  behind the real one) and over reading the `ring` node's origin (the simulation and the
+  picture would no longer share one muzzle).
+- **What the ring's node carries turns with it.** The renderer draws a mount node with the
+  first node of its name, which for a file that puts the level `ring_LOD0` before the `ring`
+  node is that level alone; the parts under the `ring` node that are drawn apart (the shield,
+  the pintle, the ring's drive) were taken out of the row and drawn by nothing. They are now
+  turned in the row with the ring's frame (or the cradle's, for a part under the cradle).
+- **The engine's muzzle flash is an image, not a square.** Every flash's quad shows a
+  generated image (a white-hot body cooling to orange at its rim, eight tongues of flame, clear
+  corners) blended over what is behind it. The quad is 0.45 m wide where the square was 0.35 m,
+  so that the body covers about what the square did and only the tongues reach further; its
+  light and life are as they were. Chosen over a flash effect per launcher: none of the launchers names
+  one, and a pack can still give its own as a later field.
+
+### 2026-12-22: The held check lists the characters by cell once a tick, and its work is counted outside `sim.state`
+
+Rule 18 asked what a character that keeps pushing into a wall costs a tick. Counted, with 1, 10
+and 100 characters in a world full of walls for 600 ticks (`held_cost.rs` of the simulation's
+`it` suite): nothing grew with time, but the held check (`gamecraft-sim/src/held_back.rs`,
+`Sim::touching`) walked every character of the running world for each character that made no
+progress: 1, 10 and 100 looks a held character a tick, ten thousand a tick for a hundred
+players at their walls.
+
+- **The characters are listed by cell, once a tick, the first time the question is asked**
+  (`held_back::Nearby`: cells of 2 m; a character whose reach touches more than 64 cells is
+  found in every cell). Chosen over a list kept from tick to tick, which would cost every tick
+  of every world to serve the ticks in which somebody is held: a tick where nobody stalls pays
+  nothing, a tick where somebody does pays one look at every character, and each stalled
+  character looks at those in the cells around it: 2 a held character a tick, whatever their
+  number. **The answer does not change**: the same filters, the nearest by the same distance,
+  the lowest id on a tie, as the walk in id order kept the first; two discs that touch lie in
+  squares of reach that share a cell (a unit test looks at twenty thousand pairs and the exact
+  touches). The walk stays as the reference (`HeldLookup`, `Sim::set_held_lookup`, as
+  `CharacterLookup` is for the projectiles), and `held_cells.rs` plays one crowd through both:
+  the same holds tick by tick, the same hash. No state hash moved.
+- **The work is `TickWork::held_looks` and `TickWork::held_solid_tests`** of a tick, and the
+  sums of the run (`Sim::held_looks`, `Sim::held_solid_tests`), **not in `sim.state`'s
+  `work`.** Listing them always moves the three pins that compare the whole `work` object and
+  the text of every answer that carries it; listing them only in a tick that looked moves the
+  pinned text of a `sim.state` answer read while somebody is held (the `held-back` scenario's
+  arrival). `Sim::layers_crossed` is the precedent for a count outside `sim.state`. If an agent
+  is to read them there, it is one place (`work_json` in the engine's `play_cmds.rs`) and the
+  pins.
+- **What is bounded is pinned**: 4 looks, 200 solid tests and 100 members of the index and
+  solids a held character a tick (2, 136 and 68 measured at most), the same constants for 1,
+  10 and 100 held; the last 60 of the 600 ticks cost no more than the first 60; `nav.held`
+  once a hold, however long it lasts. The step's own cost is the walls the spatial index finds
+  in its 32 m cells around the character: a number of the place, not of the hold.
+
+### 2026-12-21, afternoon: Ridgeback Run's driver brakes for the jump only; the lap is 122.7 s in the rain
+
+The card *softening by ground* (`design/run-water.md`, *How much a soaked ground gives way*)
+let the driver of the example be tried again without the slow zones of the morning
+(`tools/drive.py --wet-zones`), with the real engine in the loop. The engine's change moves
+no pin of the example: its gravel road is the engine's firm gravel, with no soft ground to
+soften, and the mud of its hollow keeps the 0.5 it had. Measured on that engine:
+
+- slowing nowhere (`none`): the car leaves the road in the dip after gate 4, at 64.8 s;
+- the jump only (`jump`, 6 m/s at the take-off): won in 122.7 s, all eight gates, no penalty;
+- the hollow only (`hollow`, 10 m/s through it): won in 119.5 s: the car comes at the take-off
+  at 12 m/s and flies over the dip;
+- both, the morning's driver: 125.8 s.
+
+Decided within the card, as its brief asked (keep a zone only where the lap is not won
+without it):
+
+- **The jump's zone stays; the hollow's goes.** The jump is what fails. The hollow is taken at
+  its corners' speed with the wheels 2 to 4 cm deep in soaked mud. The hollow's zone won the
+  faster lap, but through the speed it leaves the car at the take-off, which depends on the
+  whole run before it; the jump's zone was measured in the morning to hold at every speed
+  through the hollow.
+- `playthrough-wet.json` is the jump-only drive; `RIDGEBACK_WET_HASH` is re-pinned
+  (`tools/pin.py`) and the play ends at 125 s. The dry lap, the two lost races, the play from
+  the project and the two wasmcheck scenarios keep their hashes. Rain is still the slower
+  lap: 122.7 s against 94.0 s dry.
+- **The orchestrator may overrule this**: the morning's driver is one switch away
+  (`--wet-zones both`) and its playthrough is in the history (84065d9).
+
+Why: rule 3 (the pin moves once, with the reason: the driver changed, not the plant), rule 11
+(the race is won, not the test weakened).
+
+### 2026-12-21: The water on the ground runs downhill in every direction, and a step is found before it is made
+
+The flow of `design/run-water.md` (*The flow*) went, in a step, from every held cell to its
+east neighbour and then to its south neighbour, in place, and only from the cell's own higher
+surface. No cell looked west or north. So water whose way downhill lay west or north never
+moved, a puddle spread east and south only, and a pit shaped like an L, or any hollow whose low
+cell lay north or west of a wet one, never levelled: the result depended on how the map was
+turned. Wet dig found it on the way (`briefs/2026-12-11/wetdig-report.md`, *Remember*: an
+L-shaped pit stays uneven, and a "settles flat" oracle needs a west-to-east row). The card
+`runoffdirs` (branch `fix/runoff-dirs`) fixes it. Decided by the orchestrator (2026-12-21):
+
+- **The exchange over a face is the same both ways.** For every face between two neighbouring
+  cells the water goes from the higher water surface to the lower, whichever side of the face
+  it is on. The law is as it was: Chézy of the giver's ground, the mean depth to the power
+  three halves, the half-that-levels cap, the film, the lip and spill and `RUNOFF_CELLS_MAX`.
+- **A step is found before it is made.** Every face's transfer is computed from the state at
+  the start of the step; what a cell would give over its faces is limited to what it holds,
+  each face carrying its share; then every transfer is made. Nothing a cell receives in a step
+  is given on in it, so water moves at most one cell a step (before, what a cell had received
+  from the west and the north was given on east and south in the same step). A face between
+  two held cells is looked at once, by the cell with the lower index, and each transfer depends
+  on the start-of-step state alone, so the order of the cells changes no number: the sums are
+  made in one order on every run.
+- **The work doubles at most.** A step is at most `RUNOFF_CELLS_MAX` cells with their four
+  faces (two a cell between held cells), and its lists are kept from step to step.
+- **Chosen over** a second and a third sweep (west and north after east and south), whose
+  result depends on the order of the sweeps and of the cells in each; over Gauss-Seidel in four
+  directions, which is the same fault; and over a flux state per face (virtual pipes: a second
+  state in the hash and a relaxation factor the scene sets).
+- **Pins moved once, with their reason, in a commit of their own.** `run-water`: 30 of its 32
+  hashes, from tick 60 on, and its reading of the water on the ground at tick 1560 (15.151 m³
+  before, 14.676 m³ now: the spring's water and the pour spread west and north too and run off
+  every edge of the terrain). `wet-dig`: 20 of its 22 hashes, from tick 120 on (the first
+  checkpoint after the rain's water is over the film and flows between cells the sweep visited
+  one visit apart), and its readings: 4.676 m³ in the pit (2.625 before), its surface 87 mm
+  up (45), 291.826 m³ on the ground (309.348: 17.5 m³ more ran off the west and the north
+  edges too). No other pin moved: `surface-dries` lies at one depth over its 256 cells (one
+  sweep a step), and in the rain lap of Ridgeback Run no cell reaches the film (mud takes
+  5e-6 m/s once soaked and grass 1.5e-5, so two minutes of the heaviest rain leave under
+  2 mm), so nothing flows there: `RIDGEBACK_WET_HASH`, the test of the rules, the dry laps and
+  the wasm scenarios of the example are as they were, and the lap was not driven again.
+- **One oracle of before measured the one-way flow, and one scene of before is deeper.** The
+  pond's oracle counted 1.7 of 2 m³ in the pond in thirty seconds, which the cell poured on
+  sent half of at once by giving east and south only: it says more than half (1.40 m³
+  measured), as its comment always did. The bowl of the two levelling oracles is two metres
+  deep instead of half a metre: sixteen cubic metres at once stand a metre deep in the cell
+  poured on, half a metre over the old rim, and once the flow looked west and north too they
+  slopped over it. The oracles keep their one pour and all they said, rather than pour a
+  cubic metre at a time. Nothing else was weakened: the flatness, the closed form, the dam,
+  the slope, conservation, the bounds of the wet-dig oracles and the scenes through the
+  commands are as they were and pass.
+
+Why: rule 3 (the step's result follows from the state alone, in the same bits on every run,
+natively and as wasm: nothing in it depends on an order of cells or of sweeps), rule 11 (the
+oracle is the physics: a mirrored world gives the same water; the oracles that measured the
+one-way flow are restated with their reason, not deleted), rule 18 (the work is counted: four
+faces a cell at most, and no allocation in a step).
+
+### 2026-12-21: The water on the ground reads the ground a dig moved again, under the cells over it and no others
+
+Spoilbank's step 3 left one thing open: water in a moved terrain's new hollows did not follow
+a deformation. The layer of `design/run-water.md` keeps the ground under each of its cells,
+and read it again only all over, on a take-over that rebuilt the ground. So a command's dig
+(`soil.take`, `soil.put`) was followed the same tick, at the price of a read under every held
+cell; and a tool's tick, which moves the soil layer in place (`World::reground_soil`) and
+never takes the world over, told the layer nothing: a bucket's cut and a blade's ridge went
+unseen until something else refreshed the layer, and the water stood in the air or was
+walled in on paper. Decided by the orchestrator (2026-12-21):
+
+- **`gamecraft-world` names where the ground moved.** `HeightField::moved_from` compares the
+  field before with the one after, tile by tile over the tiles computed again
+  (`Ground::tiles`), and gives the bounding rectangle of the samples whose height or weights
+  differ, grown by one cell: a sample carries the four facets round it. The same two fields
+  both paths already hold; nothing is kept from one tick to the next.
+- **The layer reads its cells over those rectangles, by their index.** `Runoff::ground_moved`
+  looks up the cells whose centres lie in each rectangle and reads only those: the work is
+  the cells over the moved ground, not the cells the layer holds. A whole read stays for a
+  whole take-over, a changed terrain, respaved surfaces and a `water` that came, moved or
+  left, where nothing can say where to look.
+- **A cell that is read again keeps its water**, as deep as it was, on the ground as it is
+  now: dug under, the water runs on from the new floor; filled under, it rides up and runs
+  off. Spilt is only what left the terrain or came under a water, as before.
+- **The count is the proof.** `Runoff::ground_rereads` says how many cells were read again
+  since the layer was made: one for a dig under one of sixteen puddles, none for a dig under
+  dry ground, three for the pit a cloudburst stood on (`wet-dig`). It is in no hash and in the
+  state of nothing, so no pinned hash moved; the `wet-dig` scene pins the new path natively
+  and in wasm.
+- **Chosen over** reading every held cell each time a tool digs (the cap's work, 32 768
+  cells, sixty times a second for one bite), dirty flags on the height field (the field is
+  shared between a session and its simulation, and a flag per sample is a second field to
+  keep in step), and a take-over per tool tick (it would make and unmake every body).
+
+Why: rule 2 (the ground is derived from the document and the layer follows it, never the
+other way round), rule 18 (work counted: the reads are the cells over the moved ground),
+rule 3 (nothing in the state changed, so every pin stayed).
+
+### 2026-12-21: A character that walks straight or is driven by input is held back too, and the engine only says so
+
+M7's open point of *Held back by what the mesh does not know* (`design/navigation.md`;
+2026-12-06): the finding was made only in a character that avoidance gives its course, so one
+that walks straight (an order without `path: "nav"`, a guard going back to its post), a
+player's character and an agent's stood against a wall or a parked machine for ever without a
+word: rule 4. In `gamecraft-sim` the finding (`held_back.rs`, with one measure more); in the
+engine nothing new: `held.rs` leaves them alone.
+
+- **One measure serves every way of walking.** What a character that does not walk the mesh
+  set out to do is the velocity its input asks for, as the posture it reached in the tick, its
+  load and the water it stands in leave it (`motion::Stepped::wanted`), without the flow that
+  carries it along: a body that only stands in a stream set out to do nothing. The progress it
+  made along it is held against a quarter of it, tick by tick, as for the mesh. For a straight
+  walk that velocity points at the goal (`Mind::go` turns the input towards it), so it is the
+  progress along the line to the goal; for input it is what the stick asks for. Chosen over a
+  second measure along the line to the goal: it is the same number.
+- **The rule is the behaviour's `held` block, else the engine's second**: a character without
+  a behaviour is held at the sixtieth tick without progress. `tries` counts for a character
+  that walks the mesh only.
+- **By what**, as for the mesh: the character with the right of way whose disc touches its
+  own, else the first solid its step was pushed out of, else nothing (`unknown`: deep water it
+  cannot swim in, a slope too steep, the edge of the terrain).
+- **The engine only says so, for a straight order as for a player's input.** `nav.held` is
+  raised and `sim.state`, `entity.get` and `gm.overview` say it, with `tries` 0; nothing is
+  sidestepped, replanned or failed. The brief left two choices for a straight order: to follow
+  the tries rule, or to say so and fail per `tries`. Neither was taken. A straight order
+  promises no way (a straight line, pushed out of solids) and has no plan in hand to plan
+  again, over a mesh it did not ask for. Failing would stop patrols and guards that get round
+  by themselves today: a straight walker often slides along what it touches for longer than a
+  second before it is past it, which the finding cannot tell from standing for good. A player
+  decides for a player's character. The event and the reports give a script or the game master
+  what it needs to order again with `path: "nav"`, or somewhere else; the reason of a failed
+  order would also belong in `gm.order`.
+- **`walks_the_mesh` is not hashed.** The hold says whether it was found in a character that
+  walks the mesh, and the engine reads it. It follows from the behaviour's `path` and from what
+  the character set out to do in the tick, so it is not in the state hash, and the four pins
+  of the engine's `held.rs` stand. A world where nobody is held back hashes as it did.
+- **One list of pins moved, on purpose**: `trimesh-walls` of `gamecraft-wasmcheck`, from its
+  third second (9 of its 11 native pins), because two of its three walkers, driven by input,
+  walk into the walls of an L and go on walking: held by the Ruin from a second after they
+  reached it. The scenario now checks that, natively and in the browser. Nothing else moved:
+  the simulation's suite, the engine's (`hash_pins` and `held.rs` among them), the rest of
+  `gamecraft-wasmcheck` (its playthroughs included) and the CLI's `prototypes`, `projects`
+  and `tumble`.
+- **Proven by** `held_back.rs` of the simulation's `it` suite (on open ground and standing by
+  choice never held; held by the wall after the engine's second, at the sixtieth tick without
+  progress; a straight walk held after its rule's seconds, 0.5 and 1; a hold over after as
+  many good ticks as it took to begin) and three tests of the engine's `held.rs` (a straight
+  order and a player's character held by a wall, a `nav.held` trigger hearing of it; no plan
+  handed, no order failed; two hashes pinned).
+
+Why: rule 4 (nothing is hidden: an agent playing a character learns from the state that it is
+stuck), rule 6 (a running world takes the same commands: a game master reads it in
+`gm.overview` and orders again), rule 3 (nothing moves where nobody is held).
+
+### A world cannot say of a vehicle that it starts parked
+
+The parking brake (*2026-12-22: a vehicle with a `brakes` block has a parking brake*, below)
+is state of the running world, not of the document: it comes on when the last driver gets out,
+and a world that starts with vehicles nobody drove has none on. A vehicle saved on a slope
+rolls at the start until a driver gets in and out, or a start script parks it with
+`vehicle.park`. **Proposed:** (a) leave it: a script parks what a game wants parked, and a
+world without the brake hashes as before; (b) a flag of the vehicle in the document, read at
+`sim.start`, for a vehicle the world says is parked; (c) on from the start for every vehicle
+with a parking brake and no driver in it, which also holds every stunt car and every trailer
+with the block until something drives it, and moves the pins of scenes that have none of it.
+The developer decides whether a game needs (b).
+
+### 2026-12-22: The shapes of bodies follow them between builds, and the generated plants stay from one whole build to the next
+
+Spoilbank's window was unbearably slow on a strong machine while its simulation was not the
+cost (600 idle ticks in under a second). Measured frame by frame, with the counters of
+`view.stats` and the window's F3 line (AGENTS.md rule 18): **every frame built the scene
+whole**, from the first on, idle included. The world's machines are boxes on bodies and joints,
+the simulation writes where each part stands at every tick, and a change of where a drawn
+entity stands built the scene whole, which generated the world's 560 plants again. On the
+machine measured (one fast desktop processor) a whole build took 9.9 s, 10.1 s of it the
+plants, and the first 19.8 s (9.5 s more for the plan of the far levels).
+
+- **A body's shape rolls.** An entity the simulation moves (a body, and what hangs on it)
+  that draws nothing in its own place but a shape with a unit mesh is drawn by instances that
+  follow it between builds (`moved_by_the_simulation` and `rolls` in `gamecraft-render`): where it stands
+  is not of the scene's key, it takes no part in a cell's far level (as a character does not),
+  the list of its item is made again at every sync (`WorldRenderer::move_shapes`), and with
+  cells streamed it is whole over the view. It moves, and nothing is built; what it draws is a
+  whole build's to the pixel. Anything else it draws (a model, a prism, a plant, a decal) is
+  built where it stood, so a body with a model still builds the scene when it moves: open,
+  below. The heap of a load it carries follows it too, and is made again when a dig changes
+  load and ground in one sync: without that the heap stayed where it was last built, or was
+  not made, and a laden dumper drew empty.
+- **Plants are kept.** A whole build frees the meshes of the build before but not the
+  generated plants: a build after a change of what stands generates and uploads none again, as
+  a streamed scene kept them between its parts. Bounded as before (what two builds in a row
+  did not show goes, and the least recently asked for over the cap).
+- **Measured, and kept measurable.** `view.stats` (the control channel and the MCP bridge) and
+  F3 (the window's title) say what the last 240 frames cost, stage by stage, and what they
+  did; `WorldRenderer::foretell` says what a sync would build without building it;
+  `WorldRenderer::last_build_timings` where a whole build's time went;
+  `apps/gamecraft/tests/sbframe_bench.rs` plays Spoilbank's playthrough a frame at a time
+  and prints the three.
+- **After:** an idle frame rebuilds nothing and costs about 3 ms of the main thread (a tick,
+  the scene brought level, the frame's asks); a digging frame rebuilds only the chunks of the
+  ground it moved (33 frames of 686, 3 ms and 33,500 triangles each); a driving frame the
+  same (6 of 1,080). The playthrough's 11,000 frames run in half a minute where every frame
+  before took ten seconds.
+- **Open.** (1) *Closed the same day (the entry above).* The bodies never rested: their poses
+  differed at every tick while nothing moved, so nine instance lists were given again each
+  frame and every shadow map was drawn again. (2) The first build of Spoilbank still takes 19.8 s: the
+  560 plants generated twice, at the middle level for their own items and at the farthest for
+  the far levels' plan. (3) A body with a model (a vehicle whose cab is a file) still builds
+  the scene when it moves: its rows are built where it stood.
+
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
 
 The merge of feat/run-water (batch25) left two tests of `apps/gamecraft-cli/tests/prototypes.rs`
@@ -450,7 +975,8 @@ and nothing of the server's changes.
 - **What the mode asks, the engine has:** a deterministic simulation whose state hash is its
   oracle (`cargo xtask wasm-hash`), input as data, and a snapshot of the running simulation that
   goes back exactly (`design/turns.md`). The rollback reuses that snapshot: the simulation
-  whole, physics solver included, in a ring of ten.
+  whole, physics solver included, in a ring of ten; what a copy of it copies is shared since
+  2026-12-22 (the entry of that day on copies).
 - **The transport is the host's.** The engine (L3) holds the session of peers and the packets;
   no socket is below L4. As built the host commands carry the packets (`net.send`,
   `net.receive`) and `gamecraft-net` has the `Peer` over a `Link` (the loopback of the tests);
@@ -2466,8 +2992,9 @@ its own triangles, as most engines let a static model do.
 - **A file may declare it**: `asset.extras.gamecraft.collider` takes `trimesh` for a model
   that says `auto`, as it takes `convex`.
 - **Open, written down as such:** a character does not vault over a mesh wall (the vault reads
-  a solid's span, which a mesh has not), and a slope of a mesh is a block to the navigation
-  mesh, as a tipped box is (`design/navigation.md`, *Open*).
+  a solid's span, which a mesh has not). A slope of a mesh was a block to the navigation
+  mesh, as a tipped box is, until 2026-12-21: within the agent's `max_slope_deg` it is a
+  surface at the height of its own triangles (`design/navigation.md`, *What is an obstacle*).
 
 ### 2026-12-08: A container with endless stock copies an item when it is taken out, and the original never leaves its slot
 
@@ -6652,8 +7179,10 @@ it sixteen times, 1.59 s.
   it. The four walks of the hash are one.
 - **The game master's overview takes the characters from the bodies**, as step P's answers, messages
   and window do, and who each of them sees likewise: one private helper, no second list beside
-  `Sim::bodies`. `gm.sight`'s characters too; its "things" still walk the world once per call, and
-  while editing it still builds a simulation for one answer.
+  `Sim::bodies`. `gm.sight`'s characters too; its "things" still walk the world once per call (until
+  2026-12-22, when they became a list of the simulation: see below), and while editing it still
+  builds a simulation for one answer (until 2026-12-21, when the session began to keep one between
+  two changes of the document: see below).
 - **The work is counted with step P's counter**: `a_tick_does_not_walk_the_world` and
   `gm_overview_does_not_walk_the_world` assert no walk for a hashed tick, a `sim.state` and an
   overview; `SpatialIndex::near_counted` says how many members a lookup looked at, and
@@ -11967,3 +12496,757 @@ what a run left), rule 3 (the hash is the oracle, and nothing moves for a world 
 data), rule 4 (nothing is hidden: the torque left and the air left are in `vehicle.inspect`),
 rule 8 (shares and kilopascals, limits in `limits.rs`), rule 16 (a mechanism: any pack's
 engine, tyre and tank).
+
+### 2026-12-22: The physics keeps its dynamic bodies as a list and writes on each body whose it is; a tick and a hash cost what moves
+
+Every entity with a collider has a body in the physics, a house's fixed one too, and they
+were kept in one map. Three things a tick does looked for the few that move by going through
+all of them: the settling of the poses, the state hash (twice per `sim.step`: the answer's
+and the journal's), and, where bodies touch or a wheel stands on a collider, the search for
+the entity a body belongs to. On a town of 300 000 entities with four cars that was 91 % of
+a tick.
+
+- **The dynamic bodies are a set of ids beside the map**, kept where a body is made and
+  where it is taken out: a body is dynamic or fixed for as long as it exists. The hash reads
+  the same bodies in the same id order and writes the same numbers, so no hash moves.
+- **Each body carries its entity** in the number the library keeps for its user on every
+  body and reads nowhere. A contact or a cast names its entity in one look; a character's
+  capsule and the joints' anchor carry none, and read as before.
+- **The work is counted**: `physics::body_walks` counts walks over every body, and
+  `a_tick_with_vehicles_does_not_walk_the_bodies` holds a tick, its `sim.step` and a
+  `sim.state` to none (three per `sim.step` before).
+- **The stages of a tick can be timed without a clock in the core**: `gamecraft_sim::profile`
+  marks where a stage ends, and a test that turns the `profile` feature on hears the marks
+  and reads the clock itself. Off, a mark is nothing.
+- **Not done:** the answer of `sim.step` lists some thirty fields per character each tick
+  and is now the largest part of a tick. What a host may leave out of it is a change of the
+  answer, and so not a change without a result.
+
+Why: rule 3 (the hash is the oracle: same algorithm, same order, every pin unchanged), rule
+9 (no clock below the hosts: the test reads it), rule 11 (a counter test that failed before),
+rule 18 (work counted, before and after recorded in `roadmap.md`).
+
+### 2026-12-22: A rollback a late record asked for outlives a refused frame, the window stays 8 ticks, and a parting is said at once
+
+Two peers over a link of 120 ms (7 ticks), a tick of jitter and 5 % loss parted at tick 300
+in 330 ticks (seed 1; found by the sculptnet work, `design/rollback.md`, *As built*), and
+nothing said so until the hash of a confirmed tick differed. The cause was neither the window
+nor the re-send: the walker's record for tick 300, lost and sent again, reached the other peer
+in a frame that the barrier refused (it stood at the window, waiting for the walker's inputs),
+and the rollback the record asked for was dropped with the refusal's error. Every packet that
+followed repeated the record, which was then no longer new, so nothing asked again and tick
+300 was never stepped with it.
+
+- **The ask stands until the rollback runs.** A late record that differs from what its tick
+  stepped with asks for a rollback (`Rollback::asked`, the earliest tick asked for), and the
+  ask is kept over a frame the barrier refused: the inbox is read before the barrier, and the
+  next step that runs rolls back first. A frame of no tick (`sim.step {ticks: 0}`) runs it too.
+  While an ask waits, no tick from its own on is confirmed, hashed, told or compared. Chosen
+  over re-asking on every repeat of a record: a repeat that says the same as the tick stepped
+  with is no ask, so "new again" cannot be told from "the same as before" without the ask.
+- **The window stays 8 ticks, and no third scheme was added.** The two mechanisms rollback
+  netcode uses were built already and are kept as they are: (1) the barrier: a peer steps no
+  further than the window past the tick a peer's inputs are final to (`waiting_for`), so it
+  waits rather than predicts beyond what it can still correct, and never confirms a tick whose
+  input it has not seen; (2) the re-send: every packet carries the records the other did not
+  acknowledge (up to `MAX_INPUT_TICKS_PER_PACKET` ticks back), so one lost packet costs no
+  record. A record is sent first by the packet whose `final_tick` is its tick or more, and a
+  peer stands at most the window past that tick, so a record that comes back stands at most 7
+  ticks behind the present: inside the window (measured: tick 300 with the peer held at 307,
+  the worst case of the profile; seeds 1 to 8 at 120 ms with 5 % loss and at 200 ms with 10 %
+  loss end on the hash of a lone replay of the log, `gamecraft-net` `tests/rollback.rs`). A
+  wider window would only cost more ticks stepped again (rule 18), and the delay no gain.
+- **A record beyond the window is said at once** (`beyond_window`, `records_beyond_window`,
+  the first thing `warning` says, and `PeerEvent::BeyondWindow` to a host, once): the ring no
+  longer resimulates from that tick, the tick stays as it was stepped and the peers part at
+  it. On a link a session steps on the barrier keeps every new record within the window, so
+  this means a peer of another build or a bug, and it is not left to the hash of the tick to
+  say so later. A record beyond the window that is what the tick stepped with is nothing.
+- **A parting is said at once too.** `desync` was a field of `net.state` only; it is now the
+  first thing `warning` says (naming the peer, the tick and both hashes), and a host is told
+  of it once (`PeerEvent::Desync`, a line the window shows and the CLI prints). The session is
+  not ended by the engine: its peers are equals and the host decides (`net.leave`).
+- **What moved, and what did not.** No pinned hash moved (`gamecraft-engine` `tests/hash_pins`,
+  the wasm scenarios `rollback-seesaw` and `kindle-isle-round`): the change is a frame that was
+  refused with a late record in its inbox, which none of the pinned runs has.
+
+Why: rule 3 (the hash is the oracle: a replay that ends on another hash is a bug, and the fix
+is proved by runs that ended apart and end on one hash), rule 4 (nothing is hidden: a parting
+is an event, a field and a sentence, never a silent difference), rule 11 (the tests that were
+red are kept and green: `a_record_that_came_in_a_frame_the_barrier_held_...` and
+`long_runs_over_lossy_links_end_on_one_hash`), rule 18 (the window is not widened: the work
+of a frame is counted, not its wall-clock time).
+
+### 2026-12-21: A tyre that rests on the ground reads the face under its centre, and an order that drives plans its stop with the brake the vehicle has
+
+A Spoilbank engine check (`gamecraft-sim`'s `ramp_climb`: the pack's dumper, empty and laden,
+up a 1 in 12 ramp of 80 m under `ai.drive`, on firm gravel and on loose soil) found the laden
+dumper stopped on the loose ramp. The pack's numbers did not explain it; two engine causes
+did.
+
+- **The face under the centre.** A wheel with a tyre is cast as its cylinder. Once it rests
+  on the ground the cast starts inside it, and the library answers with the contact of its
+  manifold: for a tyre squashed by a third of its radius the tread meets several triangles of a
+  height field at once, and the normal is that of an edge or a vertex between two of them. On
+  flat ground a wheel read `n_z` of -0.17 to +0.28 (16 degrees) on 79 of 360 ticks, its load
+  fell from 106 to 75 kN and its pull swung by 30 kN each way. Now, when the cast starts
+  penetrating, `physics.rs` casts a ray from the mount down the strut into the collider the
+  cylinder met and takes that face's point and normal (`face_under`,
+  `RESTING_TYRE_FACE_MIN_COS`): a ray meets a triangle inside it. The cast's normal stands
+  where the two lie more than 30 degrees apart (an edge or a wall the centre is not over),
+  when the ray meets nothing, and where the two lie within half a degree of each other: the
+  cast read that face, the library's normal of it a few parts in a hundred million off, and
+  keeps it to the bit. Taken whenever it lay within the 30 degrees, the face moved the
+  golden hashes of the `suspension` scene to the bit, a car whose tyres squash 4 cm. The
+  tyre-less wheel's ray did the same already (a ray back up out of what it starts in).
+- **What it changed.** The laden dumper climbs the loose ramp on the pack's own tyres: the
+  rut's mean on the ramp fell from 16.1 to 11.2 kN and its sinkage is Bekker's depth within 3
+  per cent (7.8 cm against 7.6). No pin moves: the 1006 other tests of `gamecraft-sim`,
+  the 106 scenes of `gamecraft-wasmcheck` and `cargo xtask wasm-hash` are as they were.
+- **The stop's plan.** `ai.drive` plans a stop at 2 m/s^2 from `2 x speed^2 / distance` and
+  asks for brake in proportion to the speed's error, which needs about twice that at full
+  brake. A laden 30 t dumper brakes at 1.7 m/s^2: its order let it roll 3 m past its point,
+  turn round and come back at speed, time after time. `drive_ask` now takes what the brakes
+  can give (`Physics::braking_mps2`); below `DRIVE_BRAKE_NEEDED_MPS2` the plan is half of it
+  and the brake's gain `DRIVE_BRAKE_MPS2 / brake`. A vehicle with enough brake is asked
+  exactly as before (unit test), so no pin moved.
+- **Left as it is, with the numbers.** (1) A vehicle's model takes the chassis body's mass
+  for its own, so a load that rides on a jointed body is not in the copy that steps the
+  struts: on the laden dumper the struts settle 28 kN under what the tyres press, the same at
+  250 and at 120 kPa, and the body is in equilibrium all the same. (2) On tyres let down to
+  120 kPa the laden dumper loses 9 of the 28 kN its wheels pull with on the flat, with no
+  contact in the world (both colliders off: the same), its struts carrying 270 kN of its 294:
+  cause not found in the time of the check; it does not keep it from the top (57.6 s within
+  the 64.8 s bound). (3) `resist` scales the rolling resistance with the chassis body's mass,
+  not with the weight on the tyres: 2.1 kN for the laden dumper where 5.9 would be right.
+
+Why: rule 3 (the state hash is the oracle: a change in the physics is taken only with its
+test and its pins accounted for), rule 11 (a red test before each fix: the seam normals were
+0.2785 before `face_under` and 0 after; the laden dumper stopped 66 m from its goal before and
+arrives at 53.5 s after), rule 16 (the mechanism is general: any tyre on any collider, any
+vehicle under `ai.drive`).
+
+### 2026-12-21: A vehicle's wheel model carries the bodies jointed to its chassis, and the drive the laden dumper lost on tyres let down went under the tail of its chassis
+
+The ring road's check (the entry above) left three things as they were, with their numbers. A
+check of its own (`gamecraft-sim`'s `joint_load`, brief `jointload.md`: the same dumper, 12 m3
+in a hinged bed, against the same mass bolted to the chassis, on the same springs) found the
+first and the third in one fault of the wheel model and the second in the geometry of the
+pack. The fault is fixed (`design/vehicle-dynamics.md`, *A vehicle's jointed bodies*).
+
+- **What it was.** The wheel model stepped a copy of the chassis that was the chassis body
+  alone. The library hands the weight of the bed and of its load on to the chassis over the
+  hinge and the struts hold all of it, but the copy they pushed on weighed 10.5 t of the
+  dumper's 30: pushed up by struts that held the whole vehicle, it accelerated at 15 m/s2 and
+  the springs settled 28 kN under the tyres in the ring road's reading (265 kN over a launch
+  here, against the 294 they carry; the wheels 324 kN standing for a dumper of 305 with its
+  wheels). `resist`, `drag_flats` and
+  `compact` scaled what they may stop with the chassis body's mass in the same way: on gravel
+  a rolling resistance of 2.6 kN where 7.4 is the share of 30 t, so the laden dumper coasted
+  from 6 to 5 m/s in 13.4 s where the same mass on its chassis took 4.7.
+- **What is built.** The copy is the chassis with every dynamic body a joint holds to it, as
+  one rigid body: their masses, centres of mass and inertias about the common centre, at the
+  poses the step left them. The walk goes from the chassis over its enabled impulse joints, a
+  joint further each round, at most `ACTUATOR_CHAIN_MAX` away, each body once, and stops at the
+  chassis of another vehicle, which has a copy of its own. What the wheels give is applied to
+  the chassis body at its own centre with the torque about it, and the landing is lent with
+  the mass and the inertia of all it carries.
+- **Decisions taken.** (1) A spring and a damper given for each kilogram stay scaled with the
+  mass of the chassis body (`VehicleModel::resolve`): their rate is the vehicle's as it was
+  built, and a load swung on a hinge does not stiffen them. So the same mass bolted on is
+  another vehicle, on springs three times stiffer; the test gives the bolted dumper the
+  hinged one's springs. (2) A vehicle with nothing jointed to it steps as it did, to the bit:
+  the copy is `stood_of` of its body and every impulse is the same expression. (3) The way the
+  body travelled, for the rolling resistance and the drag of a flat tyre, is read from the
+  body's own centre: read from the common centre of all it carries, the first build of the
+  fix threw the dumper 200 m up. (4) A body carried whose inertia has no inverse, or a sum
+  that is not finite, leaves the chassis carried alone. (5) A cycle of joints is carried once
+  round, not refused: it closes where it closes, each body once, as the mass the brakes stop
+  does; to refuse it would leave such a vehicle with the fault this fixes. The brief asked
+  for a refusal; it is taken otherwise, for that reason.
+- **What it measured.** The tyres carry 305 kN for a dumper of 305 with its wheels, within
+  0.3 percent of the mass bolted on, axle by axle (the rear axle 223.6 against 224.0 kN;
+  before: 324 kN, the rear axle 241), and the centre of mass stands within two centimetres of
+  the bolted one's. The laden dumper coasts 6 to 5 m/s in 4.66 s against 4.67, the empty one
+  on tyres let down to 120 kPa in 4.49 against 4.49. On the pack's tyres nothing of it
+  touches the ground but the tyres, and over a launch the pull of its wheels is the momentum
+  it gains and its rolling resistance to within a kilonewton (40.7 kN: 34.2 and 7.4).
+- **Where the drive went.** The open item was 9 of 28 kN lost at full throttle on the flat,
+  tyres let down to 120 kPa, laden. The budget of the same launch, printed every half second,
+  closes without the joint: at 250 kPa nothing is missing; at 120 kPa 10 to 12 kN go under the
+  tail. Let down, the laden dumper squats four degrees nose-up and the rear edge of its
+  chassis box rests on the ground, 23 kN standing and 16 to 44 kN over a launch, and the
+  friction of that edge is what the launch loses. The same mass bolted on rests on the same
+  edge and loses the same (11 kN): the geometry of the pack, not of the joint. A probe of
+  the same launch with the chassis made to collide with nothing, before and after the fix,
+  balanced both times (40.1 kN of pull, 38.1 of momentum and the 2.0 of 10.5 t; 42.4, 35.0
+  and 7.4): the check above ruled contacts out with both colliders off, which this says was
+  not so, or read the momentum otherwise. Before the fix the hinged dumper even outlaunched
+  the bolted one (1.017 against 0.929 m/s2), its rolling resistance being 4.8 kN too small;
+  now 0.949 against 0.929.
+- **What moved, and what did not.** One pinned scene has vehicles with jointed bodies:
+  `dump-body`, whose excavator swings an arm of three jointed parts over a truck whose bed
+  hinges to tip its load. 143 of its 146 pins moved, from the first checkpoint after the
+  start; `tick 0`, `stick in` and the numbers of `the truck laden` stand. Re-pinned in a commit of its own, with this
+  cause; native and wasm agree (`cargo xtask wasm-hash`). Nothing else moved: the 1011 tests
+  of sim's `it` and its 316 unit tests, the 1098 of the engine's `it` with its panic hunt, the
+  other 105 of wasmcheck, and the CLI's `prototypes` (17) and `projects` (40), Ridgeback's laps
+  included. Every vehicle without a jointed body is to the bit what it was.
+- **The ring road, measured again.** The closed form of what holds the laden dumper on the
+  ramp (`ramp_climb`'s `holding_n`) scaled its rolling resistance with the chassis body too;
+  it now takes the whole mass. With the pack's tyres on loose earth the rut, the grade and the
+  rolling come to 41 kN against the 36 kN of the first gear (37.7 before): the dumper crawls
+  the ramp with its clutch slipping, as it did, and slower: at the top at 56.0 s, arrived at
+  61.4 (48.9 and 53.4 before). Let down to 120 kPa the ramp takes 33.9 kN (30.0 before) and
+  the margin of letting down shrinks from 6 kN to 2: at the top at 57.4 s, arrived at 63.5,
+  1.3 s inside the bound of 64.8 (52.5 and 57.6 before). Laden on gravel it arrives at 49.3 s
+  (42.5): gravel's rolling resistance over 30 t is 7.4 kN, not 2.6. Empty it is as it was,
+  arrived at 30.6 and 31.7 s (30.4 and 31.6). The ruts are the same (10.9 and 3.6 kN; 11.2
+  and 3.5).
+- **Left as it is, with the numbers.** (1) The tail: at 120 kPa laden the rear edge of the
+  chassis box is on the ground on the flat; nose-up on a grade it is nearer still (not
+  measured). The test names it and the pack owns the box. (2) Standing on that edge the ground reads 314 kN for a dumper of
+  305 with its wheels (its tyres 291 and the edge 23), hinged and bolted alike: 3 percent over
+  its weight, meaned over a second, within the 5 the test allows where the edge rests; not
+  looked into further. (3) A body that rests on a part of a vehicle without a joint (a crate
+  in the bed; `body.assembly` counts such in its `carried`) weighs on the struts and not on
+  the copy: not measured here.
+- **For Spoilbank to look at again** (named, not tuned: the pack is being tuned elsewhere).
+  The dumper's chassis box (`6.4 m long, 2.6 wide, 1.3 high`): laden on tyres let down, its
+  rear edge drags on the flat. The first gear's pull and the
+  clutch, with the rolling resistance of the surfaces now over the whole dumper: 41 kN holds
+  it against 36 on the loose ramp, letting down leaves 2 kN where the pack's question assumed
+  6, and laden on gravel the dumper takes 7 s longer over the ramp road. The spring rate for
+  each kilogram of the chassis, now that the struts hold the load: the laden dumper squats 3.7
+  degrees nose-up on the pack's tyres and 4.1 let down. The bounds of `ramp_climb` (37.0 and
+  64.8 s) hold as they are.
+
+Why: rule 3 (the hash is the oracle: the one pinned scene with jointed vehicles moved and is
+re-pinned with its cause; a vehicle without a jointed body keeps its bits), rule 11 (four red
+tests before the fix, on the old engine with the tests as they stand: 13.4 s against 4.7,
+324 kN against 305, 1.017 against 0.929 m/s2, and the tail on the ground; green after), rule
+16 (the mechanism is general: any vehicle with anything jointed to its chassis, not a
+Spoilbank case), and the rule to bound recursion (the walk is at most 32 joints, each body
+once, and a world without a joint makes no walk at all).
+
+### 2026-12-22: A tracked vehicle rides two bands whose grip is a shear displacement over Coulomb friction, it steers by a speed difference between them, and a moment from outside its wheels still turns it a tick late
+
+Tracks, step 1 (`design/vehicle-dynamics.md`, *Tracks*): a `tracks` block for the vehicle, for Spoilbank's excavator and the sandbox's tanks. In `gamecraft-world` the data (`Tracks`, `Band`, their limits and checks), in `gamecraft-sim` the model (`tracks.rs`, `BandModel`, the steering in the adapter's `feed`), in the engine `tracks` as a parameter of `vehicle.add` and `vehicle.set` and `bands` in `vehicle.inspect` and `sim.state`.
+
+- **A band's grip is its own law, not a tyre's.** Coulomb friction on the load, over the shear displacement of the terramechanics: the Janosi and Hanamoto curve, wound by the sliding velocity and renewed as the sprocket lays fresh band, over a relaxation length (Wong, *Theory of Ground Vehicles*, 2008, chapters 1, 2 and 6; Bekker 1956, 1969; clean room). Chosen over reusing a tyre's law with other numbers: a tyre's sideways force is wound off over decimetres of travel, right for a rolling carcass and wrong for a band, which would then yield more than a degree under half the moment it resists. `shear_m` 2 mm (the curve's `K`), `relaxation_length_m` 0.3 m, `peak_friction` 0.8: the literature's orders, tuned to nothing. The shear is damped twenty times a tyre's slip (measured: a braked 30 t vehicle walks down a 20 degree slope at 7 mm/s, the same box on tyres four times faster), wound from the velocity that moved the body through the substep (with the start-of-substep velocity a braked band walked), and renewed at the sprocket's speed and not the contact's (a braked band keeps what it wound).
+- **The moment is made by the bands.** Two bands resist `mu W L / 4`; a machine pivots by driving its bands against each other, and their thrust shares each station's friction with the scrubbing across it, so a pivot starts from 75 percent of the closed form, not 96: `F B` against `10.08 m x sqrt((mu n)^2 - (F / 5)^2)` on the test vehicle, `F` = 73.9 kN. Measured: 0.16 degrees of wind-up at half, 0.8 at three quarters and still, a pivot at 80.
+- **Steering is the engine's split, and reverses the inner band.** `1 - 2 x |steer|` of the outer's share: undriven at half a steer, counter-driven at a full one. Chosen over a steering brake alone: on dry ground a 30 t vehicle with bands 4.2 m long on a gauge of 2.5 m cannot come round about a braked or a free-rolling band (188 kN of thrust a band needed, 118 available), and every machine that pivots in place counter-drives. Consequence, said in the design: at half a steer the vehicle turns only at speed, at half the kinematic rate of its sprocket speeds (measured 50 percent scrubbed); a full steer at speed spins the inner band backwards and is an input for a crawl. With a `drivetrain` the steering is a brake on the inner band until there is a steering unit.
+- **A moment put on the body from outside turns it a tick late, and that is left as it is.** The brief asked for a yaw torque on the body at half the resistance, brakes on. It turns the vehicle 13.9 degrees in ten seconds, and the same box on tyres 13.5: the physics steps the body before the wheels' step copies it, so a kick turns the body for a tick before its wheels answer, whatever its grip. This is very likely Spoilbank's "pivots about 4 degrees" (its arm is jointed to the chassis, so its reaction is such a moment), and tracks alone do not cure it. Not fixed here: the cure (the wheels' copy stepped with what the body took, or before the body) moves every wheeled hash and is its own change; the oracle is in `tests/it/tracks.rs`, ignored, with the numbers.
+- **Soft ground is left for the next step, as the brief allowed.** A band's road wheel is a tyre-less wheel and takes no sinkage and no rut today, so a tracked vehicle crosses loose ground as if it were firm. What it should do is written down (*Tracks*, *What is not here yet*): the ground carries `W / (2 L b)` over the band and sinks by the flattened tyre's branch of step 4; it needs its own oracle.
+- **Hashes: none moves.** A vehicle without a `tracks` block hashes as before: the band's code reads no wheel without a band. A new scene, `tracked-turn` of `gamecraft-wasmcheck`, pins the step natively and in wasm. One pin of a wheeled scene moved all the same, and was re-pinned with cause: `the truck stopped` of `gamecraft-wasmcheck`'s `dump-body` is the hash of a note over `vehicle.inspect`'s whole answer, and that answer gained `bands`; its other 145, every state hash, stand.
+- **Spoilbank's excavator would take**: two bands 4.2 m long and 0.5 m wide on a gauge of 2.5 m over five road wheels a side, a sprocket of 0.3 m, the default band, `engine_force_n` 176 kN and `brake_force_n` 235 kN for 30 t; the pack changes it in round 3.
+- **`tracks` is in the catalog, and the vehicle has a second example.** `component.list` gives the field with its ranges and lists a tracked machine, thirty tonnes on two bands, among the vehicle's `examples`: a component `entity.add` takes in `components` and `entity.set_component` sets, as any other. Until now only a component whose kinds refuse each other's fields had further examples; a vehicle is the one beside them, since its `tracks` block makes another machine of it than the car on tyres its example shows.
+
+Why: rule 3 (a fixed order over the stations, pinned natively and in wasm), rule 4 (`bands` reads sprocket speed, slip, load, sinkage and pressure a side), rule 8 (every number has a range and a named default), rules 11 and 12 (each oracle failed before its fix; a bad block is refused by name), rule 13 (nothing of it is a thing of a pack), rule 14 (public sources only, named above).
+
+### 2026-12-22: A body that rests on a vehicle without a joint loads its wheel model through the contact the library solved
+
+The joint-load entry of 2026-12-21 left one load out (its item 3): a body that only rests on
+a vehicle, a crate in a truck's bed or a loose body on a flatbed. The library carried it on the
+chassis through their contacts, but the wheel model's copy of the chassis never saw it: its
+struts held the empty truck while the truck held the crate. Now the copy is pushed by what
+rests on it (`design/vehicle-dynamics.md`, *A resting load*).
+
+- **The decision.** The load reaches the copy as the force the library's last step gave the
+  vehicle's bodies through their contacts with dynamic bodies that are not among them, at the
+  points where they touch: an external force on the copy and its moment about the copy's
+  centre, in every substep and in the landing. Not as added mass: a resting body is not held
+  rigidly, it slides, tips and lifts off, and what it presses with is what the contact says.
+  A body held by a joint stays carried as mass; the ground, fixed bodies and characters are
+  not loads.
+- **Reading the library.** The library keeps the normal impulse of the whole step for each
+  contact point, and for each manifold the friction impulse of its last substep only (the
+  simplified friction the engine's world solves). The friction of the step is that one scaled
+  as the step's normal impulse is to the last substep's, at most `SUBSTEPS` times; in a steady
+  state that is exact. The twist impulse is left out: it does not load a strut. The contact is
+  the last step's, one tick behind, as every reading of contacts is.
+- **The tyres roll under it.** Rolling resistance, flat-tyre drag and rut compaction count the
+  load's weight (its force along gravity, as mass) with the vehicle's.
+- **Bounded, deterministic, free of panics.** At most 256 manifolds a vehicle a tick
+  (`RESTING_MANIFOLDS_MAX`), summed in the order of their colliders' handles; a manifold or a
+  sum that is not finite is no load; a copy given a load that is not finite is refused by the
+  model. A vehicle with nothing resting on it steps to the bit as before: the load is added
+  only when there is one.
+- **Nothing hidden.** `vehicle.inspect` answers `load_n`, what rested on the vehicle in the last
+  step.
+
+- **Measured** (`gamecraft-sim`'s `bed_load`: a flatbed of 6 t on four struts of 180 kN/m
+  and a loose box of 2 t on its deck). Before, with the load left out of the copy, the struts
+  did sink by the closed form's 27.2 mm (the copy starts each tick where the sunk body is),
+  so the brief's premise that the copy showed no change did not hold here; what was wrong was
+  the rest: the tyres read 1.6 percent over the weight (83.7 kN against 82.4), a load 2 m
+  behind the middle put 9.6 percent too much on the rear axle (19.4 kN against 17.7), the
+  tyres rolled under the truck alone (coasting from 10 to 5 m/s at a rolling resistance of
+  0.08: 8.95 s against 6.69), and the copy read no load. After: 82.40 kN against 82.40, the
+  rear axle 17.9 kN against 17.7, coasting 6.72 s against 6.69, the copy reading the load's
+  19 620 N. Braking from 10 m/s stops the laden flatbed in 16.8 m against 16.7 before and
+  after (the brakes are a force, and the library stopped the whole mass), the load sliding
+  1.6 cm; lifted off, the struts come back within 0.03 mm.
+- **The oracles are tighter than the brief's.** The brief's 2 percent on the tyres' sum and
+  10 percent on the lever both held on the old engine (1.6 and 9.6); the tests ask what the
+  copy that feels the load achieves, half a percent and five, and add the rolling
+  resistance, which the old engine missed by a third.
+- **Not changed.** A vehicle that stands on another by its wheels (a car on a transporter's
+  deck) does not push the body it stands on at all: the wheels give no reaction to a dynamic
+  body under them, so neither the transporter nor its copy carries the car. That is the
+  wheels' open item, not this one. Characters standing in a bed are moved by the engine, not
+  by contacts, and weigh nothing on it.
+
+Why: rule 4 (the copy and the library now see the same vehicle, and the load is readable),
+rule 3 (contacts in a fixed order, f64, and a vehicle without a load keeps its bits), rule 11
+(the four `bed_load` tests were red on the engine with the load switched off and are green
+with it), rule 16 (the mechanism is general: any vehicle and anything that rests on it), and
+the rule to bound iteration (a cap on the manifolds counted).
+
+### 2026-12-21: While nothing plays, the session keeps one simulation of the document for the game master's questions
+
+- **`gm.sight` reads the simulation's own perception** (`Sim::sees`, `Sim::sight_line`, the
+  eye of a seat, the index and the ground). While a world plays it reads the running
+  simulation; while editing it built one of the whole document for every question: a clone, a
+  validation and a build, 39 walks of the world, each time a game master hovered over a guard.
+- **One is kept, by the session** (`Session::perception_world`): built from the document with
+  the session's ground and plant species by the first question that needs it, handed out for
+  the next ones as long as the document keeps its revision, and let go by every edit, undo,
+  redo, replaced document, failed transaction, hand-over of the host (the heightmap's
+  samples, the models' colliders, sockets, clips and nodes, the ammunition, the markings,
+  the effects) and the start of a run. Read through `&Sim` and never stepped: each answer is
+  the one a build per question gave, the same JSON (`gm_sight_cost.rs` pins what came before).
+- **Counted, not timed**: `Session::perception_builds` says how often the session built it.
+  Ten `gm.sight` between two edits on the town of `tick_walks.rs` (300 337 entities) built
+  ten simulations and walked the world 390 times; now one build and 57 walks. In an optimized
+  build on the build server, one sitting: 2.5 s a question to 52 ms, the first keeping its
+  build. What is left of a question is its own two walks of the document (its characters and
+  its things), until 2026-12-22 (see below).
+- **Derived data**: never in the document, in a hash or in the journal, and whether anybody
+  asks changes nothing. Kept in an `Arc`, so a copy of the session (a client's predictor,
+  every tick) does not copy it; one at most, and never while a world plays.
+
+Why: rule 2 (what follows from the document is derived and rebuilt at will), rule 3 (nothing
+of it is stepped or hashed: no pinned hash moves), rule 4 (the answers are the sentences of
+before), rule 18 (the work is counted), rule 9 (kept in the session: no file, clock or
+thread).
+
+### 2026-12-22: While nothing plays, `query.cover` gathers the shapes and models of the document once between two changes, and reads the session's index
+
+- **`query.cover` while editing asked the document for every question.** While a world plays
+  the query is the running simulation's (`Sim::cover`). While editing it called
+  `cover::evaluate_world`, which walked every entity for its shapes and models and built a
+  spatial index of the whole document each time: with the character's friends three walks of
+  the world a question, 344 ms on the town of `tick_walks.rs` (300 337 entities).
+- **One gather is kept, by the session** (`Session::cover_world`, `cover::CoverWorld`): the
+  shapes and models of the document, gathered as `evaluate_world` gathers them, by the first
+  question that asks for them; handed out for the next ones as long as the document keeps its
+  revision; let go by `perception_stale()`, the same call and the same places that let the
+  simulation of `gm.sight` go (every edit, undo, redo, replaced document, failed transaction,
+  the host's hand-overs of the samples and the models' colliders, the start of a run, and the
+  two ways a host shows another session's run, `swap_running` and `take_running_from`). The
+  question reads them with the document's spatial index the session already keeps for its
+  queries (`with_index`, built once and brought up to date for what a change touched)
+  through `cover::evaluate_kept`.
+- **The answer is `evaluate_world`'s by construction**: the same picker over the same shapes
+  and the same kind of index. `cover_edit_cost.rs` holds every answer against the first
+  answer of a session that sees the document for the first time: by entity and by position,
+  with a wall, a low crate, a bush, a hedge and a fallen trunk, after edits, `edit.undo`,
+  `edit.redo`, the editor's own undo and redo, a run, a kept run, the heightmap's samples,
+  a model's parts, twelve hand-overs, a failed transaction, a run shown through the session
+  and a copy of the session. `evaluate_world` is now the same function with a gather and an
+  index of its own, so nothing changed for the tests that call it.
+- **Found on the way, and settled the same day** (the next entry): for the same reason
+  `query.cover` while editing met a door that stands open where its closed pose is, and so
+  did every ray of the document's queries: the answers of a running world and of the document
+  were not the same around such a door (rule 6). Until then a simulation started from a
+  document answered as the document does on every scene tried but that one (35 of the 112
+  answers of the doorway scene differed; the document's best place for a character at the
+  origin was one the panel hides where the document poses it, the simulation's one the wall
+  beside the doorway hides). The answers while editing had to stay what they were on every
+  scene where they already agreed, so that settled the choice between the two.
+- **Chosen over reading the kept simulation** (`Session::perception_world`, `Sim::cover`),
+  which was possible: a simulation started from a document answers as the document does on
+  every scene tried (`it/cover_fresh_simulation.rs`: walls, plants, hedges and a trunk, a
+  closed door, a door standing open, rolling ground with prisms on it, models with their
+  parts, a hull and a box; from fourteen places each, against one, two and four threats,
+  standing and with its body down). Not taken because it needs a whole simulation of the
+  document after every change, which is what `gm.sight` pays: 1.2 to 2 s and 39 walks on the
+  town, against one walk and about 0.1 s for the gather, so an agent that asks once per edit
+  would pay four to six times what the question cost before; because the simulation refuses documents the query
+  answers (its take-over builds physics the query does not need); and because the answer while
+  editing would follow every later change of the take-over, where the document's own gather
+  follows only the document.
+
+### 2026-12-22: The queries of a document meet a door where `open` says it stands
+
+- **The document poses the panel of a door at its closed pose, always, and its `door`
+  component's `open` says where it stands.** A simulation swings the panel there: at its
+  take-over a door that stands open stands at its `swing_deg`, and it writes the entity's
+  pose every tick it moves. The document's queries (`query.raycast`, `query.line_of_sight`,
+  `query.cover` and `gm.sight` while nothing plays) gathered the shapes of the document as it
+  is written, so they met the panel across the doorway while a running world started from the
+  same document met it where it stands open: the answers of a document and of a running world
+  were not the same around such a door (rule 6). Found on 2026-12-22 behind the cover query
+  (`it/cover_fresh_simulation.rs`): 35 of the 112 answers of the scene of that proof differed,
+  73 for a document as the format defines it, 69 to 78 for seven more doors standing open
+  (hinged on either edge, into the front or the back, half way, wide, turned and scaled, one
+  that closes by itself); every closed door agreed.
+- **One function says where a door stands** (`Door::standing_angle(open, swing_deg)` in
+  `gamecraft-world`, the crate both read): its `swing_deg` when it stands open, 0 when it is
+  closed. The simulation reads it at its take-over (`DoorMind::standing`), for the target of
+  `door.open` and `door.close` and after a change of a running world's document
+  (`sync_doors`), where each worked the angle out for itself before.
+- **The session hands its queries the document as a simulation reads it**
+  (`Session::with_query_world`, `DocumentQueries`): while nothing plays, a copy of the
+  document with every door that stands open posed where it stands
+  (`gamecraft_sim::world_with_doors_standing`, `Door::standing_pose`: the pose the simulation
+  writes at its take-over, by the same function) and the spatial index built for that copy;
+  while a world plays, the running world and its index, as before. `query.cover`'s kept
+  gather (`Session::cover_world`) is gathered from that copy. The copy shares what it does not
+  change with the document, and after every change it is brought up to date for the entities
+  the change touched (`World::changes_since`, `SpatialIndex::update`), as the document's own
+  index is; let go by the same places that let the cover gather go.
+- **Derived data.** Nothing of it is in the document, in a hash or in the journal: `entity.get`
+  and `world.inspect` answer the closed pose, a saved file is the one of before, the static
+  hash sees the door where the document puts it, and whether anybody asks changes nothing.
+  Rule 2 (the pose of a standing door follows from `open` and the closed pose), rule 3 (no
+  pinned hash moves), rule 4 (every answer elsewhere is what it was), rule 6 (a document and a
+  running world answer the same), rule 9 (kept in the session).
+- **Proof.** `it/cover_fresh_simulation.rs`: a simulation started from a document answers the
+  cover query as the document does, candidate for candidate, on every scene, the ten doorway
+  scenes included: 0 of 112 answers differ where 35 did, and the document's entity is still at
+  its closed pose. `gamecraft-engine/tests/it/door_queries.rs`: `query.raycast`,
+  `query.line_of_sight` and `query.cover` of the document are a running world's for a door
+  closed, standing open, swinging into its back, after `door.open`, `door.close`, `door.set`,
+  a door moved and turned, `door.remove`, `entity.remove`, a door added, a wall moved, and
+  back through undo and redo: each answer is a fresh session's and the running world's; a
+  panel on its way is answered where the tick puts it, which is neither.
+- **Chosen over posing the panel in the document** (`door.open` moving the entity): then the
+  pose is data, and undo, replication, saving and every hash of a playthrough move for it,
+  where `open` and the closed pose already say all there is to know about a door that stands
+  (rule 2). **Chosen over a shape that answers where the panel stands** (a door asked by each
+  ray, cover and sight test): the same thing with the pose logic spread over every reader;
+  one pose function and the document as the queries read it is the smaller change, and the
+  one the simulation already makes.
+- **A document has no swing.** `open` says where the panel stands, so a document answers a
+  door at its standing angle and never half way. While a world plays, the running world's own
+  pose is answered: a panel on its way is where the last tick put it.
+- **Counted, not timed**: `Session::cover_builds` says how often the session gathered them.
+  Ten `query.cover` between two edits on the town gathered ten times and walked the world 30
+  times; now once and 12 walks (3 for the first question, which also builds the index, 1 for
+  each of the nine: its friends). In a release build on the build server, one sitting: 272 ms
+  a question to 61 ms; the first question after an edit 265 ms to 107 ms. What is left of a
+  question is one walk of the document: the friends of the character.
+- **Derived data**: never in the document, in a hash or in the journal, and whether anybody
+  asks changes nothing. Kept in an `Arc`, so a copy of the session (a client's predictor,
+  every tick) copies a pointer; one at most, and never while a world plays. The spatial
+  index is not kept a second time for it.
+- No answer changes: `control-protocol.md` is as it was, and no pinned hash moves.
+
+Why: rule 2 (what follows from the document is derived and rebuilt at will), rule 3 (nothing
+of it is hashed: no pinned hash moves), rule 4 (the answers are the sentences of before),
+rule 18 (the work is counted), rule 9 (kept in the session: no file, clock or thread).
+
+### 2026-12-22: A picture of a document shows a door where it stands
+
+- **A picture while nothing plays is the picture of the running world at its first tick.**
+  Since the entry above, the queries of a document (`query.raycast`, `query.line_of_sight`,
+  `query.cover`, `gm.sight`) meet a door that stands open where it stands, but every picture
+  was still drawn from the document as it is written, which poses the panel at its closed
+  pose: `view.render`, the window while editing and its streamed cells drew the panel across
+  the doorway, where no ray met it and a character walked through it (rule 4: the picture and
+  the answer disagreed; rule 6). Found the same day in the review of that entry.
+- **The engine hands a renderer the world a picture shows** (`Session::picture_world`): the
+  running world while one plays; while nothing plays, the document as its queries read it,
+  the one copy the session keeps of it (`DocumentQueries`,
+  `gamecraft_sim::world_with_doors_standing`: every door that stands open where its panel
+  stands, by the function the simulation poses it with at its take-over). So the pose a ray
+  meets is the pose a picture draws, from one function and one copy. `view.render` reads it
+  for the camera it is asked for and the camera it follows, for the picture and for the
+  standing effects of a document; the window for every frame it draws and for its streamed
+  cells (`Game::display_world`, which both are synced from); `Pictures::render` says that a
+  host hands it. Borrowed while a world plays and while no door stands open: such a picture
+  costs no copy.
+- **What it costs, counted** (`a_picture_while_nothing_plays_walks_the_world_once_and_never_builds_the_index`
+  in `gamecraft-engine/tests/it/door_queries.rs`): the first picture of a document walks its
+  entities once, to find the doors that stand open; every picture after that, frame after
+  frame, walks nothing. Whether the document changed is said before anything is compared: by
+  its revision ([`Session::revision`]) and by how often the session let go what it kept of
+  the document ([`Session::stale_marks`], counted where the perception simulation and the
+  cover gather are let go: a host's handing over of samples and colliders, a failed
+  transaction, a run that starts, two sessions that exchange what they show). After a change
+  the copy is followed through the entities the change touched, as the queries' is. The
+  spatial index is a query's: the first query makes it (`DocumentQueries::build_index`), and a
+  picture alone never does, where before the index of the whole document was built for every
+  copy. The copy is kept behind an `Arc` and made anew by the first copy of the session that
+  needs it changed, so a client's predictor (a copy of the session, every tick) copies a
+  pointer.
+- **Chosen over posing the door in the renderer**: then only `gamecraft-render` knows that a
+  panel stands open, a second reader of the rule behind the adapter (rule 13), and every
+  other host of pictures would need it again. **Chosen over `current_world` answering the
+  posed copy**: commands read that (`entity.get`, `entity.set`, every hash), and the document
+  keeps the closed pose (the entry above). `attachment.posed`, `graph.state` and a prefab's
+  picture read the document for a character or for the prefab's own world, and are as they
+  were.
+- **Proof.** `apps/gamecraft-cli/tests/door_pictures.rs` (a GPU): the picture of a doorway
+  with a door that stands open, taken while nothing plays, and the picture of the same
+  document once a simulation runs: before, the two differed in 33 667 pixels of 230 400, in a
+  rectangle of 254 by 322 round the doorway (the panel across the doorway, the panel where it
+  stands and its shadow on the ground), and the still taken while editing was the closed
+  door's, byte for byte; now none differ, and all the stills of the open door are one file.
+  The still of the closed door is the same file before and after. The same with the cells
+  streamed, the picture
+  after `door.close`, `door.open`, `edit.undo` and `edit.redo`, and the document's own closed
+  pose. `crates/gamecraft-automation/tests/it/door_picture.rs`: `view.render` while editing
+  hands the pictures the door at the pose a running world started from the document has at
+  its first tick and `Door::standing_pose` gives, while `entity.get` and the document keep
+  the closed pose; through `door.open`, `door.close`, `door.set` (hinged right, swinging into
+  its back), `door.remove`, undo and redo, `sim.start` and `sim.stop`.
+  `gamecraft-engine/tests/it/door_queries.rs`: the poses handed are a running world's and a
+  fresh session's through fourteen changes of a door and back through undo and redo; the
+  document itself is handed while no door stands open; the costs above.
+  `apps/gamecraft/src/tests.rs`: `Game::display_world` shows it while nothing plays.
+- **The sign of a swing is the hinge's.** `docs/design/navigation.md` said a positive
+  `swing_deg` turns the panel into the entity's front, which holds on a `left` hinge; on a
+  `right` hinge a positive swing turns it into the back (found in the review of the entry
+  above). The design document, the protocol and the parameter's doc say so now; nothing else
+  changed.
+- No document data changes, no pinned hash moves, and a closed door is drawn as before: no
+  example, fixture or pinned scene has a door that stands open.
+
+Why: rule 4 (what a query answers, a picture shows), rule 6 (a document and a running world
+the same), rule 13 (the renderer behind its adapter), rule 18 (the work is counted), rules 2
+and 3 (derived data, never in the document or a hash), rule 9 (kept in the session).
+
+### 2026-12-22: `gm.sight` walks the world never: its characters are the bodies and its things a list of the simulation
+
+- **While editing a question still walked the world twice.** With one simulation of the
+  document kept between two changes, each question searched the document for its characters
+  (`characters_of`) and walked the kept simulation's world for its things: two walks, 52 ms a
+  question on the town. While playing the characters came from the bodies, but the things were
+  a walk of the running world per question too (the entry of 2026-11-27 left it so).
+- **The characters are the simulation's bodies in both modes** (`gm_cmds::bodies_of`, the
+  overview's helper while playing). A take-over gives every entity with a `character`
+  component a body (`gather`), in id order: the same entities, field for field, as a search of
+  the document gives. Proven through the session's kept simulation on a document with every
+  kind of character, on the example valley, after edits, undo and redo, and on the town
+  (`gm_cmds.rs`, `gm_sight_cost.rs`). One difference, which the answer does not read: a
+  character a kept run left seated has `character.seated` in the document, and the simulation
+  takes it off before it seats the body again; where the character stands and where it faces
+  are the seat's in both.
+- **The things are a list of the simulation** (`Sim::things`): the entities with a shape, a
+  zone, an interactable or a light and no `character` component (`perception::thing_kind`,
+  the rule the answer already used, now in the simulation beside the list). Gathered at every
+  take-over as the characters, the entities with health, the zones and the interactables are,
+  in id order, and the same after a change taken over for what it touched as after a whole
+  one. An item in a slot stays listed: that it has no place in the world is asked of the
+  world when the question is put. Never in the state hash, so no pinned hash moves.
+- **Counted, not timed.** On the town of `tick_walks.rs` (300 337 entities) ten questions
+  between two edits walked the world 57 times around one build (2 a question after the first);
+  now 39, the build alone. A question while playing walked the world once; now never
+  (`gm_sight_does_not_walk_the_world`). The pinned answers of `gm_sight_cost.rs` and the
+  hashes of the wasm scenarios do not move. Timed, in a release build on the build server on
+  a day other work ran there: 83 ms a question before (three other jobs of the pool running)
+  to 37 ms after (a one-minute load of 8 before and 23 after, on 32 cores); the first keeps
+  its build (2.5 s).
+- **What is left of a question** is its own work on the list: on the town it looks at 260 028
+  things for their distance. An index of the things by cell, as the spatial index is for what
+  a ray can meet, would leave it the few around the eye (done the same day: see below).
+
+Why: rule 18 (the work is counted), rule 4 (the answers are the sentences of before), rule 3
+(the list is derived and never hashed), rule 9 (kept in the simulation: no file, clock or
+thread).
+
+### 2026-12-22: `gm.sight` looks at the things around the eye: the simulation keeps its things by cell
+
+- **A question looked at every thing.** With the things a list of the simulation, a question
+  measured each of them against the eye: 260 028 on the town of `tick_walks.rs`, to find the
+  16 within the guard's 300 m.
+- **The things by cell** (`gamecraft_sim::thing_cells`, read through `Sim::things_near`): each
+  thing of `Sim::things` in the cell of a uniform grid over the ground plane that holds its
+  middle (`aim_point`, the point the question measures to), with the spatial index's cell
+  side (32 m). A question visits the cells the square of its range around the eye touches,
+  grown by a centimetre for the rounding, and measures what it finds there as it measured
+  every thing: the same code on a superset of the things within the range, sorted by the
+  question as before, so the answer is the same JSON. The spatial index cannot stand in: it
+  holds footprints of what a ray or a character can meet, and a zone, an interactable or a
+  light without a shape has none.
+- **Exact without knowing who moves.** Many parts of the simulation write an entity's place
+  between two take-overs (rigid bodies, doors, the children a mover carries, a thrown
+  magazine), and the next one added should not have to know of this index. The cells keep the
+  world they were made for; a copy of a world shares its entities, so it costs a reference.
+  A thing that is the very entity of that world stands where the cells have it. What the
+  ticks changed since is not the same entity any more, and the world lists those in
+  proportion to their number (`World::changes_since`): the question takes the things among
+  them as they are, next to the things of its cells. A take-over brings the cells to the world
+  it takes over: built again by a whole one, and by a listed one corrected for the entities
+  that differ from the world the cells were as (the change and what the ticks moved since) and
+  for those the change listed again. Both give the same cells (`take_over.rs`).
+- **As slow as before where the cells have no answer, and as exact:** an eye or a range that
+  is not finite or beyond 10^9 m, a range whose square touches more cells than four times the
+  things, a world that cannot be compared with the cells' entity by entity. Then the question
+  reads the whole list. A thing whose middle is not finite or beyond 10^9 m is given to every
+  question.
+- **Derived data**: made from the world and the list at a take-over, never in the document or
+  in a hash, so no pinned hash moves. Behind an `Arc`: a copy of a running simulation (a
+  client's predictor, every tick) shares it, and a listed take-over copies it once when
+  another copy still holds it.
+- **What a question costs now** is the cells of its range (400 for 300 m), the things in them,
+  and the entities the ticks changed since the last take-over, each looked up in the list of
+  things: the characters that moved, which the question already visits one by one for who
+  sees whom, and the bodies that moved. `World::changes_since` also compares the two worlds'
+  prefabs, which are the same between two take-overs.
+- **Counted** (`perception::things_visited`, next to `entity_walks` and
+  `perception_builds`): on the town of 8 028 things a question looked at all 8 028; now at 59,
+  under the bound that follows from the range (twice the share of the things a square of the
+  range grown by two cells holds, and 64: 191). On the town of 260 028 things: 260 028 to
+  1 597 (the bound: 4 172), of which 1 084 stand within the guard's 300 m. Timed, in a release
+  build on the build server on a day much other work ran there: 65.6 ms a question before (a
+  one-minute load of 108 on 32 cores) to 12.9 ms after (a load of 151); in one sitting,
+  finding the things within the range took 37.9 ms over every thing and 0.26 ms over the
+  things of the cells. What a question costs now is the sight lines to the things in range.
+  The first question keeps its build, which now makes the cells too (4.4 s before, 5.1 s
+  after, under the heavier load; not timed apart). Equal answers: the pinned answers of `gm_sight_cost.rs`,
+  and on generated worlds `gm.sight` against the answer that measures every thing, for
+  lookers with ranges from 3 m to 3 km, while editing, while cubes thrown across the field
+  fall, and after commands on the running world that move, add and remove things and make an
+  entity a thing or stop it being one (`gm_cmds.rs`); in the simulation the same for a few
+  hundred eyes and reaches, hostile ones among them (`thing_cells.rs`).
+
+Why: rule 18 (the work is counted), rule 4 (the answers are the sentences of before), rule 2
+and rule 3 (derived, rebuilt at will, never hashed; a `BTreeMap` of cells, each in id order),
+rule 9 (kept in the simulation: no file, clock or thread).
+
+### 2026-12-22: What a simulation derives from the world is shared by its copies
+
+- **Every copy of a simulation copied every list it derives.** A copy is made often: a peer
+  of the rollback mode keeps two of every tick it steps (the snapshot its `sim.step` takes
+  and the one the ring keeps, `rollback.rs`), a client's predictor keeps one after every tick
+  (`gamecraft-net`'s `Predictor`), the transaction the automation host runs a request in
+  keeps one until the request ends, and a turn-based world keeps the ends of its turns. The
+  lists derived at a take-over (the things, the characters, the solids made once, the spatial
+  index, the children, the entities with health, a team, a task or a slot, the zones and the
+  interactables) were plain, and `Clone` copied them whole: on the town 1 280 309 elements a
+  copy, 47 ms.
+- **They are shared, copy-on-write** (`gamecraft-sim`'s `derived.rs`): each is a
+  `Derived<T>` around an `Arc`, read as the list itself and changed only through `own()`,
+  which makes the list the simulation's own the first time it is changed while a copy shares
+  it. There is no other way to change one, so a copy never sees a change of the original's.
+  A listed take-over makes a list its own only where something changes in it, and what waits
+  for a fixed collider comes back as it was unless something was refused. The solids made
+  once (`Fixed`) are kept apart from the panels of the doors and the solids of the moving
+  bodies, which the ticks write.
+- **The same answers, to the bit.** The lists are derived and in no state hash (rule 2), and
+  a list made a simulation's own keeps the order of before. The hashes of the wasm scenarios
+  and of the long runs of `gamecraft-net` do not move.
+- **What is not shared, and why.** The world is cheap to copy already (its entities share
+  their nodes). The physics is cloned collider by collider: in a world with a dynamic body
+  the town is 65 534 fixed colliders, and that is what a copy costs there. The spatial index
+  is shared like the rest, but a tick that moves a body or a carried child changes it, so it
+  is copied once by such a tick while a copy exists.
+- **Counted, not timed** (`gamecraft-sim`'s `copies.rs`, the engine's `tick_walks.rs`, the
+  net crate's `rollback.rs`; `sim_copies()` and `copied_elements()`): a copy of a running
+  simulation copies no element (38 055 before, on a town of 8 008 entities); sixty ticks with
+  a copy kept copy none; a box moved by hand with a copy kept copies the things, the solids
+  with their owners and the index, no more (on the town 1 105 837 elements: with the 65 534
+  fixed colliders its collider is among, and the list of the bodies, an entry a body); a
+  runner moved the characters and the index, no more (260 310); sixty requests inside a
+  transaction copy no element (2 287 140 before); a
+  frame of two peers makes two copies a peer that steps and none of them copies a list (36
+  before), a whole run `2 x ticks + rollbacks + 2 x ticks stepped again` a peer. Timed, in a
+  release build on one machine in one sitting: a copy of the town 47 ms to 0.01 ms; with a
+  dynamic body in the world 59 ms to 29 ms. A change pays for what it makes its own, once
+  while a copy exists: a box moved by hand 108 ms to 159 ms with a copy kept, a runner moved
+  104 ms to 146 ms, and nothing more with no copy kept.
+- **What is left.** The physics of a copy in a world with a dynamic body (the library's
+  world: its broad phase, its narrow phase and every collider); the two copies a peer makes
+  of a tick where one would do (the ring's takes the snapshot the command already made); the
+  index copied whole by the first change or tick that moves what it holds, which a layer of
+  the index for what moves would spare.
+
+Why: rule 18 (the work is counted), rule 3 (the state hash is the oracle and does not
+move), rule 2 (the lists are derived: sharing them changes nothing the document says), rule
+11 (a test a machine can check, red before green).
+
+### 2026-12-22: A vehicle with a `brakes` block has a parking brake: it comes on when the last driver leaves one that stands still, the step holds the vehicle where it is, and a world without it hashes as before
+
+Spoilbank's excavator turned 13 to 20 degrees under its own swings: when the driver got out
+the brake and the handbrake were let go, and a vehicle nobody brakes creeps under a load that
+lasts (a slope, a house swinging on a joint above it), because a tyre near a standstill
+answers a small slip with less than its peak.
+
+- **It is data.** `parking_brake` is a flag of the `brakes` block, true unless written off,
+  written only when false. A vehicle without a block has none and goes as it did.
+- **The rule.** The brake comes on when the last driver leaves a driver's seat of a vehicle
+  that stands still (creeps no faster than `LOCKED_SLIDE_MIN_MPS`): gets out, takes another
+  seat of the same vehicle, or is put out because its seat was changed under it. It stays on
+  while a driver holds only the brake pedal. It goes when the vehicle's input asks throttle,
+  either way, or works the handbrake, whoever asks; and `vehicle.park` sets it either way.
+- **The hold is by speed, and only without a touch.** While it is on the brakes are at full
+  and the step puts the body back where it found it as long as it creeps under
+  `LOCKED_SLIDE_MIN_MPS`, turns no faster than that at its furthest wheel, stands on all its
+  wheels, nothing that moves touches it (but its own jointed parts), and no wheel stands on a
+  body that moves. Since the entry below it also asks whether the locked tyres can hold the
+  vehicle at all.
+- **Chosen over** (a) only keeping the brake and the handbrake on when the driver leaves:
+  measured, that holds on a slope but not under a sideways push (0.13 m, 5.7 degrees in ten
+  seconds) nor under a swinging house (3 to 20 cm a cycle): a braked vehicle still creeps;
+  (b) a per-tick rule that every vehicle without a driver is parked: it would hold every
+  driverless vehicle from the first tick, stunt cars and trailers alike, and move the pins of
+  scenes that have none of it; (c) a hold bound to the tyres' grip over one step (0.08 m/s on
+  the test car): a car set down on the slope crept at 0.09 m/s and was never held. A driver
+  who gets out at speed leaves the vehicle rolling as before: the brake is for a vehicle that
+  was parked, not a way to stop one.
+- **Not in the document.** A world that starts with vehicles nobody drove has none on
+  (*A world cannot say of a vehicle that it starts parked*, above).
+- **Proven by** `tests/it/park_brake.rs` of `gamecraft-sim` (the slope, the push, the swing,
+  the boulder, the push over the creep, the command, the rule, the seat changed under the
+  driver and the seat changed by the driver, the roll at speed, the vehicles without it, the
+  state hash) and of `gamecraft-engine` (the block through the commands, `vehicle.park`, the
+  rule through `vehicle.enter`, `vehicle.exit` and `sim.input`); no pinned hash moves.
+
+Why: rule 1 (a command: `vehicle.park`), rule 2 (the flag is data; the brake follows from who
+left, so it is derived state and not of the document), rule 3 (it is in the state hash under
+its own mark, and a world where none is on hashes as it did), rule 4 (`parking_brake` in
+`vehicle.inspect` and `sim.state`), rule 11 (the oracles: closed scenes, before and after),
+rule 16 (a mechanism: any pack's machine), rule 17 (the numbers above are measured).
+
+### 2026-12-22: The parking brake holds only while the locked tyres can: over their grip a parked vehicle slides on its locked wheels, and is held again where it stops
+
+The hold of the parking brake (the entry above) was by speed alone: a parked body that crept
+under `LOCKED_SLIDE_MIN_MPS` was put back where the step found it, and a step from rest never
+reaches 0.5 m/s. A parked vehicle never slid, whatever the slope and the grip: a truck parked
+on ice at 45 degrees stayed put.
+
+- **The rule.** A vehicle on its parking brake is held only while what pulls it along the
+  ground is no more than its locked tyres give (Coulomb's). The pull is gravity and a tool's
+  push held for the step, less what presses into the ground; the ground is the plane each wheel
+  stands on, by the load its wheel carries. What the tyres give is each wheel's load times the
+  friction of its tyre where it stands, as the wheel model's curves have it (the surface's
+  share, the rain, a flat tyre, and on soft ground no more than the soil's shear strength).
+  Over it the step holds the vehicle at no speed: it slides on its locked wheels, the
+  handbrake slide of step 8, and is held again where it comes under its creep on ground that
+  holds it.
+- **Chosen over** (a) a lower creep bound: a step from rest gives any speed under it, so no
+  bound holds a slope and lets a slide go; (b) a hold bound to what the tyres give over one
+  step (option (c) of the entry above), which held nothing because a tyre near a standstill
+  answers with a spring and not with its peak: this rule asks whether the pull is over the
+  peak the tyres could give at the loads they carry, which the last step read and no copy has
+  to step; (c) a slide speed at which the hold lets go: a parked car would still stand on any
+  slope until something set it moving.
+- **The closed form** of the oracle is `g (sin t - keeps mu cos t)` with `keeps` the share of
+  its peak a locked tyre keeps at a slip of -1 (0.64 at the default friction), not the peak:
+  that is what the tyre model gives a locked wheel in a full slide.
+- **Cost.** A vehicle set down on its wheels creeps a few centimetres down a slope its tyres
+  hold while its springs take its weight (3.2 cm on the test car), for a tyre holds what it
+  carries; from then it is held to the bit. A vehicle parked by its driver, or by
+  `vehicle.park`, stands on its springs already.
+- **Proven by** the three oracles of the slide in `tests/it/park_brake.rs` of `gamecraft-sim`
+  (under the grip, over it, on ice and held again where it stops; 0 m/s and 0 m before, 4.90
+  and 3.86 m/s against closed forms of 5.31 and 4.06 after) and `locked_tyres_hold` in
+  `physics.rs`; no pinned hash moves.
+
+Why: rule 3 (f64 arithmetic over what the last step read, in the order of the wheels, and no
+transcendental function), rule 11 (closed forms, red before green), rule 16 (a mechanism: any
+pack's parked vehicle), rule 18 (four loads and four planes read a tick).

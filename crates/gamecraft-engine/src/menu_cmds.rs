@@ -42,8 +42,10 @@ fn list_spec() -> CommandSpec {
             "Only the menus of the pack with this id, or `engine` for the engine's own. Left \
              out: all of them.",
         )],
-        "{menus: [{id, screens: [id], title, pack, pause, opens}]}; pack is null for the \
-         engine's own, opens null for a menu nothing opens by itself",
+        "{menus: [{id, screens: [id], title, pack, pause, opens}], problems: [sentence]}; pack \
+         is null for the engine's own, opens null for a menu nothing opens by itself; problems \
+         name the file and the field of the packs' menu files that could not be read (the menu \
+         before it is shown instead) and of the buttons that open or send what there is not",
         json!({}),
     )
     .query()
@@ -72,7 +74,7 @@ fn list(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "opens": entry.menu.opens_json(),
         }));
     }
-    Ok(json!({ "menus": menus }))
+    Ok(json!({ "menus": menus, "problems": session.menus().problems }))
 }
 
 fn get_spec() -> CommandSpec {
@@ -113,7 +115,9 @@ fn check_spec() -> CommandSpec {
         "Check Menu",
         "Says what is wrong with a menu, as sentences naming the field: a button's `open` that \
          names no menu or screen, a `command` the engine does not have (a host's are not known \
-         here), and a key of its words that no language of the project has. `id` checks a menu \
+         here), a key of its words that no language of the project has, an image it draws that \
+         no pack of the project has, and what is wrong with its style (a field a style lacks, a colour that is none, a style the menus folder \
+         lacks: the engine's look stands in). `id` checks a menu \
          of the project; `menu` checks a menu as JSON, as its file writes it, before it is \
          written (its `open` links are checked against the project's menus, with itself in \
          place of the menu of its id).",
@@ -144,6 +148,11 @@ fn check(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             return Err(bad("`id` and `menu` are alternatives: give one of them"));
         }
         (Some(id), None) => {
+            // A pack's file of this menu that could not be read: what is wrong with it is the
+            // answer, whether another menu is shown instead or none.
+            if let Some(why) = session.menus().unread(id) {
+                return Ok(json!({"ok": false, "id": id, "problems": [why]}));
+            }
             let Some(entry) = session.menus().get(id) else {
                 return Err(missing_menu(id, session));
             };
@@ -175,21 +184,26 @@ fn check(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             ));
         }
     };
-    if let Err(e) = menu.check_links(&catalog, &file) {
-        problems.push(e.to_string());
-    }
-    let alone = Catalog {
-        menus: vec![gamecraft_project::menu::Entry {
-            menu: Arc::clone(&menu),
-            pack: None,
-        }],
-    };
-    if let Err(e) = alone.check_commands(&|command| session.spec(command).is_some()) {
+    problems.extend(menu.link_problems(&catalog, &file));
+    let alone = Catalog::alone(&menu);
+    let commands = session.specs();
+    let commands = commands.iter().map(|spec| spec.name.as_str()).collect();
+    for problem in alone.command_problems(&commands) {
         problems.push(format!(
-            "{e}; only the engine's commands are known here (a host checks its own when the \
-             project is opened)"
+            "{problem}; only the engine's commands are known here (a host checks its own when \
+             the project is opened)"
         ));
     }
+    // Its styles: a field a style does not have, a colour that is none, a style it names
+    // that the menus folder lacks. Never a refusal: the engine's look stands in.
+    for screen in &menu.screens {
+        for problem in catalog.style_of(&menu.id, Some(&screen.id)).problems {
+            if !problems.contains(&problem) {
+                problems.push(problem);
+            }
+        }
+    }
+    problems.extend(catalog.missing_images(&menu.id));
     if let Some(table) = session.locale_catalog().table(REFERENCE) {
         for key in menu.keys() {
             if !table.contains_key(&key) {
@@ -207,8 +221,8 @@ fn check(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
 /// The error of a menu the project lacks.
 fn missing_menu(id: &str, session: &Session) -> CommandError {
     bad(format!(
-        "`id` is {:?}; the menus are {}",
+        "`id` is {:?}; {}",
         crate::spec::excerpt(id),
-        session.menus().ids().join(", ")
+        session.menus().missing(id)
     ))
 }

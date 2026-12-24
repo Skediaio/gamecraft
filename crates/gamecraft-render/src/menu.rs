@@ -37,7 +37,8 @@ use crate::theme::Theme;
 use crate::ui::{Face, font_id};
 use egui::Color32;
 use gamecraft_project::Palette;
-use gamecraft_project::menu::{Element, ElementKind, MenuView, Setting, rows_shown};
+use gamecraft_project::menu::{Element, ElementKind, MenuView, Setting, Target, Tone, rows_shown};
+use gamecraft_project::menu_style::{Align, ButtonLook};
 use gamecraft_project::palette::{Chrome, Role};
 use std::sync::Arc;
 
@@ -714,6 +715,32 @@ fn fit_rows(heights: &[f32], scroll: usize, budget: f32) -> (usize, usize, f32) 
 pub struct MenuFrame {
     pub view: Arc<MenuView>,
     pub pointer: Option<[f32; 2]>,
+    /// What the window adds to the view: the row held down, the time, the fade, the notice.
+    pub look: FrameLook,
+}
+
+/// What a frame of a menu shows beyond its view (2026-12-22): the window's, or a preview's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameLook {
+    /// The row the pointer's button is held down on: drawn pressed.
+    pub pressed: Option<Target>,
+    /// Seconds since the menu opened, for the busy dots; 0 in a still picture (all three).
+    pub time_s: f64,
+    /// How far the screen has faded in, 0 to 1 (1: whole; a still picture's).
+    pub opacity: f32,
+    /// Whether the view's notice is shown (a window shows it for the style's `notice_s`).
+    pub notice: bool,
+}
+
+impl Default for FrameLook {
+    fn default() -> FrameLook {
+        FrameLook {
+            pressed: None,
+            time_s: 0.0,
+            opacity: 1.0,
+            notice: false,
+        }
+    }
 }
 
 /// An item of a column as [`place`] lays it out: what it takes and what it keeps.
@@ -796,7 +823,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
             problems: Vec::new(),
         };
     }
-    let mut placed = place_in(view, size, theme, measure, panel_of(view.card, size));
+    let mut placed = place_in(view, size, theme, measure, panel_of(view, size));
     if view.card {
         // **A card**: what the columns show whole is measured in the first layout, from
         // under the title band to the lowest row of each (a heading's band counts), and the
@@ -835,22 +862,27 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
 /// card's is [`CARD_WIDTH`] over the picture's height, never wider than the standard one,
 /// centred from left to right, and as tall as the standard one's room until [`place`] has
 /// measured what the screen shows.
-fn panel_of(card: bool, size: [f32; 2]) -> Area {
+fn panel_of(view: &MenuView, size: [f32; 2]) -> Area {
+    let card = view.card;
+    // The style's panel (2026-12-22), shares of the picture; the engine's otherwise.
+    let rect = view.style.panel_rect.map_or(PANEL, |r| {
+        [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]
+    });
     let w = if card {
-        (CARD_WIDTH * size[1]).min(PANEL[2] * size[0])
+        (CARD_WIDTH * size[1]).min(rect[2] * size[0])
     } else {
-        PANEL[2] * size[0]
+        rect[2] * size[0]
     };
     let x = if card {
-        (size[0] - w) * 0.5
+        rect[0] * size[0] + (rect[2] * size[0] - w) * 0.5
     } else {
-        PANEL[0] * size[0]
+        rect[0] * size[0]
     };
     Area {
         x,
-        y: PANEL[1] * size[1],
+        y: rect[1] * size[1],
         w,
-        h: PANEL[3] * size[1],
+        h: rect[3] * size[1],
     }
 }
 
@@ -862,7 +894,13 @@ fn place_in(
     measure: &dyn Measure,
     panel: Area,
 ) -> Placed {
-    let caps = CAPS * theme.ui_scale.max(0.5) * size[1];
+    // The style's size of the words multiplies the player's text size.
+    let words = view
+        .style
+        .text_size
+        .map_or(1.0, |t| t as f32)
+        .clamp(0.5, 2.0);
+    let caps = CAPS * theme.ui_scale.max(0.5) * size[1] * words;
     let percent = (theme.ui_scale.max(0.5) * 100.0).round() as u32;
     let row_h = caps * ROW_OVER_CAPS;
     let heading_h = caps * HEADING_CAPS;
@@ -926,7 +964,7 @@ fn place_in(
         y: py,
         h: ph,
     };
-    let refusal_shown = view.refusal.is_some() && view.foot_refusal;
+    let refusal_shown = view.foot_refusal_line().is_some();
     let refusal = if refusal_shown {
         Area {
             y: bottom - caps * FOOT_GAP - row_h,
@@ -1667,7 +1705,8 @@ fn slider(
 /// and the dark one of each), for the host to hand over before [`paint`], as the HUD's icons
 /// are handed over.
 pub fn images(view: &MenuView) -> Vec<String> {
-    let mut out = Vec::new();
+    // The style's backdrop and panel images (2026-12-22), then the marks of a score.
+    let mut out = view.style.images();
     for element in view.columns.iter().flatten().chain(&view.foot) {
         if let Some(paths) = &element.images {
             for path in paths {
@@ -1699,7 +1738,144 @@ pub fn paint(
     if !(size[0].is_finite() && size[1].is_finite()) || size[0] <= 0.0 || size[1] <= 0.0 {
         return Vec::new();
     }
+    // A screen fading in is drawn at its opacity (the window's; a still picture's is whole).
+    let mut faded = painter.clone();
+    let opacity = frame.look.opacity;
+    if opacity.is_finite() && opacity < 1.0 {
+        faded.multiply_opacity(opacity.max(0.0));
+    }
+    let painter = &faded;
     let view = &frame.view;
+    // The menu takes the pointer unless a confirm dialog is open over it: then the dialog does.
+    let card = view.confirm_card();
+    let mut problems = paint_view(painter, view, frame, card.is_none(), size, theme, images);
+    // What is wrong with the menu's style: the engine's look stood in for it.
+    problems.extend(view.style.problems.iter().cloned());
+    if let Some(card) = &card {
+        problems.extend(paint_view(painter, card, frame, true, size, theme, images));
+    }
+    if frame.look.notice
+        && let Some(notice) = &view.notice
+    {
+        toast(painter, view, notice, size, theme);
+    }
+    problems
+}
+
+/// The colours of a screen as its style gives them over the engine's, the palette's chrome
+/// winning under high contrast.
+struct Inks {
+    text: Color32,
+    dim: Color32,
+    title: Color32,
+    accent: Color32,
+    error: Color32,
+    success: Color32,
+    panel: Color32,
+}
+
+/// A notice's words in a light green, the engine's success.
+const SUCCESS: [u8; 3] = [150, 225, 160];
+/// The fill of a button held down, the engine's.
+const PRESSED: [u8; 4] = [28, 30, 36, 235];
+/// The selected row's ring, in pixels at 720 lines, the engine's.
+const FOCUS_WIDTH: f32 = 2.0;
+
+fn inks(view: &MenuView, theme: &Theme) -> Inks {
+    let style = &view.style;
+    let text = color32(theme.chrome(Chrome::Text, style.text.unwrap_or(TEXT)));
+    let high_contrast = theme.palette == Palette::HighContrast;
+    let own = |c: Option<[f64; 4]>, fallback: Color32| {
+        if high_contrast {
+            fallback
+        } else {
+            c.map_or(fallback, color32)
+        }
+    };
+    Inks {
+        text,
+        dim: color32(theme.chrome(Chrome::Dim, style.dim.unwrap_or(DIM))),
+        title: own(style.title, text),
+        accent: own(
+            style.accent,
+            Color32::from_rgb(HIGHLIGHT[0], HIGHLIGHT[1], HIGHLIGHT[2]),
+        ),
+        error: own(
+            style.error,
+            Color32::from_rgb(REFUSAL[0], REFUSAL[1], REFUSAL[2]),
+        ),
+        success: own(
+            style.success,
+            Color32::from_rgb(SUCCESS[0], SUCCESS[1], SUCCESS[2]),
+        ),
+        panel: own(style.panel, color32(theme.panel())),
+    }
+}
+
+/// Where a notice's top edge is, as a part of the picture's height: over the panel's edge and
+/// beside its title, for a menu's foot holds buttons and a notice must cover none.
+const NOTICE_TOP: f32 = 0.02;
+
+/// A notice (a toast): its words in a pill at the top of the picture, in the success's or
+/// the error's colour over the panel's.
+fn toast(
+    painter: &egui::Painter,
+    view: &MenuView,
+    notice: &gamecraft_project::menu::Notice,
+    size: [f32; 2],
+    theme: &Theme,
+) {
+    let inks = inks(view, theme);
+    let caps = CAPS * theme.ui_scale.max(0.5) * size[1];
+    let room = size[0] * 0.6;
+    let w = (painter.width(&notice.text, caps) + caps * 2.0).min(room);
+    let h = caps * ROW_OVER_CAPS * 1.2;
+    let area = Area {
+        x: (size[0] - w) * 0.5,
+        y: size[1] * NOTICE_TOP,
+        w,
+        h,
+    };
+    painter.rect_filled(area.rect(), h * 0.5, inks.panel);
+    let ink = if notice.ok { inks.success } else { inks.error };
+    painter.rect_stroke(
+        area.rect(),
+        h * 0.5,
+        egui::Stroke::new(1.5, ink),
+        egui::StrokeKind::Inside,
+    );
+    text_at(
+        painter,
+        &notice.text,
+        (area.x + caps, area.centre()[1]),
+        caps,
+        ink,
+        area.w - caps * 2.0,
+    );
+}
+
+/// The state a row is drawn in.
+#[derive(Clone, Copy, Default)]
+struct RowState {
+    hover: bool,
+    pressed: bool,
+    selected: bool,
+    busy: bool,
+    disabled: bool,
+}
+
+/// Draws one screen: `view`, the pointer's when `interactive` (a menu under an open confirm
+/// dialog is not). The problems of the picture.
+fn paint_view(
+    painter: &egui::Painter,
+    view: &MenuView,
+    frame: &MenuFrame,
+    interactive: bool,
+    size: [f32; 2],
+    theme: &Theme,
+    images: Images<'_>,
+) -> Vec<String> {
+    let pointer = if interactive { frame.pointer } else { None };
     let placed = place(view, size, theme, painter);
     let mut problems = placed.problems.clone();
     let caps = placed.caps;
@@ -1707,21 +1883,54 @@ pub fn paint(
     let line_h = painter.line_height(caps);
     // The lead of a one-line row: its words are a line's height, centred in the row.
     let lead = (row_h - line_h) * 0.5;
-    let text = color32(theme.chrome(Chrome::Text, TEXT));
-    let dim = color32(theme.chrome(Chrome::Dim, DIM));
-    let highlight = Color32::from_rgb(HIGHLIGHT[0], HIGHLIGHT[1], HIGHLIGHT[2]);
-    let round = caps * 0.35;
-    let edge = egui::Stroke::new(1.0, dim.gamma_multiply(0.6));
-    painter.rect_filled(
-        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1])),
-        0.0,
-        Color32::from_black_alpha(90),
+    let style = &view.style;
+    let inks = inks(view, theme);
+    let text = inks.text;
+    let dim = inks.dim;
+    let highlight = inks.accent;
+    // Pixels at 720 lines, for the widths a style gives.
+    let px = size[1] / 720.0;
+    let round = style.panel_radius.map_or(caps * 0.35, |r| r as f32 * caps);
+    let edge = egui::Stroke::new(
+        1.0,
+        style.panel_edge.map_or(dim.gamma_multiply(0.6), color32),
     );
-    painter.rect_filled(placed.panel.rect(), round, color32(theme.panel()));
+    let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
+    painter.rect_filled(
+        whole,
+        0.0,
+        style
+            .backdrop
+            .map_or(Color32::from_black_alpha(90), color32),
+    );
+    // A pack's image, stretched over `rect`; a missing one is a problem of the picture.
+    let image =
+        |path: &str, rect: egui::Rect, what: &str, problems: &mut Vec<String>| match images(path) {
+            Some((id, [w, h])) if w > 0.0 && h > 0.0 => {
+                painter.image(
+                    id,
+                    rect,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            _ => problems.push(format!(
+                "menu {}, screen {}: the style's {what} {path:?} was not handed over; the \
+                 colour stands in",
+                view.menu, view.screen
+            )),
+        };
+    if let Some(path) = &style.backdrop_image {
+        image(path, whole, "backdrop_image", &mut problems);
+    }
+    painter.rect_filled(placed.panel.rect(), round, inks.panel);
+    if let Some(path) = &style.panel_image {
+        image(path, placed.panel.rect(), "panel_image", &mut problems);
+    }
     painter.rect_stroke(placed.panel.rect(), round, edge, egui::StrokeKind::Inside);
     // A screen's tint (the winner's colour): its band over the panel, as tall as the title's,
     // and the title in a dark ink over a light colour, in the text's over a dark one.
-    let mut title_ink = text;
+    let mut title_ink = inks.title;
     if let Some(tint) = view.tint {
         let band = Area {
             x: placed.panel.x,
@@ -1736,40 +1945,112 @@ pub fn paint(
         }
     }
     let left = placed.panel.x + caps * 0.8;
-    // The title, in the font of the titles (the pack's own when it names one).
+    // The title, in the font of the titles (the pack's own when it names one), at the left
+    // or in the middle as the style says, at its size.
+    let title_caps = caps * style.title_size.map_or(1.5, |t| t as f32);
+    let title_y = placed.panel.y + row_h * 0.85;
+    let title_x = if style.title_align == Some(Align::Center) {
+        // Measured where nothing shows, then drawn in the middle.
+        let unseen = painter.with_clip_rect(egui::Rect::NOTHING);
+        let w = title_at(
+            &unseen,
+            &view.title,
+            (0.0, 0.0),
+            title_caps,
+            title_ink,
+            placed.panel.w,
+        );
+        placed.panel.x + ((placed.panel.w - w) * 0.5).max(caps * 0.8)
+    } else {
+        left
+    };
     title_at(
         painter,
         &view.title,
-        (left, placed.panel.y + row_h * 0.85),
-        caps * 1.5,
+        (title_x, title_y),
+        title_caps,
         title_ink,
         placed.panel.w,
     );
-    // A row that takes a click: lit while the pointer is on it, and while it waits for a key.
-    let button = |label: &str, area: &Area, waiting: bool, ink: Color32| {
-        if hovered(frame.pointer, area) {
-            painter.rect_filled(area.rect(), round, rgba(HOVER));
-        }
-        if waiting {
-            painter.rect_filled(area.rect(), round, rgba(WAITING));
-        }
-        painter.rect_stroke(
-            area.rect(),
-            round,
-            egui::Stroke::new(1.0, dim.gamma_multiply(0.5)),
-            egui::StrokeKind::Inside,
-        );
-        if !label.is_empty() {
-            text_at(
-                painter,
-                label,
-                (area.x + caps * 0.6, area.centre()[1]),
-                caps,
-                ink,
-                area.w,
-            );
-        }
+    // The state of the row `row` of the element `id` at `area`: under the pointer (or the
+    // row the view says is), held down, selected by the keys, waiting to run, disabled.
+    let is = |t: &Option<Target>, id: &str, row: usize| {
+        t.as_ref().is_some_and(|t| t.element == id && t.row == row)
     };
+    let row_state = |id: &str, row: usize, area: &Area, disabled: bool| RowState {
+        hover: !disabled && (hovered(pointer, area) || (interactive && is(&view.hover, id, row))),
+        pressed: !disabled && interactive && is(&frame.look.pressed, id, row),
+        selected: is(&view.selected, id, row),
+        busy: is(&view.busy, id, row),
+        disabled,
+    };
+    // A row that takes a click, in its look (the style's button, or a named look): its fill,
+    // lit while the pointer is on it, darker while held, dim while disabled, a ring while the
+    // keys have selected it, dots while its operation runs, and while it waits for a key.
+    let button =
+        |label: &str, area: &Area, waiting: bool, ink: Color32, st: RowState, look: &ButtonLook| {
+            let r = look.radius.map_or(round, |r| r as f32 * caps);
+            if let Some(fill) = look.fill {
+                painter.rect_filled(area.rect(), r, color32(fill));
+            }
+            if st.disabled {
+                if let Some(fill) = look.disabled {
+                    painter.rect_filled(area.rect(), r, color32(fill));
+                }
+            } else if st.pressed || st.busy {
+                painter.rect_filled(area.rect(), r, look.pressed.map_or(rgba(PRESSED), color32));
+            } else if st.hover {
+                painter.rect_filled(area.rect(), r, look.hover.map_or(rgba(HOVER), color32));
+            }
+            if waiting {
+                painter.rect_filled(area.rect(), r, rgba(WAITING));
+            }
+            painter.rect_stroke(
+                area.rect(),
+                r,
+                egui::Stroke::new(
+                    look.edge_width.map_or(1.0, |w| w as f32 * px),
+                    look.edge.map_or(dim.gamma_multiply(0.5), color32),
+                ),
+                egui::StrokeKind::Inside,
+            );
+            if st.selected {
+                let w = style.focus_width.map_or(FOCUS_WIDTH, |w| w as f32) * px;
+                painter.rect_stroke(
+                    area.rect().expand(w * 0.5),
+                    r + w * 0.5,
+                    egui::Stroke::new(w, look.selected.map_or(highlight, color32)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            if st.busy {
+                // One to three dots, going round three times a second; all three in a still.
+                let shown = 3 - ((frame.look.time_s.max(0.0) * 3.0) as u64 % 3) as usize;
+                text_right(
+                    painter,
+                    &".".repeat(shown.clamp(1, 3)),
+                    (area.x + area.w - caps * 0.6, area.centre()[1]),
+                    caps * 1.2,
+                    highlight,
+                );
+            }
+            if !label.is_empty() {
+                let ink = if st.disabled {
+                    look.text_disabled.map_or(dim, color32)
+                } else {
+                    look.text.map_or(ink, color32)
+                };
+                text_at(
+                    painter,
+                    label,
+                    (area.x + caps * 0.6, area.centre()[1]),
+                    caps,
+                    ink,
+                    area.w,
+                );
+            }
+        };
+    let plain = style.button_look(None);
     // A heading's words are the middle of its band; a note ("1-14 of 66") ends the band at
     // the right, and the heading keeps clear of it. Both are small, so that at every text
     // size up to 150 % the words of the longest heading and its note fit side by side.
@@ -1796,9 +2077,18 @@ pub fn paint(
         );
     };
     // A chosen row: a lit dot before its words, the words in the highlight.
-    let chosen_row = |area: &Area, chosen: bool, label: &str| {
-        if hovered(frame.pointer, area) {
+    let chosen_row = |area: &Area, chosen: bool, label: &str, st: RowState| {
+        if st.hover {
             painter.rect_filled(area.rect(), round, rgba(HOVER));
+        }
+        if st.selected {
+            let w = style.focus_width.map_or(FOCUS_WIDTH, |w| w as f32) * px;
+            painter.rect_stroke(
+                area.rect().expand(w * 0.5),
+                round + w * 0.5,
+                egui::Stroke::new(w, highlight),
+                egui::StrokeKind::Outside,
+            );
         }
         let centre = [area.x + caps * 0.7, area.centre()[1]];
         painter.circle(
@@ -1866,15 +2156,24 @@ pub fn paint(
                 // top of the row (a padding at each side), and the box is as tall as its
                 // lines ([`place`]).
                 if let Some(area) = placed_element.rows.first().map(|r| &r.area) {
-                    button("", area, false, text);
+                    let look = style.button_look(element.look.as_deref());
+                    let st = row_state(&element.id, 0, area, element.disabled);
+                    button("", area, false, text, st, &look);
                     if !element.text.is_empty() {
+                        let ink = if st.disabled {
+                            look.text_disabled.map_or(dim, color32)
+                        } else {
+                            look.text.map_or(text, color32)
+                        };
+                        // The busy dots keep clear of the words.
+                        let room = if st.busy { caps * 2.0 } else { 0.0 };
                         text_wrapped(
                             painter,
                             &element.text,
                             (area.x + caps * BUTTON_PAD, area.y + lead),
                             caps,
-                            text,
-                            area.w - caps * BUTTON_PAD * 2.0,
+                            ink,
+                            area.w - caps * BUTTON_PAD * 2.0 - room,
                             area.h - lead + 1.0,
                         );
                     }
@@ -1891,6 +2190,12 @@ pub fn paint(
                     // row's words are (so one line reads as a button's does); the whole text
                     // is laid out, whatever its length.
                     let top = area.y + lead;
+                    // A result line is in the error's or the success's colour.
+                    let dim = match element.tone {
+                        Some(Tone::Error) => inks.error,
+                        Some(Tone::Ok) => inks.success,
+                        None => dim,
+                    };
                     let whole = text_row(painter, &element.text, area.w, caps);
                     let cut = area.h + 0.5 < whole.height(painter, caps);
                     // A row cut at the foot ([`place`]): the whole lines that fit it, and
@@ -1980,7 +2285,7 @@ pub fn paint(
                 );
                 let (stroke, ink) = if focused {
                     (FIELD_RING, text)
-                } else if hovered(frame.pointer, area) {
+                } else if hovered(pointer, area) {
                     (FIELD_FRAME, text)
                 } else {
                     (FIELD_FRAME, dim)
@@ -2130,7 +2435,8 @@ pub fn paint(
                 ) {
                     let area = &placed_row.area;
                     if element_row.act.is_some() {
-                        button(&element_row.text, area, false, text);
+                        let st = row_state(&element.id, placed_row.index, area, element.disabled);
+                        button(&element_row.text, area, false, text, st, &plain);
                     } else {
                         text_at(
                             painter,
@@ -2150,7 +2456,8 @@ pub fn paint(
                         .iter()
                         .skip(placed_element.rows.first().map_or(0, |r| r.index)),
                 ) {
-                    chosen_row(&placed_row.area, element_row.chosen, &element_row.text);
+                    let st = row_state(&element.id, placed_row.index, &placed_row.area, false);
+                    chosen_row(&placed_row.area, element_row.chosen, &element_row.text, st);
                 }
             }
             ElementKind::Choice => {
@@ -2177,6 +2484,7 @@ pub fn paint(
                         );
                         x += swatch * 1.1;
                     }
+                    let st = row_state(&element.id, 0, area, element.disabled);
                     button(
                         &row_text(placed_row),
                         &Area {
@@ -2186,13 +2494,25 @@ pub fn paint(
                         },
                         false,
                         text,
+                        st,
+                        &plain,
                     );
                 } else {
-                    button(&row_text(placed_row), area, false, text);
+                    let st = row_state(&element.id, 0, area, element.disabled);
+                    button(&row_text(placed_row), area, false, text, st, &plain);
                 }
             }
             ElementKind::Slider => {
                 if let Some(placed_row) = placed_element.rows.first() {
+                    if is(&view.selected, &element.id, 0) {
+                        let w = style.focus_width.map_or(FOCUS_WIDTH, |w| w as f32) * px;
+                        painter.rect_stroke(
+                            placed_row.area.rect().expand(w * 0.5),
+                            round + w * 0.5,
+                            egui::Stroke::new(w, highlight),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
                     slider(
                         painter,
                         &placed_row.area,
@@ -2217,7 +2537,8 @@ pub fn paint(
                     };
                     let area = &placed_row.area;
                     let waiting = view.rebinding.as_deref() == Some(element_row.id.as_str());
-                    button("", area, waiting, text);
+                    let st = row_state(&element.id, placed_row.index, area, false);
+                    button("", area, waiting, text, st, &plain);
                     let words = &placed_row.text;
                     let ink = if waiting { highlight } else { dim };
                     let right = area.x + area.w - pad;
@@ -2279,7 +2600,7 @@ pub fn paint(
         }
     }
     // The refusal, in its own words, cut to the line.
-    if let Some(refusal) = &view.refusal
+    if let Some(refusal) = view.foot_refusal_line()
         && placed.refusal.h > 0.0
     {
         text_sentence(
@@ -2287,7 +2608,7 @@ pub fn paint(
             refusal,
             (placed.refusal.x, placed.refusal.centre()[1]),
             caps * 0.85,
-            Color32::from_rgb(REFUSAL[0], REFUSAL[1], REFUSAL[2]),
+            inks.error,
             placed.refusal.w,
         );
     }
@@ -2362,6 +2683,7 @@ mod tests {
             saves: Vec::new(),
             fields: BTreeMap::new(),
             focus: None,
+            ..Values::default()
         }
     }
 
@@ -2946,6 +3268,7 @@ mod tests {
                     let frame = MenuFrame {
                         view: Arc::new(view.clone()),
                         pointer: None,
+                        look: FrameLook::default(),
                     };
                     let mut output = ctx.run_ui(input.clone(), |ui| {
                         paint(&ui.painter().clone(), &frame, size, &theme, &|_| None);
@@ -3335,6 +3658,7 @@ mod tests {
             let frame = MenuFrame {
                 view: Arc::new(view.clone()),
                 pointer: None,
+                look: FrameLook::default(),
             };
             let mut output = ctx.run_ui(input.clone(), |ui| {
                 paint(&ui.painter().clone(), &frame, size, &theme, &|_| None);
@@ -3434,6 +3758,7 @@ mod tests {
             let frame = MenuFrame {
                 view: Arc::new(big),
                 pointer: None,
+                look: FrameLook::default(),
             };
             let mut output = ctx.run_ui(input.clone(), |ui| {
                 paint(&ui.painter().clone(), &frame, size, &theme, &|_| None);
@@ -3534,6 +3859,7 @@ mod tests {
         let frame = MenuFrame {
             view: Arc::new(view.clone()),
             pointer: None,
+            look: FrameLook::default(),
         };
         let mut output = ctx.run_ui(input, |ui| {
             paint(&ui.painter().clone(), &frame, size, theme, &|_| None);
@@ -3678,6 +4004,11 @@ mod tests {
             images: None,
             max_chars: None,
             placeholder: None,
+            disabled: false,
+            look: None,
+            tone: None,
+            confirms: false,
+            done: None,
         };
         let button = |id: &str, act: serde_json::Value| Element {
             id: id.into(),
@@ -3701,6 +4032,11 @@ mod tests {
             images: None,
             max_chars: None,
             placeholder: None,
+            disabled: false,
+            look: None,
+            tone: None,
+            confirms: false,
+            done: None,
         };
         let mut view = MenuView {
             menu: "x".into(),
@@ -3731,6 +4067,13 @@ mod tests {
             texts: words("en"),
             mixer: Vec::new(),
             focus: None,
+            selected: None,
+            hover: None,
+            busy: None,
+            confirm: None,
+            result: None,
+            notice: None,
+            style: Default::default(),
             card: false,
             tint: None,
         };
@@ -3803,6 +4146,7 @@ mod tests {
         let frame = MenuFrame {
             view: Arc::new(view.clone()),
             pointer: None,
+            look: FrameLook::default(),
         };
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -3934,6 +4278,11 @@ mod tests {
             images: None,
             max_chars: None,
             placeholder: None,
+            disabled: false,
+            look: None,
+            tone: None,
+            confirms: false,
+            done: None,
         }
     }
 
@@ -3962,6 +4311,13 @@ mod tests {
             texts: words("en"),
             mixer: Vec::new(),
             focus: None,
+            selected: None,
+            hover: None,
+            busy: None,
+            confirm: None,
+            result: None,
+            notice: None,
+            style: Default::default(),
             card: false,
             tint: None,
         }
@@ -4079,6 +4435,7 @@ mod tests {
         let frame = MenuFrame {
             view: Arc::new(view.clone()),
             pointer: None,
+            look: FrameLook::default(),
         };
         let mut output = ctx.run_ui(input, |ui| {
             paint(&ui.painter().clone(), &frame, size, theme, &|_| None);
@@ -4690,6 +5047,7 @@ mod tests {
         let frame = MenuFrame {
             view: Arc::new(view.clone()),
             pointer: None,
+            look: FrameLook::default(),
         };
         let mut output = ctx.run_ui(input, |ui| {
             paint(&ui.painter().clone(), &frame, size, &theme, &|path| {
@@ -4761,5 +5119,247 @@ mod tests {
             "{said:?}"
         );
         assert!(!said[0].contains("icons/lit.png"), "{said:?}");
+    }
+
+    /// The shapes a frame paints, flattened.
+    fn painted_shapes(frame: &MenuFrame, theme: &Theme) -> (Vec<egui::Shape>, Vec<String>) {
+        fn flat(shapes: Vec<egui::epaint::ClippedShape>) -> Vec<egui::Shape> {
+            let mut out = Vec::new();
+            for clipped in shapes {
+                match clipped.shape {
+                    egui::Shape::Vec(nested) => out.extend(flat(
+                        nested
+                            .into_iter()
+                            .map(|shape| egui::epaint::ClippedShape {
+                                clip_rect: clipped.clip_rect,
+                                shape,
+                                transform_after_tessellation: clipped.transform_after_tessellation,
+                            })
+                            .collect(),
+                    )),
+                    shape => out.push(shape),
+                }
+            }
+            out
+        }
+        let size = [1280.0, 720.0];
+        let ctx = crate::ui::Ui::new().context();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0], size[1]),
+            )),
+            ..Default::default()
+        };
+        let mut problems = Vec::new();
+        let mut output = ctx.run_ui(input, |ui| {
+            problems = paint(&ui.painter().clone(), frame, size, theme, &|_| None);
+        });
+        output.textures_delta.clear();
+        (flat(std::mem::take(&mut output.shapes)), problems)
+    }
+
+    fn texts_in(shapes: &[egui::Shape]) -> Vec<String> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A menu's style and its states, painted (2026-12-22): the panel in the style's colour,
+    /// a button in its look, the selected row's ring in the accent, the busy row's dots, a
+    /// disabled button's words dim, the line under a failed item in the error's colour, the
+    /// confirm dialog as a card over the menu, a notice, and the panel where the style puts
+    /// it. Without a style and a state the menu paints as before: the engine's look.
+    #[test]
+    fn a_style_and_the_states_of_the_rows_are_painted() {
+        use gamecraft_project::menu::{ConfirmView, Notice, Outcome};
+        use gamecraft_project::menu_style::Style;
+        let theme = Theme::default();
+        let button = |id: &str, words: &str| Element {
+            kind: ElementKind::Button,
+            text: words.into(),
+            act: Some(json!({"op": "resume"})),
+            rows: vec![gamecraft_project::menu::ElementRow {
+                id: id.into(),
+                text: words.into(),
+                act: Some(json!({"op": "resume"})),
+                ..Default::default()
+            }],
+            ..item(id, ElementKind::Button, words)
+        };
+        let mut locked = button("locked", "Locked");
+        locked.disabled = true;
+        let mut danger = button("wipe", "Wipe");
+        danger.look = Some("danger".into());
+        let failed = Element {
+            tone: Some(Tone::Error),
+            ..item("wipe.result", ElementKind::Text, "It broke")
+        };
+        let mut view = view_of(vec![vec![button("save", "Save"), locked, danger, failed]]);
+        let plain = painted_shapes(
+            &MenuFrame {
+                view: Arc::new(view.clone()),
+                pointer: None,
+                look: FrameLook::default(),
+            },
+            &theme,
+        )
+        .0;
+        view.style = Style::parse(
+            r##"{"panel": "#203040", "accent": "#00ff00", "error": "#ff0000", "text_size": 1.0,
+                 "panel_rect": [0.2, 0.1, 0.6, 0.8], "title_align": "center",
+                 "button": {"fill": "#112233"}, "looks": {"danger": {"fill": "#aa0000"}}}"##,
+            "game/menus/look.json",
+        );
+        assert!(view.style.problems.is_empty(), "{:?}", view.style.problems);
+        view.selected = Some(Target {
+            element: "save".into(),
+            row: 0,
+        });
+        view.busy = view.selected.clone();
+        view.result = Some(Outcome {
+            element: "wipe".into(),
+            ok: false,
+            text: "It broke".into(),
+        });
+        let frame = MenuFrame {
+            view: Arc::new(view.clone()),
+            pointer: None,
+            look: FrameLook::default(),
+        };
+        let (shapes, problems) = painted_shapes(&frame, &theme);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fills: Vec<Color32> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        let panel = color32([32.0 / 255.0, 48.0 / 255.0, 64.0 / 255.0, 1.0]);
+        assert!(fills.contains(&panel), "the style's panel");
+        assert!(
+            fills.contains(&color32([17.0 / 255.0, 34.0 / 255.0, 51.0 / 255.0, 1.0])),
+            "the button's fill"
+        );
+        let red = color32([170.0 / 255.0, 0.0, 0.0, 1.0]);
+        assert!(fills.contains(&red), "the danger look");
+        assert!(
+            !plain
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == panel))
+        );
+        // The panel where the style puts it.
+        let at = shapes.iter().find_map(|s| match s {
+            egui::Shape::Rect(r) if r.fill == panel => Some(r.rect),
+            _ => None,
+        });
+        let at = at.unwrap();
+        assert!(
+            (at.min.x - 256.0).abs() < 0.5 && (at.width() - 768.0).abs() < 0.5,
+            "{at:?}"
+        );
+        // The ring of the selected row in the accent.
+        let ring = shapes.iter().any(|s| match s {
+            egui::Shape::Rect(r) => {
+                r.stroke.color == Color32::from_rgb(0, 255, 0) && r.stroke.width >= 1.9
+            }
+            _ => false,
+        });
+        assert!(ring, "the selected row's ring");
+        let texts = texts_in(&shapes);
+        assert!(texts.iter().any(|t| t == "..."), "the busy dots: {texts:?}");
+        assert!(texts.iter().any(|t| t == "It broke"), "{texts:?}");
+        let error_ink = shapes.iter().any(|s| match s {
+            egui::Shape::Text(t) => {
+                t.galley.text() == "It broke" && t.fallback_color == Color32::from_rgb(255, 0, 0)
+                    || t.galley.text() == "It broke"
+                        && t.galley
+                            .job
+                            .sections
+                            .iter()
+                            .any(|sec| sec.format.color == Color32::from_rgb(255, 0, 0))
+            }
+            _ => false,
+        });
+        assert!(
+            error_ink,
+            "the line under the failed item in the error's colour"
+        );
+        // The confirm dialog: a card with the question and its two buttons, over the menu.
+        view.confirm = Some(ConfirmView {
+            element: "wipe".into(),
+            row: 0,
+            text: "Wipe everything?".into(),
+            yes: "Wipe".into(),
+            no: "Keep".into(),
+            look: Some("danger".into()),
+        });
+        view.notice = Some(Notice {
+            text: "Saved to slot 2".into(),
+            ok: true,
+            seq: 1,
+        });
+        let frame = MenuFrame {
+            view: Arc::new(view.clone()),
+            pointer: None,
+            look: FrameLook {
+                notice: true,
+                ..FrameLook::default()
+            },
+        };
+        let (shapes, _) = painted_shapes(&frame, &theme);
+        let texts = texts_in(&shapes);
+        for words in ["Wipe everything?", "Keep", "Saved to slot 2"] {
+            assert!(texts.iter().any(|t| t == words), "{words} in {texts:?}");
+        }
+        let panels = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Rect(r) if r.fill == panel))
+            .count();
+        assert!(
+            panels >= 2,
+            "the menu's panel and the dialog's card over it"
+        );
+        let dangers = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Rect(r) if r.fill == red))
+            .count();
+        assert_eq!(dangers, 2, "the row that asked and the dialog's yes");
+        // The notice is above the first button, so it covers none.
+        let top_of = |words: &str| {
+            shapes.iter().find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == words => Some(t.pos.y),
+                _ => None,
+            })
+        };
+        let (notice, first) = (top_of("Saved to slot 2"), top_of("Save"));
+        assert!(
+            notice.is_some() && notice < first,
+            "{notice:?} above {first:?}"
+        );
+        // A fading frame is drawn at its opacity.
+        let faded = painted_shapes(
+            &MenuFrame {
+                view: Arc::new(view),
+                pointer: None,
+                look: FrameLook {
+                    opacity: 0.5,
+                    ..FrameLook::default()
+                },
+            },
+            &theme,
+        )
+        .0;
+        assert!(
+            !faded
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == panel)),
+            "faded"
+        );
     }
 }

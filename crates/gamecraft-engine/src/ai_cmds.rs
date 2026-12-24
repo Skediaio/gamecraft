@@ -141,11 +141,13 @@ fn set_spec() -> CommandSpec {
          Leaves the \
          rest of the behaviour (team, mode, route, ranges) as it is; a character without a \
          behaviour gets one with the defaults. `held_after_s` (0.1 to 60, default 1) is how \
-         long a character that walks the navigation mesh makes less than a quarter of the \
-         progress it set out to make before it says it is held back by something the mesh does \
-         not know, and `held_tries` (a whole number, 0 to 10, default 2) how many times the \
-         engine gets it round it before its order fails: the first try a sidestep, the others \
-         a new way, each with the blocker's footprint kept out; 0 only says so \
+         long a character makes less than a quarter of the progress it set out to make before \
+         it says it is held back by something the mesh does not know, walking the mesh, straight \
+         or as its input says (since 2026-12-21 for the last two), and `held_tries` (a whole \
+         number, 0 to 10, default 2) how many times the engine gets round it a character that \
+         walks the mesh before its order fails: the first try a sidestep, the others a new way, \
+         each with the blocker's footprint kept out; 0 only says so, and one that walks straight \
+         or by input is only said to be held at any number \
          (`design/navigation.md`, *Held back by what the mesh does not know*). One command sets \
          a squad: `entity` takes a list and `tag:<tag>`. Works on the running world as on the \
          document (`design/ai.md`).",
@@ -255,17 +257,18 @@ fn set_spec() -> CommandSpec {
             param(
                 "held_after_s",
                 T::Number,
-                "How long a character that walks the navigation mesh makes less than a quarter \
-                 of the progress it set out to make before it says it is held back, seconds, \
-                 0.1 to 60 (default 1).",
+                "How long a character makes less than a quarter of the progress it set out to \
+                 make before it says it is held back, walking the mesh, straight or as its \
+                 input says, seconds, 0.1 to 60 (default 1).",
             )
             .unit("s"),
             param(
                 "held_tries",
                 T::Number,
-                "How many times the engine gets a held character round what holds it before \
-                 its order fails, a whole number 0 to 10 (default 2): the first try a sidestep, \
-                 the others a new way; 0 only says so.",
+                "How many times the engine gets a held character that walks the mesh round \
+                 what holds it before its order fails, a whole number 0 to 10 (default 2): the \
+                 first try a sidestep, the others a new way; 0 only says so, and one that walks \
+                 straight or by input is only said to be held.",
             ),
             param(
                 "state",
@@ -765,7 +768,9 @@ fn cover_spec() -> CommandSpec {
              two rings at half and all of it; `protection` is the share of the threats (at \
              most {MAX_COVER_THREATS}) that cannot see it there, neither its eyes nor its chest \
              (as a character's sight judges, design/ballistics.md, Perception: the same rays \
-             as the simulation's sight and rounds; terrain, shapes and models block; what hides \
+             as the simulation's sight and rounds; terrain, shapes and models block, and a door \
+             that stands open (door.open) is met where its panel stands, in a document as in a \
+             running world; what hides \
              the chest only is no cover) and `concealment` what the plants along their lines of \
              sight take away of it, 0 to 1 (the mean over the threats of 1 - visibility, as a \
              character's sight counts the leaves; 0 with none); a behaviour takes a candidate \
@@ -994,12 +999,24 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     };
     let found = match session.live() {
         Some(sim) => sim.cover(&ask),
-        None => cover::evaluate_world(
-            world,
-            session.current_heights(),
-            &session.plant_species(),
-            &ask,
-        ),
+        // The document's shapes and models, gathered once between two changes
+        // (`Session::cover_world`), and the document as its queries read it with its spatial
+        // index (`Session::with_query_world`: a door that stands open where its panel
+        // stands): what a gather for this question alone answers (`cover::evaluate_world`),
+        // without walking the world for each.
+        None => {
+            let kept = session.cover_world();
+            session.with_query_world(|read, index| {
+                cover::evaluate_kept(
+                    &kept,
+                    read,
+                    session.current_heights(),
+                    index,
+                    &session.plant_species(),
+                    &ask,
+                )
+            })
+        }
     };
     let count = found.len();
     let candidates: Vec<Value> = found

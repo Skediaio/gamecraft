@@ -15,6 +15,7 @@ use crate::common;
 
 use common::refuse;
 use gamecraft_engine::Session;
+use gamecraft_math::Portable;
 use gamecraft_world::World;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -683,6 +684,101 @@ fn bad_parameters_name_what_is_wrong() {
         &["cell_size_m"],
     );
     refuse(&mut s, "nav.info", json!({"agent": 5}), &["5"]);
+}
+
+/// Whether a corner of a way is where it should be for the dock of a ramp `k` steep (the
+/// tangent of its angle) that runs `run` along z: on the ground before the ramp, on the
+/// ramp's plane inside its width, or on the deck.
+fn on_the_way(p: [f64; 3], run: f64, k: f64) -> bool {
+    if p[2] <= 0.25 {
+        p[1].abs() < 0.15
+    } else if p[2] < run - 0.05 {
+        p[0].abs() <= 1.0 + 1e-6 && (p[1] - p[2] * k).abs() < 0.15
+    } else {
+        p[1] > 1.85 && p[1] <= 2.0 + 1e-6 && p[0].abs() <= 3.0
+    }
+}
+
+#[test]
+fn a_path_climbs_a_ramp_of_a_trimesh_model_within_the_agent_s_slope() {
+    // A model with the `trimesh` collider: a ramp of 20 degrees, 2 m wide, rising 2 m onto a
+    // deck with a wall round it, open only where the ramp lands. Until 2026-12-21 the ramp
+    // was a block to the mesh and the deck had no way onto it.
+    let mut s = flat(64.0);
+    let run = common::add_dock(&mut s, 20.0, [0.0; 3]);
+    s.run("nav.build", &json!({"tile_m": 16})).unwrap();
+    let answer = s
+        .run(
+            "nav.path",
+            &json!({"from": [2.5, -2.5], "to": [0, 2, run + 2.0]}),
+        )
+        .unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    let pts = points(&answer);
+    let k = gamecraft_math::deg_to_rad(20.0).ptan();
+    assert!(pts.len() >= 3, "{pts:?}");
+    assert!(
+        pts.iter().all(|p| on_the_way(*p, run, k)),
+        "a corner off the ramp and the deck: {pts:?}"
+    );
+    assert!(
+        pts.iter().any(|p| p[2] > 1.2 && p[2] < run && p[1] > 1.0),
+        "no corner up the ramp: {pts:?}"
+    );
+    let last = pts[pts.len() - 1];
+    assert!(
+        (last[0]).abs() <= 0.126
+            && (last[1] - 2.0).abs() < 1e-3
+            && (last[2] - (run + 2.0)).abs() <= 0.126,
+        "it ends on the deck: {pts:?}"
+    );
+    assert!(answer["length_m"].as_f64().unwrap() < run + 6.5, "{answer}");
+    // The same question for an agent of 15 degrees: the ramp is a block to it.
+    let steep = s
+        .run(
+            "nav.path",
+            &json!({"from": [2.5, -2.5], "to": [0, 2, run + 2.0], "agent": {"max_slope_deg": 15}}),
+        )
+        .unwrap();
+    assert_eq!(steep["ok"], false, "{steep}");
+    assert!(
+        steep["reason"].as_str().unwrap().contains("not connected"),
+        "{steep}"
+    );
+    // At the ramp's own 20 degrees it is a way: the limit itself is within.
+    let limit = s
+        .run(
+            "nav.path",
+            &json!({"from": [2.5, -2.5], "to": [0, 2, run + 2.0], "agent": {"max_slope_deg": 20}}),
+        )
+        .unwrap();
+    assert_eq!(limit["ok"], true, "{limit}");
+    // A ramp of 60 degrees, over the default 45: still a block, and no way onto the deck.
+    let mut s = flat(64.0);
+    let run = common::add_dock(&mut s, 60.0, [0.0; 3]);
+    let answer = s
+        .run(
+            "nav.path",
+            &json!({"from": [2.5, -2.5], "to": [0, 2, run + 2.0]}),
+        )
+        .unwrap();
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(
+        answer["reason"].as_str().unwrap().contains("not connected"),
+        "{answer}"
+    );
+    // The ground before the ramp and the deck itself are walkable: only the ramp is not.
+    let answer = s
+        .run("nav.path", &json!({"from": [2.5, -2.5], "to": [0, -1]}))
+        .unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    let answer = s
+        .run(
+            "nav.path",
+            &json!({"from": [-2, 2, run + 2.0], "to": [2, 2, run + 2.0]}),
+        )
+        .unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
 }
 
 /// A large generated world: noise terrain of 2 km at 4 m, and blocks of houses.

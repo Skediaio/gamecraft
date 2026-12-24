@@ -22,6 +22,7 @@ use crate::map::{MapFrame, check_symbol_dimensions, quads_with_symbol_check};
 use crate::marks;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
+use crate::mound::{self, Mound};
 use crate::mounts::MountPose;
 use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
@@ -43,11 +44,13 @@ use crate::streaming_view::StreamView;
 use crate::terrain_surface::{self, LayerDetails, LayerImages};
 use crate::wheels::WheelPose;
 use crate::{
-    Camera, CameraView, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError,
-    WaterStats,
+    Build, BuildTimings, Camera, CameraView, FrameStats, FrameTimings, HlodStats, LevelCount,
+    ModelStats, Quality, RenderError, WaterStats,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{Picture, PictureRequest, PictureStats};
+use crate::{
+    PICTURE_MAX_HEIGHT, PICTURE_MAX_WIDTH, PICTURE_MIN_SIDE, Picture, PictureRequest, PictureStats,
+};
 use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::ViewLook;
 use gamecraft_project::locale::Translate;
@@ -66,10 +69,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use visioncraft_render as vc;
+use web_time::Instant;
 
 pub(crate) mod far_cache;
 mod ground;
+pub(crate) mod plant_files;
+pub(crate) mod prepare;
 mod stream_parts;
 use ground::GroundDrawn;
 use stream_parts::{RoadKey, StreamParts, cell_cost_of};
@@ -115,6 +122,32 @@ fn ground_color(layers: &[TerrainLayer]) -> [f32; 3] {
         None => GROUND_COLOR,
     }
 }
+/// The material of a heap of the soil `soil` of `world`: the colour and the roughness of the
+/// terrain layer the soil wears ([`World::soil_wearing`]), as the moved ground is painted
+/// where the soil lies; of the first layer for a soil that names none (`earth`: the ground
+/// wherever nothing else is painted); and the built-in earth's where no layer is painted.
+/// Flat: a layer's images are not shown on it, as a layer whose images could not be read is
+/// drawn in its colour.
+pub(crate) fn soil_material(world: &World, soil: &str) -> vc::Material {
+    let layers: Option<&Terrain> = world.terrain.as_ref();
+    let worn = layers
+        .and_then(|t| t.layer_index(world.soil_wearing(soil)?))
+        .or(layers.map(|_| 0));
+    let earth = LAYER_COLORS
+        .get(mesh::LAYER_EARTH)
+        .map_or([0.20, 0.15, 0.095], |&[r, g, b, _]| [r, g, b]);
+    let (color, roughness) = match layers.and_then(|t| worn.and_then(|i| t.layers.get(i))) {
+        Some(layer) => (layer.color.map(|c| c as f32), layer.roughness as f32),
+        None => (earth, 0.9),
+    };
+    let [r, g, b] = color;
+    vc::Material {
+        base_color: [r, g, b, 1.0],
+        roughness,
+        ..Default::default()
+    }
+}
+
 /// How much the shading of a painted layer varies (VisionCraft's `variation`).
 const LAYER_VARIATION: f32 = 0.5;
 /// How far sun shadows reach: twice the distance to the point looked at, within these
@@ -258,6 +291,18 @@ struct RutDrawn {
     dirty: bool,
 }
 
+/// The tracks the wheels compacted into the soil layer of the world ([`crate::tracks`]), as
+/// the last build or ground change drew them: made again wherever the ruts are, for the
+/// ground they lie on is the same change's.
+#[derive(Default)]
+struct TrackDrawn {
+    /// The item that draws the track, with its mesh and material; `None` while no sample of
+    /// the layer is compacted.
+    item: Option<(vc::ItemId, vc::MeshId, vc::MaterialId)>,
+    /// How many samples the item draws.
+    drawn: usize,
+}
+
 /// What the last sync added to the renderer, freed by the next rebuild.
 #[derive(Default)]
 struct Built {
@@ -270,6 +315,9 @@ struct Built {
     ponds: Vec<PondItem>,
     /// The character items, whose instances follow the characters without a rebuild.
     characters: Vec<CharacterGroup>,
+    /// The shape items, with what stands in their lists: the shapes the simulation moves are
+    /// placed again at every sync ([`WorldRenderer::move_shapes`]).
+    shapes: Vec<ShapeGroup>,
     /// The cable items, whose instances follow the entities the cables hang between without a
     /// rebuild ([`crate::cables`]).
     cables: Vec<CableItem>,
@@ -332,6 +380,9 @@ struct Built {
     /// (`WorldRenderer::rebuild_ground`); the items without one are not noted, for they do not
     /// follow the ground. Cleared with the items and the meshes ([`free`]).
     prisms: Vec<PrismGroup>,
+    /// The heaps of the loads of soil this build draws ([`Scene::loads`]): one on a body the
+    /// simulation moves is placed again at every sync ([`WorldRenderer::move_shapes`]).
+    loads: Vec<Heap>,
 }
 
 /// What one item of the prisms draws ([`Built::prisms`]): its mesh, and the entities merged
@@ -428,7 +479,7 @@ struct PlacedDecal {
 /// Places every decal's quad of `built` off its surface by what the depth buffer resolves at
 /// the camera's distance from its farthest corner ([`decals::lift_m`]); a group whose lift is
 /// as it was hands the renderer nothing.
-fn place_decals_of(r: &mut vc::Renderer, built: &mut Built, eye: DVec3) {
+fn place_decals_of(lists: &mut Lists<'_>, built: &mut Built, eye: DVec3) {
     for group in &mut built.decals {
         let mut instances = Vec::with_capacity(group.placed.len());
         for p in &group.placed {
@@ -438,7 +489,7 @@ fn place_decals_of(r: &mut vc::Renderer, built: &mut Built, eye: DVec3) {
             }
         }
         if instances != group.instances {
-            r.set_instances(group.item, &instances);
+            lists.set_instances(group.item, &instances);
             group.instances = instances;
         }
     }
@@ -462,11 +513,65 @@ fn cable_only(e: &Entity) -> bool {
         && e.water().is_none()
 }
 
+/// The entities the simulation moves: every entity with a `body`, and what hangs on them (a
+/// child of one, and a child of that, up to [`MOVED_DEPTH_MAX`] links). The simulation writes
+/// where a body stands at every tick it moves, and what hangs on it stands with it, so what
+/// they draw in their own place follows them between builds ([`rolls`]).
+pub(crate) fn moved_by_the_simulation(world: &World) -> BTreeSet<EntityId> {
+    let bodies: BTreeSet<EntityId> = world
+        .entities()
+        .filter(|e| e.body().is_some())
+        .map(|e| e.id)
+        .collect();
+    let mut moved = bodies.clone();
+    for e in world.entities() {
+        if moved.contains(&e.id) {
+            continue;
+        }
+        let mut at = e.parent;
+        // The world lets a chain be at most `MAX_HIERARCHY_DEPTH` links long; one more is
+        // looked at, so a chain the world would refuse is cut, as every hierarchy the
+        // renderer walks is bounded.
+        for _ in 0..=gamecraft_world::limits::MAX_HIERARCHY_DEPTH {
+            let Some(id) = at else { break };
+            if bodies.contains(&id) {
+                moved.insert(e.id);
+                break;
+            }
+            at = world.entity(id).and_then(|p| p.parent);
+        }
+    }
+    moved
+}
+
+/// Whether `e` is moved by the simulation ([`moved_by_the_simulation`]) and draws nothing in
+/// its own place but a shape with a unit mesh (a box, a sphere or a cylinder): the item's
+/// instance follows it between builds ([`WorldRenderer::move_shapes`]), so where it stands is
+/// not of the scene's key and it takes no part in a cell's far level ([`HlodPlan::of`]), as a
+/// character does not. Anything else it draws (a model, a prism, a plant, a decal) is built
+/// where it stood, so it is built again when it moves, as before.
+pub(crate) fn rolls(e: &Entity, moved: &BTreeSet<EntityId>) -> bool {
+    moved.contains(&e.id)
+        && e.visible_shape()
+            .is_some_and(|s| s.kind != ShapeKind::Prism)
+        && e.character().is_none()
+        && e.model().is_none()
+        && e.standing_plant().is_none()
+        && e.road().is_none()
+        && e.water().is_none()
+        && e.cable().is_none()
+        && e.decal().is_none()
+        && e.visible_glow().is_none()
+        && e.sprite().is_none()
+        && e.tile_map().is_none()
+}
+
 /// Whether a change of `e` moves what it draws without a build: it walks, it is only a picture
-/// ([`pictures_only`]) or only a cable ([`cable_only`]). While cells are streamed a change of
-/// the world that is all of these leaves the parts of the scene as they are.
-fn moves_without_rebuild(e: &Entity) -> bool {
-    walks(e) || pictures_only(e) || cable_only(e)
+/// ([`pictures_only`]), it is only a cable ([`cable_only`]) or it rolls ([`rolls`]). While
+/// cells are streamed a change of the world that is all of these leaves the parts of the
+/// scene as they are.
+fn moves_without_rebuild(e: &Entity, moved: &BTreeSet<EntityId>) -> bool {
+    walks(e) || pictures_only(e) || cable_only(e) || rolls(e, moved)
 }
 
 /// An image uploaded for decals, kept from one rebuild to the next.
@@ -1319,9 +1424,11 @@ impl HlodPlan {
         let mut cells: BTreeMap<Cell, CellWork> = BTreeMap::new();
         let mut ends: IdMap<f64> = IdMap::default();
         let mut pending: IdMap<Vec<(FarMount, f64, usize)>> = IdMap::default();
+        let moved = moved_by_the_simulation(world);
         for e in world.entities() {
-            // Characters move: their items follow them; they take no part.
-            if e.character().is_some() {
+            // Characters and the bodies the simulation moves: their items follow them; they
+            // take no part.
+            if e.character().is_some() || rolls(e, &moved) {
                 continue;
             }
             // A prism on the terrain has its walls down to the ground under its corners: what
@@ -2314,7 +2421,7 @@ fn ends_of(row: &ModelItem) -> Vec<f32> {
 /// was given; a list whose palettes do not match its instances (a wearer not posed this
 /// frame) goes whole to the finest level, as before.
 fn send_at_level(
-    renderer: &mut vc::Renderer,
+    lists: &mut Lists<'_>,
     item: vc::ItemId,
     (level, levels): (usize, &[usize]),
     instances: &[Mat4],
@@ -2330,11 +2437,11 @@ fn send_at_level(
             return Ok((0, None));
         }
         if resend {
-            return renderer
+            return lists
                 .set_skinned_instances(item, instances, &as_slices(given))
                 .map(|_| (given.len(), Some(vc::Renderer::instance_order(instances))));
         }
-        return send_palettes(renderer, item, order, &as_slices(given)).map(|n| (n, None));
+        return send_palettes(lists.renderer, item, order, &as_slices(given)).map(|n| (n, None));
     }
     let mine: Vec<&[Mat4]> = places
         .iter()
@@ -2345,11 +2452,11 @@ fn send_at_level(
             .iter()
             .filter_map(|&i| instances.get(i).copied())
             .collect();
-        renderer
+        lists
             .set_skinned_instances(item, &at, &mine)
             .map(|_| (mine.len(), Some(vc::Renderer::instance_order(&at))))
     } else {
-        send_palettes(renderer, item, order, &mine).map(|n| (n, None))
+        send_palettes(lists.renderer, item, order, &mine).map(|n| (n, None))
     }
 }
 
@@ -2558,6 +2665,10 @@ struct DrawnEntity {
     /// Its `tilemap` without the content of its tiles ([`sheets::head`]): a changed tile
     /// costs its chunk alone, not a rebuild.
     tilemap: Option<TileMap>,
+    /// The soil it carries, as it is heaped ([`mound::carried`]): the volume's bits and the
+    /// soil. A load that comes, goes or changes is a rebuild: its mound is made again
+    /// ([`Scene::loads`]).
+    load: Option<(u64, String)>,
 }
 
 /// What the picture takes from a slot of a `weapons` component: its model and the sockets of
@@ -2567,6 +2678,11 @@ struct DrawnSlot {
     model: Option<String>,
     held_socket: Option<String>,
     stowed_socket: Option<String>,
+}
+
+/// The load of `e` as its heap takes it ([`mound::carried`]): the volume's bits and the soil.
+fn drawn_load(e: &Entity) -> Option<(u64, String)> {
+    mound::carried(e).map(|load| (load.volume_m3.to_bits(), load.soil.clone()))
 }
 
 /// The slots of `e`'s `weapons` as the picture takes them ([`DrawnSlot`]); empty without a
@@ -2664,6 +2780,7 @@ impl DrawnEntity {
             glow: e.visible_glow().cloned(),
             sprite: e.sprite().cloned(),
             tilemap: e.tile_map().map(sheets::head),
+            load: drawn_load(e),
         })
     }
 
@@ -2693,6 +2810,7 @@ impl DrawnEntity {
                 (None, None) => true,
                 _ => false,
             }
+            && self.load == drawn_load(e)
             && (walks || self.pose == Some((e.position, e.orientation())))
     }
 }
@@ -2741,12 +2859,31 @@ impl FieldShape {
 
 impl GeometryKey {
     fn of(world: &World, heights: Option<&HeightField>, assets: u64) -> GeometryKey {
+        GeometryKey::of_shape(world, heights.map(FieldShape::of), assets)
+    }
+
+    /// [`Self::of`] with the height field's grid as it was stood for it.
+    fn of_shape(world: &World, heights: Option<FieldShape>, assets: u64) -> GeometryKey {
         GeometryKey {
             terrain: world.terrain.clone(),
-            heights: heights.map(FieldShape::of),
+            heights,
             soil: world.soil.clone(),
             soils: world.soils.clone(),
-            entities: world.entities().filter_map(DrawnEntity::of).collect(),
+            entities: {
+                // Where a body the simulation moves stands is not of the key: its instances
+                // follow it ([`GeometryKey::matches_changed`], [`WorldRenderer::move_shapes`]).
+                let moved = moved_by_the_simulation(world);
+                world
+                    .entities()
+                    .filter_map(|e| {
+                        let mut drawn = DrawnEntity::of(e)?;
+                        if rolls(e, &moved) {
+                            drawn.pose = None;
+                        }
+                        Some(drawn)
+                    })
+                    .collect()
+            },
             sheets: world.sheets.clone(),
             assets,
         }
@@ -2922,6 +3059,8 @@ pub struct WorldRenderer {
     held_view: Option<HeldViewFrame>,
     /// What the HUD shows, drawn over the world and the held view ([`WorldRenderer::set_hud`]).
     hud: Option<crate::hud::HudFrame>,
+    /// The loading screen, drawn over everything while loading ([`WorldRenderer::set_loading`]).
+    loading: Option<crate::loading::LoadingFrame>,
     /// The inventory screen, drawn over everything in the HUD's place while it is open
     /// ([`WorldRenderer::set_inventory`]).
     inventory: Option<crate::inventory::InventoryFrame>,
@@ -2988,6 +3127,11 @@ pub struct WorldRenderer {
     /// ([`WorldRenderer::rebuild_ground`]): the partial builds, apart from
     /// [`WorldRenderer::rebuild_count`].
     ground_rebuilds: u64,
+    /// How many instance lists were given to the renderer whole since it was made
+    /// ([`give_instances`], [`WorldRenderer::instance_lists`]): each is a scene change
+    /// to it, so a count for tests and measurements (AGENTS.md rule 18). Shared with the
+    /// methods that borrow the renderer and the scene apart.
+    instance_lists: Arc<AtomicU64>,
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
     environment: Option<(Environment, bool)>,
     /// The lights handed to the renderer at the last sync.
@@ -3076,6 +3220,9 @@ pub struct WorldRenderer {
     /// The ruts the wheels of the run left in soft ground, as the host last handed them
     /// ([`WorldRenderer::set_ruts`]) and as they are drawn.
     ruts: RutDrawn,
+    /// The tracks the wheels compacted into the soil layer of the world, as the last build or
+    /// ground change drew them ([`crate::tracks`]).
+    tracks: TrackDrawn,
     /// The water on the ground of the run ([`WorldRenderer::set_runoff`]).
     runoff: RunoffDrawn,
     /// The height field of the last build when the host gave none (the renderer built the
@@ -3140,6 +3287,10 @@ pub struct WorldRenderer {
     /// The world of the last sync (a copy shares its entities): the next sync looks only at
     /// the entities that differ from it. `None` before the first sync.
     last_world: Option<World>,
+    /// The world the last sync or the last [`Self::foretell`] was told of, and its height
+    /// field's grid: what a foretelling compares the next world with.
+    foretold: Option<World>,
+    foretold_shape: Option<FieldShape>,
     /// The lights of the world by entity, kept between syncs and updated for the entities
     /// that changed; `None` until a sync walked the world once.
     light_spots: Option<BTreeMap<EntityId, light::Spot>>,
@@ -3243,6 +3394,8 @@ pub struct WorldRenderer {
     /// The cooked far levels of the open project ([`far_cache`]): the host's folder when it
     /// has one, and what became of the levels.
     far_cache: far_cache::FarCache,
+    /// The plants made ahead of a build, and what became of their files ([`plant_files`]).
+    plant_files: plant_files::PlantFiles,
     /// [`WorldRenderer::provide_asset`] calls so far.
     assets_revision: u64,
     /// The models uploaded, by asset path, kept from one rebuild to the next; or why one
@@ -3276,6 +3429,13 @@ pub struct WorldRenderer {
     /// The counts of the last live frame, kept here: the renderer's own statistics are also
     /// written by a picture, which is drawn through the same frame path.
     live_stats: Option<FrameStats>,
+    /// What the last sync and the last live frame took, in parts
+    /// ([`WorldRenderer::last_timings`]).
+    timings: FrameTimings,
+    /// Where the time of the last whole build went ([`Self::last_build_timings`]).
+    build_timings: BuildTimings,
+    /// A whole build being prepared in slices ([`prepare`]): the plants still to make.
+    preparation: Option<prepare::Preparation>,
     /// The materials of plain colours (a shape's, near or far; a character's body; the
     /// stand-in of a model that cannot be drawn), by the colour's bits: one per colour for
     /// the whole world, made the first time a build asks for it and kept while anything shows
@@ -3671,7 +3831,24 @@ type CpuMesh = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>);
 
 /// The shape groups of a build, by (kind, colour, the take-over distance of the cell): the
 /// instances and how far the item draws.
-type ShapeGroups = BTreeMap<(u8, [u32; 3], u64), (ShapeKind, Vec<Mat4>, f64)>;
+type ShapeGroups = BTreeMap<(u8, [u32; 3], u64), (ShapeKind, Vec<Mat4>, Vec<EntityId>, f64)>;
+
+/// One shape item: the entity of each of its instances, in the list's order, and the list as
+/// last handed to the renderer ([`WorldRenderer::move_shapes`]).
+struct ShapeGroup {
+    item: vc::ItemId,
+    ids: Vec<EntityId>,
+    instances: Vec<Mat4>,
+}
+
+/// The heap a load of soil draws as, one item: its carrier, and where it was last placed.
+struct Heap {
+    item: vc::ItemId,
+    mesh: vc::MeshId,
+    material: vc::MaterialId,
+    carrier: EntityId,
+    at: Mat4,
+}
 
 /// One part of a model's coarsest level on the CPU, to merge into the far level of a cell.
 #[derive(Clone, Debug)]
@@ -3850,15 +4027,39 @@ impl WorldRenderer {
             MarkItems { hole, scuff, dust }
         });
         // A muzzle flash's glowing quad: one in the model's own XY plane, turned to the camera
-        // by its instance; it casts no shadow.
-        let flash_quad = upload_mesh(&mut renderer, &flash_quad_mesh())
+        // by its instance; it casts no shadow. It shows the flash's image
+        // ([`playback::flash_image`]: a hot core and tongues of flame, its corners clear),
+        // blended over what is behind it; without the image, the plain glowing quad.
+        let flash_image = renderer
+            .add_texture(&vc::TextureDesc {
+                width: playback::FLASH_IMAGE_PX,
+                height: playback::FLASH_IMAGE_PX,
+                rgba8: &playback::flash_image(),
+                color_space: vc::ColorSpace::Srgb,
+                repeat: false,
+            })
+            .ok();
+        let flash_quad = upload_mesh(&mut renderer, &mesh::decal_quad())
             .ok()
             .map(|mesh| {
-                let material = renderer.add_material(&vc::Material {
-                    emissive: playback::FLASH_COLOR,
-                    emissive_strength: FLASH_EMISSIVE_STRENGTH,
-                    double_sided: true,
-                    ..Default::default()
+                let material = renderer.add_material(&match flash_image {
+                    Some(image) => vc::Material {
+                        base_color: [0.0, 0.0, 0.0, 1.0],
+                        base_color_map: Some(image),
+                        emissive: playback::FLASH_COLOR,
+                        emissive_strength: FLASH_SPRITE_EMISSIVE_STRENGTH,
+                        emissive_map: Some(image),
+                        projection: vc::Projection::Uv,
+                        alpha_mode: vc::AlphaMode::Blend,
+                        double_sided: true,
+                        ..Default::default()
+                    },
+                    None => vc::Material {
+                        emissive: playback::FLASH_COLOR,
+                        emissive_strength: FLASH_EMISSIVE_STRENGTH,
+                        double_sided: true,
+                        ..Default::default()
+                    },
                 });
                 let item = renderer.add_lod_item(&[(mesh, material, f32::INFINITY)], &[]);
                 renderer.set_item_shadow_cascades(item, u8::MAX);
@@ -3876,6 +4077,7 @@ impl WorldRenderer {
             map_symbol_headers: BTreeMap::new(),
             held_view: None,
             hud: None,
+            loading: None,
             ui: crate::ui::Ui::new(),
             inventory: None,
             menu: None,
@@ -3916,6 +4118,7 @@ impl WorldRenderer {
             wheels: BTreeMap::new(),
             mounts: BTreeMap::new(),
             ruts: RutDrawn::default(),
+            tracks: TrackDrawn::default(),
             runoff: RunoffDrawn::default(),
             own_field: None,
             terrain_material,
@@ -3951,6 +4154,8 @@ impl WorldRenderer {
             stream_budgeted: false,
             synced: None,
             last_world: None,
+            foretold: None,
+            foretold_shape: None,
             light_spots: None,
             lamps: BTreeMap::new(),
             lamp_look: None,
@@ -3984,6 +4189,9 @@ impl WorldRenderer {
             last_time_s: None,
             moon: None,
             adapted: None,
+            timings: FrameTimings::default(),
+            build_timings: BuildTimings::default(),
+            preparation: None,
             asset_files: BTreeMap::new(),
             fonts: None,
             fonts_installed: None,
@@ -3991,6 +4199,7 @@ impl WorldRenderer {
             font_problems: Vec::new(),
             font_notes: Vec::new(),
             far_cache: far_cache::FarCache::new(),
+            plant_files: plant_files::PlantFiles::default(),
             assets_revision: 0,
             models: BTreeMap::new(),
             surfaces: BTreeMap::new(),
@@ -4007,6 +4216,7 @@ impl WorldRenderer {
             stream_parts: None,
             plant_meshes: PlantMeshes::default(),
             uploads: UploadCounts::default(),
+            instance_lists: Arc::new(AtomicU64::new(0)),
             ground_rebuilds: 0,
             ground_drawn: GroundDrawn::default(),
             hlod_builds: 0,
@@ -4045,6 +4255,7 @@ impl WorldRenderer {
     /// and a cable follows the entities its ends hang on the same way.
     pub fn sync(&mut self, world: &World, heights: Option<&HeightField>) -> Vec<String> {
         let _timer = picture_log::scope("sync", None);
+        let sync_clock = Instant::now();
         // An item in a slot has no place in the world: it is not drawn. The scene is made of
         // the world without them (borrowed as it is when no item sits in a slot), with the
         // item a character holds mounted on its hand ([`crate::held_item`]).
@@ -4075,7 +4286,99 @@ impl WorldRenderer {
             false,
         );
         self.last_world = Some(mounted.clone());
+        // A foretelling after this sync compares the next world with this one.
+        self.foretold = Some(mounted.clone());
+        self.foretold_shape = heights.map(FieldShape::of);
+        self.timings.sync_ms = elapsed_ms(sync_clock);
         problems
+    }
+
+    /// What the next [`Self::sync`] of `world` with `heights` would build, and the entities
+    /// whose change makes it the scene whole: the sync's own looking over
+    /// ([`Self::sync_with`]) for a scene drawn from one build (no cells streamed), without
+    /// building. The world is kept for the next foretelling as the sync keeps it for the next
+    /// sync, and a sync keeps it too, so the two stay level. Without a height field a change
+    /// of the moved ground is said a scene build (the sync would build the ground here to
+    /// find the chunks). For a measurement that counts a playthrough's builds without paying
+    /// for them (AGENTS.md rule 18).
+    pub fn foretell(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+    ) -> (Build, Vec<EntityId>) {
+        let mounted = crate::held_item::mounted(world, world.without_stowed());
+        let mut culprits = Vec::new();
+        let build = match self.foretold.as_ref() {
+            None => Build::Scene,
+            Some(before) => {
+                let key = GeometryKey::of_shape(before, self.foretold_shape, self.assets_revision);
+                let changed = mounted.changed_entities_since(before);
+                let unchanged = match changed.as_deref() {
+                    Some(list) => {
+                        key.matches_changed(&mounted, heights, self.assets_revision, list)
+                    }
+                    None => key.matches(&mounted, heights, self.assets_revision),
+                };
+                if unchanged {
+                    Build::Nothing
+                } else {
+                    // As the sync decides it ([`Self::ground_change`]): the chunks of the
+                    // moved ground, else the scene whole.
+                    let moved = moved_by_the_simulation(&mounted);
+                    culprits = changed
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .copied()
+                        .filter(|&id| {
+                            Self::standing_changed_of(&mounted, Some(before), &moved, &[id])
+                        })
+                        .collect();
+                    match self.ground_change(
+                        &mounted,
+                        Some(before),
+                        heights,
+                        false,
+                        changed.as_deref(),
+                    ) {
+                        Some(_) => {
+                            culprits.clear();
+                            Build::Ground
+                        }
+                        None => Build::Scene,
+                    }
+                }
+            }
+        };
+        self.foretold = Some(mounted.into_owned());
+        self.foretold_shape = heights.map(FieldShape::of);
+        (build, culprits)
+    }
+
+    /// How many plants were generated since the renderer was made: a count for tests (a
+    /// build after a change of what stands generates none again). The middle level, which
+    /// the plants' own items draw; one read from the host's files is not generated.
+    pub fn plants_generated(&self) -> u64 {
+        self.plant_meshes.generated()
+    }
+
+    /// How many plants were generated at their farthest level, which the far levels of
+    /// cells merge, since the renderer was made: a count for tests and measurements. One
+    /// read from the host's files is not generated.
+    pub fn far_plants_generated(&self) -> u64 {
+        self.coarsest.generated()
+    }
+
+    /// What became of the plants made ahead of the builds since the host named its folder
+    /// ([`WorldRenderer::set_far_level_cache`]): read from their files, generated, kept.
+    pub fn plant_cache_stats(&self) -> plant_files::PlantCacheStats {
+        self.plant_files.stats
+    }
+
+    /// Where the time of the last whole build of the scene went ([`BuildTimings`]): for a
+    /// measurement. Zeros before any.
+    pub fn last_build_timings(&self) -> BuildTimings {
+        self.build_timings
     }
 
     /// The resident cells' view of the mounted world `source` ([`WorldRenderer::sync`],
@@ -4241,6 +4544,10 @@ impl WorldRenderer {
                 || standing
                     .as_deref()
                     .is_none_or(|list| Self::standing_changed(source, before, list));
+            // What the build took, apart from the looking over that found it due.
+            let build_clock = Instant::now();
+            self.timings.build_ms = 0.0;
+            self.timings.plants_ms = 0.0;
             // A change of the moved ground alone redraws the chunks it touched, where they
             // stand (`renderer/ground.rs`); any other change builds the scene as before.
             let ground = scene_inputs
@@ -4268,6 +4575,10 @@ impl WorldRenderer {
                     false
                 }
             };
+            if partial && let (Some(before), Some(changed)) = (before, standing.as_deref()) {
+                self.reheap(world, before, changed);
+            }
+            self.timings.build_ms = elapsed_ms(build_clock);
             if partial {
                 self.ground_rebuilds += 1;
             } else {
@@ -4282,6 +4593,7 @@ impl WorldRenderer {
             // The tiles a command changed: the heads were the same, so nothing was rebuilt.
             self.refresh_tiles(world, changed);
         }
+        self.move_shapes(source);
         self.move_decals(world);
         self.move_glows(world);
         self.move_sprites(world);
@@ -4322,6 +4634,9 @@ impl WorldRenderer {
     /// next [`WorldRenderer::sync`] looks at everything again and rebuilds the scene.
     pub fn release_world(&mut self) {
         self.last_world = None;
+        self.preparation = None;
+        self.foretold = None;
+        self.foretold_shape = None;
         self.light_spots = None;
         self.lamps.clear();
         self.lamp_look = None;
@@ -4361,9 +4676,13 @@ impl WorldRenderer {
         ) {
             after.remember(before);
         }
-        // Where the camera looks is the camera's, not the settings'.
+        // Where the camera looks is the camera's, not the settings', and where the lowest
+        // ground lies is the scene's.
         if let Some(look) = self.streaming.as_ref().and_then(Streamer::looking) {
             let _ = streamer.look(Some(look));
+        }
+        if streamer.ground(self.lowest_ground()).is_err() {
+            let _ = streamer.ground(None);
         }
         if let Some(point) = point {
             streamer.update(point, None);
@@ -4439,6 +4758,15 @@ impl WorldRenderer {
             .map_or(bytes, |apron| bytes.saturating_add(apron.bytes))
     }
 
+    /// The height of the lowest ground of the last build, metres: the bottom of the scene's
+    /// box, which holds the terrain's lowest sample and every entity's base; `None` before
+    /// any. What the streamer takes the footprint of a camera that looks steeply down against
+    /// ([`Streamer::ground`]).
+    fn lowest_ground(&self) -> Option<f64> {
+        self.scene
+            .and_then(|(lo, _)| lo.y.is_finite().then_some(lo.y))
+    }
+
     /// Whether the scene is not the resident cells' as the streamer has them now: streaming
     /// is on and no view was made for its cells and the followed and the hidden character
     /// ([`Self::stream_view`]).
@@ -4469,10 +4797,17 @@ impl WorldRenderer {
         settled: bool,
         field: Option<&HeightField>,
     ) -> bool {
+        // The lowest ground of the last build, for the footprint of a camera that looks
+        // steeply down ([`Self::lowest_ground`]).
+        let ground = self.lowest_ground();
         if let Some(streamer) = self.streaming.as_mut() {
             // A look that is not whole is no look: the round alone.
             if streamer.look(look).is_err() {
                 let _ = streamer.look(None);
+            }
+            // The ground is finite whenever there is a scene; without one nothing is said.
+            if streamer.ground(ground).is_err() {
+                let _ = streamer.ground(None);
             }
             if settled {
                 if streamer.update(eye, None) {
@@ -4536,6 +4871,7 @@ impl WorldRenderer {
         problems.extend(self.water_problems.iter().cloned());
         problems.extend(self.cable_problems.iter().cloned());
         problems.extend(self.far_cache.notes());
+        problems.extend(self.plant_files.notes());
         problems.extend(self.font_problems.iter().cloned());
         problems.extend(self.font_notes.iter().cloned());
         problems.extend(self.particle_problems.iter().cloned());
@@ -4644,6 +4980,148 @@ impl WorldRenderer {
     /// and is a problem of the frames ([`WorldRenderer::held_view_problem`]).
     pub fn set_hud(&mut self, frame: Option<crate::hud::HudFrame>) {
         self.hud = frame;
+    }
+
+    /// The loading screen to draw over every live frame and picture from now on, or `None`
+    /// for none (`docs/design/hud.md`, *Loading screens*): its background, its widgets and,
+    /// when loading failed, the sentence and the Back button ([`crate::loading`]), over
+    /// everything else. A window draws it alone ([`WorldRenderer::draw_loading`]) while the
+    /// scene is prepared; a picture of it alone is [`WorldRenderer::loading_still`].
+    pub fn set_loading(&mut self, frame: Option<crate::loading::LoadingFrame>) {
+        self.loading = frame;
+    }
+
+    /// Draws the loading screen ([`WorldRenderer::set_loading`]) alone into `target` (a view in
+    /// its texture's own format): no world, no held view, nothing but the screen. Without a
+    /// loading screen set, the background is a plain dark one. Errors name what is wrong.
+    pub fn draw_loading(
+        &mut self,
+        target: &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), RenderError> {
+        let format = Blit::check_target(&self.device, target)?;
+        let (width, height) = self.size;
+        let built = self.loading_ui(width, height);
+        // The screen's own background covers the target; without a screen it is cleared.
+        if built.is_none() {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gamecraft loading clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            return Ok(());
+        }
+        if let Some((frame, problems)) = built {
+            self.ui_problems = problems;
+            self.ui
+                .paint(&self.device, &self.queue, encoder, target, format, frame)
+                .map_err(|why| RenderError::Failed(format!("the loading screen: {why}")))?;
+        }
+        Ok(())
+    }
+
+    /// A picture of the loading screen alone, `width` x `height` pixels: what
+    /// [`WorldRenderer::draw_loading`] draws, read back, for `view.render {loading}` and a
+    /// test. No world is synced or drawn. Native only.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn loading_still(&mut self, width: u32, height: u32) -> Result<Picture, RenderError> {
+        for (name, value, max) in [
+            ("width", width, PICTURE_MAX_WIDTH),
+            ("height", height, PICTURE_MAX_HEIGHT),
+        ] {
+            if !(PICTURE_MIN_SIDE..=max).contains(&value) {
+                return Err(RenderError::BadRequest(format!(
+                    "{name} {value} is outside {PICTURE_MIN_SIDE} to {max} pixels; use a value \
+                     in that range"
+                )));
+            }
+        }
+        let background = self
+            .loading
+            .as_ref()
+            .map_or([0.0, 0.0, 0.0, 1.0], |f| f.screen.background.color);
+        let byte = |c: f64| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let pixel = [
+            byte(background[0]),
+            byte(background[1]),
+            byte(background[2]),
+            255,
+        ];
+        let count = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| RenderError::BadRequest("the picture is too large".into()))?;
+        let mut rgba: Vec<u8> = Vec::with_capacity(count.saturating_mul(4));
+        for _ in 0..count {
+            rgba.extend_from_slice(&pixel);
+        }
+        let mut problems = Vec::new();
+        if let Some((frame, ui_problems)) = self.loading_ui(width, height) {
+            problems = ui_problems;
+            let mut built = Some(frame);
+            let mut paint_error: Option<String> = None;
+            let (device, queue) = (&self.device, &self.queue);
+            let ui = &mut self.ui;
+            let mut over = |encoder: &mut wgpu::CommandEncoder,
+                            view: &wgpu::TextureView,
+                            format: wgpu::TextureFormat| {
+                if let Some(frame) = built.take()
+                    && let Err(why) = ui.paint(device, queue, encoder, view, format, frame)
+                {
+                    paint_error = Some(why);
+                }
+            };
+            sprites::composite_still(
+                &sprites::Gpu {
+                    device: &self.device,
+                    queue: &self.queue,
+                    files: &self.asset_files,
+                },
+                &mut self.sprites,
+                &mut self.sprite_textures,
+                (width, height),
+                &mut rgba,
+                &[],
+                Some(&mut over),
+            )
+            .map_err(|e| RenderError::Failed(format!("the loading screen: {e}")))?;
+            if let Some(why) = paint_error {
+                return Err(RenderError::Failed(format!("the loading screen: {why}")));
+            }
+        }
+        Ok(Picture {
+            width,
+            height,
+            rgba,
+            stats: PictureStats::default(),
+            problems,
+        })
+    }
+
+    /// The loading screen built as a frame of interface for `width` x `height` pixels, with
+    /// the sentences of what it could not draw; `None` without a loading screen.
+    fn loading_ui(&mut self, width: u32, height: u32) -> Option<(crate::ui::UiFrame, Vec<String>)> {
+        let frame = self.loading.clone()?;
+        let theme = self.theme;
+        let found = self.ui_images(frame.images());
+        let mut problems = Vec::new();
+        let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
+            problems = crate::loading::paint(
+                painter,
+                &frame,
+                [width.max(1) as f32, height.max(1) as f32],
+                &mut |path| found.get(path).copied(),
+                &theme,
+            );
+        });
+        Some((built, problems))
     }
 
     /// The inventory screen to draw over every live frame and picture from now on, or `None`
@@ -4827,6 +5305,9 @@ impl WorldRenderer {
         width: u32,
         height: u32,
     ) -> Option<(crate::ui::UiFrame, Vec<String>)> {
+        if self.loading.is_some() {
+            return self.loading_ui(width, height);
+        }
         if self.map.is_some() {
             return None;
         }
@@ -5368,6 +5849,62 @@ impl WorldRenderer {
         self.ruts.items.len()
     }
 
+    /// How many compacted samples of the soil layer the item of the tracks draws
+    /// ([`crate::tracks`]).
+    pub fn track_samples_drawn(&self) -> usize {
+        self.tracks.drawn
+    }
+
+    /// How many items draw the tracks: one while a sample of the soil layer is compacted.
+    pub fn track_items(&self) -> usize {
+        usize::from(self.tracks.item.is_some())
+    }
+
+    /// Removes the item of the tracks, its mesh and its material: before a rebuild frees the
+    /// scene, and before the tracks are made again.
+    fn clear_tracks(&mut self) {
+        if let Some((item, mesh, material)) = self.tracks.item.take() {
+            self.renderer.remove_item(item);
+            self.renderer.remove_mesh(mesh);
+            self.renderer.remove_material(material);
+        }
+        self.tracks.drawn = 0;
+    }
+
+    /// Makes the item of the tracks over `field` from the soil layer of `world`, and nothing
+    /// else (`crate::tracks`): the samples a wheel compacted, each as a quad lying on the
+    /// ground. What stood goes first; without a height field nothing is drawn until a sync
+    /// brings one.
+    fn place_tracks(
+        &mut self,
+        world: &World,
+        field: Option<&HeightField>,
+        problems: &mut Vec<String>,
+    ) {
+        self.clear_tracks();
+        let Some(field) = field else {
+            return;
+        };
+        let empty = gamecraft_world::SoilLayer::default();
+        let layer = world.soil.as_ref().unwrap_or(&empty);
+        let Some((mesh, drawn)) = crate::tracks::mesh(layer, field) else {
+            return;
+        };
+        self.tracks.drawn = drawn;
+        match upload_mesh(&mut self.renderer, &mesh) {
+            Ok(id) => {
+                let material = self.renderer.add_material(&crate::tracks::material());
+                let item = self
+                    .renderer
+                    .add_lod_item(&[(id, material, f32::INFINITY)], &[Mat4::IDENTITY]);
+                self.tracks.item = Some((item, id, material));
+            }
+            Err(e) => problems.push(format!(
+                "The track the wheels compacted could not be uploaded, so it is not drawn: {e}."
+            )),
+        }
+    }
+
     /// Removes the items of the ruts, their meshes and their materials: before a rebuild
     /// frees the scene, and before the ruts are made again.
     fn clear_ruts(&mut self) {
@@ -5477,7 +6014,7 @@ impl WorldRenderer {
         if let Some(item) = self.puffs
             && instances != self.puff_instances
         {
-            self.renderer.set_instances(item, &instances);
+            give_instances(&self.instance_lists, &mut self.renderer, item, &instances);
             self.puff_instances = instances;
         }
     }
@@ -5519,7 +6056,7 @@ impl WorldRenderer {
             .zip(dust)
         {
             if *now != new {
-                self.renderer.set_instances(*item, &new);
+                give_instances(&self.instance_lists, &mut self.renderer, *item, &new);
                 *now = new;
             }
         }
@@ -5570,11 +6107,16 @@ impl WorldRenderer {
             self.marks_followed += usize::from(drew.is_some() && mark.follows);
         }
         if holes != self.hole_instances {
-            self.renderer.set_instances(items.hole, &holes);
+            give_instances(&self.instance_lists, &mut self.renderer, items.hole, &holes);
             self.hole_instances = holes;
         }
         if scuffs != self.scuff_instances {
-            self.renderer.set_instances(items.scuff, &scuffs);
+            give_instances(
+                &self.instance_lists,
+                &mut self.renderer,
+                items.scuff,
+                &scuffs,
+            );
             self.scuff_instances = scuffs;
         }
     }
@@ -5856,8 +6398,13 @@ impl WorldRenderer {
     /// and kept otherwise. `None` (the default, and the browser) merges every level and keeps
     /// nothing. The asset files handed over so far are the assets a file is keyed by, and the
     /// counts of [`WorldRenderer::far_level_cache_stats`] start again.
+    ///
+    /// The plants of the world are kept in the same folder ([`plant_files`]): a file per
+    /// recipe and level, read instead of generated at the next open. The counts of
+    /// [`WorldRenderer::plant_cache_stats`] start again too.
     pub fn set_far_level_cache(&mut self, files: Option<Box<dyn far_cache::FarLevelFiles>>) {
         self.far_cache.attach(files, &self.asset_files);
+        self.plant_files.reset();
     }
 
     /// What became of the cooked far levels since the host named its folder.
@@ -6083,7 +6630,10 @@ impl WorldRenderer {
         let _timer = picture_log::scope("frame", Some(self.size));
         check_frame(camera_view, time_s)?;
         let format = Blit::check_target(&self.device, target)?;
+        let pose_clock = Instant::now();
         let (view, proj, eye) = self.step_view(camera_view, time_s)?;
+        let pose_ms = elapsed_ms(pose_clock);
+        let encode_clock = Instant::now();
         self.renderer.set_camera(view, proj, eye);
         let sights = if self.crosshair {
             effects::crosshair_segments_view(camera_view, self.size.1)
@@ -6103,7 +6653,10 @@ impl WorldRenderer {
         self.live_stats = Some(FrameStats {
             instances: u64::from(stats.instances),
             forward_triangles: forward_triangles(&stats),
+            triangles: stats.triangles,
         });
+        self.timings.pose_ms = pose_ms;
+        self.timings.encode_ms = elapsed_ms(encode_clock);
         Ok(())
     }
 
@@ -6123,7 +6676,11 @@ impl WorldRenderer {
         time_s: f64,
     ) -> Result<(), RenderError> {
         let _timer = picture_log::scope("advance", Some(self.size));
-        self.step_view(camera_view, time_s).map(|_| ())
+        let pose_clock = Instant::now();
+        let posed = self.step_view(camera_view, time_s).map(|_| ());
+        self.timings.pose_ms = elapsed_ms(pose_clock);
+        self.timings.encode_ms = 0.0;
+        posed
     }
 
     /// What a live frame does before it draws: poses the scene at `time_s` from
@@ -6322,17 +6879,83 @@ impl WorldRenderer {
             built: Built { hlod, horizon, .. },
             ..
         } = self;
+        let mut lists = Lists {
+            count: &self.instance_lists,
+            renderer,
+        };
         for block in horizon.values_mut() {
             // One that waits for its meshes yet shows nothing: its cells' draw on.
             let shown = block.level == Some(1) && block.pending.is_none();
-            set_far_shown(renderer, block, shown);
+            set_far_shown(&mut lists, block, shown);
         }
         for cell in hlod.values_mut() {
             let taken_over = horizon
                 .get(&cell.key.0.block())
                 .is_some_and(|block| block.shown);
             let shown = cell.level == Some(1) && !taken_over;
-            set_far_shown(renderer, cell, shown);
+            set_far_shown(&mut lists, cell, shown);
+        }
+    }
+
+    /// Moves the shapes the simulation moves to where they stand now ([`rolls`]): the list of
+    /// each item that holds one is made again, in its order, and nothing else of it changes.
+    /// A list that did not change is not given again. As a character's body follows it
+    /// between syncs ([`Self::move_characters`]), so a vehicle's, a crate's or a part on a
+    /// joint's follows the body it is: the scene is not built for where they stand. The heap
+    /// of a load such a body carries goes with it.
+    fn move_shapes(&mut self, world: &World) {
+        if self.built.shapes.iter().all(|group| group.ids.is_empty()) {
+            return;
+        }
+        let moved = moved_by_the_simulation(world);
+        if moved.is_empty() {
+            return;
+        }
+        let Self {
+            renderer,
+            built,
+            instance_lists,
+            ..
+        } = self;
+        for group in &mut built.shapes {
+            let ShapeGroup {
+                item,
+                ids,
+                instances,
+            } = group;
+            let mut changed = false;
+            for (at, id) in ids.iter().enumerate() {
+                if !moved.contains(id) {
+                    continue;
+                }
+                let Some(e) = world.entity(*id) else { continue };
+                let Some(shape) = e.visible_shape() else {
+                    continue;
+                };
+                let now = placement_of(e, shape_size(e, shape));
+                if let Some(at) = instances.get_mut(at)
+                    && *at != now
+                {
+                    *at = now;
+                    changed = true;
+                }
+            }
+            if changed {
+                give_instances(instance_lists, renderer, *item, instances);
+            }
+        }
+        for heap in &mut built.loads {
+            if !moved.contains(&heap.carrier) {
+                continue;
+            }
+            let Some(e) = world.entity(heap.carrier) else {
+                continue;
+            };
+            let now = placement_of(e, [1.0; 3]);
+            if heap.at != now {
+                heap.at = now;
+                give_instances(instance_lists, renderer, heap.item, &[now]);
+            }
         }
     }
 
@@ -6421,7 +7044,12 @@ impl WorldRenderer {
                     // A skinned item's instances go with their palettes, when the frame poses
                     // it ([`WorldRenderer::skin`]).
                     if item.skin.is_none() {
-                        self.renderer.set_instances(item.item, &instances);
+                        give_instances(
+                            &self.instance_lists,
+                            &mut self.renderer,
+                            item.item,
+                            &instances,
+                        );
                     }
                     self.posed.retain(|(moved, _, _)| *moved != item.item);
                 }
@@ -6797,6 +7425,7 @@ impl WorldRenderer {
         // at the eye, a rigid item worn on its bones there too.
         let own_out = self.scope.as_ref().is_some_and(|scope| scope.magnified);
         let out_of_view = own_out.then(|| crate::scope::left_out(view_eye.as_vec3()));
+        let count = self.instance_lists.clone();
         let Self {
             renderer,
             built,
@@ -7323,7 +7952,10 @@ impl WorldRenderer {
                     continue;
                 };
                 match send_at_level(
-                    renderer,
+                    &mut Lists {
+                        count: &count,
+                        renderer: &mut *renderer,
+                    },
                     item.item,
                     (skin.level, &group.skin_levels),
                     &group.instances,
@@ -7485,7 +8117,10 @@ impl WorldRenderer {
                     let given = item.skin.and_then(|s| per_skin.get(&s.skin));
                     let outcome = match (item.skin, given) {
                         (Some(s), Some(given)) => send_at_level(
-                            renderer,
+                            &mut Lists {
+                                count: &count,
+                                renderer: &mut *renderer,
+                            },
                             item.item,
                             (s.level, &group.skin_levels),
                             &group.instances,
@@ -7494,7 +8129,11 @@ impl WorldRenderer {
                             group.resend || moved,
                         ),
                         (None, _) if group.resend => {
-                            renderer.set_instances(item.item, &group.instances);
+                            Lists {
+                                count: &count,
+                                renderer: &mut *renderer,
+                            }
+                            .set_instances(item.item, &group.instances);
                             Ok((0, None))
                         }
                         _ => Ok((0, None)),
@@ -8173,6 +8812,7 @@ impl WorldRenderer {
         let Some(world) = self.last_world.take() else {
             return;
         };
+        let count = self.instance_lists.clone();
         let Self {
             renderer,
             built,
@@ -8186,6 +8826,9 @@ impl WorldRenderer {
         let mut cylinders: Vec<Mat4> = Vec::new();
         let mut groups: BTreeMap<(String, String), Vec<Mat4>> = BTreeMap::new();
         let mut left_out: Vec<(EntityId, Vec<String>)> = Vec::new();
+        // Per vehicle with a drawn mount: its frame in the world and the turn of each mount node
+        // in its own frame, for the parts under such a node that its item does not draw.
+        let mut carried: BTreeMap<EntityId, (DMat4, Vec<(String, DMat4)>)> = BTreeMap::new();
         for vehicle in crate::wheels::vehicles_of(&world) {
             let Some(e) = world.entity(vehicle.entity) else {
                 continue;
@@ -8268,6 +8911,7 @@ impl WorldRenderer {
                 continue;
             };
             let mut hidden = Vec::new();
+            let mut turns = Vec::new();
             for (index, mount) in vehicle.mounts.iter().enumerate() {
                 let pose = mounts
                     .get(&vehicle.entity)
@@ -8306,14 +8950,18 @@ impl WorldRenderer {
                                 .as_mat4(),
                             );
                         hidden.push(node.to_owned());
+                        turns.push((node.to_owned(), turn));
                     }
                 }
             }
             if !hidden.is_empty() {
                 left_out.push((vehicle.entity, hidden));
+                carried.insert(vehicle.entity, (crate::wheels::entity_frame(e), turns));
             }
         }
-        // The wheels' nodes out of the entities' own rows.
+        // The wheels' nodes out of the entities' own rows. A part under a mount's node that
+        // the node's item does not draw (what the ring's node carries beside a level of its
+        // own: a shield, a pintle, the ring's drive) turns with the node instead, in the row.
         for (entity, nodes) in &left_out {
             for row in built.rows_of(
                 *entity,
@@ -8336,11 +8984,14 @@ impl WorldRenderer {
                     else {
                         continue;
                     };
-                    renderer.set_instance(
-                        item.item,
-                        index as usize,
-                        rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)),
-                    );
+                    let turned = carried.get(entity).and_then(|(frame, turns)| {
+                        carried_turn(m, mover, nodes, turns)
+                            .map(|turn| (*frame * turn * frame.inverse()).as_mat4() * rest)
+                    });
+                    let now = turned
+                        .filter(|t| t.is_finite())
+                        .unwrap_or_else(|| rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)));
+                    renderer.set_instance(item.item, index as usize, now);
                     posed.push((item.item, index, rest));
                 }
             }
@@ -8354,7 +9005,11 @@ impl WorldRenderer {
         if let Some(item) = &mut built.wheel_cylinders
             && item.instances != wanted
         {
-            renderer.set_instances(item.item, wanted);
+            Lists {
+                count: &count,
+                renderer: &mut *renderer,
+            }
+            .set_instances(item.item, wanted);
             item.instances = wanted.to_vec();
         }
         // The nodes' items: one per (asset, node), made at the build.
@@ -8363,7 +9018,11 @@ impl WorldRenderer {
                 .get(&(item.asset.clone(), item.node.clone()))
                 .map_or(&[][..], Vec::as_slice);
             if item.instances != now {
-                renderer.set_instances(item.item, now);
+                Lists {
+                    count: &count,
+                    renderer: &mut *renderer,
+                }
+                .set_instances(item.item, now);
                 item.instances = now.to_vec();
             }
         }
@@ -8662,7 +9321,7 @@ impl WorldRenderer {
         for item in &mut self.loose_items {
             let used = groups.contains_key(&(item.asset.clone(), item.node.clone()));
             if !used && !item.instances.is_empty() {
-                self.renderer.set_instances(item.item, &[]);
+                give_instances(&self.instance_lists, &mut self.renderer, item.item, &[]);
                 item.instances.clear();
             }
         }
@@ -8689,7 +9348,12 @@ impl WorldRenderer {
                 .map(|frame| (*frame * from_node).as_mat4())
                 .collect();
             if item.instances != instances {
-                self.renderer.set_instances(item.item, &instances);
+                give_instances(
+                    &self.instance_lists,
+                    &mut self.renderer,
+                    item.item,
+                    &instances,
+                );
                 item.instances = instances;
             }
         }
@@ -8876,7 +9540,7 @@ impl WorldRenderer {
             })
             .collect();
         if instances != self.flash_instances && instances.iter().all(|m| m.is_finite()) {
-            self.renderer.set_instances(item, &instances);
+            give_instances(&self.instance_lists, &mut self.renderer, item, &instances);
             self.flash_instances = instances;
         }
     }
@@ -8894,7 +9558,12 @@ impl WorldRenderer {
         for item in cables {
             let now = cables::now(&item.cables, world);
             if now.instances != item.instances {
-                self.renderer.set_instances(item.item, &now.instances);
+                give_instances(
+                    &self.instance_lists,
+                    &mut self.renderer,
+                    item.item,
+                    &now.instances,
+                );
                 item.instances = now.instances;
             }
             undrawn.extend(now.undrawn);
@@ -8933,10 +9602,24 @@ impl WorldRenderer {
     fn place_decals(&mut self, eye: DVec3) {
         // Every build's decals: the scene's own and each resident cell's part.
         let mut parts = self.stream_parts.take();
-        place_decals_of(&mut self.renderer, &mut self.built, eye);
+        place_decals_of(
+            &mut Lists {
+                count: &self.instance_lists,
+                renderer: &mut self.renderer,
+            },
+            &mut self.built,
+            eye,
+        );
         if let Some(parts) = parts.as_mut() {
             for part in parts.cells.values_mut() {
-                place_decals_of(&mut self.renderer, &mut part.built, eye);
+                place_decals_of(
+                    &mut Lists {
+                        count: &self.instance_lists,
+                        renderer: &mut self.renderer,
+                    },
+                    &mut part.built,
+                    eye,
+                );
             }
         }
         self.stream_parts = parts;
@@ -9140,7 +9823,7 @@ impl WorldRenderer {
             }
         }
         for (item, instances) in uploads {
-            self.renderer.set_instances(item, &instances);
+            give_instances(&self.instance_lists, &mut self.renderer, item, &instances);
         }
     }
 
@@ -9576,6 +10259,21 @@ impl WorldRenderer {
         self.entity_builts().flat_map(|built| built.models.iter())
     }
 
+    /// How many instance lists were given to the renderer whole since it was made: each a
+    /// scene change to it (the bounds made again, every shadow cache dropped for the frame
+    /// drawn next), where an instance given in its place costs what it moved. A count for
+    /// tests and measurements: a frame in which nothing was built and nobody moved gives
+    /// none, and a walking character or a turning wheel gives none either.
+    pub fn instance_lists(&self) -> u64 {
+        self.instance_lists.load(Ordering::Relaxed)
+    }
+
+    /// What the last sync and the last live frame took, in milliseconds ([`FrameTimings`]):
+    /// for a window's frame line and `view.stats`. Zeros before any.
+    pub fn last_timings(&self) -> FrameTimings {
+        self.timings
+    }
+
     /// How many terrain chunks were uploaded since the renderer was made: a count for tests
     /// ([`Self::rebuild_parts`] uploads a chunk once while a resident cell touches it; a dig
     /// uploads the chunks it touched, [`Self::rebuild_ground`]).
@@ -9615,6 +10313,12 @@ impl WorldRenderer {
                     .as_ref()
                     .map_or(0, |items| 2 + items.dust.len()),
         )
+    }
+
+    /// How many loads of soil the scene heaps ([`Scene::loads`]), over the scene's own build
+    /// and the resident cells' parts: a count for tests (a carrier without a load adds none).
+    pub fn loads_drawn(&self) -> usize {
+        self.entity_builts().map(|built| built.loads.len()).sum()
     }
 
     /// The far levels item by item, for tests: how many parts the one item of each cell has,
@@ -9735,6 +10439,8 @@ impl WorldRenderer {
         // wheel of a vehicle the model was made for, a held item's node) is read and uploaded
         // again with it: a model becomes a vehicle's, or a weapon's, after it was a plain
         // model in the world.
+        let mut lap = Lap::start();
+        self.build_timings = BuildTimings::default();
         let separable = separable_of(world, &self.held_separable);
         let stale: Vec<String> = self
             .models
@@ -9766,10 +10472,21 @@ impl WorldRenderer {
             &mut 0,
             &mut self.models_ahead,
         );
+        self.build_timings.models_ms = lap.take();
         // The number of this build: what says which colours are still shown at its end.
         let build = self.rebuilds.saturating_add(1);
         let mut notes = Vec::new();
         self.coarsest.begin_build();
+        // The plants the plan and the plants' own items will ask for, made in one go: read
+        // from the host's files, or generated side by side. Its time is the plants'.
+        self.plant_files.prepare(
+            world,
+            true,
+            &mut self.coarsest,
+            &mut self.plant_meshes,
+            self.far_cache.folder(),
+        );
+        let plants_ahead_ms = lap.take();
         let plan = HlodPlan::of(
             world,
             &self.models,
@@ -9790,17 +10507,21 @@ impl WorldRenderer {
             &mut self.sheet_images,
             &self.asset_files,
         );
+        self.build_timings.plan_ms = lap.take();
         // The tile maps of the build before: kept where all but the tiles is the same.
         let old_maps = std::mem::take(&mut self.built.tile_maps);
-        // The ruts are not of the scene's build, so the build does not free them: they go
-        // here and are made again below, on the new ground.
+        // The ruts and the tracks are not of the scene's build, so the build does not free
+        // them: they go here and are made again below, on the new ground.
         self.clear_ruts();
+        self.clear_tracks();
         self.clear_runoff();
         // The scene in parts, if cells were streamed: gone, as the world is drawn from one
-        // build again; the plant meshes too, which a single build uploads again.
+        // build again. The generated plants and their meshes stay for this build
+        // ([`PlantMeshes::settle`]): a build after a change of what stands generates and
+        // uploads none of them again, and what the two last builds did not show goes.
         self.free_parts();
         free(&mut self.renderer, &mut self.built, &mut self.plant_meshes);
-        self.plant_meshes.clear(&mut self.renderer);
+        self.plant_meshes.begin();
         self.stream_cost = None;
         // Everything of the ground was freed with the build: what this one draws is noted
         // anew (`renderer/ground.rs`).
@@ -9868,6 +10589,7 @@ impl WorldRenderer {
             &mut self.surfaces,
             &self.asset_files,
         );
+        self.build_timings.prepare_ms = lap.take();
         let mut cells = std::mem::take(&mut self.built.hlod);
         let mut blocks = std::mem::take(&mut self.built.horizon);
         let mut scene = Scene {
@@ -9917,10 +10639,12 @@ impl WorldRenderer {
                 self.ground = None;
             }
         }
+        self.build_timings.ground_ms = lap.take();
         if let Some(units) = self.units {
             scene.shapes(world, units, &plan);
             scene.cables(world, units.tube);
         }
+        scene.loads(world);
         scene.prisms(world, field.as_deref(), &plan);
         if let Some(wheel) = self.wheel_meshes {
             scene.wheels(world, wheel);
@@ -9928,7 +10652,10 @@ impl WorldRenderer {
         scene.models(world, &self.models, self.units, self.followed, &plan);
         scene.ponds(world, self.pond_material);
         scene.characters(world);
+        self.build_timings.entities_ms = lap.take();
         scene.plants(world, &plan);
+        self.build_timings.plants_ms = lap.take() + plants_ahead_ms;
+        self.timings.plants_ms = self.build_timings.plants_ms;
         scene.decals(world, &self.decal_images);
         scene.glows(world, &mut self.room_atlases);
         scene.sheets(world, &self.sheet_images, old_maps);
@@ -9985,6 +10712,7 @@ impl WorldRenderer {
         }
         self.built.hlod = cells;
         self.built.horizon = blocks;
+        self.build_timings.far_ms = lap.take();
         // A colour nothing shows any more, near or far: its material goes with this build.
         let stale: Vec<([u32; 3], vc::MaterialId)> = self
             .colour_materials
@@ -10020,6 +10748,7 @@ impl WorldRenderer {
         let own = self.own_field.clone();
         let field = heights.or(own.as_deref());
         self.place_ruts(field, &mut problems);
+        self.place_tracks(world, field, &mut problems);
         let roads: Vec<(&Entity, &Road)> = world
             .entities()
             .filter_map(|e| Some((e, e.road()?)))
@@ -10054,6 +10783,8 @@ impl WorldRenderer {
             }
         }
         self.coarsest.end_of_build();
+        self.plant_meshes.settle(&mut self.renderer);
+        self.build_timings.other_ms = lap.take();
         self.problems = problems;
     }
 
@@ -10860,11 +11591,11 @@ fn place_far_level(
 }
 
 /// Gives a far item its instance, or takes it, when that changed.
-fn set_far_shown(r: &mut vc::Renderer, item: &mut HlodBuilt, shown: bool) {
+fn set_far_shown(lists: &mut Lists<'_>, item: &mut HlodBuilt, shown: bool) {
     let Some(id) = item.item else { return };
     if item.shown != shown {
         let instances: &[Mat4] = if shown { &[Mat4::IDENTITY] } else { &[] };
-        r.set_instances(id, instances);
+        lists.set_instances(id, instances);
         item.shown = shown;
     }
 }
@@ -11476,6 +12207,35 @@ fn mover_of<'a>(m: &'a ResidentModel, item: &RowItem) -> Option<&'a Mover> {
     m.movers.iter().find(|mover| mover.node == node)
 }
 
+/// The turn, in the entity's own frame, of a mover under a mount's node that the node's own
+/// item does not draw ([`WorldRenderer::node_item`] takes the first node of the name): the
+/// turn of the nearest node of `turns` it hangs under, itself first. `None` for the mover a
+/// node's item draws, and for one under no node of `turns` (it is left out, as before).
+fn carried_turn(
+    m: &ResidentModel,
+    mover: &Mover,
+    nodes: &[String],
+    turns: &[(String, DMat4)],
+) -> Option<DMat4> {
+    let animation = m.animation.as_ref()?;
+    if nodes
+        .iter()
+        .any(|name| node_of(animation, name) == Some(mover.node))
+    {
+        return None;
+    }
+    std::iter::once(mover.node)
+        .chain(mover.chain.iter().rev().copied())
+        .find_map(|i| {
+            let name = animation.names.get(i)?;
+            let base = parts::base_name(name);
+            turns
+                .iter()
+                .find(|(node, _)| node == base)
+                .map(|(_, turn)| *turn)
+        })
+}
+
 /// Whether a mover draws a node among `nodes` (by base name): its own node, or a node under
 /// one of them (the mover's chain ends with that node).
 fn mover_is(m: &ResidentModel, mover: &Mover, nodes: &[String]) -> bool {
@@ -11557,19 +12317,70 @@ impl Mover {
 
 /// How bright a muzzle flash's quad glows, cd/m2 per unit of its emissive colour: a fire's.
 const FLASH_EMISSIVE_STRENGTH: f32 = 50_000.0;
+/// How bright the flash's image glows at its brightest, cd/m2 per unit of its emissive colour:
+/// brighter than the plain quad, so that the body burns white and only the rim shows the
+/// orange of the image.
+const FLASH_SPRITE_EMISSIVE_STRENGTH: f32 = 1_000_000.0;
 
-/// A unit quad in the XY plane, facing +Z: a flash's glowing quad, turned by its instance.
-fn flash_quad_mesh() -> MeshData {
-    MeshData {
-        positions: vec![
-            [-0.5, -0.5, 0.0],
-            [0.5, -0.5, 0.0],
-            [0.5, 0.5, 0.0],
-            [-0.5, 0.5, 0.0],
-        ],
-        normals: vec![[0.0, 0.0, 1.0]; 4],
-        indices: vec![0, 1, 2, 0, 2, 3],
-        uvs: None,
+/// An item's instance list whole ([`vc::Renderer::set_instances`]), counted in `lists`: a
+/// scene change to the renderer, so what a frame gives is counted, not guessed.
+fn give_instances(
+    lists: &AtomicU64,
+    renderer: &mut vc::Renderer,
+    item: vc::ItemId,
+    instances: &[Mat4],
+) {
+    lists.fetch_add(1, Ordering::Relaxed);
+    renderer.set_instances(item, instances);
+}
+
+/// VisionCraft's renderer with the count of the instance lists it was given whole since the
+/// host's renderer was made ([`WorldRenderer::instance_lists`]): what a function that walks
+/// the scene with needs to give an item's instances whole and count it.
+struct Lists<'a> {
+    count: &'a AtomicU64,
+    renderer: &'a mut vc::Renderer,
+}
+
+impl Lists<'_> {
+    /// An item's instance list whole, counted ([`give_instances`]).
+    fn set_instances(&mut self, item: vc::ItemId, instances: &[Mat4]) {
+        give_instances(self.count, self.renderer, item, instances);
+    }
+
+    /// The same for a skinned item's instances with their palettes
+    /// ([`vc::Renderer::set_skinned_instances`]).
+    fn set_skinned_instances(
+        &mut self,
+        item: vc::ItemId,
+        instances: &[Mat4],
+        palettes: &[&[Mat4]],
+    ) -> Result<(), String> {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.renderer
+            .set_skinned_instances(item, instances, palettes)
+    }
+}
+
+/// Milliseconds since `clock`.
+fn elapsed_ms(clock: Instant) -> f64 {
+    clock.elapsed().as_secs_f64() * 1000.0
+}
+
+/// A running clock of a whole build: each [`Lap::take`] says how long the part before it
+/// took ([`BuildTimings`]).
+struct Lap(Instant);
+
+impl Lap {
+    fn start() -> Lap {
+        Lap(Instant::now())
+    }
+
+    fn take(&mut self) -> f64 {
+        let now = Instant::now();
+        let ms = (now - self.0).as_secs_f64() * 1000.0;
+        self.0 = now;
+        ms
     }
 }
 
@@ -11704,6 +12515,7 @@ fn vc_light(s: &light::Spot) -> vc::Light {
 fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.ponds.clear();
     built.characters.clear();
+    built.shapes.clear();
     built.cables.clear();
     built.wheel_cylinders = None;
     built.wheel_nodes.clear();
@@ -11713,6 +12525,7 @@ fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.reticles.clear();
     built.decals.clear();
     built.marking_items = 0;
+    built.loads.clear();
     built.glows.clear();
     built.sprites.clear();
     built.sprite_list.clear();
@@ -13207,6 +14020,7 @@ impl Scene<'_> {
                     (
                         s.kind,
                         Vec::new(),
+                        Vec::new(),
                         if near.is_finite() {
                             until_of(near)
                         } else {
@@ -13215,8 +14029,9 @@ impl Scene<'_> {
                     )
                 });
             group.1.push(placement_of(e, shape_size(e, s)));
+            group.2.push(e.id);
         }
-        for ((_, color, _), (kind, instances, until)) in groups {
+        for ((_, color, _), (kind, instances, ids, until)) in groups {
             let material = self.color(color.map(f32::from_bits));
             if until > 0.0 {
                 let item = self
@@ -13226,8 +14041,54 @@ impl Scene<'_> {
                 self.built.items.push(item);
                 self.count_instances(instances.len());
             } else {
-                self.add_item(&[(units.of(kind), material)], &instances);
+                // A list that draws at every distance is kept with what stands in it: the
+                // shapes the simulation moves are placed again in it
+                // ([`WorldRenderer::move_shapes`]).
+                let item = self.add_item(&[(units.of(kind), material)], &instances);
+                self.built.shapes.push(ShapeGroup {
+                    item,
+                    ids,
+                    instances,
+                });
             }
+        }
+    }
+
+    /// What each load of soil draws as ([`crate::mound`]): over the opening of every box that
+    /// carries any, a heap of the soil in the colour of the ground it came from, one item for
+    /// each, in id order. A carrier without a load costs nothing: no mesh, no item. A load
+    /// that cannot be heaped (no drawn box to stand it on) is said, once a build.
+    fn loads(&mut self, world: &World) {
+        for e in world.entities() {
+            let Some(load) = mound::carried(e) else {
+                continue;
+            };
+            let mound = e.visible_shape().and_then(|shape| {
+                Mound::of(load, e.tool(), shape, e.scale, world.soil(&load.soil))
+            });
+            let Some(mound) = mound else {
+                if let Some(why) = mound::unheaped(e) {
+                    self.problems.push(format!(
+                        "Entity {} (\"{}\") carries {:.3} m3 of {} but {why}: the load is not drawn.",
+                        e.id, e.name, load.volume_m3, load.soil
+                    ));
+                }
+                continue;
+            };
+            let what = format!("the load of entity {} (\"{}\")", e.id, e.name);
+            let Some(mesh) = self.add_mesh(&mound.mesh(), &what) else {
+                continue;
+            };
+            let material = self.add_material(&soil_material(world, &load.soil));
+            let at = placement_of(e, [1.0; 3]);
+            let item = self.add_item(&[(mesh, material)], &[at]);
+            self.built.loads.push(Heap {
+                item,
+                mesh,
+                material,
+                carrier: e.id,
+                at,
+            });
         }
     }
 
@@ -14939,6 +15800,78 @@ mod tests {
     use gamecraft_world::{
         Amount, Component, EntityDraft, Footprint, Glow, ModelCollider, Sprite, TileMap, TilePlane,
     };
+
+    #[test]
+    fn the_moved_are_the_bodies_and_what_hangs_on_them() {
+        fn shape() -> Component {
+            Component::Shape(Shape {
+                visible: true,
+                kind: ShapeKind::Box,
+                size: [1.0, 1.0, 1.0],
+                color: [0.5, 0.5, 0.5],
+                solid: true,
+                ..Shape::default()
+            })
+        }
+        fn add(world: &mut World, name: &str, components: Vec<Component>) -> EntityId {
+            world
+                .add_entity(EntityDraft {
+                    name: name.into(),
+                    components,
+                    ..EntityDraft::default()
+                })
+                .unwrap()
+        }
+        fn child(world: &mut World, name: &str, under: EntityId) -> EntityId {
+            world
+                .add_entity_under(
+                    EntityDraft {
+                        name: name.into(),
+                        position: [0.0, 1.0, 0.0],
+                        ..EntityDraft::default()
+                    },
+                    under,
+                )
+                .unwrap()
+        }
+        let mut world = World::new("moved", 3);
+        let crate_ = add(
+            &mut world,
+            "Crate",
+            vec![
+                shape(),
+                Component::Body(gamecraft_world::Body::of_mass(10.0)),
+            ],
+        );
+        let lid = child(&mut world, "Lid", crate_);
+        let knob = child(&mut world, "Knob", lid);
+        let wall = add(&mut world, "Wall", vec![shape()]);
+        let chimney = child(&mut world, "Chimney", wall);
+        let moved = moved_by_the_simulation(&world);
+        assert!(moved.contains(&crate_), "the body");
+        assert!(moved.contains(&lid), "its child");
+        assert!(moved.contains(&knob), "its child's child");
+        assert!(!moved.contains(&wall), "what stands still");
+        assert!(!moved.contains(&chimney), "a child of what stands still");
+        assert_eq!(moved.len(), 3);
+        // The body's own shape rolls; a child without a shape draws nothing in its own
+        // place; a body with a model beside its shape is built where it stands, as before.
+        assert!(rolls(world.entity(crate_).unwrap(), &moved));
+        assert!(!rolls(world.entity(lid).unwrap(), &moved));
+        assert!(!rolls(world.entity(wall).unwrap(), &moved));
+        let statue = add(
+            &mut world,
+            "Statue",
+            vec![
+                shape(),
+                Component::Model(gamecraft_world::Model::of("statue.glb")),
+                Component::Body(gamecraft_world::Body::of_mass(10.0)),
+            ],
+        );
+        let moved = moved_by_the_simulation(&world);
+        assert!(moved.contains(&statue));
+        assert!(!rolls(world.entity(statue).unwrap(), &moved));
+    }
 
     /// Spoilbank's site: flat ground 400 m across at 2 m cells, with a road along x through
     /// the second chunk border.

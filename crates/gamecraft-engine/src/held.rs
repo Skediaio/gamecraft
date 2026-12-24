@@ -4,8 +4,9 @@
 //! The simulation says who is held, since when and by what ([`gamecraft_sim::held_back`],
 //! `nav.held`). [`sync`] runs after every tick of `sim.step`, after the triggers of that tick
 //! and after the ways towards what moves ([`crate::steer`]), and after every World command on
-//! the running world, as [`crate::walk`] does. For every character that is held, in id order,
-//! it does what the character's behaviour says (`held`, `docs/decisions.md`, 2026-12-06):
+//! the running world, as [`crate::walk`] does. For every character that is held and walks
+//! the mesh, in id order, it does what the character's behaviour says (`held`,
+//! `docs/decisions.md`, 2026-12-06):
 //!
 //! 1. Nothing while the blocker is a character still on its way: it goes first.
 //! 2. The first try is a **sidestep**: a local detour over the mesh with the footprints of what
@@ -24,6 +25,14 @@
 //! the rule's seconds went by since the last try. What was tried is kept with the plan in hand
 //! ([`gamecraft_sim::Chain`]): a plan handed over for any other reason starts over. A tile
 //! the cache rebuilt meanwhile is taken as it is.
+//!
+//! **Only said so.** A held character that does not walk the mesh ([`HeldBack::walks_the_mesh`],
+//! 2026-12-21) is left alone: one that walks straight (an order without `path: "nav"`, a
+//! guard going back to its post) or as its input says (a player's character, one an agent took
+//! over). It has no plan in hand to plan again and asked for no mesh, a straight walk often
+//! gets round by sliding along what it touches, and a player decides for a player's character.
+//! The simulation says so, in the event and the reports; nothing is sidestepped, replanned or
+//! failed (`docs/decisions.md`, 2026-12-21).
 
 use crate::nav_cmds::{Source, character_agent, ground_place, standing_place};
 use crate::session::Session;
@@ -133,6 +142,11 @@ fn decide(src: &mut Source<'_>, sim: &Sim, held: &[(EntityId, HeldBack)]) -> Vec
     }
     let mut todo: Vec<(EntityId, Decision)> = Vec::new();
     for &(id, held) in held {
+        // One that walks straight, or as its input says, is only said to be held (the crate
+        // docs): nothing is planned against what holds it, and no order fails.
+        if !held.walks_the_mesh {
+            continue;
+        }
         if held.blocker_on_its_way {
             continue;
         }

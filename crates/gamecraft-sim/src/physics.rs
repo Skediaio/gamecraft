@@ -84,7 +84,7 @@
 //! them into the world, and takes such a body out.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use gamecraft_math::{Portable, StateHasher, deg_to_rad, rad_to_deg};
@@ -112,8 +112,8 @@ use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
 
 use crate::compaction::{Compaction, ROLLED_M as COMPACT_ROLLED_M};
 use rapier::dynamics::{
-    GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, RigidBody,
-    RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle,
+    GenericJoint, ImpulseJointHandle, ImpulseJointSet, JointAxesMask, JointAxis, MotorModel,
+    RigidBody, RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
 };
 use rapier::geometry::InteractionTestMode;
 use rapier::geometry::{
@@ -140,9 +140,9 @@ use crate::vehicle_damage::{
     ZoneRead,
 };
 use crate::vehicle_dynamics::{
-    Chassis, ContactPlane, Dynamics, Landing, LooseStand, ModelError, STOP_RATIO, SoftStand,
-    SteeringAsk, TyreAsk, TyreModel, VehicleModel, VehicleTick, WheelDynamic, WheelFrame,
-    WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
+    Chassis, ContactPlane, Dynamics, LOCKED_SLIDE_MIN_MPS, Landing, LooseStand, ModelError,
+    STOP_RATIO, SoftStand, SteeringAsk, TyreAsk, TyreModel, VehicleModel, VehicleTick,
+    WheelDynamic, WheelFrame, WheelTick, landing, mat_inverse, mat_vec, wheel_frame,
 };
 
 use crate::{DT, GRAVITY_MPS2, SimError, TICK_HZ};
@@ -194,6 +194,21 @@ pub const TERRAIN_FRICTION: f64 = 0.5;
 const CHARACTER_PUSH_MASS_KG: f64 = 100.0;
 /// Upper bound on the force a blocked walking character applies to a body.
 const CHARACTER_PUSH_FORCE_N: f64 = 250.0;
+
+thread_local! {
+    /// Walks over every body of a physics world on this thread.
+    static BODY_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times something walked over every body of a physics world on this thread since
+/// it started: every entity with a collider has a body, fixed or dynamic, so a walk costs in
+/// proportion to the world and not to what moves in it. A measure for tests that assert a
+/// tick and a state hash cost what moves (AGENTS.md rule 18). It never affects a world and
+/// is not part of any state.
+pub fn body_walks() -> u64 {
+    BODY_WALKS.with(std::cell::Cell::get)
+}
+
 /// Who may push a body, in its collision groups: a character's capsule (kinematic) meets
 /// pushable bodies only. A body too heavy to push is on a second copy of the layer bits, the
 /// upper half of the groups ([`HIGH`]), which the capsule's filter never names: the library
@@ -1610,6 +1625,9 @@ pub struct VehicleSpec {
     /// Its hit zones, in the order the document lists them ([`crate::vehicle_damage`]): what
     /// each is for and its health whole. Empty: the vehicle is a wall to a round, as before.
     pub zones: Vec<ZoneCard>,
+    /// Its tracks, when the component has a `tracks` block ([`crate::tracks`]): the two bands
+    /// and the road wheels they bind. `None`: a vehicle on wheels.
+    pub tracks: Option<gamecraft_world::Tracks>,
 }
 
 /// The drivetrain as the simulation hands it over ([`VehicleSpec::drivetrain`]).
@@ -1725,6 +1743,12 @@ impl VehicleInput {
     /// nothing).
     pub fn asks(&self) -> bool {
         self.throttle != 0.0 || self.brake > 0.0
+    }
+
+    /// Whether a key was pressed since the tick before: a gear up or down, or any of the
+    /// presses made between two ticks.
+    pub fn presses(&self) -> bool {
+        self.gear_up || self.gear_down || self.pressed.iter().any(|pressed| *pressed)
     }
 
     /// The input with each share brought back into its range (the fence trusts nothing it
@@ -1943,6 +1967,10 @@ pub struct VehicleState {
     pub steer_deg: f64,
     /// Its wheels, in the order the document lists them.
     pub wheels: Vec<WheelState>,
+    /// Its bands, left then right, when the component has a `tracks` block
+    /// ([`crate::tracks`]): each one's sprocket speed, slip, load, sinkage and pressure; empty
+    /// on wheels.
+    pub bands: Vec<crate::vehicle_dynamics::BandTick>,
     /// Its drivetrain, when the component has a `drivetrain` block: the engine, the clutch
     /// and the gear as the last step left them.
     pub drivetrain: Option<DrivetrainStateRead>,
@@ -1950,6 +1978,10 @@ pub struct VehicleState {
     /// of each seat that has one, `None` for each seat without one. Filled by
     /// [`crate::Sim::vehicle`].
     pub mounts: Vec<Option<crate::MountState>>,
+    /// What rests on it without a joint pushed it with in the last step, newtons in the
+    /// world: the force of the contacts between its bodies and the dynamic bodies that touch
+    /// them (a crate in its bed pushes down with its weight), which its wheels carry.
+    pub load_n: [f64; 3],
 }
 
 /// A vehicle of the physics world: the wheel model over the entity's body, with what it
@@ -1958,6 +1990,12 @@ pub struct VehicleState {
 struct Vehicle {
     /// The chassis: the entity's body.
     chassis: RigidBodyHandle,
+    /// What the chassis carries, as the wheel model takes it ([`Physics::carried_of`]): read
+    /// again at every tick.
+    carried: Carried,
+    /// What rests on it without a joint ([`Physics::resting_on`]), as the wheel model took it
+    /// at the last tick.
+    resting: Resting,
     /// What it was made from: the same spec keeps its wheels' state, another makes it again.
     spec: VehicleSpec,
     /// The wheels, resolved from the spec, counted from the centre of mass.
@@ -1986,8 +2024,8 @@ struct Vehicle {
     /// What is lent to the body over the step that follows, so that it lands where the
     /// copy of the chassis did.
     landing: Landing,
-    /// Where the centre of mass stood before the step the body just took, to know how it
-    /// moved on average.
+    /// Where the body's own centre of mass stood before the step it just took, to know how
+    /// it moved on average.
     previous: Option<[f64; 3]>,
     /// Why the wheels were not stepped in the last step.
     problem: Option<String>,
@@ -2008,6 +2046,19 @@ struct Vehicle {
     /// are where the tyres' aligning moment left them, and it goes on moving them in the
     /// step ([`VehicleModel::step_driven`] with a released [`SteeringAsk`]).
     released: bool,
+    /// For how many ticks in a row the vehicle has rested ([`VEHICLE_REST_TICKS`]): from
+    /// that many on it is not kept awake. Not hashed, as the library's own count of how long
+    /// a body has been still is not: the bodies' sleep is.
+    rest_ticks: u32,
+    /// What it was asked at the last step it was looked at: another input wakes it.
+    asked_before: Option<VehicleInput>,
+    /// How wet the ground was at the last step it took: a ground that wets or dries wakes it.
+    wetness_before: f64,
+    /// Whether it stood on its parking brake at the last step ([`Physics::step_parked`]).
+    parked: bool,
+    /// Whether it slept at the last step it was looked at: one that anything woke since (a
+    /// push, a touch, a joint) rests anew before it is left to sleep again.
+    slept: bool,
 }
 
 impl Vehicle {
@@ -2045,6 +2096,9 @@ impl Vehicle {
         } else {
             0.0
         };
+        // The same, for the steering of a tracked vehicle below (the closure `share` hides
+        // it).
+        let turning = share;
         let asked = share * self.spec.max_steer;
         self.released = false;
         let angle = match self.spec.steering {
@@ -2075,6 +2129,67 @@ impl Vehicle {
         let share = |force: f64, over: usize| {
             if over == 0 { 0.0 } else { force / over as f64 }
         };
+        // What the engine's force is shared over at each wheel, what share of it a band
+        // takes, and what the steering brakes. A tracked vehicle steers by its bands, by a
+        // speed difference between the two (skid steering): the engine's force goes over the
+        // driven bands and each band's driven road wheels, and the steering takes the inner
+        // band's share down (the left turning left, the right turning right): `1 - 2 x |steer|`
+        // of it, so that at half a steer the inner band is undriven and from there it is
+        // driven backwards, until at a full steer the two bands counter-rotate and the vehicle
+        // pivots about its centre, as a tank or a skid-steer loader does. With a `drivetrain`
+        // block the engine's torque is the drivetrain's to share, and the steering holds the
+        // inner band with the service brake instead, by the steer's share: a steering brake.
+        let mut drive_over: Vec<usize> = vec![driven; wheels];
+        let mut drive_cut: Vec<f64> = vec![1.0; wheels];
+        let mut steering_brake: Vec<f64> = vec![0.0; wheels];
+        if !self.model.bands.is_empty() {
+            let driven_bands = self
+                .model
+                .bands
+                .iter()
+                .filter(|band| {
+                    band.stations.iter().any(|station| {
+                        self.spec
+                            .wheels
+                            .get(*station)
+                            .is_some_and(|wheel| wheel.drive)
+                    })
+                })
+                .count();
+            for band in &self.model.bands {
+                let inner = turning != 0.0 && (band.name == "left") == (turning > 0.0);
+                let driven_here = band
+                    .stations
+                    .iter()
+                    .filter(|station| {
+                        self.spec
+                            .wheels
+                            .get(**station)
+                            .is_some_and(|wheel| wheel.drive)
+                    })
+                    .count();
+                for station in &band.stations {
+                    let (Some(over), Some(cut), Some(brake)) = (
+                        drive_over.get_mut(*station),
+                        drive_cut.get_mut(*station),
+                        steering_brake.get_mut(*station),
+                    ) else {
+                        continue;
+                    };
+                    *over = driven_bands.saturating_mul(driven_here);
+                    *cut = if inner {
+                        1.0 - 2.0 * turning.abs()
+                    } else {
+                        1.0
+                    };
+                    *brake = if inner && self.spec.drivetrain.is_some() {
+                        turning.abs()
+                    } else {
+                        0.0
+                    };
+                }
+            }
+        }
         // The wheels furthest back, where a handbrake acts without a `brakes` block.
         let zs: Vec<f64> = self
             .spec
@@ -2118,10 +2233,23 @@ impl Vehicle {
             .zip(self.steer.iter_mut())
             .zip(self.asked.iter_mut());
         for (((index, spec), steer), asked) in zipped {
-            *steer = if spec.steer { angle } else { 0.0 };
+            // A band's road wheel steers for no one: its band is laid straight.
+            let on_band = self
+                .model
+                .wheels
+                .get(index)
+                .is_some_and(|wheel| wheel.band.is_some());
+            *steer = if spec.steer && !on_band { angle } else { 0.0 };
             asked.steer = *steer;
+            let held = steering_brake.get(index).copied().unwrap_or(0.0);
             asked.drive_force_n = if spec.drive && self.spec.drivetrain.is_none() {
-                input.throttle * power * share(self.spec.engine_force_n, driven)
+                input.throttle
+                    * power
+                    * share(
+                        self.spec.engine_force_n,
+                        drive_over.get(index).copied().unwrap_or(driven),
+                    )
+                    * drive_cut.get(index).copied().unwrap_or(1.0)
             } else {
                 0.0
             };
@@ -2134,6 +2262,9 @@ impl Vehicle {
                     asked.brake_force_n = 0.0;
                     asked.brake_torque_nm =
                         input.brake * brake_at.get(index).copied().unwrap_or(0.0);
+                    if held > 0.0 {
+                        asked.brake_torque_nm += held * brake_at.get(index).copied().unwrap_or(0.0);
+                    }
                     if handbrake_block {
                         asked.brake_torque_nm +=
                             input.handbrake * brakes.handbrake_torque_nm_or_default();
@@ -2142,6 +2273,9 @@ impl Vehicle {
                 None => {
                     asked.brake_torque_nm = 0.0;
                     asked.brake_force_n = input.brake * share(self.spec.brake_force_n, wheels);
+                    if held > 0.0 {
+                        asked.brake_force_n += held * share(self.spec.brake_force_n, wheels);
+                    }
                     if handbrake && rearmost > 0 {
                         asked.brake_force_n +=
                             input.handbrake * share(self.spec.brake_force_n, rearmost);
@@ -2181,6 +2315,9 @@ fn stood_of(body: &RigidBody) -> Option<(Chassis, [f64; 3])> {
             [inertia.m12, inertia.m22, inertia.m23],
             [inertia.m13, inertia.m23, inertia.m33],
         ],
+        offset: [0.0; 3],
+        load: [0.0; 3],
+        load_torque: [0.0; 3],
     };
     let com = [com.x, com.y, com.z];
     let finite = chassis
@@ -2196,6 +2333,95 @@ fn stood_of(body: &RigidBody) -> Option<(Chassis, [f64; 3])> {
         return None;
     }
     Some((chassis, com))
+}
+
+/// What a vehicle's chassis carries, as the wheel model takes it: the chassis with every
+/// dynamic body a joint holds to it ([`Physics::carried_of`]), as one rigid body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Carried {
+    /// Its mass, kilograms.
+    mass_kg: f64,
+    /// Its centre of mass, metres in the world.
+    centre: [f64; 3],
+    /// The inverse of its inertia about its centre, in the world, as rows.
+    inverse_inertia: [[f64; 3]; 3],
+    /// Its inertia about its centre, in the world, as rows; all zero where it has none.
+    inertia: [[f64; 3]; 3],
+    /// Whether a joint holds a dynamic body to the chassis: only then is this more than the
+    /// chassis body itself.
+    jointed: bool,
+}
+
+/// The most contact manifolds between a vehicle's bodies and the bodies resting on them that
+/// its wheel model counts in a tick ([`Physics::resting_on`]): a bed full of loose crates is
+/// a few dozen; past this the rest are left out, the same ones on every run.
+pub const RESTING_MANIFOLDS_MAX: usize = 256;
+
+/// A contact manifold of a vehicle's body with a body resting on it, as
+/// [`Physics::resting_on`] orders them: the handles of the vehicle's collider and of the other
+/// one, and its place among the pair's manifolds.
+type ManifoldKey = ((u32, u32), (u32, u32), usize);
+
+/// What rests on a vehicle without a joint, as the wheel model takes it
+/// ([`Physics::resting_on`]): the force of the contacts on its bodies and its moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Resting {
+    /// The force, newtons in the world.
+    force: [f64; 3],
+    /// Its moment about the centre of mass of the copy, newton-metres in the world.
+    torque: [f64; 3],
+}
+
+impl Resting {
+    /// Nothing rests on it.
+    const NONE: Resting = Resting {
+        force: [0.0; 3],
+        torque: [0.0; 3],
+    };
+
+    /// The mass its weight would be, kilograms: the force along `gravity` over the length of
+    /// `gravity`, squared; 0 for a force that lifts, or under no gravity.
+    fn weighs_kg(&self, gravity: [f64; 3]) -> f64 {
+        let g2 = gravity[0] * gravity[0] + gravity[1] * gravity[1] + gravity[2] * gravity[2];
+        let along =
+            self.force[0] * gravity[0] + self.force[1] * gravity[1] + self.force[2] * gravity[2];
+        let kg = along / g2;
+        if kg.is_finite() && kg > 0.0 { kg } else { 0.0 }
+    }
+}
+
+/// The chassis as the wheel model takes it, with all it carries: [`stood_of`] of the body
+/// itself while nothing jointed is carried, to the bit; otherwise the body's turn, with the
+/// mass, the centre of mass and the inertia of all it carries, moving as the body makes that
+/// centre move. `None` where [`stood_of`] is, and where what is carried is not finite.
+fn stood_carried(body: &RigidBody, carried: &Carried) -> Option<Chassis> {
+    let (mut stood, _) = stood_of(body)?;
+    if !carried.jointed {
+        return Some(stood);
+    }
+    let arm = sub(carried.centre, stood.position);
+    stood.velocity = add(stood.velocity, cross(stood.angular, arm));
+    stood.position = carried.centre;
+    stood.mass = carried.mass_kg;
+    stood.inverse_inertia = carried.inverse_inertia;
+    // The body's own centre from the carried one, turned into the body's frame.
+    let own = body.center_of_mass();
+    let back = rotation(stood.rotation)
+        .inverse()
+        .mul_vec3(vector(sub([own.x, own.y, own.z], carried.centre)));
+    stood.offset = [back.x, back.y, back.z];
+    let finite = stood
+        .position
+        .into_iter()
+        .chain(stood.velocity)
+        .chain([stood.mass])
+        .chain(stood.offset)
+        .chain(stood.inverse_inertia.into_iter().flatten())
+        .all(f64::is_finite);
+    if !(finite && stood.mass > 0.0) {
+        return None;
+    }
+    Some(stood)
 }
 
 /// The sentence of the wheel model's fence, for an entity.
@@ -2214,16 +2440,18 @@ fn model_refused(id: EntityId, error: ModelError) -> SimError {
 /// impulse at the centre of mass, never more than what stops that motion in this step (so it cannot
 /// push the vehicle backwards). `moved` is the velocity the body moved with on average over
 /// the step, from where its centre of mass was to where it is: at rest that is nothing, so
-/// nothing holds a resting vehicle but its springs.
+/// nothing holds a resting vehicle but its springs. `mass` is what the vehicle rolls with:
+/// the body's own with all a joint holds to it ([`Physics::carried_of`]), for the weight on
+/// its tyres is the whole of it.
 fn resist(
     body: &mut RigidBody,
     spec: &VehicleSpec,
+    mass: f64,
     rolling_resistance: f64,
     on_ground: bool,
     moved: Vector,
     dt: f64,
 ) {
-    let mass = body.mass();
     if !(mass.is_finite() && mass > 0.0) {
         return;
     }
@@ -2255,8 +2483,9 @@ fn resist(
 /// ([`FLAT_DRAG_SHARE`]) of its load against the way the body moves, as one impulse at the
 /// wheel's mount (so a wheel on one side turns the vehicle to its side), all together never
 /// more than what stops the body in this step: a body at rest is not pushed backwards.
-fn drag_flats(body: &mut RigidBody, vehicle: &Vehicle, flats: &[bool], dt: f64) {
-    let mass = body.mass();
+/// `mass` is what it may stop: the body's own with all a joint holds to it
+/// ([`Physics::carried_of`]).
+fn drag_flats(body: &mut RigidBody, vehicle: &Vehicle, mass: f64, flats: &[bool], dt: f64) {
     let velocity = body.linvel();
     let along = Vector::new(velocity.x, 0.0, velocity.z);
     let speed = squared(along).sqrt();
@@ -2386,14 +2615,20 @@ fn soft_stand(
 /// pushes it backwards, so together they take at most what stops its forward motion (never
 /// a body at rest, whatever it rolled the step before: it would only shiver on its ruts). Nothing from a wheel off soft ground, in the air, or over
 /// ground that was already sunk. What the wheels read is what was applied: a body at rest
-/// holds still, and its wheels read no resistance.
-fn compact(body: &mut RigidBody, stands: &[Option<SoftStand>], tick: &mut VehicleTick, dt: f64) {
+/// holds still, and its wheels read no resistance. `mass` is what it may stop: the body's
+/// own with all a joint holds to it ([`Physics::carried_of`]).
+fn compact(
+    body: &mut RigidBody,
+    mass: f64,
+    stands: &[Option<SoftStand>],
+    tick: &mut VehicleTick,
+    dt: f64,
+) {
     let unapplied = |tick: &mut VehicleTick| {
         for wheel in tick.wheels.iter_mut() {
             wheel.compaction_n = 0.0;
         }
     };
-    let mass = body.mass();
     if !(mass.is_finite() && mass > 0.0) || !(dt.is_finite() && dt > 0.0) {
         return;
     }
@@ -2427,6 +2662,15 @@ fn compact(body: &mut RigidBody, stands: &[Option<SoftStand>], tick: &mut Vehicl
         }
     }
 }
+
+/// How far the face a resting tyre's centre hangs over may lie from the normal its cast
+/// gave for the cast to be reading a seam of the ground instead of an edge: 30 degrees.
+const RESTING_TYRE_FACE_MIN_COS: f64 = 0.866_025_4;
+/// ... and how close, for the cast to be reading that same face already: half a degree. The
+/// library's own normal of a face is up to a few parts in a hundred million off, and a tyre
+/// whose cast is right keeps its plane to the bit, so a world where no tyre squashes deep
+/// keeps its hashes.
+const RESTING_TYRE_FACE_SAME_COS: f64 = 0.999_962;
 
 /// The wheels' casts, as the step left the world: for each wheel its frame in the world,
 /// the plane its cast met and the collider of it (`None` in the air), and where its cast
@@ -2510,12 +2754,32 @@ fn cast_wheels(
                 queries
                     .cast_shape(&at, axis * sweep, &*shape, options)
                     .map(|(collider, hit)| {
-                        let witness = [hit.witness1.x, hit.witness1.y, hit.witness1.z];
-                        let witness = witness
+                        let touched = [hit.witness1.x, hit.witness1.y, hit.witness1.z];
+                        let mut normal = hit.normal1;
+                        let mut witness = touched
                             .iter()
                             .all(|c| c.is_finite())
                             .then_some(hit.witness1);
-                        (collider, hit.time_of_impact * sweep, hit.normal1, witness)
+                        // A tyre that already rests on the ground meets it with the whole of its
+                        // tread near its rim, over several triangles at once, and the cast
+                        // answers with the normal of an edge or a vertex between two of them: on
+                        // flat ground a tilt of degrees, to one side at one tick and to the
+                        // other at the next, and a wheel that loses and regains its load each
+                        // time (`tests/it/ramp_climb.rs`). A ray down the strut, through the
+                        // wheel's centre, meets a triangle inside it and reads its face.
+                        if hit.time_of_impact == 0.0
+                            && let Some((point, face)) = face_under(
+                                queries.colliders.get(collider),
+                                frame.mount,
+                                axis,
+                                sweep + wheel.radius_m,
+                                normal,
+                            )
+                        {
+                            normal = face;
+                            witness = Some(point);
+                        }
+                        (collider, hit.time_of_impact * sweep, normal, witness)
                     })
             }
         };
@@ -2552,6 +2816,38 @@ fn cast_wheels(
         });
         planes.push(met);
     }
+}
+
+/// The face of the ground a resting tyre's centre hangs over: a ray from the mount down the
+/// strut, as far as the cylinder's sweep and its radius, into the collider the cylinder met;
+/// where it lands and the normal of the face it lands on. `None` when the ray meets nothing
+/// (the mount is under the ground, or the ground the cylinder met is not under the strut),
+/// or when that face lies further from the normal the cast gave than
+/// [`RESTING_TYRE_FACE_MIN_COS`]: an edge or a wall the centre is not over, which the ray
+/// does not see, and the cast's answer stands for. Also `None` when the two lie within
+/// [`RESTING_TYRE_FACE_SAME_COS`] of each other: the cast read that face, and keeps it.
+fn face_under(
+    collider: Option<&Collider>,
+    mount: [f64; 3],
+    axis: Vector,
+    length: f64,
+    cast_normal: Vector,
+) -> Option<(Vector, Vector)> {
+    let collider = collider?;
+    let ray = Ray::new(vector(mount), axis);
+    let hit = collider
+        .shape()
+        .cast_ray_and_get_normal(collider.position(), &ray, length, false)?;
+    let normal = hit.normal;
+    let same = normal.dot(cast_normal);
+    if !(normal.x.is_finite() && normal.y.is_finite() && normal.z.is_finite())
+        || !(hit.time_of_impact.is_finite() && hit.time_of_impact >= 0.0)
+        || same < RESTING_TYRE_FACE_MIN_COS
+        || same > RESTING_TYRE_FACE_SAME_COS
+    {
+        return None;
+    }
+    Some((vector(mount) + axis * hit.time_of_impact, normal))
 }
 
 /// A library vector as an array.
@@ -2850,8 +3146,10 @@ pub struct Physics {
     /// again when they are set, and a world of bodies that roll is not bit for bit the
     /// same after it; 2026-12-21).
     weighed: BTreeMap<EntityId, f64>,
-    /// How many of `bodies` are dynamic.
-    dynamic: usize,
+    /// The entities of `bodies` whose body is dynamic, in id order: what a tick settles and
+    /// a state hash reads, without a walk of the fixed ones. A body is dynamic or fixed from
+    /// the day it is made to the day it is taken out.
+    dynamic: BTreeSet<EntityId>,
     /// The work of the last step ([`Physics::last_work`]): counted when the step is over.
     work: Work,
     /// How many height samples the terrain's shape was built from since the physics was
@@ -2883,7 +3181,7 @@ impl fmt::Debug for Physics {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Physics")
             .field("bodies", &self.bodies.len())
-            .field("dynamic", &self.dynamic)
+            .field("dynamic", &self.dynamic.len())
             .field("mounted", &self.mounted_count())
             .field("grounds", &self.grounds.len())
             .field("terrain", &self.terrain.is_some())
@@ -2908,13 +3206,279 @@ const REST_TURN_RAD_S: f64 = 1e-5;
 /// on firm ground ([`REST_SPEED_MPS`]).
 pub const SOFT_SETTLE_TICKS: u64 = 120;
 
+/// How fast a vehicle may go, metres per second, and still be taken to rest
+/// ([`VEHICLE_REST_TICKS`]; `docs/design/physics.md`, *Bodies that rest*): two centimetres a
+/// second. What the solver leaves a machine that stands (its springs, its joints and the
+/// actuators that hold its parts answer each other tick after tick) was measured at under a
+/// centimetre and a half a second on the heaviest of them; a vehicle that rolls off down a
+/// slope is over this within a tick or two, and one that coasts to a stop goes through it
+/// in a fraction of the time the rest takes.
+pub const VEHICLE_REST_SPEED_MPS: f64 = 0.02;
+/// How fast a vehicle may turn, radians per second, and still be taken to rest
+/// ([`VEHICLE_REST_SPEED_MPS`]).
+pub const VEHICLE_REST_TURN_RAD_S: f64 = 0.02;
+/// For how many ticks in a row a vehicle must rest before it is no longer kept awake: half a
+/// second, the time the library asks of a body under its own thresholds before it lets it
+/// sleep. A vehicle rests in a tick in which nothing is asked of it that was not asked the
+/// tick before (no throttle, no brake pedal, no gear), every wheel that stands on anything
+/// stands on something that does not move, on firm ground (a wheel may hang in the air, as
+/// one of a machine across a hollow does), nothing of it leaks, its engine holds its speed
+/// ([`ENGINE_REST_RAD_S_A_TICK`]), and its body is slower than
+/// [`VEHICLE_REST_SPEED_MPS`] and [`VEHICLE_REST_TURN_RAD_S`]. From then on the library
+/// decides, as for any body: the vehicle and everything jointed to it sleep together once
+/// each has been under the library's thresholds for its time, and wake together.
+pub const VEHICLE_REST_TICKS: u32 = 30;
+/// By how much a vehicle's engine may change its speed in a tick, radians per second, and
+/// the vehicle still rest ([`VEHICLE_REST_TICKS`]): an engine that spins down to its idle
+/// after the throttle closed, or a gearbox in the middle of a shift, keeps its vehicle awake,
+/// for asleep its drivetrain is not stepped. 0.005 rad/s a tick is three revolutions a minute
+/// in a second: the engine is at its idle to the ear.
+pub const ENGINE_REST_RAD_S_A_TICK: f64 = 0.005;
+/// How far around the point a sleeping vehicle's wheel stands on a change of the terrain is
+/// looked for, metres ([`Physics::wake_vehicles_where`]): half a metre, a tyre's footprint
+/// and some.
+pub const VEHICLE_WAKE_REACH_M: f64 = 0.5;
+
 /// A vehicle at rest over a step: its chassis, where the library had it before the step,
 /// and what its wheels kept (how far each spring is compressed, how fast each spins and the
-/// slip each tyre has stored).
+/// slip each tyre has stored), with why it is held ([`Hold`]).
 struct Held {
     chassis: RigidBodyHandle,
     pose: LibraryPose,
     wheels: Vec<WheelDynamic>,
+    hold: Hold,
+    /// On its parking brake and at rest for as long as the library waits before a body
+    /// sleeps ([`parked_long_enough_to_sleep`]).
+    rested: bool,
+}
+
+/// Why a vehicle is held where it stood over a step ([`REST_SPEED_MPS`]): at rest, or on its
+/// parking brake and still under a locked tyre's slow creep
+/// (`docs/design/vehicle-dynamics.md`, *The parking brake*; [`parked_hold`]).
+#[derive(Clone, Copy)]
+enum Hold {
+    /// At rest by [`REST_SPEED_MPS`] and [`REST_TURN_RAD_S`], as ever.
+    Rest,
+    /// On its parking brake: held while it goes no faster than `speed_mps` and turns no
+    /// faster than `turn_rad_s`, and nothing that moves touches it ([`pushed`]).
+    Parked { speed_mps: f64, turn_rad_s: f64 },
+}
+
+impl Held {
+    /// Whether the body is still by the hold's rule.
+    fn holds(&self, body: &RigidBody) -> bool {
+        self.hold.holds(body)
+    }
+}
+
+impl Hold {
+    /// Whether the body is still by this rule.
+    fn holds(&self, body: &RigidBody) -> bool {
+        match *self {
+            Hold::Rest => at_rest(body),
+            Hold::Parked {
+                speed_mps,
+                turn_rad_s,
+            } => {
+                squared(body.linvel()) < speed_mps * speed_mps
+                    && squared(body.angvel()) < turn_rad_s * turn_rad_s
+            }
+        }
+    }
+}
+
+/// How a vehicle on its parking brake may be moving, at the start and at the end of a step,
+/// and still be held where it stood: no faster over the ground than a locked tyre's slow
+/// creep ([`LOCKED_SLIDE_MIN_MPS`]), under which its tyres hold as a spring does, and
+/// turning no faster than that at the wheel furthest from its centre
+/// ([`VehicleModel::reach_m`]). Under it nothing gets it going, the reaction of an arm
+/// swinging over it, a push under its tyres' grip: a tyre answers any of those under its
+/// peak with a spring, and the step makes that exact where the tyre's own blend would let
+/// it creep. A slope counts only while its pull is no more than the locked tyres give
+/// ([`tyres_hold`]): over that, the step does not hold the vehicle at any speed, and it
+/// slides on its locked wheels until it comes under its creep again where the ground holds
+/// it. Over the creep the vehicle goes, and is held again where it comes under it.
+fn parked_hold(vehicle: &Vehicle) -> Hold {
+    let reach_m = vehicle.model.reach_m();
+    Hold::Parked {
+        speed_mps: LOCKED_SLIDE_MIN_MPS,
+        turn_rad_s: if reach_m.is_finite() && reach_m > 0.0 {
+            LOCKED_SLIDE_MIN_MPS / reach_m
+        } else {
+            0.0
+        },
+    }
+}
+
+/// Whether a vehicle its parking brake holds has rested ([`VEHICLE_REST_TICKS`]) and then
+/// waited as long as the library has any body wait before it sleeps. The library cannot
+/// count that by itself for a tyred vehicle on a slope: its held wheels do not balance the
+/// slope to the bit, so each step it is put back where it stood, and a body that is put
+/// somewhere begins its wait anew.
+fn parked_long_enough_to_sleep(vehicle: &Vehicle) -> bool {
+    let waited = vehicle.rest_ticks.saturating_sub(VEHICLE_REST_TICKS);
+    f64::from(waited) * DT >= RigidBodyActivation::default_time_until_sleep()
+}
+
+/// Whether something that moves touches the body `chassis` of a vehicle the physics holds,
+/// other than a body its own joints tie to it: a collider of it has an active contact with a
+/// collider of another body that is dynamic or kinematic and is not joined to it. What
+/// touches a vehicle on its parking brake may push it, so the brake holds it only while
+/// nothing does ([`Physics::step_parked`]); its own parts, a house or an arm on a joint, are
+/// part of it.
+fn pushed(physics: &Physics, chassis: RigidBodyHandle) -> bool {
+    let world = &physics.world;
+    let Some(body) = world.bodies.get(chassis) else {
+        return false;
+    };
+    body.colliders().iter().any(|collider| {
+        world
+            .narrow_phase
+            .contact_pairs_with(*collider)
+            .any(|pair| {
+                if !pair.has_any_active_contact() {
+                    return false;
+                }
+                let other = if pair.collider1 == *collider {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                let Some(parent) = world.colliders.get(other).and_then(Collider::parent) else {
+                    return false;
+                };
+                parent != chassis
+                    && world
+                        .bodies
+                        .get(parent)
+                        .is_some_and(RigidBody::is_dynamic_or_kinematic)
+                    && !joined(physics, chassis, parent)
+            })
+    })
+}
+
+/// Whether a joint of the world the physics holds ties the bodies `first` and `second`
+/// together.
+fn joined(physics: &Physics, first: RigidBodyHandle, second: RigidBodyHandle) -> bool {
+    physics.joints.values().any(|handle| {
+        physics
+            .world
+            .impulse_joints
+            .get(*handle)
+            .is_some_and(|joint| {
+                (joint.body1() == first && joint.body2() == second)
+                    || (joint.body1() == second && joint.body2() == first)
+            })
+    })
+}
+
+/// Whether `vehicle`, on its parking brake this step, is a vehicle the brake holds: its
+/// component has a `brakes` block that says it has one.
+fn has_parking_brake(vehicle: &Vehicle) -> bool {
+    vehicle
+        .spec
+        .brakes
+        .as_ref()
+        .is_some_and(|brakes| brakes.has_parking_brake())
+}
+
+/// Where a wheel of a vehicle on its parking brake stands, as its last step read it, for
+/// [`locked_tyres_hold`] ([`tyres_hold`]).
+#[derive(Clone, Copy)]
+struct Footing {
+    /// The load its wheel gave the ground, newtons; nothing in the air.
+    load_n: f64,
+    /// The normal of the plane it stands on, out of the ground, of length 1.
+    normal: [f64; 3],
+    /// The friction of its tyre on the ground under it at that load.
+    friction: f64,
+}
+
+/// Whether the locked tyres of a vehicle on its parking brake hold it against what pulls it
+/// along the ground (Coulomb's rule; `docs/design/vehicle-dynamics.md`, *The parking
+/// brake*): the pull is no more than what they give. `pull`, newtons on the world axes, is
+/// what the step knows works on the vehicle besides the ground and its own wheels: gravity
+/// on it and on all that is jointed to it, what rests on it, and a tool's push held for the
+/// step ([`Physics::push_at`]). The ground is the planes its
+/// wheels stand on (`standing`), each by the load its wheel carries; where no wheel carries
+/// anything yet, `up` (the body's own) stands for it. What the tyres give is each wheel's
+/// load times the friction of its tyre where it stands, and a wheel that carries nothing
+/// gives nothing. So a vehicle stands on a slope under the angle whose tangent is its
+/// tyres' friction, and slides on a steeper one, whatever its brakes. What is not finite
+/// holds nothing.
+fn locked_tyres_hold(pull: [f64; 3], standing: &[Footing], up: [f64; 3]) -> bool {
+    let mut ground = [0.0; 3];
+    let mut hold_n = 0.0;
+    for wheel in standing {
+        let load_n = wheel.load_n;
+        if !(load_n.is_finite() && load_n > 0.0) {
+            continue;
+        }
+        ground = add(ground, scale(wheel.normal, load_n));
+        hold_n += wheel.friction * load_n;
+    }
+    let Some(normal) = unit(ground).or_else(|| unit(up)) else {
+        return false;
+    };
+    let along = sub(pull, scale(normal, dot(pull, normal)));
+    let pull_n = length(along);
+    pull_n.is_finite() && hold_n.is_finite() && pull_n <= hold_n
+}
+
+/// Whether the locked tyres of the vehicle `id` hold it where it stands, as its last step
+/// read it ([`locked_tyres_hold`]): the friction of each tyre is the one the wheel model's
+/// curves have on the ground under it ([`GripModel::on_surface`]: the surface's share, the
+/// rain and a flat tyre included) at the load its wheel gave the ground
+/// ([`WheelTick::normal_force_n`]), and on soft ground no more than the soil's shear
+/// strength ([`WheelTick::soil_friction`]). A band's road wheel has the friction of its band
+/// ([`crate::tracks`]).
+fn tyres_hold(physics: &Physics, id: EntityId, vehicle: &Vehicle) -> bool {
+    let Some(body) = physics.world.bodies.get(vehicle.chassis) else {
+        return false;
+    };
+    let gravity = physics.world.gravity;
+    // Its wheels carry the chassis with all that is jointed to it and what rests on it, so
+    // the slope pulls all of that too.
+    let mut pull = add(
+        scale([gravity.x, gravity.y, gravity.z], vehicle.carried.mass_kg),
+        vehicle.resting.force,
+    );
+    for push in physics.pushes.iter().filter(|push| push.body == id) {
+        pull = add(pull, push.force);
+    }
+    let up = vector_to_array(body.rotation().mul_vec3(vector([0.0, 1.0, 0.0])));
+    let standing: Vec<Footing> = vehicle
+        .ticks
+        .iter()
+        .enumerate()
+        .map(|(i, tick)| {
+            let normal = vehicle
+                .planes
+                .get(i)
+                .and_then(|found| found.as_ref())
+                .map_or([0.0, 1.0, 0.0], |(plane, _)| plane.normal);
+            let friction = vehicle
+                .model
+                .wheels
+                .get(i)
+                .zip(vehicle.asked.get(i))
+                .map_or(0.0, |(wheel, asked)| {
+                    let share = asked.grip_friction;
+                    match wheel.band.and_then(|band| vehicle.model.bands.get(band)) {
+                        Some(band) => band.grip.on_surface(share).peak_friction,
+                        None => wheel.grip.on_surface(share).friction(tick.normal_force_n),
+                    }
+                });
+            Footing {
+                load_n: tick.normal_force_n,
+                normal,
+                friction: tick
+                    .soil_friction
+                    .map_or(friction, |soil| friction.min(soil)),
+            }
+        })
+        .collect();
+    locked_tyres_hold(pull, &standing, up)
 }
 
 /// A force on a body at a point, over one step ([`Physics::push_at`]).
@@ -2936,6 +3500,13 @@ fn squared(v: Vector) -> f64 {
 /// `u64` is not a count anything had.
 fn counted(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// Whether a body is slow enough for its vehicle to rest ([`VEHICLE_REST_SPEED_MPS`],
+/// [`VEHICLE_REST_TURN_RAD_S`]).
+fn slow(body: &RigidBody) -> bool {
+    squared(body.linvel()) < VEHICLE_REST_SPEED_MPS * VEHICLE_REST_SPEED_MPS
+        && squared(body.angvel()) < VEHICLE_REST_TURN_RAD_S * VEHICLE_REST_TURN_RAD_S
 }
 
 /// Whether a body is at rest by [`REST_SPEED_MPS`] and [`REST_TURN_RAD_S`].
@@ -2981,7 +3552,7 @@ impl Clone for Physics {
             held: Vec::new(),
             pushes: Vec::new(),
             weighed: BTreeMap::new(),
-            dynamic: self.dynamic,
+            dynamic: self.dynamic.clone(),
             work: self.work,
             terrain_samples: self.terrain_samples,
             #[cfg(test)]
@@ -3015,7 +3586,7 @@ impl Physics {
             held: Vec::new(),
             pushes: Vec::new(),
             weighed: BTreeMap::new(),
-            dynamic: 0,
+            dynamic: BTreeSet::new(),
             work: Work::ZERO,
             terrain_samples: 0,
             #[cfg(test)]
@@ -3106,7 +3677,7 @@ impl Physics {
             colliders.push(collider);
         }
         // One fixed body at the origin of the world: each box is where its pose puts it.
-        let handle = self.world.insert_body(fixed_body(rest()));
+        let handle = self.world.insert_body(owned(fixed_body(rest()), id));
         for collider in colliders {
             self.world.insert_collider(collider, Some(handle));
         }
@@ -3166,7 +3737,7 @@ impl Physics {
         }
         // One fixed body at the origin of the world: each hull is where the world axes put
         // it, each box where its pose does.
-        let handle = self.world.insert_body(fixed_body(rest()));
+        let handle = self.world.insert_body(owned(fixed_body(rest()), id));
         for collider in colliders {
             self.world.insert_collider(collider, Some(handle));
         }
@@ -3243,7 +3814,7 @@ impl Physics {
         }
         // One fixed body at the origin of the world: each mesh is where the world axes put
         // it, each box where its pose does.
-        let handle = self.world.insert_body(fixed_body(rest()));
+        let handle = self.world.insert_body(owned(fixed_body(rest()), id));
         for collider in colliders {
             self.world.insert_collider(collider, Some(handle));
         }
@@ -3318,7 +3889,7 @@ impl Physics {
         collider.set_friction(material.friction);
         collider.set_restitution(material.restitution);
         // One fixed body at the origin of the world: the surface is where its pose puts it.
-        let handle = self.world.insert_body(fixed_body(rest()));
+        let handle = self.world.insert_body(owned(fixed_body(rest()), id));
         self.world.insert_collider(collider, Some(handle));
         self.bodies.insert(id, handle);
         Ok(())
@@ -3396,8 +3967,7 @@ impl Physics {
 
     /// How many colliders are mounted on a body besides its own.
     fn mounted_count(&self) -> usize {
-        self.bodies
-            .iter()
+        self.every_body()
             .filter_map(|(id, handle)| {
                 let colliders = self.world.bodies.get(*handle)?.colliders().len();
                 let own = self.own_colliders.get(id).copied().unwrap_or(colliders);
@@ -3488,6 +4058,388 @@ impl Physics {
         let centre = body.center_of_mass();
         let centre = [centre.x, centre.y, centre.z];
         Ok((mass, centre))
+    }
+
+    /// What the brakes of the vehicle `id` can do now, metres per second squared at full
+    /// brake: over every wheel that stood on something in its last step, the lesser of its
+    /// brake's force at its tyre and of what its tyre may hold where it stands (its load, the
+    /// share the surface under it leaves of its grip, the soil's strength on soft ground),
+    /// over the mass they stop ([`Physics::stopped_mass_kg`]). A wheel in the air brakes
+    /// nothing; a vehicle that has not stepped yet is read from its data alone, every wheel
+    /// counted and nothing capping it. Infinite, more than any stop asks, for what is no
+    /// vehicle here or weighs nothing.
+    pub(crate) fn braking_mps2(&self, id: EntityId) -> f64 {
+        let Some(vehicle) = self.vehicles.get(&id) else {
+            return f64::INFINITY;
+        };
+        let spec = &vehicle.spec;
+        let count = spec.wheels.len();
+        let mass_kg = self.stopped_mass_kg(vehicle.chassis);
+        if count == 0 || !(mass_kg.is_finite() && mass_kg > 0.0) {
+            return f64::INFINITY;
+        }
+        let stepped = vehicle.ticks.len() == count;
+        let steers: Vec<bool> = spec.wheels.iter().map(|wheel| wheel.steer).collect();
+        let named = spec
+            .brakes
+            .as_ref()
+            .map(|brakes| brakes.front_over(&steers));
+        let front = named.as_deref().unwrap_or(&[]);
+        let mut force_n = 0.0;
+        for (index, wheel) in spec.wheels.iter().enumerate() {
+            let tick = vehicle.ticks.get(index);
+            if stepped && tick.is_none_or(|tick| !tick.contact) {
+                continue;
+            }
+            let by_brake_n = match &spec.brakes {
+                Some(brakes) if wheel.radius > 0.0 => {
+                    brakes.torque_at(index, count, front) / wheel.radius
+                }
+                Some(_) => 0.0,
+                None => spec.brake_force_n / count as f64,
+            };
+            let mut hold_n = by_brake_n;
+            if stepped
+                && let (Some(tick), Some(model)) = (tick, vehicle.model.wheels.get(index))
+                && model.grip.reference_load_n > 0.0
+                && tick.tyre_peak_force_n.is_finite()
+                && tick.tyre_peak_force_n > 0.0
+            {
+                let load_n = tick.tyre_peak_force_n;
+                let surface = vehicle
+                    .surfaces
+                    .get(index)
+                    .and_then(|on| on.as_ref())
+                    .map_or(1.0, |(_, share)| *share);
+                let friction = model.grip.friction(load_n) * surface;
+                let friction = tick
+                    .soil_friction
+                    .map_or(friction, |soil| friction.min(soil));
+                hold_n = hold_n.min(friction * load_n);
+            }
+            if hold_n.is_finite() && hold_n > 0.0 {
+                force_n += hold_n;
+            }
+        }
+        force_n / mass_kg
+    }
+
+    /// The bodies a vehicle's chassis takes along, itself first: every dynamic body a joint
+    /// holds to it, along the joints, as far as
+    /// [`gamecraft_world::limits::ACTUATOR_CHAIN_MAX`] joints away; each once, so a cycle
+    /// ends where it closes; not past the chassis of another vehicle, which carries itself
+    /// with its own wheels. The body alone, and no walk at all, where no joint holds anything
+    /// to the chassis.
+    fn carried_bodies(&self, chassis: RigidBodyHandle) -> Vec<RigidBodyHandle> {
+        let joints = &self.world.impulse_joints;
+        if joints.is_empty() || joints.attached_enabled_joints(chassis).next().is_none() {
+            return vec![chassis];
+        }
+        let stops = self
+            .vehicles
+            .values()
+            .map(|vehicle| vehicle.chassis)
+            .filter(|handle| *handle != chassis)
+            .collect();
+        Self::walked(chassis, joints, &self.world.bodies, &stops)
+    }
+
+    /// The walk of [`Physics::carried_bodies`], from what it needs of the library: a joint
+    /// further each round, from the chassis; a body in `stops` ends the walk, as one without
+    /// a dynamic body does. The others follow the chassis in the order of the library's
+    /// handles, so the sums over them come out with the same bits on every run.
+    fn walked(
+        chassis: RigidBodyHandle,
+        joints: &ImpulseJointSet,
+        bodies: &RigidBodySet,
+        stops: &HashSet<RigidBodyHandle>,
+    ) -> Vec<RigidBodyHandle> {
+        let mut members = vec![chassis];
+        let mut seen = HashSet::from([chassis]);
+        let mut frontier = vec![chassis];
+        for _ in 0..gamecraft_world::limits::ACTUATOR_CHAIN_MAX {
+            let mut next = Vec::new();
+            for handle in &frontier {
+                for (a, b, _, _) in joints.attached_enabled_joints(*handle) {
+                    let other = if a == *handle { b } else { a };
+                    if seen.contains(&other) || stops.contains(&other) {
+                        continue;
+                    }
+                    if !bodies.get(other).is_some_and(RigidBody::is_dynamic) {
+                        continue;
+                    }
+                    seen.insert(other);
+                    next.push(other);
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier.clone_from(&next);
+            members.append(&mut next);
+        }
+        if let Some((_, rest)) = members.split_first_mut() {
+            rest.sort_unstable_by_key(|handle| handle.0.into_raw_parts());
+        }
+        members
+    }
+
+    /// What the chassis of a vehicle takes along ([`Carried`]), as the world stands: its own
+    /// mass, centre of mass and inertia while no joint holds a dynamic body to it, to the
+    /// bit; otherwise those of all it carries together ([`Physics::carried_bodies`]), each
+    /// with the inertia about its own centre and what its mass at its distance adds, about
+    /// the centre of all of them. `None` without such a body. Where a body carried cannot be
+    /// turned about some axis (an inertia without an inverse) or the sum is not finite, the
+    /// chassis is carried alone: what the wheels had before anything was counted.
+    fn carried_of(&self, chassis: RigidBodyHandle) -> Option<Carried> {
+        let body = self.world.bodies.get(chassis)?;
+        let props = body.mass_properties();
+        let inertia = props.effective_world_inv_inertia;
+        let rows = [
+            [inertia.m11, inertia.m12, inertia.m13],
+            [inertia.m12, inertia.m22, inertia.m23],
+            [inertia.m13, inertia.m23, inertia.m33],
+        ];
+        let centre = body.center_of_mass();
+        let mut carried = Carried {
+            mass_kg: body.mass(),
+            centre: [centre.x, centre.y, centre.z],
+            inverse_inertia: rows,
+            inertia: mat_inverse(rows).unwrap_or([[0.0; 3]; 3]),
+            jointed: false,
+        };
+        let members = self.carried_bodies(chassis);
+        if members.len() == 1 {
+            return Some(carried);
+        }
+        // The centre of all of them.
+        let mut mass_kg = 0.0;
+        let mut moment = [0.0; 3];
+        for handle in &members {
+            let Some(body) = self.world.bodies.get(*handle) else {
+                continue;
+            };
+            let (mass, centre) = (body.mass(), body.center_of_mass());
+            if !(mass.is_finite() && mass > 0.0) {
+                continue;
+            }
+            mass_kg += mass;
+            moment = add(moment, scale([centre.x, centre.y, centre.z], mass));
+        }
+        if !(mass_kg.is_finite() && mass_kg > 0.0) {
+            return Some(carried);
+        }
+        let centre = scale(moment, 1.0 / mass_kg);
+        // The inertia of all of them about that centre.
+        let mut about = [[0.0; 3]; 3];
+        for handle in &members {
+            let Some(body) = self.world.bodies.get(*handle) else {
+                continue;
+            };
+            let (mass, at) = (body.mass(), body.center_of_mass());
+            if !(mass.is_finite() && mass > 0.0) {
+                continue;
+            }
+            let inertia = body.mass_properties().effective_world_inv_inertia;
+            let rows = [
+                [inertia.m11, inertia.m12, inertia.m13],
+                [inertia.m12, inertia.m22, inertia.m23],
+                [inertia.m13, inertia.m23, inertia.m33],
+            ];
+            let Some(own) = mat_inverse(rows) else {
+                return Some(carried);
+            };
+            // Its arm from the common centre adds its mass times the square of the arm
+            // less the product of its components (`m (|d|^2 E - d d^T)`).
+            let arm = sub([at.x, at.y, at.z], centre);
+            let square = arm[0] * arm[0] + arm[1] * arm[1] + arm[2] * arm[2];
+            for (r, (row, own_row)) in about.iter_mut().zip(own).enumerate() {
+                for (c, (cell, own)) in row.iter_mut().zip(own_row).enumerate() {
+                    let along = if r == c { square } else { 0.0 };
+                    let arm_r = arm.get(r).copied().unwrap_or(0.0);
+                    let arm_c = arm.get(c).copied().unwrap_or(0.0);
+                    *cell += own + mass * (along - arm_r * arm_c);
+                }
+            }
+        }
+        let Some(inertia) = mat_inverse(about) else {
+            return Some(carried);
+        };
+        if !(mass_kg.is_finite()
+            && centre.into_iter().all(f64::is_finite)
+            && about.into_iter().flatten().all(f64::is_finite)
+            && inertia.into_iter().flatten().all(f64::is_finite))
+        {
+            return Some(carried);
+        }
+        carried.mass_kg = mass_kg;
+        carried.centre = centre;
+        carried.inertia = about;
+        carried.inverse_inertia = inertia;
+        carried.jointed = true;
+        Some(carried)
+    }
+
+    /// What rests on the vehicle whose chassis is `chassis` without a joint
+    /// ([`Resting`]): the force the library's last step gave its bodies (the chassis and
+    /// every body it carries, [`Physics::carried_bodies`]) through their contacts with
+    /// dynamic bodies that are not among them (a crate in the bed, a loose body on a
+    /// flatbed, the machine it is pushed by), and the moment of that force about `centre`,
+    /// the copy's centre of mass. The ground, fixed bodies and characters (whose bodies the
+    /// engine moves itself) are not loads; what a joint holds is carried as mass instead.
+    ///
+    /// The library keeps, for each contact point, the normal impulse of the whole step
+    /// (over its substeps) and, for each manifold, the friction impulse of its last substep
+    /// in the world (the simplified friction the engine's world solves with): the friction
+    /// of the step is that one scaled as the normal impulse of the step is to that of its
+    /// last substep, at most [`SUBSTEPS`] times it. Both act at the point the normal impulses
+    /// weigh to. The manifolds are summed in the order of their colliders' handles, at most
+    /// [`RESTING_MANIFOLDS_MAX`] of them; a manifold whose numbers are not finite is left out.
+    fn resting_on(&self, chassis: RigidBodyHandle, centre: [f64; 3]) -> Resting {
+        let dt = self.world.integration_parameters.dt;
+        if !(dt.is_finite() && dt > 0.0) || self.world.narrow_phase.contact_pairs().next().is_none()
+        {
+            return Resting::NONE;
+        }
+        let members = self.carried_bodies(chassis);
+        // Per manifold: the colliders' handles (the vehicle's first), its order in the pair,
+        // the force on the vehicle's body and where it acts.
+        let mut found: Vec<(ManifoldKey, [f64; 3], [f64; 3])> = Vec::new();
+        'members: for member in &members {
+            let Some(body) = self.world.bodies.get(*member) else {
+                continue;
+            };
+            for own in body.colliders() {
+                for pair in self.world.narrow_phase.contact_pairs_with(*own) {
+                    let (first, other) = if pair.collider1 == *own {
+                        (true, pair.collider2)
+                    } else {
+                        (false, pair.collider1)
+                    };
+                    let Some(parent) = self.world.colliders.get(other).and_then(Collider::parent)
+                    else {
+                        continue;
+                    };
+                    if members.contains(&parent)
+                        || !self
+                            .world
+                            .bodies
+                            .get(parent)
+                            .is_some_and(RigidBody::is_dynamic)
+                    {
+                        continue;
+                    }
+                    let (Some(rigid), Some(placed)) =
+                        (pair.rigid(), self.world.colliders.get(pair.collider1))
+                    else {
+                        continue;
+                    };
+                    let placed = placed.position();
+                    for (index, manifold) in rigid.solver_manifolds().iter().enumerate() {
+                        let mut total = 0.0;
+                        let mut last = 0.0;
+                        let mut weighed = [0.0; 3];
+                        let mut friction: Option<Vector> = None;
+                        for contact in &manifold.points {
+                            let impulse = contact.data.impulse;
+                            if !(impulse.is_finite() && impulse > 0.0) {
+                                continue;
+                            }
+                            let at = placed.transform_point(contact.local_p1);
+                            total += impulse;
+                            if contact.data.warmstart_impulse.is_finite()
+                                && contact.data.warmstart_impulse > 0.0
+                            {
+                                last += contact.data.warmstart_impulse;
+                            }
+                            weighed = add(weighed, scale([at.x, at.y, at.z], impulse));
+                            if friction.is_none() {
+                                friction = Some(contact.data.warmstart_tangent_world);
+                            }
+                        }
+                        if !(total.is_finite() && total > 0.0) {
+                            continue;
+                        }
+                        let at = scale(weighed, 1.0 / total);
+                        // The library's normal points from the first collider to the second;
+                        // the first body is pushed against it.
+                        let n = manifold.data.normal;
+                        let mut on_first = scale([n.x, n.y, n.z], -total);
+                        let share = if last > 0.0 {
+                            (total / last).min(SUBSTEPS as f64)
+                        } else {
+                            0.0
+                        };
+                        if let Some(t) = friction
+                            && share > 0.0
+                        {
+                            on_first = add(on_first, scale([t.x, t.y, t.z], share));
+                        }
+                        let force = scale(on_first, if first { 1.0 / dt } else { -1.0 / dt });
+                        if !(force.into_iter().chain(at).all(f64::is_finite)) {
+                            continue;
+                        }
+                        let key = |handle: ColliderHandle| handle.0.into_raw_parts();
+                        found.push(((key(*own), key(other), index), force, at));
+                        if found.len() >= RESTING_MANIFOLDS_MAX {
+                            break 'members;
+                        }
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            return Resting::NONE;
+        }
+        found.sort_unstable_by_key(|(key, _, _)| *key);
+        let mut resting = Resting::NONE;
+        for (_, force, at) in found {
+            resting.force = add(resting.force, force);
+            resting.torque = add(resting.torque, cross(sub(at, centre), force));
+        }
+        if !(resting
+            .force
+            .into_iter()
+            .chain(resting.torque)
+            .all(f64::is_finite))
+        {
+            return Resting::NONE;
+        }
+        resting
+    }
+
+    /// The mass the brakes of the body `chassis` stop, kilograms: its own with all it
+    /// carries, and that of every dynamic body a joint holds to it, along the joints, as far
+    /// as [`gamecraft_world::limits::ACTUATOR_CHAIN_MAX`] joints away (a bed that hinges on a
+    /// machine, what it carries, a trailer). Each once, summed in id order of the entities:
+    /// the same bits on every run.
+    fn stopped_mass_kg(&self, chassis: RigidBodyHandle) -> f64 {
+        let mut joined = HashSet::from([chassis]);
+        for _ in 0..gamecraft_world::limits::ACTUATOR_CHAIN_MAX {
+            let mut more = HashSet::new();
+            for (_, joint) in self.world.impulse_joints.iter() {
+                let (a, b) = (joint.body1(), joint.body2());
+                if joined.contains(&a) && !joined.contains(&b) {
+                    more.insert(b);
+                } else if joined.contains(&b) && !joined.contains(&a) {
+                    more.insert(a);
+                }
+            }
+            if more.is_empty() {
+                break;
+            }
+            joined.extend(more);
+        }
+        let mut mass_kg = 0.0;
+        for id in &self.dynamic {
+            if let Some(handle) = self.bodies.get(id)
+                && joined.contains(handle)
+                && let Some(body) = self.world.bodies.get(*handle)
+            {
+                mass_kg += body.mass();
+            }
+        }
+        mass_kg
     }
 
     /// Moves the centre of mass of the dynamic body of entity `id` by `offset_m`, metres along
@@ -3725,6 +4677,14 @@ impl Physics {
                 .bodies
                 .get(handle)
                 .is_some_and(RigidBody::is_dynamic);
+            // A vehicle asleep on the body wakes: what it stood on goes.
+            let colliders: Vec<ColliderHandle> = self
+                .world
+                .bodies
+                .get(handle)
+                .map(|body| body.colliders().to_vec())
+                .unwrap_or_default();
+            self.wake_vehicles_on(&colliders);
             // The library takes the joints of the body along, this entity's own and those
             // that held another to it: their handles go from the map.
             self.world.remove_body(handle);
@@ -3740,11 +4700,12 @@ impl Physics {
                     .insert(id, (vehicle.state, vehicle.spin, vehicle.spec.zones));
             }
             if was_dynamic {
-                self.dynamic = self.dynamic.saturating_sub(1);
+                self.dynamic.remove(&id);
             }
             return true;
         }
         if let Some(handle) = self.grounds.remove(&id) {
+            self.wake_vehicles_on(&[handle]);
             self.world.remove_collider(handle);
             return true;
         }
@@ -3763,6 +4724,7 @@ impl Physics {
     /// same entity stays.
     pub fn remove_ground(&mut self, id: EntityId) -> bool {
         if let Some(handle) = self.grounds.remove(&id) {
+            self.wake_vehicles_on(&[handle]);
             self.world.remove_collider(handle);
             return true;
         }
@@ -3804,33 +4766,32 @@ impl Physics {
         self.kind(id).map(|k| k == Kind::Dynamic)
     }
 
+    /// Every body of an entity, fixed or dynamic, in id order: a walk of all of them,
+    /// counted ([`body_walks`]). A town's fixed colliders are bodies too, so nothing a tick
+    /// or a state hash does goes through here.
+    fn every_body(&self) -> impl Iterator<Item = (&EntityId, &RigidBodyHandle)> {
+        BODY_WALKS.with(|walks| walks.set(walks.get().saturating_add(1)));
+        self.bodies.iter()
+    }
+
     /// Whether the world holds a dynamic body: something the step moves.
     pub fn has_dynamic(&self) -> bool {
-        self.dynamic > 0
+        !self.dynamic.is_empty()
     }
 
     /// How many dynamic bodies the world holds.
     pub fn dynamic_count(&self) -> usize {
-        self.dynamic
+        self.dynamic.len()
     }
 
     /// The entities with a dynamic body, in id order.
     pub fn dynamic_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.bodies
-            .iter()
-            .filter(|(_, handle)| {
-                self.world
-                    .bodies
-                    .get(**handle)
-                    .is_some_and(RigidBody::is_dynamic)
-            })
-            .map(|(id, _)| *id)
+        self.dynamic.iter().copied()
     }
 
     /// The entities with a fixed collider, in id order.
     pub fn fixed_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.bodies
-            .iter()
+        self.every_body()
             .filter(|(_, handle)| {
                 self.world
                     .bodies
@@ -3953,26 +4914,59 @@ impl Physics {
     /// lent to a vehicle's body so that it lands where the copy of its chassis did
     /// ([`Physics::step_vehicles`]) is on it for the step and off again after it, so nothing
     /// else sees it. The force and the torque the wheels gave are held over the step, as the
-    /// library keeps a force until it is reset, and cleared after it.
+    /// library keeps a force until it is reset, and cleared after it. Without parking brakes:
+    /// the simulation steps with them by [`Physics::step_parked`], which holds a vehicle on
+    /// its parking brake where it stands.
     pub fn step(&mut self) {
+        self.step_parked(&BTreeSet::new());
+    }
+
+    /// [`Physics::step`] with `parked` the vehicles on their parking brake this tick: one
+    /// that stands on all its wheels, creeps no faster than a locked tyre's slow creep
+    /// ([`parked_hold`]) and is not pulled along the ground by more than its locked tyres
+    /// give ([`tyres_hold`]) is held where it stands, as one at rest is ([`REST_SPEED_MPS`]).
+    /// Over what the tyres give it is not held: it slides on its locked wheels, and is held
+    /// again where it comes under its creep on ground that holds it; `docs/design/vehicle-
+    /// dynamics.md`, *The parking brake*.
+    pub fn step_parked(&mut self, parked: &BTreeSet<EntityId>) {
+        for (id, vehicle) in &mut self.vehicles {
+            vehicle.parked = parked.contains(id);
+        }
         let lent: Vec<(RigidBodyHandle, Vector, Vector)> = self
             .vehicles
             .values()
             .filter(|vehicle| !vehicle.landing.is_none())
             .filter_map(|vehicle| {
-                let body = self.world.bodies.get(vehicle.chassis)?;
-                let inertia = body.mass_properties().effective_world_inv_inertia;
-                let rows = [
-                    [inertia.m11, inertia.m12, inertia.m13],
-                    [inertia.m12, inertia.m22, inertia.m23],
-                    [inertia.m13, inertia.m23, inertia.m33],
-                ];
+                // Nothing is lent to a body that sleeps: it is not stepped.
+                let body = self
+                    .world
+                    .bodies
+                    .get(vehicle.chassis)
+                    .filter(|body| !body.is_sleeping())?;
                 // The body moves by the miss: an impulse. It turns by its miss: the inertia
                 // times the angular velocity lent.
-                let impulse = vector(vehicle.landing.linear) * body.mass();
-                let torque = mat_inverse(rows)
-                    .map(|inertia| vector(mat_vec(inertia, vehicle.landing.angular)))
-                    .unwrap_or(Vector::ZERO);
+                if !vehicle.carried.jointed {
+                    let inertia = body.mass_properties().effective_world_inv_inertia;
+                    let rows = [
+                        [inertia.m11, inertia.m12, inertia.m13],
+                        [inertia.m12, inertia.m22, inertia.m23],
+                        [inertia.m13, inertia.m23, inertia.m33],
+                    ];
+                    let impulse = vector(vehicle.landing.linear) * body.mass();
+                    let torque = mat_inverse(rows)
+                        .map(|inertia| vector(mat_vec(inertia, vehicle.landing.angular)))
+                        .unwrap_or(Vector::ZERO);
+                    return Some((vehicle.chassis, impulse, torque));
+                }
+                // The copy is all the chassis carries: the impulse has the mass of all of it
+                // and goes through the centre of all of it, an arm from the body's own centre;
+                // the turn is with the inertia of all of it.
+                let carried = vehicle.carried;
+                let impulse = vector(scale(vehicle.landing.linear, carried.mass_kg));
+                let own = body.center_of_mass();
+                let arm = sub(carried.centre, [own.x, own.y, own.z]);
+                let torque = vector(mat_vec(carried.inertia, vehicle.landing.angular))
+                    + vector(arm).cross(impulse);
                 Some((vehicle.chassis, impulse, torque))
             })
             .collect();
@@ -3983,18 +4977,35 @@ impl Physics {
             }
         }
         // What the vehicles that stand on all their wheels and are still had before the step:
-        // those still after it are held there ([`Physics::step_vehicles`]).
+        // those still after it are held there ([`Physics::step_vehicles`]). A vehicle on its
+        // parking brake is held by the wider rule of its creep ([`parked_hold`]), as long as
+        // what pulls it along the ground is no more than its locked tyres give ([`tyres_hold`]).
         self.held = self
             .vehicles
-            .values()
-            .filter(|vehicle| vehicle.ticks.iter().all(|tick| tick.contact))
-            .filter_map(|vehicle| {
+            .iter()
+            .filter(|(_, vehicle)| vehicle.ticks.iter().all(|tick| tick.contact))
+            .filter_map(|(id, vehicle)| {
                 let body = self.world.bodies.get(vehicle.chassis)?;
-                at_rest(body).then(|| Held {
+                let brake = parked.contains(id)
+                    && has_parking_brake(vehicle)
+                    && !pushed(self, vehicle.chassis)
+                    && tyres_hold(self, *id, vehicle);
+                let hold = if brake {
+                    parked_hold(vehicle)
+                } else {
+                    Hold::Rest
+                };
+                let held = Held {
                     chassis: vehicle.chassis,
                     pose: *body.position(),
                     wheels: vehicle.state.wheels.clone(),
-                })
+                    hold,
+                    rested: brake
+                        && !body.is_sleeping()
+                        && !self.pushes.iter().any(|push| push.body == *id)
+                        && parked_long_enough_to_sleep(vehicle),
+                };
+                held.holds(body).then_some(held)
             })
             .collect();
         for push in &self.pushes {
@@ -4004,9 +5015,19 @@ impl Physics {
                 body.add_force_at_point(vector(push.force), vector(push.at), true);
             }
         }
+        self.set_rested_wait(0.0);
         self.world.step();
+        self.set_rested_wait(RigidBodyActivation::default_time_until_sleep());
+        // What the wheels gave was over this step. A vehicle that sleeps keeps it: whatever
+        // wakes it within a step (a touch, a joint) finds the body held up as its last step
+        // left it, and not falling a tick's worth before its wheels are stepped again.
         for vehicle in self.vehicles.values() {
-            let Some(body) = self.world.bodies.get_mut(vehicle.chassis) else {
+            let Some(body) = self
+                .world
+                .bodies
+                .get_mut(vehicle.chassis)
+                .filter(|body| !body.is_sleeping())
+            else {
                 continue;
             };
             body.reset_forces(false);
@@ -4022,16 +5043,28 @@ impl Physics {
             }
         }
         self.pushes.clear();
+        // What was lent is taken back, but not from a body the step put to sleep: it is
+        // still, and stays so.
         for (chassis, impulse, torque) in &lent {
-            if let Some(body) = self.world.bodies.get_mut(*chassis) {
+            if let Some(body) = self
+                .world
+                .bodies
+                .get_mut(*chassis)
+                .filter(|body| !body.is_sleeping())
+            {
                 body.apply_impulse(-*impulse, false);
                 body.apply_torque_impulse(-*torque, false);
             }
         }
         // A vehicle still after the step, that stood on all its wheels and was still before
-        // it, is at rest: the wheel step of the tick puts its body back where it was.
-        self.held
-            .retain(|held| self.world.bodies.get(held.chassis).is_some_and(at_rest));
+        // it, is at rest: the wheel step of the tick puts its body back where it was. One on
+        // its parking brake is still by its grip's rule.
+        self.held.retain(|held| {
+            self.world
+                .bodies
+                .get(held.chassis)
+                .is_some_and(|body| held.holds(body))
+        });
         // What the step did, counted ([`Work`]); the wheel casts of the tick add themselves in
         // `step_vehicles`.
         self.work = self.counted();
@@ -4074,12 +5107,34 @@ impl Physics {
         }
         Work {
             awake_bodies: counted(awake),
-            sleeping_bodies: counted(self.dynamic.saturating_sub(awake)),
+            sleeping_bodies: counted(self.dynamic.len().saturating_sub(awake)),
             contact_pairs: counted(pairs),
             touching_pairs: counted(touching),
             joints: counted(self.joints.len()),
             // The wheel casts of this tick are made after the step, in `step_vehicles`.
             wheel_casts: 0,
+        }
+    }
+
+    /// Whether the body of the vehicle `id` creeps: no faster than a locked tyre's slow creep
+    /// and turning no faster than that at the wheel furthest from its centre
+    /// ([`parked_hold`]), the speed a vehicle may have when the last driver gets out of it
+    /// and its parking brake still comes on (`Sim::park_after`). `None` when the physics
+    /// holds no body for it.
+    pub fn creeps(&self, id: EntityId) -> Option<bool> {
+        let vehicle = self.vehicles.get(&id)?;
+        let body = self.world.bodies.get(vehicle.chassis)?;
+        Some(parked_hold(vehicle).holds(body))
+    }
+
+    /// How long the library waits, seconds, before the vehicles that rested long enough on
+    /// their parking brake ([`Held::rested`]) sleep: 0 over its step, which lets them sleep
+    /// there. What is jointed to one still decides with it: they sleep together or not at all.
+    fn set_rested_wait(&mut self, wait_s: f64) {
+        for held in self.held.iter().filter(|held| held.rested) {
+            if let Some(body) = self.world.bodies.get_mut(held.chassis) {
+                body.activation_mut().time_until_sleep = wait_s;
+            }
         }
     }
 
@@ -4135,20 +5190,89 @@ impl Physics {
                 continue;
             };
             let chassis = vehicle.chassis;
-            let Some((stood, _)) = self.world.bodies.get(chassis).and_then(stood_of) else {
+            let Some(carried) = self.carried_of(chassis) else {
                 if self.world.bodies.get(chassis).is_none() {
                     gone.push(id);
                 }
                 continue;
             };
+            // The chassis with all it carries, as the wheel model takes it.
+            let Some(mut stood) = self
+                .world
+                .bodies
+                .get(chassis)
+                .and_then(|body| stood_carried(body, &carried))
+            else {
+                if self.world.bodies.get(chassis).is_none() {
+                    gone.push(id);
+                }
+                continue;
+            };
+            // And what rests on it without a joint: the copy is pushed as the body is.
+            let resting = self.resting_on(chassis, stood.position);
+            stood.load = resting.force;
+            stood.load_torque = resting.torque;
             let input = inputs
                 .get(&id)
                 .copied()
                 .unwrap_or(VehicleInput::ZERO)
                 .clamped();
-            if input.asks()
-                && let Some(body) = self.world.bodies.get_mut(chassis)
-            {
+            // A vehicle that sleeps is not stepped: no cast, no wheel, nothing of it changes
+            // (`docs/design/physics.md`, *Bodies that rest*). What wakes it here: another
+            // input than the one it fell asleep with, an input that asks, and a ground that
+            // wets or dries or has water running over it. What touches it, a joint driven, a
+            // push, a load and a change to its entity wake its body, and the ground moved
+            // under a wheel wakes it by [`Physics::wake_vehicles_where`]; then it is stepped
+            // here as any vehicle.
+            let wetness_now = world.environment.ground_wetness();
+            // The parking brake is no foot on the pedal: a vehicle it holds may sleep.
+            let on_parking_brake = vehicle.parked;
+            let asks = input.asks() && !(on_parking_brake && input.throttle == 0.0);
+            let quiet = !asks
+                && !input.presses()
+                && vehicle.asked_before == Some(input)
+                && vehicle.wetness_before == wetness_now;
+            let asleep = self
+                .world
+                .bodies
+                .get(chassis)
+                .is_some_and(RigidBody::is_sleeping);
+            if asleep {
+                let [x, _, z] = stood.position;
+                let flooded = runoff.depth_at(x, z) > 0.0;
+                if quiet && !flooded {
+                    if let Some(vehicle) = self.vehicles.get_mut(&id) {
+                        vehicle.slept = true;
+                    }
+                    continue;
+                }
+                // What its wheels gave when it fell asleep was kept on the body while it
+                // slept ([`Physics::step`]): this step gives it again.
+                if let Some(body) = self.world.bodies.get_mut(chassis) {
+                    body.reset_forces(false);
+                    body.reset_torques(false);
+                }
+                self.wake_vehicle(id);
+            }
+            // The engine as the step before left it: one that still spins up or down is not
+            // at rest ([`ENGINE_REST_RAD_S_A_TICK`]).
+            let mut engine_before = None;
+            if let Some(vehicle) = self.vehicles.get_mut(&id) {
+                vehicle.asked_before = Some(input);
+                vehicle.wetness_before = wetness_now;
+                // Awake where it slept at the last look: something woke it, and it rests
+                // anew.
+                if vehicle.slept {
+                    vehicle.slept = false;
+                    vehicle.rest_ticks = 0;
+                }
+                engine_before = vehicle
+                    .state
+                    .drivetrain
+                    .as_ref()
+                    .map(|drivetrain| drivetrain.engine_rad_s);
+            }
+            if asks && let Some(body) = self.world.bodies.get_mut(chassis) {
                 body.wake_up(true);
             }
             // What hurt zones do ([`crate::vehicle_damage`]): the tanks that leak lose their
@@ -4157,7 +5281,7 @@ impl Physics {
             // and a wheel at no health or with no air is flat. A tyre that had air before the
             // tick and none after it ran out in it: said once. Nothing of it where the vehicle
             // has no zones.
-            let (runs, power, flats, pressures) = {
+            let (runs, power, flats, pressures, leaked) = {
                 let Some(vehicle) = self.vehicles.get(&id) else {
                     continue;
                 };
@@ -4167,7 +5291,7 @@ impl Physics {
                         let with_air: Vec<usize> = (0..vehicle.spec.zones.len())
                             .filter(|&zone| damage.has_air(zone) == Some(true))
                             .collect();
-                        damage.step(&vehicle.spec.zones, dt);
+                        let leaked = damage.step(&vehicle.spec.zones, dt);
                         for zone in with_air {
                             if damage.has_air(zone) == Some(false)
                                 && let Some(card) = vehicle.spec.zones.get(zone)
@@ -4191,9 +5315,10 @@ impl Physics {
                             damage.engine_power(&vehicle.spec.zones),
                             flats,
                             pressures,
+                            leaked,
                         )
                     }
-                    _ => (true, 1.0, Vec::new(), Vec::new()),
+                    _ => (true, 1.0, Vec::new(), Vec::new(), false),
                 }
             };
             let asked_of = VehicleInput {
@@ -4330,6 +5455,8 @@ impl Physics {
                 continue;
             };
             vehicle.loose_seen = loose_seen;
+            vehicle.carried = carried;
+            vehicle.resting = resting;
             let count = vehicle.model.wheels.len();
             // The grip is relative to a body a wheel stands on, when it moves, and it is
             // what the surface under the wheel leaves of it.
@@ -4447,24 +5574,42 @@ impl Physics {
                     rolling = mean;
                 }
             }
+            // The body's own centre of mass: the way it travelled is its own, whatever a
+            // body jointed to it does.
+            let mut own_centre = stood.position;
             if let Some(body) = self.world.bodies.get_mut(chassis) {
                 body.add_force(vector(tick.force), false);
-                body.add_torque(vector(tick.torque), false);
+                // What the wheels gave acts about the centre of all the chassis carries: on
+                // the body itself, whose centre is an arm away, it is that torque and the
+                // push of the force at the end of the arm.
+                let own = body.center_of_mass();
+                own_centre = [own.x, own.y, own.z];
+                let mut torque = tick.torque;
+                if carried.jointed {
+                    let arm = sub(carried.centre, own_centre);
+                    torque = add(torque, cross(arm, tick.force));
+                }
+                body.add_torque(vector(torque), false);
                 // How the body moved on average over the step it just took.
                 let moved = vehicle
                     .previous
                     .map(|previous| {
-                        let by = sub(stood.position, previous);
+                        let by = sub(own_centre, previous);
                         vector([by[0] / dt, by[1] / dt, by[2] / dt])
                     })
                     .filter(|moved: &Vector| moved.is_finite())
                     .unwrap_or(Vector::ZERO);
-                resist(body, &vehicle.spec, rolling, on_ground, moved, dt);
-                drag_flats(body, vehicle, &flats, dt);
-                compact(body, &stands, &mut tick, dt);
-                if on_ground {
-                    body.wake_up(true);
-                }
+                // The tyres roll under what rests on it too: its weight is that much more mass
+                // on them.
+                let rested_kg = resting.weighs_kg(gravity_xyz);
+                let rolls_kg = if rested_kg > 0.0 {
+                    carried.mass_kg + rested_kg
+                } else {
+                    carried.mass_kg
+                };
+                resist(body, &vehicle.spec, rolls_kg, rolling, on_ground, moved, dt);
+                drag_flats(body, vehicle, rolls_kg, &flats, dt);
+                compact(body, rolls_kg, &stands, &mut tick, dt);
             }
             // The layer: each wheel presses the cell under it to the depth it stands in. A
             // press that sinks no further than the cell has changes nothing. Over loose soil
@@ -4507,10 +5652,11 @@ impl Physics {
                         frame.mount[2],
                         wheel.rut_depth_m,
                         soil,
+                        &|name| world.packed_volume_share(name),
                     );
                 }
             }
-            vehicle.previous = Some(stood.position);
+            vehicle.previous = Some(own_centre);
             vehicle.ticks = tick.wheels;
             vehicle.frames = frames;
             vehicle.planes = planes;
@@ -4518,9 +5664,9 @@ impl Physics {
             // At rest ([`Physics::step`]): the body goes back to where it was, to the bit, and
             // its wheels keep what they had, so the state holds still.
             // Only when what this step gave it (the tyres' grip, the engine, the brakes) leaves
-            // it at rest too. Soft ground: a wheel that sank further this step leaves the
-            // body to find its rest in the rut for a while ([`SOFT_SETTLE_TICKS`]) before it
-            // is held still.
+            // it at rest too, or, on its parking brake, under its creep. Soft ground: a wheel
+            // that sank further this step leaves the body to find its rest in the rut for a
+            // while ([`SOFT_SETTLE_TICKS`]) before it is held still.
             let sinkage_moved = vehicle
                 .ticks
                 .iter()
@@ -4538,9 +5684,18 @@ impl Physics {
             let settling = vehicle
                 .soft_changed_at
                 .is_some_and(|at| at_tick.saturating_sub(at) <= SOFT_SETTLE_TICKS);
+            // A wheel that stands on a body that moves carries the vehicle with it: a
+            // vehicle on its parking brake is not held back from that.
+            let carried = grounds.iter().any(Option::is_some);
+            let mut held_still = false;
             if let Some(held) = self.held.iter().find(|held| held.chassis == chassis)
                 && !settling
-                && self.world.bodies.get(chassis).is_some_and(at_rest)
+                && !carried
+                && self
+                    .world
+                    .bodies
+                    .get(chassis)
+                    .is_some_and(|body| held.holds(body))
                 && let Some(body) = self.world.bodies.get_mut(chassis)
             {
                 body.set_translation(held.pose.translation, false);
@@ -4581,6 +5736,44 @@ impl Physics {
                     }
                 }
                 vehicle.landing = Landing::NONE;
+                held_still = true;
+            }
+            // A body on its springs is kept awake while its wheels have anything to do:
+            // asleep, it is not stepped. One that rests ([`VEHICLE_REST_TICKS`]) is not kept
+            // awake any longer, and sleeps when the library finds it and what is jointed to
+            // it still. On its parking brake it rests only while the brake holds it: one past
+            // its tyres' grip slides, however slowly it sets off, and never sleeps.
+            let resting = quiet
+                && (held_still || !on_parking_brake)
+                && !leaked
+                && !settling
+                && grounds.iter().all(Option::is_none)
+                && vehicle
+                    .ticks
+                    .iter()
+                    .all(|wheel| wheel.soil_friction.is_none())
+                && !vehicle
+                    .state
+                    .wheels
+                    .iter()
+                    .any(|wheel| wheel.soft.is_kept())
+                && vehicle.state.drivetrain.as_ref().is_none_or(|drivetrain| {
+                    drivetrain.shift_left == 0
+                        && engine_before.is_some_and(|before| {
+                            (drivetrain.engine_rad_s - before).abs() < ENGINE_REST_RAD_S_A_TICK
+                        })
+                })
+                && self.world.bodies.get(chassis).is_some_and(slow);
+            vehicle.rest_ticks = if resting {
+                vehicle.rest_ticks.saturating_add(1)
+            } else {
+                0
+            };
+            if on_ground
+                && vehicle.rest_ticks < VEHICLE_REST_TICKS
+                && let Some(body) = self.world.bodies.get_mut(chassis)
+            {
+                body.wake_up(true);
             }
         }
         self.held.clear();
@@ -4588,6 +5781,92 @@ impl Physics {
             self.vehicles.remove(&id);
         }
         self.flat_tyres.extend(ran_out);
+    }
+
+    /// For how many ticks in a row the vehicle of entity `id` has rested, as its last step
+    /// counted them ([`VEHICLE_REST_TICKS`]): from that many on it is not kept awake, and
+    /// sleeps when the library finds it and what is jointed to it still. `None` for an entity
+    /// without a vehicle.
+    pub fn vehicle_rest_ticks(&self, id: EntityId) -> Option<u32> {
+        self.vehicles.get(&id).map(|vehicle| vehicle.rest_ticks)
+    }
+
+    /// Entity `id` is pushed, loaded or given a speed: if it is a vehicle it rests anew
+    /// before it is left to sleep ([`VEHICLE_REST_TICKS`]), however slowly it moves.
+    fn disturb(&mut self, id: EntityId) {
+        if let Some(vehicle) = self.vehicles.get_mut(&id) {
+            vehicle.rest_ticks = 0;
+        }
+    }
+
+    /// Wakes the vehicle of entity `id` if it sleeps, with everything jointed to it: its
+    /// wheels are stepped again from the next step of the vehicles on, and it rests anew
+    /// before it sleeps again ([`VEHICLE_REST_TICKS`]). What its wheels gave when it fell
+    /// asleep stays on the body ([`Physics::step`]): it holds it up over the step that comes
+    /// before its wheels are stepped again. Nothing for an entity without a vehicle, and
+    /// nothing changes for one that is awake but its count of rest.
+    pub fn wake_vehicle(&mut self, id: EntityId) {
+        let Some(vehicle) = self.vehicles.get_mut(&id) else {
+            return;
+        };
+        vehicle.rest_ticks = 0;
+        let Some(body) = self.world.bodies.get_mut(vehicle.chassis) else {
+            return;
+        };
+        if body.is_sleeping() {
+            body.wake_up(true);
+        }
+    }
+
+    /// Wakes every vehicle that sleeps and for which `moved` says so of a point one of its
+    /// wheels stands on (where its strut hangs from, for a wheel in the air): what the
+    /// simulation calls when the ground changed, with a look at the ground around the point
+    /// ([`VEHICLE_WAKE_REACH_M`]). A vehicle stands on its wheels' casts, not on contacts,
+    /// so the library does not know that the ground under it moved.
+    pub fn wake_vehicles_where(&mut self, moved: impl Fn([f64; 3]) -> bool) {
+        let woken: Vec<EntityId> = self
+            .vehicles
+            .iter()
+            .filter(|(_, vehicle)| {
+                self.world
+                    .bodies
+                    .get(vehicle.chassis)
+                    .is_some_and(RigidBody::is_sleeping)
+            })
+            .filter(|(_, vehicle)| {
+                vehicle
+                    .planes
+                    .iter()
+                    .zip(&vehicle.frames)
+                    .any(|(plane, frame)| {
+                        moved(plane.as_ref().map_or(frame.mount, |(plane, _)| plane.point))
+                    })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in woken {
+            self.wake_vehicle(id);
+        }
+    }
+
+    /// Wakes every vehicle that sleeps with a wheel on one of `colliders`: what it stood on
+    /// goes or is made again.
+    fn wake_vehicles_on(&mut self, colliders: &[ColliderHandle]) {
+        let woken: Vec<EntityId> = self
+            .vehicles
+            .iter()
+            .filter(|(_, vehicle)| {
+                vehicle
+                    .planes
+                    .iter()
+                    .flatten()
+                    .any(|(_, collider)| colliders.contains(collider))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in woken {
+            self.wake_vehicle(id);
+        }
     }
 
     /// The tyres that ran out of air in the last step of the vehicles, in the order the
@@ -4624,6 +5903,7 @@ impl Physics {
     /// in the ground (`crate::tools`). Wakes the body. A force that is not finite, or a point
     /// outside the world, is refused before anything changes.
     pub fn push_at(&mut self, id: EntityId, force: [f64; 3], at: [f64; 3]) -> Result<(), SimError> {
+        self.disturb(id);
         if !force.iter().all(|v| v.is_finite()) {
             return Err(SimError::BadInput(format!(
                 "the force on entity {id} is {force:?}; give a finite force"
@@ -4661,6 +5941,7 @@ impl Physics {
         if was == mass_kg {
             return Ok(());
         }
+        self.disturb(id);
         let handle = self.dynamic_handle(id)?;
         let Some(body) = self.world.bodies.get_mut(handle) else {
             return Err(SimError::NoBody(id));
@@ -4688,6 +5969,7 @@ impl Physics {
     /// Gives the dynamic body of entity `id` another velocity, waking it. A speed beyond what
     /// a body is given is refused before anything changes.
     pub fn set_velocity(&mut self, id: EntityId, velocity: Velocity) -> Result<(), SimError> {
+        self.disturb(id);
         let velocity = check_velocity(id, velocity)?;
         let handle = self.dynamic_handle(id)?;
         let Some(body) = self.world.bodies.get_mut(handle) else {
@@ -4720,6 +6002,7 @@ impl Physics {
     /// worked out first, and an impulse that would make the body faster or turn it quicker
     /// than a body is given is refused before anything changes.
     pub fn apply_impulse(&mut self, id: EntityId, impulse: Impulse) -> Result<(), SimError> {
+        self.disturb(id);
         let linear = within(
             id,
             "impulse",
@@ -5368,10 +6651,6 @@ impl Physics {
     /// out, as are the capsules of characters. Sorted by the entities, the terrain after any
     /// entity.
     pub fn touching(&self) -> Vec<Touch> {
-        let mut owners: HashMap<RigidBodyHandle, EntityId> = HashMap::new();
-        for (id, handle) in &self.bodies {
-            owners.insert(*handle, *id);
-        }
         let capsules: HashSet<RigidBodyHandle> = self
             .characters
             .values()
@@ -5383,7 +6662,7 @@ impl Physics {
             let found = self.world.colliders.get(collider)?;
             match found.parent() {
                 Some(parent) if capsules.contains(&parent) => None,
-                Some(parent) => owners.get(&parent).copied().map(Some),
+                Some(parent) => self.world.bodies.get(parent).and_then(owner).map(Some),
                 None if self.terrain == Some(collider) => Some(None),
                 None => None,
             }
@@ -5491,9 +6770,14 @@ impl Physics {
     /// rotation, linear velocity, angular velocity and sleeping flag. Fixed bodies and grounds
     /// are left out: they are document data. A world without dynamic bodies feeds nothing.
     pub fn write_state(&self, hasher: &mut StateHasher) {
-        for (id, handle) in &self.bodies {
-            // The map is kept in step with the library's set, so a stale handle cannot happen.
-            let Some(body) = self.world.bodies.get(*handle) else {
+        for id in &self.dynamic {
+            // The list and the map are kept in step with the library's set, so a stale
+            // handle cannot happen.
+            let Some(body) = self
+                .bodies
+                .get(id)
+                .and_then(|handle| self.world.bodies.get(*handle))
+            else {
                 continue;
             };
             if !body.is_dynamic() {
@@ -5989,7 +7273,10 @@ impl Physics {
                 .filter(|(state, _, _)| as_many(state))
                 .map(|(state, spin, _)| (state, spin)),
         };
-        let stood = stood_of(body).map(|(stood, _)| stood);
+        let Some(carried) = self.carried_of(chassis) else {
+            return Err(SimError::NoBody(id));
+        };
+        let stood = stood_carried(body, &carried);
         let frames: Vec<WheelFrame> = spec
             .wheels
             .iter()
@@ -6007,6 +7294,8 @@ impl Physics {
             id,
             Vehicle {
                 chassis,
+                carried,
+                resting: Resting::NONE,
                 spec,
                 model,
                 state: Dynamics {
@@ -6031,6 +7320,11 @@ impl Physics {
                 loose_seen: Vec::new(),
                 soft_changed_at: None,
                 released: false,
+                rest_ticks: 0,
+                asked_before: None,
+                wetness_before: 0.0,
+                slept: false,
+                parked: false,
                 problem: None,
                 drivetrain: None,
             },
@@ -6347,8 +7641,15 @@ impl Physics {
                 .and_then(|index| vehicle.steer.get(index).copied())
                 .map_or(0.0, rad_to_deg),
             wheels,
+            bands: vehicle
+                .model
+                .bands
+                .iter()
+                .map(|band| band.read(&vehicle.ticks))
+                .collect(),
             drivetrain,
             mounts: Vec::new(),
+            load_n: vehicle.resting.force,
         };
         let finite = state.speed_mps.is_finite()
             && state.yaw_rate_dps.is_finite()
@@ -6419,16 +7720,12 @@ impl Physics {
             .colliders
             .get(collider)
             .and_then(Collider::parent)?;
-        self.bodies
-            .iter()
-            .find(|(_, handle)| **handle == parent)
-            .map(|(id, _)| *id)
-            .or_else(|| {
-                self.characters
-                    .iter()
-                    .find(|(_, capsule)| capsule.body == parent)
-                    .map(|(id, _)| *id)
-            })
+        self.world.bodies.get(parent).and_then(owner).or_else(|| {
+            self.characters
+                .iter()
+                .find(|(_, capsule)| capsule.body == parent)
+                .map(|(id, _)| *id)
+        })
     }
 
     /// Checks everything about a new body, then inserts `collider` at `at` on a body for
@@ -6504,13 +7801,13 @@ impl Physics {
                 "entity {id} has a shape without a collider; a body needs one"
             )));
         };
-        let (handle, _) = self.world.insert(body, first);
+        let (handle, _) = self.world.insert(owned(body, id), first);
         for collider in own {
             self.world.insert_collider(collider, Some(handle));
         }
         self.bodies.insert(id, handle);
         if dynamic.is_some() {
-            self.dynamic += 1;
+            self.dynamic.insert(id);
         }
         Ok(())
     }
@@ -7556,6 +8853,26 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// `a . b`.
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The length of `a`: not finite when a part of it is not.
+fn length(a: [f64; 3]) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// `a` of length 1; `None` when it has no length (or none that is finite).
+fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+    let length = length(a);
+    if length.is_finite() && length > 0.0 {
+        Some(scale(a, 1.0 / length))
+    } else {
+        None
+    }
+}
+
 /// `a x b`.
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
@@ -7580,6 +8897,21 @@ fn fixed_body(pose: Pose) -> RigidBody {
         .build();
     body.set_rotation(rotation(pose.rotation), false);
     body
+}
+
+/// `body` as the body of entity `id`: the entity is written on it (the library keeps a
+/// number of the user's on every body and reads it nowhere), so that what a contact or a
+/// cast found is known by its entity without a search of every body ([`owner`]).
+fn owned(mut body: RigidBody, id: EntityId) -> RigidBody {
+    body.user_data = u128::from(id.0).saturating_add(1);
+    body
+}
+
+/// The entity `body` is the body of ([`owned`]): `None` for a body that is no entity's (a
+/// character's capsule, the anchor of the joints).
+fn owner(body: &RigidBody) -> Option<EntityId> {
+    let id = body.user_data.checked_sub(1)?;
+    u64::try_from(id).ok().map(EntityId)
 }
 
 /// A dynamic body at `pose`, moving with `velocity`.
@@ -7634,7 +8966,11 @@ fn wear_wheels(
 
 impl ZoneHealth for Physics {
     fn hurt_zone(&mut self, vehicle: EntityId, zone: usize, damage: f64) -> Option<(f64, f64)> {
-        self.damage.get_mut(&vehicle)?.hurt(zone, damage)
+        let hurt = self.damage.get_mut(&vehicle)?.hurt(zone, damage);
+        // A tank that leaks and a tyre that loses its air are the step's to count: a vehicle
+        // that sleeps is woken by what hurts it.
+        self.wake_vehicle(vehicle);
+        hurt
     }
 }
 
@@ -9995,5 +11331,453 @@ mod tests {
         for ((got, from), by) in at.into_iter().zip(whole).zip(offset) {
             assert!((got - from - by).abs() < 1e-9, "{at:?} from {whole:?}");
         }
+    }
+
+    // ---------------------------------------------------------------- what a chassis carries
+
+    /// A cube of half a metre of `mass` kilograms, its centre at `at`, moving as `velocity`.
+    fn cube(physics: &mut Physics, id: EntityId, at: [f64; 3], mass: f64, velocity: Velocity) {
+        physics
+            .add_dynamic_cuboid(id, upright(at), [0.5; 3], mass, velocity, material())
+            .expect("the cube");
+    }
+
+    /// `bed` bolted to `other` (the world when `None`) at the frames `anchor`, in the bed's
+    /// own, and `other_anchor`, in the other's own or the world's.
+    fn bolted(
+        physics: &mut Physics,
+        bed: EntityId,
+        other: Option<EntityId>,
+        anchor: [f64; 3],
+        other_anchor: Option<[f64; 3]>,
+    ) {
+        physics
+            .set_joint(
+                bed,
+                other,
+                JointSpec {
+                    link: Link::Fixed,
+                    anchor,
+                    other_anchor,
+                },
+                None,
+            )
+            .expect("the joint");
+    }
+
+    /// Two cubes of half a metre, as `BOX` a chassis of 10 kg moving as `velocity`, and
+    /// `bed` of 30 kg bolted behind it: `gap` metres between their centres along z. The
+    /// physics, and the bed's id.
+    fn chassis_and_bed(gap: f64, velocity: Velocity) -> (Physics, EntityId) {
+        let bed = EntityId(3);
+        let mut physics = Physics::new();
+        cube(&mut physics, BOX, [0.0, 5.0, 0.0], 10.0, velocity);
+        cube(&mut physics, bed, [0.0, 5.0, gap], 30.0, Velocity::ZERO);
+        bolted(
+            &mut physics,
+            bed,
+            Some(BOX),
+            [0.0, 0.0, -0.5],
+            Some([0.0, 0.0, gap - 0.5]),
+        );
+        (physics, bed)
+    }
+
+    /// The library's handle of entity `id`'s body.
+    fn handle_of(physics: &Physics, id: EntityId) -> RigidBodyHandle {
+        physics.bodies.get(&id).copied().expect("the body")
+    }
+
+    /// Whether two numbers agree to nine significant digits.
+    fn near(got: f64, want: f64) -> bool {
+        (got - want).abs() <= 1e-9 * want.abs().max(1.0)
+    }
+
+    #[test]
+    fn what_rests_on_a_body_pushes_it_with_its_weight_where_it_rests() {
+        // A cube of 20 kg rests on `BOX` 0.3 m off its middle; `BOX` rests on the floor. What
+        // rests on `BOX` is the cube's weight, down, at the cube's place: the floor holds it
+        // up, but the floor is not a load. The cube itself is pushed up by `BOX`, which
+        // weighs nothing.
+        const ON_TOP: EntityId = EntityId(7);
+        const TOP_KG: f64 = 20.0;
+        // The box under it is ten times heavier, as a vehicle is than its load: a stack whose
+        // bottom is the lighter is not what is measured here.
+        let mut physics = Physics::new();
+        physics
+            .add_fixed_cuboid(FLOOR, upright([0.0, -0.5, 0.0]), FLOOR_HALF, material())
+            .expect("the floor");
+        cube(
+            &mut physics,
+            BOX,
+            [0.0, 0.5, 0.0],
+            10.0 * TOP_KG,
+            Velocity::ZERO,
+        );
+        cube(
+            &mut physics,
+            ON_TOP,
+            [0.3, 1.5, 0.0],
+            TOP_KG,
+            Velocity::ZERO,
+        );
+        let quiet = Resting::NONE;
+        let (under, top) = (handle_of(&physics, BOX), handle_of(&physics, ON_TOP));
+        assert_eq!(physics.resting_on(under, [0.0; 3]), quiet, "before a step");
+        for _ in 0..120 {
+            physics.step();
+        }
+        let centre = physics
+            .world
+            .bodies
+            .get(under)
+            .map(|body| body.center_of_mass())
+            .expect("the box");
+        let centre = [centre.x, centre.y, centre.z];
+        let resting = physics.resting_on(under, centre);
+        let weight = TOP_KG * GRAVITY_MPS2;
+        assert!(
+            (resting.force[1] + weight).abs() < 0.01 * weight,
+            "{resting:?}"
+        );
+        assert!(
+            resting.force[0].abs() < 0.01 * weight && resting.force[2].abs() < 0.01 * weight,
+            "{resting:?}"
+        );
+        // Its moment about the box's centre: the arm of 0.3 m along x under the weight.
+        let moment = -0.3 * weight;
+        assert!(
+            (resting.torque[2] - moment).abs() < 0.02 * moment.abs(),
+            "{resting:?}"
+        );
+        let gravity = [0.0, -GRAVITY_MPS2, 0.0];
+        assert!((resting.weighs_kg(gravity) - TOP_KG).abs() < 0.01 * TOP_KG);
+        // The same on every run, to the bit.
+        assert_eq!(physics.resting_on(under, centre), resting);
+        // The cube on top is held up by the box: a force that lifts weighs nothing.
+        let lifted = physics.resting_on(top, [0.3, 1.5, 0.0]);
+        assert!(lifted.force[1] > 0.99 * weight, "{lifted:?}");
+        assert_eq!(lifted.weighs_kg(gravity), 0.0);
+        assert_eq!(lifted.weighs_kg([0.0; 3]), 0.0, "no gravity, no weight");
+        // Bolted on, the cube is carried as mass, not as a load.
+        bolted(
+            &mut physics,
+            ON_TOP,
+            Some(BOX),
+            [-0.3, -0.5, 0.0],
+            Some([0.0, 0.5, 0.0]),
+        );
+        assert_eq!(physics.resting_on(under, centre), quiet);
+    }
+
+    #[test]
+    fn a_chassis_carries_itself_alone_while_no_joint_holds_a_body_to_it() {
+        // A cube moving and turning, a free cube beside it and a third held to the world:
+        // each is carried as it stands, to the bit, with nothing jointed to it.
+        let other = EntityId(3);
+        let to_the_world = EntityId(4);
+        let mut physics = Physics::new();
+        cube(
+            &mut physics,
+            BOX,
+            [0.0, 5.0, 0.0],
+            10.0,
+            Velocity {
+                linear: [1.0, 0.0, 0.0],
+                angular: [0.0, 0.5, 0.0],
+            },
+        );
+        cube(&mut physics, other, [0.0, 5.0, 3.0], 30.0, Velocity::ZERO);
+        cube(
+            &mut physics,
+            to_the_world,
+            [0.0, 5.0, -3.0],
+            5.0,
+            Velocity::ZERO,
+        );
+        bolted(
+            &mut physics,
+            to_the_world,
+            None,
+            [0.5, 0.5, 0.0],
+            Some([0.5, 5.5, -3.0]),
+        );
+        for id in [BOX, other, to_the_world] {
+            let handle = handle_of(&physics, id);
+            let carried = physics.carried_of(handle).expect("carried");
+            assert!(!carried.jointed, "{id}");
+            assert_eq!(
+                physics.carried_bodies(handle),
+                vec![handle],
+                "{id}: nothing to walk"
+            );
+            let body = physics.world.bodies.get(handle).expect("the body");
+            let stood = stood_of(body).expect("stood").0;
+            assert_eq!(stood_carried(body, &carried), Some(stood), "{id}");
+            assert_eq!(carried.mass_kg, body.mass(), "{id}");
+            let centre = body.center_of_mass();
+            assert_eq!(carried.centre, [centre.x, centre.y, centre.z], "{id}");
+            assert_eq!(stood.offset, [0.0; 3], "{id}");
+            // Its inertia is the inverse of its own inverse, and its inverse that again.
+            let own = body.mass_properties().effective_world_inv_inertia;
+            assert_eq!(
+                carried.inverse_inertia,
+                [
+                    [own.m11, own.m12, own.m13],
+                    [own.m12, own.m22, own.m23],
+                    [own.m13, own.m23, own.m33]
+                ],
+                "{id}"
+            );
+            for r in 0..3 {
+                for c in 0..3 {
+                    let product: f64 = (0..3)
+                        .map(|k| carried.inertia[r][k] * carried.inverse_inertia[k][c])
+                        .sum();
+                    assert!(
+                        near(product, f64::from(u8::from(r == c))),
+                        "{id}: ({r}, {c})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_chassis_carries_the_body_jointed_to_it_with_its_mass_its_centre_and_its_inertia() {
+        // A chassis of 10 kg moving along x and turning about y, a bed of 30 kg bolted 3 m
+        // behind it. Together: 40 kg, a quarter of the way from the chassis to the bed; the
+        // inertia of each cube about its own centre (a metre cube: a sixth of its mass) and
+        // its mass at its arm from the centre of both.
+        let (physics, bed) = chassis_and_bed(
+            3.0,
+            Velocity {
+                linear: [1.0, 0.0, 0.0],
+                angular: [0.0, 0.5, 0.0],
+            },
+        );
+        let handle = handle_of(&physics, BOX);
+        let members = physics.carried_bodies(handle);
+        assert_eq!(members.len(), 2, "the chassis and the bed");
+        assert!(members.contains(&handle_of(&physics, bed)));
+        let carried = physics.carried_of(handle).expect("carried");
+        assert!(carried.jointed);
+        assert!(near(carried.mass_kg, 40.0), "{}", carried.mass_kg);
+        for (got, want) in carried.centre.into_iter().zip([0.0, 5.0, 2.25]) {
+            assert!(near(got, want), "{:?} against [0, 5, 2.25]", carried.centre);
+        }
+        let pitch = 10.0 / 6.0 + 10.0 * (2.25 * 2.25) + 30.0 / 6.0 + 30.0 * (0.75 * 0.75);
+        let yaw = 40.0 / 6.0;
+        let want = [[pitch, 0.0, 0.0], [0.0, pitch, 0.0], [0.0, 0.0, yaw]];
+        for (got, want) in carried
+            .inertia
+            .into_iter()
+            .flatten()
+            .zip(want.into_iter().flatten())
+        {
+            assert!(near(got, want), "{:?} against {want:?}", carried.inertia);
+        }
+        for r in 0..3 {
+            for c in 0..3 {
+                let product: f64 = (0..3)
+                    .map(|k| carried.inertia[r][k] * carried.inverse_inertia[k][c])
+                    .sum();
+                assert!(
+                    near(product, f64::from(u8::from(r == c))),
+                    "({r}, {c}): {product}"
+                );
+            }
+        }
+        // What the wheel model takes: all of that, moving as the chassis makes the carried
+        // centre move, `v + w x r`: (1, 0, 0) + (0, 0.5, 0) x (0, 0, 2.25) = (2.125, 0, 0);
+        // and the body's own centre from the copy's, in the body's frame: 2.25 m ahead.
+        let body = physics.world.bodies.get(handle).expect("the chassis");
+        let stood = stood_carried(body, &carried).expect("stood");
+        assert_eq!(stood.position, carried.centre);
+        assert_eq!(stood.mass, carried.mass_kg);
+        assert_eq!(stood.inverse_inertia, carried.inverse_inertia);
+        for (got, want) in stood.velocity.into_iter().zip([2.125, 0.0, 0.0]) {
+            assert!(
+                near(got, want),
+                "{:?} against [2.125, 0, 0]",
+                stood.velocity
+            );
+        }
+        for (got, want) in stood.offset.into_iter().zip([0.0, 0.0, -2.25]) {
+            assert!(near(got, want), "{:?} against [0, 0, -2.25]", stood.offset);
+        }
+        for (got, want) in stood.rotation.into_iter().zip([0.0, 0.0, 0.0, 1.0]) {
+            assert!(near(got, want), "{:?}", stood.rotation);
+        }
+        for (got, want) in stood.angular.into_iter().zip([0.0, 0.5, 0.0]) {
+            assert!(near(got, want), "{:?}", stood.angular);
+        }
+    }
+
+    #[test]
+    fn the_walk_follows_a_chain_to_its_cap_counts_each_body_once_and_stops_where_told() {
+        // Forty cubes of a kilogram in a row along x, each bolted to the one before. The
+        // first carries the next ACTUATOR_CHAIN_MAX, and no further.
+        let mut physics = Physics::new();
+        for n in 0u64..40 {
+            let id = EntityId(10 + n);
+            cube(&mut physics, id, [n as f64, 5.0, 0.0], 1.0, Velocity::ZERO);
+            if n > 0 {
+                bolted(
+                    &mut physics,
+                    id,
+                    Some(EntityId(9 + n)),
+                    [-0.5, 0.0, 0.0],
+                    Some([0.5, 0.0, 0.0]),
+                );
+            }
+        }
+        let first = handle_of(&physics, EntityId(10));
+        let cap = gamecraft_world::limits::ACTUATOR_CHAIN_MAX;
+        let chain = physics.carried_of(first).expect("carried");
+        assert!(chain.jointed);
+        assert!(near(chain.mass_kg, 1.0 + cap as f64), "{}", chain.mass_kg);
+        let count = cap as f64 + 1.0;
+        let mean = (0..=cap).map(|n| n as f64).sum::<f64>() / count;
+        assert!(
+            near(chain.centre[0], mean),
+            "{} against {mean}",
+            chain.centre[0]
+        );
+        assert_eq!(physics.carried_bodies(first).len(), cap + 1);
+        // The walk itself, told where to stop: the fourth cube ends it, and is not carried.
+        let fourth = handle_of(&physics, EntityId(13));
+        let joints = &physics.world.impulse_joints;
+        let bodies = &physics.world.bodies;
+        let stopped = Physics::walked(first, joints, bodies, &HashSet::from([fourth]));
+        assert_eq!(stopped.len(), 3, "{stopped:?}");
+        for (got, n) in stopped.iter().zip(10..13) {
+            assert_eq!(*got, handle_of(&physics, EntityId(n)), "{stopped:?}");
+        }
+        // Nothing stopped: the whole reach.
+        let all = Physics::walked(first, joints, bodies, &HashSet::new());
+        assert_eq!(all.len(), cap + 1, "{all:?}");
+        // The row closed into a ring: a cycle, and every body still once. No cube is further
+        // from the first than twenty joints now, so all forty are carried.
+        bolted(
+            &mut physics,
+            EntityId(10),
+            Some(EntityId(49)),
+            [-0.5, 0.0, 0.0],
+            Some([0.5, 0.0, 0.0]),
+        );
+        let ring = physics.carried_of(first).expect("carried");
+        assert!(near(ring.mass_kg, 40.0), "{}", ring.mass_kg);
+        assert_eq!(physics.carried_bodies(first).len(), 40);
+    }
+
+    #[test]
+    fn a_joint_that_is_switched_off_carries_nothing() {
+        let (mut physics, bed) = chassis_and_bed(3.0, Velocity::ZERO);
+        let first = handle_of(&physics, BOX);
+        assert!(physics.carried_of(first).expect("carried").jointed);
+        let joint = physics.joints.get(&bed).copied().expect("the joint");
+        physics
+            .world
+            .impulse_joints
+            .get_mut(joint, false)
+            .expect("the joint in the library")
+            .data
+            .set_enabled(false);
+        let carried = physics.carried_of(first).expect("carried");
+        assert!(!carried.jointed);
+        assert!(near(carried.mass_kg, 10.0), "{}", carried.mass_kg);
+        assert_eq!(physics.carried_bodies(first), vec![first]);
+    }
+
+    /// A car of 1200 kg on four wheels that each carry a quarter of its weight on a slope of
+    /// `slope_deg`, on ground that leaves its tyres `friction`: where its wheels stand, and
+    /// what pulls it (its weight).
+    fn on_a_slope(slope_deg: f64, friction: f64) -> (Vec<Footing>, [f64; 3]) {
+        use gamecraft_math::Portable;
+        let angle = deg_to_rad(slope_deg);
+        let normal = [0.0, angle.pcos(), angle.psin()];
+        let load_n = 1200.0 * GRAVITY_MPS2 * angle.pcos() / 4.0;
+        let standing = vec![
+            Footing {
+                load_n,
+                normal,
+                friction,
+            };
+            4
+        ];
+        let pull = scale([0.0, -GRAVITY_MPS2, 0.0], 1200.0);
+        (standing, pull)
+    }
+
+    #[test]
+    fn locked_tyres_hold_while_what_pulls_is_no_more_than_what_they_give() {
+        use gamecraft_math::{Portable, rad_to_deg};
+        let up = [0.0, 1.0, 0.0];
+        // On the flat nothing pulls along the ground, whatever the tyres.
+        let (standing, pull) = on_a_slope(0.0, 0.1);
+        assert!(locked_tyres_hold(pull, &standing, up));
+        // Under the angle whose tangent is the tyres' friction a slope holds, just under it
+        // too; just over it, on dry ground, on gravel and on ice alike, it does not.
+        for friction in [1.0, 0.6, 0.1] {
+            let angle = rad_to_deg(friction.patan());
+            let (standing, pull) = on_a_slope(0.99 * angle, friction);
+            assert!(
+                locked_tyres_hold(pull, &standing, up),
+                "{friction} at {} degrees",
+                0.99 * angle
+            );
+            let (standing, pull) = on_a_slope(1.01 * angle, friction);
+            assert!(
+                !locked_tyres_hold(pull, &standing, up),
+                "{friction} at {} degrees",
+                1.01 * angle
+            );
+        }
+        // Two wheels on ice and two on dry ground: what the four give together.
+        for slope_deg in [20.0, 35.0] {
+            let (mut standing, pull) = on_a_slope(slope_deg, 1.0);
+            for wheel in &mut standing[..2] {
+                wheel.friction = 0.1;
+            }
+            assert_eq!(
+                locked_tyres_hold(pull, &standing, up),
+                slope_deg < 28.8,
+                "half on ice at {slope_deg} degrees"
+            );
+        }
+        // A wheel that carries nothing gives nothing: on a slope a fourth of the grip is
+        // the difference for tyres of 0.2.
+        let (standing, pull) = on_a_slope(10.0, 0.2);
+        assert!(locked_tyres_hold(pull, &standing, up));
+        let (mut standing, pull) = on_a_slope(10.0, 0.2);
+        standing[3].load_n = 0.0;
+        assert!(!locked_tyres_hold(pull, &standing, up));
+        // A push along the ground pulls with gravity, and one into the ground does not.
+        let (standing, _) = on_a_slope(0.0, 1.0);
+        let push = |force: [f64; 3]| {
+            locked_tyres_hold(
+                add([0.0, -1200.0 * GRAVITY_MPS2, 0.0], force),
+                &standing,
+                up,
+            )
+        };
+        assert!(push([10_000.0, 0.0, 0.0]), "under the tyres' grip");
+        assert!(!push([13_000.0, 0.0, 0.0]), "over it");
+        assert!(push([0.0, -50_000.0, 0.0]), "pressed into the ground");
+        // Nothing carried yet: the body's own up stands for the ground.
+        let (mut standing, pull) = on_a_slope(10.0, 1.0);
+        for wheel in &mut standing {
+            wheel.load_n = 0.0;
+        }
+        assert!(!locked_tyres_hold(pull, &standing, standing[0].normal));
+        assert!(locked_tyres_hold(pull, &standing, up));
+        // What is not finite holds nothing.
+        let (standing, _) = on_a_slope(0.0, 1.0);
+        assert!(!locked_tyres_hold([f64::NAN, 0.0, 0.0], &standing, up));
+        let (mut standing, pull) = on_a_slope(0.0, 1.0);
+        standing[0].friction = f64::NAN;
+        assert!(!locked_tyres_hold(pull, &standing, up));
+        assert!(!locked_tyres_hold(pull, &[], [0.0; 3]));
     }
 }

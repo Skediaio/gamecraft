@@ -182,6 +182,7 @@ pub(crate) fn vehicle() -> Vehicle {
             front_wheels: vec![0, 1],
             handbrake_wheels: vec![2, 3],
             handbrake_torque_nm: Some(5000.0),
+            ..Brakes::default()
         }),
         ..Vehicle::default()
     }

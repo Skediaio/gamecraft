@@ -271,6 +271,139 @@ fn the_cells_regrid_into_the_cells_that_hold_their_centres() {
 }
 
 #[test]
+fn how_much_soaked_ground_gives_way_is_the_ground_s_own() {
+    // The strength of soft ground is its two moduli and its cohesion: soaked (wetness 1) each
+    // keeps `1 - softening` of itself, the same share. The rest is not strength and stays.
+    let keeps = |ground: SoftGround| {
+        let wet = ground.softened(1.0);
+        assert_eq!(
+            (
+                wet.n,
+                wet.friction_angle_deg,
+                wet.slip_sinkage_m,
+                wet.recovery_mps,
+            ),
+            (
+                ground.n,
+                ground.friction_angle_deg,
+                ground.slip_sinkage_m,
+                ground.recovery_mps,
+            )
+        );
+        [
+            wet.k_c_pa / ground.k_c_pa,
+            wet.k_phi_pa / ground.k_phi_pa,
+            wet.cohesion_pa / ground.cohesion_pa,
+        ]
+    };
+    let near = |got: f64, want: f64, name: &str| {
+        assert!((got - want).abs() < 1e-12, "{name}: {got} against {want}");
+    };
+    // Sand drains: its strength is its friction, which water barely touches, so soaked it
+    // keeps nine tenths of it.
+    for share in keeps(SoftGround::SAND) {
+        near(share, 0.9, "sand");
+    }
+    // Mud and deep mud, the engine's damp and saturated loams: half, as every ground lost
+    // until the ground said so itself. A tilled loam keeps three fifths.
+    for ground in [SoftGround::MUD, SoftGround::DEEP_MUD] {
+        for share in keeps(ground) {
+            near(share, 0.5, "mud");
+        }
+    }
+    for share in keeps(SoftGround::PLOUGHED_FIELD) {
+        near(share, 0.6, "a ploughed field");
+    }
+    // A snow road under water is melting: wet snow is on its way to slush, which holds
+    // nearly nothing.
+    for share in keeps(SoftGround::SNOW) {
+        near(share, 0.4, "a snow road");
+    }
+    // Half soaked, half the loss.
+    near(
+        SoftGround::SAND.softened(0.5).k_phi_pa / SoftGround::SAND.k_phi_pa,
+        0.95,
+        "sand at half soaked",
+    );
+    // The engine's gravel is firm: soaked under water there is no soft ground to weaken, and
+    // only the tyre's grip reads the water.
+    let gravel = Surface::named("gravel").unwrap();
+    assert_eq!(gravel.in_runoff(1.0, 1.0, 0.05).soft, None);
+    // A `soft` block that leaves `softening` out takes the default, half: a world's clay, read
+    // with the engine's mud's numbers. A world says it per surface, and it is written only
+    // where said.
+    let own = World::from_json(
+        r#"{"gamecraft": 1, "name": "T", "seed": 1, "next_entity_id": 1, "surfaces":
+        {"clay": {"friction": 0.5, "soft": {"k_phi_pa": 300000.0}},
+         "gravel": {"friction": 0.6, "rolling_resistance": 0.025, "soft": {"softening": 0.1}}}}"#,
+    )
+    .unwrap();
+    let clay = own.surface(Some("clay")).soft.unwrap();
+    assert_eq!((clay.softening, clay.k_phi_pa), (0.5, 300000.0));
+    for share in keeps(own.surface(Some("gravel")).soft.unwrap()) {
+        near(share, 0.9, "the world's soft gravel");
+    }
+    let json: Value = serde_json::from_str(&own.to_json().unwrap()).unwrap();
+    assert_eq!(
+        json["surfaces"]["clay"]["soft"],
+        json!({"k_phi_pa": 300000.0})
+    );
+    assert_eq!(
+        json["surfaces"]["gravel"]["soft"],
+        json!({"softening": 0.1})
+    );
+    assert_eq!(
+        World::from_json(&own.to_json().unwrap()).unwrap().surfaces,
+        own.surfaces
+    );
+    own.validate().unwrap();
+    // Out of range, or not a number: refused by its field.
+    for value in [-0.1, 1.5] {
+        let mut w = example_world();
+        w.surfaces.insert(
+            "clay".into(),
+            Surface {
+                soft: Some(SoftGround {
+                    softening: value,
+                    ..SoftGround::MUD
+                }),
+                ..Surface::grip(0.5)
+            },
+        );
+        assert!(
+            error(&mut w).contains("surfaces.clay.soft.softening"),
+            "{value}"
+        );
+    }
+    // A wetness that is no number weakens nothing; neither does a softening that is none (a
+    // document is refused one: above), nor does the ground lose its own softening by it. A
+    // softening past 1, which only code can make, soaks the ground whole.
+    assert_eq!(SoftGround::SAND.softened(f64::NAN), SoftGround::SAND);
+    let odd = SoftGround {
+        softening: f64::NAN,
+        ..SoftGround::SAND
+    };
+    let wet = odd.softened(1.0);
+    assert_eq!(
+        (wet.k_c_pa, wet.k_phi_pa, wet.cohesion_pa),
+        (
+            SoftGround::SAND.k_c_pa,
+            SoftGround::SAND.k_phi_pa,
+            SoftGround::SAND.cohesion_pa
+        )
+    );
+    let whole = SoftGround {
+        softening: 7.0,
+        ..SoftGround::SAND
+    }
+    .softened(1.0);
+    assert_eq!(
+        (whole.k_c_pa, whole.k_phi_pa, whole.cohesion_pa),
+        (0.0, 0.0, 0.0)
+    );
+}
+
+#[test]
 fn the_state_of_a_cell_follows_its_wetness_its_water_and_its_ground() {
     use crate::runoff::CellState::{Dry, Mud, Wet};
     assert_eq!(cell_state(0.05, 0.0, false, 0.0), Dry);
@@ -420,7 +553,7 @@ fn the_engine_s_rows_say_how_the_ground_takes_water() {
 #[test]
 fn a_source_is_a_component_named_among_the_ones_the_engine_lists() {
     assert!(Component::KINDS.contains(&"runoff_source"));
-    assert_eq!(Component::KINDS.len(), 42);
+    assert_eq!(Component::KINDS.len(), 43);
     let source = Component::RunoffSource(RunoffSource {
         rate_m3_per_s: 20.0,
     });

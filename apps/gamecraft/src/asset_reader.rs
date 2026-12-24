@@ -224,6 +224,11 @@ impl<J: Clone + Send + 'static, T: Send + 'static> AssetReader<J, T> {
             .map_or(0, |end| end.saturating_sub(self.given))
     }
 
+    /// How many jobs' results were given out so far.
+    pub fn given(&self) -> u64 {
+        self.given
+    }
+
     /// How many jobs the asking thread did itself: zero while the threads work.
     pub fn done_here(&self) -> u64 {
         self.done_here

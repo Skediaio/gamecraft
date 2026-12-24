@@ -690,6 +690,7 @@ fn read_pack(
     }
     // The menus the pack gives (`docs/design/ui.md`): `menus/<id>.json`, the same way.
     read_menus(dir, &mut source, budget, cap)?;
+    read_loading(dir, &mut source, budget, cap)?;
     read_pack_rest(dir, &mut source, budget, cap, worlds, list)?;
     Ok((source, manifest))
 }
@@ -708,8 +709,41 @@ fn read_menus(
         };
         read_pack_text(
             dir,
-            cap.min(gamecraft_project::menu::MAX_MENU_BYTES as u64),
+            // One longer than a menu may be is read and said by the catalog, not refused.
+            cap,
             &gamecraft_project::menu::menu_path(id),
+            source,
+            budget,
+        )?;
+    }
+    Ok(())
+}
+
+/// The `loading/<id>.json` files of the pack (or of the folder an export wrote beside a world
+/// file) in `dir`: small text files, read with the rest. The catalog parses them, and one that
+/// cannot be read falls back to the engine's screen with a sentence
+/// (`gamecraft_project::loading::Catalog::add_pack`).
+fn read_loading(
+    dir: &Path,
+    source: &mut PackSource,
+    budget: &mut u64,
+    cap: u64,
+) -> Result<(), String> {
+    let folder = dir.join(gamecraft_project::loading::LOADING_DIR);
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    for name in json_files(&folder)?
+        .into_iter()
+        .take(gamecraft_project::loading::MAX_SCREENS.saturating_add(1))
+    {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        read_pack_text(
+            dir,
+            cap.min(gamecraft_project::loading::MAX_LOADING_BYTES as u64),
+            &gamecraft_project::loading::loading_path(id),
             source,
             budget,
         )?;
@@ -1167,6 +1201,9 @@ pub(crate) struct PackAssets {
     /// The menus of the packs under the engine's own
     /// ([`gamecraft_engine::Session::set_menus`]).
     pub menus: gamecraft_project::menu::Catalog,
+    /// The loading screens of the packs under the engine's own
+    /// ([`gamecraft_engine::Session::set_loading_screens`]).
+    pub loading: gamecraft_project::loading::Catalog,
 }
 
 /// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
@@ -1217,6 +1254,7 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
         locale: layered.locale,
         hud: layered.hud,
         menus: layered.menus,
+        loading: layered.loading,
     })
 }
 
@@ -1252,6 +1290,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
     read_pack_rest(folder, &mut source, &mut budget, cap, false, None)?;
     read_languages(folder, &mut source, &mut budget, cap)?;
     read_menus(folder, &mut source, &mut budget, cap)?;
+    read_loading(folder, &mut source, &mut budget, cap)?;
     let packs = BTreeMap::from([(EXPORT_PACK_ID.to_string(), source)]);
     let layered =
         gamecraft_project::pack_layer(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
@@ -1270,6 +1309,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
         locale: layered.locale,
         hud: layered.hud,
         menus: layered.menus,
+        loading: layered.loading,
     })
 }
 
@@ -1882,15 +1922,22 @@ impl Host {
         Ok(report)
     }
 
-    /// Every button of the project's menus that sends a `command` names one this engine or
-    /// host has: a menu is refused as a whole, naming its file and the button.
-    fn check_menu_commands(&self, project: &Project) -> Result<(), String> {
-        project
-            .menu_catalog()
-            .check_commands(&|id| {
-                self.session.spec(id).is_some() || crate::commands::find_host_spec(id).is_some()
-            })
-            .map_err(|e| e.to_string())
+    /// `menus` with the buttons that send a command neither the engine nor the host has among
+    /// its problems. Never a refusal: such a button says so when it is pressed.
+    pub(crate) fn with_commands_checked(
+        &self,
+        mut menus: gamecraft_project::menu::Catalog,
+    ) -> gamecraft_project::menu::Catalog {
+        let host = crate::commands::host_specs();
+        let engine = self.session.specs();
+        let commands = engine
+            .into_iter()
+            .chain(&host)
+            .map(|spec| spec.name.as_str())
+            .collect();
+        let problems = menus.command_problems(&commands);
+        menus.problems.extend(problems);
+        menus
     }
 
     /// Makes the loaded project and its world the open project and the document; the
@@ -1933,7 +1980,11 @@ impl Host {
         self.session
             .set_inventory_layout(project.inventory_layout());
         self.session.set_locale_tables(&project.locale_tables());
-        self.session.set_menus(project.menu_catalog());
+        let menus = self.with_commands_checked(project.menu_catalog());
+        self.session.set_menus(menus);
+        // A loading screen that cannot be read is kept as a sentence of the catalog, and
+        // the engine's is shown: `view.loading` says it.
+        self.session.set_loading_screens(project.loading_catalog());
         let mut world = world;
         world.set_ammo_catalog(ammo);
         world.set_marking_catalog(markings);
@@ -2325,7 +2376,8 @@ impl Host {
                 (project, loaded)
             }
         };
-        self.check_menu_commands(&project)?;
+        // A broken menu file never refuses the project: another menu is shown, and it is said.
+        warnings.extend(self.with_commands_checked(project.menu_catalog()).problems);
         timings.insert("cells".into(), lap(&mut clock));
         warnings.extend(project.warnings().iter().cloned());
         let far_levels_dir = crate::far_cache::cache_dir(&dir, project.world());
@@ -2433,11 +2485,7 @@ impl Host {
         // Every cell file is read now: a whole that does not load fails the same way again.
         opening.rest.clear();
         let whole = Project::load(&opening.root, &opening.packs, Some(&opening.world))
-            .map_err(|e| e.to_string())
-            .and_then(|(project, loaded)| {
-                self.check_menu_commands(&project)?;
-                Ok((project, loaded))
-            });
+            .map_err(|e| e.to_string());
         let (project, loaded) = match whole {
             Ok(loaded) => loaded,
             Err(e) => {
@@ -2588,12 +2636,14 @@ impl Host {
         // each menu as `menus/<id>.json`, with the text its file has in its pack, and the
         // manifest beside the file names the profiles and the one a window starts with. The
         // page fetches them, and a native host finds them through the pack the folder stands
-        // for. The images a profile names are copied with the models' files.
+        // for. The images a profile or a menu names are copied with the models' files.
         let interface = match with_assets {
             true => open.project.interface_files(),
             false => gamecraft_project::InterfaceFiles::default(),
         };
-        for image in open.project.hud_catalog().images() {
+        let hud_images = open.project.hud_catalog().images();
+        let menu_images = open.project.menu_catalog().images().into_keys();
+        for image in hud_images.into_iter().chain(menu_images) {
             if with_assets && let Some(asset) = self.assets.get(&image) {
                 pack_files.insert(
                     format!("{}/{image}", gamecraft_project::ASSETS_DIR),
@@ -2870,9 +2920,6 @@ impl Host {
                 .map(|loaded| (packs, controls, loaded))
                 .map_err(|e| e.to_string())
         });
-        if let Ok((_, _, loaded)) = &reopened {
-            self.check_menu_commands(&loaded.0)?;
-        }
         let (sources, project, loaded) = match reopened {
             Ok((packs, controls, done)) => {
                 self.controls.set_pack(controls);

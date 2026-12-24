@@ -675,11 +675,12 @@ pub enum EventKind {
         /// How far the obstacle's top is above the feet where the move started, metres.
         height_m: f64,
     },
-    /// The character `who`, walking the navigation mesh, is held back by something the mesh
-    /// does not know (`crate::held_back`): it made less than a quarter of the progress it set
-    /// out to make for the seconds of its behaviour's `held` block. `target` is what holds it
-    /// when the collision or the avoidance named it (a character, a solid, a body), `None`
-    /// when nothing did; `at` is where it stood. Raised once per hold.
+    /// The character `who`, walking (the navigation mesh, straight, or as the input of a
+    /// player or an agent says), is held back by something the mesh does not know
+    /// (`crate::held_back`): it made less than a quarter of the progress it set out to make
+    /// for the seconds of its rule (its behaviour's `held` block, else the engine's).
+    /// `target` is what holds it when the collision or the avoidance named it (a character, a
+    /// solid, a body), `None` when nothing did; `at` is where it stood. Raised once per hold.
     #[serde(rename = "nav.held")]
     NavHeld {
         /// The character (`$who`).
@@ -1465,6 +1466,11 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    /// How many elements there are: the zones, the interactables and the times, what a copy
+    /// copies when it is not shared.
+    pub(crate) fn count(&self) -> usize {
+        self.zones.len() + self.interactables.len() + self.times.len()
+    }
     /// The `at_s` of every enabled `time` trigger or script of `world`, ascending, each once
     /// ([`Watch::times`]). The zones and the interactables are gathered where the rest is
     /// derived from the entities, in one pass over them ([`Sim::replace_world`]).

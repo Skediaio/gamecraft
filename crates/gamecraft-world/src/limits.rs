@@ -341,6 +341,9 @@ pub const SOFT_SLIP_SINKAGE_MAX_M: f64 = 0.5;
 /// Largest `recovery_mps` of soft ground, metres a rut springs back per second: a centimetre
 /// a second recovers a rut in seconds, which is not slow.
 pub const SOFT_RECOVERY_MAX_MPS: f64 = 0.01;
+/// Largest `softening` of soft ground, the share of its strength it loses when soaked
+/// (`docs/design/run-water.md`, *Grip and footing*): 1 is ground that gives way wholly.
+pub const SOFT_SOFTENING_MAX: f64 = 1.0;
 /// The side of a cell of the deformation layer, metres (`crate::deformation`): the least
 /// spacing of a terrain's samples, so a rut is never finer than the ground it is in.
 pub const RUT_CELL_M: f64 = 0.25;
@@ -439,8 +442,18 @@ pub const SOIL_LOOSE_DEPTH_M: f64 = 0.3;
 /// mass does not change. 0.8 is a middle estimate for fill packed under a loaded wheel: a
 /// loose earth or spoil heap put down at 70 to 80 percent of its compacted density settles
 /// 15 to 25 percent under the first passes of heavy traffic (`docs/design/soil.md`,
-/// *Compaction by wheels*). One number for every soil until a soil says its own.
+/// *Compaction by wheels*). It is what every soil the engine knows keeps, and what a world's
+/// soil keeps where its entry does not say (`Soil::packed_volume_share`,
+/// `soils.<name>.packed_volume_share`, `soil.define`).
 pub const SOIL_PACKED_VOLUME_SHARE: f64 = 0.8;
+/// The least share of its volume a soil may keep where a wheel compacted it: above this, so a
+/// soil never loses more than half of what a rut goes through. Below it a compacted sample
+/// would weigh more than twice what its thickness says, and a rut would go on packing the
+/// same ground for many passes (`docs/design/soil.md`, *Compaction by wheels*).
+pub const SOIL_PACKED_SHARE_MIN: f64 = 0.5;
+/// The most share of its volume a soil may keep where a wheel compacted it: 1, a soil that
+/// does not settle under a wheel.
+pub const SOIL_PACKED_SHARE_MAX: f64 = 1.0;
 /// Least settling of the ground, metres, for which the simulation writes a wheel's compaction
 /// into the soil layer at a sample: a rut that would settle it less is kept unwritten until
 /// it grows past this. One millimetre: a fortieth of what a loaded truck's wheels settle in
@@ -906,7 +919,7 @@ pub const SWIM_FLOAT_DEPTH_MIN_M: f64 = 0.1;
 pub const SWIM_BREATH_MAX_S: f64 = 3600.0;
 /// Shortest `character.swim.breath_s`, seconds.
 pub const SWIM_BREATH_MIN_S: f64 = 0.1;
-/// Longest a character that walks the mesh is held back before it says so
+/// Longest a character that set out to walk is held back before it says so
 /// (`behaviour.held.after_s`), seconds: a minute.
 pub const HELD_AFTER_S_MAX: f64 = 60.0;
 /// Shortest `behaviour.held.after_s`, seconds.
@@ -1113,10 +1126,17 @@ pub const TOOL_CAPACITY_MAX_M3: f64 = 1.0e4;
 /// The tilt a bucket dumps past when its `dump_deg` is left out: degrees from upright
 /// between the bucket's own up and the world's.
 pub const TOOL_DUMP_DEG_DEFAULT: f64 = 100.0;
+/// The tilt a body (`tool` of kind `body`) tips past when its `dump_deg` is left out: the
+/// angle of repose of `earth`, the soil of ground no other soil names, for a bed tipped past
+/// a heap's own slope lets its load go.
+pub const TOOL_BODY_TIP_DEG_DEFAULT: f64 = 35.0;
 /// Largest tilt a bucket dumps past, degrees: a half turn, upside down.
 pub const TOOL_DUMP_DEG_MAX: f64 = 180.0;
+/// How high the walls of a bucket or a body stand at most when `wall_m` is set, metres: the
+/// walls of the largest hopper; a truck bed's stand a twentieth of it.
+pub const TOOL_WALL_MAX_M: f64 = 20.0;
 /// Most tools in one world: entities with a `tool` component. Each reads its chain of joints
-/// and the ground under its edge every tick it moves.
+/// and the ground under its edge every tick it moves; a body reads where it stands.
 pub const MAX_TOOLS: usize = 1_024;
 /// Most controls a seat lists (`Seat::controls`): one per actuator a hand reaches.
 pub const SEAT_CONTROLS_MAX: usize = 16;
@@ -1338,6 +1358,52 @@ pub const STEER_DAMPING_DEFAULT_NM_S: f64 = 200.0;
 pub const STEER_DAMPING_MIN_NM_S: f64 = 0.0;
 /// Largest damping of a steering, the same units.
 pub const STEER_DAMPING_MAX_NM_S: f64 = 1.0e5;
+/// The length of a band on the ground, metres, when a `tracks` block gives none: a band of
+/// a twenty-tonne machine (`docs/design/vehicle-dynamics.md`, *Tracks*).
+pub const TRACK_LENGTH_DEFAULT_M: f64 = 4.0;
+/// Least length of a band, metres.
+pub const TRACK_LENGTH_MIN_M: f64 = 0.2;
+/// Largest length of a band, metres.
+pub const TRACK_LENGTH_MAX_M: f64 = 20.0;
+/// The width of a band, metres, when its block gives none.
+pub const TRACK_WIDTH_DEFAULT_M: f64 = 0.4;
+/// Least width of a band, metres.
+pub const TRACK_WIDTH_MIN_M: f64 = 0.05;
+/// Largest width of a band, metres.
+pub const TRACK_WIDTH_MAX_M: f64 = 2.0;
+/// The radius of the sprocket a band runs on, metres, when its block gives none: the band's
+/// speed over the ground is the sprocket's turn times it.
+pub const TRACK_SPROCKET_RADIUS_DEFAULT_M: f64 = 0.25;
+/// Least radius of a sprocket, metres.
+pub const TRACK_SPROCKET_RADIUS_MIN_M: f64 = 0.02;
+/// Largest radius of a sprocket, metres.
+pub const TRACK_SPROCKET_RADIUS_MAX_M: f64 = 2.0;
+/// The peak friction of a band on the ground, as a share of its load, when its block gives
+/// none: between a steel shoe and a rubber pad on firm ground, an estimate within what the
+/// literature gives for tracks (Wong, *Theory of Ground Vehicles*, 2008, chapter 6).
+pub const TRACK_PEAK_FRICTION_DEFAULT: f64 = 0.8;
+/// Least peak friction of a band.
+pub const TRACK_PEAK_FRICTION_MIN: f64 = 0.01;
+/// Largest peak friction of a band.
+pub const TRACK_PEAK_FRICTION_MAX: f64 = 5.0;
+/// How far a band must slide over the ground before its grip is whole, metres, when its
+/// block gives none: the shear displacement of the terramechanics at full strength, a few
+/// millimetres on firm ground (the band's own give and the grousers' bite), where a soil
+/// shears over centimetres. A band this stiff holds half its turning moment within a tenth
+/// of a degree.
+pub const TRACK_SHEAR_DEFAULT_M: f64 = 0.002;
+/// Least shear displacement of a band, metres.
+pub const TRACK_SHEAR_MIN_M: f64 = 0.0001;
+/// Largest shear displacement of a band, metres.
+pub const TRACK_SHEAR_MAX_M: f64 = 0.05;
+/// How far a band rolls before its shear follows a new slip, metres, when its block gives
+/// none: with the shear displacement above it is Wong's thrust-slip curve of a band on a
+/// firm loam (the soil's shear deformation parameter, 2.8 cm over a 4.2 m band).
+pub const TRACK_RELAXATION_LENGTH_DEFAULT_M: f64 = 0.3;
+/// Least relaxation length of a band, metres.
+pub const TRACK_RELAXATION_LENGTH_MIN_M: f64 = 0.01;
+/// Largest relaxation length of a band, metres.
+pub const TRACK_RELAXATION_LENGTH_MAX_M: f64 = 5.0;
 /// Most points an engine's torque curve has (`docs/design/vehicle-dynamics.md`, *Step 3*).
 pub const ENGINE_CURVE_POINTS_MAX: usize = 32;
 /// Least engine speed a torque curve names, rpm.
@@ -1538,6 +1604,42 @@ pub const TYRE_FULL_DEFAULT_MPS: f64 = 15.0;
 pub const TYRE_FULL_MAX_MPS: f64 = 100.0;
 /// The level at 1 m of a tyre loop at its whole speed when the sound gives none, decibels.
 pub const TYRE_LEVEL_DEFAULT_DB: f64 = 85.0;
+/// Most cut loops the `sound` block of a tool names, each for one soil
+/// (`docs/design/sound.md`, *Tools and actuators*).
+pub const CUT_LOOPS_MAX: usize = 16;
+/// The volume a second a cut loop is whole at, cubic metres, when the sound gives none: a
+/// bucket that fills its cubic metre in two seconds.
+pub const CUT_FULL_DEFAULT_M3S: f64 = 0.5;
+/// Largest volume a second a cut loop names, cubic metres.
+pub const CUT_FULL_MAX_M3S: f64 = 100.0;
+/// The level at 1 m of a cut loop at its whole rate when the sound gives none, decibels: a
+/// cutting edge a metre from the ear.
+pub const TOOL_CUT_LEVEL_DEFAULT_DB: f64 = 85.0;
+/// The level at 1 m of a dump of one cubic metre when the sound gives none, decibels; ten
+/// more per tenfold volume.
+pub const TOOL_DUMP_LEVEL_DEFAULT_DB: f64 = 95.0;
+/// The level at 1 m of a spill of one cubic metre of heap when the sound gives none,
+/// decibels; ten more per tenfold volume.
+pub const TOOL_SPILL_LEVEL_DEFAULT_DB: f64 = 90.0;
+/// The level at 1 m of an empty tool's scrape when the sound gives none, decibels.
+pub const TOOL_SCRAPE_LEVEL_DEFAULT_DB: f64 = 80.0;
+/// The level at 1 m of an actuator's flow loop at its rated speed when the sound gives
+/// none, decibels: a hydraulic cylinder a metre from the ear.
+pub const ACTUATOR_LOOP_LEVEL_DEFAULT_DB: f64 = 85.0;
+/// The level at 1 m of an actuator's strain layer at the stall when the sound gives none,
+/// decibels.
+pub const ACTUATOR_STRAIN_LEVEL_DEFAULT_DB: f64 = 80.0;
+/// The share of its limit a drive carries when its strain layer starts, when the sound gives
+/// none: under half of it the drive is not straining audibly.
+pub const STRAIN_FROM_DEFAULT: f64 = 0.5;
+/// The level at 1 m of the clunk of a drive coming to its end stop when the sound gives
+/// none, decibels.
+pub const END_STOP_LEVEL_DEFAULT_DB: f64 = 95.0;
+/// How long an actuator's flow and strain take to follow what the drive does, seconds, when
+/// its sound gives none.
+pub const ACTUATOR_FADE_DEFAULT_S: f64 = 0.2;
+/// Longest an actuator's fade takes, seconds.
+pub const ACTUATOR_FADE_MAX_S: f64 = 60.0;
 
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).

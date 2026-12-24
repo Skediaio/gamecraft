@@ -1023,6 +1023,12 @@ impl Game {
         // A game that opened a project (`from_project`) owns its folder.
         #[cfg(not(target_arch = "wasm32"))]
         let owns_project = project.is_some();
+        // A menu file of the packs that is broken stops nothing: whoever makes the game reads
+        // here what is wrong with it.
+        let menus = host.session().menus();
+        for problem in menus.problems.iter().chain(&menus.style_problems()) {
+            crate::say!("menus: {problem}");
+        }
         // The game master's mode as the world's rule leaves it.
         let gm = gm::Mode::new(&host);
         let mut host = host;
@@ -1550,6 +1556,10 @@ impl Game {
         if self.menu_field_key(input, pressed) {
             return None;
         }
+        // The keys and the pad move over the open menu and press its rows (2026-12-22).
+        if self.menu_nav_key(input, pressed) {
+            return None;
+        }
         self.controls.input(input, pressed);
         self.map_key(input, pressed);
         self.map_button(input, pressed);
@@ -1910,29 +1920,36 @@ impl Game {
             (session.buses(), session.music(), player)
         };
         let ambience = self.host.session_mut().ambience(at, environment.as_deref());
-        // The vehicles' engines and tyres for the listener: where it is, where it looks,
-        // and the vehicle it sits in (`audio.vehicle.state`).
-        let vehicles = {
+        // The vehicles' engines and tyres, and the tools and the actuators of machines, for
+        // the listener: where it is, where it looks, and the vehicle it sits in
+        // (`audio.vehicle.state`, `audio.tool.state`, `audio.actuator.state`).
+        let sounds = {
             let session = self.host.session();
             let seated_in = self
                 .player()
                 .and_then(|id| session.live().and_then(|sim| sim.seated(id)))
                 .map(|seated| seated.vehicle);
             let listener = self.listener();
-            session.vehicle_sound(
-                gamecraft_engine::VehicleListener {
-                    at: listener.map(|l| l.position),
-                    facing_deg: listener.map_or(0.0, |l| l.yaw_deg),
-                    seated_in,
-                },
-                None,
+            let listener = gamecraft_engine::VehicleListener {
+                at: listener.map(|l| l.position),
+                facing_deg: listener.map_or(0.0, |l| l.yaw_deg),
+                seated_in,
+            };
+            (
+                session.vehicle_sound(listener, None),
+                session.tool_sound(listener, None),
+                session.actuator_sound(listener, None),
             )
         };
         self.audio.set_buses(&buses);
         self.audio
             .music_follow(&music, self.host.session().current_world());
         self.audio.ambience_follow(&ambience);
-        self.audio.engines_follow(&vehicles);
+        self.audio.engines_follow(&[
+            ("vehicles", &sounds.0),
+            ("tools", &sounds.1),
+            ("actuators", &sounds.2),
+        ]);
         for (bus, volume) in player {
             self.audio.set_player_volume(&bus, volume);
         }
@@ -2826,6 +2843,8 @@ impl Game {
     /// stopped, or waiting on a menu that makes the game wait) and reads what the scenario
     /// tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
+        // A menu's row that waits runs once a frame drew it busy; the menus' sounds play.
+        self.menu_frame_begin();
         self.honour_the_view_rule();
         self.sync_look();
         // A peer that waits for the relay's start shows the world, not the screen a condition
@@ -3841,9 +3860,12 @@ impl Game {
     }
 
     /// The world as shown: the running world (or the document) with every character between
-    /// its last two ticks, the player turned as the mouse points. For display only.
+    /// its last two ticks, the player turned as the mouse points. For display only. While
+    /// nothing plays it starts from the world a picture shows
+    /// ([`gamecraft_engine::Session::picture_world`]): a door that stands open is where its
+    /// panel stands, as a running world will show it.
     pub fn display_world(&self) -> World {
-        let mut world = self.session().current_world().clone();
+        let mut world = self.session().picture_world().into_owned();
         self.poses.apply(&mut world, self.step.alpha());
         if self.session().is_playing()
             && let Some(e) = self.player().and_then(|id| world.entity_mut(id))
@@ -4003,6 +4025,30 @@ impl Game {
                 .unwrap_or("the command did not run")
                 .to_string())
         }
+    }
+
+    /// The game's name as the loading screen shows it: the bundled game's, else the world's.
+    pub fn game_name(&self) -> String {
+        self.title
+            .clone()
+            .unwrap_or_else(|| self.session().current_world().name.clone())
+    }
+
+    /// The world's files for the view given so far and still being read, counted in the
+    /// reader's jobs: the loading screen's `files` stage ([`crate::loading`]). The browser
+    /// is handed its files and reads none: `(0, 0)`.
+    pub fn assets_progress(&self) -> (u64, u64) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            (self.reader.given(), self.reader.outstanding())
+        }
+        #[cfg(target_arch = "wasm32")]
+        (0, 0)
+    }
+
+    /// Where a join of a session stands, for the loading screen ([`crate::loading`]).
+    pub fn joining(&self) -> Option<crate::loading::Joining> {
+        self.net.joining()
     }
 
     /// What the page shows of the network session (`window.__gcNet`, for a test or a tool

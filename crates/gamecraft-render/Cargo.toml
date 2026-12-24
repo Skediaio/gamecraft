@@ -32,6 +32,8 @@ serde_json = { workspace = true }
 gamecraft-sim = { workspace = true }
 # The runs of the effects a host steps into particles (`particles.rs`).
 gamecraft-engine = { workspace = true }
+# The clock of the renderer's own timings, native and on the web (`WorldRenderer::last_timings`).
+web-time = { workspace = true }
 
 # Blocks on wgpu's futures in the native entry points (`headless_gpu`, `WorldRenderer::render`).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

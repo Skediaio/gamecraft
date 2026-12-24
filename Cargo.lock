@@ -1596,6 +1596,7 @@ dependencies = [
  "visioncraft-core",
  "visioncraft-flora",
  "visioncraft-render",
+ "web-time",
  "wgpu",
 ]
 

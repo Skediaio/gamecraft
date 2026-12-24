@@ -114,6 +114,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "carry_picture", 215),
     gpu("gamecraft-render", "clips", 60),
     gpu("gamecraft-render", "colliders", 105),
+    // An estimate until its first gate reports: the compaction scene's ten passes through the
+    // engine, headless, two whole builds of a 128 m road and three pictures of 640x480 from
+    // above.
+    gpu("gamecraft-render", "compacted_track", 150),
     gpu("gamecraft-render", "decals", 195),
     gpu("gamecraft-render", "depth", 155),
     // Counted until its first gate reports: two renderers made for stills (40 s), two syncs with
@@ -153,6 +157,8 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "import", 100),
     gpu("gamecraft-render", "lamp_metering", 55),
     gpu("gamecraft-render", "lens_lod", 105),
+    // Measured on llvmpipe on 2026-12-21: five pictures of 640x360 and two small scenes.
+    gpu("gamecraft-render", "load_drawn", 290),
     gpu("gamecraft-render", "lod", 878),
     gpu("gamecraft-render", "lod_twins", 75),
     gpu("gamecraft-render", "map", 180),
@@ -195,6 +201,22 @@ const GPU: &[Gpu] = &[
     // renderers: counted as `soil_chunks`' (a sync without models, a picture, a whole build of
     // a site with three prisms, 30 s a binary): an estimate until its first gate reports.
     gpu("gamecraft-render", "prism_dig", 110),
+    // Two pictures of 320x180 and five whole builds of six trees, a shed and two boxes: 127 s
+    // measured on a software adapter with two tests at a time (2026-12-22).
+    gpu("gamecraft-render", "plant_cache", 127),
+    // Eight pictures of 320x180 and nine first builds of twelve plants of four recipes and a
+    // shed, each on a renderer of its own: 951 s measured on a software adapter that other
+    // work loaded heavily, with the far-level and plant tests beside it (2026-12-22).
+    gpu("gamecraft-render", "plant_files", 480),
+    // Four pictures of 320x180 and 640x360 and two whole builds of eighteen plants, one of
+    // them prepared in slices: an estimate at `plant_cache`'s (2026-12-22).
+    gpu("gamecraft-render", "loading_screen", 120),
+    // Four pictures of 320x180 and five whole builds of two boxes, a wall and a chimney, half
+    // of them with cells streamed: 254 s measured the same way (2026-12-22).
+    gpu("gamecraft-render", "body_shapes", 254),
+    // Two machines of Spoilbank on flat earth, 25 live frames of 320x180: moving, asleep and
+    // woken (2026-12-22).
+    gpu("gamecraft-render", "body_rest", 1046),
     // Nine pictures of 960x540 and two live frames: 364 s measured on a software adapter with
     // two tests at a time (2026-12-06).
     gpu("gamecraft-render", "ssao", 308),
@@ -208,7 +230,13 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "skinned_lod", 285),
     gpu("gamecraft-render", "slots", 345),
     gpu("gamecraft-render", "stowed_items", 55),
-    gpu("gamecraft-render", "streaming", 165),
+    // A renderer and four stills more since the footprint of a camera that looks steeply
+    // down (2026-12-21), counted as the rule above says.
+    gpu("gamecraft-render", "streaming", 190),
+    // Five tests of a 256 m yard built in parts, 239 s with two test threads on a software
+    // adapter of the build server (2026-12-21), where `streaming` takes 354 against its 165
+    // and `soil_chunks` 139 against its 120: counted at 200 until its first gate reports.
+    gpu("gamecraft-render", "whole_shapes", 200),
     // Two stills of 640x360 (the pond and the same bodies without the water) and three of
     // 320x240 from the side, each after a sync of the scene: an estimate at the others'.
     gpu("gamecraft-render", "swim_pose", 180),
@@ -236,7 +264,11 @@ const GPU: &[Gpu] = &[
     // (2026-12-08); its first gate in CI replaces it with what it reports.
     gpu("gamecraft", "effect_pictures", 110),
     gpu("gamecraft", "far_levels", 78),
+    // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
+    // no picture (2026-12-22, an estimate).
+    gpu("gamecraft", "loading_window", 90),
     gpu("gamecraft", "frame_bench", 0),
+    gpu("gamecraft", "sbframe_bench", 0),
     // Three pictures of 960x540 of the game master's badges (near, far, and the same frame
     // without them) in one test, each drawn twice with 125 frames of the world between: 48 to
     // 90 s on the build server's software adapter. An estimate at that; its first gate in CI
@@ -272,6 +304,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "attachment_textures", 80),
     gpu("gamecraft-cli", "courier_pictures", 125),
     gpu("gamecraft-cli", "debug_draw", 50),
+    // Eight stills of 640x360 of a doorway, a door that stands open while editing, playing
+    // and streamed, and closed again: 92 s on a software rasteriser.
+    gpu("gamecraft-cli", "door_pictures", 100),
     gpu("gamecraft-cli", "geodata_picture", 115),
     gpu("gamecraft-cli", "gpu", 810),
     gpu("gamecraft-cli", "guide", 90),

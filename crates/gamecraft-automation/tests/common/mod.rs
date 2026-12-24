@@ -15,6 +15,11 @@ pub mod mounts;
 #[path = "../../../gamecraft-engine/tests/common/vehicle_hud.rs"]
 pub mod vehicle_hud;
 
+/// A worked site for the saves of a running world (`docs/design/save.md`), the engine's own:
+/// the engine's tests and the `save-site` wasm scene prove the same site.
+#[path = "../../../gamecraft-engine/tests/common/save_site.rs"]
+pub mod save_site;
+
 use gamecraft_automation::{
     Access, Frame, Host, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered, mcp, rpc,
 };
@@ -279,10 +284,37 @@ pub fn host_with_pictures_cost(host: Host) -> PicturesWithCost {
     (host, seen, last_cost)
 }
 
+/// What the fake window says of its last frames for `view.stats` in tests: the shape of the
+/// window's answer ([`Frame::stats`]) with small numbers.
+pub const FAKE_STATS: &str = r#"{
+  "frames": 2, "since_reset": 2, "fps": 60.0,
+  "frame_ms": {"last": 16.5, "avg": 16.7, "max": 17.0},
+  "stages_ms": {
+    "tick": {"avg": 0.5, "max": 0.6}, "world": {"avg": 0.2, "max": 0.2},
+    "sync": {"avg": 3.0, "max": 3.0}, "build": {"avg": 0.0, "max": 0.0},
+    "frame": {"avg": 1.0, "max": 1.0}, "pose": {"avg": 2.0, "max": 2.0},
+    "encode": {"avg": 4.0, "max": 4.0}, "wait": {"avg": 5.0, "max": 6.0},
+    "present": {"avg": 1.0, "max": 1.0}
+  },
+  "work": {"ticks": 2.0, "rebuilds": 0.0, "ground_rebuilds": 0.0, "chunks": 0.0,
+           "triangles_uploaded": 0.0, "instance_lists": 0.5, "instances": 900.0,
+           "triangles": 50000.0, "shadow_draws": 300.0, "calls": 120.0},
+  "work_max": {"ticks": 2, "rebuilds": 0, "ground_rebuilds": 0, "chunks": 0,
+               "triangles_uploaded": 0, "instance_lists": 1, "instances": 900,
+               "triangles": 50000, "shadow_draws": 300, "calls": 120},
+  "size": [320, 180],
+  "scene": {"rebuilds": 1, "ground_rebuilds": 0, "chunks_uploaded": 4,
+            "triangles_uploaded": 9000, "instance_lists": 40},
+  "passes": [{"pass": "shadow", "calls": 8, "draws": 300}, {"pass": "main", "calls": 100, "draws": 600}],
+  "gpu_ms": []
+}"#;
+
 /// A window's frame for `view.screenshot` in tests: [`PNG_1X1`] and what the fake window says
-/// of it (`info`).
+/// of it (`info`); for `view.stats` ([`FAKE_STATS`]) it keeps whether the command asked it
+/// to forget its frames (`reset`: the last one's, `None` before any).
 pub struct FakeFrame {
     pub info: Value,
+    pub reset: Option<bool>,
 }
 
 impl Frame for FakeFrame {
@@ -292,11 +324,16 @@ impl Frame for FakeFrame {
             info: self.info.clone(),
         })
     }
+
+    fn stats(&mut self, reset: bool) -> Result<Value, String> {
+        self.reset = Some(reset);
+        serde_json::from_str(FAKE_STATS).map_err(|e| format!("FAKE_STATS is no JSON: {e}"))
+    }
 }
 
 /// A host with the fake window frame.
 pub fn host_with_frame(host: Host, info: Value) -> Host {
-    host.with_frame(Box::new(FakeFrame { info }))
+    host.with_frame(Box::new(FakeFrame { info, reset: None }))
 }
 
 #[cfg(unix)]

@@ -90,8 +90,8 @@ file only when it is not the default:
 | `wary_pace` | – | 0.25 to 1 | 0.5 | The pace of a wary patrol, a share of its walking speed |
 | `wary_pause_s` | s | 0 to 3600 | 2 | How long a wary patrol stands at each corner of its route, and on hearing a shot |
 | `wary_s` | s | 0 to 3600 | 15 | How long a patrol remembers a shot it heard |
-| `held.after_s` | s | 0.1 to 60 | 1 | How long a character that walks the mesh makes less than a quarter of its way before it says it is held back by something the mesh does not know ([`navigation.md`](navigation.md), *Held back by what the mesh does not know*) |
-| `held.tries` | – | 0 to 10 | 2 | How many times it is got round what holds it (a sidestep, then a new way) before its order fails; 0: it only says so |
+| `held.after_s` | s | 0.1 to 60 | 1 | How long a character makes less than a quarter of its way, walking the mesh, straight or by input, before it says it is held back by something the mesh does not know ([`navigation.md`](navigation.md), *Held back by what the mesh does not know*) |
+| `held.tries` | – | 0 to 10 | 2 | How many times a character that walks the mesh is got round what holds it (a sidestep, then a new way) before its order fails; 0: it only says so. One that walks straight, or by input, is only said to be held |
 
 Two numbers of the behaviour that were already there take part, and `ai.set` sets them too:
 `reaction_s` (seconds between seeing an enemy and firing, 0.6 by default) and `aim_error_mrad`
@@ -869,7 +869,11 @@ natively and in wasm):
 - The throttle holds the speed: the error to the speed wanted (0 below 0.5 m/s of it), times
   0.3 per m/s, plus a share of the brakes at 0.25 per m/s when it goes too fast; the brakes
   also come on towards the point (a stop from `2 x speed^2 / distance` away, at 2 m/s^2) so that
-  it arrives at a walking pace.
+  it arrives at a walking pace. The stop is planned at what the vehicle's brakes can give now
+  (`braking_mps2`): one that brakes with less than twice the plan, a laden 30 t dumper on
+  gravel at 1.7 m/s^2, is planned at half of what it has and braked in proportion to that, and
+  so stops within reach of its point; planned at the 2 it has not, it rolled 3 m past, turned
+  round and came back at speed, time after time (2026-12-21).
 - The order is **over** (`arrived`) within 2 m of the point at 0.5 m/s or slower, and **given
   up** (`gave_up`) when 30 s passed without coming nearer than before. Both stay in the order,
   and the simulation drops the order: the vehicle keeps the last input it was given until
@@ -1058,6 +1062,33 @@ last press of `fire`. A world without rules keeps every hash.
   document, and 20 s of the cycle hashed every half second with the guard's stance at each,
   fifteen half-seconds down and out of sight behind the wall and fifteen up at its peek and
   seen, the wall taken within the first half second, and the cover queries' work of the run.
+- `gamecraft-sim/tests/it/cover_fresh_simulation.rs` (2026-12-22): a simulation started from
+  a document answers the cover query as the document does (`cover::evaluate_world`),
+  candidate for candidate: on walls, a low wall, a tipped box, a post, a fallen trunk, hedges
+  and shrubs, a rigid body, a closed door, rolling ground with prisms on it (a flat bottom
+  and one that follows the ground), and models with their parts, a hull and a box; from
+  fourteen places each, against one, two and four threats, standing and with its body down,
+  and asked for a bound. And where a door stands open (its own test there, and ten doorway
+  scenes: hinged on either edge, into the front or the back, half way, wide, turned and
+  scaled, one that closes by itself): the document poses the panel at its closed pose and its
+  `open` says where it stands, and until 2026-12-22 only a simulation swung it there, so 35
+  of the 112 answers of the doorway scene differed (73 for a document as the format defines
+  it); the queries of a document meet the panel where it stands open now, by the same
+  function the simulation reads (`docs/decisions.md`, 2026-12-22), and 0 of 112 differ. Both
+  tests are the proof behind the decision of that day not to answer `query.cover` while
+  editing from the kept simulation (its cost), and the second behind the one to pose a
+  standing door for the queries.
+- `gamecraft-engine/tests/it/cover_edit_cost.rs` (2026-12-22): while nothing plays,
+  `query.cover` gathers the shapes and models of the document once between two changes
+  (`Session::cover_builds`): ten questions gather once, and the nine after the first walk the
+  world once each (its friends), never as a gather does. Every answer is held against the
+  first answer of a session that sees the document for the first time: by entity and by
+  position, with a wall, a low crate and a bush, with a hedge and a fallen trunk, after an
+  edit, `edit.undo`, `edit.redo`, the editor's undo and redo, a kept run, a failed
+  transaction and a copy of the session; and what was gathered goes with an edit, a run, the
+  heightmap's samples (a ridge then hides the slope), a model's parts (the facade then
+  protects and its doorway lets the threat see), twelve hand-overs, and a run shown through
+  the session (`swap_running`, `take_running_from`).
 - The wasmcheck scenario `ai-skill`: a skilled and an unskilled team under the same seed,
   hashed every 10 ticks; it stops unless the skilled team knows more at tick 30, has chosen
   cover by then, and hits first.

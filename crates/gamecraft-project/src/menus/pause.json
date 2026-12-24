@@ -36,7 +36,8 @@
       "foot": {
         "refusal": true,
         "items": [
-          {"kind": "button", "id": "quit", "text": {"key": "menu.quit"}, "act": {"op": "quit"}}
+          {"kind": "button", "id": "quit", "text": {"key": "menu.quit"}, "act": {"op": "quit"},
+           "confirm": {"text": {"key": "menu.confirm_quit"}}, "look": "danger"}
         ]
       }
     }

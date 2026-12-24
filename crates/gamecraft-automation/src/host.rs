@@ -154,9 +154,9 @@ impl PictureShadowFilter {
 }
 
 /// The frame a window shows: for `view.screenshot` the window gives its host the picture of
-/// its latest frame, drawn as the person at the window sees it, and for `graph.state` what
-/// that frame played for a character's locomotion. A host without one (the command line, the
-/// browser) cannot take one, and says so.
+/// its latest frame, drawn as the person at the window sees it, for `graph.state` what that
+/// frame played for a character's locomotion, and for `view.stats` what its last frames cost
+/// and did. A host without one (the command line, the browser) cannot take one, and says so.
 pub trait Frame {
     /// The window's latest frame: the PNG in [`Rendered::png`], and in
     /// [`Rendered::info`] what the window says of it (its `view`, whom it `follows`,
@@ -175,6 +175,24 @@ pub trait Frame {
     fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
         let _ = entity;
         None
+    }
+
+    /// What the window's last frames cost and did, for `view.stats`: the window's JSON of
+    /// them, taken before the command runs; with `reset` true the window forgets its frames
+    /// then, so the next `view.stats` tells of the frames since. The error says why there is
+    /// nothing to tell (no frame yet). The default is a host that keeps no frames.
+    fn stats(&mut self, reset: bool) -> Result<Value, String> {
+        let _ = reset;
+        Err("this host's window keeps no frame statistics".to_string())
+    }
+
+    /// What the window's loading is, for `view.loading` (`docs/design/hud.md`, *Loading
+    /// screens*): `{loading, stage, done, total, fraction, elapsed_ms, error, ...}`, taken
+    /// before the command runs; with `back` true the window left a failed loading first, as
+    /// its Back button does. The default is a host whose window does not load.
+    fn loading(&mut self, back: bool) -> Result<Value, String> {
+        let _ = back;
+        Err("this host's window keeps no loading".to_string())
     }
 
     /// Streaming cells near the viewer for `view.streaming`, as the window's renderer keeps
@@ -381,7 +399,7 @@ pub fn streaming_json(report: &StreamingReport) -> Value {
         "memory_bytes": report.settings.memory_bytes,
         "cell_m": report.settings.cell_m,
         "frustum_far_m": report.settings.frustum_far_m,
-        "frustum": report.frustum.map(|frustum| frustum_json(&frustum)),
+        "frustum": report.frustum.as_ref().map(frustum_json),
         "radius_in_force_m": report.radius_m,
         "memory": report.memory.map(|memory| memory_json(&memory)),
         "eye": report.point.map(|e| serde_json::json!(e)),
@@ -395,14 +413,18 @@ pub fn streaming_json(report: &StreamingReport) -> Value {
 }
 
 /// What `view.streaming` answers of the camera's frustum
-/// ([`gamecraft_project::streaming::FrustumReport`]): how far its cells are wanted, where
-/// the camera looks on the ground (`null` while the host said no look, or one straight down
-/// or up) and how many resident cells it meets, and how many of those beyond the round.
+/// ([`gamecraft_project::streaming::FrustumReport`]): how far its cells are wanted, which
+/// form it takes on the ground (`form`: a wedge or a footprint, `null` while none is taken),
+/// where the camera looks on the ground (`null` while the host said no look, or one straight
+/// down or up), the footprint's corners (`footprint`, `[x, z]` in metres; `null` for a wedge),
+/// how many resident cells it meets, and how many of those beyond the round.
 pub fn frustum_json(frustum: &gamecraft_project::streaming::FrustumReport) -> Value {
     serde_json::json!({
         "far_m": frustum.far_m,
+        "form": frustum.form,
         "heading": frustum.heading,
         "half_deg": frustum.half_deg,
+        "footprint": frustum.footprint,
         "resident_met": frustum.resident_met,
         "resident_beyond": frustum.resident_beyond,
     })
@@ -935,11 +957,27 @@ pub struct RenderRequest {
     /// controls, [`crate::Host::menu_view_of`]); `None` for a picture without one. A renderer
     /// applies it as `gamecraft_render::WorldRenderer::set_menu`.
     pub menu: Option<MenuRequest>,
+    /// `view.render`'s `loading`: a loading screen drawn alone in the picture's place, at the
+    /// progress the request gives (`docs/design/hud.md`, *Loading screens*); `None` for a
+    /// picture of the world. A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_loading` and draws `loading_still`.
+    pub loading: Option<LoadingRequest>,
     /// How the interface looks and speaks beyond the packs when a HUD, a screen or the menu
     /// is drawn: the player's settings (the palette, the text size) and the engine's own words
     /// in the language in use (`docs/design/locale.md`); `None` for a picture without
     /// interface. A renderer applies it as `gamecraft_render::WorldRenderer::set_ui`.
     pub look: Option<UiLook>,
+}
+
+/// A loading screen in a picture's place ([`RenderRequest::loading`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadingRequest {
+    /// The screen: the project's of the id asked for, else its default.
+    pub screen: std::sync::Arc<gamecraft_project::loading::LoadingScreen>,
+    /// Where loading is.
+    pub progress: gamecraft_project::loading::Progress,
+    /// The title the screen shows.
+    pub title: String,
 }
 
 /// The interface's look and language for a picture ([`RenderRequest::look`]).
@@ -956,6 +994,10 @@ pub struct UiLook {
 pub struct MenuRequest {
     /// What the menu shows.
     pub view: gamecraft_project::menu::MenuView,
+    /// The row drawn held down (`menu_state`'s `pressed`; a preview's).
+    pub pressed: Option<gamecraft_project::menu::Target>,
+    /// Whether the view's notice is drawn (`menu_state` names one).
+    pub notice: bool,
 }
 
 /// The inventory screen over a picture.
@@ -1063,8 +1105,13 @@ pub struct PoseAnswer {
 
 /// Draws pictures for a [`Host`] (the CLI's is `gamecraft-render` on a headless GPU device).
 pub trait Pictures {
-    /// Draws `world` with its height field (`None` without terrain). `view_revision` changes
-    /// whenever the world shown changes: a cache key.
+    /// Draws `world` with its height field (`None` without terrain). `world` is the world a
+    /// picture shows: a host hands [`gamecraft_engine::Session::picture_world`], the running
+    /// world while one plays and else the document with every door that stands open where its
+    /// panel stands, so what a picture draws is what the queries meet and what a running world
+    /// will show (since 2026-12-22; before, the document as it is written, which poses a door's
+    /// panel at its closed pose always). `view_revision` changes whenever the world shown
+    /// changes: a cache key.
     fn render(
         &mut self,
         world: &World,
@@ -1236,6 +1283,7 @@ fn prefab_request(shot: &PrefabShot) -> RenderRequest {
         debug_shapes: Default::default(),
         ui: None,
         menu: None,
+        loading: None,
         look: None,
     }
 }
@@ -1458,8 +1506,8 @@ pub struct Host {
     pub(crate) saved_revision: u64,
     pub(crate) access: Access,
     pub(crate) pictures: Option<Box<dyn Pictures>>,
-    /// The frame of the window this host is in, for `view.screenshot`; `None` without a
-    /// window.
+    /// The frame of the window this host is in, for `view.screenshot`, `graph.state` and
+    /// `view.stats`; `None` without a window.
     pub(crate) frame: Option<Box<dyn Frame>>,
     /// The network session this host takes part in; without one the `net.*` commands say
     /// that none runs.

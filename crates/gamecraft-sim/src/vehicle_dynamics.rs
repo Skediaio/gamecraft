@@ -47,12 +47,18 @@
 //! often the rim has landed, how fast each spins and the slip its tyre has stored) is the
 //! simulation's and is hashed; the copy of the chassis is
 //! read again at every tick, so a collision or a command that moves the body is seen at once.
+//! The copy is the chassis with every dynamic body a joint holds to it: the adapter gives it
+//! with the mass, the centre of mass and the inertia of all of them together, and
+//! [`Chassis::offset`] from the body's own centre of mass to that of the copy, from where the
+//! wheels hang. So the springs of a dumper whose bed hinges on it carry the bed and its load
+//! (`docs/design/vehicle-dynamics.md`, *A vehicle's jointed bodies*).
 
 use std::fmt;
 
 use crate::drivetrain::Held as ClutchHeld;
 use crate::drivetrain::{Drive, DrivetrainModel, DrivetrainState, DrivetrainTick, WheelLoad};
-use crate::physics::{VehicleSpec, WheelSpec};
+use crate::physics::{DrivetrainSpec, VehicleSpec, WheelSpec};
+use crate::tracks::BandGrip;
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_world::SoftGround;
 use gamecraft_world::limits::{
@@ -199,6 +205,9 @@ pub struct WheelModel {
     pub drive: bool,
     /// Whether it steers.
     pub steer: bool,
+    /// The band it is a road wheel of, by its place among the vehicle's `tracks`, when it is
+    /// one: it turns with the band's sprocket and grips with the band's law, never a tyre's.
+    pub band: Option<usize>,
     /// Whether the document gave the spring in newtons per metre rather than for each
     /// kilogram of the body: what an error names.
     spring_given: bool,
@@ -206,11 +215,192 @@ pub struct WheelModel {
     damper_given: bool,
 }
 
+/// A band of a tracked vehicle, resolved ([`VehicleModel::resolve`],
+/// [`BandModel::resolve`]): the road wheels it binds and what it gives the ground.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BandModel {
+    /// `left` or `right`: what an error names it by.
+    pub name: &'static str,
+    /// Its road wheels, by their places among the vehicle's wheels.
+    pub stations: Vec<usize>,
+    /// Its sprocket's radius, metres: the band's speed over the ground is its turn times
+    /// this, and it is the arm every station's lengthways force acts on.
+    pub sprocket_radius_m: f64,
+    /// How long and how wide it lies on the ground, metres: its pressure is its load over
+    /// the two.
+    pub length_m: f64,
+    pub width_m: f64,
+    /// Its grip.
+    pub grip: BandGrip,
+}
+
+impl BandTick {
+    /// What a band that is not there read.
+    const NOTHING: BandTick = BandTick {
+        name: "",
+        sprocket_mps: 0.0,
+        slip: 0.0,
+        load_n: 0.0,
+        sinkage_m: 0.0,
+        ground_pressure_pa: 0.0,
+    };
+}
+
+impl BandModel {
+    /// Resolves one band of the component's `tracks` block, `name`d `tracks.left` or
+    /// `tracks.right` in an error, over the vehicle's `wheels`: its road wheels exist and are
+    /// no road wheel twice, they carry no tyre (the band sits between them and the ground),
+    /// and its numbers are in range, each left out for its default. The fence trusts nothing
+    /// the document checked.
+    pub fn resolve(
+        band: &gamecraft_world::Band,
+        name: &'static str,
+        wheels: &[WheelSpec],
+    ) -> Result<BandModel, ModelError> {
+        let at = |field: &str| format!("tracks.{name}.{field}");
+        if band.wheels.is_empty() || band.wheels.len() > VEHICLE_WHEELS_MAX {
+            return Err(ModelError::Bad(format!(
+                "`{}` names {} road wheels, and it must name 1 to {VEHICLE_WHEELS_MAX}",
+                at("wheels"),
+                band.wheels.len()
+            )));
+        }
+        let mut stations = Vec::with_capacity(band.wheels.len());
+        for (place, &wheel) in band.wheels.iter().enumerate() {
+            let field = format!("wheels[{place}]");
+            let Some(spec) = wheels.get(wheel) else {
+                return Err(ModelError::Bad(format!(
+                    "`{}` is {wheel}, above the vehicle's {} wheels: the place of a wheel,                      from 0 to {}",
+                    at(&field),
+                    wheels.len(),
+                    wheels.len().saturating_sub(1)
+                )));
+            };
+            if stations.contains(&wheel) {
+                return Err(ModelError::Bad(format!(
+                    "`{}` is {wheel}, already tracks.{name}.wheels[{}]: a road wheel is named                      once",
+                    at(&field),
+                    stations.iter().position(|&s| s == wheel).unwrap_or(0)
+                )));
+            }
+            if spec.has_tyre() {
+                return Err(ModelError::Bad(format!(
+                    "`{}` is {wheel}, and that wheel has a tyre: a band's road wheel carries                      none, the band lies between it and the ground; leave the tyre's fields                      out of wheels[{wheel}]",
+                    at(&field)
+                )));
+            }
+            stations.push(wheel);
+        }
+        let given = |field: &str, value: Option<f64>, default: f64, range: (f64, f64)| {
+            let value = value.unwrap_or(default);
+            if !(value.is_finite() && (range.0..=range.1).contains(&value)) {
+                return Err(ModelError::Bad(format!(
+                    "`{}` is {value}, and it must be from {} to {}",
+                    at(field),
+                    range.0,
+                    range.1
+                )));
+            }
+            Ok(value)
+        };
+        use gamecraft_world::limits;
+        Ok(BandModel {
+            name,
+            stations,
+            sprocket_radius_m: given(
+                "sprocket_radius_m",
+                Some(band.sprocket_radius_m),
+                limits::TRACK_SPROCKET_RADIUS_DEFAULT_M,
+                (
+                    limits::TRACK_SPROCKET_RADIUS_MIN_M,
+                    limits::TRACK_SPROCKET_RADIUS_MAX_M,
+                ),
+            )?,
+            length_m: given(
+                "length_m",
+                Some(band.length_m),
+                limits::TRACK_LENGTH_DEFAULT_M,
+                (limits::TRACK_LENGTH_MIN_M, limits::TRACK_LENGTH_MAX_M),
+            )?,
+            width_m: given(
+                "width_m",
+                Some(band.width_m),
+                limits::TRACK_WIDTH_DEFAULT_M,
+                (limits::TRACK_WIDTH_MIN_M, limits::TRACK_WIDTH_MAX_M),
+            )?,
+            grip: BandGrip {
+                peak_friction: given(
+                    "peak_friction",
+                    band.peak_friction,
+                    limits::TRACK_PEAK_FRICTION_DEFAULT,
+                    (
+                        limits::TRACK_PEAK_FRICTION_MIN,
+                        limits::TRACK_PEAK_FRICTION_MAX,
+                    ),
+                )?,
+                shear_m: given(
+                    "shear_m",
+                    band.shear_m,
+                    limits::TRACK_SHEAR_DEFAULT_M,
+                    (limits::TRACK_SHEAR_MIN_M, limits::TRACK_SHEAR_MAX_M),
+                )?,
+                relaxation_length_m: given(
+                    "relaxation_length_m",
+                    band.relaxation_length_m,
+                    limits::TRACK_RELAXATION_LENGTH_DEFAULT_M,
+                    (
+                        limits::TRACK_RELAXATION_LENGTH_MIN_M,
+                        limits::TRACK_RELAXATION_LENGTH_MAX_M,
+                    ),
+                )?,
+            },
+        })
+    }
+
+    /// What the band did, read over its road wheels' ticks: the means over the stations,
+    /// the load and the pressure as sums. `NOTHING` where a station has no tick.
+    pub fn read(&self, wheels: &[WheelTick]) -> BandTick {
+        let (mut sprocket, mut slip, mut load, mut sinkage, mut count) =
+            (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0usize);
+        for station in &self.stations {
+            let Some(wheel) = wheels.get(*station) else {
+                return BandTick::NOTHING;
+            };
+            sprocket += wheel.spin_rad_s * self.sprocket_radius_m;
+            slip += wheel.slip_ratio;
+            load += wheel.normal_force_n;
+            sinkage = sinkage.max(wheel.sinkage_m);
+            count += 1;
+        }
+        let over = |value: f64| {
+            if count > 0 { value / count as f64 } else { 0.0 }
+        };
+        let area = self.length_m * self.width_m;
+        BandTick {
+            name: self.name,
+            sprocket_mps: over(sprocket),
+            slip: over(slip),
+            load_n: load,
+            sinkage_m: sinkage,
+            ground_pressure_pa: if area > 0.0 { load / area } else { 0.0 },
+        }
+    }
+
+    /// The ground one station of the band holds up, square metres: the band's over its road
+    /// wheels.
+    fn station_area_m2(&self) -> f64 {
+        self.length_m * self.width_m / self.stations.len().max(1) as f64
+    }
+}
+
 /// A vehicle's wheels as numbers, resolved ([`VehicleModel::resolve`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VehicleModel {
     /// Its wheels, in the order the document lists them.
     pub wheels: Vec<WheelModel>,
+    /// Its bands, left then right, when the component has a `tracks` block
+    /// ([`crate::tracks`]); empty for a vehicle on wheels.
+    pub bands: Vec<BandModel>,
     /// How many steps of the wheels run in each tick.
     pub substeps: u32,
     /// Its drivetrain, resolved, when the component has a `drivetrain` block
@@ -345,6 +535,29 @@ pub struct Chassis {
     pub mass: f64,
     /// The inverse of its inertia about its centre of mass, in the world, as rows.
     pub inverse_inertia: [[f64; 3]; 3],
+    /// Where the body's own centre of mass is from the copy's, in the body's frame. The copy
+    /// is the chassis with every dynamic body a joint holds to it, so its centre of mass is
+    /// that of all of them together; the wheels hang from the body, and their places are
+    /// given from the body's own centre of mass. Nothing for a chassis that carries nothing
+    /// jointed to it.
+    pub offset: V3,
+    /// What rests on it without a joint pushes it with, newtons in the world: the force of
+    /// the contacts between the bodies of the copy and the dynamic bodies that touch them (a
+    /// crate in a bed), as the library's last step solved them. The copy feels it on every
+    /// substep, as it feels its weight; the library's body already does, through those
+    /// contacts. Nothing where nothing rests on it.
+    pub load: V3,
+    /// The moment of that force about the copy's centre of mass, newton-metres in the world:
+    /// a load behind the middle presses the rear struts more.
+    pub load_torque: V3,
+}
+
+impl Chassis {
+    /// Whether anything rests on it ([`Chassis::load`]). A chassis without a load steps to
+    /// the bit as one did before loads were counted.
+    fn loaded(&self) -> bool {
+        self.load != [0.0; 3] || self.load_torque != [0.0; 3]
+    }
 }
 
 /// What a wheel keeps of soft ground from tick to tick (step 4): how far it has sunk, the
@@ -572,6 +785,29 @@ pub struct VehicleTick {
     pub copy_angular: V3,
     /// What the drivetrain did, when the vehicle has one ([`crate::drivetrain`]).
     pub drivetrain: Option<DrivetrainTick>,
+    /// Per band, left then right, when the vehicle has tracks ([`crate::tracks`]); empty on
+    /// wheels.
+    pub bands: Vec<BandTick>,
+}
+
+/// What one band of a tracked vehicle did in a tick ([`VehicleTick::bands`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BandTick {
+    /// `left` or `right`.
+    pub name: &'static str,
+    /// How fast its sprocket lays the band over the ground, metres per second, the mean
+    /// over its road wheels: its turn times its radius. Forward is positive.
+    pub sprocket_mps: f64,
+    /// Its slip: the sprocket's speed over the ground less the ground's, over a metre a
+    /// second at least, the mean over its road wheels, as a wheel's `slip_ratio`.
+    pub slip: f64,
+    /// What it carried, newtons: its road wheels' loads together, the mean over the tick.
+    pub load_n: f64,
+    /// How deep its deepest road wheel sank, metres; 0 on firm ground.
+    pub sinkage_m: f64,
+    /// The pressure it puts on the ground, pascals: what it carried over its length times
+    /// its width.
+    pub ground_pressure_pa: f64,
 }
 
 /// The velocities to lend the library's body for the length of one tick so that it lands
@@ -617,6 +853,13 @@ pub fn library_landing(
     let mut w = chassis.angular;
     let mut p = chassis.position;
     let mut q = chassis.rotation;
+    // What rests on the body pushes the library's body through its contacts, as it pushed
+    // the copy ([`Chassis::load`]).
+    let (force, torque) = if chassis.loaded() {
+        (add(force, chassis.load), add(torque, chassis.load_torque))
+    } else {
+        (force, torque)
+    };
     for _ in 0..substeps {
         let acceleration = add(scale(force, inv_mass), gravity);
         v = add(v, scale(acceleration, h));
@@ -671,10 +914,16 @@ pub struct WheelFrame {
 }
 
 /// A wheel's frame in the world: `mount` is where its strut hangs from, from the centre of
-/// mass, in the frame of the chassis's body; the strut hangs along the
+/// mass of the chassis's own body, in its frame (to which [`Chassis::offset`] brings it when
+/// the copy carries more than that body); the strut hangs along the
 /// body's -y and the axle is its +x (so the wheel rolls towards -z, the facing), turned
 /// about the body's +y by `steer` radians: positive to the left, as for the entity's yaw.
 pub fn wheel_frame(chassis: &Chassis, mount: V3, steer: f64) -> WheelFrame {
+    let mount = if chassis.offset == [0.0; 3] {
+        mount
+    } else {
+        add(mount, chassis.offset)
+    };
     let mount = add(chassis.position, rotate(chassis.rotation, mount));
     let axis = rotate(chassis.rotation, DOWN);
     let turned = from_axis_angle(rotate(chassis.rotation, UP), steer)
@@ -929,7 +1178,7 @@ fn locked_share(rim_mps: f64, floor_mps: f64, slide_speed_mps: f64) -> f64 {
 
 /// How much a tyre adheres at a slip: 1 up to `adhesion_slip`, 0 from `SLIDE_BLEND_SHARE`
 /// times it, a smooth step between.
-fn adhesion_weight(slip: f64, adhesion_slip: f64) -> f64 {
+pub(crate) fn adhesion_weight(slip: f64, adhesion_slip: f64) -> f64 {
     if !(adhesion_slip.is_finite() && adhesion_slip > 0.0) {
         return 0.0;
     }
@@ -991,7 +1240,7 @@ pub struct TyreForce {
 
 impl TyreForce {
     /// What a tyre gives that stands on nothing.
-    const NOTHING: TyreForce = TyreForce {
+    pub(crate) const NOTHING: TyreForce = TyreForce {
         longitudinal_n: 0.0,
         lateral_n: 0.0,
         slip_ratio: 0.0,
@@ -1067,7 +1316,7 @@ impl GripModel {
     }
 
     /// The tyre's slip damping at a contact speed, newtons per metre per second.
-    fn slip_damping(speed_mps: f64) -> f64 {
+    pub(crate) fn slip_damping(speed_mps: f64) -> f64 {
         let fade = 1.0 + speed_mps.max(0.0) / SLIP_DAMPING_FADE_MPS;
         SLIP_DAMPING_N_S_PER_M / (fade * fade)
     }
@@ -2097,13 +2346,65 @@ impl VehicleModel {
                 grip,
                 drive: wheel.drive,
                 steer: wheel.steer,
+                band: None,
                 spring_given,
                 damper_given,
             });
         }
-        let drivetrain = match &spec.drivetrain {
-            Some(drivetrain) => Some(DrivetrainModel::resolve(drivetrain, wheels.len())?),
-            None => None,
+        // The bands bind their road wheels: a wheel is on one band, and steers for no one,
+        // since a tracked vehicle steers by its bands.
+        let mut bands: Vec<BandModel> = Vec::new();
+        if let Some(tracks) = &spec.tracks {
+            let mut band_of: Vec<Option<usize>> = vec![None; wheels.len()];
+            for (name, band) in [("left", &tracks.left), ("right", &tracks.right)] {
+                let model = BandModel::resolve(band, name, &spec.wheels)?;
+                for &station in &model.stations {
+                    match band_of.get(station).copied().flatten() {
+                        Some(other) => {
+                            return Err(ModelError::Bad(format!(
+                                "tracks.{name} names wheel {station}, a road wheel of \
+                                 tracks.{} already: a wheel is on one band only",
+                                bands.get(other).map_or("left", |band| band.name)
+                            )));
+                        }
+                        None => {
+                            if let Some(slot) = band_of.get_mut(station) {
+                                *slot = Some(bands.len());
+                            }
+                        }
+                    }
+                }
+                bands.push(model);
+            }
+            for (index, wheel) in wheels.iter_mut().enumerate() {
+                wheel.band = band_of.get(index).copied().flatten();
+                if wheel.band.is_some() {
+                    wheel.steer = false;
+                }
+            }
+        }
+        // A tracked vehicle's axles are its bands: each is one locked axle over all its road
+        // wheels, whatever axles the document's `drivetrain` block names, and the transfer
+        // case shares the engine between the two as it is given.
+        let drivetrain = match (&spec.drivetrain, spec.tracks.as_ref()) {
+            (Some(drivetrain), Some(tracks)) => Some(DrivetrainModel::resolve(
+                &DrivetrainSpec {
+                    given: drivetrain.given.clone(),
+                    axles: [(&tracks.left, "left"), (&tracks.right, "right")]
+                        .into_iter()
+                        .map(|(band, _)| gamecraft_world::Axle {
+                            wheels: band.wheels.clone(),
+                            differential: gamecraft_world::Differential {
+                                kind: gamecraft_world::DifferentialKind::Locked,
+                                ..gamecraft_world::Differential::default()
+                            },
+                        })
+                        .collect(),
+                },
+                wheels.len(),
+            )?),
+            (Some(drivetrain), None) => Some(DrivetrainModel::resolve(drivetrain, wheels.len())?),
+            (None, _) => None,
         };
         let steering = match &spec.steering {
             Some(steering) => {
@@ -2131,6 +2432,7 @@ impl VehicleModel {
         };
         Ok(VehicleModel {
             wheels,
+            bands,
             substeps: spec.substeps,
             drivetrain,
             steering,
@@ -2196,11 +2498,17 @@ impl VehicleModel {
             let arm2 = wheel.radius_m * wheel.radius_m;
             let along_n_per_m = grip.slip_stiffness * load / LONGITUDINAL_RELAXATION_M;
             let across_n_per_m = grip.cornering_stiffness_n(load) / grip.relaxation_length_m;
-            let grip_rates = [
-                (along_n_per_m * arm2 / grip.inertia_kg_m2).max(0.0).sqrt(),
-                (across_n_per_m / corner).max(0.0).sqrt(),
-                (along_n_per_m / corner).max(0.0).sqrt(),
-            ];
+            // A band's road wheel has no slip spring of a tyre's: its shear spring, over all
+            // the band's stations, on the sprocket's one turn, and its own on its corner.
+            let band_rates = wheel.band.and_then(|b| self.band_rates(b, load, corner));
+            let grip_rates = match band_rates {
+                Some([on_spin, on_corner]) => [on_spin, on_corner, on_corner],
+                None => [
+                    (along_n_per_m * arm2 / grip.inertia_kg_m2).max(0.0).sqrt(),
+                    (across_n_per_m / corner).max(0.0).sqrt(),
+                    (along_n_per_m / corner).max(0.0).sqrt(),
+                ],
+            };
             let needs = wheel_springs
                 .map(|stiffness| substeps_for_rate((stiffness / wheel.mass_kg).sqrt(), dt))
                 .into_iter()
@@ -2304,7 +2612,8 @@ impl VehicleModel {
             let bound = 1.0 / (h * h);
             // A wheel with a tyre had its spin checked with its mass above; one without
             // (whose spin is the default wheel's) and the corner are checked here.
-            if along_n_per_m > 0.0
+            if wheel.band.is_none()
+                && along_n_per_m > 0.0
                 && (wheel.tyre.is_none() && along_n_per_m * arm2 / grip.inertia_kg_m2 > bound
                     || along_n_per_m / corner > bound)
             {
@@ -2326,7 +2635,7 @@ impl VehicleModel {
                     ),
                 });
             }
-            if across_n_per_m / corner > bound {
+            if wheel.band.is_none() && across_n_per_m / corner > bound {
                 let most = corner * bound * grip.relaxation_length_m;
                 return Err(ModelError::Unstable {
                     field: at("cornering_stiffness_n_per_rad"),
@@ -2343,6 +2652,53 @@ impl VehicleModel {
                 });
             }
         }
+        // A band's shear is a spring: each station's on its corner, and all the stations'
+        // together on the sprocket's one turn. The bound is the same 1. An error names the
+        // shear to give, the least that does, or the substeps that would instead.
+        let bound = 1.0 / (h * h);
+        let station_load = (corner * g).max(0.0);
+        for (index, band) in self.bands.iter().enumerate() {
+            let Some(rates) = self.band_rates(index, station_load, corner) else {
+                continue;
+            };
+            let [on_spin, on_corner] = rates;
+            if on_spin <= bound && on_corner <= bound {
+                continue;
+            }
+            let needs = [
+                substeps_for_rate(on_spin, dt),
+                substeps_for_rate(on_corner, dt),
+            ];
+            let mut least = Some(1u32);
+            for need in needs {
+                least = match (least, need) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    _ => None,
+                };
+            }
+            let or = match least {
+                Some(n) if n <= VEHICLE_WHEEL_SUBSTEPS_MAX => {
+                    format!(", or wheel_substeps {n} or more")
+                }
+                _ => format!(
+                    ", or wheel_substeps above {VEHICLE_WHEEL_SUBSTEPS_MAX}, which is the most"
+                ),
+            };
+            let rings = on_spin.max(on_corner);
+            let most = band.grip.shear_m * rings * rings / bound;
+            return Err(ModelError::Unstable {
+                field: format!("tracks.{}.shear_m", band.name),
+                message: format!(
+                    "the band's shear spring is {} newtons per metre of shear at each of its {} \
+                     road wheels, and it would ring on the sprocket's turn or on a corner of {} \
+                     kg at {substeps} substeps: give shear_m at least {} metres{or}",
+                    ceil_to(band.grip.stiffness_n_per_m(station_load), 1.0),
+                    band.stations.len(),
+                    corner,
+                    ceil_to(most, 0.0001)
+                ),
+            });
+        }
         if let Some(drivetrain) = &self.drivetrain {
             drivetrain.check(h)?;
         }
@@ -2350,6 +2706,31 @@ impl VehicleModel {
             self.check_steering(steering, corner * g, substeps, h, dt)?;
         }
         Ok(())
+    }
+
+    /// How fast the band `index`'s shear spring rings, radians per second: over all its
+    /// stations on the sprocket's one turn, with the inertia of the wheel of each, and one
+    /// station's on a corner of `corner` kilograms, each under the load `load_n`. `None`
+    /// when the model does not have that band or one of its stations.
+    fn band_rates(&self, index: usize, load_n: f64, corner: f64) -> Option<[f64; 2]> {
+        let band = self.bands.get(index)?;
+        let stiffness = band.grip.stiffness_n_per_m(load_n);
+        let mut inertia = 0.0;
+        for station in &band.stations {
+            inertia += self.wheels.get(*station)?.grip.inertia_kg_m2;
+        }
+        let arm2 = band.sprocket_radius_m * band.sprocket_radius_m;
+        let on_spin = if inertia > 0.0 {
+            stiffness * band.stations.len() as f64 * arm2 / inertia
+        } else {
+            0.0
+        };
+        let on_corner = if corner > 0.0 {
+            stiffness / corner
+        } else {
+            0.0
+        };
+        Some([on_spin.max(0.0).sqrt(), on_corner.max(0.0).sqrt()])
     }
 
     /// Whether the steering can be stepped at a substep of `h` on tyres loaded with
@@ -2468,6 +2849,22 @@ struct WheelSums {
 }
 
 impl VehicleModel {
+    /// How far the wheel furthest from the centre of the chassis stands from it over the
+    /// ground, metres: the reach of the vehicle, for the parking brake
+    /// (`docs/design/vehicle-dynamics.md`, *The parking brake*), which lets it turn no
+    /// faster than that wheel's contact creeps. 0 without wheels.
+    pub fn reach_m(&self) -> f64 {
+        self.wheels
+            .iter()
+            .map(|wheel| {
+                (wheel.position[0] * wheel.position[0] + wheel.position[2] * wheel.position[2])
+                    .sqrt()
+            })
+            .fold(0.0_f64, f64::max)
+    }
+}
+
+impl VehicleModel {
     /// Steps the wheels, and with them a copy of the chassis, over `dt`: `ground` holds the
     /// plane each wheel's cast met, in the order of the model, `asks` what the engine and
     /// the brakes ask of each wheel's tyre, and `chassis` is the body as it stands at the
@@ -2554,6 +2951,9 @@ impl VehicleModel {
             || !finite(chassis.position)
             || !finite(chassis.velocity)
             || !finite(chassis.angular)
+            || !finite(chassis.offset)
+            || !finite(chassis.load)
+            || !finite(chassis.load_torque)
             || !finite(gravity)
             || !chassis
                 .inverse_inertia
@@ -2574,6 +2974,7 @@ impl VehicleModel {
             return Err(DynamicsError::NotFinite);
         }
         // The copy.
+        let loaded = chassis.loaded();
         let mut p = chassis.position;
         let mut q = q0;
         let mut v = chassis.velocity;
@@ -2876,7 +3277,13 @@ impl VehicleModel {
             // Where each wheel stands, and how far its spring is compressed.
             let mut placing: Vec<Placing> = Vec::with_capacity(count);
             for (i, wheel) in self.wheels.iter().enumerate() {
-                let mount = add(p, rotate(q, wheel.position));
+                // The wheel hangs from the body: its place from the body's own centre of mass,
+                // which is `chassis.offset` from the copy's when the copy carries more.
+                let mount = if chassis.offset == [0.0; 3] {
+                    add(p, rotate(q, wheel.position))
+                } else {
+                    add(p, rotate(q, add(wheel.position, chassis.offset)))
+                };
                 let r = sub(mount, p);
                 let v_mount = add(v, cross(w, r));
                 let (n, cos, on_plane, point) = match ground.get(i).copied().flatten() {
@@ -3016,6 +3423,10 @@ impl VehicleModel {
             // every tyre, a substep further down, so the drivetrain can decide with all of
             // them. A wheel in the air keeps its spin, braked or driven, and stores nothing.
             let mut grips: Vec<Option<(bool, f64, ContactSlip, TyreForce)>> = vec![None; count];
+            // Where a band's road wheels touch, with their axle and rolling direction: the
+            // band's shear is wound there after the copy's step, from the velocity that
+            // moved it (`BandWound`).
+            let mut band_planes: Vec<Option<(V3, V3, V3)>> = vec![None; count];
             // The steering the driver has let go of is moved by the tyres below, a substep
             // at a time: its wheels point where it stands now, and what they give adds up.
             let (released, steering_rad, steering_rate) = match self.steering {
@@ -3044,6 +3455,12 @@ impl VehicleModel {
                 };
                 let on_surface = wheel.grip.on_surface(share);
                 let grip = &on_surface;
+                // The band it is a road wheel of: its grip on this surface, and the length
+                // its shear renews over, which the stored shear is kept by.
+                let band = wheel
+                    .band
+                    .and_then(|b| self.bands.get(b))
+                    .map(|band| (band.grip.on_surface(share), band.grip.relaxation_length_m));
                 // Where the wheel touches, with what load and on what moment arm: a tyre's
                 // is its radius less its squash, down to the contact under its centre; a
                 // tyre-less wheel's is its radius, to the end of the strut's ray.
@@ -3057,7 +3474,14 @@ impl VehicleModel {
                     }) if *touching => Some((*contact, *f_tyre, wheel.radius_m - *deflection)),
                     Some(Held::Rigid {
                         f_n, hit, contact, ..
-                    }) if *contact => Some((*hit, *f_n, wheel.radius_m)),
+                    }) if *contact => Some((
+                        *hit,
+                        *f_n,
+                        // A band's road wheel takes the sprocket's radius for its arm.
+                        wheel.band.map_or(wheel.radius_m, |b| {
+                            self.bands.get(b).map_or(0.0, |band| band.sprocket_radius_m)
+                        }),
+                    )),
                     _ => None,
                 };
                 let steered = steered_axle(
@@ -3103,40 +3527,62 @@ impl VehicleModel {
                             .flatten()
                             .filter(|plan| plan.soil_gives)
                             .map(|_| SOIL_SHEAR_RATIO);
-                        let gave = grip.force_keeping(
-                            load,
-                            arm,
-                            [dynamic.slip_longitudinal, dynamic.slip_lateral],
-                            &slip,
-                            soil_shear,
-                            ask.handbrake,
-                        );
+                        let gave = match band {
+                            // The band's law: Coulomb friction over a shear displacement,
+                            // on the sprocket's arm ([`crate::tracks`]).
+                            Some((band_grip, relaxation_m)) => band_grip.force(
+                                load,
+                                arm,
+                                [
+                                    dynamic.slip_longitudinal * relaxation_m,
+                                    dynamic.slip_lateral * relaxation_m,
+                                ],
+                                &slip,
+                            ),
+                            None => grip.force_keeping(
+                                load,
+                                arm,
+                                [dynamic.slip_longitudinal, dynamic.slip_lateral],
+                                &slip,
+                                soil_shear,
+                                ask.handbrake,
+                            ),
+                        };
                         let f = add(
                             scale(forward, gave.longitudinal_n),
                             scale(axle, -gave.lateral_n),
                         );
                         add_to(&mut force, f);
                         add_to(&mut torque, cross(arm_v, f));
+                        if band.is_some()
+                            && let Some(slot) = band_planes.get_mut(i)
+                        {
+                            *slot = Some((contact, axle, forward));
+                        }
                         // The tyre's moment about its steering axis from its pneumatic trail:
                         // what turns a steering the driver has let go of back towards
                         // straight, and is read on every wheel.
-                        let across = grip.lateral_curve(load);
-                        let peak_tangent = if across.stiffness > 0.0 && across.shape > 0.0 {
-                            (core::f64::consts::FRAC_PI_2 / across.shape).ptan() / across.stiffness
-                        } else {
-                            0.0
-                        };
-                        let trail = if peak_tangent > 0.0 {
-                            wheel.grip.pneumatic_trail_m
-                                * (1.0 - gave.slip_tangent.abs() / peak_tangent).max(0.0)
-                        } else {
-                            0.0
-                        };
-                        let aligning = -trail * gave.lateral_n;
-                        if aligning.is_finite() {
-                            sums_i.aligning += aligning * h;
-                            if wheel.steer {
-                                steering_moment += aligning;
+                        // A band has no pneumatic trail: nothing of it turns a steering.
+                        if band.is_none() {
+                            let across = grip.lateral_curve(load);
+                            let peak_tangent = if across.stiffness > 0.0 && across.shape > 0.0 {
+                                (core::f64::consts::FRAC_PI_2 / across.shape).ptan()
+                                    / across.stiffness
+                            } else {
+                                0.0
+                            };
+                            let trail = if peak_tangent > 0.0 {
+                                wheel.grip.pneumatic_trail_m
+                                    * (1.0 - gave.slip_tangent.abs() / peak_tangent).max(0.0)
+                            } else {
+                                0.0
+                            };
+                            let aligning = -trail * gave.lateral_n;
+                            if aligning.is_finite() {
+                                sums_i.aligning += aligning * h;
+                                if wheel.steer {
+                                    steering_moment += aligning;
+                                }
                             }
                         }
                         // What the wheel's slip digs into the ground, for the next substep.
@@ -3233,13 +3679,80 @@ impl VehicleModel {
                     &mut drivetrain_sums,
                 )?;
             }
+            let mut band_wounds: Vec<Option<BandWound>> = vec![None; count];
+            // A band's road wheels turn together on one sprocket. Where no drivetrain says
+            // their turn (the engine is a force at the driven wheels), the band's turn is
+            // one equation over all its stations: the engine's and the brakes' torque on
+            // each, what each one's contact gives along its rolling direction and the
+            // damping of each, on the sum of their inertias. One turn for the whole band,
+            // from the band's spin, which every station of it is given: a station in the
+            // air turns with the rest, or it keeps a spin of its own for ever after (a band
+            // that landed nose-high did: its front road wheel 46 rad/s backwards while the
+            // others rolled).
+            let mut band_turn: Vec<Option<f64>> = vec![None; self.bands.len()];
+            if self.drivetrain.is_none() {
+                for (b, band) in self.bands.iter().enumerate() {
+                    let Some(first) = band.stations.first() else {
+                        continue;
+                    };
+                    let Some(start) = state.wheels.get(*first).map(|d| d.spin_rad_s) else {
+                        return Err(DynamicsError::Mismatch);
+                    };
+                    let arm = band.sprocket_radius_m;
+                    let mut inertia = 0.0;
+                    let mut turning = Turning {
+                        drive_torque_nm: 0.0,
+                        force_n: 0.0,
+                        arm_m: arm,
+                        brake_torque_nm: 0.0,
+                        spin_damping: 0.0,
+                    };
+                    for station in &band.stations {
+                        let (Some(model), Some(ask)) =
+                            (self.wheels.get(*station), asks.get(*station))
+                        else {
+                            return Err(DynamicsError::Mismatch);
+                        };
+                        inertia += model.grip.inertia_kg_m2;
+                        turning.drive_torque_nm += ask.drive_force_n * arm;
+                        turning.brake_torque_nm += ask.brake_force_n * arm + ask.brake_torque_nm;
+                        if let Some((_, _, _, gave)) = grips.get(*station).copied().flatten() {
+                            turning.force_n += gave.longitudinal_n;
+                            turning.spin_damping += gave.spin_damping;
+                        }
+                    }
+                    if let Some(slot) = band_turn.get_mut(b) {
+                        *slot = Some(spin_after(start, h, inertia, &turning));
+                    }
+                }
+            }
             for (i, wheel) in self.wheels.iter().enumerate() {
                 let (Some(dynamic), Some(ask), Some(sums_i)) =
                     (state.wheels.get_mut(i), asks.get(i), sums.get_mut(i))
                 else {
                     return Err(DynamicsError::Mismatch);
                 };
+                // The band this wheel is a road wheel of, if any: how far its shear renews
+                // over.
+                let band = wheel
+                    .band
+                    .and_then(|b| self.bands.get(b))
+                    .map(|band| band.grip.relaxation_length_m);
                 let Some((on_ground, arm, slip, gave)) = grips.get(i).copied().flatten() else {
+                    // In the air a tyre keeps its turn and its slip, as it always did. A road
+                    // wheel of a band turns with the band, or with the drivetrain where there
+                    // is one, and loses its slip: a station that left the ground while it
+                    // slid must not come back with what it stored.
+                    if wheel.band.is_some() {
+                        if let Some(spin) = final_spin.get(i).copied().flatten().or_else(|| {
+                            wheel.band.and_then(|b| band_turn.get(b)).copied().flatten()
+                        }) {
+                            dynamic.spin_rad_s = spin;
+                            sums_i.spin += spin * h;
+                        }
+                        dynamic.slip_longitudinal = 0.0;
+                        dynamic.slip_lateral = 0.0;
+                    }
                     continue;
                 };
                 let grip = wheel.grip.on_surface(ask.grip_friction);
@@ -3248,23 +3761,51 @@ impl VehicleModel {
                 let brake = ask.brake_force_n * arm + ask.brake_torque_nm;
                 sums_i.drive += drive * h;
                 sums_i.brake += brake * h;
-                let spin = final_spin.get(i).copied().flatten().unwrap_or_else(|| {
-                    spin_after(
-                        dynamic.spin_rad_s,
-                        h,
-                        inertia,
-                        &Turning {
-                            drive_torque_nm: drive,
-                            force_n: gave.longitudinal_n,
-                            arm_m: arm,
-                            brake_torque_nm: brake,
-                            spin_damping: gave.spin_damping,
-                        },
-                    )
-                });
+                let spin = final_spin
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .or_else(|| wheel.band.and_then(|b| band_turn.get(b)).copied().flatten())
+                    .unwrap_or_else(|| {
+                        spin_after(
+                            dynamic.spin_rad_s,
+                            h,
+                            inertia,
+                            &Turning {
+                                drive_torque_nm: drive,
+                                force_n: gave.longitudinal_n,
+                                arm_m: arm,
+                                brake_torque_nm: brake,
+                                spin_damping: gave.spin_damping,
+                            },
+                        )
+                    });
                 dynamic.spin_rad_s = spin;
                 sums_i.spin += spin * h;
-                if on_ground {
+                if band.is_some() {
+                    if on_ground {
+                        // Wound after the copy's step, with the velocity that moved it.
+                        if let Some(slot) = band_wounds.get_mut(i) {
+                            *slot = band_planes.get(i).copied().flatten().map(
+                                |(contact, axle, forward)| BandWound {
+                                    contact,
+                                    axle,
+                                    forward,
+                                    arm,
+                                    spin,
+                                    limits: [
+                                        gave.store_limit_longitudinal,
+                                        gave.store_limit_lateral,
+                                    ],
+                                    on: ask.on,
+                                },
+                            );
+                        }
+                    } else {
+                        dynamic.slip_longitudinal = 0.0;
+                        dynamic.slip_lateral = 0.0;
+                    }
+                } else if on_ground {
                     let s_x = spin * arm - slip.forward_mps;
                     dynamic.slip_longitudinal = stored_slip(
                         dynamic.slip_longitudinal,
@@ -3293,8 +3834,14 @@ impl VehicleModel {
             // the body feels sideways, and a wheel stepped without it would take its mount
             // for accelerating in a roll or a pitch that is not there, and the two struts of
             // an axle would share their tyre's load wrongly (`tests/it/limit_circle.rs`).
-            let a_c = scale(add(force, scale(gravity, chassis.mass)), inv_mass);
-            let alpha = mat_vec(chassis.inverse_inertia, torque);
+            // What rests on the copy pushes it as its weight does ([`Chassis::load`]).
+            let (pushed, turned) = if loaded {
+                (add(force, chassis.load), add(torque, chassis.load_torque))
+            } else {
+                (force, torque)
+            };
+            let a_c = scale(add(pushed, scale(gravity, chassis.mass)), inv_mass);
+            let alpha = mat_vec(chassis.inverse_inertia, turned);
             // The dampers of the wheels with a tyre, solved for the end of the substep, and
             // every wheel's share of the tick.
             for (i, wheel) in self.wheels.iter().enumerate() {
@@ -3466,9 +4013,16 @@ impl VehicleModel {
                 model.settle(drivetrain, &spins, h, &mut drivetrain_sums);
             }
             // The copy's step: what the wheels gave it and its weight.
-            let total = add(force, scale(gravity, chassis.mass));
+            // What rests on it, too; the library's body feels that through its contacts, so
+            // the copy gives back only what the wheels gave.
+            let (pushed, turned) = if loaded {
+                (add(force, chassis.load), add(torque, chassis.load_torque))
+            } else {
+                (force, torque)
+            };
+            let total = add(pushed, scale(gravity, chassis.mass));
             let v_new = add(v, scale(total, h * inv_mass));
-            let w_new = add(w, scale(mat_vec(chassis.inverse_inertia, torque), h));
+            let w_new = add(w, scale(mat_vec(chassis.inverse_inertia, turned), h));
             p = add(p, scale(v_new, h));
             let Some(q_new) = integrate(q, w_new, h) else {
                 return Err(DynamicsError::NotFinite);
@@ -3476,6 +4030,59 @@ impl VehicleModel {
             q = q_new;
             v = v_new;
             w = w_new;
+            // A band's shear is wound by the way its contact slides over the ground, along
+            // the band and across it, with the velocity that carried the body through the
+            // substep: the copy's at its end, the same that moved it, so that a band the
+            // brakes hold winds exactly what the body turns, each station its own share, and
+            // a train of small impulses cannot walk it around by winding more one way than it
+            // unwinds the other. A tyre's slip is wound from the start of the substep, as it
+            // always was. The shear renews only as the sprocket lays fresh band under the
+            // station, at the band's speed over its road wheels, not the contact's over the
+            // ground: a band the brakes hold slides on the same ground the whole way, and
+            // what it has wound stays wound.
+            for (i, wound) in band_wounds.iter_mut().enumerate() {
+                let Some(wound) = std::mem::take(wound) else {
+                    continue;
+                };
+                let (Some(dynamic), Some(wheel)) = (state.wheels.get_mut(i), self.wheels.get(i))
+                else {
+                    return Err(DynamicsError::Mismatch);
+                };
+                let Some(relaxation_m) = wheel
+                    .band
+                    .and_then(|b| self.bands.get(b))
+                    .map(|band| band.grip.relaxation_length_m)
+                else {
+                    continue;
+                };
+                let mut v_c = add(v, cross(w, sub(wound.contact, p)));
+                if let Some(on) = wound.on {
+                    v_c = sub(
+                        v_c,
+                        add(
+                            on.velocity,
+                            cross(on.angular, sub(wound.contact, on.position)),
+                        ),
+                    );
+                }
+                let renew_mps = (wound.spin * wound.arm).abs();
+                dynamic.slip_longitudinal = stored_slip(
+                    dynamic.slip_longitudinal,
+                    dot(v_c, wound.forward) - wound.spin * wound.arm,
+                    renew_mps,
+                    relaxation_m,
+                    h,
+                    wound.limits[0],
+                );
+                dynamic.slip_lateral = stored_slip(
+                    dynamic.slip_lateral,
+                    dot(v_c, wound.axle),
+                    renew_mps,
+                    relaxation_m,
+                    h,
+                    wound.limits[1],
+                );
+            }
             add_to(&mut force_sum, scale(force, h));
             add_to(&mut torque_sum, scale(torque, h));
         }
@@ -3522,9 +4129,23 @@ impl VehicleModel {
                     _ => 0.0,
                 },
                 compaction_n: s.compaction / dt,
-                ground_pressure_pa: soft
-                    .get(i)
-                    .map_or(0.0, |plan| plan.map_or(0.0, |plan| plan.pressure_pa)),
+                ground_pressure_pa: match soft.get(i).copied().flatten() {
+                    Some(plan) => plan.pressure_pa,
+                    // A band's road wheel: its load over its share of the band on the ground.
+                    None => self
+                        .wheels
+                        .get(i)
+                        .and_then(|wheel| wheel.band)
+                        .and_then(|b| self.bands.get(b))
+                        .map_or(0.0, |band| {
+                            let area = band.station_area_m2();
+                            if area > 0.0 {
+                                (s.normal / dt) / area
+                            } else {
+                                0.0
+                            }
+                        }),
+                },
                 soil_friction: soft
                     .get(i)
                     .and_then(|plan| plan.and_then(|plan| plan.soil_friction)),
@@ -3546,6 +4167,8 @@ impl VehicleModel {
                 };
             }
         }
+        // Per band: over its road wheels' readings.
+        let bands: Vec<BandTick> = self.bands.iter().map(|band| band.read(&wheels)).collect();
         let tick = VehicleTick {
             force: scale(force_sum, 1.0 / dt),
             torque: scale(torque_sum, 1.0 / dt),
@@ -3558,6 +4181,7 @@ impl VehicleModel {
                 .drivetrain
                 .as_ref()
                 .map(|_| drivetrain_sums.read(dt, clutch.engagement)),
+            bands,
         };
         let finite = |v: V3| v.iter().all(|c| c.is_finite());
         if !finite(tick.force)
@@ -3597,6 +4221,17 @@ impl VehicleModel {
                 .into_iter()
                 .all(|c| c.is_finite())
             })
+            || !tick.bands.iter().all(|band| {
+                [
+                    band.sprocket_mps,
+                    band.slip,
+                    band.load_n,
+                    band.sinkage_m,
+                    band.ground_pressure_pa,
+                ]
+                .into_iter()
+                .all(f64::is_finite)
+            })
             || tick.drivetrain.as_ref().is_some_and(|drivetrain| {
                 ![
                     drivetrain.engine_rad_s,
@@ -3613,6 +4248,19 @@ impl VehicleModel {
         }
         Ok(tick)
     }
+}
+
+/// What winds a band station's shear after the copy's substep: where the station touches,
+/// with its axle and rolling direction, the sprocket's turn, and how the shear renews.
+#[derive(Clone, Copy)]
+struct BandWound {
+    contact: V3,
+    axle: V3,
+    forward: V3,
+    arm: f64,
+    spin: f64,
+    limits: [f64; 2],
+    on: Option<Chassis>,
 }
 
 /// What a wheel holds the copy by in a substep, from where everything is.
@@ -3865,6 +4513,7 @@ mod tests {
             brakes: None,
             steering: None,
             zones: Vec::new(),
+            tracks: None,
         }
     }
 
@@ -3908,6 +4557,9 @@ mod tests {
                 [0.0, 1.0e-12, 0.0],
                 [0.0, 0.0, 1.0e-12],
             ],
+            offset: [0.0; 3],
+            load: [0.0; 3],
+            load_torque: [0.0; 3],
         }
     }
 
@@ -4389,6 +5041,75 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_load_resting_on_the_copy_sags_its_spring_by_the_load() {
+        // Something of 100 kg rests on the body: the library's body feels its weight through
+        // their contact, and the copy is given it as its load. The spring carries both, the
+        // tyre both and the wheel, and the body lands where the copy did, so nothing is lent.
+        const LOAD_KG: f64 = 100.0;
+        let model = quarter(8, 6000.0, 6000.0, 220.0, 200.0);
+        let mut state = model.new_state();
+        let mut body = chassis(Y0, 0.0);
+        body.load = [0.0, -LOAD_KG * G, 0.0];
+        let ground = [flat(0.0)];
+        let mut last = None;
+        for _ in 0..900 {
+            let tick = model
+                .step(&mut state, &body, &ground, &QUIET[..1], GRAVITY, DT)
+                .unwrap();
+            let lent = landing(&body, &tick, GRAVITY, 4, DT);
+            body.velocity = add(body.velocity, lent.linear);
+            let pushed = add(tick.force, body.load);
+            library(&mut body, pushed, tick.torque);
+            body.velocity = sub(body.velocity, lent.linear);
+            last = Some((tick, lent));
+        }
+        let (tick, lent) = last.unwrap();
+        let carried = (M_S + LOAD_KG) * G;
+        let sag = carried / K_W;
+        assert!(
+            (tick.wheels[0].compression_m - sag).abs() < 1.0e-3 * sag.max(1.0),
+            "{} vs {sag}",
+            tick.wheels[0].compression_m
+        );
+        assert!((tick.wheels[0].strut_force_n - carried).abs() < 0.01 * carried);
+        let on_tyre = carried + M_U * G;
+        assert!((tick.wheels[0].normal_force_n - on_tyre).abs() < 0.01 * on_tyre);
+        // What the wheels give back is what holds the body and its load up.
+        assert!((tick.force[1] - carried).abs() < 0.01 * carried);
+        assert!(norm(lent.linear) < 1.0e-4, "{lent:?}");
+        // The landing's own arithmetic counts the load: a body at rest under its load and
+        // nothing else falls faster by the load over its mass.
+        let mut still = chassis(Y0, 0.0);
+        still.load = [0.0, -LOAD_KG * G, 0.0];
+        let (fallen, _) = library_landing(&still, [0.0; 3], [0.0; 3], GRAVITY, 4, DT);
+        let drop = 10.0 * (DT / 4.0) * (DT / 4.0) * G * (M_S + LOAD_KG) / M_S;
+        assert!((Y0 - fallen[1] - drop).abs() < 1.0e-12, "{fallen:?}");
+    }
+
+    #[test]
+    fn a_load_that_is_not_finite_is_refused() {
+        let model = quarter(8, 6000.0, 6000.0, 220.0, 200.0);
+        let mut state = model.new_state();
+        let ground = [flat(0.0)];
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut body = chassis(Y0, 0.0);
+            body.load = [0.0, bad, 0.0];
+            assert!(
+                model
+                    .step(&mut state, &body, &ground, &QUIET[..1], GRAVITY, DT)
+                    .is_err()
+            );
+            let mut body = chassis(Y0, 0.0);
+            body.load_torque = [bad, 0.0, 0.0];
+            assert!(
+                model
+                    .step(&mut state, &body, &ground, &QUIET[..1], GRAVITY, DT)
+                    .is_err()
+            );
+        }
+    }
+
     /// Whether every number of a tick is finite.
     fn all_finite(tick: &VehicleTick) -> bool {
         tick.force
@@ -4760,6 +5481,32 @@ mod tests {
         assert!((rolled.axis[0] - 1.0).abs() < 1.0e-12, "{:?}", rolled.axis);
         assert!(
             (rolled.mount[0] - 0.3).abs() < 1.0e-12 && (rolled.mount[1] - Y0 - 1.0).abs() < 1.0e-12
+        );
+    }
+
+    #[test]
+    fn a_wheel_hangs_from_the_body_s_own_centre_however_far_the_copy_s_centre_is() {
+        // The copy carries bodies whose centre is 2.25 m behind and 0.5 m above the body's
+        // own: `offset` is the body's centre from the copy's, and a wheel whose place is
+        // counted from the body's own centre hangs from the body still.
+        let mut body = chassis(Y0, 0.0);
+        body.offset = [0.0, -0.5, -2.25];
+        let frame = wheel_frame(&body, [1.0, -0.3, 0.05], 0.0);
+        assert_eq!(frame.mount, [1.0, Y0 - 0.8, -2.2]);
+        assert_eq!(frame.axis, DOWN);
+        // Turned a quarter about +y the offset turns with the body: z comes to -x and x to z.
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        body.rotation = [0.0, half, 0.0, half];
+        let turned = wheel_frame(&body, [1.0, -0.3, 0.05], 0.0);
+        for (got, want) in turned.mount.into_iter().zip([-2.2, Y0 - 0.8, -1.0]) {
+            assert!((got - want).abs() < 1.0e-12, "{:?}", turned.mount);
+        }
+        // Nothing carried beyond the body: no offset, and the frame is what it was.
+        let plain = chassis(Y0, 0.0);
+        assert_eq!(plain.offset, [0.0; 3]);
+        assert_eq!(
+            wheel_frame(&plain, [1.0, -0.3, 0.05], 0.0).mount,
+            [1.0, Y0 - 0.3, 0.05]
         );
     }
 
@@ -5242,6 +5989,7 @@ mod grip_tests {
             brakes: None,
             steering: None,
             zones: Vec::new(),
+            tracks: None,
         }
     }
 

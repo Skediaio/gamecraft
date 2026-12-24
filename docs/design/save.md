@@ -116,6 +116,42 @@ the boundary even if several commands were recorded at the same tick.
 `journal.get` reports `started_from` after a load, and the journal retains the prefix
 so it can also replay from the beginning.
 
+## A site that is saved mid-job
+
+A save of a running game loses nothing of a site whose job is under way (2026-12-21). The
+proof is one site made of data alone (`gamecraft-engine`'s `tests/common/save_site.rs`; the
+engine's tests, the automation's and the `save-site` scene of `gamecraft-wasmcheck`, which
+hashes alike natively and as wasm, run the same one): a soil layer with a heap and a hollow
+and loose sand under everything, an excavator's bucket on a hinge chain with its ring
+swinging, a dumper with a load on four tyres in its ruts, rain, and a body spilling its
+surplus over a wall. It is saved at a tick in the middle of all of that, by both doors:
+
+- **A checkpoint** (`sim.save`, by value, by slot or by path, and `sim.load`) keeps
+  everything, because it is the journal (above): the copy replays it and is the run at that
+  tick, with the bodies' velocities, each actuator's way to its target, what the tools keep
+  of a spill half done, the ruts with how fast each springs back, and the ground's wetness.
+  The copy and the run play on to the same state hash at every tick under the same orders;
+  `sim.state`, `tool.inspect`, `soil.inspect`, `query.soil`, `query.ground_height` and
+  `query.water_depth` with its ledger read the same at the end; and a save of the copy is the save, byte for byte. A slot's file is
+  that checkpoint, so a host that never saw the site loads the slot or the path and plays on
+  to the same hashes.
+- **A kept document** (`sim.stop` with `keep`; `project.save` or a host that writes the text
+  `world.json` answers then writes it) keeps what the ground and the machines *are*: the soil
+  layer (the cuts, the fills, the heaps), what each tool carries and its tool's kept state,
+  every part's pose, the ruts with their depth, their pressure and how fast each springs
+  back, the ground's wetness, the rain and the clock. A run started from it reads the same
+  ground at its first tick and goes on losing no sand: the spill finishes, the bucket dumps,
+  the loads stay. It is a new run, not the old one. It starts at tick 0, at rest
+  (`physics.md`, *Who owns the poses*), with no input, so a host sends the orders again; its
+  hash is not the run's; a spill that was under way begins again at the rate of what is
+  left; an actuator that was on its way starts from where it stands. Who wants the same tick
+  resumes from a checkpoint.
+
+How fast a rut springs back is of the ground the wheel stood on, and until 2026-12-21 the
+document did not keep it: a rut pressed on snow or on a ploughed field sprang back at the
+engine's mud's rate in the next run (`vehicle-dynamics.md`, *The layer*). It is written now,
+per cell, only where it is not the mud's, so every document of before reads as it did.
+
 ## Records
 
 The records of the player's runs beside the world (`design/records.md`: a best time, a score)

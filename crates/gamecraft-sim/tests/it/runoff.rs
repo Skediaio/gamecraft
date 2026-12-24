@@ -212,10 +212,24 @@ fn water_poured_where_a_water_component_stands_is_spilled_not_held() {
     assert!(sim.runoff_depth_at(30.0, 40.0) > 0.0);
     sim.step(ticks(30));
     let ledger = sim.runoff().ledger();
-    assert!(ledger.spilled_m3 > 1.7, "{ledger:?}");
-    // What is left is a thin film that runs off a flat edge slowly.
-    assert!(sim.runoff_depth_at(30.0, 40.0) <= 0.01, "{ledger:?}");
-    assert!(sim.runoff().on_grid_m3() < 0.2, "{ledger:?}");
+    // In thirty seconds more than half of it has run into the pond and is spilt. (Until
+    // 2026-12-21 this said 1.7 m3: the flow went east and south only, so the cell poured on
+    // sent half of its water the pond's way at once. The flow goes over every face now, and
+    // the sheet spreads west and north as well: measured, 1.40 m3 of the 2 m3 in the pond,
+    // 0.11 m3 soaked, 0.18 m3 dried and 0.30 m3 a thin sheet on the ground.)
+    assert!(ledger.spilled_m3 > 1.0, "{ledger:?}");
+    assert!(
+        ledger.spilled_m3 < 2.0,
+        "some of it is still on the ground: {ledger:?}"
+    );
+    // What is left is a thin sheet that soaks and dries and runs on slowly.
+    let on_grid = sim.runoff().on_grid_m3();
+    assert!(
+        sim.runoff_depth_at(30.0, 40.0) <= 0.01,
+        "{ledger:?} {:?}",
+        sim.runoff_depth_at(30.0, 40.0)
+    );
+    assert!(on_grid < 0.4, "{ledger:?} {on_grid}");
 }
 
 const MASS_KG: f64 = 1200.0;
@@ -360,6 +374,103 @@ fn a_tyre_on_a_wet_cell_loses_grip_and_its_wheel_sinks_deeper() {
         "a drizzle soaks into soaked mud"
     );
     assert_eq!(ruts(&mut rained), dry_ruts);
+}
+
+/// A parked car standing on a soaked ground: the world's ground is `material` (an entry of
+/// its own when `surface` is given, else the engine's row), the two cells under its wheels
+/// soaked to `wetness` under `depth_m` of water when either is above 0; a simulation of it,
+/// started.
+fn car_standing_on(
+    material: &str,
+    surface: Option<gamecraft_world::Surface>,
+    depth_m: f64,
+    wetness: f64,
+) -> (Sim, EntityId) {
+    let mut world = ground(material);
+    if let Some(surface) = surface {
+        world.surfaces.insert(material.to_owned(), surface);
+    }
+    if depth_m > 0.0 || wetness > 0.0 {
+        world.runoff = Some(gamecraft_world::Runoff {
+            cells: [24, 25]
+                .map(|iz| gamecraft_world::RunoffCell {
+                    cell: [0, iz],
+                    depth_m,
+                    wetness,
+                })
+                .to_vec(),
+            ..gamecraft_world::Runoff::default()
+        });
+    }
+    let car = car(&mut world, [2.0, REST_M + RADIUS_M, 100.0]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    (sim, car)
+}
+
+#[test]
+fn soaked_ground_gives_way_as_much_as_its_kind_says() {
+    // A ground's `softening` says how much of its strength it loses when soaked
+    // (`docs/design/run-water.md`, *Grip and footing*). Sinkage follows the modulus to a
+    // power below 1, so a share of the strength is a smaller share of the rut.
+    let ruts_of = |material: &str, surface: Option<gamecraft_world::Surface>, wetness: f64| {
+        let (mut sim, _) = car_standing_on(material, surface, 0.03, wetness);
+        sim.step(600);
+        ruts(&mut sim)
+    };
+    // Sand drains: soaked, it keeps nine tenths of its strength, and the ruts grow by less
+    // than a seventh (0.9 to the power of -2 / (2 n + 1), 1.07 for a round tyre).
+    let dry = ruts_of("sand", None, 0.0);
+    let wet = ruts_of("sand", None, 1.0);
+    assert!(dry > 0.0, "{dry}");
+    assert!(wet > dry, "{wet} against {dry}");
+    assert!(wet < 1.15 * dry, "{wet} against {dry}");
+    // A world's soft gravel that says it drains, as a pack writes one: the same.
+    let gravel = gamecraft_world::Surface {
+        soft: Some(gamecraft_world::SoftGround {
+            softening: 0.1,
+            ..gamecraft_world::SoftGround::MUD
+        }),
+        ..gamecraft_world::Surface::grip(0.6)
+    };
+    let dry = ruts_of("gravel", Some(gravel), 0.0);
+    let wet = ruts_of("gravel", Some(gravel), 1.0);
+    assert!(wet > dry, "{wet} against {dry}");
+    assert!(wet < 1.15 * dry, "{wet} against {dry}");
+    // A world's clay whose block leaves `softening` out: half, as the engine's mud, and the
+    // ruts grow by a fifth at least.
+    let clay = gamecraft_world::Surface {
+        soft: Some(gamecraft_world::SoftGround {
+            k_phi_pa: 300_000.0,
+            ..gamecraft_world::SoftGround::MUD
+        }),
+        ..gamecraft_world::Surface::grip(0.5)
+    };
+    let dry = ruts_of("clay", Some(clay), 0.0);
+    let wet = ruts_of("clay", Some(clay), 1.0);
+    assert!(wet > 1.2 * dry, "{wet} against {dry}");
+    // The engine's gravel is firm: soaked or dry, no rut at all, to the bit.
+    assert_eq!(ruts_of("gravel", None, 0.0), 0.0);
+    assert_eq!(ruts_of("gravel", None, 1.0), 0.0);
+    // Under the rain alone no ground softens: the layer holds no cell (sand takes a shower as
+    // it falls), and the ruts are the dry ones within a per cent (a resting car's load shifts
+    // a little with the wet tyre's grip; the ground itself is not weaker, `gamecraft-world`).
+    let mut rained = ground("sand");
+    rained.environment.rain = 0.5;
+    rained.environment.wetness = Some(1.0);
+    let _ = car(&mut rained, [2.0, REST_M + RADIUS_M, 100.0]);
+    let mut rained = Sim::new(rained).unwrap();
+    rained.step(600);
+    assert!(
+        rained.runoff().is_empty(),
+        "sand takes a shower as it falls"
+    );
+    let dry = ruts_of("sand", None, 0.0);
+    assert!(
+        (ruts(&mut rained) - dry).abs() < 0.01 * dry,
+        "{} against {dry}",
+        ruts(&mut rained)
+    );
 }
 
 #[test]

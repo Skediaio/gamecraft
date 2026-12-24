@@ -2,11 +2,13 @@
 //! draws into its surface, the offscreen test into a texture; both take this path.
 
 use crate::game::Game;
+use crate::profile::{Drawn, FrameProfile, SHADOW_PASS, Stages, Totals};
 use gamecraft_automation::StreamingAsk;
 #[cfg(target_arch = "wasm32")]
 use gamecraft_project::streaming::StreamCost;
 use gamecraft_project::streaming::StreamingSettings;
 use gamecraft_render::locomotion::LocomotionReport;
+use gamecraft_render::{Build, BuildTimings};
 use gamecraft_render::{
     CameraView, FarLevelFiles, Quality, RenderError, ShadowFilter, StreamingReport, WorldRenderer,
 };
@@ -14,6 +16,11 @@ use gamecraft_world::EntityId;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use web_time::Instant;
+
+/// Milliseconds since `clock`.
+fn ms_since(clock: Instant) -> f64 {
+    clock.elapsed().as_secs_f64() * 1000.0
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 mod far_levels {
@@ -108,9 +115,28 @@ pub struct GameView {
     /// Where the camera of the last frame stood, world metres: `view.streaming` starts the
     /// cells round it when the command gives no place of its own.
     eye: Option<[f64; 3]>,
+    /// What the frames cost, stage by stage, and the work they did
+    /// ([`Self::stats`], `view.stats`).
+    profile: FrameProfile,
+    /// The ticks the game's frame ran and how long it took, said by the window
+    /// ([`Self::ticked`]) and kept until the frame is drawn.
+    ticked: (u32, f64),
+    /// How long the surface took to give its frame ([`Self::waited`]), kept until the frame
+    /// is over.
+    waited_ms: f64,
     /// What the page was last told of the streamer (`window.__gcStream`).
     #[cfg(target_arch = "wasm32")]
     stream_told: Option<StreamKey>,
+    /// The loading going on ([`crate::loading`]): while it is, the frame does not bring the
+    /// scene level with the world.
+    pub(crate) loader: Option<crate::loading::Loader>,
+    /// The last loading, as it ended: what `view.loading` says after it.
+    pub(crate) last_loading: Option<crate::loading::Loader>,
+    /// The loads the game's menus had begun when a frame last looked ([`Game::menu_loads`]).
+    pub(crate) menu_loads: u64,
+    /// The revision of the document whose failed loading was given up (Back): it is built
+    /// at once, as before.
+    pub(crate) given_up: Option<u64>,
 }
 
 impl GameView {
@@ -147,8 +173,187 @@ impl GameView {
             font_told: std::collections::BTreeSet::new(),
             map_told: None,
             eye: None,
+            profile: FrameProfile::new(),
+            ticked: (0, 0.0),
+            waited_ms: 0.0,
             #[cfg(target_arch = "wasm32")]
             stream_told: None,
+            loader: None,
+            last_loading: None,
+            menu_loads: 0,
+            given_up: None,
+        }
+    }
+
+    /// The renderer, for what a frame of loading asks of it ([`crate::loading`]).
+    pub(crate) fn renderer_mut(&mut self) -> &mut WorldRenderer {
+        &mut self.renderer
+    }
+
+    /// The size the frames are drawn at, pixels.
+    pub fn size(&self) -> (u32, u32) {
+        self.renderer.size()
+    }
+
+    /// The interface's palette and text size in use: what a hit test of the loading screen's
+    /// Back button lays it out with.
+    pub fn theme(&self) -> gamecraft_render::theme::Theme {
+        *self.renderer.theme()
+    }
+
+    /// The game's frame ran `ticks` ticks and took `ms` milliseconds ([`Game::frame`]): the
+    /// first stage of the frame about to be drawn ([`Self::stats`]).
+    pub fn ticked(&mut self, ticks: u32, ms: f64) {
+        self.ticked = (ticks, ms);
+    }
+
+    /// The surface took `ms` to give its frame to draw into: the stage before the frame is
+    /// drawn. Without a surface nothing is said.
+    pub fn waited(&mut self, ms: f64) {
+        self.waited_ms = ms;
+    }
+
+    /// The frame drawn is over: its commands were given to the GPU and its frame handed to
+    /// the surface in `present_ms`, and from its first stage to its last it took `whole_ms`.
+    /// The window says so after it presents ([`crate::app`]); a test after it drew into a
+    /// texture. Kept with the last frames ([`Self::stats`]).
+    pub fn frame_over(&mut self, present_ms: f64, whole_ms: f64) {
+        let (ticks, tick_ms) = std::mem::take(&mut self.ticked);
+        let wait_ms = std::mem::take(&mut self.waited_ms);
+        {
+            let stages = self.profile.stages();
+            stages.tick = tick_ms;
+            stages.wait = wait_ms;
+            stages.present = present_ms;
+        }
+        let drawn = self.drawn();
+        let totals = self.totals();
+        self.profile.end(whole_ms, ticks, totals, drawn);
+    }
+
+    /// The frame was not drawn (the surface had to be made again): what was said of it is
+    /// let go, and it is not kept.
+    pub fn frame_dropped(&mut self) {
+        self.ticked = (0, 0.0);
+        self.waited_ms = 0.0;
+    }
+
+    /// What the last frames cost, stage by stage, and the work they did: `view.stats` as the
+    /// window answers it ([`FrameProfile::summary`]), with the size the frames are drawn at,
+    /// the renderer's counters since it was made (`scene`), its passes of the last frame
+    /// (`passes`: draws and calls by pass group) and, when the device was made with timestamp
+    /// queries, the GPU's own time by pass (`gpu_ms`; empty otherwise).
+    pub fn stats(&self) -> serde_json::Value {
+        use serde_json::Value;
+        let mut out = self.profile.summary();
+        let Some(fields) = out.as_object_mut() else {
+            return out;
+        };
+        let (width, height) = self.renderer.size();
+        fields.insert("size".into(), serde_json::json!([width, height]));
+        fields.insert("scene".into(), self.totals().to_json());
+        let passes: Vec<Value> = self
+            .renderer
+            .frame_pass_calls()
+            .into_iter()
+            .map(|(pass, calls)| {
+                serde_json::json!({
+                    "pass": pass,
+                    "calls": calls,
+                    "draws": self.pass_draws(pass),
+                })
+            })
+            .collect();
+        fields.insert("passes".into(), Value::Array(passes));
+        let gpu: Vec<Value> = self
+            .renderer
+            .frame_gpu_passes()
+            .into_iter()
+            .map(|(pass, ms)| serde_json::json!({"pass": pass, "ms": ms}))
+            .collect();
+        fields.insert("gpu_ms".into(), Value::Array(gpu));
+        out
+    }
+
+    /// Forgets the frames kept: the averages of [`Self::stats`] start again from the next
+    /// frame.
+    pub fn reset_stats(&mut self) {
+        self.profile.reset();
+    }
+
+    /// Where the time of the last whole build of the scene went
+    /// ([`gamecraft_render::WorldRenderer::last_build_timings`]): for a measurement.
+    pub fn last_build_timings(&self) -> BuildTimings {
+        self.renderer.last_build_timings()
+    }
+
+    /// How many plants the renderer generated since it was made, at the middle level and at
+    /// the farthest, and what became of the plants kept in the project's cache folder
+    /// (`gamecraft_render::WorldRenderer::plant_cache_stats`): for a measurement.
+    pub fn plants_made(&self) -> (u64, u64, gamecraft_render::PlantCacheStats) {
+        (
+            self.renderer.plants_generated(),
+            self.renderer.far_plants_generated(),
+            self.renderer.plant_cache_stats(),
+        )
+    }
+
+    /// The frames as they were kept, stage by stage ([`FrameProfile`]): for a measurement
+    /// that reads them itself.
+    pub fn profile(&self) -> &FrameProfile {
+        &self.profile
+    }
+
+    /// What the next frame's sync would build of the world as the game shows it, with the
+    /// entities whose change makes it the scene whole
+    /// ([`gamecraft_render::WorldRenderer::foretell`]): the frame itself runs nothing, so a
+    /// measurement counts a playthrough's builds without paying for them.
+    pub fn foretell(&mut self, game: &Game) -> (Build, Vec<EntityId>) {
+        let world = game.display_world();
+        self.renderer.foretell(&world, game.heights())
+    }
+
+    /// What the last frames cost, in one line for the window's title bar while F3 has it on
+    /// ([`FrameProfile::line`]).
+    pub fn stats_line(&self) -> String {
+        self.profile.line()
+    }
+
+    /// What the last frame drew, as the renderer counted it.
+    fn drawn(&self) -> Drawn {
+        let frame = self.renderer.frame_stats();
+        Drawn {
+            instances: frame.instances,
+            triangles: frame.triangles,
+            shadow_draws: self.pass_draws(SHADOW_PASS),
+            calls: u64::from(
+                self.renderer
+                    .frame_pass_calls()
+                    .iter()
+                    .map(|(_, calls)| calls)
+                    .sum::<u32>(),
+            ),
+        }
+    }
+
+    /// The draw calls of the last frame's passes named `pass`.
+    fn pass_draws(&self, pass: &str) -> u64 {
+        self.renderer
+            .frame_pass_draws()
+            .into_iter()
+            .find(|(name, _)| *name == pass)
+            .map_or(0, |(_, draws)| u64::from(draws))
+    }
+
+    /// The renderer's counters since it was made.
+    fn totals(&self) -> Totals {
+        Totals {
+            rebuilds: self.renderer.rebuild_count(),
+            ground_rebuilds: self.renderer.ground_rebuild_count(),
+            chunks: self.renderer.terrain_chunk_uploads(),
+            triangles_uploaded: self.renderer.scene_triangles_uploaded(),
+            instance_lists: self.renderer.instance_lists(),
+            plants_generated: self.renderer.plants_generated(),
         }
     }
 
@@ -338,7 +543,30 @@ impl GameView {
         self.eye = Some(camera.camera.position);
         self.renderer
             .draw_view(&camera, game.time_s(), target, encoder)?;
+        // The frame's two halves as the renderer timed them: the scene posed, the commands
+        // recorded.
+        let timings = self.renderer.last_timings();
+        {
+            let stages = self.profile.stages();
+            stages.pose = timings.pose_ms;
+            stages.encode = timings.encode_ms;
+        }
         Ok(self.told(fresh, scene_ms, clock))
+    }
+
+    /// The window's frame drawn again into a texture, as `view.screenshot` takes it: the
+    /// picture of [`Self::draw`], but not a frame of the window, so none of its time is kept.
+    pub fn redraw(
+        &mut self,
+        game: &mut Game,
+        target: &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<Vec<String>, RenderError> {
+        let stages = self.profile.stages();
+        let kept = *stages;
+        let told = self.draw(game, target, encoder);
+        *self.profile.stages() = kept;
+        told
     }
 
     /// A frame of `game` not drawn: everything [`Self::draw`] hands the renderer and asks of
@@ -352,7 +580,25 @@ impl GameView {
         let (camera, fresh, scene_ms, clock) = self.prepare(game)?;
         self.eye = Some(camera.camera.position);
         self.renderer.advance_view(&camera, game.time_s())?;
+        let timings = self.renderer.last_timings();
+        {
+            let stages = self.profile.stages();
+            stages.pose = timings.pose_ms;
+            stages.encode = timings.encode_ms;
+        }
         Ok(self.told(fresh, scene_ms, clock))
+    }
+
+    /// The cooked far levels and the kept plants of the open project: another folder (a
+    /// project opened through the control channel) is given to the renderer before the scene
+    /// is prepared or built.
+    pub(crate) fn take_far_cache(&mut self, game: &Game) {
+        let far_cache = far_level_cache(game);
+        if far_cache != self.far_cache {
+            self.far_cache = far_cache.clone();
+            self.renderer
+                .set_far_level_cache(far_level_files(far_cache));
+        }
     }
 
     /// What a frame asks of `game` and hands the renderer before it is drawn or run: the
@@ -363,15 +609,13 @@ impl GameView {
         &mut self,
         game: &mut Game,
     ) -> Result<(CameraView, Vec<String>, f64, Instant), RenderError> {
+        // The stages of the frame being drawn start here; the tick and the wait were said
+        // before ([`Self::ticked`], [`Self::waited`]).
+        let frame_clock = Instant::now();
+        *self.profile.stages() = Stages::default();
         let world = game.display_world();
-        // The cooked far levels of the open project: another folder (a project opened
-        // through the control channel) is given to the renderer before the scene is built.
-        let far_cache = far_level_cache(game);
-        if far_cache != self.far_cache {
-            self.far_cache = far_cache.clone();
-            self.renderer
-                .set_far_level_cache(far_level_files(far_cache));
-        }
+        self.take_far_cache(game);
+        self.profile.stages().world = ms_since(frame_clock);
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
         self.renderer.set_followed_character(game.camera_target());
@@ -471,7 +715,21 @@ impl GameView {
             let eye = game.camera(f64::from(width) / f64::from(height)).position;
             self.renderer.set_view_point(eye);
         }
-        let problems = self.renderer.sync(&world, game.heights());
+        // While the window loads ([`crate::loading`]) the scene stays as it was: the
+        // preparation makes its plants in slices, and the frame after it builds.
+        let problems = if self.loader.is_some() {
+            self.problems.clone()
+        } else {
+            self.renderer.sync(&world, game.heights())
+        };
+        {
+            // The sync as the renderer timed it, and the part that built.
+            let timings = self.renderer.last_timings();
+            let stages = self.profile.stages();
+            stages.sync = timings.sync_ms;
+            stages.build = timings.build_ms;
+            stages.plants = timings.plants_ms;
+        }
         // The page is told how the window streams, when that changed.
         #[cfg(target_arch = "wasm32")]
         self.tell_stream();
@@ -659,7 +917,9 @@ impl GameView {
                 fresh.push(sentence.clone());
             }
         }
-        self.timings = (scene_ms, clock.elapsed().as_secs_f64() * 1000.0);
+        let rest_ms = ms_since(clock);
+        self.timings = (scene_ms, rest_ms);
+        self.profile.stages().frame = rest_ms;
         fresh
     }
 

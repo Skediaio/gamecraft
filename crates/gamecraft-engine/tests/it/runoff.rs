@@ -3,7 +3,10 @@
 //! while it plays; a pour that is wrong is refused by name and gives nothing; a source feeds
 //! the ground while the world plays; `runoff.set` changes the numbers and re-grids the water;
 //! `query.water_depth` says what stands; `sim.state` counts it and the state hash covers it;
-//! a kept run writes the cells into the document.
+//! a kept run writes the cells into the document; and the water follows the ground a dig
+//! moves (`docs/design/run-water.md`, *The ground moves*): a pit `soil.take` cuts beside a
+//! puddle in play takes its water within the steps the flow law allows and it settles flat,
+//! and a `soil.put` that fills a pond's hollow pushes its water out and buries none.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,7 +19,12 @@ use crate::common;
 
 use common::{example, playing, refuse, undo_depth};
 use gamecraft_engine::Session;
-use gamecraft_world::RUNOFF_CELL_DEFAULT_M;
+use gamecraft_sim::{RUNOFF_STEP_DT, RUNOFF_STEP_TICKS};
+use gamecraft_world::limits::RUNOFF_FILM_M as FILM_M;
+use gamecraft_world::{
+    CHEZY_PER_MANNING, Material, RUNOFF_CELL_DEFAULT_M, Runoff, Surface, Terrain, TerrainSource,
+    World,
+};
 use serde_json::{Value, json};
 
 fn run(s: &mut Session, command: &str, params: Value) -> Value {
@@ -297,4 +305,296 @@ fn runoff_set_changes_the_numbers_and_null_takes_the_defaults_back() {
     assert_eq!(state["runoff"]["cells"], json!(2));
     assert!((state["runoff"]["on_grid_m3"].as_f64().unwrap() - 4.0).abs() < 1e-9);
     assert!(s.document().runoff.is_none(), "the document is untouched");
+}
+
+#[test]
+fn a_surface_s_soft_block_says_how_much_its_ground_gives_way_when_soaked() {
+    let mut s = example();
+    // A pack's soft gravel that drains: soaked, it keeps nine tenths of its strength. The rest
+    // of the block is the engine's damp loam's.
+    let r = run(
+        &mut s,
+        "surface.set",
+        json!({"material": "gravel", "friction": 0.6, "rolling_resistance": 0.025,
+               "soft": {"softening": 0.1}}),
+    );
+    assert_eq!(r["surface"]["soft"]["softening"], json!(0.1));
+    let gravel = s.document().surface(Some("gravel")).soft.unwrap();
+    assert_eq!(gravel.softening, 0.1);
+    assert_eq!(
+        (gravel.n, gravel.k_phi_pa),
+        (
+            gamecraft_world::SoftGround::MUD.n,
+            gamecraft_world::SoftGround::MUD.k_phi_pa
+        )
+    );
+    let listed = run(&mut s, "material.list", json!({}));
+    assert_eq!(
+        listed["surfaces"]["gravel"]["soft"],
+        json!({"softening": 0.1})
+    );
+    // Left out: half, the engine's damp loam's; written nowhere.
+    run(
+        &mut s,
+        "surface.set",
+        json!({"material": "clay", "friction": 0.5, "soft": {}}),
+    );
+    assert_eq!(
+        s.document().surface(Some("clay")).soft.unwrap().softening,
+        0.5
+    );
+    let listed = run(&mut s, "material.list", json!({}));
+    assert_eq!(listed["surfaces"]["clay"]["soft"], json!({}));
+    // Out of range, or not a number: refused, naming the field, and the world is as it was.
+    refuse(
+        &mut s,
+        "surface.set",
+        json!({"material": "clay", "friction": 0.5, "soft": {"softening": 1.5}}),
+        &["soft.softening", "1.5"],
+    );
+    refuse(
+        &mut s,
+        "surface.set",
+        json!({"material": "clay", "friction": 0.5, "soft": {"softening": -0.1}}),
+        &["soft.softening", "-0.1"],
+    );
+    refuse(
+        &mut s,
+        "surface.set",
+        json!({"material": "clay", "friction": 0.5, "soft": {"softening": "a tenth"}}),
+        &["`soft`", "softening"],
+    );
+    assert_eq!(
+        s.document().surface(Some("clay")).soft.unwrap().softening,
+        0.5
+    );
+    // The document keeps it only where said, and undo takes the two entries back.
+    let document: Value = serde_json::from_str(&s.document().to_json().unwrap()).unwrap();
+    assert_eq!(
+        document["surfaces"]["gravel"]["soft"],
+        json!({"softening": 0.1})
+    );
+    assert_eq!(document["surfaces"]["clay"]["soft"], json!({}));
+    assert_eq!(undo_depth(&s), 2);
+}
+
+/// A flat world of asphalt, 128 m square in samples of 2 m, whose standing water never dries,
+/// playing: nothing soaks and nothing evaporates, so only the flow is seen. A cell of the
+/// layer (4 m) has its centre on a sample, so a dig at a cell's centre moves that cell's
+/// ground and no other's.
+fn asphalt_playing() -> Session {
+    let mut w = World::new("Asphalt", 1);
+    w.terrain = Some(Terrain {
+        size_m: 128.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        material: Some("asphalt".to_owned()),
+        ..Terrain::default()
+    });
+    w.materials.insert(
+        "asphalt".to_owned(),
+        Material {
+            spall: None,
+            effect: None,
+            resistance_mpa: 5.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: Some(1600.0),
+            wear: None,
+        },
+    );
+    w.runoff = Some(Runoff {
+        evaporation_mps: Some(f64::MIN_POSITIVE),
+        ..Runoff::default()
+    });
+    let mut s = Session::new(w);
+    s.run("sim.start", &Value::Null).unwrap();
+    s
+}
+
+/// How many steps of the layer a cell `cell_m` to a side takes to thin to the film at the
+/// slowest pace the flow law allows, when its water stands `depth_m` deep over a neighbour
+/// whose water surface is `drop_m` lower and stays at least that far down (`run-water.md`,
+/// *The flow*): a step moves `cell_m * (CHEZY_PER_MANNING / n) * h * sqrt(h * drop_m /
+/// cell_m) * dt` cubic metres at least, with `h` half the cell's depth, so the inverse
+/// square root of the depth grows by `CHEZY_PER_MANNING * sqrt(drop_m * cell_m) * dt /
+/// (2 * sqrt(8) * area)` a step. One edge.
+fn steps_to_the_film(depth_m: f64, drop_m: f64, cell_m: f64, manning_n: f64) -> u64 {
+    let area = cell_m * cell_m;
+    let per_step = CHEZY_PER_MANNING / manning_n * (drop_m * cell_m).sqrt() * RUNOFF_STEP_DT
+        / (2.0 * 8.0f64.sqrt() * area);
+    ((FILM_M.recip().sqrt() - depth_m.recip().sqrt()) / per_step).ceil() as u64
+}
+
+/// One step of the layer through the commands, and the ledger's identity over it, read as an
+/// agent reads it: what was given is on the ground, in the soil, percolated, evaporated or
+/// spilt.
+fn layer_step(s: &mut Session) {
+    run(
+        s,
+        "sim.step",
+        json!({"ticks": RUNOFF_STEP_TICKS, "hash": false}),
+    );
+    let r = run(s, "query.water_depth", json!({"ledger": true}));
+    let state = run(s, "sim.state", json!({"hash": false}));
+    let l = &r["ledger"];
+    let on_grid = state["runoff"]["on_grid_m3"].as_f64().unwrap();
+    let rest = l["given_m3"].as_f64().unwrap()
+        - on_grid
+        - l["soaked_m3"].as_f64().unwrap()
+        - l["percolated_m3"].as_f64().unwrap()
+        - l["evaporated_m3"].as_f64().unwrap()
+        - l["spilled_m3"].as_f64().unwrap();
+    assert!(rest.abs() < 1e-9, "the ledger is out by {rest}: {l}");
+}
+
+fn meters(v: &Value, key: &str) -> f64 {
+    v[key].as_f64().unwrap()
+}
+
+#[test]
+fn a_pit_dug_in_play_beside_a_puddle_takes_its_water_and_it_settles_flat() {
+    let mut s = asphalt_playing();
+    run(&mut s, "water.pour", json!({"at": [2, 2], "volume_m3": 12}));
+    // The pit: a row of three cells east of the puddle, the sample under each cut a metre
+    // deep while the world plays.
+    for x in [6, 10, 14] {
+        let taken = run(
+            &mut s,
+            "soil.take",
+            json!({"at": [x, 2], "radius_m": 0.1, "depth_m": 1}),
+        );
+        assert_eq!(taken["volume_m3"], json!(4.0), "one sample of 4 m2");
+        assert_eq!(
+            taken["settling"]["moves"],
+            json!(0),
+            "a flat-bottomed cut rests"
+        );
+        assert_eq!(taken["tiles_rebuilt"], json!(1));
+    }
+    // In the tick the dig lands nothing has run: the puddle stands as it stood and the pit
+    // is dry.
+    let w = depth(&mut s, json!([[2, 2], [6, 2], [10, 2], [14, 2]]));
+    assert_eq!(w[0]["depth_m"], json!(0.75));
+    for i in 1..4 {
+        assert_eq!(w[i]["depth_m"], json!(0.0), "{w:?}");
+        assert_eq!(w[i]["state"], json!("dry"), "{w:?}");
+    }
+    // The bound: 75 cm deep over a pit whose surface, once all twelve cubic metres are in
+    // it, is still 75 cm below the puddle's ground.
+    let n = Surface::named("asphalt").unwrap().manning_n();
+    let bound = steps_to_the_film(0.75, 1.0 - 12.0 / (3.0 * 16.0), 4.0, n);
+    let mut taken = 0;
+    while meters(&depth(&mut s, json!([[2, 2]]))[0], "depth_m") >= FILM_M {
+        assert!(
+            taken < bound,
+            "the puddle is still there after {taken} steps of the layer"
+        );
+        layer_step(&mut s);
+        taken += 1;
+    }
+    // It settles flat in the pit, to a millimetre; the ground east and north of the pit,
+    // which water cannot reach downhill, stays dry.
+    for _ in 0..1800 {
+        layer_step(&mut s);
+    }
+    let w = depth(
+        &mut s,
+        json!([[2, 2], [6, 2], [10, 2], [14, 2], [18, 2], [14, -2]]),
+    );
+    assert!(meters(&w[0], "depth_m") < FILM_M, "{w:?}");
+    let pit = [
+        meters(&w[1], "depth_m"),
+        meters(&w[2], "depth_m"),
+        meters(&w[3], "depth_m"),
+    ];
+    let (low, high) = pit
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), d| (a.min(*d), b.max(*d)));
+    assert!(low > 0.1 && high - low < 1e-3, "the pit: {pit:?}");
+    for i in [1, 2, 3] {
+        assert_eq!(w[i]["state"], json!("wet"), "{w:?}");
+    }
+    assert_eq!(w[4]["depth_m"], json!(0.0), "east of the pit: {w:?}");
+    assert_eq!(w[5]["depth_m"], json!(0.0), "north of the pit: {w:?}");
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert!(
+        (meters(&state["runoff"], "on_grid_m3") - 12.0).abs() < 1e-9,
+        "{state}"
+    );
+    let r = run(&mut s, "query.water_depth", json!({"ledger": true}));
+    assert_eq!(r["ledger"]["given_m3"], json!(12.0));
+    assert_eq!(r["ledger"]["spilled_m3"], json!(0.0));
+    // The document is untouched while the world plays: the pit is the running world's.
+    assert!(s.document().soil.is_none());
+    assert!(s.current_world().soil.is_some());
+}
+
+#[test]
+fn a_put_in_play_that_fills_a_pond_s_hollow_pushes_its_water_out_and_buries_none() {
+    let mut s = asphalt_playing();
+    // The hollow: two cells cut a metre deep; the pond: 16 m3 in them, half a metre deep.
+    for x in [6, 10] {
+        run(
+            &mut s,
+            "soil.take",
+            json!({"at": [x, 2], "radius_m": 0.1, "depth_m": 1}),
+        );
+    }
+    run(&mut s, "water.pour", json!({"at": [6, 2], "volume_m3": 8}));
+    run(&mut s, "water.pour", json!({"at": [10, 2], "volume_m3": 8}));
+    let w = depth(&mut s, json!([[6, 2], [10, 2]]));
+    assert_eq!(w[0]["depth_m"], json!(0.5));
+    assert_eq!(w[1]["depth_m"], json!(0.5));
+    let h = run(&mut s, "query.ground_height", json!({"x": 6, "z": 2}));
+    assert_eq!(h["height_m"], json!(-1.0));
+    // Filled with sand, level with the ground on every side: a metre over the three samples
+    // of a box through the hollow. Nothing slumps.
+    let put = run(
+        &mut s,
+        "soil.put",
+        json!({"at": [8, 2], "box_m": [4.2, 0.2], "volume_m3": 12, "soil": "sand"}),
+    );
+    assert_eq!(put["samples"], json!(3));
+    assert_eq!(put["volume_m3"], json!(12.0));
+    assert_eq!(put["settling"]["moves"], json!(0), "level with the ground");
+    // In the tick the fill lands the pond rides up on it: the same water, a metre higher,
+    // and nothing of it buried or spilt.
+    let h = run(&mut s, "query.ground_height", json!({"x": 6, "z": 2}));
+    assert_eq!(h["height_m"], json!(0.0));
+    assert_eq!(h["runoff_depth_m"], json!(0.5));
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert_eq!(state["runoff"]["on_grid_m3"], json!(16.0));
+    assert_eq!(state["runoff"]["cells"], json!(2));
+    // Standing above the ground, it runs off to the neighbours east and south, and the ledger
+    // closes over every step.
+    for _ in 0..600 {
+        layer_step(&mut s);
+    }
+    let w = depth(
+        &mut s,
+        json!([[6, 2], [10, 2], [6, 6], [10, 6], [14, 2], [14, 6]]),
+    );
+    assert!(meters(&w[0], "depth_m") < 0.4, "{w:?}");
+    assert!(meters(&w[1], "depth_m") < 0.4, "{w:?}");
+    for i in [2, 3, 4, 5] {
+        assert!(
+            meters(&w[i], "depth_m") > FILM_M,
+            "no water ran to {i}: {w:?}"
+        );
+    }
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert!(
+        (meters(&state["runoff"], "on_grid_m3") - 16.0).abs() < 1e-9,
+        "{state}"
+    );
+    let r = run(&mut s, "query.water_depth", json!({"ledger": true}));
+    assert_eq!(r["ledger"]["given_m3"], json!(16.0));
+    assert_eq!(
+        r["ledger"]["soaked_m3"],
+        json!(0.0),
+        "the ground wears asphalt here, under the sand: it takes nothing"
+    );
+    assert_eq!(r["ledger"]["spilled_m3"], json!(0.0));
 }

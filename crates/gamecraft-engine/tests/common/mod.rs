@@ -6,6 +6,7 @@ use gamecraft_world::World;
 use serde_json::Value;
 
 pub mod mounts;
+pub mod save_site;
 pub mod vehicle_hud;
 
 /// A fresh session of the example world.
@@ -173,6 +174,7 @@ pub fn with_soil(playing: bool) -> Session {
             cut_resistance_mpa: Some(5.0),
             layer: None,
             soft: Default::default(),
+            packed_volume_share: None,
         },
     );
     let ground = world.build_ground().unwrap().unwrap();
@@ -250,4 +252,126 @@ pub fn refuse(s: &mut Session, command: &str, params: Value, needles: &[&str]) -
         "{command} {params} changed the session"
     );
     e
+}
+
+/// The triangles of a loading dock whose ramp is `deg` steep, and how far the ramp runs
+/// along z: the ramp, 2 m wide, rises from the ground at z = 0 to a deck [`DOCK_RISE_M`] up;
+/// the deck is 6 m by 4 m, and a wall stands round it from the ground to its top, open only
+/// where the ramp lands, so the ramp is the only way up (`design/navigation.md`, *What is an
+/// obstacle*; the navigation crate's tests draw it the same way).
+pub fn dock_triangles(deg: f64) -> (Vec<[[f64; 3]; 3]>, f64) {
+    dock_triangles_rise(deg, DOCK_RISE_M)
+}
+
+/// How high the deck of [`dock_triangles`] is, metres.
+pub const DOCK_RISE_M: f64 = 2.0;
+
+/// [`dock_triangles`] with its deck `rise` metres up.
+pub fn dock_triangles_rise(deg: f64, rise: f64) -> (Vec<[[f64; 3]; 3]>, f64) {
+    use gamecraft_math::{Portable, deg_to_rad};
+    let quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| vec![[a, b, c], [a, c, d]];
+    let run = rise / deg_to_rad(deg).ptan();
+    let (back, half, open) = (run + 4.0, 3.0, 1.0);
+    let mut out = quad(
+        [-open, 0.0, 0.0],
+        [open, 0.0, 0.0],
+        [open, rise, run],
+        [-open, rise, run],
+    );
+    out.extend(quad(
+        [-half, rise, run],
+        [half, rise, run],
+        [half, rise, back],
+        [-half, rise, back],
+    ));
+    for wall in [
+        // The south side, on both sides of the ramp's width.
+        quad(
+            [-half, 0.0, run],
+            [-open, 0.0, run],
+            [-open, rise, run],
+            [-half, rise, run],
+        ),
+        quad(
+            [open, 0.0, run],
+            [half, 0.0, run],
+            [half, rise, run],
+            [open, rise, run],
+        ),
+        // The north, west and east sides.
+        quad(
+            [-half, 0.0, back],
+            [half, 0.0, back],
+            [half, rise, back],
+            [-half, rise, back],
+        ),
+        quad(
+            [-half, 0.0, run],
+            [-half, 0.0, back],
+            [-half, rise, back],
+            [-half, rise, run],
+        ),
+        quad(
+            [half, 0.0, run],
+            [half, 0.0, back],
+            [half, rise, back],
+            [half, rise, run],
+        ),
+    ] {
+        out.extend(wall);
+    }
+    (out, run)
+}
+
+/// Puts the dock of [`dock_triangles`] `deg` into `s` as a solid model with the `trimesh`
+/// collider at `at`, its bounds and the triangles of its mesh handed over as a host does.
+/// How far the ramp runs along z.
+pub fn add_dock(s: &mut Session, deg: f64, at: [f64; 3]) -> f64 {
+    add_dock_rise(s, deg, DOCK_RISE_M, at)
+}
+
+/// [`add_dock`] with its deck `rise` metres up: one a character fits under when `rise` is
+/// more than its height (the ground below is walked on, so a point given as `x, z` over the
+/// deck is the ground there), and one nobody fits under otherwise (the point is the deck).
+pub fn add_dock_rise(s: &mut Session, deg: f64, rise: f64, at: [f64; 3]) -> f64 {
+    use gamecraft_world::{ModelBounds, ModelMesh, ModelMeshes, TriMesh};
+    use std::collections::BTreeMap;
+    const ASSET: &str = "models/dock.glb";
+    let (triangles, run) = dock_triangles_rise(deg, rise);
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for c in triangles.iter().flatten() {
+        for k in 0..3 {
+            lo[k] = lo[k].min(c[k]);
+            hi[k] = hi[k].max(c[k]);
+        }
+    }
+    s.set_model_bounds(BTreeMap::from([(
+        ASSET.to_string(),
+        ModelBounds { min: lo, max: hi },
+    )]));
+    s.set_model_meshes(BTreeMap::from([(
+        ASSET.to_string(),
+        ModelMeshes {
+            meshes: vec![ModelMesh {
+                name: "dock_collider".into(),
+                material: None,
+                mesh: TriMesh::new(
+                    triangles.iter().flatten().copied().collect(),
+                    (0..triangles.len() * 3).map(|i| i as u32).collect(),
+                ),
+            }],
+            notes: Vec::new(),
+        },
+    )]));
+    s.run(
+        "entity.add",
+        &serde_json::json!({
+            "name": "Dock",
+            "position": at,
+            "components": [{"type": "model", "asset": ASSET, "solid": true, "collider": "trimesh"}],
+        }),
+    )
+    .unwrap();
+    run
 }

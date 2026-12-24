@@ -37,7 +37,22 @@ use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
+
+/// The key that says what the last frames cost in the title bar
+/// ([`GameView::stats_line`], `view.stats`): F3, where no controls file binds it.
+pub const STATS_KEY: Input = Input::F3;
+
+/// Whether a key event is the press that switches the frame line on or off: [`STATS_KEY`]
+/// going down, no repeat of a held key, and no controls file that binds the key (then the
+/// game has it). A window without a game has no controls: the key is the window's.
+fn asks_stats(game: Option<&Game>, key: &PhysicalKey, pressed: bool, repeat: bool) -> bool {
+    pressed
+        && !repeat
+        && *key == PhysicalKey::Code(KeyCode::F3)
+        && !game.is_some_and(|game| game.controls().map().binds(STATS_KEY))
+}
 
 /// Frames after the pointer locks during which mouse movement is ignored: a browser can
 /// report the jump to the locked position as one large movement.
@@ -65,18 +80,29 @@ fn mouse_input(button: MouseButton) -> Option<Input> {
     })
 }
 
+/// Milliseconds since `clock`.
+fn ms_since(clock: Instant) -> f64 {
+    clock.elapsed().as_secs_f64() * 1000.0
+}
+
 /// Tells a line to the person: standard error natively, the browser's console on the web, a
 /// write that fails let go ([`crate::diag::say`]).
 pub fn tell(line: &str) {
     crate::diag::say(format_args!("{line}"));
 }
 
-/// What the window asks of an adapter beyond its defaults: BC texture compression, and
+/// What the window asks of an adapter beyond its defaults: BC texture compression,
 /// `INDIRECT_FIRST_INSTANCE` (the first instance of an indirect draw, which VisionCraft's
-/// batched draws will point into their instance pool), each only when the adapter has it. An
-/// adapter without either is asked for nothing it lacks, so it still gives a device.
+/// batched draws will point into their instance pool) and, natively, `TIMESTAMP_QUERY` (the
+/// GPU's own time by pass for `view.stats`: VisionCraft's renderer reads timestamp queries
+/// when the device has them, and never asks for them itself; the browser has none), each
+/// only when the adapter has it. An adapter without any is asked for nothing it lacks, so it
+/// still gives a device.
 pub(crate) fn wanted_features(has: wgpu::Features) -> wgpu::Features {
-    has & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::INDIRECT_FIRST_INSTANCE)
+    let wanted = wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::INDIRECT_FIRST_INSTANCE;
+    #[cfg(not(target_arch = "wasm32"))]
+    let wanted = wanted | wgpu::Features::TIMESTAMP_QUERY;
+    has & wanted
 }
 
 /// The limits the window asks of an adapter that reports `has` ([`wgpu::Adapter::limits`]):
@@ -193,17 +219,32 @@ impl Gpu {
     }
 
     /// Draws a frame of `game` into the surface and presents it; false when the surface had
-    /// to be configured again and nothing was drawn.
-    fn draw(&mut self, game: &mut Game) -> bool {
+    /// to be configured again and nothing was drawn. The frame began at `started` (the game's
+    /// frame, [`App::frame`]): when it is presented the view is told how it went, stage by
+    /// stage ([`GameView::frame_over`]).
+    fn draw(&mut self, game: &mut Game, started: Instant) -> bool {
+        // The world's loading, a slice of it, before the frame ([`crate::loading`]): the
+        // loading screen is drawn in the frame's place while it shows.
+        let joining = game.joining();
+        let files = game.assets_progress();
+        let step = self.view.load_step(game, joining, files);
+        let wait_clock = Instant::now();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
+                self.view.frame_dropped();
                 return false;
             }
-            _ => return false,
+            _ => {
+                self.view.frame_dropped();
+                return false;
+            }
         };
+        // How long the surface took to give its frame: the wait of the vsync, or for a GPU
+        // that is behind.
+        self.view.waited(ms_since(wait_clock));
         let target = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -212,12 +253,24 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("gamecraft frame"),
             });
-        match self.view.draw(game, &target, &mut encoder) {
+        let drawn = match step {
+            crate::loading::LoadStep::Screen => self
+                .view
+                .draw_loading(game, &target, &mut encoder)
+                .map(|()| Vec::new()),
+            crate::loading::LoadStep::Idle | crate::loading::LoadStep::Hold => {
+                self.view.draw(game, &target, &mut encoder)
+            }
+        };
+        match drawn {
             Ok(problems) => problems.iter().for_each(|p| tell(p)),
             Err(e) => tell(&e.to_string()),
         }
+        let present_clock = Instant::now();
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        self.view
+            .frame_over(ms_since(present_clock), ms_since(started));
         true
     }
 }
@@ -542,6 +595,8 @@ struct App {
     started: Option<Instant>,
     /// Whether the first frame's line was printed.
     first_frame_told: bool,
+    /// Whether the title says what the last frames cost ([`STATS_KEY`]).
+    show_stats: bool,
     /// Why the window could not start (natively: the exit's reason).
     failure: Option<String>,
     /// The game asked the window to close (the pause menu's Quit): the loop ends before the
@@ -554,6 +609,9 @@ struct App {
     pending: Pending,
     /// The session the page joins once its frames run steady (`?net=`, `?relay=`).
     late_join: LateJoin,
+    /// Where the cursor is, in the surface's pixels: a click on a failed loading's Back
+    /// button ([`crate::loading`]).
+    cursor_px: Option<[f32; 2]>,
 }
 
 impl App {
@@ -580,6 +638,7 @@ impl App {
             follows: None,
             started: None,
             first_frame_told: false,
+            show_stats: false,
             failure: None,
             closing: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -587,7 +646,23 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             pending: Pending::default(),
             late_join: LateJoin::default(),
+            cursor_px: None,
         }
+    }
+
+    /// Back on a failed loading ([`crate::loading`]): true when the window left one.
+    fn loading_back(&mut self) -> bool {
+        let (Some(game), Some(gpu)) = (&mut self.game, self.screen.gpu()) else {
+            return false;
+        };
+        gpu.view.loading_back(game)
+    }
+
+    /// Whether a failed loading shows its Back button now.
+    fn loading_failed(&mut self) -> bool {
+        self.screen
+            .gpu()
+            .is_some_and(|gpu| gpu.view.loading_failed())
     }
 
     fn capture(&mut self) {
@@ -662,12 +737,15 @@ impl App {
         let pads = self.pads.get_or_insert_with(Pads::new);
         game.set_pad_config(self.pad_config);
         game.pad(&pads.poll(), frame_s);
-        let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            game.frame(frame_s);
-        }));
+        let tick_clock = Instant::now();
+        let stepped =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| game.frame(frame_s)));
         if stepped.is_err() {
             tell("Error: internal error (a bug) while stepping the game; it carries on.");
         }
+        // The first stage of the frame: the game's ticks ([`GameView::stats`]).
+        let ticks = stepped.unwrap_or(0);
+        let tick_ms = ms_since(tick_clock);
         for line in game.take_notices() {
             tell(&line);
         }
@@ -716,7 +794,13 @@ impl App {
             tell(&follows.to_string());
             self.follows = Some(follows);
         }
-        let title = game.title();
+        let mut title = game.title();
+        if self.show_stats
+            && let Some(gpu) = self.screen.gpu()
+        {
+            title.push_str(" | ");
+            title.push_str(&gpu.view.stats_line());
+        }
         if title != self.title {
             if let Some(window) = &self.window {
                 window.set_title(&title);
@@ -732,11 +816,9 @@ impl App {
         // A live frame takes the files that are in and never reads one: the reader's threads
         // do (`asset_reader`). The first frame alone waits for them, so that a window opens
         // on the whole picture (its `model files` time below is that wait).
-        let files = if self.first_frame_told {
-            game.poll_assets()
-        } else {
-            game.take_assets()
-        };
+        // The first frame does not wait for them either: the loading screen shows the files
+        // coming in, and the scene is built when they are all in ([`crate::loading`]).
+        let files = game.poll_assets();
         let files_ms = clock.elapsed().as_secs_f64() * 1000.0;
         // The surface draws at the window's size before the frame, also when the resize came
         // before the GPU existed, or when no event told it (`Screen`).
@@ -747,8 +829,9 @@ impl App {
         if let Some(gpu) = self.screen.gpu() {
             gpu.view.provide_assets(files);
             gpu.view.provide_models_ahead(game.take_models_ahead());
-            let drew = gpu.draw(game);
-            if drew && !self.first_frame_told {
+            gpu.view.ticked(ticks, tick_ms);
+            let drew = gpu.draw(game, now);
+            if drew && !self.first_frame_told && !gpu.view.loading() {
                 self.first_frame_told = true;
                 let (scene_ms, draw_ms) = gpu.view.last_timings();
                 let since = self
@@ -766,7 +849,8 @@ impl App {
     /// The control lines that arrived since the loop last ran (`--stdin`, `--control`), each
     /// through the session between two frames: a tick boundary, so the journal and the hash
     /// stay as they are. A line that runs `view.screenshot` gets the window's frame, drawn
-    /// again offscreen; one that runs `graph.state` gets what the latest frame played.
+    /// again offscreen; one that runs `graph.state` gets what the latest frame played, and one
+    /// that runs `view.stats` what the last frames cost.
     #[cfg(not(target_arch = "wasm32"))]
     fn serve_control(&mut self) {
         let (Some(control), Some(game)) = (&mut self.control, &mut self.game) else {
@@ -933,6 +1017,9 @@ impl ApplicationHandler for App {
                     // (`design/hud.md`, *A bundle*): the page draws the game's own interface,
                     // as a native window of the bundle does through `file.open`.
                     if let Some((hud, menus)) = crate::web::load_bundle_interface().await {
+                        // Their images first, so that the start menu is drawn with its own.
+                        let images = hud.images().into_iter().chain(menus.images().into_keys());
+                        game.provide_assets(crate::web::load_images(images).await);
                         game.set_bundle_interface(hud, menus);
                     }
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
@@ -1117,6 +1204,28 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.screen.resized(size.width, size.height),
             WindowEvent::KeyboardInput { event, .. } => {
+                // F3 says the frame's cost in the title bar; a controls file that binds F3
+                // has the key, as the game's.
+                if asks_stats(
+                    self.game.as_ref(),
+                    &event.physical_key,
+                    event.state == ElementState::Pressed,
+                    event.repeat,
+                ) {
+                    self.show_stats = !self.show_stats;
+                    return;
+                }
+                // Escape or Enter is Back on a failed loading.
+                if event.state == ElementState::Pressed
+                    && matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::Escape | KeyCode::Enter)
+                    )
+                    && self.loading_failed()
+                {
+                    self.loading_back();
+                    return;
+                }
                 let Some(game) = &mut self.game else {
                     return;
                 };
@@ -1163,6 +1272,19 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                // A failed loading's Back button takes the click.
+                if pressed && button == MouseButton::Left && self.loading_failed() {
+                    let size = self.screen.gpu().map(|gpu| {
+                        let (w, h) = gpu.view.size();
+                        ([w as f32, h as f32], gpu.view.theme())
+                    });
+                    if let (Some(at), Some((size, theme))) = (self.cursor_px, size)
+                        && gamecraft_render::loading::on_back(at, size, &theme)
+                    {
+                        self.loading_back();
+                    }
+                    return;
+                }
                 let free = self.game.as_ref().is_some_and(Game::pointer_is_free);
                 if pressed && !self.captured && !free {
                     // The click that locks the pointer does nothing else.
@@ -1178,6 +1300,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_px = Some([position.x as f32, position.y as f32]);
                 // The cursor and the window in the same pixels (logical): the game wants their
                 // ratio, to send a ray through what the person points at.
                 if let (Some(game), Some(window)) = (&mut self.game, &self.window) {
@@ -1378,6 +1501,27 @@ impl crate::control::Window for Frames<'_> {
     ) -> Result<Option<gamecraft_render::StreamingReport>, String> {
         self.gpu.view.streaming(game, ask)
     }
+
+    fn stats(&mut self, game: &mut Game, reset: bool) -> Result<serde_json::Value, String> {
+        self.gpu.view.provide_assets(game.take_assets());
+        self.gpu.view.provide_models_ahead(game.take_models_ahead());
+        let out = self.gpu.view.stats();
+        if reset {
+            self.gpu.view.reset_stats();
+        }
+        Ok(out)
+    }
+
+    fn loading(&mut self, game: &mut Game, back: bool) -> Result<serde_json::Value, String> {
+        if back && !self.gpu.view.loading_back(game) {
+            return Err(
+                "`back`: nothing failed to load, so there is nothing to leave; view.loading \
+                 says what loads"
+                    .to_string(),
+            );
+        }
+        Ok(self.gpu.view.loading_state(game))
+    }
 }
 
 /// A window without a graphics device: no frame, and nothing played.
@@ -1392,6 +1536,10 @@ impl crate::control::Window for NoGpu {
 
     fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
         BTreeMap::new()
+    }
+
+    fn stats(&mut self, _game: &mut Game, _reset: bool) -> Result<serde_json::Value, String> {
+        Err("the window has no graphics device, so it drew no frame".to_string())
     }
 }
 
@@ -1424,7 +1572,7 @@ fn take_picture(game: &mut Game, gpu: &mut Gpu) -> Result<Rendered, String> {
         });
     let problems = gpu
         .view
-        .draw(game, &target, &mut encoder)
+        .redraw(game, &target, &mut encoder)
         .map_err(|e| format!("the window's frame could not be drawn: {e}"))?;
     problems.iter().for_each(|p| tell(p));
     // Rows are copied out padded to the copy alignment; the picture takes them without it.
@@ -1585,6 +1733,43 @@ pub fn run_web() {
             },
         )),
         Err(e) => crate::web::fail("GameCraft could not start", &e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod stats_key_tests {
+    use super::*;
+
+    /// F3 pressed switches the frame line: not a repeat of the held key, not its release,
+    /// not another key, and not once a controls file binds F3 (the game has the key then).
+    #[test]
+    fn f3_switches_the_frame_line_unless_the_game_binds_it() {
+        let f3 = PhysicalKey::Code(KeyCode::F3);
+        assert!(asks_stats(None, &f3, true, false));
+        let mut game = Game::new(gamecraft_engine::example_world());
+        assert!(asks_stats(Some(&game), &f3, true, false));
+        assert!(!asks_stats(Some(&game), &f3, true, true), "a repeat");
+        assert!(!asks_stats(Some(&game), &f3, false, false), "let go");
+        assert!(!asks_stats(
+            Some(&game),
+            &PhysicalKey::Code(KeyCode::F4),
+            true,
+            false
+        ));
+        let reply = game
+            .control(
+                r#"{"id": 1, "method": "engine.execute", "params": {"command": "input.bind",
+                "params": {"action": "reload", "binding": "F3"}}}"#,
+            )
+            .unwrap_or_default();
+        assert!(reply.contains("\"ok\":true"), "{reply}");
+        // The window's controls take the host's map at the next key event.
+        game.input(Input::F4, true);
+        game.input(Input::F4, false);
+        assert!(
+            !asks_stats(Some(&game), &f3, true, false),
+            "bound: the game's"
+        );
     }
 }
 

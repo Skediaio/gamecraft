@@ -64,6 +64,7 @@ mod team;
 mod terrain;
 mod text;
 mod tool;
+mod tool_sound;
 mod trimesh;
 mod validation;
 mod vehicle;

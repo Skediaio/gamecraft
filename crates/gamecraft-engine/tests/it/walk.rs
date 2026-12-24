@@ -17,6 +17,7 @@ use crate::common;
 
 use common::refuse;
 use gamecraft_engine::Session;
+use gamecraft_math::Portable;
 use gamecraft_sim::Walk;
 use gamecraft_sim::climb::Climb;
 use gamecraft_world::{EntityId, WalkStyle, World};
@@ -896,4 +897,71 @@ fn a_patrol_jumps_down_a_ledge_and_climbs_back_up_a_ladder() {
         "{}",
         scout.blocked().unwrap_or("")
     );
+}
+
+#[test]
+fn a_soldier_walks_up_a_ramp_of_a_trimesh_model_to_the_deck() {
+    // A model with the `trimesh` collider: a ramp of 20 degrees, within the character's 45,
+    // 2 m wide, rising 1.2 m onto a deck with a wall round it, open only where the ramp lands.
+    // Nobody fits under a deck that low, so the order's point, given as `x, z`, is the deck.
+    // The mesh plans the way over the ramp (until 2026-12-21 it was a block, and the deck had
+    // no way onto it) and the simulation walks it: up the ramp's own triangles, onto the deck,
+    // to the point.
+    let mut s = flat(64.0);
+    let rise = 1.2;
+    let run = common::add_dock_rise(&mut s, 20.0, rise, [0.0; 3]);
+    soldier(&mut s, "Scout", [2.5, -2.5]);
+    s.run("sim.start", &json!({})).unwrap();
+    let answer = s
+        .run(
+            "gm.order",
+            &json!({"entity": "Scout", "order": "move", "point": [0, run + 2.0], "path": "nav"}),
+        )
+        .unwrap();
+    let walk = &answer["ordered"][0]["walk"];
+    assert_eq!(walk["ok"], true, "{answer}");
+    // Walking all the way: no jump down in the way, as the walk says.
+    assert_eq!(walk["links"], 0, "{walk}");
+    let k = gamecraft_math::deg_to_rad(20.0).ptan();
+    // Where it stands after every second: on the ramp it is on the plane of its triangles,
+    // inside their width; it gets there, and arrives on the deck.
+    let mut on_ramp = 0;
+    for _ in 0..40 {
+        step(&mut s, 1);
+        let p = position(&s, "Scout");
+        if p[2] > 0.5 && p[2] < run - 0.5 {
+            assert!((p[1] - p[2] * k).abs() < 0.1, "off the ramp's plane: {p:?}");
+            assert!(p[0].abs() <= 1.0 + 1e-3, "off the ramp's width: {p:?}");
+            on_ramp += 1;
+        }
+        if far(p, [0.0, run + 2.0]) <= 1.0 {
+            break;
+        }
+    }
+    assert!(on_ramp >= 1, "it never stood on the ramp");
+    let p = position(&s, "Scout");
+    assert!(far(p, [0.0, run + 2.0]) <= 1.2, "it did not arrive: {p:?}");
+    assert!((p[1] - rise).abs() < 0.05, "not on the deck: {p:?}");
+    assert!(walk_of(&s, "Scout").blocked().is_none());
+    // The same dock with a ramp of 60 degrees, over the character's 45: the ramp is a block
+    // and there is no way onto the deck. The order says why and the scout holds where it
+    // stands.
+    let mut s = flat(64.0);
+    let run = common::add_dock_rise(&mut s, 60.0, rise, [0.0; 3]);
+    soldier(&mut s, "Scout", [2.5, -2.5]);
+    s.run("sim.start", &json!({})).unwrap();
+    let answer = s
+        .run(
+            "gm.order",
+            &json!({"entity": "Scout", "order": "move", "point": [0, run + 2.0], "path": "nav"}),
+        )
+        .unwrap();
+    let walk = &answer["ordered"][0]["walk"];
+    assert_eq!(walk["ok"], false, "{answer}");
+    let reason = walk["reason"].as_str().unwrap();
+    assert!(reason.contains("not connected"), "{answer}");
+    let before = position(&s, "Scout");
+    step(&mut s, 5);
+    assert_eq!(position(&s, "Scout"), before, "it holds where it stands");
+    assert_eq!(walk_of(&s, "Scout").blocked(), Some(reason));
 }

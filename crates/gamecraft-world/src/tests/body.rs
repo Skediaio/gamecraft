@@ -46,8 +46,9 @@ fn a_body_is_read_and_written_like_every_component() {
     // inventory's item, magazine and container, the navigation mesh's nav_link, the collision
     // layers, a treatment, the AI's team, the joints, the vehicles, the doors, the effect, the
     // tasks and workers, the 2D game's sprite and tilemap, the soil's load, the water that
-    // runs's runoff_source, what an entity breaks into and the tool it digs with.
-    assert_eq!(Component::KINDS.len(), 42);
+    // runs's runoff_source, what an entity breaks into and the tool it digs with, and
+    // the sound of an actuator.
+    assert_eq!(Component::KINDS.len(), 43);
     // The component alone, with everything left out: a mass of 500 kg for a box of 1 m.
     let json = serde_json::to_string(&Component::Body(Body::default())).unwrap();
     assert_eq!(json, r#"{"type":"body"}"#);

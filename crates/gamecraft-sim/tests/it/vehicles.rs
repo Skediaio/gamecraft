@@ -122,7 +122,9 @@ fn a_car_rests_on_its_springs_at_the_predicted_sag() {
     let sag = GRAVITY_MPS2 / (4.0 * STIFFNESS);
     sim.step(360);
     let now = sim.vehicle(car).unwrap();
-    assert!(!now.sleeping, "a car on its wheels is kept awake: {now:?}");
+    // At rest on its wheels it sleeps, held up as its last step left it (2026-12-22,
+    // `body_sleep`): what it reads is what that step read.
+    assert!(now.sleeping, "a car at rest on its wheels sleeps: {now:?}");
     assert!(now.speed_mps.abs() < 0.05, "{now:?}");
     assert!(now.yaw_rate_dps.abs() < 0.5, "{now:?}");
     assert_eq!(now.wheels.len(), 4);

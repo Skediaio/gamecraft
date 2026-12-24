@@ -4,8 +4,9 @@
 //! ground a whole rebuild gives, bit for bit.
 
 use crate::limits::{
-    MAX_TOOLS, SOIL_CUT_MAX_M, TOOL_CAPACITY_DEFAULT_M3, TOOL_CAPACITY_MAX_M3,
-    TOOL_DUMP_DEG_DEFAULT, TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M, TOOL_EDGE_MIN_M,
+    MAX_TOOLS, SOIL_CUT_MAX_M, TOOL_BODY_TIP_DEG_DEFAULT, TOOL_CAPACITY_DEFAULT_M3,
+    TOOL_CAPACITY_MAX_M3, TOOL_DUMP_DEG_DEFAULT, TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M,
+    TOOL_EDGE_MIN_M, TOOL_WALL_MAX_M,
 };
 use crate::sculpt::TerrainLayer;
 use crate::{
@@ -58,7 +59,7 @@ fn at(world: &World, col: usize, row: usize) -> [f64; 2] {
 fn a_tool_is_read_and_written_like_every_component() {
     assert_eq!(Component::Tool(Tool::bucket(EDGE)).kind(), "tool");
     assert!(Component::KINDS.contains(&"tool"));
-    assert_eq!(Component::KINDS.len(), 42);
+    assert_eq!(Component::KINDS.len(), 43);
     // A bucket's kind, capacity and dump angle are its defaults: only the edge is written.
     let json = serde_json::to_string(&Component::Tool(Tool::bucket(EDGE))).unwrap();
     assert_eq!(
@@ -77,6 +78,8 @@ fn a_tool_is_read_and_written_like_every_component() {
         edge: EDGE,
         capacity_m3: Some(2.5),
         dump_deg: 95.0,
+        wall_m: None,
+        sound: None,
     };
     assert_eq!(
         serde_json::to_string(&Component::Tool(given.clone())).unwrap(),
@@ -115,6 +118,80 @@ fn a_tool_is_read_and_written_like_every_component() {
     .unwrap_err()
     .to_string();
     assert!(e.contains("unknown field `width_m`"), "{e}");
+}
+
+#[test]
+fn a_body_is_read_and_written_with_its_own_tip_angle() {
+    // A body's kind is written; its tip angle is its default, not a bucket's, so it is not
+    // written either.
+    let json = serde_json::to_string(&Component::Tool(Tool::body(EDGE))).unwrap();
+    assert_eq!(
+        json,
+        r#"{"type":"tool","kind":"body","edge":[[-0.6,0.0,0.6],[0.6,0.0,0.6]]}"#
+    );
+    // What is given is written, in the same order as a bucket's.
+    let given = Tool {
+        capacity_m3: Some(4.0),
+        dump_deg: 40.0,
+        ..Tool::body(EDGE)
+    };
+    assert_eq!(
+        serde_json::to_string(&Component::Tool(given.clone())).unwrap(),
+        r#"{"type":"tool","kind":"body","edge":[[-0.6,0.0,0.6],[0.6,0.0,0.6]],"capacity_m3":4.0,"dump_deg":40.0}"#
+    );
+    // The body's default tip angle is not written, a bucket's would be.
+    let at_default = Tool {
+        capacity_m3: Some(4.0),
+        ..Tool::body(EDGE)
+    };
+    assert_eq!(
+        serde_json::to_string(&Component::Tool(at_default)).unwrap(),
+        r#"{"type":"tool","kind":"body","edge":[[-0.6,0.0,0.6],[0.6,0.0,0.6]],"capacity_m3":4.0}"#
+    );
+    // Read back: the body's own default tip angle, its kind, what it holds and what it does
+    // not: a body cuts nothing, and keeps a load as a bucket does.
+    let read: Component = serde_json::from_str(
+        r#"{"type": "tool", "kind": "body", "edge": [[-1.2, 0, 2.8], [1.2, 0, 2.8]], "capacity_m3": 4}"#,
+    )
+    .unwrap();
+    let Component::Tool(tool) = read else {
+        panic!("a tool reads back as a tool");
+    };
+    assert_eq!(tool.kind, ToolKind::Body);
+    assert_eq!(tool.dump_deg, TOOL_BODY_TIP_DEG_DEFAULT);
+    assert_eq!(tool.capacity_m3(), 4.0);
+    assert!(tool.holds() && !tool.cuts());
+    assert!(Tool::bucket(EDGE).holds() && Tool::bucket(EDGE).cuts());
+    assert!(!Tool::blade(EDGE).holds() && Tool::blade(EDGE).cuts());
+    assert_eq!(
+        [ToolKind::Bucket, ToolKind::Blade, ToolKind::Body].map(ToolKind::name),
+        ToolKind::NAMES
+    );
+    // A bucket's dump angle written as its default reads as the default and is not written
+    // again; a body's at the same number is not the body's default, and is kept.
+    let read: Component = serde_json::from_str(
+        r#"{"type": "tool", "edge": [[0, 0, 0.5], [1, 0, 0.5]], "dump_deg": 100}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&read).unwrap(),
+        r#"{"type":"tool","edge":[[0.0,0.0,0.5],[1.0,0.0,0.5]]}"#
+    );
+    let read: Component = serde_json::from_str(
+        r#"{"type": "tool", "kind": "body", "edge": [[0, 0, 0.5], [1, 0, 0.5]], "dump_deg": 100}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&read).unwrap(),
+        r#"{"type":"tool","kind":"body","edge":[[0.0,0.0,0.5],[1.0,0.0,0.5]],"dump_deg":100.0}"#
+    );
+    // A body with an unknown field is refused as a bucket's is.
+    let e = serde_json::from_str::<Component>(
+        r#"{"type": "tool", "kind": "body", "edge": [[0, 0, 0.5], [1, 0, 0.5]], "tail": true}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("unknown field `tail`"), "{e}");
 }
 
 #[test]
@@ -184,6 +261,36 @@ fn a_tool_is_checked_field_by_field() {
     })
     .unwrap_err();
     assert!(e.contains("tool.dump_deg") && e.contains("blade"), "{e}");
+    // A body holds a load and tips it out: a capacity and a tip angle are its own, and a
+    // body's default tip angle is still not a blade's.
+    check(Tool {
+        capacity_m3: Some(4.0),
+        ..Tool::body(EDGE)
+    })
+    .unwrap();
+    for dump_deg in [0.0, TOOL_DUMP_DEG_MAX + 1.0, f64::INFINITY] {
+        let e = check(Tool {
+            dump_deg,
+            ..Tool::body(EDGE)
+        })
+        .unwrap_err();
+        assert!(e.contains("tool.dump_deg"), "{dump_deg}: {e}");
+    }
+    let e = check(Tool {
+        dump_deg: TOOL_BODY_TIP_DEG_DEFAULT,
+        ..Tool::blade(EDGE)
+    })
+    .unwrap_err();
+    assert!(e.contains("tool.dump_deg") && e.contains("blade"), "{e}");
+    let e = check(Tool {
+        dump_deg: 0.0,
+        ..Tool::body(EDGE)
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("35"),
+        "the nearest way out names the body's default: {e}"
+    );
     // The shortest and the longest edges, the least angle and the largest, pass.
     check(Tool::bucket([[0.0; 3], [TOOL_EDGE_MIN_M, 0.0, 0.0]])).unwrap();
     check(Tool::bucket([
@@ -199,6 +306,99 @@ fn a_tool_is_checked_field_by_field() {
     check(Tool {
         dump_deg: TOOL_DUMP_DEG_MAX,
         ..Tool::bucket(EDGE)
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_tools_walls_have_a_height_struck_from_its_capacity_and_footprint() {
+    // Left out, the walls are not written, and they stand as high as they hold the capacity
+    // when the load lies level: the capacity over the footprint. A 4 m³ body on 2.4 by 5.6 m
+    // has walls of 0.3 m; without a footprint to strike the level from, nothing can be above
+    // the walls, and the tool holds its capacity as before.
+    let bed = Tool {
+        capacity_m3: Some(4.0),
+        ..Tool::body(EDGE)
+    };
+    let footprint = Some(2.4 * 5.6);
+    assert_eq!(bed.wall_height_m(footprint), Some(4.0 / (2.4 * 5.6)));
+    assert!((bed.struck_m3(footprint) - 4.0).abs() < 1e-12);
+    assert_eq!(bed.wall_height_m(None), None);
+    assert_eq!(bed.struck_m3(None), 4.0);
+    assert_eq!(bed.struck_m3(Some(0.0)), 4.0);
+    assert_eq!(Tool::blade(EDGE).wall_height_m(footprint), None);
+    assert_eq!(Tool::blade(EDGE).struck_m3(footprint), 0.0);
+    // A bucket's walls are its box's: the same rule.
+    assert_eq!(
+        Tool::bucket(EDGE).wall_height_m(Some(1.0)),
+        Some(TOOL_CAPACITY_DEFAULT_M3)
+    );
+    // Set, the walls are written after the dump angle, and read back as given: a bed of
+    // 4 m³ with walls of 0.1 m holds 1.344 m³ level, and the rest of its load is a heap.
+    let low = Tool {
+        wall_m: Some(0.1),
+        sound: None,
+        capacity_m3: Some(4.0),
+        dump_deg: 40.0,
+        ..Tool::body(EDGE)
+    };
+    assert_eq!(
+        serde_json::to_string(&Component::Tool(low.clone())).unwrap(),
+        r#"{"type":"tool","kind":"body","edge":[[-0.6,0.0,0.6],[0.6,0.0,0.6]],"capacity_m3":4.0,"dump_deg":40.0,"wall_m":0.1}"#
+    );
+    let read: Component = serde_json::from_str(
+        r#"{"type": "tool", "kind": "body", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "wall_m": 0.1}"#,
+    )
+    .unwrap();
+    let Component::Tool(read) = read else {
+        panic!("a tool reads back as a tool");
+    };
+    assert_eq!(read.wall_m, Some(0.1));
+    assert_eq!(read.dump_deg, TOOL_BODY_TIP_DEG_DEFAULT);
+    assert!((low.struck_m3(footprint) - 0.1 * 2.4 * 5.6).abs() < 1e-12);
+    // The walls' height is checked by name: above 0, at most the largest, and none for a
+    // blade.
+    let check = |tool: Tool| {
+        let mut w = World::new("w", 1);
+        w.add_entity(EntityDraft {
+            name: "Bed".into(),
+            position: [0.0; 3],
+            components: vec![shape(), body(), Component::Tool(tool)],
+            ..EntityDraft::default()
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    };
+    for wall_m in [0.0, -1.0, TOOL_WALL_MAX_M + 1.0, f64::INFINITY, f64::NAN] {
+        let e = check(Tool {
+            wall_m: Some(wall_m),
+            sound: None,
+            ..Tool::body(EDGE)
+        })
+        .unwrap_err();
+        assert!(e.contains("tool.wall_m"), "{wall_m}: {e}");
+    }
+    let e = check(Tool {
+        wall_m: Some(TOOL_WALL_MAX_M + 1.0),
+        sound: None,
+        ..Tool::body(EDGE)
+    })
+    .unwrap_err();
+    assert!(
+        e.contains(&format!("{TOOL_WALL_MAX_M}")),
+        "the nearest way out names the largest wall: {e}"
+    );
+    let e = check(Tool {
+        wall_m: Some(0.1),
+        sound: None,
+        ..Tool::blade(EDGE)
+    })
+    .unwrap_err();
+    assert!(e.contains("tool.wall_m") && e.contains("blade"), "{e}");
+    check(Tool {
+        wall_m: Some(TOOL_WALL_MAX_M),
+        sound: None,
+        ..Tool::body(EDGE)
     })
     .unwrap();
 }

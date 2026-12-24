@@ -228,6 +228,21 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      the two are not asked together. Left out: no HUD (design/hud.md).",
                 ),
                 param(
+                    "loading",
+                    T::Object,
+                    "A loading screen in the picture's place, without loading anything: \
+                     {screen?, stage?, done?, total?, fraction?, error?, title?, elapsed_s?}. \
+                     `screen` is a loading screen's id (the project's `default` unless given: a \
+                     pack's loading/default.json, else the engine's); `stage` one of connect, \
+                     snapshot, files, models, ground, plan, plants, scene, done (plants unless \
+                     given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
+                     opening a world shows at that stage); `error` a sentence, drawn with the \
+                     Back button; `title` the game's name (the world's unless given); \
+                     `elapsed_s` picks the tip. Nothing of the world is drawn, and the \
+                     answer's `loading` says {screen, stage, fraction, error, drawn}. Not with \
+                     `hud` or `ui` (design/hud.md, Loading screens).",
+                ),
+                param(
                     "ui",
                     T::String,
                     "A screen of the window to draw over the picture: \"inventory\", the \
@@ -250,6 +265,15 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      menu remembers when it is that menu on that screen. Left out: the menu's \
                      first screen. It goes with the id of a menu only: the inventory screen has \
                      no screens, and without `ui` there is nothing to name a screen of.",
+                ),
+                param(
+                    "menu_state",
+                    T::Object,
+                    "With a menu's `ui`: the state to draw it in, for a preview of how it \
+                     looks (design/ui.md, Make your own menu): {selected, hover, pressed, busy, \
+                     confirm} each a row, an element's id as ui.state lists it or {element, \
+                     row}; `result` {element, ok, text}, the line under the item; `notice` \
+                     {text, ok}, a notice drawn over the picture. Left out: the menu as it is.",
                 ),
                 param(
                     "for",
@@ -436,7 +460,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             ],
             "{role: \"peer\", mode, seat, peers, tick, own, input_delay_ticks, pace_ticks, \
              window_ticks, confirmed_tick, waiting_for, pacing_for, warning, desync, \
-             last_rollback, frames, predicted_ticks, rollbacks, resimulated_ticks, \
+             beyond_window, records_beyond_window, asked, last_rollback, frames, \
+             predicted_ticks, rollbacks, resimulated_ticks, \
              late_inputs, ungiven_ticks, pace_waits, catch_up_ticks, hash_checks, \
              hash_matched, hash_unverified, packets_sent, packets_received, bad_packets, \
              stale_packets, links: [{seat, joined, left, known_tick, acked_tick, \
@@ -683,6 +708,74 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "view.stats",
+            "Frame Stats",
+            "What the window's last frames cost and did, measured and not guessed (AGENTS.md \
+             rule 18): the last 240 frames before this line ran, each a stage at a time. \
+             `frame_ms` is the whole of a frame (last, average, worst) and `fps` the frames a \
+             second over those kept (0 before two); `stages_ms` the average and worst of each \
+             stage: `tick` (the simulation's steps of the frame), `world` (the game's frame \
+             around them: rules, display, HUD), `sync` (the scene brought level with the \
+             world: meshes, instances, vegetation; `build` the part that built geometry), \
+             `frame` (what the frame asks of the renderer before drawing), `pose` (animation \
+             and skinning), `encode` (recording the frame's commands), `wait` (the surface's \
+             next image, where vsync waits) and `present`. `work` is what a frame of those did \
+             on average and `work_max` the most any did, by the renderer's counters: \
+             {ticks, rebuilds (scene builds), ground_rebuilds, chunks (terrain chunks \
+             uploaded), triangles_uploaded, instance_lists (an item's instances given whole: \
+             bounds made again and shadow caches dropped), instances, triangles (every pass), \
+             shadow_draws, calls}. `size` is the frame's `[width, height]`, `scene` the \
+             renderer's counters since it was made, `passes` the last frame's draw calls by \
+             pass group with their draws, and `gpu_ms` the GPU's own time by pass when the \
+             device can time it (empty otherwise). With `reset` true the window forgets its \
+             frames after answering, so the next view.stats tells of the frames since. Only a \
+             window has frames (`gamecraft --stdin` or `--control`, and the MCP bridge to it); \
+             the window's F3 says the same in its title bar. The document does not change.",
+            vec![
+                param(
+                    "reset",
+                    T::Boolean,
+                    "Forget the frames kept after answering: the next view.stats averages the \
+                 frames since.",
+                )
+                .default(json!(false)),
+            ],
+            "{frames, since_reset, fps, frame_ms: {last, avg, max}, stages_ms: {tick, world, sync, \
+             build, frame, pose, encode, wait, present}, work, work_max, size, scene, passes: \
+             [{pass, calls, draws}], gpu_ms: [{pass, ms}]}",
+            json!({}),
+        ),
+        host_spec(
+            "view.loading",
+            "Loading",
+            "What the window is loading (docs/design/hud.md, Loading screens): while a world \
+             opens, a session is joined or the scene is built whole again, the window draws \
+             its loading screen and keeps pumping its events, and this says `loading` true \
+             with the `stage` (connect, snapshot, files, plan, plants, scene), `done` of \
+             `total` of the stage, `fraction` of the whole (0 to 1, never moving back), \
+             `elapsed_ms`, `error` (a sentence when it failed; the screen then has a Back \
+             button), `cause` (open, rebuild or join), `shown` (whether the screen is drawn: a \
+             rebuild keeps the old picture its first 250 ms), `slices` and `longest_slice_ms` \
+             (the frames' work while it loaded), `screen` (the loading screen's id) and \
+             `problems` (loading screen files that could not be read: the engine's is shown). \
+             After a loading it says the last one's end with `loading` false. With `back` true \
+             it first leaves a failed loading, as the Back button does. A host without a \
+             window loads nothing and says so with `window` false. view.render's `loading` \
+             draws a screen at any progress. The document does not change.",
+            vec![
+                param(
+                    "back",
+                    T::Boolean,
+                    "Leave a failed loading first, as its Back button does: a join is left, a \
+                     build is made at once.",
+                )
+                .default(json!(false)),
+            ],
+            "{loading, stage, done, total, fraction, elapsed_ms, error, cause, shown, slices, \
+             longest_slice_ms, screen, problems}",
+            json!({}),
+        ),
+        host_spec(
             "view.streaming",
             "Stream cells",
             "Streams the cells of the ground near the viewer, or says how they are streamed \
@@ -699,7 +792,10 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              host. With `frustum_far_m` the cells the camera's frustum meets are wanted first \
              and kept longer: of the round, those ahead of the camera come in before those \
              behind it, and after the round the cells the frustum meets beyond the radius, up \
-             to that distance, within the same budgets (`frustum`). A cell that enters adds its \
+             to that distance, within the same budgets (`frustum`). The frustum is a wedge on \
+             the ground for a camera whose picture takes the horizon, and for one that looks \
+             steeply down the footprint its picture lands on, over the lowest ground. A cell \
+             that enters adds its \
              items to the scene and a cell that leaves drops them; what the last change cost \
              is in `last_change`. The followed \
              character stays drawn wherever it stands, a cable only when both its ends are \
@@ -798,14 +894,21 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      frame and picture. The frustum is taken on the ground as a wedge from the \
                      view along the look, as wide as the picture's middle row (wider than the \
                      field of view when the camera is pitched, 74 degrees to each side at the \
-                     most). Cells of the round the wedge meets come in first, then the rest of \
-                     the round, then the cells the wedge meets beyond the radius, nearest \
-                     first: the round stays the floor, and under memory_bytes a cell kept for \
-                     the frustum alone makes room for it. A resident cell the frustum meets \
-                     stays until it is beyond frustum_far_m + band_m or out of a wedge 15 \
-                     degrees wider to each side. A camera that looks straight down or up, or \
-                     an orthographic one, keeps the round alone. The answer's `frustum` says \
-                     the heading and what is resident for it.",
+                     most), for a camera whose picture takes the horizon. A camera that looks \
+                     steeply down, by more than half its field of view up the picture, leaves \
+                     a footprint instead: what the four sides of its picture cut from the \
+                     plane of the lowest ground, round the point under the view and as far as \
+                     this distance on the ground (a rectangle round that point for a camera \
+                     straight down). Cells of the round the frustum meets come in \
+                     first, then the rest of the round, then the cells it meets beyond the \
+                     radius, nearest first: the round stays the floor, and under memory_bytes a \
+                     cell kept for the frustum alone makes room for it. A resident cell the \
+                     frustum meets stays until it is beyond frustum_far_m + band_m or out of a \
+                     wedge 15 degrees wider to each side (a footprint of a field of view 15 \
+                     degrees wider to each side). An orthographic camera keeps the round alone. \
+                     The answer's `frustum` says which form was taken (`form`: wedge or \
+                     footprint), the heading, the footprint's corners (`footprint`) and what is \
+                     resident for it.",
                 )
                 .unit("metres"),
                 param(
@@ -818,7 +921,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 ),
             ],
             "{on, radius_m?, band_m?, cells_per_frame?, budget_bytes?, memory_bytes?, cell_m?, frustum_far_m?, eye, \
-frustum: null | {far_m, heading: null | [x, z], half_deg, resident_met, resident_beyond}, \
+frustum: null | {far_m, form: null | \"wedge\" | \"footprint\", heading: null | [x, z], half_deg, \
+footprint: null | [[x, z], ...], resident_met, resident_beyond}, \
 radius_in_force_m, memory: null | {bytes, radius_m, round_cells, round_bytes, fits, largest_cell_bytes, \
 known_cells}, resident: [[x, z]], pending: [[x, z]], resident_bytes, entities: {kept, left_out}, \
 terrain_chunks: {kept, left_out}, last_change: null | {cells_added, cells_dropped, cells_bytes, \
@@ -1231,6 +1335,12 @@ impl Host {
                  window (gamecraft-cli mcp --bridge) it is the window's"
                     .into(),
             ),
+            "view.stats" if self.frame.is_none() => Err(
+                "this host has no window, so there are no frames to measure; view.render's \
+                 stats count a picture's work, and over the bridge to a window \
+                 (gamecraft-cli mcp --bridge) it is the window's frames"
+                    .into(),
+            ),
             "view.streaming" if !self.pictures_stream() && self.frame.is_none() => Err(
                 "this host has no renderer, and streaming cells needs one: the command line's \
                  pictures, or a window"
@@ -1514,7 +1624,8 @@ impl Host {
         // cells' files*). A command that replaces what is open has no use for the rest.
         #[cfg(not(target_arch = "wasm32"))]
         match command {
-            "view.render" | "view.screenshot" | "view.streaming" | "prefab.picture" => {}
+            "view.render" | "view.screenshot" | "view.streaming" | "view.stats"
+            | "view.loading" | "prefab.picture" => {}
             // One that replaces what is open drops the rest when it succeeds; when it fails,
             // what was open stays as it was, rest included.
             "project.open" | "project.new" | "file.open" | "file.new" => {}
@@ -1617,6 +1728,8 @@ impl Host {
             }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
+            "view.stats" => self.view_stats(p),
+            "view.loading" => self.view_loading(p),
             "view.streaming" => self.view_streaming(p),
             "net.role" | "net.kick" => {
                 let seat = p
@@ -2098,6 +2211,7 @@ impl Host {
             ui: None,
             menu: None,
             // Nothing of the interface is drawn here.
+            loading: None,
             look: None,
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -2439,6 +2553,11 @@ impl Host {
         let mut map = None;
         #[cfg(target_arch = "wasm32")]
         let map = None;
+        // The world the picture shows: while a world plays, the running world; while nothing
+        // plays, the document with every door that stands open where its panel stands, as the
+        // running world will show it at its first tick (`Session::picture_world`). The camera
+        // and the scene are taken from it, so they cannot disagree.
+        let shown = self.session.picture_world();
         let camera = match (p.get("camera"), p.get("follow")) {
             (Some(_), Some(_)) => {
                 return Err(
@@ -2473,7 +2592,7 @@ impl Host {
                     WorldCamera::read(camera).map_err(|why| format!("`camera`: {why}"))?,
                 )?
             }
-            (Some(camera), None) => camera_request(camera, self.session.current_world())?,
+            (Some(camera), None) => camera_request(camera, &shown)?,
             #[cfg(not(target_arch = "wasm32"))]
             (None, Some(follow)) if follow.get("map").is_some() => {
                 map = Some(crate::map::request(
@@ -2491,8 +2610,7 @@ impl Host {
                 );
             }
             (None, Some(follow)) => {
-                let (camera, raised, focused) =
-                    follow_camera(follow, self.session.current_world())?;
+                let (camera, raised, focused) = follow_camera(follow, &shown)?;
                 held_view = raised;
                 focus = focused;
                 let mut camera = camera;
@@ -2675,10 +2793,17 @@ impl Host {
                         "`hud` and `ui` are each drawn over the picture: one of them".into(),
                     );
                 }
+                // A menu in a state of its own (2026-12-22): a row selected, under the
+                // pointer, held, busy, a confirm open, an outcome or a notice, for a preview.
+                let preview = crate::menu::Preview::read(p.get("menu_state"))?;
                 let view = self
-                    .menu_view_of(id, named_screen)
+                    .menu_view_preview(id, named_screen, &preview)
                     .map_err(menu_picture_error)?;
-                Some(crate::host::MenuRequest { view })
+                Some(crate::host::MenuRequest {
+                    view,
+                    pressed: preview.pressed.clone(),
+                    notice: preview.notice.is_some(),
+                })
             }
             _ => {
                 if named_screen.is_some() {
@@ -2773,10 +2898,30 @@ impl Host {
                 "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
             })
         });
-        let look = (hud.is_some() || ui.is_some() || menu.is_some()).then(|| crate::host::UiLook {
-            settings: self.session().settings().clone(),
-            texts: std::sync::Arc::new(self.session().catalog_texts()),
-        });
+        // A loading screen in the picture's place (`docs/design/hud.md`, *Loading screens*).
+        let loading = match p.get("loading").filter(|v| !v.is_null()) {
+            Some(value) => {
+                if hud.is_some() || ui.is_some() || menu.is_some() {
+                    return Err(
+                        "`loading` draws a loading screen in the picture's place: not with \
+                         `hud` or `ui`"
+                            .into(),
+                    );
+                }
+                Some(crate::loading::request(&self.session, value)?)
+            }
+            None => None,
+        };
+        let loading_info = loading
+            .as_ref()
+            .map(|l| crate::loading::info(l, &self.session));
+        let look =
+            (hud.is_some() || ui.is_some() || menu.is_some() || loading.is_some()).then(|| {
+                crate::host::UiLook {
+                    settings: self.session().settings().clone(),
+                    texts: std::sync::Arc::new(self.session().catalog_texts()),
+                }
+            });
         let request = RenderRequest {
             width,
             height,
@@ -2818,11 +2963,12 @@ impl Host {
             // window hands them over from each step's answer.
             shots: self.live_shots(),
             // The particles of the effects: the runs playing on the simulation's clock, or a
-            // document's standing emitters warm at the clock of the picture.
+            // document's standing emitters warm at the clock of the picture, where the picture
+            // shows what carries them.
             effects: match self.session.live() {
                 Some(_) => self.session.effect_runs(),
                 None => gamecraft_engine::effects::document_effects(
-                    self.session.current_world(),
+                    &self.session.picture_world(),
                     time_s,
                 ),
             },
@@ -2831,6 +2977,7 @@ impl Host {
             hud,
             debug_shapes: self.session.debug_shapes(),
             ui,
+            loading,
             look,
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -2843,7 +2990,7 @@ impl Host {
             );
         };
         let rendered = pictures.render(
-            self.session.current_world(),
+            &self.session.picture_world(),
             self.session.current_heights(),
             self.session.view_revision(),
             &request,
@@ -2900,6 +3047,9 @@ impl Host {
         }
         if let Some(info) = ui_info {
             out.insert("ui".into(), info);
+        }
+        if let Some(info) = loading_info {
+            out.insert("loading".into(), info);
         }
         Ok(Value::Object(out))
     }
@@ -3041,6 +3191,34 @@ impl Host {
         out.insert("width".into(), json!(width));
         out.insert("height".into(), json!(height));
         Ok(Value::Object(out))
+    }
+
+    /// `view.stats`: what the window's last frames cost and did, as the window said right
+    /// before this line ran ([`Frame::stats`]) and after it forgot them for a `reset` true.
+    fn view_stats(&mut self, p: &Fields) -> Result<Value, String> {
+        let reset = p.bool("reset")?.unwrap_or(false);
+        self.frame
+            .as_mut()
+            .ok_or_else(|| {
+                "this host has no window, so there are no frames to measure".to_string()
+            })?
+            .stats(reset)
+    }
+
+    /// `view.loading`: what the window is loading, as the window said right before this line
+    /// ran ([`Frame::loading`]), after leaving a failed loading for `back` true; a host without
+    /// a window loads nothing.
+    fn view_loading(&mut self, p: &Fields) -> Result<Value, String> {
+        let back = p.bool("back")?.unwrap_or(false);
+        match self.frame.as_mut() {
+            Some(frame) => frame.loading(back),
+            None if back => Err(
+                "`back`: this host has no window, so no loading to leave; over the bridge to a \
+                 window (gamecraft-cli mcp --bridge) it is the window's"
+                    .into(),
+            ),
+            None => Ok(crate::loading::headless(&self.session)),
+        }
     }
 
     /// Whether the host's pictures stream cells: a renderer that draws a world on request
@@ -3381,6 +3559,8 @@ impl Host {
             .set_hud_catalog(gamecraft_project::hud::HudCatalog::default());
         self.session
             .set_menus(gamecraft_project::menu::Catalog::engine());
+        self.session
+            .set_loading_screens(gamecraft_project::loading::Catalog::engine());
         self.saved_revision = self.session.revision();
         Ok(json!({"name": name, "seed": seed}))
     }
@@ -3445,7 +3625,7 @@ impl Host {
         // the session. Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
-        let (pack_json, assets, pack_dir, sounds, locale, hud, menus) = match pack {
+        let (pack_json, assets, pack_dir, sounds, locale, hud, menus, loading) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
                     // The assets an export wrote beside the file stand for a pack.
@@ -3467,6 +3647,7 @@ impl Host {
                     locale,
                     hud,
                     menus,
+                    loading,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
@@ -3496,7 +3677,7 @@ impl Host {
                         "profiles": hud.profiles.iter().map(|e| e.profile.id.as_str()).collect::<Vec<_>>(),
                         "default": hud.default,
                     },
-                    "menus": menus.menus.iter().filter(|e| e.pack.is_some()).map(|e| e.menu.id.as_str()).collect::<Vec<_>>(),
+                    "menus": menus.menus.iter().filter(|e| e.pack.is_some() && e.menu.defines.is_none()).map(|e| e.menu.id.as_str()).collect::<Vec<_>>(),
                     "sounds": if sounds.is_empty() { Value::Null } else { sounds.info() },
                 });
                 if !warnings.is_empty()
@@ -3504,7 +3685,33 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                (described, catalog, Some(dir), sounds, locale, hud, menus)
+                // What is wrong with the pack's menu files: another menu is shown instead, or
+                // a colour for an image it lacks.
+                let menus = self
+                    .with_commands_checked(menus)
+                    .with_assets(catalog.keys().cloned().collect());
+                if !menus.problems.is_empty()
+                    && let Some(object) = described.as_object_mut()
+                {
+                    object.insert("menu_problems".into(), json!(menus.problems));
+                }
+                // The style files of the menus folder, when there are any (design/ui.md).
+                let styles = menus.style_ids();
+                if !styles.is_empty()
+                    && let Some(object) = described.as_object_mut()
+                {
+                    object.insert("menu_styles".into(), json!(styles));
+                }
+                (
+                    described,
+                    catalog,
+                    Some(dir),
+                    sounds,
+                    locale,
+                    hud,
+                    menus,
+                    loading,
+                )
             }
             None => (
                 Value::Null,
@@ -3514,6 +3721,7 @@ impl Host {
                 Vec::new(),
                 gamecraft_project::hud::HudCatalog::default(),
                 gamecraft_project::menu::Catalog::engine(),
+                gamecraft_project::loading::Catalog::engine(),
             ),
         };
         // The ground: a world file never keeps the samples of its heightmap. The tiles an
@@ -3543,6 +3751,7 @@ impl Host {
         // of the pack the file found, as a project's; a file without a pack has the engine's.
         self.session.set_hud_catalog(hud);
         self.session.set_menus(menus);
+        self.session.set_loading_screens(loading);
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);
         self.provided.clear();

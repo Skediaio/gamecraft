@@ -75,6 +75,16 @@
     "sb.take": "Neem deze klus",
     "sb.title": "Spoilbank",
     "sb.to_jobs": "Klussenbord",
-    "sb.to_shop": "Winkel"
+    "sb.to_shop": "Winkel",
+    "sb.confirm_buy": "De Dumper HD kopen? De prijs gaat van je kas af.",
+    "sb.confirm_load": "Deze site laden? Wat je sinds je laatste bewaring deed, gaat verloren.",
+    "sb.confirm_new_site": "Een nieuwe site van bij het begin? Wat je sinds je laatste bewaring deed, gaat verloren.",
+    "sb.confirm_quit": "Spoilbank verlaten? Wat je sinds je laatste bewaring deed, gaat verloren.",
+    "sb.confirm_quit_job": "Deze klus terug op het bord zetten?",
+    "sb.keep": "Verder werken",
+    "sb.loaded": "Site geladen",
+    "sb.saved_in_slot": "Opgeslagen in sleuf {n}",
+    "sb.yes_new": "Nieuwe site",
+    "sb.yes_quit": "Verlaten"
   }
 }

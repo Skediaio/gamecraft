@@ -60,9 +60,10 @@ pub(crate) fn seats_param_doc() -> String {
          `position`'s height, ahead as far as the legs fold. Left out: today's seated pose. \
          `mount` is the ring mount the one seated here \
          serves, a gunner's (design/physics.md, *A ring mount*): {{ring, cradle, trunnion, \
-         muzzle, launcher, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}}, the \
-         nodes of the model that turn, where the cradle's axis and the muzzle are in the \
-         entity's own frame, a `launcher` block, the ring's sector and the cradle's limits in \
+         muzzle, launcher, ring_axis?, traverse?, elevation?, traverse_deg_s?, \
+         elevation_deg_s?}}, the nodes of the model that turn, where the cradle's pivot, the \
+         muzzle and the ring's axis (left out: through the trunnion) are in the entity's own \
+         frame, a `launcher` block, the ring's sector and the cradle's limits in \
          degrees, and their rates in degrees per second (30 and 20). `controls` (since \
          2026-12-20; an array of at most {SEAT_CONTROLS_MAX} {{actuator, axis}}) is what the one \
          seated here drives of the vehicle's actuators (design/physics.md, *Actuators*): \

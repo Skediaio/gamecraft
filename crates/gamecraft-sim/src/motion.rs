@@ -97,6 +97,12 @@ pub(crate) struct Stepped {
     /// The character jumped this tick: its feet left the ground by a press of `jump`
     /// (not by an edge, a vault or a climb), the one tick the jump begins.
     pub(crate) jumped: bool,
+    /// The horizontal velocity (x, z) the character set out at: what its input asks for, as
+    /// the posture it reached this tick, its load and the water it stands in leave it, before
+    /// the flow of the water carries it along and before anything holds it back
+    /// ([`crate::held_back`] measures the progress of a character that does not walk the
+    /// mesh against it). Zero for one that asks nothing, on a vault and on a ladder.
+    pub(crate) wanted: [f64; 2],
 }
 
 /// Where a character's body is while its posture moves this tick, for the look that keeps
@@ -1210,6 +1216,7 @@ impl Surroundings<'_> {
                 landing_mps: None,
                 push: None,
                 jumped: false,
+                wanted: [0.0, 0.0],
             };
         }
         // A climb in progress ([`crate::climb`]): the body goes up the line to the landing,
@@ -1228,6 +1235,7 @@ impl Surroundings<'_> {
                 landing_mps: None,
                 push: None,
                 jumped: false,
+                wanted: [0.0, 0.0],
             };
         }
         // The water a wading character stands in slows it; a swimmer's speed is its own.
@@ -1236,6 +1244,10 @@ impl Surroundings<'_> {
         } else {
             self.wading(x0, z0, y0, vx, vz)
         };
+        // What the character set out at this tick ([`Stepped::wanted`]): before the flow of
+        // the water carries it along, so that a body that only stands in a stream set out to
+        // do nothing. (Not `wanted`: further down that is the place it wants to step to.)
+        let set_out = [vx, vz];
         // The flow carries it: a swimmer by the whole of it, a wader by a share of it that
         // grows with the depth at its feet. What it asks of its legs is slowed by the water
         // first, as before; the push comes on top of that, and is part of its step: deep water
@@ -1447,6 +1459,7 @@ impl Surroundings<'_> {
                 landing_mps,
                 push,
                 jumped,
+                wanted: set_out,
             }
         } else {
             // Never write a non-finite number: stay, at rest.
@@ -1458,6 +1471,7 @@ impl Surroundings<'_> {
                 landing_mps: None,
                 push: None,
                 jumped: false,
+                wanted: [0.0, 0.0],
             }
         }
     }

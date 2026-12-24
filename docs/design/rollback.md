@@ -88,9 +88,11 @@ not written into the running simulation at once but kept for tick *t + 1 + d*, a
 A tick's own record is therefore what the player held *d + 1* ticks ago; the player who
 changes nothing holds the same record (the simulation's own rule), and the presses a tick
 consumes (a vault, a fire mode) are consumed on every peer alike, since every peer steps the
-same record. The delay is a setting of the session ([`RollbackSettings::input_delay_ticks`],
-0 to [`MAX_INPUT_DELAY_TICKS`]) and must be the same on every peer: the handshake carries it
-*(planned)*.
+same record. The record kept is the one the simulation will store, and a look the host does
+not give, for a character that keeps no record, is the character's facing when the tick steps,
+on every peer alike (*As built: a record is what the host gave*). The delay is a setting of
+the session ([`RollbackSettings::input_delay_ticks`], 0 to [`MAX_INPUT_DELAY_TICKS`]) and must
+be the same on every peer: the handshake carries it *(planned)*.
 
 **The prediction barrier.** Before a tick steps, every peer must be joined and its inputs
 must be known to within [`ROLLBACK_WINDOW_TICKS`] (8: 133 ms at sixty ticks a second, GGPO's
@@ -206,9 +208,9 @@ server's session, a client's and a peer's.
 | `net.send {}` | Takes the packets made since the last call, one per peer per frame, each `{seat, packet}`. |
 | `net.receive {seat, packet}` | Hands in a packet that came from `seat`; read before the next step. |
 | `net.leave` | Ends the session here: the links go, and the world goes on playing here alone from where it stands. A peer that is not told of the leave (`net.peer.left`) waits for this one's inputs within the window, then refuses to step, naming it. |
-| `net.state`, `net.profile` | What the peer knows: its seat, the tick, the confirmed tick, each peer's known tick, the ticks stepped on prediction, the rollbacks and the ticks stepped again, the hash checks, the last desync, and the packets sent, received, stale and bad. |
-| `sim.input` | Unchanged in shape. The record is kept for tick *t + 1 + d*, answered as kept, and sent as a change only when it differs from what the tick would have anyway. Refused for a character another peer plays or nobody does (it would desync); `treat` is refused in the session, and the input of a vehicle on its own. |
-| `sim.step` | One tick a frame (`ticks: 1`; `ticks: 0` pumps without stepping; `seconds` and more ticks are refused). Refused, naming the peer and the ticks, while a peer is not joined or is beyond the window. |
+| `net.state`, `net.profile` | What the peer knows: its seat, the tick, the confirmed tick, each peer's known tick, the ticks stepped on prediction, the rollbacks and the ticks stepped again, the hash checks, the last desync, the rollback a late record waits for (`asked`), the first record beyond the window and how many came, and the packets sent, received, stale and bad. |
+| `sim.input` | Unchanged in shape. The record is kept for tick *t + 1 + d*, answered as kept, and sent as a change only when it differs from what the tick would have anyway; both as the simulation stores them, so a record given again while it is held is no change (*As built: a record is what the host gave*). Refused for a character another peer plays or nobody does (it would desync); `treat` is refused in the session, and the input of a vehicle on its own. |
+| `sim.step` | One tick a frame (`ticks: 1`; `ticks: 0` pumps without stepping; `seconds` and more ticks are refused). Refused, naming the peer and the ticks, while a peer is not joined or is beyond the window; the packets of that frame are read all the same, and the rollback a late record of them asked for runs before the next tick that steps (`ticks: 0` runs it too). |
 | `sim.state` | Gains `rollback` in the session: the same readings as `net.state`'s, from the simulation itself. |
 | `sim.stop`, `sim.save` | As ever: stopping ends the session; a save is of this peer's world and resumes alone. |
 | `sim.load`, `sim.start` | Refused in a session: `net.leave` first. `sim.stop` ends the session. |
@@ -225,6 +227,9 @@ Everything above is JSON, in `sim.state` under `rollback` and in `net.state` of 
  waiting_for: [seats],                          // empty while the session steps
  predicted_ticks, rollbacks, resimulated_ticks, late_inputs,
  last_rollback: null | {to_tick, ticks},
+ asked: null | {tick, peer},                   // a late record's rollback, waiting for the step that runs
+ beyond_window: null | {tick, peer, at_tick},  // the first record the window was passed for
+ records_beyond_window,
  hash_checks, hash_matched, hash_unverified,
  desync: null | {tick, peer, mine, theirs},
  packets_sent, packets_received, bytes_sent, bytes_received, bad_packets, stale_packets}
@@ -234,7 +239,10 @@ Everything above is JSON, in `sim.state` under `rollback` and in `net.state` of 
 `rollbacks` the frames that rolled back, and `resimulated_ticks` the ticks stepped again after
 one (the work, counted: rule 18); `late_inputs` the changes that came for a tick already
 stepped; `waiting_for` the peers a step waits for; `desync` the first difference found, with
-both hashes as 16 hex digits.
+both hashes as 16 hex digits; `asked` the rollback a late record asked for that waits for the
+step that runs it; `beyond_window` the first record that came the window or more past its tick
+and was not what the tick stepped with, and `records_beyond_window` how many came (2026-12-22).
+`warning` says a desync first, then a record beyond the window, then what it said before.
 
 ## Oracles
 
@@ -244,13 +252,21 @@ All headless, all a pure function of the seeds (so they are pinned), native and 
 |---|---|
 | two peers over a loopback of 0 ms, and over one of 120 ms (7 ticks) with a tick of jitter and 5 % loss, run one input script and end on the state hash one session reaches running every input locally, three seeds each | `gamecraft-net` `tests/rollback.rs` |
 | a peer's packets held back for five frames: its records come late, the other rolls back (counted) and ends on the same hash | `gamecraft-automation` `tests/it/peers.rs` (two hosts, the packets relayed by the host commands), `gamecraft-wasmcheck` `rollback-seesaw` |
+| a rule of the world that sculpts the ground inside a tick: both peers raise it alike at that tick, step the ticks after it again when an input comes late, and end on the hash of one session alone replaying the log, over 0 ms, 60 ms with loss and 120 ms, three seeds each, 330 ticks; a game master's `terrain.sculpt` is refused by the gate | `gamecraft-net` `tests/rollback_sculpt.rs` |
 | a packet that lies about the hash of a confirmed tick: a desync at that tick, naming the peer and both hashes, kept over the frames that follow | `gamecraft-net` `tests/rollback.rs` |
 | a peer beyond the window: the step is refused, naming the peer and both ticks; `waiting_for` says it; a peer that left is not waited for | `gamecraft-net` `tests/rollback.rs` |
+| a record sampled again comes in the frame the barrier holds: the step is refused and the rollback is kept for the next step, which rolls back to the record's tick before it steps; the world is the one of the second sample, not of the first | `gamecraft-engine` `rollback` unit (2026-12-22) |
+| a peer that samples nothing and falls behind gives no empty record for a tick it called final: neither peer calls the session parted, and both end on one hash | `gamecraft-engine` `rollback` unit (2026-12-22) |
+| a record that comes the window or more past its tick, another one than the tick stepped with: `beyond_window` keeps the first, `records_beyond_window` counts, `warning` says it at once and the tick is never stepped again; the same record is nothing; a host is told once | `gamecraft-engine` `rollback` unit, `gamecraft-net` `rollback` unit (2026-12-22) |
+| two peers over a loopback of 120 ms (7 ticks) with a tick of jitter and 5 % loss, and over 200 ms (12 ticks) with 10 % loss, 330 ticks, seeds 1 to 8: both end on the hash of a session alone replaying one peer's log, and neither desyncs (seed 1 of the first parted at tick 300 until 2026-12-22) | `gamecraft-net` `tests/rollback.rs` |
 | bytes that are not a packet (empty, not JSON, a field too many, an acknowledgement of nothing, a record of a character the sender does not play, a tick far ahead, too long): counted `bad_packets`, never a panic, and the run goes on to the same hash | `gamecraft-net` `tests/rollback.rs`, unit |
 | frames that arrive twice or out of order: stale, not bad, and the same hash | `gamecraft-net` `tests/rollback.rs` |
 | a frame of unchanged input is a packet of 80 bytes as JSON (479 with a record) | `gamecraft-net` `tests/rollback.rs` |
 | a see-saw on a hinge, a ball dropped on it, two peers over a link of three frames with five frames of packets dropped: both peers and one session end on one hash, and the checkpoints are compared natively and as wasm | `gamecraft-wasmcheck` `rollback-seesaw` |
 | a page (the window's own frame loop, and the page itself in headless Chromium) and a native peer over a real relay with delay, jitter, loss and duplicates play the seesaw to its pinned hash, each confirmed through 180; a page that joins late replays to the head's hash and ends on the native peer's; a page of another world or of a taken seat is refused and shows why | `gamecraft` `tests/relay_page.rs`, `apps/gamecraft/browser-smoke/relay-smoke.mjs` (2026-12-19) |
+| one peer drives the excavator of `tool-dig` from its seat, through the `actions` of its record, and digs while another watches: over a loopback of 0 ms and of 120 ms with a tick of jitter and 5 % loss, three seeds each, and three peers over sockets and a relay with a late joiner that replays 839 ticks through the cut, all end on one hash, the hash of a session alone replaying the log of what they stepped; the state hash covers the tool's load and every sample of the soil layer (`hash_tools`) | `gamecraft-net` `tests/rollback_dig.rs`, `tests/relay_dig.rs` (2026-12-21; `design/networking.md`, *As built: moved ground and tools*) |
+| the dig over a link of no latency is the script on one session: the driver's peer keeps the script's twelve records, each at its tick, the watcher's peer none, and both end on the hash of a session alone given the script at the ticks it is for | `gamecraft-net` `tests/rollback_dig.rs` (2026-12-21; *As built: a record is what the host gave*) |
+| a record given again each frame is one record on the wire, as the simulation stores it; a look the host did not give is the facing of the tick the record steps, on both peers | `gamecraft-engine` `rollback` unit (2026-12-21) |
 | the frame loop's rules: the delay (a record steps its tick as one session steps it), the prediction, the late input, the window, the ring, the refusals, the seats and the settings, the corrupted peer | `gamecraft-engine` `rollback` unit (12) |
 | a packet round-trips as JSON; bytes that are not one are refused, never a panic | `gamecraft-net` `rollback` unit |
 
@@ -382,8 +398,8 @@ replayed) and at most 1200 past that for a peer that acknowledged nothing;
    with, read from the snapshot before it) rolls back to it: the snapshot of the tick before is
    put back (`Sim::clone`, the physics solver and the pending variable changes with it, so the
    `var` triggers rerun identically), the real record written, and the ticks to the present
-   stepped again with the notes off. One frame rolls back at most once, and a late record more
-   than the window behind is refused, naming the peer, the tick and the window.
+   stepped again with the notes off. One frame rolls back at most once. A late record more
+   than the window behind is not refused: it is *beyond the window* (below).
 4. The tick steps with the records of the three sources: the own ones sampled *d + 1* frames
    ago, the peers' that came, and nothing for the rest (the prediction).
 5. The confirmed tick is settled, and the packets go out **before** the tick of the next frame
@@ -418,6 +434,35 @@ packet's fills a gap only). When a peer joins late the others' confirmed tick is
 from the joiner's head, and no hash they were told of a tick above it stands: it was confirmed
 without the joiner's records.
 
+**A rollback that is asked for runs before the next tick** (2026-12-22, *fix/rollback-window*).
+A late record that differs from what its tick stepped with does not roll back at once: it
+*asks* for a rollback (`asked: {tick, peer}`, the earliest tick asked for), and the ask stands
+until the rollback runs. The inbox is read before the barrier (`before_step`), so a record that
+comes in a frame the barrier refuses (a peer waits at the window or by the pace: rule 2) is
+read all the same, and its ask is kept for the step that runs next. A frame of no tick
+(`sim.step {ticks: 0}`) runs a waiting ask too. Until 2026-12-22 the refusal dropped the ask
+with its error, and nothing asked again: the packets that follow repeat the record, which is
+then no longer new. So a lost record that came back while this peer waited at the window was
+never stepped with, and the peers parted at that tick, silently (two peers over 120 ms with
+5 % loss, 330 ticks, seed 1: tick 300). While an ask waits, no tick from its own on is
+confirmed, hashed, told or compared (the rollback is about to change them: `settle`).
+
+**A record beyond the window is said at once.** A record that comes for a tick the window or
+more past (`at_tick - tick >= ROLLBACK_WINDOW_TICKS`) and is not what the tick stepped with
+cannot be stepped again: the ring no longer resimulates from that tick. The tick stays as this
+peer stepped it and the other stepped another record, so the peers part at it. It is kept
+(the sender is acknowledged for it), counted (`records_beyond_window`), the first one is kept
+(`beyond_window: {tick, peer, at_tick}`), it is the first thing `warning` says, and a host is
+told of it once (`PeerEvent::BeyondWindow`). The hash of the tick says so again once it is
+confirmed (`desync`). The barrier keeps every *new* record within the window on a link a
+session steps on (a record is new only for a tick beyond the tick the sender stepped to, and
+the sender's `final_tick` holds this peer the window past that tick), so a record beyond it
+means a peer that is not the same build, or a bug. A record beyond the window that is what the
+tick stepped with (a repeat, or the record of the tick before: `stepped_with`) is nothing.
+
+**A desync is said at once too.** `desync` is the first thing `warning` says (it was a field
+only), and a host is told of it once (`PeerEvent::Desync`).
+
 **A record that is what the tick would have anyway is no change** (`queue_input` compares it
 with the base the handler patched): a player who holds a control sends nothing new, and a
 packet of a frame without a change is 80 bytes as JSON, one with a record 479 (one character).
@@ -435,7 +480,9 @@ peer 87 rollbacks and 479 ticks stepped again, 114 late records (every one of th
 116 hashes checked and all matched; the second 30, 165, 33 and 112. Two hosts relaying their
 packets over three frames with five frames of one's packets dropped (`gamecraft-automation`):
 more than 80 rollbacks and 100 late records on the first, rollbacks on the second too, and the
-hash of one session. The wasm scenario `rollback-seesaw`: 153 rollbacks and 310 ticks stepped
+hash of one session. The same loopback of 120 ms, 330 ticks, seed 1 (`long_runs`, 2026-12-22):
+228 rollbacks on the first peer and 82 on the second, one hash; 200 ms with 10 % loss, seed 1:
+139 and 48 in 531 frames, one hash. The wasm scenario `rollback-seesaw`: 153 rollbacks and 310 ticks stepped
 again on peer `a`, 28 on peer `b`, the plank 8 degrees off level at the end, and one hash for
 both peers and the one session at tick 180 (`138825fe3854d3c8`), its checkpoints pinned
 natively and compared as wasm by `cargo xtask wasm-hash`.
@@ -702,6 +749,12 @@ never let go: it never stands more than the pace behind the present. `gamecraft-
 the window and the page pace themselves as the engine says. `pace: 0` steps on regardless, as
 before this day.
 
+*What was really played.* `gamecraft-cli join --log FILE` writes the records of the confirmed
+ticks, every peer's (`Rollback::log_since`), the empty ones of a peer that fell behind included.
+A session alone that steps them ends on the peers' hash, whatever the machines did; the hash of
+the peers' scripts is only owed when no peer has `ungiven_ticks`. The relay tests ask both
+(`apps/gamecraft-cli/tests/common/peers.rs`).
+
 *Where a peer stands* is not what its last packet says, literally: a packet takes the link's
 delay to come, and over a link of 120 ms two peers that keep up each stood seven ticks behind
 the other by their packets, and paced at two they would have waited for each other for good.
@@ -812,6 +865,14 @@ An empty record is given for what the tick would step on otherwise, the newest r
 a tick up to it, not for what the simulation stores before the catch-up: a peer that was
 refused two ticks in a row still walked on the second.
 
+**No empty record goes for a tick already called final (2026-12-22).** A host whose player
+changes nothing samples nothing (a script gives a record only where it changes), and its packets
+vouch for its tick and the input delay all the same. When such a peer fell behind, its first
+empty records went for ticks it had vouched for: the other had confirmed, hashed and told them,
+rolled them back, and the peer that was behind read the first hash as a desync of a session that
+was whole and ended on one hash. A peer now keeps the newest tick its packets called final and
+gives its empty records from the tick after it.
+
 **Proof.** In `gamecraft-engine`'s `rollback` tests: a slow peer beside a fast one gives every
 record and both end on the hash of one session given them (`ungiven_ticks` 0); a late joiner
 and a peer whose script idles fall behind, give the empty record and are counted, and the
@@ -830,3 +891,57 @@ hash of one session given the records they stepped. In
 and says so in `net.state` and in the line the window tells, the native peer rolls the repeats
 back, and the page's character ends elsewhere than the reference; the seesaw still ends on
 `138825fe3854d3c8` at tick 180.
+
+## As built: a record is what the host gave (2026-12-21)
+
+The dig over the peer mode, built the day before, put 169 records on the wire for a script of
+twelve, and its two peers ended on another hash than the one session that plays the script
+(`a890144efa8ce730` against `ca412cfb468086d3`). The dig was the same to the bit (1.294 m³ cut
+on both); what differed was the record the simulation stored, and it was not what the host
+gave. A host samples each own character's record with every `sim.input` it sends (a window
+sends the whole record every frame; the dig's host sends the held actions every frame), and
+the engine made two things of it that the host never gave.
+
+**Kept as given, stored as tidied.** `sim.input` kept the record as the host gave it, and
+decided that it was a change by comparing it with the record kept for a tick to come or
+stored in the simulation. The simulation stores a record within its ranges
+(`Sim::tidied_input`): an action whose value is 0 is off, a yaw beyond 360 is wrapped, a pair
+beyond the unit disc is scaled, a pitch or a head's yaw is clamped. So a record with
+`{stick: 0}` given again after the tick that stored it differed from the stored one every
+time: a new record every `1 + d` ticks for as long as the host held it, each sent and stepped
+on every peer (to the same end: no determinism bug). The same difference made a record that
+came for a tick already stepped with it look like a late one that differed, and ask for a
+rollback that changed nothing. A peer now keeps the record as the simulation will store it:
+given again, it is what the tick would have anyway, and nothing goes out; a late record is
+compared with what its tick stepped with in the same form.
+
+**The look was sampled from the simulation.** A host that gives no look (`forward`,
+`actions`) patches the character's stored record, and a character that has none starts from
+where it stands turned: `sim.input` seeds the record with the entity's facing. On one session
+that is the facing of the frame the record is given in, the tick before its own. A peer
+samples `1 + d` ticks early, and a seat turns its occupant as the machine turns: the seated
+driver's first record carried the machine's facing of three ticks before its tick, with the
+settling of the physics in it (4.3e-7 degrees where the session alone took 6.0e-7). The state
+hash writes the stored record's `yaw_deg`, so the peers ended on another hash. A record now
+carries a flag, `look_follows`, for a look the host did not give: each peer takes the look
+from the facing in its own world when the tick steps (`stepped_in`, by `write_inputs`, in the
+first pass, in a rollback's resimulation and in a late join's replay alike), which is the same
+on every peer, since every peer steps a tick from the same world, and is the one the session
+alone stores. A record that patches a kept record inherits the flag; `yaw_deg`, `face` or
+`face_entity` given clears it; the empty record keeps it. The answer of `sim.input` shows such
+a look as the facing of now. The packet says the flag only when it is on, and a record of an
+older build reads with it off.
+
+**What does not change.** What the simulation does with a record (`set_input` stores what it
+stored and refuses what it refused, through the same tidying); the prediction, the rollback,
+the late join (the log holds the records as their ticks stepped them); the hashes of every
+scenario without a seated character: a character nobody moved faces where the document put
+it, so the look of its first record is the same at any tick.
+
+**Proof.** In `gamecraft-engine`'s `rollback` tests: a record given again each frame, with a
+yaw of 370 and an action of 0, is one record on the wire, with the yaw wrapped and the action
+off; a look the host did not give is the facing of the tick the record steps, on both peers,
+when a command nested in a tick turns the character between the sampling and the tick, and
+both end on the hash of one session that gives the record at its tick. In `gamecraft-net`,
+over a link of no latency, the dig keeps the script's twelve records on both peers' logs, each
+at its tick, the watcher's peer none, and both end on the hash of `digger::alone`.

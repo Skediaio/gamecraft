@@ -1,11 +1,14 @@
 //! The start of a simulation and the tick of the window's loop on a town of about 300 000
 //! entities: what each costs, and where the time goes.
 //!
-//! [`a_tick_does_not_walk_the_world`], [`gm_overview_does_not_walk_the_world`] and
-//! [`a_world_command_on_a_running_world_costs_what_it_changed`] are the work oracles (AGENTS.md
-//! rule 18), on a small town: they run with every test. The first two count walks of the world
+//! [`a_tick_does_not_walk_the_world`], [`gm_overview_does_not_walk_the_world`],
+//! [`gm_sight_does_not_walk_the_world`], [`a_tick_copies_none_of_what_the_simulation_derives`]
+//! and [`a_world_command_on_a_running_world_costs_what_it_changed`] are the work oracles (AGENTS.md
+//! rule 18), on a small town: they run with every test. The first three count walks of the world
 //! with `gamecraft_world::entity_walks()` (a walk per tick cost 27 ms of each tick on the big
-//! town); the third counts the entities a take-over and a check look at, and the pieces of the
+//! town), the fourth the copies of the simulation and what they copied
+//! (`gamecraft_sim::sim_copies`, `gamecraft_sim::copied_elements`), and the last counts the
+//! entities a take-over and a check look at, and the pieces of the
 //! static hash's text written again. [`timings_on_three_hundred_thousand_entities`] prints what
 //! the big town costs, part by part; the numbers are for the report and asserted nowhere (a
 //! shared build server's clock is not stable), so it is ignored, and they mean something in a
@@ -35,7 +38,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 /// The side of the town, metres.
-const SIZE_M: f64 = 8192.0;
+pub const SIZE_M: f64 = 8192.0;
 /// Characters that run east while the town is stepped.
 const WALKERS: usize = 8;
 /// Where the walkers start, in a row along x.
@@ -293,6 +296,70 @@ fn a_tick_does_not_walk_the_world() {
     assert_eq!(s.run("sim.state", &json!({})).unwrap()["tick"], json!(60));
 }
 
+/// The work oracle for the copies (`gamecraft_sim::sim_copies`,
+/// `gamecraft_sim::copied_elements`): the lists a simulation derives from the town are shared
+/// by its copies, so no copy of it copies an element of them. A copy is kept while a request
+/// runs inside a transaction, as the automation host runs every request of the JSON-lines
+/// protocol and of MCP (the CLI, `serve`, `mcp`): one a request. Through `Session::run`
+/// itself, as the window's loop steps, a tick keeps no copy at all; a peer of the rollback
+/// mode keeps two a tick (`rollback.rs`, counted in the tests of `gamecraft-net`). A copy
+/// that copied the lists copied every thing, every solid and every member of the index.
+#[test]
+fn a_tick_copies_none_of_what_the_simulation_derives() {
+    let (world, walkers) = town(3_000, 1_000, 50);
+    let entities = world.entity_count();
+    let mut s = Session::new(world);
+    s.run("sim.start", &json!({})).unwrap();
+    run(&mut s, &walkers);
+    let tick = s.run("sim.state", &json!({})).unwrap()["tick"]
+        .as_u64()
+        .unwrap();
+    let (copies, copied) = (
+        gamecraft_sim::sim_copies(),
+        gamecraft_sim::copied_elements(),
+    );
+    for _ in 0..60 {
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    }
+    assert_eq!(
+        gamecraft_sim::sim_copies() - copies,
+        0,
+        "a tick stepped through Session::run keeps no copy of the simulation"
+    );
+    assert_eq!(
+        gamecraft_sim::copied_elements() - copied,
+        0,
+        "60 ticks through Session::run on a town of {entities} entities copied an element of \
+         what the simulation derives from it"
+    );
+
+    // As the automation host runs a request: inside a transaction, which keeps a copy of the
+    // simulation from the start of the request to its end (`Session::transaction`).
+    let (copies, copied) = (
+        gamecraft_sim::sim_copies(),
+        gamecraft_sim::copied_elements(),
+    );
+    for _ in 0..60 {
+        s.transaction(|s| s.run("sim.step", &json!({"ticks": 1})))
+            .unwrap();
+    }
+    let made = gamecraft_sim::sim_copies() - copies;
+    let elements = gamecraft_sim::copied_elements() - copied;
+    assert_eq!(
+        made, 60,
+        "a request inside a transaction keeps one copy: the transaction's"
+    );
+    assert_eq!(
+        elements, 0,
+        "60 requests inside a transaction on a town of {entities} entities copied {elements} \
+         elements of what the simulation derives from it"
+    );
+    assert_eq!(
+        s.run("sim.state", &json!({})).unwrap()["tick"].as_u64(),
+        Some(tick + 120)
+    );
+}
+
 /// The work oracle for the game master: `gm.overview` while playing takes the characters
 /// from the simulation's bodies (who they are, their teams, and who each of them sees), so it
 /// walks the world never. An overview that searched the world for them walked it eleven
@@ -349,6 +416,69 @@ fn gm_overview_does_not_walk_the_world() {
     assert_eq!(characters[WALKERS]["id"], json!(mate));
     // The mate faces north and has the runner at its west: out of its view.
     assert_eq!(characters[WALKERS]["sees"], json!([]), "{overview}");
+}
+
+/// The work oracle for the game master's sight: `gm.sight` while playing takes the characters
+/// from the simulation's bodies, as the overview does, and the things it lists (the shapes,
+/// zones, interactables and lights) from a list of the simulation, so it walks the world never.
+/// A sight that searched the running world for its things walked it once per question.
+#[test]
+fn gm_sight_does_not_walk_the_world() {
+    let (world, walkers) = town(50, 10, 2);
+    let mut s = Session::new(world);
+    s.run("sim.start", &json!({})).unwrap();
+    run(&mut s, &walkers);
+    s.run("sim.step", &json!({"ticks": 10})).unwrap();
+    // The first runner runs east: its two gates are things it sees, by their kind; the switch
+    // it has passed is behind it, and the other runners are 700 m away, out of sight.
+    let before = gamecraft_world::entity_walks();
+    let sight = s.run("gm.sight", &json!({"from": walkers[0].0})).unwrap();
+    let walked = gamecraft_world::entity_walks() - before;
+    assert_eq!(
+        walked, 0,
+        "gm.sight while playing walked the world {walked} times"
+    );
+    assert_eq!(sight["from"], json!(walkers[0].0), "{sight}");
+    assert_eq!(sight["facing_deg"], json!(270.0), "{sight}");
+    let kind = |name: &str| {
+        sight["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .map(|e| e["kind"].clone())
+    };
+    assert_eq!(kind("Gate 0 at 4"), Some(json!("zone")), "{sight}");
+    assert_eq!(kind("Gate 0 at 14"), Some(json!("zone")), "{sight}");
+    assert_eq!(kind("Switch 0"), None, "{sight}");
+    assert_eq!(sight["characters"], json!([]), "{sight}");
+    // A character 3 m ahead of the runner is seen by it: from the bodies, and still no walk.
+    let at = sight["eye"].as_array().unwrap().clone();
+    let mate = s
+        .run(
+            "entity.add",
+            &json!({
+                "name": "Mate",
+                "position": [at[0].as_f64().unwrap() + 3.0, 0.0, at[2]],
+                "components": [{"type": "character"}],
+            }),
+        )
+        .unwrap();
+    let mate = mate["id"].as_u64().unwrap();
+    let before = gamecraft_world::entity_walks();
+    let sight = s.run("gm.sight", &json!({"from": walkers[0].0})).unwrap();
+    let walked = gamecraft_world::entity_walks() - before;
+    assert_eq!(
+        walked, 0,
+        "gm.sight with a character ahead walked the world {walked} times"
+    );
+    let seen: Vec<u64> = sight["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seen, vec![mate], "{sight}");
 }
 
 /// The work oracle for the game master: a World command on a running world is taken over for
@@ -620,4 +750,255 @@ fn timings_on_three_hundred_thousand_entities() {
         "state_hash: {:.3} ms per call",
         ms(t.elapsed()) / hashes as f64
     );
+}
+
+/// Characters that walk in the bench of the stages: the town's runners and as many more as
+/// make twenty.
+const BENCH_WALKERS: usize = 20;
+/// Vehicles that drive in the bench of the stages.
+const BENCH_VEHICLES: usize = 4;
+
+/// The town with what the bench of the stages moves: characters more, beside the town's
+/// runners in their row, until there are [`BENCH_WALKERS`], and, with `vehicles`,
+/// [`BENCH_VEHICLES`] cars on their wheels beside the row (the town itself has no body
+/// that moves). The walkers and the cars, in id order.
+fn bench_town(
+    boxes: usize,
+    lots: usize,
+    roads: usize,
+    vehicles: bool,
+) -> (Session, Vec<EntityId>, Vec<EntityId>) {
+    let (mut world, mut walkers) = town(boxes, lots, roads);
+    let mut more = 0;
+    while walkers.len() < BENCH_WALKERS {
+        // In the gaps of 700 m between the runners, 50 m apart: the row is kept clear.
+        let x = -2800.0 + 50.0 * more as f64;
+        more += 1;
+        walkers.push(
+            world
+                .add_entity(EntityDraft {
+                    name: format!("Walker {more}"),
+                    position: [x, 0.0, WALKERS_Z - 10.0],
+                    components: vec![Component::Character(Character::default())],
+                    ..EntityDraft::default()
+                })
+                .unwrap(),
+        );
+    }
+    let mut s = Session::new(world);
+    let mut cars = Vec::new();
+    for i in 0..if vehicles { BENCH_VEHICLES } else { 0 } {
+        let car = s
+            .run(
+                "entity.add",
+                &json!({
+                    "name": format!("Car {i}"),
+                    "at": [-2000.0 + 60.0 * i as f64, WALKERS_Z + 20.0],
+                    "offset_m": 0.65,
+                    "rotation_y_deg": 90,
+                    "components": [
+                        {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+                        {"type": "body", "mass_kg": 1200},
+                        {"type": "vehicle", "engine_force_n": 4000, "drag": 40, "wheels": [
+                            {"position": [-0.8, 0.0, -1.3], "steer": true},
+                            {"position": [0.8, 0.0, -1.3], "steer": true},
+                            {"position": [-0.8, 0.0, 1.3], "drive": true},
+                            {"position": [0.8, 0.0, 1.3], "drive": true}
+                        ]}
+                    ],
+                }),
+            )
+            .unwrap();
+        cars.push(EntityId(car["id"].as_u64().unwrap()));
+    }
+    (s, walkers, cars)
+}
+
+/// The work oracle for a town with bodies that move in it: a tick with four cars driving,
+/// its `sim.step` command with the answer's state hash and the journal's, and a `sim.state`
+/// walk the bodies of the physics never (AGENTS.md rule 18). Every entity with a collider
+/// has a body there, a house's fixed one too: a hash, a settling of the poses or a look at
+/// what touches that goes through all of them to find the four that move costs the town,
+/// each tick (three walks per `sim.step` before: the settling of the poses, the answer's
+/// hash and the journal's; on the big town 4 ms of a tick stepped alone and 3.7 ms of every
+/// hash).
+#[test]
+fn a_tick_with_vehicles_does_not_walk_the_bodies() {
+    let (mut s, _walkers, cars) = bench_town(3_000, 1_000, 50, true);
+    s.run("sim.start", &json!({})).unwrap();
+    bench_inputs(&mut s, Moving::Vehicles, &[], &cars);
+    let hash_before = s.live().unwrap().state_hash();
+    let world_walks = gamecraft_world::entity_walks();
+    let before = gamecraft_sim::physics::body_walks();
+    for _ in 0..60 {
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    }
+    let stepped = gamecraft_sim::physics::body_walks() - before;
+    let before = gamecraft_sim::physics::body_walks();
+    for _ in 0..60 {
+        s.run("sim.state", &json!({})).unwrap();
+    }
+    let stated = gamecraft_sim::physics::body_walks() - before;
+    assert_eq!(
+        stepped, 0,
+        "60 sim.step commands walked the bodies of the physics {stepped} times"
+    );
+    assert_eq!(
+        stated, 0,
+        "60 sim.state commands walked the bodies of the physics {stated} times"
+    );
+    assert_eq!(
+        gamecraft_world::entity_walks() - world_walks,
+        0,
+        "the ticks and the states walked the world"
+    );
+    // The ticks ran and the cars drove: every one of them moved east from where it stood,
+    // on its wheels, and the hash moved with them.
+    let sim = s.live().unwrap();
+    assert_eq!(sim.tick(), 60);
+    assert_ne!(sim.state_hash(), hash_before);
+    assert_eq!(sim.tick_work().physics.awake_bodies, BENCH_VEHICLES as u64);
+    for (i, id) in cars.iter().enumerate() {
+        let at = sim.world().entity(*id).unwrap().position;
+        let stood = -2000.0 + 60.0 * i as f64;
+        assert!(
+            (at[0] - stood).abs() > 0.1 || (at[2] - (WALKERS_Z + 20.0)).abs() > 0.1,
+            "car {i} stands where it stood: {at:?}"
+        );
+    }
+}
+
+/// What the bench of the stages moves in a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moving {
+    /// Nothing: no input record at all, in the town as it is (no body that moves).
+    Idle,
+    /// The twenty characters walk, in the town as it is.
+    Walkers,
+    /// The town with the cars in it, standing: no input record at all.
+    Parked,
+    /// The cars drive, and nobody walks.
+    Vehicles,
+}
+
+/// Sends the input records of a run of the bench.
+fn bench_inputs(s: &mut Session, moving: Moving, walkers: &[EntityId], cars: &[EntityId]) {
+    match moving {
+        Moving::Idle | Moving::Parked => {}
+        Moving::Walkers => {
+            for id in walkers {
+                s.run(
+                    "sim.input",
+                    &json!({"entity": id.0, "forward": 1, "yaw_deg": 270}),
+                )
+                .unwrap();
+            }
+        }
+        Moving::Vehicles => {
+            for id in cars {
+                s.run(
+                    "sim.input",
+                    &json!({"entity": id.0, "throttle": 0.6, "steer": 0.05}),
+                )
+                .unwrap();
+            }
+        }
+    }
+}
+
+/// Where a tick of the big town goes, stage by stage, idle, with twenty characters walking,
+/// with four cars standing in it and with the four driving: ticks per second of the `sim.step` command (the window's
+/// loop: the tick, its triggers and scripts, the answer with its state hash, the journal)
+/// and of the simulation alone, for the report (AGENTS.md rule 18). The stages are the
+/// marks of `gamecraft_sim::profile`, timed here, where a clock may be read; without the
+/// `profile` feature only the totals are printed:
+///
+/// ```sh
+/// cargo test --release -p gamecraft-engine --features profile --test it \
+///     tick_walks::stages -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a release bench: prints the ticks per second of the big town and its stages"]
+fn stages_of_a_tick_on_three_hundred_thousand_entities() {
+    const TICKS: u32 = 600;
+    const WARM_UP: u32 = 120;
+    for moving in [
+        Moving::Idle,
+        Moving::Walkers,
+        Moving::Parked,
+        Moving::Vehicles,
+    ] {
+        let vehicles = matches!(moving, Moving::Parked | Moving::Vehicles);
+        let (mut s, walkers, cars) = bench_town(60_000, 40_000, 300, vehicles);
+        let entities = s.current_world().entity_count();
+        s.run("sim.start", &json!({})).unwrap();
+        bench_inputs(&mut s, moving, &walkers, &cars);
+        // The cars settle on their wheels and the walkers reach their pace first.
+        for _ in 0..WARM_UP {
+            s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        let walked = gamecraft_world::entity_walks();
+        #[cfg(feature = "profile")]
+        let stages = {
+            use std::cell::RefCell;
+            use std::collections::BTreeMap;
+            use std::rc::Rc;
+            let stages: Rc<RefCell<BTreeMap<&'static str, Duration>>> = Rc::default();
+            let kept = Rc::clone(&stages);
+            let mut last = Instant::now();
+            gamecraft_sim::profile::set_hook(Some(Box::new(move |stage| {
+                let now = Instant::now();
+                *kept.borrow_mut().entry(stage).or_default() += now - last;
+                last = Instant::now();
+            })));
+            stages
+        };
+        let t = Instant::now();
+        for _ in 0..TICKS {
+            s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        let command = t.elapsed();
+        #[cfg(feature = "profile")]
+        gamecraft_sim::profile::set_hook(None);
+        let walks = gamecraft_world::entity_walks() - walked;
+        let work = s.live().unwrap().tick_work();
+        println!(
+            "{moving:?}: {entities} entities; sim.step {:.4} ms per tick, {:.0} ticks per \
+             second; {walks} walks of the world in {TICKS} ticks; the last tick's work: \
+             {work:?}",
+            ms(command) / f64::from(TICKS),
+            f64::from(TICKS) / command.as_secs_f64(),
+        );
+        #[cfg(feature = "profile")]
+        {
+            let stages = stages.borrow();
+            let mut sorted: Vec<_> = stages.iter().collect();
+            sorted.sort_by(|a, b| b.1.cmp(a.1));
+            for (stage, took) in sorted {
+                println!(
+                    "    {:>9.4} ms per tick  {:5.1} %  {stage}",
+                    ms(*took) / f64::from(TICKS),
+                    100.0 * took.as_secs_f64() / command.as_secs_f64(),
+                );
+            }
+        }
+        // The simulation alone, from where the commands left it: the same ticks without the
+        // command, its answer and its journal.
+        let mut sim = s.live().unwrap().clone();
+        let t = Instant::now();
+        sim.step(TICKS);
+        let alone = t.elapsed();
+        let hashes = 200;
+        let t = Instant::now();
+        for _ in 0..hashes {
+            std::hint::black_box(sim.state_hash());
+        }
+        println!(
+            "    Sim::step alone {:.4} ms per tick, {:.0} ticks per second; state_hash \
+             {:.4} ms per call",
+            ms(alone) / f64::from(TICKS),
+            f64::from(TICKS) / alone.as_secs_f64(),
+            ms(t.elapsed()) / f64::from(hashes),
+        );
+    }
 }

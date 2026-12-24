@@ -46,10 +46,12 @@ mod geodata;
 mod heightmap;
 mod host;
 mod lines;
+mod loading;
 #[cfg(not(target_arch = "wasm32"))]
 mod map;
 pub mod mcp;
 mod menu;
+pub use menu::{PressBegun, Preview as MenuPreview};
 #[cfg(not(target_arch = "wasm32"))]
 mod model_check;
 #[cfg(not(target_arch = "wasm32"))]
@@ -79,9 +81,9 @@ pub use docs::{CommandDoc, ParamDoc};
 pub use files::{read_save_json, write_save_json};
 pub use host::{
     Access, BodyState, CameraRequest, CycleState, DEFAULT_MAX_WORLD_BYTES, DownState, Eye, Frame,
-    Host, Indexer, MapRequest, NetBackend, PictureShadowFilter, Pictures, PoseAnswer, PoseRequest,
-    ProjectIndex, Remote, RenderRequest, Rendered, SeatState, ShotKind, ShotState, SocketFrame,
-    StreamingAsk, hidden_body, streaming_json, streaming_off_json,
+    Host, Indexer, LoadingRequest, MapRequest, NetBackend, PictureShadowFilter, Pictures,
+    PoseAnswer, PoseRequest, ProjectIndex, Remote, RenderRequest, Rendered, SeatState, ShotKind,
+    ShotState, SocketFrame, StreamingAsk, hidden_body, streaming_json, streaming_off_json,
 };
 pub use lines::{Line, read_line};
 #[cfg(not(target_arch = "wasm32"))]

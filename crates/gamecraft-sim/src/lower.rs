@@ -18,8 +18,9 @@
 //! - **A run** (the input's `run`, a standing body that asks to move) keeps the weapon down
 //!   while it lasts; when it stops the weapon comes up over `raise_s`.
 //! - **A seat that refuses the weapon** (since 2026-12-09; a seat's `weapons` is false,
-//!   `docs/design/physics.md`, *Seats*) keeps the weapon of the one in it down while it sits
-//!   there, as a read: nothing of it is kept here, it follows from who sits where, and the
+//!   `docs/design/physics.md`, *Seats*) and **a seat with a ring mount** (since 2026-12-22:
+//!   its gunner serves the mount, whatever it holds) keep the weapon of the one in it down
+//!   while it sits there, as a read: nothing of it is kept here, it follows from who sits where, and the
 //!   weapon is up the moment the character stands. Its `fire` is not a shot asked for.
 //! - **Hashed only where it is** ([`State::write_hash`]): what is down, coming up or asked for
 //!   is written to the state hash only while any is, so a world, a script or a journal that
@@ -46,8 +47,8 @@ pub enum DownBy {
     Lowered,
     /// The character runs: it comes up by itself when the run stops.
     Run,
-    /// The seat the character sits in refuses it its own weapon: up by itself when it leaves
-    /// the seat (never kept by [`State`], only read; [`crate::Sim::weapon_down`]).
+    /// The seat the character sits in refuses it its own weapon, or has a ring mount it
+    /// serves: up by itself when it leaves the seat (never kept by [`State`], only read; [`crate::Sim::weapon_down`]).
     Seat,
 }
 
@@ -276,11 +277,13 @@ impl crate::Sim {
     }
 
     /// The weapon of its own in `id`'s hands, down because the seat it sits in refuses it
-    /// ([`crate::Sim::may_use_own_weapon`]): the lowered pose, staying down (nothing raises
-    /// until the character leaves the seat), for the weapon's own raise time. `None` on foot,
-    /// in a seat whose `weapons` is true, and without a weapon of its own in the hands.
+    /// ([`crate::Sim::may_use_own_weapon`]) or has a ring mount it serves
+    /// ([`crate::Sim::mount_at`]): the lowered pose, staying down (nothing raises until the
+    /// character leaves the seat), for the weapon's own raise time. `None` on foot, in a seat
+    /// whose `weapons` is true and that has no mount, and without a weapon of its own in the
+    /// hands.
     fn seat_weapon_down(&self, id: EntityId) -> Option<(DownBy, f64, Option<u32>)> {
-        if self.may_use_own_weapon(id) {
+        if self.may_use_own_weapon(id) && self.mount_at(id).is_none() {
             return None;
         }
         let launcher = crate::launcher_in(&self.world, self.slot_in_hands(id), id)?;

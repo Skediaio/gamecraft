@@ -11,6 +11,12 @@
 //! simplified trunk, the cheapest mesh VisionCraft's generator gives. An impostor (a baked
 //! atlas of views) is VisionCraft's own stand-in for a plant item beyond its levels; a merged
 //! mesh of a cell cannot use one, as it is one static mesh (`docs/decisions.md`, 2026-12-07).
+//!
+//! A build asks for every recipe of the world at once, before it plans its far levels
+//! ([`generate_many`], through `renderer::plant_files`): the recipes are generated side by
+//! side on the machine's threads, and a recipe wanted at both levels grows its skeleton once
+//! ([`generate_wanted`]). What comes of it is what [`generate`] and [`generate_coarsest`]
+//! give one by one, bit for bit.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -165,9 +171,18 @@ fn generate_coarsest(species: &str, seed: u64, growth: f64) -> Option<GeneratedP
 
 fn generate_at(species: &str, seed: u64, growth: f64, lod: flora::Lod) -> Option<GeneratedPlant> {
     let s = flora::Species::by_id(species)?;
-    let mut params = s.params.clone();
+    Some(plant_of(&flora::generate(&params_at(s, growth), seed, lod)))
+}
+
+/// The species' parameters at `growth` (0 to 1].
+fn params_at(species: &flora::Species, growth: f64) -> flora::PlantParams {
+    let mut params = species.params.clone();
     params.age = growth.clamp(f64::MIN_POSITIVE, 1.0) as f32;
-    let mesh = flora::generate(&params, seed, lod);
+    params
+}
+
+/// The library's mesh as the renderer's parts, one per material.
+fn plant_of(mesh: &flora::PlantMesh) -> GeneratedPlant {
     let parts = mesh
         .split_parts()
         .into_iter()
@@ -185,10 +200,291 @@ fn generate_at(species: &str, seed: u64, growth: f64, lod: flora::Lod) -> Option
             indices: part.indices,
         })
         .collect();
-    Some(GeneratedPlant {
+    GeneratedPlant {
         parts,
         foliage_tint: mesh.foliage_tint,
-    })
+    }
+}
+
+/// A level of a plant the renderer draws: the middle one by the plants' own items, the
+/// farthest merged into the far levels of cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Level {
+    /// [`generate`].
+    Middle,
+    /// [`generate_coarsest`].
+    Farthest,
+}
+
+impl Level {
+    /// Both, in the order a file names them (1 and 2).
+    pub(crate) const ALL: [Level; 2] = [Level::Middle, Level::Farthest];
+
+    /// Its number in a kept plant's file: the generator's own (1 the middle, 2 the farthest).
+    pub(crate) fn number(self) -> u8 {
+        match self {
+            Level::Middle => 1,
+            Level::Farthest => 2,
+        }
+    }
+}
+
+/// What a build wants generated of one recipe (species, seed and the bits of the growth).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Wanted {
+    pub species: String,
+    pub seed: u64,
+    /// The bits of the growth.
+    pub growth: u64,
+    /// The level of the plants' own items.
+    pub middle: bool,
+    /// The level the far levels merge.
+    pub farthest: bool,
+}
+
+/// The levels generated of one recipe: `None` for a level not asked for, and for one with
+/// nothing to draw (a species the library does not know, a plant without geometry).
+#[derive(Default)]
+pub(crate) struct Levels {
+    pub middle: Option<GeneratedPlant>,
+    pub farthest: Option<GeneratedPlant>,
+}
+
+/// The levels `wanted` asks for, each exactly as [`generate`] and [`generate_coarsest`] give
+/// it. A recipe wanted at both levels grows its skeleton once where the library shares one
+/// between its levels (trees and shrubs: `flora::generate_levels`, whose levels are the
+/// single ones bit for bit; the library's own tests hold it to that).
+pub(crate) fn generate_wanted(wanted: &Wanted) -> Levels {
+    let growth = f64::from_bits(wanted.growth);
+    let some = |plant: Option<GeneratedPlant>| plant.filter(|p| !p.parts.is_empty());
+    if wanted.middle && wanted.farthest {
+        let Some(s) = flora::Species::by_id(&wanted.species) else {
+            return Levels::default();
+        };
+        if SHARE_THE_SKELETON && matches!(s.params.form, flora::Form::Branching(_)) {
+            let params = params_at(s, growth);
+            let mut levels = flora::generate_levels(&params, wanted.seed, None, false);
+            // Nearest first: the farthest is the last, the middle the one before it.
+            let farthest = levels.pop();
+            let middle = levels.pop();
+            if let (Some(middle), Some(farthest)) = (middle, farthest) {
+                return Levels {
+                    middle: some(Some(plant_of(&middle))),
+                    farthest: some(Some(plant_of(&farthest))),
+                };
+            }
+        }
+    }
+    Levels {
+        middle: some(
+            wanted
+                .middle
+                .then(|| generate(&wanted.species, wanted.seed, growth))
+                .flatten(),
+        ),
+        farthest: some(
+            wanted
+                .farthest
+                .then(|| generate_coarsest(&wanted.species, wanted.seed, growth))
+                .flatten(),
+        ),
+    }
+}
+
+/// Whether a recipe wanted at both levels is generated off one skeleton
+/// ([`generate_wanted`]): measured (`measure_the_generator`), growing the skeleton is most of
+/// a tree's generation, so the three levels off one cost less than two grown apart.
+const SHARE_THE_SKELETON: bool = true;
+
+/// Most threads that generate plants at once ([`generate_many`], [`Generators`]).
+#[cfg(not(target_arch = "wasm32"))]
+const GENERATOR_THREADS: usize = 32;
+
+/// How many threads generate plants side by side: the machine's, at most
+/// [`GENERATOR_THREADS`].
+#[cfg(not(target_arch = "wasm32"))]
+fn generator_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(GENERATOR_THREADS)
+}
+
+/// One recipe a [`Generators`] thread made: what was asked, its levels, and which thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Made {
+    pub wanted: Wanted,
+    pub levels: Levels,
+    /// Which of the threads made it, counted from 0.
+    pub thread: usize,
+}
+
+/// What [`Generators::next`] found.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum Next {
+    /// A recipe is made.
+    Made(Made),
+    /// None yet: they are at work.
+    Wait,
+    /// Every recipe that will come has come.
+    Over,
+}
+
+/// Threads that generate recipes while their caller goes on with its frames: recipes are
+/// handed over ([`Generators::ask`]) and what is made is taken as it comes
+/// ([`Generators::next`]). A plant follows from its recipe alone, so what is made does not
+/// depend on the threads; the order in which it comes does. Dropping it ends the threads: each
+/// is joined after at most the one recipe it is at.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub(crate) struct Generators {
+    /// Where recipes are handed over; `None` once every one was ([`Generators::asked_all`]).
+    asks: Option<std::sync::mpsc::Sender<Wanted>>,
+    made: std::sync::mpsc::Receiver<Made>,
+    /// Set when it is dropped: the threads leave what is not begun.
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Generators {
+    /// Threads for `recipes` recipes, a thread a core and no more than there are recipes; `None` where the machine
+    /// has one core or no thread could be started: the caller generates itself.
+    pub(crate) fn start(recipes: usize) -> Option<Generators> {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Mutex, PoisonError, mpsc};
+        let count = generator_threads().min(recipes);
+        if count <= 1 {
+            return None;
+        }
+        let (asks, asked) = mpsc::channel::<Wanted>();
+        let asked = Arc::new(Mutex::new(asked));
+        let (send, made) = mpsc::channel();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let threads: Vec<_> = (0..count)
+            .filter_map(|thread| {
+                let (asked, send, stop) = (asked.clone(), send.clone(), stop.clone());
+                std::thread::Builder::new()
+                    .name("gamecraft-plants".to_string())
+                    .spawn(move || {
+                        loop {
+                            // The lock is held for the taking only, not while it generates.
+                            let next = asked.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                            let Ok(wanted) = next else {
+                                break;
+                            };
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let levels = generate_wanted(&wanted);
+                            let done = Made {
+                                wanted,
+                                levels,
+                                thread,
+                            };
+                            if send.send(done).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .ok()
+            })
+            .collect();
+        (!threads.is_empty()).then_some(Generators {
+            asks: Some(asks),
+            made,
+            stop,
+            threads,
+        })
+    }
+
+    /// Hands a recipe to the threads. One they cannot take (each of them ended) is left to
+    /// whoever needs it.
+    pub(crate) fn ask(&self, wanted: Wanted) {
+        if let Some(asks) = &self.asks {
+            let _ = asks.send(wanted);
+        }
+    }
+
+    /// Every recipe was handed over: the threads end after the last, so [`Self::next`] can
+    /// say when all are made, also where one of them ended early.
+    pub(crate) fn asked_all(&mut self) {
+        self.asks = None;
+    }
+
+    /// The next recipe made, waited for at most `patience`.
+    pub(crate) fn next(&self, patience: std::time::Duration) -> Next {
+        use std::sync::mpsc::RecvTimeoutError;
+        match self.made.recv_timeout(patience) {
+            Ok(made) => Next::Made(made),
+            Err(RecvTimeoutError::Timeout) => Next::Wait,
+            Err(RecvTimeoutError::Disconnected) => Next::Over,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Generators {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.asks = None;
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// [`generate_wanted`] of every recipe, in the order asked: `None` for one that was not
+/// generated (a thread that could not finish), which its user then generates itself. On a
+/// machine with threads the recipes are generated side by side: a plant follows from its
+/// recipe alone, so the answers are the same whatever the number of threads, and each is put
+/// at its own place.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn generate_many(wanted: &[Wanted]) -> Vec<Option<Levels>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let threads = generator_threads().min(wanted.len());
+    if threads <= 1 {
+        return wanted.iter().map(|w| Some(generate_wanted(w))).collect();
+    }
+    let next = AtomicUsize::new(0);
+    // Each thread takes the next recipe nobody took, until none is left.
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(w) = wanted.get(i) else {
+                break;
+            };
+            done.push((i, generate_wanted(w)));
+        }
+        done
+    };
+    let mut out: Vec<Option<Levels>> = wanted.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        // A thread that cannot be started is no error: the others, and this one, do its work.
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("gamecraft-plants".to_string())
+                    .spawn_scoped(scope, work)
+                    .ok()
+            })
+            .collect();
+        let mine = work();
+        // Every thread is joined here; one that did not finish leaves its recipes `None`.
+        let theirs = others.into_iter().filter_map(|t| t.join().ok()).flatten();
+        for (i, levels) in mine.into_iter().chain(theirs) {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = Some(levels);
+            }
+        }
+    });
+    out
+}
+
+/// [`generate_wanted`] of every recipe, in the order asked: the browser has one thread.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn generate_many(wanted: &[Wanted]) -> Vec<Option<Levels>> {
+    wanted.iter().map(|w| Some(generate_wanted(w))).collect()
 }
 
 impl CoarsestPlant {
@@ -218,6 +514,9 @@ pub(crate) struct Coarsest {
     since: u64,
     /// Whose turn it was last.
     tick: u64,
+    /// How many farthest levels were generated since the cache was made: a count for tests
+    /// and measurements (one read from a kept file is not generated).
+    generated: u64,
 }
 
 /// One plant as the cache keeps it.
@@ -254,6 +553,50 @@ impl Coarsest {
         self.get(species, seed, growth, true).0
     }
 
+    /// Whether the cache knows the recipe (its count, with or without its meshes): a build
+    /// that asks for it generates nothing.
+    pub(crate) fn holds(&self, species: &str, seed: u64, growth: u64) -> bool {
+        self.plants
+            .contains_key(&(species.to_string(), seed, growth))
+    }
+
+    /// Takes the farthest level of a recipe made ahead of the plan ([`generate_many`], or
+    /// read from a kept file): `None` for a plant with nothing to merge. `generated` says
+    /// whether the generator made it now. A recipe the cache knows keeps what it has.
+    pub(crate) fn put(
+        &mut self,
+        species: &str,
+        seed: u64,
+        growth: u64,
+        plant: Option<GeneratedPlant>,
+        generated: bool,
+    ) {
+        let key = (species.to_string(), seed, growth);
+        if self.plants.contains_key(&key) {
+            return;
+        }
+        self.tick = self.tick.saturating_add(1);
+        let plant = plant
+            .filter(|plant| !plant.parts.is_empty())
+            .map(|plant| Arc::new(CoarsestPlant::new(plant)));
+        if generated && plant.is_some() {
+            self.generated = self.generated.saturating_add(1);
+        }
+        self.plants.insert(
+            key,
+            Kept {
+                vertices: plant.as_ref().map_or(0, |p| p.vertices),
+                mesh: plant,
+                asked: self.tick,
+            },
+        );
+    }
+
+    /// How many farthest levels were generated since the cache was made.
+    pub(crate) fn generated(&self) -> u64 {
+        self.generated
+    }
+
     /// The plant's mesh (when `mesh`, generated again if it was let go) and its vertices.
     fn get(
         &mut self,
@@ -273,7 +616,10 @@ impl Coarsest {
                 }
                 if mesh && kept.mesh.is_none() {
                     match Self::generate(&key) {
-                        Some(plant) => kept.mesh = Some(Arc::new(plant)),
+                        Some(plant) => {
+                            self.generated = self.generated.saturating_add(1);
+                            kept.mesh = Some(Arc::new(plant));
+                        }
                         None => {
                             // The library changed under a count it gave: nothing to merge.
                             kept.vertices = 0;
@@ -285,6 +631,9 @@ impl Coarsest {
             }
             None => {
                 let plant = Self::generate(&key).map(Arc::new);
+                if plant.is_some() {
+                    self.generated = self.generated.saturating_add(1);
+                }
                 let vertices = plant.as_ref().map_or(0, |p| p.vertices);
                 let back = plant.clone();
                 self.plants.insert(
@@ -400,6 +749,64 @@ mod tests {
             );
         }
         assert!(generate_coarsest("quercus-robr", 3, 1.0).is_none());
+    }
+
+    /// A measurement, not a gate: what the generator takes for a level on its own and for
+    /// every level off one skeleton, over the species and seeds of a wood. Run it in release:
+    /// `cargo test --release -p gamecraft-render --lib measure_the_generator -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore = "a measurement: run it in release with --ignored --nocapture"]
+    fn measure_the_generator() {
+        use std::time::Instant;
+        const SEEDS: u64 = 24;
+        for id in ["quercus-robur", "fagus-sylvatica", "betula-pendula"] {
+            let params = &flora::Species::by_id(id).unwrap().params;
+            let ms = |clock: Instant| clock.elapsed().as_secs_f64() * 1e3 / SEEDS as f64;
+            let clock = Instant::now();
+            let near: Vec<_> = (1..=SEEDS)
+                .map(|seed| flora::generate(params, seed, flora::Lod::Lod0))
+                .collect();
+            let near_ms = ms(clock);
+            let clock = Instant::now();
+            let middle: Vec<_> = (1..=SEEDS)
+                .map(|seed| flora::generate(params, seed, flora::Lod::Lod1))
+                .collect();
+            let middle_ms = ms(clock);
+            let clock = Instant::now();
+            let far: Vec<_> = (1..=SEEDS)
+                .map(|seed| flora::generate(params, seed, flora::Lod::Lod2))
+                .collect();
+            let far_ms = ms(clock);
+            let clock = Instant::now();
+            let levels: Vec<_> = (1..=SEEDS)
+                .map(|seed| flora::generate_levels(params, seed, None, false))
+                .collect();
+            let levels_ms = ms(clock);
+            let clock = Instant::now();
+            let split: usize = middle.iter().map(|m| m.split_parts().len()).sum();
+            let split_ms = ms(clock);
+            for (i, all) in levels.iter().enumerate() {
+                assert_eq!(all.len(), 3);
+                assert_eq!(all[0], near[i]);
+                assert_eq!(all[1], middle[i]);
+                assert_eq!(all[2], far[i]);
+            }
+            let vertices = |m: &[flora::PlantMesh]| {
+                m.iter().map(|m| m.positions.len()).sum::<usize>() / m.len()
+            };
+            println!(
+                "{id}: near {near_ms:.1} ms, middle {middle_ms:.1} ms, far {far_ms:.1} ms, \
+                 every level off one skeleton {levels_ms:.1} ms, splitting the middle \
+                 {split_ms:.2} ms ({split} parts); vertices a plant: middle {}, far {}",
+                vertices(&middle),
+                vertices(&far),
+            );
+        }
+        println!(
+            "threads: {}",
+            std::thread::available_parallelism().map_or(1, |n| n.get())
+        );
     }
 
     /// A small plant, quick to generate: the farthest level of a strawberry patch.

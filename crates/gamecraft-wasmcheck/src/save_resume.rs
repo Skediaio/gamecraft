@@ -359,10 +359,9 @@ pub(crate) mod tests {
     #[test]
     fn every_long_session_scenario_resumes_from_its_midpoint() {
         let mut tested = Vec::new();
-        for scenario in crate::SCENARIOS
-            .iter()
-            .filter(|s| s.name != "save-resume" && s.name != "physics-600-ticks")
-        {
+        for scenario in crate::SCENARIOS.iter().filter(|s| {
+            s.name != "save-resume" && s.name != "save-site" && s.name != "physics-600-ticks"
+        }) {
             TRACES.with_borrow_mut(|traces| *traces = Some(Vec::new()));
             let outcome = crate::run_scenario(scenario);
             let traces = TRACES.with_borrow_mut(Option::take).unwrap();

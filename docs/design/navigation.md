@@ -116,7 +116,20 @@ Per voxel column, in the order of height:
   around the corners of each hull; with the `trimesh` collider (2026-12-08) one per triangle:
   a wall (a triangle seen edge-on from above) is a panel 4 cm wide (`WALL_PANEL_M`) over its
   line, from its foot to its top, a flat triangle is a surface to stand on at its height (a
-  span 2 cm thick, `FLAT_SPAN_M`), and a slope is a block over its shadow, as a tipped box is.
+  span 2 cm thick, `FLAT_SPAN_M`), and a slope is what the next paragraph says.
+- **A sloped triangle of a mesh** (the `trimesh` collider; 2026-12-21): a surface for an
+  agent whose `max_slope_deg` takes its steepness, and a block for every other. Within the
+  agent's slope each column of the triangle's shadow has the triangle's height at the column's
+  centre as its top, with a span 2 cm thick under it, as a flat triangle's: nothing walks
+  under a ramp that leaves less than the agent's height, and the ground under a higher one is
+  walked on, as the simulation lets a character pass under a deck. So a ramp, an incline or a
+  sloped deck in a model's collision mesh is a way up, at the height of its own triangles.
+  Steeper than the agent walks, it is a block over its shadow, from its lowest to its highest
+  corner, as a tipped box is. The test is the terrain's (the square of the triangle's tangent
+  against the agent's cosine, computed once per build), so the tiles of an agent of 25 degrees
+  plan round a ramp of 30 and the default agent's go over it. A triangle without area or with
+  a corner that is no number is no solid (the world refuses a mesh that holds one); one that
+  stands nearly upright is a slope no agent walks, so the block it always was.
 - **A tipped box** (a shape's or a model's, with a `pitch_deg` or a `roll_deg`): the upright span
   around its eight corners, turned as the simulation turns them. It contains the box everywhere,
   so no way is planned through it; a ramp the simulation walks up is a block to the mesh, which
@@ -344,9 +357,12 @@ Built 2026-12-04 (M7). A link is a directed way from one polygon to another that
 a **jump down** a ledge, a **ladder**, a **vault**. Each has a kind (`gamecraft_world::LinkKind`).
 
 **Found or declared.** A jump down is found by the raster of every tile (`raster::find_drops`,
-step 6 above): from a walkable column on the ledge, out over the first column that is not a
-step (the edge), the first walkable column beyond it within 1.5 m (`DROP_REACH_VOXELS`) whose
-surface lies more than `max_climb_m` and at most `max_drop_m` below the ledge is the landing;
+step 6 above): from a walkable column on the ledge, out over the columns to the first that is
+not a step from the one before it (the edge: each column on the way is a step from the last,
+as a walk to it is, so a slope is no ledge however far it has risen; until 2026-12-21 each was
+measured from the column the search started at, and a ramp's own continuation was a ledge),
+the first walkable column beyond it within 1.5 m (`DROP_REACH_VOXELS`) whose surface lies
+more than `max_climb_m` and at most `max_drop_m` below the surface at the edge is the landing;
 the link goes from the column to it, one way, with no entity. Ladders and vaults are data: a
 `nav_link` component on an entity, with `kind` (`ladder` or `vault`; `drop` is refused: the
 mesh finds jumps itself), two points `from` and `to` (world positions, at most 64 m apart,
@@ -439,7 +455,8 @@ Built 2026-12-04 (M7). A door is an entity with a `door` component
 its thickness, y its height), standing upright, and the entity's pose is the panel's **closed
 pose**. Its data: `open`, `locked`, `open_s` (the time the swing takes, 0.05 to 60 s, 1),
 `swing_deg` (how far the panel turns from the closed pose, -180 to 180 and never 0; positive
-into the entity's front, -z; 90), `hinge` (the vertical edge that stays: `left`, the panel's -x
+into the entity's front, -z, on a `left` hinge and into its back, +z, on a `right` hinge, and
+negative the other way; 90), `hinge` (the vertical edge that stays: `left`, the panel's -x
 edge seen from its own front, or `right`), `key` (the item that unlocks it: an entity with
 an `item` component, which a character holds when the item is inside a container it holds) and
 `close_after_s` (how long after it stood open it closes by itself, 0.05 to 3600 s; left out, it
@@ -455,6 +472,22 @@ running world every tick it moves. A rigid body on a hinge would be pushed open 
 character (a pusher, a crowd), would need a motor and a limit per door, and a joint is made
 satisfied where its body stands: a door left open and taken over would be hinged there. Both
 paths are deterministic; this one is the simpler and the one a game master can rely on.
+
+**The queries of a document meet a door where `open` says it stands** (2026-12-22,
+`docs/decisions.md`). One function says where a door stands (`Door::standing_angle`: its
+`swing_deg` when it stands open, 0 when it is closed); the simulation's take-over reads it,
+and while nothing plays the session's queries (`query.raycast`, `query.line_of_sight`,
+`query.cover`, `gm.sight`) read the document with every door that stands open posed there
+(`Session::with_query_world`), so a document and a running world started from it answer the
+same around a door. While a world plays a panel on its way is answered where the tick put it.
+The document keeps the closed pose: `entity.get`, `world.inspect`, a saved file and the
+static hash.
+
+**A picture follows the standing angle too** (2026-12-22): while nothing plays, `view.render`,
+the window and its streamed cells draw a door that stands open where it stands, as a running
+world started from the document draws it at its first tick, from the world the engine hands a
+renderer, `Session::picture_world` (`docs/decisions.md`, 2026-12-22); until that day the
+picture drew the panel across the doorway, where the queries no longer met it.
 
 **The simulation** (`gamecraft_sim::doors`). Closed, the panel is a fixed collider like any
 solid: it stops walkers, rays, lines of sight and shots, and it is in the spatial index over
@@ -561,6 +594,25 @@ is not held, so every other report reads as it did. The hold is over after as ma
 good progress as it took to begin; while the character's order is blocked it stays, so that
 `gm.overview` keeps saying what an order failed on.
 
+**A character that does not walk the mesh says so too** (2026-12-21; `docs/decisions.md` of
+that day): one that walks straight (a behaviour with `path: "straight"`: a patrol's route, an
+order given without `path: "nav"`, a guard going back to its post) and one driven by an input
+that is not its behaviour's (a player's character, a character an agent took over with
+`sim.input`). It is found the same way, every tick it set out to move on its feet: it made
+less than a quarter of the progress its input asked for, along it. For a straight walk that is
+the line to its goal, since its input points there; for input it is the speed the stick asks
+for, as the posture it reached, its load and the water it stands in leave it, times the tick.
+Its rule is its behaviour's `held` block; a character without a behaviour goes by the
+engine's second. What holds it is named as above, by the collision and the avoidance; deep
+water it cannot swim in, a slope too steep and the edge of the terrain name nothing
+(`unknown`). **Only said so**: `nav.held` is raised, the three reports say it with `tries` 0,
+and the engine does nothing else. Nothing is sidestepped or replanned and no order fails: a
+straight order promises no way and has no plan to plan again, a straight walker often gets
+round by sliding along what it touches for longer than a second, and a player decides for a
+player's character. A script or the game master decides, on the `nav.held` trigger: order
+again with `path: "nav"`, or somewhere else. Walking freely is never held, and neither is
+standing by choice: without an input, or with the stick at 0, a character does not set out.
+
 **Waiting is no progress.** A character that waits for another with the right of way (*Local
 avoidance*) makes no headway towards where it goes, whatever its course: the tick counts, by
 the one it waits for. Whether that one is on its way is said with the hold
@@ -572,11 +624,14 @@ nothing.
 
 **The rule is data**: a `held` block on a behaviour, taken by `ai.set` as `held_after_s` (0.1
 to 60 s, 1 by default) and `held_tries` (a whole number, 0 to 10, 2 by default), written only
-when it is not the default. A behaviour without one gets the engine's numbers. `tries: 0` only
-says so: a script or the game master decides, on the `nav.held` trigger.
+when it is not the default. A behaviour without one gets the engine's numbers, and so does a
+character without a behaviour. `tries: 0` only says so: a script or the game master decides,
+on the `nav.held` trigger. `tries` counts for a character that walks the mesh; one that walks
+straight, or by input, is only said to be held at any number.
 
-**Got round by the engine** (`gamecraft-engine/src/held.rs`), between the ticks, after the ways
-towards what moves and after every World command on the running world:
+**Got round by the engine** (`gamecraft-engine/src/held.rs`), for a character that walks the
+mesh, between the ticks, after the ways towards what moves and after every World command on
+the running world:
 
 1. Nothing while the blocker is a character still on its way.
 2. The first try is a **sidestep**: a detour over the mesh from where the character stands,
@@ -610,7 +665,30 @@ engine's `it` suite: a crate dropped on a patrol's way after the mesh was built 
 that crate and gets round it; a guard or a crate in the only gate holds it and the order fails
 naming the guard; a standing character where there is room is walked round and nobody is held;
 a queue is held by the one in front and nothing is tried against it. Their state hashes are
-pinned.
+pinned, and so are (2026-12-21) a straight order and a player's character held by a wall, with
+nothing tried; the finding of each way of walking is in `held_back.rs` of the simulation's
+`it` suite.
+
+**What it costs is counted** (2026-12-22; AGENTS.md rule 18). A character that made no progress
+is asked who touches it: the character with the right of way whose disc touches its own, else
+the first solid its step was pushed out of. Until that day every stalled character was answered
+by a walk over every character of the running world, so a hundred players each pushing into a
+wall cost ten thousand looks a tick. From that day the characters are **listed by cell once a
+tick**, the first time the question is asked (`gamecraft_sim::held_back::Nearby`): a tick where
+nobody stalls pays nothing, a tick where somebody does pays one look at every character, and
+each stalled character looks only at those in the 2 m cells around its reach. The answer is the
+same to the bit: the walk is kept as the reference (`gamecraft_sim::held_back::HeldLookup`,
+`Sim::set_held_lookup`), and `held_cells.rs` of the simulation's `it` suite plays a crowd
+through both. The work is `TickWork::held_looks` and `TickWork::held_solid_tests` of a tick,
+and the sums of the run are `Sim::held_looks` and `Sim::held_solid_tests`: in no hash, and not
+in `sim.state`, whose `work` keeps its shape. What a held character costs a tick, with 1, 10 and
+100 pushing into the walls of a lattice of 100 rooms for 600 ticks (`held_cost.rs`): the held
+check 2 looks a character a tick, whatever their number (1, 10 and 100 by the walk); its step
+24 to 136 solid tests, over the walls the index finds in the 32 m cells around it, which is
+what any blocked step costs there; the members of the index and the solids the check tries 17
+to 68; no walk of the entity store, and no pair in the physics (a character's capsule is
+kinematic and a wall is fixed). The last 60 ticks cost exactly what the first 60 did, and
+`nav.held` is raised once a hold, however long it lasts.
 
 ## What is not here yet
 
@@ -646,15 +724,18 @@ pinned.
 - Avoidance moves only characters that walk the mesh: a guard at its post and a character an
   agent or a player drives walk through others as before (they are avoided, never moved).
 - A tipped box as the sloped surface it is: the raster takes the upright span around it, so a
-  ramp is planned round, not over; a slope drawn in a `trimesh` collider likewise.
+  ramp is planned round, not over. (A slope drawn in a `trimesh` collider is walked on since
+  2026-12-21: *What is an obstacle*.)
 - Merging rectangles into larger convex polygons (Hertel–Mehlhorn), which would cut the polygon
   count of organic boundaries; a mesh kept in a project.
 - A region counted over the tiles it crosses: one with less than 2 m² inside a tile is dropped
   there, so a band of one row along a tile's edge ends at the tile (found 2026-11-29).
-- Held back is found in a character that avoidance gives its course: a character a player or
-  an agent drives, and one that walks straight, stands against what the mesh does not know as
-  before. A hold ends by progress only: a character that turns away and stands is held until
-  it moves.
+- A character that walks straight, or is driven by input, is only said to be held
+  (2026-12-21): it is not got round over the mesh and its order does not fail. One that
+  scrapes along what it touches, going on with less than a quarter of its way, is said to be
+  held although it gets round by itself: the finding cannot tell that from standing for good.
+  Its hold ends the tick it stops setting out (the stick let go, the goal reached), so a report
+  reads it while the input lasts; the `nav.held` event is the record.
 - One that stands in a corridor too narrow to pass it is got round by the corridor's end: the
   second try's new way is as long as that (found 2026-12-06: one sent the other out by the end
   near it and back along the outside). Waiting until it moves is not a try; a sidestep's

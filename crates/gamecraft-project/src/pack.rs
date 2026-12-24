@@ -122,6 +122,10 @@ pub(crate) struct Pack {
     pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
     /// The text of each menu file, as it was read, in the order of `menus`.
     pub menu_texts: Vec<String>,
+    /// The loading screen files the pack gives (`loading/<id>.json`, `docs/design/hud.md`,
+    /// *Loading screens*), `(path, text)` as read: parsed by the catalog
+    /// ([`crate::loading::Catalog::add_pack`]), which falls back on one that cannot be read.
+    pub loading: Vec<(String, String)>,
     /// The fonts its manifest names for its interface, resolved to their files and checked;
     /// `None` when it names none (the engine's fonts).
     pub fonts: Option<Fonts>,
@@ -168,52 +172,26 @@ pub(crate) fn hud_profiles(
     Ok(out)
 }
 
-/// The menu of the file `file` (`menus/<id>.json`), parsed: its id is the one its file is
-/// named after, and a pack that has `before` menus already gives at most
-/// [`crate::menu::MAX_MENUS`].
-pub(crate) fn menu_of(
-    text: &str,
-    file: &str,
-    id: &str,
-    before: usize,
-) -> Result<std::sync::Arc<crate::menu::Menu>, ProjectError> {
-    let menu = crate::menu::Menu::parse(text, file)?;
-    if menu.id != id {
-        return Err(ProjectError::in_file(
-            file,
-            format!(
-                "the menu's id is `{}`, but its file is named after the menu `{id}`; \
-                 a menu's file is `menus/<its id>.json`",
-                menu.id
-            ),
-        ));
-    }
-    if before >= crate::menu::MAX_MENUS {
-        return Err(ProjectError::in_file(
-            file,
-            format!("a pack gives at most {} menus", crate::menu::MAX_MENUS),
-        ));
-    }
-    Ok(std::sync::Arc::new(menu))
-}
-
-/// The menus of a pack's files (`menus/<id>.json`), parsed, in the order of their ids, each
-/// with the text of its file: what a world file's pack gives it without its worlds
-/// ([`crate::pack_layer`]).
-pub(crate) fn menus_of(
-    source: &PackSource,
-) -> Result<Vec<(std::sync::Arc<crate::menu::Menu>, String)>, ProjectError> {
+/// The menu files of a pack (`menus/<id>.json`), in the order of their paths, each with its
+/// text. A file that cannot be read, or whose name is no id, refuses nothing: it is a
+/// [`crate::menu::Menu::unreadable`], which the catalog turns into a problem.
+pub(crate) fn menus_of(source: &PackSource) -> Vec<(std::sync::Arc<crate::menu::Menu>, String)> {
     let mut out = Vec::new();
     for (path, text) in &source.files {
-        if !path.starts_with("menus/") {
+        let Some(name) = path.strip_prefix("menus/") else {
             continue;
-        }
-        if let FileKind::Menu(id) = classify(path, &source.location)? {
-            let file = format!("{}/{path}", source.location);
-            out.push((menu_of(text, &file, &id, out.len())?, text.clone()));
-        }
+        };
+        let menu = match classify(path, &source.location) {
+            Ok(FileKind::Menu(id)) => {
+                let file = format!("{}/{path}", source.location);
+                crate::menu::Menu::of_file(text, &file, &id, out.len())
+            }
+            Ok(_) => continue,
+            Err(e) => crate::menu::Menu::unreadable(name, e.to_string()),
+        };
+        out.push((std::sync::Arc::new(menu), text.clone()));
     }
-    Ok(out)
+    out
 }
 
 /// The manifest of a pack's files.
@@ -270,6 +248,7 @@ pub(crate) fn parse_pack(
         )?),
         None => None,
     };
+    let (menus, menu_texts) = menus_of(source).into_iter().unzip();
     let mut pack = Pack {
         manifest,
         location: source.location.clone(),
@@ -297,8 +276,15 @@ pub(crate) fn parse_pack(
         inventory_ui: None,
         locale: crate::locale::pack_tables(&source.files, &source.location)?,
         graphs: BTreeMap::new(),
-        menus: Vec::new(),
-        menu_texts: Vec::new(),
+        menus,
+        menu_texts,
+        loading: source
+            .files
+            .iter()
+            .filter(|(path, _)| path.starts_with(&format!("{}/", crate::loading::LOADING_DIR)))
+            .filter(|(path, _)| path.ends_with(".json"))
+            .map(|(path, text)| (path.clone(), text.clone()))
+            .collect(),
         fonts,
     };
     if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {
@@ -313,16 +299,13 @@ pub(crate) fn parse_pack(
     }
     for (path, text) in &source.files {
         let file = pack.file(path);
-        if path.starts_with("assets/") {
+        if path.starts_with("assets/") || path.starts_with("menus/") {
             continue;
         }
         match classify(path, &source.location)? {
             FileKind::Manifest | FileKind::Other => {}
-            FileKind::Menu(id) => {
-                let menu = menu_of(text, &file, &id, pack.menus.len())?;
-                pack.menus.push(menu);
-                pack.menu_texts.push(text.clone());
-            }
+            // Read by `menus_of`, which refuses nothing.
+            FileKind::Menu(_) => {}
             FileKind::Graph(id) => {
                 if pack.graphs.len() >= crate::graphs::MAX_GRAPHS && !pack.graphs.contains_key(&id)
                 {

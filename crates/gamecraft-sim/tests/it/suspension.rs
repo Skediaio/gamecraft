@@ -130,7 +130,9 @@ fn a_car_on_tyres_rests_at_its_sag_on_tyres_squashed_by_their_load() {
     sim.step(360);
     let now = sim.vehicle(car).unwrap();
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
-    assert!(!now.sleeping, "a car on its wheels is kept awake: {now:?}");
+    // At rest on its wheels it sleeps, held up as its last step left it (2026-12-22,
+    // `body_sleep`): what it reads is what that step read.
+    assert!(now.sleeping, "a car at rest on its wheels sleeps: {now:?}");
     assert!(
         now.speed_mps.abs() < 0.02 && now.yaw_rate_dps.abs() < 0.5,
         "{now:?}"

@@ -218,6 +218,27 @@ fn course_of(me: &Mover, movers: &[Mover]) -> Option<Course> {
     })
 }
 
+impl Intent {
+    /// What a character that does not walk the mesh set out to do this tick: the step its
+    /// input asks for (`Stepped::wanted` of `crate::motion`). `None` under
+    /// [`crate::held_back::HELD_MIN_SPEED_MPS`], or not finite: standing still and turning on
+    /// the spot do not set out, and nothing sets out to nowhere.
+    pub(crate) fn set_out(wanted: [f64; 2]) -> Option<Intent> {
+        let [vx, vz] = wanted;
+        let speed = (vx * vx + vz * vz).sqrt();
+        if speed.is_finite() && speed >= crate::held_back::HELD_MIN_SPEED_MPS {
+            Some(Intent {
+                speed,
+                dir: (vx / speed, vz / speed),
+                waiting: false,
+                waits_for: None,
+            })
+        } else {
+            None
+        }
+    }
+}
+
 impl Crowd {
     /// The characters of the running world this tick, in id order, and the course of each
     /// that gives way (in `giving_way`: the behaviours that walk the mesh, with the enemy

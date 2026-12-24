@@ -5,7 +5,7 @@
 //!
 //! 1. [`raster`]: the ground plane in voxels of [`VOXEL_M`]; per column, the walkable surfaces
 //!    the terrain and the solids there give (the ground, the top of a box or cylinder, a
-//!    model's triangles where they lie flat), with
+//!    model's triangles where they lie flat or no steeper than the agent walks), with
 //!    room to stand and not too deep under water; then eroded by the agent's radius (a distance
 //!    field over the columns) and grouped into regions. For an agent that swims
 //!    ([`Agent::swim`]), water deeper than it wades is a surface too: the level its body hangs
@@ -483,6 +483,66 @@ pub struct Solid {
     /// crosses, not only those whose centre it holds, so no way is planned through a closed
     /// door but its link (`raster`, step 2).
     pub panel: bool,
+    /// The sloped top of a triangle of a `trimesh` collider ([`Slope`]): for an agent that
+    /// walks its slope the span's top in each column is the triangle's height there and a
+    /// surface to stand on; for any other agent the solid is what its other fields say, the
+    /// block over the triangle's shadow. `None` for everything else.
+    pub slope: Option<Slope>,
+}
+
+/// The sloped top of a triangle of a `trimesh` collider, as the navigation mesh reads it
+/// (`docs/design/navigation.md`, *What is an obstacle*): the plane of the triangle over its
+/// shadow on the ground plane. Whether it is walked is the agent's to say ([`Agent::
+/// max_slope_deg`], [`Slope::within`]): the solid is the same for every agent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slope {
+    /// A corner of the triangle: where the plane's height is read from.
+    at: [f64; 3],
+    /// How much the plane rises per metre along x and along z.
+    gradient: [f64; 2],
+}
+
+impl Slope {
+    /// The plane of the triangle whose one corner is `a` and whose normal is `normal`
+    /// ([`mesh_solids`]), or `None` when it cannot be read: a corner or the normal not
+    /// finite, a normal with no part along the upright (seen edge-on from above: a wall), or
+    /// a gradient that is not finite (nearly upright, so steep that the division overflows).
+    fn of(a: [f64; 3], normal: [f64; 3]) -> Option<Slope> {
+        if !a.iter().chain(&normal).all(|v| v.is_finite()) || normal[1] == 0.0 {
+            return None;
+        }
+        // The plane: normal . (p - a) = 0, solved for y.
+        let gradient = [-normal[0] / normal[1], -normal[2] / normal[1]];
+        if !gradient.iter().all(|g| g.is_finite()) {
+            return None;
+        }
+        Some(Slope { at: a, gradient })
+    }
+
+    /// The square of the tangent of the slope's angle: what [`Slope::within`] compares.
+    fn tan2(&self) -> f64 {
+        self.gradient[0] * self.gradient[0] + self.gradient[1] * self.gradient[1]
+    }
+
+    /// Whether an agent walks this slope: `tan2` is the square of the tangent of its
+    /// `max_slope_deg`, as the raster computes it once per build for the terrain (infinite at
+    /// 89 degrees: everything is within).
+    pub fn within(&self, tan2: f64) -> bool {
+        self.tan2() <= tan2
+    }
+
+    /// The triangle's height over (`x`, `z`): the plane's, which over the shadow is between
+    /// the triangle's lowest and highest corner (`low` and `high`), and clamped to them for
+    /// the last bit of rounding. A place the plane cannot read stands at `low`.
+    fn height_at(&self, x: f64, z: f64, low: f64, high: f64) -> f64 {
+        let h =
+            self.at[1] + self.gradient[0] * (x - self.at[0]) + self.gradient[1] * (z - self.at[2]);
+        if h.is_finite() {
+            h.clamp(low, high)
+        } else {
+            low
+        }
+    }
 }
 
 /// How wide the panel a wall of a `trimesh` collider is to the navigation mesh is, metres: a
@@ -624,6 +684,7 @@ pub fn solids_on(
                 top: py + height,
                 standable,
                 panel: entity.door().is_some(),
+                slope: None,
             });
         }
     }
@@ -647,6 +708,7 @@ pub fn solids_on(
                         top,
                         standable: false,
                         panel: false,
+                        slope: None,
                     });
                 }
             }
@@ -668,8 +730,10 @@ const UPRIGHT_SHARE: f64 = 1e-12;
 /// mesh sees them: a wall (a triangle seen edge-on from above) is a panel [`WALL_PANEL_M`]
 /// wide over its line, from its foot to its top; a flat triangle is a surface to stand on at
 /// its height, a span [`FLAT_SPAN_M`] thick under it; a slope is a block over its shadow from
-/// its lowest to its highest corner, as a tipped box is ([`tipped_solid`]). A triangle that is
-/// not finite or has no area is left out.
+/// its lowest to its highest corner, as a tipped box is ([`tipped_solid`]), for an agent that
+/// cannot walk its steepness, and for one that can a surface that rises with the triangle
+/// ([`Solid::slope`], since 2026-12-21). A triangle that is not finite or has no area is left
+/// out.
 fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
     for triangle in mesh.triangles() {
         let [a, b, c] = triangle;
@@ -722,6 +786,7 @@ fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
                 top,
                 standable: false,
                 panel: true,
+                slope: None,
             });
             continue;
         }
@@ -738,9 +803,16 @@ fn mesh_solids(mesh: &TriMesh, out: &mut Vec<Solid>) {
                 bottom
             },
             top,
-            // A flat triangle is walked on at its height; a slope is planned round.
+            // A flat triangle is walked on at its height. A slope is a block, as a tipped
+            // box is, for an agent that cannot walk it; for one that can, the raster stands
+            // on the triangle's own height, column by column ([`Solid::slope`]).
             standable: flat_triangle,
             panel: false,
+            slope: if flat_triangle {
+                None
+            } else {
+                Slope::of(a, normal)
+            },
         });
     }
 }
@@ -784,6 +856,7 @@ fn box_solid(b: &ModelBox, out: &mut Vec<Solid>) {
         top: cy + hy,
         standable: true,
         panel: false,
+        slope: None,
     });
 }
 
@@ -823,6 +896,7 @@ fn tumbled_prism(
         top,
         standable: false,
         panel: false,
+        slope: None,
     })
 }
 
@@ -902,6 +976,7 @@ fn tipped_solid(
         top: uy,
         standable: true,
         panel: false,
+        slope: None,
     })
 }
 
@@ -932,6 +1007,7 @@ pub fn blocker_solids(world: &World, entity: &gamecraft_world::Entity) -> Vec<So
             top: y + h,
             standable: false,
             panel: false,
+            slope: None,
         }];
     }
     let mut out = Vec::new();
@@ -1461,5 +1537,91 @@ mod tests {
             river: Some(gamecraft_world::RiverCourse::new(Vec::new(), 4.0, 1.0)),
         });
         assert!(!none.may_cover(0.0, 0.0) && !none.area.covers(0.0, 0.0));
+    }
+
+    /// The square of the tangent of an agent's `max_slope_deg`, as the raster computes it
+    /// once per build.
+    fn tan2_of(agent: Agent) -> f64 {
+        let c = f64::from(agent.key().unwrap().cos_q) / 1.0e6;
+        (1.0 - c * c) / (c * c)
+    }
+
+    #[test]
+    fn a_slope_is_the_plane_of_its_triangle() {
+        // Rising 2 m over 4 m along z, from a corner at x = 1: half a metre a metre.
+        let slope = Slope::of([1.0, 0.0, 0.0], [0.0, -16.0, 8.0]).unwrap();
+        for z in [0.0, 1.0, 2.5, 4.0] {
+            let h = slope.height_at(7.0, z, 0.0, 2.0);
+            assert!((h - 0.5 * z).abs() < 1e-12, "{h}");
+        }
+        // Beyond the triangle's own heights the plane is held to them, and a place that is
+        // no number stands at the lowest corner.
+        assert_eq!(slope.height_at(0.0, 100.0, 0.0, 2.0), 2.0);
+        assert_eq!(slope.height_at(0.0, -100.0, 0.0, 2.0), 0.0);
+        assert_eq!(slope.height_at(f64::NAN, 0.0, 0.0, 2.0), 0.0);
+        assert!((slope.tan2() - 0.25).abs() < 1e-12);
+        // 26.57 degrees: within an agent's 27 and within its own 26.57 (the cosine is
+        // rounded down, so the limit itself is within), not within 26. At 89 everything is.
+        let limit = 0.5_f64.patan() * (180.0 / core::f64::consts::PI);
+        for (deg, within) in [(27.0, true), (limit, true), (26.0, false), (89.0, true)] {
+            let agent = Agent {
+                max_slope_deg: deg,
+                ..Agent::new()
+            };
+            assert_eq!(slope.within(tan2_of(agent)), within, "{deg} degrees");
+        }
+    }
+
+    #[test]
+    fn a_slope_refuses_what_it_cannot_read() {
+        let a = [0.0, 0.0, 0.0];
+        // A normal with no part along the upright: a wall, seen edge-on from above.
+        assert!(Slope::of(a, [0.0, 0.0, 8.0]).is_none());
+        assert!(Slope::of(a, [0.0, f64::NAN, 8.0]).is_none());
+        assert!(Slope::of([f64::INFINITY, 0.0, 0.0], [0.0, -16.0, 8.0]).is_none());
+        // Nearly upright: the least number there is along the upright, and the gradient is
+        // beyond every number.
+        let least = f64::from_bits(1);
+        assert!(Slope::of(a, [1.0, least, 0.0]).is_none());
+    }
+
+    #[test]
+    fn a_mesh_gives_a_solid_per_triangle_it_can_read() {
+        // No area, a corner that is no number, and no corner that is one: nothing. A wall, a
+        // flat deck, a slope and a nearly upright triangle: one solid each, as the mesh has
+        // always read them, and the two slopes carry their plane for an agent that walks it.
+        let triangles: Vec<[[f64; 3]; 3]> = vec![
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [f64::NAN, 1.0, 0.0]],
+            [[0.0, 0.0, 0.0], [f64::INFINITY, 1.0, 0.0], [0.0, 1.0, 4.0]],
+            [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0]],
+            [[0.0, 0.5, 8.0], [4.0, 0.5, 8.0], [4.0, 0.5, 12.0]],
+            [[0.0, 0.0, -8.0], [4.0, 0.0, -8.0], [4.0, 2.0, -4.0]],
+            [[0.0, 0.0, 4.0], [1.0, 0.0, 4.0], [0.0, 3.0, 4.00001]],
+        ];
+        let mesh = TriMesh::new(
+            triangles.iter().flatten().copied().collect(),
+            (0..triangles.len() * 3).map(|i| i as u32).collect(),
+        );
+        let mut solids = Vec::new();
+        mesh_solids(&mesh, &mut solids);
+        let [wall, flat, slope, upright]: [&Solid; 4] = std::array::from_fn(|i| &solids[i]);
+        assert!(
+            wall.panel && !wall.standable && wall.slope.is_none(),
+            "{wall:?}"
+        );
+        assert!(
+            flat.standable
+                && !flat.panel
+                && flat.slope.is_none()
+                && (flat.bottom - 0.48).abs() < 1e-12
+                && flat.top == 0.5,
+            "{flat:?}"
+        );
+        for solid in [slope, upright] {
+            assert!(!solid.standable && !solid.panel, "{solid:?}");
+        }
+        assert!(slope.slope.is_some_and(|s| s.within(1.0)), "{slope:?}");
+        assert!(upright.slope.is_some_and(|s| !s.within(1.0)), "{upright:?}");
     }
 }

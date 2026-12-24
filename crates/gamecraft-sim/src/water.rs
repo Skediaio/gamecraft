@@ -165,6 +165,10 @@ pub(crate) struct Waters {
 }
 
 impl Waters {
+    /// How many water areas there are: the elements a copy copies when it is not shared.
+    pub(crate) fn count(&self) -> usize {
+        self.areas.len()
+    }
     /// How deep the water is at (`x`, `z`) over the ground `ground` (`None`: dry): the deeper
     /// of the water areas' ([`Waters::depth_at`]) and the water on the ground's
     /// ([`Runoff::depth_above`]): what a character wades in. An associated function: it

@@ -1,13 +1,15 @@
 //! GPU-free tests: meshes, cameras, requests, PNG, the light and wind mappings.
 
 use crate::mesh::{self, MeshData};
+use crate::mound::{self, Mound};
+use crate::renderer::soil_material;
 use crate::{
     Camera, PictureRequest, Quality, RenderError, encode_png, light, plants, wind_towards,
 };
 use gamecraft_math::{DQuat, DVec3, Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::{
-    Character, Component, Date, EntityDraft, HeightField, Light, Shape, ShapeKind, Terrain,
-    TerrainSource, World,
+    Character, Component, Date, EntityDraft, HeightField, Light, Shape, ShapeKind, SoilLoad,
+    Terrain, TerrainLayer, TerrainSource, Tool, World,
 };
 use std::collections::BTreeMap;
 use visioncraft_render as vc;
@@ -2305,4 +2307,123 @@ fn the_infinite_projection_of_a_view_through_the_eyes_culls_as_the_others_do() {
         !in_view([-5.0, 0.0, -0.005], [5.0, 10.0, -0.001]),
         "nearer than 1 cm"
     );
+}
+
+#[test]
+fn a_heap_is_the_colour_of_the_ground_its_soil_wears() {
+    let mut world = World::new("heaps", 3);
+    // No terrain painted: the built-in earth, matte.
+    let bare = soil_material(&world, "earth");
+    assert_eq!(bare.base_color, [0.20, 0.15, 0.095, 1.0]);
+    assert!((bare.roughness - 0.9).abs() < 1e-6);
+    // Two layers painted: sand that a soil wears, and grass that none does.
+    world.terrain = Some(Terrain {
+        layers: vec![
+            TerrainLayer {
+                name: "grass".into(),
+                color: [0.075, 0.13, 0.035],
+                roughness: 0.8,
+                material: None,
+                made_of: None,
+            },
+            TerrainLayer {
+                name: "sand".into(),
+                color: [0.76, 0.68, 0.5],
+                roughness: 0.95,
+                material: None,
+                made_of: None,
+            },
+        ]
+        .into(),
+        ..Terrain::default()
+    });
+    let sand = soil_material(&world, "sand");
+    assert_eq!(sand.base_color, [0.76, 0.68, 0.5, 1.0]);
+    assert!((sand.roughness - 0.95).abs() < 1e-6);
+    // A soil that names no layer is the ground wherever nothing else is painted: the first.
+    let earth = soil_material(&world, "earth");
+    assert_eq!(earth.base_color, [0.075, 0.13, 0.035, 1.0]);
+    // A soil of the world's own that wears a layer: that layer.
+    world.soils.insert(
+        "ballast".into(),
+        gamecraft_world::SoilEntry {
+            layer: Some("sand".into()),
+            ..gamecraft_world::SoilEntry::default()
+        },
+    );
+    assert_eq!(
+        soil_material(&world, "ballast").base_color,
+        [0.76, 0.68, 0.5, 1.0]
+    );
+    // One the world does not know heaps as earth does.
+    assert_eq!(
+        soil_material(&world, "snad").base_color,
+        [0.075, 0.13, 0.035, 1.0]
+    );
+}
+
+#[test]
+fn a_carried_load_is_heaped_only_where_a_box_can_hold_it() {
+    let mut world = World::new("heaps", 3);
+    let sand = world.soil("sand");
+    // A bed of the dump-body scene, without its body: a picture of it alone (a tool asks for
+    // a `body` in a document that is validated; the picture reads what is there).
+    let bed = world
+        .add_entity(EntityDraft {
+            name: "Bed".into(),
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [2.4, 0.2, 5.6],
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let bed = world.entity_mut(bed).unwrap();
+    let mut tool = Tool::body([[-1.2, 0.1, 2.8], [1.2, 0.1, 2.8]]);
+    tool.capacity_m3 = Some(4.0);
+    bed.set_component(Component::Tool(tool));
+    assert_eq!(mound::carried(bed), None, "nothing is carried yet");
+    assert_eq!(mound::unheaped(bed), None);
+    bed.set_component(Component::Load(SoilLoad::new(1.2, "sand", None)));
+    assert_eq!(mound::carried(bed).map(|l| l.volume_m3), Some(1.2));
+    assert!(mound::unheaped(bed).is_none(), "a box is drawn to heap on");
+    let mound = Mound::of(
+        mound::carried(bed).unwrap(),
+        bed.tool(),
+        bed.visible_shape().unwrap(),
+        bed.scale,
+        sand,
+    )
+    .expect("the bed heaps");
+    // 1.2 of 4 m3: two thirds of the bed's largest heap (the cube root of 0.3) at the
+    // sand's angle, 34 degrees: the engine's own sand, as the world's table has none.
+    assert!(
+        (mound.height - (0.3_f64).cbrt() * 1.2 * 34.0_f64.to_radians().tan()).abs() < 1e-9,
+        "{}",
+        mound.height
+    );
+    // A hidden shape, no shape at all, or one that is not a box: said, and nothing heaped.
+    if let Some(shape) = bed.shape_mut() {
+        shape.visible = false;
+    }
+    assert!(mound::unheaped(bed).unwrap().contains("hidden shape"));
+    if let Some(shape) = bed.shape_mut() {
+        shape.visible = true;
+        shape.kind = ShapeKind::Cylinder;
+    }
+    assert!(mound::unheaped(bed).unwrap().contains("cylinder"));
+    assert!(mound::carried(bed).is_some(), "carried all the same");
+    // A blade carries nothing as far as the picture goes.
+    let _ = bed.remove_component("tool");
+    assert!(
+        mound::carried(bed).is_some(),
+        "a wagon without a tool heaps too"
+    );
+    bed.set_component(Component::Tool(Tool::blade([
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ])));
+    assert_eq!(mound::carried(bed), None);
+    assert_eq!(mound::unheaped(bed), None);
 }

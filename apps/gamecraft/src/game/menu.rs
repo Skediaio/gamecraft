@@ -39,10 +39,23 @@
 
 use super::Game;
 use gamecraft_engine::controls::Input;
-use gamecraft_project::menu::{ElementKind, MenuOp, PAUSE_ID};
-use gamecraft_render::menu::{EguiMeasure, MenuFrame, Placed, place};
-use serde_json::{Map, Value};
+use gamecraft_project::menu::{ElementKind, MenuOp, MenuView, Nav, PAUSE_ID, Target};
+use gamecraft_render::menu::{EguiMeasure, FrameLook, MenuFrame, Placed, place};
+use serde_json::{Map, Value, json};
 use std::sync::Arc;
+
+/// Most sound cues the window remembers having played, for a test or a tool.
+const MAX_PLAYED_CUES: usize = 32;
+
+/// The commands a menu's row may run that load a world or a session: the window says a load
+/// begins before it runs one ([`Game::loading_begins`]).
+const LOADING_COMMANDS: [&str; 5] = [
+    "sim.load",
+    "file.open",
+    "net.join",
+    "net.open",
+    "project.open",
+];
 
 /// How far one notch of the wheel scrolls the bindings list, in rows.
 pub const WHEEL_ROWS: i64 = 3;
@@ -64,6 +77,24 @@ pub(super) struct Menu {
     /// The renderer's fonts, with which the rows are measured for the hit test (the layout
     /// wraps a long label, so the window must measure as the picture does).
     measure: EguiMeasure,
+    /// The row the left button is held down on, drawn pressed (2026-12-22).
+    pressed: Option<Target>,
+    /// The row last said to be under the pointer (`ui.act` with `hover`).
+    hovered: Option<Target>,
+    /// A frame drew the row whose operation waits: the next frame runs it ([`Game::menu_settle`]).
+    busy_drawn: bool,
+    /// The menu and screen shown, and the window's clock when it was first shown: the fade.
+    shown: Option<(String, String)>,
+    shown_at: f64,
+    /// The number of the notice shown, and the clock when it was first shown.
+    notice: (u64, f64),
+    /// The cues of sound the menus played (their pack's event names), newest last.
+    played: Vec<String>,
+    /// What the last load a menu began says it loads ([`Game::loading_begins`]).
+    loading: Option<String>,
+    /// How many loads the menus began that were not refused: the view shows its loading
+    /// screen when it goes up ([`Game::menu_loads`]).
+    loads: u64,
 }
 
 impl Game {
@@ -242,6 +273,20 @@ impl Game {
     /// Escape: closes the open menu, or opens the pause menu. The start menu stays while
     /// nothing plays: Play or Quit ends it.
     pub(super) fn menu_pressed(&mut self) {
+        // An open confirm dialog is called off first (2026-12-22).
+        if self.session().menu_confirming().is_some() {
+            self.menu_op(&MenuOp::Confirm {
+                yes: false,
+                defer: false,
+            })
+            .ok();
+            return;
+        }
+        // A menu opened from another goes back to it, as Back does.
+        if self.menu_open() && self.session().menu_can_go_back() {
+            self.menu_op(&MenuOp::Back).ok();
+            return;
+        }
         if self.showing_start() {
             return;
         }
@@ -252,6 +297,54 @@ impl Game {
         self.session_mut().ui_open_menu(PAUSE_ID, None).ok();
     }
 
+    /// A key or a pad button while a menu is open and no field nor rebind takes it: the
+    /// arrows and the pad's cross move the selection (Tab and Shift+Tab in reading order),
+    /// Enter, Space and the pad's south button press the selected row, the pad's east button
+    /// goes back as Escape does. Whether the menu took it; a release is never taken (a key
+    /// held when the menu opened must be let go of where it was pressed).
+    pub fn menu_nav_key(&mut self, input: Input, pressed: bool) -> bool {
+        if !self.menu_open() || self.menu_rebinding().is_some() || self.menu_typing() {
+            return false;
+        }
+        let shift = self.key_held(Input::ShiftLeft) || self.key_held(Input::ShiftRight);
+        let dir = match input {
+            Input::ArrowUp | Input::PadDpadUp => Some(Nav::Up),
+            Input::ArrowDown | Input::PadDpadDown => Some(Nav::Down),
+            Input::ArrowLeft | Input::PadDpadLeft => Some(Nav::Left),
+            Input::ArrowRight | Input::PadDpadRight => Some(Nav::Right),
+            Input::Tab if shift => Some(Nav::Prev),
+            Input::Tab => Some(Nav::Next),
+            _ => None,
+        };
+        let press = matches!(
+            input,
+            Input::Enter | Input::NumpadEnter | Input::Space | Input::PadSouth
+        );
+        let back = input == Input::PadEast;
+        if dir.is_none() && !press && !back {
+            return false;
+        }
+        if !pressed {
+            return false;
+        }
+        if let Some(dir) = dir {
+            self.menu_op(&MenuOp::Nav { dir }).ok();
+        } else if back {
+            self.menu_pressed();
+        } else if self.session().menu_selected().is_some() {
+            self.menu_op(&MenuOp::Activate {
+                element: None,
+                row: 0,
+                defer: true,
+            })
+            .ok();
+        } else {
+            // Nothing selected yet: the first press of Enter selects the first row.
+            self.menu_op(&MenuOp::Nav { dir: Nav::Down }).ok();
+        }
+        true
+    }
+
     /// The cursor moved: where it is, in the window's logical pixels and its size. On a
     /// slider whose button is held, the volume follows the pointer.
     pub(super) fn menu_cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
@@ -259,6 +352,42 @@ impl Game {
             self.menu.cursor = Some(([x, y], [width, height]));
         }
         self.menu_drag();
+        self.menu_hover();
+    }
+
+    /// The row under the pointer, said to the host when it changed (`ui.act` with `hover`):
+    /// its hover sound plays once.
+    fn menu_hover(&mut self) {
+        if !self.menu_open() {
+            return;
+        }
+        let under = self.menu_cursor_px().and_then(|at| self.menu_target_at(at));
+        if under == self.menu.hovered {
+            return;
+        }
+        self.menu.hovered = under.clone();
+        let (element, row) = under.map_or((None, 0), |t| (Some(t.element), t.row));
+        self.menu_op(&MenuOp::Hover { element, row }).ok();
+    }
+
+    /// The row at `at` (pixels of the picture) of what takes the pointer: the confirm dialog
+    /// while one is open, else the menu.
+    fn menu_target_at(&self, at: [f64; 2]) -> Option<Target> {
+        let view = self.menu_hit_view()?;
+        let placed = self.place_view(&view)?;
+        let hit = placed.hit([at[0] as f32, at[1] as f32])?;
+        let drawn = placed.elements.get(hit.element)?;
+        let row = drawn.rows.get(hit.row)?;
+        Some(Target {
+            element: drawn.id.clone(),
+            row: row.index,
+        })
+    }
+
+    /// The view the pointer acts on: the confirm dialog while one is open, else the menu's.
+    fn menu_hit_view(&self) -> Option<MenuView> {
+        let view = self.host.menu_view()?;
+        Some(view.confirm_card().unwrap_or(view))
     }
 
     /// The slider that is held, if any, takes the volume at the pointer (a change of a
@@ -320,12 +449,15 @@ impl Game {
             return true;
         }
         if !pressed {
-            // The slider is let go of.
+            // The slider is let go of, and the row held down.
             self.menu.dragging = None;
+            self.menu.pressed = None;
             return true;
         }
         if let Some(at) = self.menu_cursor_px() {
-            self.menu_click(at).map(Result::ok);
+            self.menu.pressed = self.menu_target_at(at);
+            // The row's operation waits a frame, drawn busy, and runs at the next.
+            self.menu_click_at(at, true).map(Result::ok);
         }
         true
     }
@@ -335,11 +467,18 @@ impl Game {
     /// the row's own as `ui.state` gives it; a slider takes the volume at the pointer; the
     /// control whose rebind waits calls it off.
     pub fn menu_click(&mut self, at: [f64; 2]) -> Option<Result<Value, String>> {
+        self.menu_click_at(at, false)
+    }
+
+    /// [`Game::menu_click`]; with `wait` a row's operation waits, drawn busy, until the next
+    /// frame runs it ([`Game::menu_frame_begin`]), as a click of the window's pointer does;
+    /// without, it runs at once (a tool, a test), by the same path.
+    fn menu_click_at(&mut self, at: [f64; 2], wait: bool) -> Option<Result<Value, String>> {
         if !self.menu_open() {
             return None;
         }
-        let placed = self.menu_placed()?;
-        let view = self.host.menu_view()?;
+        let view = self.menu_hit_view()?;
+        let placed = self.place_view(&view)?;
         // Off every row the click is still the menu's: nothing happens, nobody else reads it.
         let hit = placed.hit([at[0] as f32, at[1] as f32]);
         let Some(hit) = hit else {
@@ -348,6 +487,16 @@ impl Game {
         let drawn = placed.elements.get(hit.element)?;
         let row = drawn.rows.get(hit.row)?;
         let element = view.element(&drawn.id)?;
+        // The confirm dialog's answer: yes waits a frame, drawn busy, as a press does.
+        if view.confirm.is_none() && view.screen.ends_with(".confirm") {
+            let yes = drawn.id == "confirm_yes";
+            let answer = self.menu_op(&MenuOp::Confirm { yes, defer: yes });
+            return Some(if wait {
+                answer
+            } else {
+                self.menu_settle().unwrap_or(answer)
+            });
+        }
         let act = if element.kind == ElementKind::Slider {
             let bus = element.bus.clone()?;
             let volume = placed.slider_volume(&bus, [at[0] as f32, at[1] as f32])?;
@@ -359,13 +508,29 @@ impl Game {
         {
             // A control: the menu waits for its key; the same control again calls it off.
             MenuOp::CancelRebind.to_value()
-        } else {
+        } else if element.kind == ElementKind::Bindings || element.kind == ElementKind::Field {
             element.rows.get(row.index)?.act.clone()?
+        } else {
+            // A press of a row (2026-12-22): the host opens its confirm, refuses it while it is
+            // disabled, or marks it busy; the window runs it at its next frame, once the busy
+            // row was drawn ([`Game::menu_settle`]).
+            element.rows.get(row.index)?.act.as_ref()?;
+            MenuOp::Activate {
+                element: Some(drawn.id.clone()),
+                row: row.index,
+                defer: true,
+            }
+            .to_value()
         };
         let Some(act) = act.as_object().cloned() else {
             return Some(Ok(Value::Null));
         };
-        Some(self.menu_act(&act))
+        let answer = self.menu_act(&act);
+        if wait {
+            return Some(answer);
+        }
+        // At once: what waits runs now, by the path the next frame would take.
+        Some(self.menu_settle().unwrap_or(answer))
     }
 
     /// Does `op` on the open menu, as `ui.act` to the host.
@@ -483,13 +648,19 @@ impl Game {
         if !self.menu_open() {
             return None;
         }
-        let view = self.host.menu_view()?;
+        // While a confirm dialog is open it is what takes the pointer.
+        let view = self.menu_hit_view()?;
+        self.place_view(&view)
+    }
+
+    /// `view` laid out on the picture of the size the renderer last drew.
+    fn place_view(&self, view: &MenuView) -> Option<Placed> {
         let size = self.menu.picture;
         if !(size[0] > 0.0 && size[1] > 0.0) {
             return None;
         }
         Some(place(
-            &view,
+            view,
             [size[0] as f32, size[1] as f32],
             &self.theme(),
             &self.menu.measure,
@@ -504,10 +675,118 @@ impl Game {
         if !self.menu_open() {
             return None;
         }
+        let view = self.host.menu_view()?;
+        // A screen fades in over the style's `fade_s` from when it was first shown, unless
+        // motion is reduced; the notice shows for the style's `notice_s` from when it came.
+        let now = self.clock_s;
+        let shown = (view.menu.clone(), view.screen.clone());
+        if self.menu.shown.as_ref() != Some(&shown) {
+            self.menu.shown = Some(shown);
+            self.menu.shown_at = now;
+        }
+        let fade = view.style.fade();
+        let opacity = if self.session().settings().reduce_motion || fade <= 0.0 {
+            1.0
+        } else {
+            ((now - self.menu.shown_at) / fade).clamp(0.0, 1.0) as f32
+        };
+        let notice = view.notice.as_ref().is_some_and(|n| {
+            if n.seq != self.menu.notice.0 {
+                self.menu.notice = (n.seq, now);
+            }
+            now - self.menu.notice.1 < view.style.notice()
+        });
+        // The busy row is drawn now: the next frame runs what waits.
+        self.menu.busy_drawn = view.busy.is_some();
         Some(MenuFrame {
-            view: Arc::new(self.host.menu_view()?),
+            view: Arc::new(view),
             pointer: self.menu_cursor_px().map(|p| [p[0] as f32, p[1] as f32]),
+            look: FrameLook {
+                pressed: self.menu.pressed.clone(),
+                time_s: now - self.menu.shown_at,
+                opacity,
+                notice,
+            },
         })
+    }
+
+    /// At the start of a frame: runs the operation that waits once a frame drew its row busy
+    /// ([`Game::menu_settle`]), and plays the sounds the menus' events asked for.
+    pub(super) fn menu_frame_begin(&mut self) {
+        if self.menu.busy_drawn {
+            self.menu.busy_drawn = false;
+            self.menu_settle();
+        }
+        self.play_menu_cues();
+    }
+
+    /// Runs the operation of the row that waits (`ui.act` with `activate` and `defer`), as
+    /// the window runs any row's (with all a session of peers, a load or a start needs), and
+    /// says what came of it under the row ([`gamecraft_automation::Host::menu_press_end`]).
+    /// A row whose command loads a world or a session says first that a load begins
+    /// ([`Game::loading_begins`]).
+    pub fn menu_settle(&mut self) -> Option<Result<Value, String>> {
+        let (target, act) = self.session_mut().menu_set_busy(None)?;
+        let Value::Object(map) = &act else {
+            return None;
+        };
+        let loading = loads(map);
+        if let Some(what) = &loading {
+            self.loading_begins(what);
+        }
+        let begun = self.host.menu_press_begin(&target);
+        let answer = self.menu_act(map);
+        if loading.is_some() && refused(&answer) {
+            // Nothing loads: no loading screen, and the menu says why under its row.
+            self.menu.loads = self.menu.loads.saturating_sub(1);
+        }
+        self.host.menu_press_end(&target, begun, &answer);
+        Some(answer)
+    }
+
+    /// A row of a menu is about to load a world or a session (a saved game, a file, a session
+    /// of peers): the one entry point of the loading screen, which the view's next frame shows
+    /// ([`crate::view::GameView::load_step`]), also in the place of a world that is shown
+    /// already. `what` names it as the command does (`sim.load {"slot":"2"}`), kept for a test
+    /// or a tool ([`Game::menu_loading`]).
+    pub fn loading_begins(&mut self, what: &str) {
+        self.menu.loading = Some(what.to_string());
+        self.menu.loads = self.menu.loads.saturating_add(1);
+    }
+
+    /// How many loads the menus began ([`Game::loading_begins`]) that were not refused.
+    pub(crate) fn menu_loads(&self) -> u64 {
+        self.menu.loads
+    }
+
+    /// What the last load a menu began said it loads.
+    pub fn menu_loading(&self) -> Option<&str> {
+        self.menu.loading.as_deref()
+    }
+
+    /// Plays the sounds the menus' events asked for since the last frame: each cue as the
+    /// style of the open menu binds it (`ui.<cue>` by default), when the pack has that sound
+    /// event (the engine ships none).
+    fn play_menu_cues(&mut self) {
+        let cues = self.session_mut().take_menu_cues();
+        if cues.is_empty() {
+            return;
+        }
+        let style = self.session().menu_style();
+        for cue in cues {
+            let name = style.sound_of(&cue);
+            if self.audio.play_ui(&name) {
+                if self.menu.played.len() >= MAX_PLAYED_CUES {
+                    self.menu.played.remove(0);
+                }
+                self.menu.played.push(name);
+            }
+        }
+    }
+
+    /// The pack's sound events the menus played, newest last (at most 32), for a test.
+    pub fn menu_sounds_played(&self) -> &[String] {
+        &self.menu.played
     }
 
     /// Whether the menu asked the window to close (Quit), once.
@@ -560,6 +839,18 @@ impl Game {
             at[1] * self.menu.picture[1] / window[1],
         ])
     }
+}
+
+/// What a row's operation loads, when it is a command that loads a world or a session:
+/// its id with its parameters (`sim.load {"slot":"2"}`).
+fn loads(act: &Map<String, Value>) -> Option<String> {
+    if act.get("op").and_then(Value::as_str) != Some("command") {
+        return None;
+    }
+    let command = act.get("command").and_then(Value::as_str)?;
+    LOADING_COMMANDS
+        .contains(&command)
+        .then(|| format!("{command} {}", act.get("params").unwrap_or(&json!({}))))
 }
 
 /// Whether every command a menu operation sent was refused: `ui.act`'s answer is `Ok` with

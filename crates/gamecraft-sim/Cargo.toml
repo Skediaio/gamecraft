@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Stage marks in the tick that a test can time (`src/profile.rs`): off, a mark is nothing.
+profile = []
+
 [dependencies]
 gamecraft-math = { workspace = true }
 gamecraft-world = { workspace = true }

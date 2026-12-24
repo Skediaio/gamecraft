@@ -314,6 +314,93 @@ it costs is elsewhere: the kept document's positions change their text (3.141592
 3.1415927), and the precision falls with the distance to the origin (*Far from the origin*).
 `rapier3d-f64` has neither: one scalar from the document to the body and back.
 
+### What a moving body costs a frame (2026-12-22)
+
+The renderer builds the scene from the document and brings it level with the world as shown at
+every sync. A body moves at every tick the simulation moves it, so what it draws must follow it
+without a build, or every frame builds the scene. It does when the entity draws nothing in its
+own place but a shape with a unit mesh (a box, a sphere or a cylinder): the instance of the
+shape follows the body between syncs, and what hangs on the body (a child, a part on a joint)
+follows it the same way, as a character's body follows the character. Such a shape takes no
+part in a cell's far level: its own item draws at every distance. A body with a model is built
+where it stood, and builds the scene again when it moves (`docs/decisions.md`, 2026-12-22,
+open).
+
+A body that sleeps costs a frame nothing: its pose is not written, so no list is given again
+and the shadow maps are kept (*Bodies that rest*, below).
+
+### Bodies that rest (2026-12-22)
+
+A body at rest costs a tick and a frame nothing. Measured first, on Spoilbank left alone for
+600 ticks (four machines: eleven bodies on seven actuated joints and sixteen wheels): every
+body's pose changed in every tick and none ever slept. Three of the machines stood and shook
+(the heavy dumper's base went 0.3 mm in five seconds along a path of 1.4 mm, the dozer's
+1.3 mm along 12.7 mm), and the excavator crept, 45 mm in five seconds, all of it one way. Two
+things kept them awake, and neither was the ground or a tool:
+
+- **the wheels.** A vehicle was woken at every tick it had a wheel on the ground, because
+  asleep it is not stepped;
+- **the actuators that hold.** An actuator holding its place tells its motor what it holds
+  with whenever that moves by more than a band, and every telling woke its two bodies and
+  every body jointed to them: 837 tellings in 300 ticks, 2.8 a tick.
+
+What is built:
+
+- **A vehicle rests** in a tick in which it is asked nothing new (the same input as the tick
+  before, no throttle, no brake pedal, no gear), every wheel that stands on anything stands
+  on something that does not move, on firm ground (a wheel may hang in the air, as one of a
+  machine across a hollow does), nothing of it leaks, its engine holds its speed (it changes
+  by less than `ENGINE_REST_RAD_S_A_TICK`, so one that spins down to its idle is awaited), the
+  ground is as wet as the tick before, and its
+  body is slower than `VEHICLE_REST_SPEED_MPS` (2 cm/s) and `VEHICLE_REST_TURN_RAD_S`. After
+  `VEHICLE_REST_TICKS` (30, half a second) of that in a row it is no longer kept awake; one
+  that anything woke, pushed or loaded rests anew.
+  A handbrake held is no reason to stay awake; a brake pedal is. Nor is the parking brake,
+  while it holds the vehicle where it stands (`docs/design/vehicle-dynamics.md`, *The parking
+  brake*): one past its locked tyres' grip slides, however slowly it sets off, and never sleeps.
+  The brake puts such a vehicle back each tick, which the library takes for a change and
+  begins its wait anew; so the engine counts that wait itself, as long as the library's.
+- **An actuator that holds wakes nothing.** One that goes somewhere (an axis given, or a
+  target further off than `ACTUATOR_ARRIVED_DEG`, half a degree, or `ACTUATOR_ARRIVED_M`)
+  wakes its chain when its motor is told; one that holds its place is told without waking.
+- **The library decides the rest**, as for any body: a vehicle and everything jointed to it
+  are one island, which sleeps once each body has been under the library's own thresholds
+  (5 cm/s at its farthest point, half a second) and wakes as one. Nothing was tuned there.
+- **Asleep, nothing is stepped.** The vehicle's wheels are not cast and its wheel model does
+  not run; its actuators are not looked at, their joints not touched and nothing of what they
+  keep is counted on; what the wheels gave in the last tick awake stays on the body as a
+  force, so whatever wakes it within a step finds it held up and not falling a tick's worth.
+  What the simulation keeps of a sleeping machine is the same to the bit, tick after tick:
+  poses, velocities (none), the wheels' springs and slip, the actuators' targets and loads.
+- **What wakes it**: another input than the one it fell asleep with, or one that asks; an
+  actuator's axis or another target (told at once, however near); a push, an impulse, a load
+  that changes its weight, a hit on one of its zones; anything that touches it (the
+  library's own waking, across the island); a change to its entity (its body is made again);
+  a collider one of its wheels stood on that goes; the terrain made again with another height
+  within `VEHICLE_WAKE_REACH_M` (half a metre) of where a wheel stands, as a dig or a sculpt
+  under it does and one elsewhere does not; the document's surfaces, soils or materials;
+  the ground wetting or drying; water running where it stands. A vehicle stands on its
+  wheels' casts, not on contacts, so the ground is the simulation's to tell it of
+  (`Physics::wake_vehicles_where`).
+- **A slide is not a rest.** A vehicle that rolls off down a slope is over the rest speed in a
+  tick or two and never sleeps; one that its handbrake holds on the slope sleeps there, and
+  rolls off when the brake is let go. Below the rest speed for half a second a vehicle is
+  taken to stand: one that gains less than 4 cm/s in a second from a standstill (a slope a
+  quarter of a degree over what its rolling resistance holds) stops there, as under a little
+  static friction.
+- **Not on soft ground, and not in the rain.** A vehicle whose wheel stands in soft ground or
+  keeps a rut stays awake, as before: the rut under it is kept by the wheel that presses it at
+  every tick. So does one on a ground that wets or dries.
+- **Counted** (rule 18): `TickWork::poses_written` (the poses the tick wrote into entities)
+  and `TickWork::actuator_commands` (the motors it told), in `sim.state`'s `work` when not 0,
+  beside the bodies awake and asleep and the wheel casts. Idle Spoilbank: 11 poses, 16 casts
+  and 2.8 tellings a tick before; all of them 0 from tick 240 on (the machines settle for two
+  seconds, rest for half a second, and the library takes its half second).
+- **The hash.** The bodies' sleeping flags and velocities are in it, as ever, so a world with
+  a vehicle that comes to rest hashes otherwise from the tick it sleeps; a world whose
+  vehicles keep moving hashes as before. How long a vehicle has rested is not hashed, as the
+  library's own count of a body's stillness is not.
+
 ### Units, axes and orientation
 
 Metres, seconds, Y up, the ground plane x and z, as in both libraries (Box3D's default gravity
@@ -1142,7 +1229,11 @@ step 2 the tyre's grip (`peak_friction`, `load_sensitivity`, `reference_load_n`,
 `lateral_curvature`, `longitudinal_shape`, `longitudinal_curvature`), any wheel's, with a
 tyre or without; since step 3 a `drivetrain` block (an engine with its torque curve, a clutch,
 a gearbox and the differentials of the axles and between them) and a `brakes` block (a brake
-torque per wheel, the front's share, a handbrake), each left out: without them the wheels with
+torque per wheel, the front's share, a handbrake, and a parking brake since 2026-12-22:
+`parking_brake`, true unless written off, on from the tick the last driver leaves a vehicle
+that stands still and holding it where it is until a driver gives throttle or works the
+handbrake or `vehicle.park` lets it go; `design/vehicle-dynamics.md`, *The parking brake*),
+each left out: without them the wheels with
 `drive` true are pushed by the engine force and the brake is a force, as before, and every
 such world keeps its hash (`design/vehicle-dynamics.md`, *Step 3*). `friction_slip` is no longer read (the tyre's peak friction is
 `peak_friction`, times its load): it is kept so that a world written before still opens.
@@ -1216,13 +1307,15 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   cells of 0.25 m, at most 65 536, the cell stood in longest ago making room, each springing back
   at its ground's rate and kept by a wheel that stands in it) is the simulation's, hashed under
   a mark of its own while it has cells; `Sim::into_world` writes it into the document's
-  `deformation` and a run starts from what the document has. A body on soft ground is not held
+  `deformation`, each cell with how fast it springs back where that is not the engine's mud's
+  (since 2026-12-21), and a run starts from what the document has. A body on soft ground is not held
   at rest for `SOFT_SETTLE_TICKS` (120) after one of its wheels sank further, so that it finds
   its rest in the rut first. On firm ground none of this runs: no cast, no hash and no bit
   moved.
 - **Awake, and still at rest.** A body on its springs is held up by a force every tick; asleep,
   it would not be stepped until something touched it, so a vehicle is kept awake while a wheel
-  touches anything or its input asks something. What the wheels give never cancels gravity to
+  touches anything or its input asks something, until it has rested for half a second: then it
+  may sleep, and is woken by whatever would move it (*Bodies that rest*, 2026-12-22). What the wheels give never cancels gravity to
   the last bit, so a body stepped forever crept at under a nanometre a second and its state
   never held still. A vehicle that stands on all its wheels and is still before the step, after
   it and after what the step gave it (under a micrometre a second, 1e-5 rad/s) is put back where
@@ -1820,11 +1913,14 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
 A ring mount is the weapon a gunner traverses and fires from a seat: a ring that turns about
 the vehicle's own up and a cradle on it that raises and lowers the weapon. It is data of the
 seat it belongs to, `mount` (`control-protocol.md`, `vehicle.add`): `{ring, cradle, trunnion,
-muzzle, launcher, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}`. `ring` and `cradle`
-name the nodes of the vehicle's model that turn, each with the triangles of its own and of every
-node under it that no other part moves; `trunnion` is
-where the cradle's axis meets the ring's and `muzzle` where a round leaves at rest, both in the
-entity's own frame; `launcher` is a launcher as every other is (`ballistics.md`), so its rate,
+muzzle, launcher, ring_axis?, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}`. `ring`
+and `cradle` name the nodes of the vehicle's model that turn, each with the triangles of its own
+and of every node under it (what the ring's node carries beside the cradle, a shield or a
+pintle, turns with the ring); `trunnion` is the cradle's pivot and `muzzle` where a round leaves
+at rest, both in the entity's own frame; `ring_axis` (since 2026-12-22) is a point on the axis
+the ring turns about, its x and z counting: a roof ring whose weapon stands on a pintle ahead of
+the ring's centre turns about that centre, and carries the trunnion round it. Left out, the ring
+turns about the vertical through the trunnion, a weapon on the ring's own axis; `launcher` is a launcher as every other is (`ballistics.md`), so its rate,
 magazine, reloads, zero, dispersion and fire modes are the ones already built. `traverse` is the
 sector the ring moves in, degrees `[from, to]` in the vehicle's own frame (0 forward, positive
 to the left; the front arc `[-120, 120]`, the rear arc `[100, 260]`); left out, the ring goes
@@ -1858,8 +1954,12 @@ sentence naming `vehicle.seats[i].mount.<field>` and the nearest valid value.
   narrows it further), and its zero raising the bore over the look. **The vehicle's velocity is
   added to the round**, as it is to everything on the vehicle; `query.aim` solves with it. The
   gunner's own launcher stays quiet while it serves the mount (`sim.fire` on the gunner is
-  refused, naming the mount), and a gunner with a body or a weapon in its hands fires that, not
-  the mount.
+  refused, naming the mount). **A weapon in its hands is down while it sits there** (since
+  2026-12-22): the mount is the weapon the seat's `fire` acts on, whatever the gunner holds, as
+  in most engines with mounted guns; its own weapon is lowered (`weapon_down.by` `"seat"`) and
+  stays in its slot, and is up again the moment it leaves the seat. `sim.state` says which
+  weapon acts (`seated.active_weapon`: `"mount"`). A gunner with a body in its hands fires
+  nothing. (Before 2026-12-22 a gunner with a weapon in its hands fired neither.)
 - **The recoil.** The cradle takes the kick: a mount's aim is never kicked, nothing sways, and
   **nothing of a shot moves the vehicle**: no impulse is given to its body. A mount's
   `launcher` has no `recoil`, `parts`, `ejects` or `drops` read for it: nothing is thrown.
@@ -1869,9 +1969,14 @@ sentence naming `vehicle.seats[i].mount.<field>` and the nearest valid value.
   as it did before mounts existed. The scene `ring-mount` of `gamecraft-wasmcheck` (natively
   and as wasm, its hashes pinned) turns the ring by the look, refuses what is outside by name
   and hits a character 100 m ahead with a burst fired as `query.aim` says.
-- **Drawn.** The picture turns the `ring` node by the bearing and the `cradle` node by the
-  elevation about the `trunnion`, as the simulation has them, as it turns the `wheel_<i>` nodes:
-  whatever the nodes' origins, the muzzle the picture draws is the muzzle the round leaves. A
+- **Drawn.** The picture turns the `ring` node by the bearing about the ring's axis and the
+  `cradle` node by the elevation about the `trunnion`, as the simulation has them, as it turns
+  the `wheel_<i>` nodes: whatever the nodes' origins, the muzzle the picture draws is the muzzle
+  the round leaves. Everything under the ring's node turns with it, also a part drawn apart from
+  the node's own triangles (a shield whose levels of detail hang under a node without a mesh,
+  beside a `ring_LOD0` that the file puts first: before 2026-12-22 such parts were left out).
+  The mount's shot shows the engine's muzzle flash (`animation.md`, *The flash*: a hot body
+  with tongues of flame, not a square). A
   vehicle without a mount is drawn as before; a mount on a vehicle without a model draws
   nothing (open: a plain ring and barrel for it). The gunner's first-person camera rides the
   cradle (`camera.md`, *A gunner's camera*).

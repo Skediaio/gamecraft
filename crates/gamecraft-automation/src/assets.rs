@@ -670,7 +670,8 @@ pub(crate) fn layer_images(world: &World) -> BTreeMap<String, Vec<String>> {
 /// materials, the decals and the sheets name (a sheet's image is used by every sprite and tile
 /// map that shows the sheet: the sheet table is the world's, an entity's use is what shows); the
 /// sound files of the vehicles' `sound` blocks (engine loops, one-shots, tyre loops:
-/// `docs/design/sound.md`, *Engines*); and the images the terrain's layers' materials name,
+/// `docs/design/sound.md`, *Engines*), of the tools' (cut loops, one-shots) and of the
+/// actuators' (flow loop, strain layer, end stop: *Tools and actuators*); and the images the terrain's layers' materials name,
 /// which no entity uses (an empty list).
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
@@ -691,6 +692,28 @@ fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
             }
             for tyre in &sound.tyres {
                 count_sound(&mut out, &tyre.file, e.id);
+            }
+        }
+        // The sound of a tool (its cut loops, its one-shots) and of an actuator (its loop,
+        // its strain layer, its end stop): `docs/design/sound.md`, *Tools and actuators*.
+        if let Some(sound) = e.tool().and_then(|t| t.sound.as_ref()) {
+            for file in sound.cut.iter().map(|cut| &cut.file).chain(
+                [&sound.dump, &sound.spill, &sound.scrape]
+                    .into_iter()
+                    .flatten()
+                    .map(|sample| &sample.file),
+            ) {
+                count_sound(&mut out, file, e.id);
+            }
+        }
+        if let Some(sound) = e.actuator_sound() {
+            for file in [&sound.flow, &sound.end_stop]
+                .into_iter()
+                .flatten()
+                .map(|sample| &sample.file)
+                .chain(sound.strain.iter().map(|strain| &strain.file))
+            {
+                count_sound(&mut out, file, e.id);
             }
         }
         if let Some(m) = e.model() {
@@ -970,7 +993,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              entity's use too, and so are the roads whose material, the decals and the sprites \
              and tile maps that name an \
              image), and the names of the terrain layers whose material names it \
-             (`used_by_layers`). An image (a road material's, a terrain layer's, a decal's, a \
+             (`used_by_layers`), and the files of the menus and their styles that draw it, open \
+             or not (`used_by_menus`). An image (a road material's, a terrain layer's, a decal's, a \
              sheet's) is an asset of its own: `kind` `image`. A font file of the interface (`.ttf`, `.otf`; `design/ui.md`, *Fonts*) is \
              `kind` `font`, with what `font` reads of it (its glyph count, the characters its \
              character map covers, its units per em and where its outlines come from) or, for \
@@ -978,7 +1002,7 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              refused when the project opened). The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
              models that refer to it, the roads that name it (`used_by_roads`) and the terrain \
-             layers that do (`used_by_layers`). And the assets the world refers to (its models, \
+             layers and the menus' files that do (`used_by_layers`, `used_by_menus`). And the assets the world refers to (its models, \
              its roads' and terrain layers' images and its decal and sheet images) that no pack \
              has; one that only a terrain layer names has no entities.",
             vec![],
@@ -1001,9 +1025,9 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
              [sentences], problem, \
-             used_by, used_by_layers: [names]}], textures: [{path, \
+             used_by, used_by_layers: [names], used_by_menus: [files]}], textures: [{path, \
              pack, bytes, license, author, source_url, title, changes, used_by: [models], \
-             used_by_roads: [entities], used_by_layers: [names]}], \
+             used_by_roads: [entities], used_by_layers: [names], used_by_menus: [files]}], \
              missing: [{asset, entities}]}",
             json!({}),
         ),
@@ -1396,6 +1420,10 @@ impl Host {
         }
         // The images of the HUD profiles, once.
         wanted.extend(self.session.hud_images());
+        // And of the loading screens: their backgrounds and their widgets'.
+        wanted.extend(self.session.loading_images());
+        // And of the menus, before the first one opens: their styles' and their scores'.
+        wanted.extend(self.session.menu_images());
         // And the inventory screen's: its layout's backgrounds and the items' icons.
         wanted.extend(self.session.ui_images());
         // The reticle images of the telescopic sights among the models that were wanted: the
@@ -1487,6 +1515,8 @@ impl Host {
         // them), which roads name one, and which terrain layers name an image.
         let layers = layer_images(self.session.current_world());
         let by_layers = |path: &str| layers.get(path).cloned().unwrap_or_default();
+        let menus = self.session.menus().images();
+        let by_menus = |path: &str| menus.get(path).cloned().unwrap_or_default();
         let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut road_users: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
         let prefix = format!("{ASSETS_DIR}/");
@@ -1528,6 +1558,7 @@ impl Host {
                     "used_by": users.get(path.as_str()).cloned().unwrap_or_default(),
                     "used_by_roads": road_users.get(path.as_str()).cloned().unwrap_or_default(),
                     "used_by_layers": by_layers(path),
+                    "used_by_menus": by_menus(path),
                 }));
                 continue;
             }
@@ -1619,6 +1650,7 @@ impl Host {
                 "problem": problem,
                 "used_by": uses.get(path).map_or(0, Vec::len),
                 "used_by_layers": by_layers(path),
+                "used_by_menus": by_menus(path),
             }));
         }
         let missing: Vec<Value> = uses

@@ -1,0 +1,555 @@
+{
+ "gamecraft": 1,
+ "name": "Dump body",
+ "seed": 8070855158714662914,
+ "terrain": {
+  "size_m": 64.0,
+  "cell_m": 0.25,
+  "source": {
+   "kind": "flat",
+   "height_m": 0.0
+  },
+  "layers": [
+   {
+    "name": "sand",
+    "color": [
+     0.76,
+     0.68,
+     0.5
+    ],
+    "roughness": 0.9
+   }
+  ]
+ },
+ "soils": {
+  "sand": {
+   "density_kg_m3": 1600.0,
+   "repose_deg": 32.0,
+   "cut_resistance_mpa": 0.3,
+   "layer": "sand"
+  }
+ },
+ "environment": {
+  "time_of_day_h": 14.0,
+  "day_of_year": 172,
+  "latitude_deg": 50.85,
+  "wind_direction_deg": 250.0,
+  "wind_speed_mps": 3.0,
+  "cloud_cover": 0.2,
+  "mist": 0.0,
+  "rain": 0.0
+ },
+ "physics": {
+  "layers": [
+   "machine"
+  ]
+ },
+ "view": {
+  "camera": {
+   "mode": "fixed",
+   "position": [
+    8.5,
+    4.0,
+    -12.5
+   ],
+   "look_at": [
+    0.0,
+    1.0,
+    -4.5
+   ],
+   "fov_deg": 55
+  }
+ },
+ "next_entity_id": 8,
+ "entities": [
+  {
+   "id": 1,
+   "name": "Undercarriage",
+   "position": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_y_deg": 0.0,
+   "scale": 1.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      2.6,
+      0.8,
+      2.0
+     ],
+     "color": [
+      0.22,
+      0.22,
+      0.24
+     ],
+     "solid": true
+    },
+    {
+     "type": "body",
+     "mass_kg": 4000
+    },
+    {
+     "type": "collision",
+     "layer": "machine",
+     "collides_with": [
+      "default"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "name": "Upper",
+   "position": [
+    0.0,
+    0.8,
+    0.0
+   ],
+   "rotation_y_deg": 0.0,
+   "scale": 1.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      1.8,
+      1.0,
+      1.6
+     ],
+     "color": [
+      0.92,
+      0.72,
+      0.12
+     ],
+     "solid": true
+    },
+    {
+     "type": "body",
+     "mass_kg": 1200
+    },
+    {
+     "type": "collision",
+     "layer": "machine",
+     "collides_with": [
+      "default"
+     ]
+    },
+    {
+     "type": "joint",
+     "kind": "revolute",
+     "other": 1,
+     "anchor": [
+      0,
+      0,
+      0
+     ],
+     "other_anchor": [
+      0,
+      0.8,
+      0
+     ],
+     "axis": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "limits_deg": [
+      -180,
+      180
+     ],
+     "actuator": {
+      "speed_dps": 15,
+      "max_torque_nm": 20000
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "name": "Boom",
+   "position": [
+    1.9,
+    1.8,
+    0.0
+   ],
+   "rotation_y_deg": 0.0,
+   "scale": 1.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      3.0,
+      0.3,
+      0.3
+     ],
+     "color": [
+      0.92,
+      0.72,
+      0.12
+     ],
+     "solid": true
+    },
+    {
+     "type": "body",
+     "mass_kg": 300
+    },
+    {
+     "type": "collision",
+     "layer": "machine",
+     "collides_with": [
+      "default"
+     ]
+    },
+    {
+     "type": "joint",
+     "kind": "revolute",
+     "other": 2,
+     "anchor": [
+      -1.5,
+      0.15,
+      0
+     ],
+     "other_anchor": [
+      0.4,
+      1.15,
+      0
+     ],
+     "axis": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "limits_deg": [
+      -80,
+      60
+     ],
+     "actuator": {
+      "speed_dps": 30,
+      "max_torque_nm": 300000
+     }
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "name": "Stick",
+   "position": [
+    4.1,
+    1.8,
+    0.0
+   ],
+   "rotation_y_deg": 0.0,
+   "scale": 1.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      1.5,
+      0.3,
+      0.3
+     ],
+     "color": [
+      0.92,
+      0.72,
+      0.12
+     ],
+     "solid": true
+    },
+    {
+     "type": "body",
+     "mass_kg": 150
+    },
+    {
+     "type": "collision",
+     "layer": "machine",
+     "collides_with": [
+      "default"
+     ]
+    },
+    {
+     "type": "joint",
+     "kind": "revolute",
+     "other": 3,
+     "anchor": [
+      -0.75,
+      0.15,
+      0
+     ],
+     "other_anchor": [
+      1.45,
+      0.15,
+      0
+     ],
+     "axis": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "limits_deg": [
+      -150,
+      120
+     ],
+     "actuator": {
+      "speed_dps": 30,
+      "max_torque_nm": 150000
+     }
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "name": "Bucket",
+   "position": [
+    5.3,
+    0.95,
+    0.0
+   ],
+   "rotation_y_deg": 0.0,
+   "scale": 1.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "color": [
+      0.55,
+      0.56,
+      0.6
+     ],
+     "solid": true
+    },
+    {
+     "type": "body",
+     "mass_kg": 150
+    },
+    {
+     "type": "collision",
+     "layer": "machine",
+     "collides_with": [
+      "default"
+     ]
+    },
+    {
+     "type": "joint",
+     "kind": "revolute",
+     "other": 4,
+     "anchor": [
+      -0.5,
+      1.0,
+      0
+     ],
+     "other_anchor": [
+      0.7,
+      0.15,
+      0
+     ],
+     "axis": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "limits_deg": [
+      -150,
+      90
+     ],
+     "actuator": {
+      "speed_dps": 30,
+      "max_torque_nm": 120000
+     }
+    },
+    {
+     "type": "tool",
+     "edge": [
+      [
+       0.5,
+       0.0,
+       -0.5
+      ],
+      [
+       0.5,
+       0.0,
+       0.5
+      ]
+     ],
+     "capacity_m3": 0.6
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "name": "TruckChassis",
+   "position": [
+    0.0,
+    0.8,
+    -6.1
+   ],
+   "rotation_y_deg": 0.0,
+   "scale": 1.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      2.4,
+      0.8,
+      5.0
+     ],
+     "color": [
+      0.12,
+      0.32,
+      0.62
+     ],
+     "solid": true
+    },
+    {
+     "type": "body",
+     "mass_kg": 6000
+    },
+    {
+     "type": "collision",
+     "layer": "machine",
+     "collides_with": [
+      "default"
+     ]
+    },
+    {
+     "type": "vehicle",
+     "wheels": [
+      {
+       "position": [
+        -1.0,
+        0.0,
+        -1.6
+       ],
+       "radius_m": 0.5,
+       "steer": true
+      },
+      {
+       "position": [
+        1.0,
+        0.0,
+        -1.6
+       ],
+       "radius_m": 0.5,
+       "steer": true
+      },
+      {
+       "position": [
+        -1.0,
+        0.0,
+        1.6
+       ],
+       "radius_m": 0.5,
+       "drive": true
+      },
+      {
+       "position": [
+        1.0,
+        0.0,
+        1.6
+       ],
+       "radius_m": 0.5,
+       "drive": true
+      }
+     ],
+     "engine_force_n": 15000.0,
+     "brake_force_n": 40000.0
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "name": "TruckBed",
+   "position": [
+    0.0,
+    1.6,
+    -5.5
+   ],
+   "rotation_y_deg": 0.0,
+   "scale": 1.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      2.4,
+      0.2,
+      5.6
+     ],
+     "color": [
+      0.72,
+      0.42,
+      0.1
+     ],
+     "solid": true
+    },
+    {
+     "type": "body",
+     "mass_kg": 800
+    },
+    {
+     "type": "collision",
+     "layer": "machine",
+     "collides_with": [
+      "default"
+     ]
+    },
+    {
+     "type": "joint",
+     "kind": "revolute",
+     "other": 6,
+     "anchor": [
+      0.0,
+      0.1,
+      2.75
+     ],
+     "other_anchor": [
+      0.0,
+      0.9,
+      3.35
+     ],
+     "axis": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "limits_deg": [
+      0.0,
+      60.0
+     ],
+     "actuator": {
+      "speed_dps": 15,
+      "max_torque_nm": 200000
+     }
+    },
+    {
+     "type": "tool",
+     "kind": "body",
+     "edge": [
+      [
+       -1.2,
+       0.1,
+       2.8
+      ],
+      [
+       1.2,
+       0.1,
+       2.8
+      ]
+     ],
+     "capacity_m3": 4.0
+    }
+   ]
+  }
+ ]
+}

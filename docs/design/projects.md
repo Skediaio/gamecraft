@@ -526,6 +526,15 @@ renderer.
   finite) is merged again and said of. `project.open` answers `far_levels: {cache, writable,
   files}` and `view.render`'s `stats.far_levels` says `{loaded, merged, written, damaged}`. In the
   browser nothing is kept. `docs/decisions.md` has the format.
+- **The plants are kept in the same folder** (2026-12-22): `plant_<hash>_<level>.plant`, a file
+  per recipe (species, seed, growth; the hash of the three in sixteen hexadecimal digits) and
+  level (1 the middle one, which a plant's own items draw; 2 the farthest, which the far levels
+  merge): the generated meshes, bit for bit. Its head names the recipe, the level and the
+  version of the plant generator, so a file of another plant or generator is generated again
+  without a word, and a damaged one (cut short, lengths that do not fit, a number that is not
+  finite, an index past its vertices) is generated again and said of. A large tree is about
+  0.8 MB in its two files. `view.render`'s `stats.plants` says `{loaded, generated, written,
+  damaged}`. `docs/decisions.md` has the format and the numbers.
 - **Size.** The sample limit stays 2049 per side, which is what a 4 km terrain at 2 m and an 8
   km terrain at 4 m need (the limit already allowed both; nothing was lifted). Measured on the
   build server (one thread): a 4096 m terrain at 2 m (2049 x 2049, 256 tiles) with noise, a

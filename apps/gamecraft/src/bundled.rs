@@ -366,8 +366,8 @@ fn menus_field(map: &Map<String, Value>, file: &str) -> Result<Vec<String>, Stri
 /// the marker's `hud` names with the text of each file as it was fetched, `default` the id of
 /// the profile a window starts with, `menus` the marker's ids with the text of each
 /// `menus/<id>.json`. Each is read as a pack's file is, an error naming the file and what is
-/// wrong; the default must be a profile, a menu's id the one its file is named after, and
-/// every button must open a menu and a screen there is, as for a project. The profiles and
+/// wrong; the default must be a profile. A menu file that cannot be read leaves the engine's
+/// menu in place, said in the catalog's `problems`, as for a project. The profiles and
 /// the menus are the pack [`BUNDLE_PACK`]'s, the menus over the engine's own.
 pub fn interface(
     profiles: &[(String, String)],
@@ -399,13 +399,7 @@ pub fn interface(
     let mut given: Vec<Arc<gamecraft_project::menu::Menu>> = Vec::new();
     for (id, text) in menus {
         let path = gamecraft_project::menu::menu_path(id);
-        let menu = gamecraft_project::menu::Menu::parse(text, &path).map_err(|e| e.to_string())?;
-        if menu.id != *id {
-            return Err(format!(
-                "{path}: the menu's id is `{}`, but its file is named after the menu `{id}`",
-                menu.id
-            ));
-        }
+        let menu = gamecraft_project::menu::Menu::of_file(text, &path, id, given.len());
         if given.iter().any(|seen| seen.id == menu.id) {
             return Err(format!(
                 "{path} is named twice in the bundle's menus; a menu is one file"
@@ -413,8 +407,8 @@ pub fn interface(
         }
         given.push(Arc::new(menu));
     }
-    let catalog = gamecraft_project::menu::Catalog::of_packs(&[(BUNDLE_PACK, given.as_slice())]);
-    catalog.check_links().map_err(|e| e.to_string())?;
+    let catalog =
+        gamecraft_project::menu::Catalog::of_packs(&[(BUNDLE_PACK, given.as_slice())]).linked();
     Ok((hud, catalog))
 }
 
@@ -1199,7 +1193,7 @@ mod tests {
         assert!(hud.profiles.is_empty() && hud.default.is_none());
         assert_eq!(catalog, gamecraft_project::menu::Catalog::engine());
         // What is wrong is said with the file: a default that is no profile, a file that is
-        // not a profile, a menu under another menu's name, a file given twice.
+        // not a profile, a file given twice.
         for (profiles, default, menus, said) in [
             (
                 profiles.clone(),
@@ -1212,12 +1206,6 @@ mod tests {
                 None,
                 Vec::new(),
                 "hud/x.json",
-            ),
-            (
-                Vec::new(),
-                None,
-                vec![("lost".to_string(), menus[2].1.clone())],
-                "menus/lost.json",
             ),
             (
                 Vec::new(),
@@ -1238,5 +1226,18 @@ mod tests {
             let error = interface(&profiles, default, &menus).unwrap_err();
             assert!(error.contains(said), "{error}");
         }
+        // A broken menu file never stops the page (2026-12-22): the engine's stays, and is said.
+        let broken = [
+            ("lost".to_string(), menus[2].1.clone()),
+            ("start".to_string(), "{".to_string()),
+        ];
+        let (_, catalog) = interface(&[], None, &broken).unwrap();
+        assert!(catalog.get("lost").is_none());
+        assert_eq!(catalog.get("start").unwrap().pack, None);
+        let said = catalog.problems.join("\n");
+        assert!(
+            said.contains("menus/lost.json") && said.contains("menus/start.json"),
+            "{said}"
+        );
     }
 }

@@ -26,6 +26,8 @@
 //!   an eighth of what the browser says the device has, `?memory=<MiB>` over it.
 //! - [`diag`] says the window's diagnostics on standard error (`say!`), a write that fails let
 //!   go, and on the browser's console on the web.
+//! - [`profile`] is what the window's frames cost, stage by stage, and the work they did: kept
+//!   by the view, answered by `view.stats` and said in the title while F3 has it on.
 //!
 //! - [`audio`] plays what the listener hears as the picture shows it reaching the ear: a
 //!   pack's samples or the window's own, through Web Audio in the browser, a speaker behind
@@ -57,9 +59,12 @@ pub mod heightmap;
 pub mod input;
 pub mod keys;
 pub mod limited;
+pub mod loading;
 pub mod notices;
 pub mod pad;
 pub mod pose;
+/// What the window's frames cost, stage by stage ([`view::GameView::stats`], `view.stats`).
+pub mod profile;
 pub mod rig;
 pub mod stream_budget;
 pub mod view;

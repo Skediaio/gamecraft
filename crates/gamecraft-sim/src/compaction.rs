@@ -3,8 +3,9 @@
 //!
 //! A wheel that sinks into the loose soil of the document packs it: the rut it stands in
 //! reached so deep below the ground, and the soil it went through below the bed that is
-//! already there keeps [`SOIL_PACKED_VOLUME_SHARE`] of its volume from then on
-//! (`gamecraft_world::soil::compact_soil`). What a wheel reached is noted per sample of the
+//! already there keeps the share of its volume its soil keeps from then on
+//! (`gamecraft_world::soil::compact_soil`; [`ShareOf`] says it per soil by name, as the
+//! running world knows them). What a wheel reached is noted per sample of the
 //! layer as the tick ends, for the wheel that sank further or rolled on: a wheel that stands
 //! still in its rut adds nothing. The notes are state of the running world (AGENTS.md rule
 //! 6): hashed with it, and read by the next wheel as if they were written, so a rut finds the
@@ -35,8 +36,9 @@
 use std::collections::BTreeMap;
 
 use gamecraft_math::StateHasher;
-use gamecraft_world::soil::SoilLayer;
-use gamecraft_world::{HeightField, limits::SOIL_COMPACT_MIN_SETTLE_M};
+use gamecraft_world::HeightField;
+use gamecraft_world::limits::SOIL_COMPACT_MIN_SETTLE_M;
+use gamecraft_world::soil::{ShareOf, SoilLayer};
 
 /// How often, in ticks, the ruts' compaction is written into the soil layer: half a second.
 /// A write is a change of the document under a running world: the ground of its samples is
@@ -142,7 +144,8 @@ impl Compaction {
     /// since the layer was written there: a wheel that sinks as deep as the one before it,
     /// into ground that did not give way yet, reaches the same soil and adds nothing.
     /// Nothing for a point outside the terrain, a rut that is no positive number, or a
-    /// sample without loose soil.
+    /// sample without loose soil. `keeps` says of a soil, by name, the share of its volume
+    /// it keeps where a wheel packed it: what a note would settle is read with it.
     pub fn reach(
         &mut self,
         field: &HeightField,
@@ -150,6 +153,7 @@ impl Compaction {
         z: f64,
         depth_m: f64,
         layer: Option<&SoilLayer>,
+        keeps: ShareOf<'_>,
     ) {
         if !(depth_m.is_finite() && depth_m > 0.0 && x.is_finite() && z.is_finite()) {
             return;
@@ -178,7 +182,7 @@ impl Compaction {
                 continue;
             }
             if self.reached.len() >= UNWRITTEN_SAMPLES_MAX && !self.reached.contains_key(&at) {
-                self.make_room(layer);
+                self.make_room(layer, keeps);
             }
             if let Some(slot) = self.reached.get_mut(&at) {
                 *slot = depth_m;
@@ -190,11 +194,12 @@ impl Compaction {
 
     /// Makes room at the cap: the notes that would settle their sample by less than
     /// [`SOIL_COMPACT_MIN_SETTLE_M`] go first, then the least deep one.
-    fn make_room(&mut self, layer: &SoilLayer) {
+    fn make_room(&mut self, layer: &SoilLayer, keeps: ShareOf<'_>) {
         self.reached.retain(|at, reach| {
-            layer
-                .get(*at)
-                .is_none_or(|s| s.settlement_of(*reach) >= SOIL_COMPACT_MIN_SETTLE_M)
+            layer.get(*at).is_none_or(|s| {
+                s.settlement_of(*reach, keeps(s.soil.as_deref().unwrap_or("earth")))
+                    >= SOIL_COMPACT_MIN_SETTLE_M
+            })
         });
         if self.reached.len() < UNWRITTEN_SAMPLES_MAX {
             return;
@@ -211,12 +216,15 @@ impl Compaction {
 
     /// Writes the notes into a copy of `layer` where they settle the ground by at least
     /// `min_settle_m` (0 writes all of them); the notes written go, the others stay for the
-    /// next write. `None` when nothing is written. The work is counted.
+    /// next write. `None` when nothing is written. The work is counted. `keeps` says of a
+    /// soil, by name, the share of its volume it keeps where a wheel packed it, as
+    /// [`Self::reach`] reads it.
     pub fn write(
         &mut self,
         layer: &SoilLayer,
         min_settle_m: f64,
         field: &HeightField,
+        keeps: ShareOf<'_>,
     ) -> Option<(SoilLayer, Written)> {
         let mut after = layer.clone();
         let mut written = Vec::new();
@@ -227,11 +235,12 @@ impl Compaction {
                 written.push(at);
                 continue;
             };
-            let settled = sample.settlement_of(reach);
+            let share = keeps(sample.soil.as_deref().unwrap_or("earth"));
+            let settled = sample.settlement_of(reach, share);
             if settled <= 0.0 || settled < min_settle_m {
                 continue;
             }
-            after.compact(at, reach);
+            after.compact(at, reach, share);
             settled_m3 += settled * area_of(field, at);
             written.push(at);
         }
@@ -269,11 +278,15 @@ impl Compaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_world::limits::SOIL_PACKED_VOLUME_SHARE;
     use gamecraft_world::soil::SoilSample;
     use gamecraft_world::{Terrain, TerrainSource, World};
 
-    /// A flat world of 64 m at 4 m cells with a metre of earth on the samples round the
-    /// origin, and its ground.
+    /// The engine's share, for every soil: what a world that says nothing of it keeps.
+    fn keeps() -> impl Fn(&str) -> f64 {
+        |_: &str| SOIL_PACKED_VOLUME_SHARE
+    }
+
     fn heaped() -> (World, HeightField) {
         let mut world = World::new("heap", 1);
         world.terrain = Some(Terrain::new(
@@ -295,30 +308,31 @@ mod tests {
 
     #[test]
     fn a_rut_is_noted_over_the_samples_under_the_wheel_and_written_where_it_settles_enough() {
+        let keeps = keeps();
         let (world, field) = heaped();
         let layer = world.soil.as_ref().unwrap();
         let mut compaction = Compaction::new();
         // The origin is the sample (8, 8): a rut 13 cm deep there reaches it.
-        compaction.reach(&field, 0.0, 0.0, 0.13, Some(layer));
+        compaction.reach(&field, 0.0, 0.0, 0.13, Some(layer), &keeps);
         assert!((compaction.depth_at([8, 8]) - 0.13).abs() < 1e-12);
         assert_eq!(compaction.work().pending, 1);
         // As deep again before it is written, the rut stands on ground that did not give
         // way yet: it reaches the same soil and the note stays. A centimetre deeper goes a
         // centimetre deeper.
-        compaction.reach(&field, 0.0, 0.0, 0.13, Some(layer));
+        compaction.reach(&field, 0.0, 0.0, 0.13, Some(layer), &keeps);
         assert!((compaction.depth_at([8, 8]) - 0.13).abs() < 1e-12);
-        compaction.reach(&field, 0.0, 0.0, 0.14, Some(layer));
+        compaction.reach(&field, 0.0, 0.0, 0.14, Some(layer), &keeps);
         assert!((compaction.depth_at([8, 8]) - 0.14).abs() < 1e-12);
         // Hostile: nothing noted.
-        compaction.reach(&field, f64::NAN, 0.0, 0.2, Some(layer));
-        compaction.reach(&field, 0.0, 0.0, -1.0, Some(layer));
-        compaction.reach(&field, 1000.0, 1000.0, 0.2, Some(layer));
-        compaction.reach(&field, 0.0, 0.0, 0.2, None);
+        compaction.reach(&field, f64::NAN, 0.0, 0.2, Some(layer), &keeps);
+        compaction.reach(&field, 0.0, 0.0, -1.0, Some(layer), &keeps);
+        compaction.reach(&field, 1000.0, 1000.0, 0.2, Some(layer), &keeps);
+        compaction.reach(&field, 0.0, 0.0, 0.2, None, &keeps);
         assert_eq!(compaction.work().pending, 1);
         // A rut that settles the ground by more than its note would is not written at that
         // threshold (14 cm of earth settles 2.8 cm), and is at a millimetre.
-        assert!(compaction.write(layer, 0.05, &field).is_none());
-        let (after, written) = compaction.write(layer, 0.001, &field).unwrap();
+        assert!(compaction.write(layer, 0.05, &field, &keeps).is_none());
+        let (after, written) = compaction.write(layer, 0.001, &field, &keeps).unwrap();
         assert_eq!(written.samples, 1);
         let sample = after.get([8, 8]).unwrap();
         assert!((sample.packed_m - 0.8 * 0.14).abs() < 1e-12, "{sample:?}");
@@ -337,12 +351,13 @@ mod tests {
 
     #[test]
     fn a_second_rut_is_counted_from_the_ground_the_first_would_leave() {
+        let keeps = keeps();
         let (world, field) = heaped();
         let layer = world.soil.as_ref().unwrap();
         let mut compaction = Compaction::new();
         // Two metres east of the sample (8, 8), on the diagonal: the triangle of (8, 8), (9, 8)
         // and (9, 9), of which the two ends share in the point.
-        compaction.reach(&field, 2.0, 2.0, 0.13, Some(layer));
+        compaction.reach(&field, 2.0, 2.0, 0.13, Some(layer), &keeps);
         for at in [[8, 8], [9, 9]] {
             assert!((compaction.depth_at(at) - 0.13).abs() < 1e-12, "{at:?}");
         }
@@ -350,11 +365,11 @@ mod tests {
         assert_eq!(compaction.work().pending, 2);
         // As deep again, before it is written: the ground did not give way yet, the rut
         // reaches the same soil.
-        compaction.reach(&field, 2.0, 2.0, 0.13, Some(layer));
+        compaction.reach(&field, 2.0, 2.0, 0.13, Some(layer), &keeps);
         for at in [[8, 8], [9, 9]] {
             assert!((compaction.depth_at(at) - 0.13).abs() < 1e-12, "{at:?}");
         }
-        let (after, written) = compaction.write(layer, 0.0, &field).unwrap();
+        let (after, written) = compaction.write(layer, 0.0, &field, &keeps).unwrap();
         assert_eq!(written.samples, 2);
         let written_on = after;
         for at in [[8, 8], [9, 9]] {
@@ -365,8 +380,8 @@ mod tests {
         // Written, the ground lies 2.6 cm lower with a bed 10.4 cm thick. A rut as deep as
         // the first, below that ground: 2.6 cm of soil below the bed, a fifth of the first.
         let layer = &written_on;
-        compaction.reach(&field, 2.0, 2.0, 0.13, Some(layer));
-        let (after, written) = compaction.write(layer, 0.0, &field).unwrap();
+        compaction.reach(&field, 2.0, 2.0, 0.13, Some(layer), &keeps);
+        let (after, written) = compaction.write(layer, 0.0, &field, &keeps).unwrap();
         assert_eq!(written.samples, 2);
         for at in [[8, 8], [9, 9]] {
             let sample = after.get(at).unwrap();
@@ -378,19 +393,20 @@ mod tests {
         let mut a = StateHasher::new();
         compaction.write_hash(&mut a);
         let empty = a.finish();
-        compaction.reach(&field, 2.0, 2.0, 0.14, Some(layer));
+        compaction.reach(&field, 2.0, 2.0, 0.14, Some(layer), &keeps);
         let mut b = StateHasher::new();
         compaction.write_hash(&mut b);
         assert_ne!(empty, b.finish());
         // A note under a sample whose loose soil is gone goes at the next write.
         let gone = SoilLayer::new();
-        let (after, written) = compaction.write(&gone, 0.0, &field).unwrap();
+        let (after, written) = compaction.write(&gone, 0.0, &field, &keeps).unwrap();
         assert_eq!((written.samples, after.len()), (2, 0));
         assert!(compaction.is_empty());
     }
 
     #[test]
     fn at_the_cap_the_notes_that_settle_least_go_first() {
+        let keeps = keeps();
         let (world, field) = heaped();
         let layer = world.soil.as_ref().unwrap();
         let mut full = Compaction::new();
@@ -398,7 +414,7 @@ mod tests {
             full.reached.insert([u32::try_from(i).unwrap(), 0], 1.0);
         }
         assert_eq!(full.work().pending, UNWRITTEN_SAMPLES_MAX);
-        full.reach(&field, 0.0, 0.0, 0.13, Some(layer));
+        full.reach(&field, 0.0, 0.0, 0.13, Some(layer), &keeps);
         // Room was made for the one sample; the cap holds, and the least deep note went (the
         // first of equal ones).
         assert_eq!(full.work().pending, UNWRITTEN_SAMPLES_MAX);

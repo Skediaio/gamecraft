@@ -1931,8 +1931,9 @@ const VEHICLE_FIELDS: &[Field] = &[
          is taken, and one without (a gunner's on the roof) from inside, by sim.input's \
          `seat_next`; `mount` is the ring mount the one seated here serves, a gunner's \
          (design/physics.md, *A ring mount*): {ring, cradle, trunnion, muzzle, launcher, \
-         traverse, elevation, traverse_deg_s, elevation_deg_s}, the nodes of the model that turn, \
-         where the cradle's axis and the muzzle are in the entity's own frame, a `launcher` \
+         ring_axis, traverse, elevation, traverse_deg_s, elevation_deg_s}, the nodes of the \
+         model that turn, where the cradle's pivot, the muzzle and (left out: the trunnion's) \
+         the ring's axis are in the entity's own frame, a `launcher` \
          block, the ring's sector and the cradle's limits in degrees and their rates in degrees \
          per second; its occupant turns it with its look (sim.input) or vehicle.aim, and fires it \
          with `fire`. Left out: nobody can enter. Not written while empty.",
@@ -1991,7 +1992,8 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "brakes",
-        "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?}",
+        "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?, \
+         parking_brake?}",
         None,
         "The brakes as a torque on each wheel (design/vehicle-dynamics.md, *Step 3*); then \
          `brake_force_n` is not read. `torque_nm` 1 to 1e5, a front wheel's at a full brake \
@@ -2000,8 +2002,11 @@ const VEHICLE_FIELDS: &[Field] = &[
          the wheels that steer where none are named; \
          `handbrake_wheels`, the places of the wheels the handbrake holds (left out, the wheels \
          furthest back), each with \
-         `handbrake_torque_nm` 0 to 1e5 at a full handbrake (twice the brake's torque). Left \
-         out: the brake is `brake_force_n`. Written only when given.",
+         `handbrake_torque_nm` 0 to 1e5 at a full handbrake (twice the brake's torque). \
+         `parking_brake` (left out, true): the vehicle has a parking brake, which comes on \
+         when the last driver gets out and holds it where it was left \
+         (design/vehicle-dynamics.md, *The parking brake*); false for a trailer. Left out: \
+         the brake is `brake_force_n`. Written only when given.",
     ),
     field(
         "steering",
@@ -2016,6 +2021,26 @@ const VEHICLE_FIELDS: &[Field] = &[
          as the vehicle rolls, against `inertia_kg_m2` 0.05 to 1000 (4.29) and `damping_nm_s` 0 \
          to 1e5 newton-metre-seconds (200). Left out: they take the asked angle at once and \
          keep it. Written only when given.",
+    ),
+    field(
+        "tracks",
+        "{left: {wheels, length_m?, width_m?, sprocket_radius_m?, peak_friction?, shear_m?, \
+relaxation_length_m?}, right: {the same}}",
+        None,
+        "Two bands under its wheels, a tracked vehicle rather than one on tyres \
+(design/vehicle-dynamics.md, *Tracks*): `left` and `right`, each over `wheels`, the places of \
+its road wheels in `wheels`, 1 to 32 of them (a road wheel is on one band only and has no \
+tyre: it takes the grip of its band). `length_m` 0.2 to 20 (4) and `width_m` 0.05 to 2 (0.4), \
+the band on the ground, which puts the vehicle's weight over `2 x length x width` on the \
+ground, a third of what a tyre puts; `sprocket_radius_m` 0.02 to 2 (0.25): the sprocket's turn \
+lays the band over the ground; `peak_friction` 0.01 to 5 (0.8), the band's grip as a share of \
+what it carries; `shear_m` 0.0001 to 0.05 (0.002), how far the band slides before its grip is \
+whole; `relaxation_length_m` 0.01 to 5 (0.3), how far it rolls before its shear follows a new \
+slip. `steer` is then a skid steer, a speed difference between the bands: the inner band's \
+share of the engine falls as `1 - 2 x |steer|`, undriven at half a steer and driven backwards \
+from there, so that at full steer the vehicle pivots about its centre; the brakes act on the \
+sprockets. vehicle.inspect reads each band (`bands`). Left out: the wheels are on tyres. \
+Written only when given.",
     ),
     field(
         "zones",
@@ -2199,8 +2224,8 @@ const DOOR_FIELDS: &[Field] = &[
         "number",
         Some("deg"),
         "How far the panel turns from its closed pose, -180 to 180 and never 0: positive \
-         into the entity's front (-z), negative into its back. Left out: 90. Written only when \
-         not 90.",
+         into the entity's front (-z) on a left hinge and into its back (+z) on a right hinge, \
+         negative the other way. Left out: 90. Written only when not 90.",
     ),
     field(
         "hinge",
@@ -2628,8 +2653,9 @@ const KINDS: &[Kind] = &[
                   while a simulation runs: made satisfied where the two bodies stand, so a \
                   hinge's angle, a slider's offset and a cone's swing count from that pose. The \
                   entity needs a `body`, and so does `other`. joint.add, joint.set, joint.remove \
-                  and joint.inspect drive it while playing. Taking the entity or its `other` \
-                  away takes the joint along.",
+                  and joint.inspect drive it while playing; joint.add and joint.set also give \
+                  the sound of its actuator (`sound`: the `actuator_sound` component). Taking \
+                  the entity or its `other` away takes the joint and that sound along.",
         fields: JOINT_FIELDS,
         minimal: || json!({"type": "joint", "kind": "fixed"}),
         example: || json!({"type": "joint", "kind": "revolute", "anchor": [-0.5, 0.0, 0.0], "axis": [0.0, 1.0, 0.0], "limits_deg": [0.0, 90.0], "motor": {"target_dps": 45.0, "max_torque_nm": 30.0}}),
@@ -2690,7 +2716,7 @@ const KINDS: &[Kind] = &[
                     "mode": "manual", "shift_time_s": 0.35},
                 "axles": [{"wheels": [2, 3], "differential": {"kind": "limited_slip", "bias_ratio": 2.5, "lockable": true}}]
             }, "brakes": {"torque_nm": 1500.0, "bias": 0.55, "handbrake_wheels": [2, 3],
-                "handbrake_torque_nm": 2500.0}, "steering": {"rate_dps": 50.0}, "zones": [
+                "handbrake_torque_nm": 2500.0, "parking_brake": true}, "steering": {"rate_dps": 50.0}, "zones": [
                 {"name": "front_left", "wheel": 0, "puncture_below": 0.8, "leak_kpa_per_s": 20.0},
                 {"name": "engine", "box": {"at": [0.0, 0.9, -1.6], "size": [1.4, 0.8, 1.0]},
                  "part": "engine", "armour_mm": 6.0, "health": 800.0,
@@ -2849,18 +2875,39 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         kind: "tool",
-        summary: "A bucket or a blade on the entity's rigid body (`design/soil.md`, *Tools*): \
-                  its cutting edge, the two ends of a line in the entity's own frame. While \
-                  the world plays each tick cuts the ground under the edge's way down to the \
-                  edge, as far as the joints' drives the body hangs from can push; a bucket \
-                  keeps what it cuts as its `load`, up to `capacity_m3`, and lets it go when it \
-                  tilts past `dump_deg`; a blade sets what it cuts down ahead of itself. A \
+        summary: "A bucket, a blade or a body on the entity's rigid body (`design/soil.md`, \
+                  *Tools* and *Bodies that carry*): its edge, the two ends of a line in the \
+                  entity's own frame. While the world plays, each tick a bucket or a blade cuts \
+                  the ground under the edge's way down to the edge, as far as the joints' \
+                  drives the body hangs from can push; a bucket keeps what it cuts as its \
+                  `load`, up to `capacity_m3`, and lets it go when it tilts past `dump_deg`; a \
+                  blade sets what it cuts down ahead of itself; a body cuts nothing: its edge is \
+                  its tail, a bucket that dumps over it fills it up to `capacity_m3`, and tipped \
+                  past `dump_deg` with the tail down, or pressed toward its tail down a slope \
+                  past its soil's angle of repose, it lets its load out through the tail; the \
+                  walls of a bucket or a body stand `wall_m` above its floor, and what the load \
+                  carries above them spills over the side it presses on most. A \
                   bucket pushed into rock stalls. tool.add adds one, tool.set changes it, \
-                  tool.remove takes it off, tool.inspect reads what it met. Only on an entity \
-                  with a `body`.",
+                  tool.remove takes it off, tool.inspect reads what it met, and its `sound` \
+                  block says how it sounds while it works (audio.tool.state; \
+                  design/sound.md, *Tools and actuators*). Only on an entity with a `body`.",
         fields: TOOL_FIELDS,
         minimal: || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]]}),
         example: || json!({"type": "tool", "kind": "blade", "edge": [[-1.2, 0, -0.6], [1.2, 0, -0.6]]}),
+    },
+    Kind {
+        kind: "actuator_sound",
+        summary: "How the entity's actuator sounds while the world plays (`design/sound.md`, \
+                  *Tools and actuators*): a `loop` by how fast the drive moves over its rated \
+                  speed, a `strain` layer by what it carries of its limit toward the stall, and \
+                  an `end_stop` clunk as it comes to a limit of its joint at speed. It stands \
+                  beside the `joint`, whose `actuator` it sounds: joint.add and joint.set give \
+                  it as the joint's `sound`, joint.remove and an actuator taken away take it \
+                  along, and audio.actuator.state says what sounds. Only on an entity whose \
+                  `joint` has an `actuator`.",
+        fields: ACTUATOR_SOUND_FIELDS,
+        minimal: || json!({"type": "actuator_sound", "loop": {"file": "assets/sounds/excavator/hydraulics.wav"}}),
+        example: || json!({"type": "actuator_sound", "loop": {"file": "assets/sounds/excavator/hydraulics.wav", "bus": "vehicle"}, "strain": {"file": "assets/sounds/excavator/relief.wav", "from": 0.6}, "end_stop": {"file": "assets/sounds/excavator/clunk.wav"}, "fade_s": 0.3}),
     },
 ];
 
@@ -2869,15 +2916,20 @@ type Example = fn() -> Value;
 
 /// More examples of a component, by kind: for one whose fields exclude one another, so
 /// that no single valid example shows them all (a treatment's effect belongs to its kind, a
-/// prism's outline and height to its kind), one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
-/// component that has none.
+/// prism's outline and height to its kind), one of each; and for a vehicle, whose `tracks`
+/// block makes another machine of it than the car on tyres its example shows. Listed by
+/// `component.list` as `examples`, after `example`; nothing for a component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
     // A bucket's capacity and dump angle are not a blade's, whose kind is written: one
-    // example of each.
+    // example of each; and a body's tail is neither's. The walls' height is written only
+    // where it is set: the body's example sets it.
     (
         "tool",
         &[
             || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "capacity_m3": 0.8, "dump_deg": 95}),
+            || json!({"type": "tool", "kind": "body", "edge": [[-1.2, 0.1, 2.8], [1.2, 0.1, 2.8]], "capacity_m3": 4, "wall_m": 1.2}),
+            // The sound block is written only where it is set: one of a bucket that sounds.
+            || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "sound": {"cut": [{"file": "assets/sounds/excavator/cut_sand.wav", "soil": "sand"}, {"file": "assets/sounds/excavator/cut.wav"}], "dump": {"file": "assets/sounds/excavator/dump.wav"}, "spill": {"file": "assets/sounds/excavator/spill.ogg"}, "scrape": {"file": "assets/sounds/excavator/scrape.wav"}}}),
         ],
     ),
     // A burst is not a standing effect's, but the field is the component's: what a material's
@@ -2929,6 +2981,38 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
             || json!({"type": "joint", "kind": "revolute", "axis": [0.0, 0.0, 1.0], "actuator": {"speed_dps": 30, "max_torque_nm": 6000, "accel_dps2": 20}}),
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
         ],
+    ),
+    // A tracked machine rides two bands: its road wheels are wheels without tyres, each on one
+    // band, and it steers by a speed difference between the bands. The example is a car on
+    // tyres; this one thirty tonnes on two bands of 4.2 x 0.5 m.
+    (
+        "vehicle",
+        &[|| {
+            let wheel = |x: f64, z: f64| json!({"position": [x, 0.0, z], "drive": true});
+            json!({
+                "type": "vehicle",
+                "wheels": [
+                    wheel(-1.25, -1.68),
+                    wheel(-1.25, -0.84),
+                    wheel(-1.25, 0.0),
+                    wheel(-1.25, 0.84),
+                    wheel(-1.25, 1.68),
+                    wheel(1.25, -1.68),
+                    wheel(1.25, -0.84),
+                    wheel(1.25, 0.0),
+                    wheel(1.25, 0.84),
+                    wheel(1.25, 1.68)
+                ],
+                "engine_force_n": 176000,
+                "brake_force_n": 235000,
+                "tracks": {
+                    "left": {"wheels": [0, 1, 2, 3, 4], "length_m": 4.2, "width_m": 0.5,
+                             "sprocket_radius_m": 0.3},
+                    "right": {"wheels": [5, 6, 7, 8, 9], "length_m": 4.2, "width_m": 0.5,
+                              "sprocket_radius_m": 0.3}
+                }
+            })
+        }],
     ),
     // A water is an area or a river: the example shows an area, this one a river that cuts its
     // bed a metre deep into the ground.
@@ -3421,32 +3505,95 @@ const TOOL_FIELDS: &[Field] = &[
         "kind",
         "string",
         None,
-        "`bucket` or `blade`. Default bucket. A bucket holds what it cuts and dumps it past \
-         `dump_deg`; a blade sets what it cuts down ahead of itself, as a ridge. Written only \
-         when it is a blade.",
+        "`bucket`, `blade` or `body`. Default bucket. A bucket holds what it cuts and dumps it \
+         past `dump_deg`; a blade sets what it cuts down ahead of itself, as a ridge; a body \
+         cuts nothing, holds what a bucket dumps over it and tips its load out through its \
+         edge past `dump_deg`. Written only when it is not a bucket.",
     ),
     field(
         "edge",
         "[[x, y, z], [x, y, z]]",
         Some("m"),
-        "Required. The two ends of the cutting edge, each in metres from the entity's base \
-         along its own axes (x right, y up, z back); 0.05 to 16 m apart, such as [[-0.6, 0, \
-         0.6], [0.6, 0, 0.6]] for a 1.2 m bucket whose edge is at the front of its bottom.",
+        "Required. The two ends of the cutting edge (a body's: of its tail), each in metres from \
+         the entity's base along its own axes (x right, y up, z back); 0.05 to 16 m apart, such \
+         as [[-0.6, 0, 0.6], [0.6, 0, 0.6]] for a 1.2 m bucket whose edge is at the front of \
+         its bottom.",
     ),
     field(
         "capacity_m3",
         "number",
         Some("m3"),
-        "What a bucket holds, above 0 and at most 1e4. Default 1. Past it the edge pushes \
-         what it cuts ahead, as a blade does. Not for a blade. Written only when it is set.",
+        "What a bucket or a body holds, above 0 and at most 1e4. Default 1. Past a bucket's \
+         the edge pushes what it cuts ahead, as a blade does; past a body's what is dumped \
+         over it falls beside it. Not for a blade. Written only when it is set.",
     ),
     field(
         "dump_deg",
         "number",
         Some("deg"),
-        "How far a bucket tilts before it lets its load go, in degrees between its own up and \
-         the world's: above 0 and at most 180. Default 100. Not for a blade. Written only \
-         when it is not the default.",
+        "How far a bucket tilts before it lets its load go, or a body before it tips its load \
+         out, in degrees between its own up and the world's: above 0 and at most 180. Default \
+         100 for a bucket, 35 for a body. Not for a blade. Written only when it is not the \
+         kind's default.",
+    ),
+    field(
+        "wall_m",
+        "number",
+        Some("m"),
+        "How high the walls of a bucket or a body stand above its floor: above 0 and at most \
+         20. Default: the height at which they hold `capacity_m3` when the load lies level, \
+         over the entity's footprint (its shape's box). What the load carries above the walls \
+         is a heap, and it spills over the side it presses on most once the soil's slope that \
+         way passes its angle of repose. Not for a blade. Written only when it is set.",
+    ),
+    field(
+        "sound",
+        "{cut?, dump?, spill?, scrape?}",
+        None,
+        "How the tool sounds while the world plays (design/sound.md, *Tools and actuators*; \
+         audio.tool.state): `cut` up to 16 of {file, soil?, full_m3s?, level_db?, bus?}, loops \
+         of the cutting edge by the soil it meets, heard by the volume cut a second and whole \
+         at `full_m3s` (0.5 m3/s), pitched by the soil's resistance to cutting (`level_db` 85); \
+         `dump` and `spill`, {file, level_db?, bus?}, sound once as a load leaves and as a heap \
+         spills over the walls, by the volume (95 and 90 dB for a cubic metre); `scrape`, {file, \
+         level_db?, bus?} (80), as an empty tool comes to ground it does not cut. Every file a \
+         path under assets/ to a .wav or an .ogg; every bus effects. Default none: it does not \
+         sound. Written only when it is set.",
+    ),
+];
+
+const ACTUATOR_SOUND_FIELDS: &[Field] = &[
+    field(
+        "loop",
+        "{file, level_db?, bus?}",
+        None,
+        "The oil through the drive: a loop heard by how fast the actuator moves over its rated \
+         speed (whole at it, and pitched by it; whole while it is stalled), at `level_db` at 1 m \
+         (85) on `bus` (effects). `file` is required: a path under assets/ to a .wav or an \
+         .ogg. Left out: none. Written only when it is set.",
+    ),
+    field(
+        "strain",
+        "{file, level_db?, from?, bus?}",
+        None,
+        "What the drive carries of its limit: a layer heard from `from` (0 to 1 of the limit; \
+         0.5) and whole at the stall, at `level_db` at 1 m at the stall (80) on `bus` \
+         (effects). `file` is required. Left out: none. Written only when it is set.",
+    ),
+    field(
+        "end_stop",
+        "{file, level_db?, bus?}",
+        None,
+        "A clunk as the drive comes to a limit of its joint at speed: a one-shot at `level_db` \
+         at 1 m (95) on `bus` (effects). `file` is required. Left out: none. Written only when \
+         it is set.",
+    ),
+    field(
+        "fade_s",
+        "number",
+        Some("s"),
+        "How long the loop and the strain take to follow what the drive does: 0 to 60. Default \
+         0.2. Written only when it is set.",
     ),
 ];
 

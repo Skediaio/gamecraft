@@ -657,6 +657,9 @@ impl Sim {
             )));
         }
         let occupants = self.seat_occupants(vehicle);
+        // Leaving a driver's seat for another of the same vehicle is leaving it to the
+        // vehicle: the last driver out puts its parking brake on.
+        let left = self.driver_seat_of(who);
         // Backwards by one is forwards by one less than the list.
         let step = if forward { 1 } else { count - 1 };
         let mut index = seated.index;
@@ -668,6 +671,9 @@ impl Sim {
                     .get(index)
                     .map_or(String::new(), |seat| seat.id.clone());
                 self.sit(who, vehicle, index)?;
+                if let Some(vehicle) = left {
+                    self.park_after(who, vehicle);
+                }
                 return Ok(id);
             }
         }
@@ -690,7 +696,7 @@ impl Sim {
                 ))
             })?;
         let Some((entity, seat)) = self.seat_of(seated) else {
-            self.stand_where_it_is(who);
+            self.stand_where_it_is(who, None);
             return Err(SimError::BadInput(format!(
                 "entity {who}'s seat is gone; it stands where it was"
             )));
@@ -748,7 +754,8 @@ impl Sim {
         let id = self
             .seat_of(seated)
             .map_or(String::new(), |(_, seat)| seat.id.clone());
-        self.release_controls(who);
+        let driver = self.driver_seat_of(who);
+        self.release_controls(who, driver);
         if let Some(body) = self.bodies.get_mut(&who) {
             body.seated = None;
             body.grounded = false;
@@ -771,9 +778,20 @@ impl Sim {
         );
     }
 
+    /// The vehicle `who` leaves a driver's seat of, as the world has the seat it sits in:
+    /// `None` in any other seat, on foot, and where the seat is gone.
+    fn driver_seat_of(&self, who: EntityId) -> Option<EntityId> {
+        let seated = self.bodies.get(&who).and_then(|body| body.seated)?;
+        self.seat_of(seated)
+            .filter(|(_, seat)| seat.is_driver())
+            .map(|_| seated.vehicle)
+    }
+
     /// Lets the vehicle's controls go with the seat `who` left: its input no longer asks
-    /// anything of a vehicle and its drive ends.
-    fn release_controls(&mut self, who: EntityId) {
+    /// anything of a vehicle and its drive ends. `driver` is the vehicle whose driver's seat
+    /// it left, as it was before the seat went: the last driver out puts its parking brake
+    /// on ([`Sim::park_after`]).
+    fn release_controls(&mut self, who: EntityId, driver: Option<EntityId>) {
         if let Some(input) = self.inputs.get_mut(&who) {
             input.throttle = 0.0;
             input.steer = 0.0;
@@ -785,6 +803,27 @@ impl Sim {
             input.diff_lock = false;
         }
         self.drives.remove(&who);
+        if let Some(vehicle) = driver {
+            self.park_after(who, vehicle);
+        }
+    }
+
+    /// The driver `who` got out of `vehicle`, or was put out of its driver's seat: when no
+    /// other driver sits in it, it stands still, and it has a parking brake, its parking
+    /// brake comes on from now (`docs/design/vehicle-dynamics.md`, *The parking brake*;
+    /// [`Sim::parking_brake`]). One that rolls when its driver leaves goes on rolling, as it
+    /// did: the brake is for a vehicle that was parked, not a way to stop one at speed. A
+    /// vehicle whose `brakes` block says `parking_brake` false, or that has none, goes as it
+    /// did.
+    fn park_after(&mut self, who: EntityId, vehicle: EntityId) {
+        let others = self
+            .drivers_of(vehicle)
+            .into_iter()
+            .any(|driver| driver != who);
+        let still = self.physics.creeps(vehicle) != Some(false);
+        if !others && still && self.has_parking_brake(vehicle) {
+            self.parking_brakes.insert(vehicle);
+        }
     }
 
     /// Takes every character seated in `vehicle` out of its seat where it sits (the vehicle
@@ -798,7 +837,7 @@ impl Sim {
             .map(|(id, _)| *id)
             .collect();
         for id in riders {
-            self.stand_where_it_is(id);
+            self.stand_where_it_is(id, None);
         }
     }
 
@@ -823,14 +862,19 @@ impl Sim {
                 .seat_of(seated)
                 .is_some_and(|(_, seat)| seat.id == taken.id);
             if !still {
-                self.stand_where_it_is(id);
+                // Put out of a driver's seat that was taken from under it: the vehicle's
+                // parking brake comes on, as it does for a driver who gets out.
+                let driver = taken.is_driver().then_some(seated.vehicle);
+                self.stand_where_it_is(id, driver);
             }
         }
     }
 
-    /// The character `id` stands where the seat put it last: its seat is gone.
-    pub(crate) fn stand_where_it_is(&mut self, id: EntityId) {
-        self.release_controls(id);
+    /// The character `id` stands where the seat put it last: its seat is gone. `driver` is
+    /// the vehicle whose driver's seat it is known to have left, when it is; `None` where
+    /// that is not known or it was no driver's.
+    pub(crate) fn stand_where_it_is(&mut self, id: EntityId, driver: Option<EntityId>) {
+        self.release_controls(id, driver);
         if let Some(body) = self.bodies.get_mut(&id) {
             body.seated = None;
             body.grounded = false;
@@ -851,7 +895,7 @@ impl Sim {
         }
         for (id, seated) in riders {
             let Some((entity, seat)) = self.seat_of(seated) else {
-                self.stand_where_it_is(id);
+                self.stand_where_it_is(id, None);
                 continue;
             };
             let (position, yaw) = (in_world(entity, seat.position), seat_yaw(entity, seat));

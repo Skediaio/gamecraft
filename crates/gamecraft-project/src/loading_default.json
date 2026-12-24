@@ -1,0 +1,24 @@
+{
+  "gamecraft_loading": 1,
+  "id": "default",
+  "background": {"color": [0.055, 0.06, 0.07, 1]},
+  "tips": [
+    {"key": "loading.tip.escape"},
+    {"key": "loading.tip.f3"},
+    {"key": "loading.tip.own_screen"}
+  ],
+  "tip_s": 6,
+  "widgets": [
+    {"kind": "text", "anchor": "center", "offset": [0, -0.11], "size": 0.055, "bind": "loading.title",
+     "color": [0.93, 0.93, 0.9, 1]},
+    {"kind": "bar", "anchor": "center", "offset": [0, 0.0], "size": 0.014, "length": 1.0, "range": [0, 1],
+     "bind": "loading.fraction", "color": [0.85, 0.72, 0.38, 1], "back_color": [1, 1, 1, 0.12],
+     "when": {"bind": "loading.failed", "op": "==", "value": false}},
+    {"kind": "text", "anchor": "center", "offset": [0, 0.05], "size": 0.022, "bind": "loading.stage",
+     "color": [0.82, 0.82, 0.78, 1], "when": {"bind": "loading.failed", "op": "==", "value": false}},
+    {"kind": "text", "anchor": "center", "offset": [0, 0.085], "size": 0.018, "bind": "loading.count",
+     "color": [0.62, 0.62, 0.6, 1], "when": {"bind": "loading.failed", "op": "==", "value": false}},
+    {"kind": "text", "anchor": "bottom", "offset": [0, -0.06], "size": 0.018, "bind": "loading.tip",
+     "color": [0.7, 0.7, 0.66, 1], "when": {"bind": "loading.failed", "op": "==", "value": false}}
+  ]
+}

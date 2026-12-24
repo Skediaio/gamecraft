@@ -51,8 +51,9 @@ neither is not in the list. The height of the ground at a sample is the firm gro
 
 The world's `soils` is a table by name; the engine knows six, and a world's entry replaces
 the engine's field by field (`gamecraft_world::Soil`, `World::soil`). An entry is
-`{density_kg_m3, repose_deg, cut_resistance_mpa, layer, soft}` (`soft` since 2026-12-21:
-below, *Loose soil under a wheel*). The numbers are the
+`{density_kg_m3, repose_deg, cut_resistance_mpa, layer, soft, packed_volume_share}` (`soft`
+since 2026-12-21: below, *Loose soil under a wheel*; `packed_volume_share` since 2026-12-21:
+*The share*, under *Compaction by wheels*). The numbers are the
 public tables', rounded: angles of repose as Wikipedia's *Angle of repose* lists them for dry
 sand, crushed stone, dry clay, soil and snow; dry bulk densities as Wikipedia's *Bulk density*
 gives the range of a mineral soil (1.0 to 1.6 g/cm³) and of one rich in organic matter (below
@@ -60,14 +61,14 @@ gives the range of a mineral soil (1.0 to 1.6 g/cm³) and of one rich in organic
 estimate in the range the agricultural literature gives for loose to compacted ground; a
 tool's edge meets it as the ground's resistance to being cut (*Tools*).
 
-| Soil | `density_kg_m3` | `repose_deg` | `cut_resistance_mpa` | `layer` |
-|---|---|---|---|---|
-| `earth` (the soil of ground no other soil names) | 1500 | 35 | 2 | none |
-| `topsoil` | 1200 | 40 | 1 | `topsoil` |
-| `sand` | 1600 | 34 | 2.5 | `sand` |
-| `gravel` | 1700 | 45 | 5 | `gravel` |
-| `clay` | 1500 | 32 | 4 | `clay` |
-| `snow` | 300 | 38 | 0.3 | `snow` |
+| Soil | `density_kg_m3` | `repose_deg` | `cut_resistance_mpa` | `layer` | `packed_volume_share` |
+|---|---|---|---|---|---|
+| `earth` (the soil of ground no other soil names) | 1500 | 35 | 2 | none | 0.8 |
+| `topsoil` | 1200 | 40 | 1 | `topsoil` | 0.8 |
+| `sand` | 1600 | 34 | 2.5 | `sand` | 0.8 |
+| `gravel` | 1700 | 45 | 5 | `gravel` | 0.8 |
+| `clay` | 1500 | 32 | 4 | `clay` | 0.8 |
+| `snow` | 300 | 38 | 0.3 | `snow` | 0.8 |
 
 - **A soil names the terrain layer it wears** (`layer`, a name of `terrain.layers`): the
   direction is the soil's, so a layer's file text and every layer built in code stay as they
@@ -289,13 +290,27 @@ the share, and every sum the layer makes (a take, a put, the slump) stays a sum 
 density per sample would make each of those a product and would need a second number to say
 how deep the denser part goes, which is the number the wheel's rut asks for.
 
-**The share.** `SOIL_PACKED_VOLUME_SHARE` (0.8): loose soil keeps that share of its volume
-where a wheel packed it, and the rest is the settlement, so a packed sample lies lower by a
-fifth of the depth it lost and is denser by a quarter. It is a middle estimate for fill under
-a loaded wheel: a loose earth or spoil heap put down at 70 to 80 percent of its compacted
-density settles 15 to 25 percent under the first passes of heavy traffic (the earthwork
-handbooks' compaction of tipped earth by rubber-tyred plant). One number for every soil
-until a soil says its own.
+**The share is the soil's own** (`packed_volume_share`, since 2026-12-21, the brief
+`packshare`; before, `SOIL_PACKED_VOLUME_SHARE` was one number for every soil). Loose soil
+keeps that share of its volume where a wheel packed it, and the rest is the settlement, so a
+packed sample lies lower by a fifth of the depth it lost and is denser by a quarter at 0.8.
+A world says it per soil (`soils.<name>.packed_volume_share`, `soil.define`'s parameter of
+that name; `soil.inspect`'s `soils` says every soil's): above `SOIL_PACKED_SHARE_MIN` (0.5)
+and at most `SOIL_PACKED_SHARE_MAX` (1). A loose soil does not grow where a wheel packs it,
+and it keeps more than half its volume: a settlement of at most half. An error names the
+field and the value to use (`soils.snow.packed_volume_share` 1.2: use 1). Left out, an
+entry keeps the engine soil's own, and a soil the engine does not know keeps the engine's
+soils' own, 0.8 (`earth`'s): a world written before the field existed reads, writes and
+hashes as it did, and every pinned hash stayed. The built-ins all keep 0.8, each checked
+against the public literature as the soil's loose bulk density over the density a vehicle
+compacts it to:
+
+| Soils | `packed_volume_share` | Why |
+|---|---|---|
+| `earth`, `topsoil`, `clay` | 0.8 | a middle estimate for fill under a loaded wheel: a loose earth or spoil heap put down at 70 to 80 percent of its compacted density settles 15 to 25 percent under the first passes of heavy traffic (the earthwork handbooks' compaction of tipped earth by rubber-tyred plant); `earth` so packs to 1875 kg/m³, a compacted fill's density. The same for `clay`: tipped clay lumps under rubber-tyred plant settle in the same band, and nothing in the literature gives one wheel's pass a figure of its own |
+| `sand` | 0.8 | a loose dry sand is 1440 to 1600 kg/m³ and a compacted one about 1700 to 1900, a share of 0.84 to 0.94 where a roller finishes it; no source for what one wheel's pass leaves says a figure that clearly contradicts 0.8, and a wheel in loose sand shears and displaces as much as it packs, which the layer counts as settlement |
+| `gravel` | 0.8 | an estimate, as its softness is: crushed stone is compacted by vibration and its own weight, not by a tyre |
+| `snow` | 0.8 | the compacted snow a vehicle meets is 370 to 560 kg/m³ (Shoop et al. 2010, as the *Review of compressed snow mechanics: Testing methods*, 2021, cites it). The soil's 300 at 0.8 packs to 375, the range's bottom, which is one pass of a light vehicle; the range's middle, 500, is traffic's and a roller's, which would be 0.6. Not clearly wrong, so not moved: a pack whose snow is driven all day says `soils.snow.packed_volume_share` 0.6 |
 
 **The rule** (`compact_soil`, closed form). A wheel's rut reaches `d` below the ground at a
 sample whose bed is `P` thick under `C` of cover. The rut goes through the cover first (it is
@@ -379,6 +394,14 @@ what was packed; ten passes leave the metre well above the firm ground, and a dr
 rest adds nothing; two runs agree to the bit and the notes are in the hash; a dig through
 compacted soil takes the compacted mass (`soil.take`); a document with a bed and a cover
 reads back as it was written and refuses a bed deeper than its fill or a cover over nothing.
+A soil that keeps less of its volume packs more per pass than one that keeps more: two
+heaps of `earth`, one redefined to 0.6 and one to 0.9, the same car over each: the second
+pass goes through two fifths of the depth the first did in the first soil and a tenth in
+the second, and packs 0.24 of it against 0.09, more than 1.5 times the mass, while every
+sample keeps its mass to 1e-9; a share out of range
+or not a number is refused naming `soils.<name>.packed_volume_share` and the value to use;
+the field is read back and said by `soil.inspect`, and `query.soil`'s `packed_m` is the
+packed depth whatever the share.
 
 ## In a running world
 
@@ -396,7 +419,10 @@ between two ticks, as `terrain.sculpt` does.
   marks their tiles dirty with the terrain's and the roads', and recomputes those only: the
   terrain's own samples, the levelling, the soil and the weights. `Ground.tiles` says which.
   It goes both ways: an undo (the layer as it was against the ground with it) starts from the
-  firm ground the old ground kept, so the trench closes exactly.
+  firm ground the old ground kept, so the trench closes exactly. The same tiles say where
+  the ground moved (`HeightField::moved_from`: the rectangle of the samples that differ, per
+  tile), and what is derived from the ground and kept in place follows them, as the water on
+  the ground does (`run-water.md`, *The ground moves*).
 - **The firm ground is kept** beside the final one (`Ground::firm`) while the world has a
   layer: the slump pass reads it, the painted soil is found on it, and a road's retaining
   walls are the step between the terrain's own ground and the levelled one, as they were (a
@@ -445,6 +471,59 @@ between two ticks, as `terrain.sculpt` does.
   document uploads nothing. The dug picture is a whole rebuild's within two levels a channel
   (`tests/soil_chunks.rs`), and the one beside the building is a whole rebuild's to the
   pixel (`tests/prism_dig.rs`).
+- **The picture shows the track** (since 2026-12-21, `gamecraft-render`'s `tracks.rs`). A
+  sample of the soil layer with a compacted part (`packed_m` above 0) is drawn as a quad
+  half a cell round it, lying 12 mm over the height field: under the ruts of the run
+  (`ruts.rs`, 15 mm, the wet troughs a wheel broke open) and over the film of water
+  (`runoff.rs`, 4 mm). The quad is black at 0.22 over the ground, the ground's own colour a
+  fifth darker whatever the terrain is painted there (pressed soil is darker because it is
+  denser, not because it is another colour), and smoother than a terrain layer (roughness 0.7
+  against 0.9): a soft sheen that gives back part of the darkening, as pressed dry soil does.
+  So a track is a little darker and catches the light, as a wheel track in dry loose soil is,
+  where a rut that is wet is the run's own and goes when it springs back. The adapter reads
+  the soil layer and nothing else: a track a session kept is the document's and is drawn as
+  long as it lies there; the item is made again where the ruts are (a whole build, a change
+  of the ground, the end of a change in parts), counted by `WorldRenderer::track_items` and
+  `track_samples_drawn`. Seen from above over the heap of `vehicle-compaction` after its ten
+  passes, the track is darker than the loose soil beside it by more than 12 levels of 255
+  summed over the colours (four a colour; 21 measured), and the same ground with its
+  compacted parts unmarked is the same picture away from the track to two levels a colour,
+  bar the renderer's noise at single pixels on the heap's slopes (`tests/compacted_track.rs`).
+- **A load is drawn** (`gamecraft-render`, since 2026-12-21). What a bucket or a body holds is
+  drawn: a mound of the soil over the top face of the carrier's box, a bucket's opening or a
+  bed's plate (and a wagon's that `soil.take` filled: any box with a `load`; a blade holds
+  nothing, and a load on one is not drawn). The mound is the free heap of the soil's angle of
+  repose over that face, its plan the face with the corners cut, as wide as the tool's edge
+  where that is shorter (a bucket's cutting edge, a body's tail), grown from the middle of
+  the face by the cube root of how full the carrier is: full, the largest heap the face
+  holds at that angle, a ridge over a long bed and a pyramid over a square bucket's opening;
+  a cube root, so what is drawn is a share of what the face heaps. The dump-body truck's two
+  bucketfuls are 0.30 of its 4 m3: a heap 0.67 of the bed's largest, 0.50 m high over its
+  plate; the tool-dig bucket's 0.6 m3 is full: a pyramid 0.31 m high. It heaps in the colour
+  of the ground the soil wears (`World::soil_wearing`), as the moved ground is painted
+  there. What the carrier holds out of sight (a bucket's inside, the soil between a bed's
+  walls) is not drawn: the mound says how much is carried, as a heap over a rim does, and it
+  never stands steeper than the soil heaps (one of 90 degrees, as dumped, is drawn at 80).
+  The mound is derived data: made again at every build of the scene from the document and
+  the running state as the host hands it, never stored, and nothing of the simulation reads
+  it, so no hash moves with it. Only a carrier with a load pays: one mesh of at most 32
+  vertices and 16 triangles (a ridge's 10, a pyramid's 8), one item, and one draw in each
+  pass that draws it (forward, depth, a shadow cascade); a load that comes, goes or changes
+  is in the scene's key, so it builds the scene again (the streamed scene: the part of its
+  cell, or what is whole over the view for a body the simulation moves). Two changes build
+  nothing: a body that moves takes its heap with it (`WorldRenderer::move_shapes`), and a load
+  that changes with the ground in one sync, as a bucket that digs, has its heap made again
+  beside the ground's chunks (`WorldRenderer::reheap`). A load on an entity without a drawn box to heap it on is said in `sync`'s problems.
+  Counted by `WorldRenderer::loads_drawn`, `item_count`, `scene_triangles_uploaded` and
+  `frame_pass_draws`; the pictures are `tests/load_drawn.rs`'s (`out/load-drawn-*.png`):
+  the laden truck and the full bucket against the same worlds without the load, which
+  differ inside the carrier's screen box and nowhere else.
+
+A save keeps it (2026-12-21). A checkpoint (`sim.save`, `sim.load`) is the run at its tick and
+loses nothing of a dig, a load or a spill under way; a kept document (`sim.stop` with `keep`)
+holds the layer, the loads and the ruts as the run left them, and a run started from it reads
+the same ground and loses no sand: `design/save.md`, *A site that is saved mid-job*, with the
+site that proves it.
 
 ## Tools
 
@@ -454,13 +533,15 @@ ends of a straight line in the entity's own frame (0.05 to 16 m apart; for a 1 m
 edge runs along the front of its bottom, `[[-0.5, 0, -0.5], [0.5, 0, -0.5]]`), and what it
 does with the ground it meets. A `bucket` keeps what it cuts as its `load`, up to
 `capacity_m3` (1 m³ left out, at most 1e4), and lets it go once it tilts past `dump_deg` (100
-left out: the angle between its own up and the world's); a `blade` keeps nothing. Every field
-has a default, a unit, bounds and an error that names it; a world holds at most `MAX_TOOLS`
-(1024) tools. The mechanism is general: any pack's bucket, blade or ripper is an edge, a kind
-and two numbers.
+left out: the angle between its own up and the world's); a `blade` keeps nothing; a `body`
+cuts nothing and carries what is dumped over it (*Bodies that carry*, below, since
+2026-12-21). Every field has a default, a unit, bounds and an error that names it; a world
+holds at most `MAX_TOOLS` (1024) tools. The mechanism is general: any pack's bucket, blade,
+ripper, dumper bed or wagon is an edge, a kind and two numbers.
 
 The running world's side is `gamecraft-sim`'s `tools` (`design/physics.md`, *Tools on
-bodies*). Each tick, before the physics steps, for every tool in id order:
+bodies*). Each tick, before the physics steps, for every bucket and blade in id order, then
+for every body in id order (*Bodies that carry*):
 
 - **Who moves the edge.** While a drive of the chain the body hangs from goes somewhere (an
   actuator with an axis, or with a target further than half a degree or 5 mm from where its
@@ -511,21 +592,70 @@ bodies*). Each tick, before the physics steps, for every tool in id order:
   left, and what its edge and body still make room for (a curl that goes on, a lift out of
   the trench) is a ridge before it, as a blade's: taken and set down again as the edge
   advances, so the counters run past the layer's own sums by what was taken back.
+- **Coarse cells, and the bodies round a tool** (since 2026-12-21). On Spoilbank's 2 m cells a
+  sample stands for a 2 by 2 m column, and a 1 m bucket's way took such columns whole: 9 to
+  57 m³ in ten ticks, set down as a ridge under its own undercarriage, which was thrown (once
+  to 15 km below the ground). So:
+  - *A sample's share.* A tool whose largest face is smaller than a cell takes, of a sample
+    beside its box, only the face's area over the cell's of what its way asks in a tick;
+    under its box the sample is cut whole to the box's floor. Such a tool has no ring of a
+    cell round its footprint: no hole the mesh can make fits it. Where the tool is as wide as
+    a cell or wider, nothing changes (the 25 cm scenes kept their hashes).
+  - *What a tick may take.* On such cells a bucket takes in a tick at most its fill rate (its capacity
+    over `TOOL_DUMP_TICKS`, as fast as it lets go) where it has room, and a tenth of its
+    capacity as a ridge (`TOOL_FULL_PUSH_SHARE`); a way that asks more is cut by that share
+    of its depth. A full bucket whose way goes on into the ground and would push more is
+    held: it cannot carry the ridge, and cuts nothing. Its drives are not told to hold, as
+    they are against rock: the ground is not what stops it. One that rises out of the ground is cut to
+    the tenth and never held in its trench.
+  - *Ground kept off other bodies.* A body that stands on its own (a dynamic body with a
+    shape no joint holds: a chassis, an undercarriage, a vehicle on its wheels, a crate)
+    keeps the samples within a cell of its footprint (the mesh rises from a sample to its
+    neighbours). A ridge, a heap a bucket lets go and the slump pass may not raise them
+    faster than `TOOL_GROUND_RISE_MPS` (5 cm a second): a ridge that would goes beside the
+    edge instead, either side, as a heap at the soil's angle clear of the edge by the
+    dump's gap, foot and skirt (`World::soil_pour_heap`, *Bodies that carry*); with no room
+    there either nothing is cut and the tool is held. A dump that would is not let go that
+    tick: the load stays in the bucket. The slump pass sends nothing onto those samples
+    (`settle_soil_keeping_off`); they still give.
+  - *The capacity's moment arm* is at least `TOOL_ARM_FLOOR_M` (0.2 m): an edge passing near
+    a hinge's axis read a capacity swinging between 0.3 and 180 MN from tick to tick, and was
+    almost never held. `tool.inspect` reports the floored capacity.
+  - *A tick that sets nothing down* gives the bucket back what it held: before 2026-12-21
+    the ground was restored and the load kept what it had taken.
+
+  The `dig-coarse` scene (`gamecraft-wasmcheck`) is the oracle: the tool dig's excavator on
+  2 m cells digs a bucket, swings and loads it into the dump body's truck parked beside it,
+  and every tick neither the undercarriage nor the truck moves 5 cm across the ground or
+  10 cm up or down, no joint travels faster than twice its drive in ten ticks, and the
+  layer's cut less its fill is what the bucket and the truck hold. Its bucket meets nothing
+  (on cells twice its width its cut is its contact with the ground). Five buckets, as asked,
+  are not yet: they wait for an actuator that holds its target under its load (at the second,
+  deeper bucket the stick sags 14° in ten ticks, and on a heavier undercarriage five loaded
+  swings creep it 8 cm).
 - **Dumping.** A bucket tilted past its dump angle puts a thirtieth of its load down each
-  tick for half a second, with `soil_put` under its opening; the volume set down is the volume
-  carried, to the rounding of the layer (exact, in the tests).
+  tick for half a second, under its opening, as that tick's share of the cone of the whole
+  dump at the soil's angle of repose (`World::soil_pour_heap`, *Bodies that carry*, since
+  2026-12-21): the heap grows as a cone and stands at its angle; the volume set down is the
+  volume carried, to the rounding of the layer (exact, in the tests). A bucket's walls hold
+  its load up to its dump angle, and what it carries above them spills as a body's does
+  (*Pressing and spilling*, below).
 - **The load's mass** is added to the body (`Physics::weigh`), so a boom feels the bucket
   fill: a bucket that takes 0.06 m³ of sand raises the boom's hinge by 2 m × 96 kg × g.
 - **The ground follows.** What was set down is settled over the cells round it, and the
   ground a tick moved is rebuilt in place (`World::reground_soil`: bit-identical to a whole
-  rebuild), the terrain collider made again.
+  rebuild), the terrain collider made again, and the water on the ground reads the moved
+  ground again in that tick, under the cells over it and no others (`run-water.md`, *The
+  ground moves*; since 2026-12-21): a puddle over a cut stands on the floor the bucket made,
+  and water over a heap a blade pushes rides up on it.
 - **The hash** carries what each tool keeps (how long it stalled, its load) and the soil
   layer, under a mark of its own, only while there is a tool: every pinned hash of a world
   without tools stayed.
 - **Nothing is hidden.** `tool.inspect {entity}` and `sim.state`'s `tools` say where the edge
   is, how it moves and tilts, how deep its way lies, what it met and what it could push with,
-  whether it is held or stalled, and what the last tick cut, carried, pushed and dumped;
-  `entity.get` shows the component and the `load` as any other.
+  whether it is held or stalled, and what the last tick cut, carried, pushed, dumped and
+  spilled, and of a bucket or a body what its walls hold and how the load presses
+  (*Bodies that carry*); `entity.get` shows the component and the `load` as any other.
 
 **Oracles** (`gamecraft-sim`'s `tests/it/tools.rs`, on sand of 2.5 MPa at cells of 25 cm; a
 1 m tray on a slider at 0.2 m/s): sand passes (a 5 cm cut, 125 kN met, under a 500 kN slider)
@@ -558,6 +688,125 @@ limit takes its bucket down with it, and the bucket digs deeper as it goes
 its target by up to 25° and, with the boom, swings 7° short on its own: for the actuators'
 owner. Cohesion, layers of ground, compaction and water
 stay below.
+
+## Bodies that carry
+
+*Decided 2026-12-21, step 2c.* A **body** is the third kind of a `tool` (`kind: body`): the
+same component, the same `load`, and it differs from a bucket only in that it cuts nothing.
+A bucket and a truck's bed both hold soil up to `capacity_m3` and let it go past `dump_deg`
+through their `edge`; the bucket's edge cuts the ground and is the lip of its opening, the
+body's edge is its **tail**, the line its load leaves through. A component of its own was not
+made: a body is weighed as a bucket is (`Physics::weigh`), written and read by the same
+commands (`tool.add`, `tool.set`, `tool.remove`, `tool.inspect`, `sim.state`), and a pack's
+dumper bed, wagon or hopper is an edge, a capacity and an angle. The body needs a `shape`: its
+box, on the ground's plane, is the footprint soil can land in.
+
+- **Receiving.** When a bucket lets its load go, the point under its opening (the bucket's own
+  place on the ground's plane) that lies in a body's footprint whose base is below the bucket
+  is a dump into that body: up to its room the volume goes into the body's `load` (the
+  bucket's soil, and the mass the bucket's load weighed for that share: what a cubic metre
+  weighed in the bucket weighs the same in the body), and what the body cannot hold falls to
+  the ground beyond its tail, a disc clear of the tailgate by `TOOL_DUMP_GAP_M` (0.5 m) and of
+  the body's footprint. Without a body under it the heap lies under the opening, as before.
+  The body's `received_m3`, in `tool.inspect` and `sim.state` only while it took any, is what
+  it took in the last tick.
+- **Walls.** A bucket's or a body's load lies on its floor between **walls**: `wall_m`, how
+  high they stand above the floor (left out: the height at which they hold `capacity_m3`
+  level, over the area of the entity's box on the ground's plane: `Tool::wall_height_m`;
+  above 0, at most `TOOL_WALL_MAX_M` (20 m); written only where it is set; a blade has none).
+  What the walls hold when the load lies level is the **struck** volume (`Tool::struck_m3`:
+  with `wall_m` left out, the capacity); what the load carries above them is a **heap**. A
+  body's **tail** is the one side without a wall: its `edge`, the line the load leaves
+  through. (Since 2026-12-21; before, a body was a plate with a capacity.)
+- **Pressing and spilling** (since 2026-12-21, *loadspill*). The load is loose soil in a
+  box that tilts and accelerates. In the body's own frame it lies under an effective gravity:
+  gravity less the body's horizontal acceleration as the load feels it, over a tenth of a
+  second (`TOOL_PRESS_S`: a steady push is read as it is a few ticks later, and one tick's
+  jolt, a laden truck whose tyres touch down, lets nothing go), turned into the body's frame. Its share along the floor over its share across
+  it is the **slope** the load lies on: the floor's tilt and the lateral acceleration over
+  gravity together (`press_of`: a bed on a slope of 33° and a bed braked at 0.66 g read the
+  same). A free surface of loose soil holds while that slope is at most the tangent of its
+  angle of repose: the standard approximation of a granular heap, a Coulomb material whose
+  friction coefficient is tan of its angle of repose (a heap at rest stands at that angle
+  because the friction on a plane through the heap holds exactly that slope). Past it the
+  soil slides toward the side of the box the slope points to most (`toward_slope`: the
+  slope's share along that side's outward normal; the tail, the front, the left or the
+  right):
+  - over a **wall**, the heap above the struck volume goes: a thirtieth of the surplus a
+    tick (`TOOL_SPILL_TICKS`: the surplus in half a second, and a spill once begun goes on at
+    the rate it began with), set down beside that wall, clear of it by `TOOL_DUMP_GAP_M`,
+    the heap's foot and `TOOL_HEAP_SKIRT_M` (*The heap*). The struck volume stays behind
+    the walls: on a slope with a wall downhill, the whole load stays.
+  - past the **tail** (no wall), the whole load goes, as a tip does: `load / 60` a tick over
+    a second. With the tail uphill or the slope under the repose, the tail holds.
+  A bucket's lip holds its load up to its dump angle whatever the press (it digs with its lip
+  low); only its heap can spill.
+- **Tipping.** The load leaves when the body tilts past `dump_deg` (35 left out: about the
+  angle of repose, at which soil slides) **with the tail the low side**: the tail's midpoint
+  below the body's base, as a bed hinged at its tail stands once its front rises. Then
+  `load / 60` leaves every tick (`TOOL_BODY_DUMP_TICKS`: a full load in a second, and a dump
+  once begun goes on at the rate it began with), into a heap beyond the tail (*The heap*).
+  Tipped the other way round, the load stays. The hinge and the actuator are hydraulics'
+  (`design/physics.md`, *Actuators*): a `Revolute` about the tail with limits `[0, 60]` and an
+  actuator, ordered by `sim.input`'s `targets`.
+- **The heap** (since 2026-12-21). What leaves a tail, a wall or a bucket's opening falls
+  from its height and piles where it lands, as a **cone at the soil's angle of repose**
+  (`World::soil_pour_heap`): each tick's share of the load is laid as that share of the cone
+  of the whole load, whose foot is `(3 V / (pi tan θ))^(1/3)`, so the heap grows as that
+  cone and, once the last share is down, stands at its angle. Its centre is the middle of
+  the tail's edge (the wall, the opening), a gap (`TOOL_DUMP_GAP_M`), the foot and
+  `TOOL_HEAP_SKIRT_M` (0.5 m) beyond it, on the ground's plane, so none of it lies under the
+  body that dropped it: the soil fell, it was not placed. The slump pass runs over the
+  heap's disc each tick and stays the one authority on slopes: what the heap meets (a slope,
+  a wall of soil, the ground's rise) it relaxes, and a heap of a few cells' foot, whose
+  samples stand coarser than the cone, it flattens a little (a 0.2 m³ spill ends half the
+  cone's height; 1.2 m³ at 34° stands 0.7 m, a cone of 0.8). Before, a tip laid a strip
+  (`TOOL_DUMP_STRIP_M`) as wide as the tail, 0.45 m for 1.2 m³; the heap is one and a half
+  times taller and narrower.
+- **Weighing.** The body's rigid body weighs its load from the tick it takes it
+  (`Physics::weigh`): a truck of 6.8 t with 1.2 m³ of sand (1920 kg) sits more than 2 cm lower
+  on its springs and covers less than 0.9 of the empty truck's distance in the same four
+  seconds at the same throttle.
+- **Order.** The buckets and blades step in id order, then the bodies: what a bucket lets go
+  over a body is in the body's load, and in its reading, in the same tick. A world without a
+  body steps as it did.
+- **Conserved at every tick.** What the bucket let go is what the body took and what fell
+  beside it; what the body tipped is what the ground gained. The layer's cut less its fill is
+  what is held, in buckets and in bodies, at every tick of the `dump-body` scene.
+
+**Oracles** (`gamecraft-sim`'s `tests/it/dump_body.rs` and `tests/it/load_spill.rs`, loose
+sand at cells of 25 cm): a bucket that dumps 0.3 m³ over a body fills it and nothing reaches
+the ground (the body's assembly of 800 kg weighs 480 more); beyond its capacity the rest
+falls behind the tail, and a dump beside the body stays on the ground; a bed hinged at its
+tail and ordered to 50 lets go between 35.0 and 36.5°, at most a sixtieth of its load a
+tick, for exactly 60 ticks, and weighs 800 kg again; with the tail the high side the load
+stays. Sand of a repose of 30°, four bodies on slopes of 33°: with its tail downhill a body
+lets its whole load go over exactly 60 ticks, with its front wall or its side wall downhill
+it keeps all of it, and at 28° the tail holds too. A body heaped with 2 m³ over walls of
+1 m³ on a slope of 33° toward its front wall keeps the cubic metre and spills the rest over
+that wall in exactly 30 ticks, before the body; at 28° nothing moves. A bed on a slider
+that accelerates at 1 g (a brake at 1 g): the surplus goes over the front wall (braked from
+forward), the whole load leaves through the tail (braked from reverse), the surplus goes over
+the left wall (a turn), and at 0.3 g, under tan 34°, nothing moves; the side it presses on
+is named while the slope is past the repose and none is named under it. A tipped heap's apex
+is at least one and a half times the strip's height and at most the cone's (plus 2 cm), its
+sides at the angle (no two neighbours further apart than their distance times the tangent, a
+tenth over), beyond the tail and its gap; a bucket's dump lands as a heap too. Volume and
+mass are kept at every tick (the load, the layer's fill and the body's weight). The
+`dump-body` scene of `gamecraft-wasmcheck`: the tool dig's excavator digs two bucketfuls at
+two places and dumps both over a truck's body, which takes them whole; the truck weighs
+1920 kg more, drives 20 m off with its load and tips it out behind itself in a heap: the
+ground gains what was loaded, the body is empty, the layer balances, and the hashes are
+pinned and compared with wasm.
+
+**Not here yet.** A body's load is one soil. The walls are one height all round (a bed with
+a tailgate lower than its sides, or none, is not a thing: the tail is open, the other three
+sides stand `wall_m`); what they hold is struck level, never heaped toward one side by the
+press itself: the heap slides out, it does not shift within the box. A heap of a few cells'
+foot is flattened by the slump more than a cone would be. The heap behind a tipped body is
+the slump's shape, not the one a moving tailgate would make. A bump (a vertical jolt) does
+not spill: only the horizontal acceleration counts. What a body cannot hold of a dump falls
+in one heap beyond its tail, not where it overflowed.
 
 ## Oracles
 
@@ -592,6 +841,14 @@ stay below.
   held to a quarter of the road by a metre of `earth` and stopped by a metre of `sand`. The
   wasmcheck scene `vehicle-loose-soil` (the heap made by `soil.put`) pins the same natively
   and in wasm.
+- **A body's load.** What a bucket dumps over a body is the body's and what fell beside it;
+  what a tipped body lets go is what the ground gained; the layer's cut less its fill is what
+  is held, at every tick (`gamecraft-sim`'s `dump_body`, `gamecraft-wasmcheck`'s `dump-body`).
+  What spills over a wall is the surplus over the struck volume, and no more, at every tick;
+  the body weighs what it holds (`load_spill`).
+- **A heap.** A tipped or spilled load's apex is at least one and a half times the strip it
+  used to be laid as, at most the cone's of its volume (`(3 V tan²θ / π)^(1/3)`, plus 2 cm),
+  and its sides stand at the angle of repose (`load_spill`).
 
 ## What is not here yet
 
@@ -607,6 +864,8 @@ stay below.
 - **Layers of ground.** Topsoil over clay over rock: a sample of the firm ground is one soil,
   whatever was cut away above it.
 - **Compaction and wetting.** A wheel packs the loose soil it goes through (*Compaction by
-  wheels*); nothing settles under its own weight or under rain, the share is one number for
-  every soil, and a soil does not wet (step 3 wets the ground).
-- **Water.** Step 3.
+  wheels*); nothing settles under its own weight or under rain, a soil has the one share for
+  every wheel and rut whatever its depth (the literature's is a range, not a number), and a
+  soil does not wet (step 3 wets the ground).
+- **Water.** Step 3 (`run-water.md`); since 2026-12-21 the water on the ground follows a dig
+  or a fill in the tick it lands (*The ground moves* there).

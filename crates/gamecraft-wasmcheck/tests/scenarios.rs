@@ -165,12 +165,17 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "centre-of-mass",
             "surface-dries",
             "run-water",
+            "wet-dig",
             "ai-low-wall",
             "ai-relief-bound",
             "ai-report",
             "limb-ischaemia",
             "limb-reperfusion",
             "felling-and-breaking",
+            "dump-body",
+            "dig-coarse",
+            "save-site",
+            "tracked-turn",
         ]
     );
 }
@@ -456,19 +461,21 @@ fn the_convex_scenario_hashes_each_second_the_stops_the_ball_and_the_rays() {
 /// triangles of their meshes, three walkers, a ball held by the wall of a second L, two rounds
 /// and four rays. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm.
 /// Pinned from the native run in CI on 2026-12-08 (the draft's `quick-tests`, job 147809578007
-/// of run 48159973227; a test that finds other values prints the pins to paste here).
+/// of run 48159973227), and again from the native run on the build server on 2026-12-21: from
+/// the third second the two that walk into the L's walls on their input are held back by the
+/// Ruin (`nav.held`; a test that finds other values prints the pins to paste here).
 const TRIMESH_HASHES: [&str; 11] = [
     "3a88eb6c9de6bd10",
     "802989a611ac7ada",
-    "6429f3894ae2d5c7",
-    "1c2d695e53f6e552",
-    "2b433f6ee2a7d370",
-    "12b07561a757795a",
-    "00782f58bca93696",
-    "e1a2b7b9a31f8f32",
-    "8308a98c62530932",
-    "a8c50b7fb445a43b",
-    "2b060158c95ee0df",
+    "87683245a73ffb5b",
+    "e21f3903a9453c04",
+    "98c21d05efa3038f",
+    "4adaee7cdcd486ad",
+    "979f76fa42d522d1",
+    "4f9dc92346a05a75",
+    "f890fa742120e475",
+    "6f647243db844d88",
+    "ce3439b0ef68ddb4",
 ];
 
 /// The triangles (`trimesh-walls`) hash every second for ten seconds, then where its three
@@ -2046,7 +2053,7 @@ fn the_lamplighter_crash_script_loses() {
 const RIDGEBACK_END_HASH: &str = "84d277212fe98a06";
 /// After the script that puts the car on its roof, which runs to 14 s (the CLI test plays it
 /// to 13 s and the script's own steps go on to tick 840).
-const RIDGEBACK_ROOFED_HASH: &str = "9a42cba4bae4abb4";
+const RIDGEBACK_ROOFED_HASH: &str = "5652571a49437cd9";
 
 #[test]
 fn the_ridgeback_run_playthrough_is_won() {
@@ -2073,7 +2080,9 @@ fn the_ridgeback_run_roofed_script_loses() {
 /// The state hash after Spoilbank's first job is hauled and paid (two loads of 3 m³ up the
 /// ring road) and 253 s in all, as the CLI test of the example pins the playthrough's end
 /// (`apps/gamecraft-cli/tests/spoilbank.rs`); its `haul.json` steps go on to tick 15170.
-const SPOILBANK_HAUL_HASH: &str = "3cc85d818be40263";
+/// Re-pinned 2026-12-23, the haul as paid as before: an order that drives plans its stop with
+/// the brake the vehicle has (`docs/design/ai.md`, *Driving*).
+const SPOILBANK_HAUL_HASH: &str = "d3a7d7196ed7542f";
 
 #[test]
 fn the_spoilbank_haul_is_paid() {
@@ -2977,7 +2986,7 @@ const SEATS_HASHES: [&str; 20] = [
     "93a7061765e375eb",
     "b63df51d8b8473cb",
     "e88ccc3d49579913",
-    "cbecf43dcf466027",
+    "daa7b664cbe2beaa",
 ];
 
 #[test]
@@ -3050,20 +3059,20 @@ const RING_HASHES: [&str; 18] = [
     "beb04643c36070fc",
     "a4cada694bbda7a2",
     "38ad770446ae1dba",
-    "238123913556c3ee",
-    "2df98dc387840d8a",
-    "24b59b45145a2af8",
-    "24b59b45145a2af8",
-    "98a744285552852f",
-    "df61b0a3be2bbc29",
-    "73e259e44957ad74",
-    "70846406e735ef10",
-    "71b40f4e538ab606",
-    "71b40f4e538ab606",
-    "951980f095b860d7",
-    "1ba1117d2a9e0ec7",
-    "db5112009d42bb81",
-    "5b5e2a7164eeaaa2",
+    "960dd6b884082a67",
+    "dff40a1b67c063a3",
+    "a7abeff71f2cde31",
+    "a7abeff71f2cde31",
+    "4eb3c00cf005a980",
+    "8dccdb8093333742",
+    "5e15a9752121c18b",
+    "f63731200cbfe747",
+    "aad8abf5c5ef9cc9",
+    "aad8abf5c5ef9cc9",
+    "49cc9d9d29818894",
+    "7d3d57efbe8f51b0",
+    "cf809d4738f41f96",
+    "6af18744b0d6396d",
 ];
 
 /// The ring mount (`ring-mount`) hashes tick 0, the tick the gunner sat and the tick it
@@ -3114,25 +3123,25 @@ fn the_ring_mount_scenario_hashes_are_pinned_and_the_mount_did_what_it_says() {
 const SUSPENSION_HASHES: [&str; 21] = [
     "3e9676477599b77d",
     "82cea33bf69fceba",
-    "e7fec6388b17b66b",
-    "99c6693ff68389d7",
+    "b6a57685d1e21464",
+    "65baf616015a7420",
     "fe1b4feb6d9deea4",
     "d3fa210e8cff9120",
     "d2e0b269a193e07c",
     "64ff22ad73fe8214",
     "b2607f9efb64fef6",
-    "e29444c466c4cd0b",
-    "b8afd8bd38866471",
-    "8ab21972e1545597",
-    "f1a9f8f6f8e2c084",
-    "d6a86b6fb01c2ada",
-    "563c1b49f19692df",
-    "3fa24a83739c5799",
-    "a000cb7a58967b85",
-    "aa3a3b4b0b416f0d",
-    "7705234931b25bf1",
-    "af65ce4a9ba231d7",
-    "42239fc34209c05c",
+    "fb3484c092a743ea",
+    "6b9956cffd2f6061",
+    "8503e9d283ded16c",
+    "b41e4dba988375fb",
+    "33048e6a14a6a581",
+    "a92ef9ba1e9420e9",
+    "fbfbd9266373219a",
+    "7d0ea1ad51a6b9ce",
+    "94616df8d94d07d2",
+    "c0ca3c23aa6d32b6",
+    "00b02d69f1654d75",
+    "f5ef611cd5825326",
 ];
 
 #[test]
@@ -3275,6 +3284,88 @@ fn the_vehicles_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
     let base: i64 = o.hashes[22].1.parse().unwrap();
     assert!(base.abs() <= 20, "{base}");
     assert_eq!(o.hashes[23].1, "", "{:?}", o.hashes[23]);
+}
+
+/// The tracked scene's checkpoints: tick 0, tick 60, and every 60 of the ten seconds with
+/// each command between. They move only when the Rapier version moves (the root `Cargo.toml`)
+/// or when vehicles, the tick or the commands change on purpose: re-pin them then, natively
+/// and in CI's `wasm-hash` job. Pinned 2026-12-22, when the scene came with the tracks of
+/// `docs/design/vehicle-dynamics.md`, *Tracks*.
+const TRACKED_HASHES: [&str; 16] = [
+    "3ac94900bccdcbdf",
+    "a5c027fc94fe7bc1",
+    "973b7a49f0cb720c",
+    "72a9f519b0d93d1d",
+    "f83249cce792ede6",
+    "e39955d54f6abf38",
+    "c855ece06551b5aa",
+    "ddad789628fbcf3e",
+    "34dcd07ec4a673e4",
+    "c128987a59289acc",
+    "589ff67cd84dfb6b",
+    "21d8dac899c7e404",
+    "e29d510f12512f09",
+    "5c56c4906a462c1b",
+    "b37ae49fe57b71fe",
+    "1166aff03c2a66ce",
+];
+
+#[test]
+fn the_tracked_scene_hashes_are_pinned_and_the_machine_did_what_it_says() {
+    let o = outcome("tracked-turn");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(16),
+        [
+            "heading after the pivot, thousandths of a degree",
+            "speed after two seconds straight, thousandths of a metre per second",
+            "left band's sprocket after two seconds, thousandths of a metre per second",
+            "right band's sprocket after two seconds, thousandths of a metre per second",
+            "heading turned at half a steer, thousandths of a degree",
+            "speed at the end of the braking, thousandths of a metre per second",
+            "problems"
+        ],
+        "{labels:?}"
+    );
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "tick 60",
+            "pivot",
+            "tick 120",
+            "braking",
+            "tick 180",
+            "full throttle",
+            "tick 240",
+            "tick 300",
+            "half steer",
+            "tick 360",
+            "tick 420",
+            "braking",
+            "tick 480",
+            "tick 540",
+            "tick 600",
+        ],
+        "{labels:?}"
+    );
+    let got: Vec<&str> = o.hashes[..16].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, TRACKED_HASHES, "golden hash changed");
+    // A pivot of 33.5 degrees, 10.7 m/s with both bands laying 10.9, a turn towards the
+    // slowed band, a standstill, and nothing gone wrong.
+    let pivoted: i64 = o.hashes[16].1.parse().unwrap();
+    assert!((15_000..=60_000).contains(&pivoted), "{pivoted}");
+    let straight: i64 = o.hashes[17].1.parse().unwrap();
+    assert!((10_500..=12_500).contains(&straight), "{straight}");
+    let left: i64 = o.hashes[18].1.parse().unwrap();
+    assert!((left - straight).abs() <= straight / 10, "{left}");
+    let right: i64 = o.hashes[19].1.parse().unwrap();
+    assert!((right - straight).abs() <= straight / 10, "{right}");
+    let turned: i64 = o.hashes[20].1.parse().unwrap();
+    assert!((1_000..=40_000).contains(&turned), "{turned}");
+    let stopped: i64 = o.hashes[21].1.parse().unwrap();
+    assert!(stopped.abs() <= 50, "{stopped}");
+    assert_eq!(o.hashes[22].1, "", "{:?}", o.hashes[22]);
 }
 
 /// The slope scene's checkpoints: each car's tick 0, tick 60, the throttle, and every 60 of
@@ -3429,6 +3520,8 @@ const LOOSE_SOIL_HASHES: usize = 13;
 /// its hash (`docs/design/soil.md`, *Fewer writes*). Tick 0, tick 60 and the order are those
 /// of before (the truck is on the road); from tick 120 it is in the heap, and what its wheels
 /// packed is in the hash. The scene's readings did not move.
+/// Re-pinned 2026-12-23 from the seventh on: a tyre that rests on the ground reads the face
+/// under its centre (`docs/design/vehicle-dynamics.md`, step 1).
 const LOOSE_SOIL_PINS: [&str; LOOSE_SOIL_HASHES] = [
     "bc0178509cf9d8cc",
     "fefa412bcddf677b",
@@ -3436,13 +3529,13 @@ const LOOSE_SOIL_PINS: [&str; LOOSE_SOIL_HASHES] = [
     "fd46bce3c3273371",
     "eeb6540f004be664",
     "4703fd47aac4d8bc",
-    "e711e385541a90de",
-    "b2465ddd14462174",
-    "67dfb27e227d7911",
-    "c8d60d290afa909d",
-    "e400cf9b6c19bd6e",
-    "54377a0f1d10b549",
-    "a7a93b11415d4710",
+    "ce72adfb6f588d09",
+    "aa632456027859be",
+    "392ad1a4d4d792f3",
+    "4d5d32fc9cac9d4b",
+    "660ff5f76a466dce",
+    "5f1b6c046ee8ce17",
+    "09a8908940cfb06f",
 ];
 
 /// The loose-soil scene (`vehicle-loose-soil`, `docs/design/soil.md`, *Loose soil under a
@@ -4264,17 +4357,17 @@ const SURFACE_DRIES_PINS: [&str; SURFACE_DRIES_HASHES] = [
     "5b0eede239ccbcf8",
     "622eedadf838e8e3",
     "d33c9e3488f66d76",
-    "704e881446775396",
-    "8d0b9907381a7964",
-    "4cd4e4b6ae929bdb",
-    "98d2ce23d997e4b5",
-    "184fdb32ac92f44c",
-    "c7663144aa27219c",
-    "c44e6c969be8233d",
-    "5a87ec62649f83cf",
-    "a23cfa1f42f9b853",
-    "260edb4fa3f35166",
-    "95150470e4959a24",
+    "3f7ebc1cc5c557db",
+    "49207d32a87ec88e",
+    "6df2a92ad86b9480",
+    "218b43467cee126b",
+    "99a15bf7d0b92b0d",
+    "de4a704f5690269d",
+    "1acc6528f6718180",
+    "a28d005707d4af72",
+    "71c025ef757c6f99",
+    "8158984087c77992",
+    "e9e941062f43affb",
 ];
 
 /// The surface-dries scene (`surface-dries`, `docs/design/vehicle-dynamics.md`, *Step 2*): the
@@ -4432,6 +4525,10 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
 /// crates lie are what they were.
 /// The eighth, `query.ground_height`'s answer, was re-pinned the same day (batch25):
 /// run-water's `runoff_depth_m` and `runoff_wetness` joined every point of that answer.
+/// The ninth, `soil.inspect`'s answer, was re-pinned the same day for a soil's
+/// `packed_volume_share` (`docs/design/soil.md`, *The share is the soil's own*): every soil
+/// of `soils` says the share it keeps. The other pins, the state hashes among them, are what
+/// they were: every soil keeps the engine's 0.8 unless a world says another.
 const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "b0a232df6e302635",
     "ca6a8b16c4f699df",
@@ -4441,7 +4538,7 @@ const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "d67372222ce6e91d",
     "6f27820e11ee90a8",
     "3902dcc78b220656",
-    "ad3da2fe1266680f",
+    "bf516c58357766fa",
     "f885dc6454841b94",
     "4781d95430bf5e65",
     "4781d95430bf5e65",
@@ -4533,41 +4630,43 @@ fn the_soil_scenario_hashes_the_moved_ground_the_answers_the_document_and_the_cr
 
 /// The run-water scene's hashes (`scenarios::run_water`): tick 0, the spring placed, every
 /// second to tick 600, the pour, every second to tick 1200, the re-grid, tick 1260, the rain
-/// on and every second to tick 1560.
+/// on and every second to tick 1560. Re-pinned 2026-12-21 for the flow over every face
+/// (`design/run-water.md`, *The flow*; `decisions.md`): from tick 60 on, the first checkpoint
+/// after a step of the layer; tick 0 and the spring placed are before any.
 const RUN_WATER_HASHES: usize = 32;
 const RUN_WATER_PINS: [&str; RUN_WATER_HASHES] = [
     "fc6935767842792c",
     "934ed2ace336a875",
-    "d91b5ef169fc2008",
-    "12db4818da1ad706",
-    "fc64c8dc0f3931bf",
-    "414798799e842d12",
-    "7762f6d47c0dd57b",
-    "0527020514f35ea5",
-    "7d4b5c2b8271e88e",
-    "607c84fd33e1f114",
-    "ca675e966bdda0a9",
-    "e94d7142cc1949a0",
-    "89f4dd17424fda9d",
-    "0005a7f3b9fd4ac9",
-    "9f080363989aa261",
-    "27900c9108bac2b0",
-    "c5d718fc31c916fc",
-    "e4b952b4412db0ed",
-    "0143af7e97772bc0",
-    "a73b7c812c4c9ef5",
-    "6daa875bfee66c11",
-    "f44711ea2e44d9e6",
-    "53b302ed0194d876",
-    "08df6c3fe15c5068",
-    "75b9b1d7c1eb82ff",
-    "b0cc844443a03fb3",
-    "4cdf2843dd13b8a6",
-    "542d7985aaf665e9",
-    "8eabeafaedc7df40",
-    "88d1be9e6b20293a",
-    "e3c90df8b16c1c22",
-    "e04ae74cf269f7fe",
+    "30602c7c5fef14d0",
+    "7626f8c00fdb254e",
+    "d10380cb0000ccd5",
+    "9a796f5f62e553e2",
+    "51d9b9e40aed4efc",
+    "3d17fe0e5d632394",
+    "b2b86423a9e4b870",
+    "e8c0b7b1bbf7b041",
+    "8cbffd53e3178633",
+    "e723a655d9061c4e",
+    "078dce957ade9913",
+    "d8588e332c6c3f63",
+    "de25da6e303b7e12",
+    "dfaac877aea85a8e",
+    "d88d5f1a5fd6e88a",
+    "12a7df19188b68a8",
+    "e60ec6a2eccc0852",
+    "897b876579325f59",
+    "bbaa1168cdc7ba65",
+    "9c62bd43aad8e72f",
+    "f1b0b05e0cfd5c23",
+    "bf6f0d96087a5cb3",
+    "3b39c2c782b76fc7",
+    "d68800dc99030bc3",
+    "2f216d8e2c531212",
+    "de780e8fed25d7b7",
+    "2dd7b83e6e4ee5ac",
+    "e8fb4d48357967ae",
+    "9d64ca3d2aefdb85",
+    "06a84e1e4bc82a1d",
 ];
 
 #[test]
@@ -4617,12 +4716,104 @@ fn the_run_water_scene_hashes_are_pinned_and_the_ledger_balances() {
     // square), 15.151 m³ on the ground (half a cubic metre dried in the twenty-one seconds
     // without rain), the ledger's remainder 0, and the kept document handing its 256 cells
     // and the next run taking over the same 15.151 m³. `cargo xtask wasm-hash` compares
-    // the hashes with wasm's.
+    // the hashes with wasm's. Re-pinned 2026-12-21 for the flow over every face
+    // (`design/run-water.md`, *The flow*): the spring's water and the pour spread west and
+    // north too and run off every edge of the terrain, so 14.676 m³ stands on the ground at
+    // tick 1560 where 15.151 stood, and the kept document hands on the same 14.676; the rain
+    // lies at one depth over all 256 cells and does not flow, so what was given is as before.
     assert_eq!(
         &got[RUN_WATER_HASHES..],
-        ["256", "10000 | 15638", "15151", "0", "256 | 15151"],
+        ["256", "10000 | 15638", "14676", "0", "256 | 14676"],
         "{got:?}"
     );
+}
+
+/// The wet-dig scene's hashes (`scenarios::wet_dig`): tick 0, every second to tick 600, the
+/// pit dug, every second to tick 1200. Re-pinned 2026-12-21 for the flow over every face
+/// (`design/run-water.md`, *The flow*; `decisions.md`): from tick 120 on, when the rain's
+/// water is over the film and first flows between cells the sweep visited one visit apart;
+/// tick 0 and tick 60 are as before.
+const WET_DIG_HASHES: usize = 22;
+const WET_DIG_PINS: [&str; WET_DIG_HASHES] = [
+    "d03f2345edfcbf80",
+    "465b8218ef9cbdb7",
+    "c913b24b85e6b111",
+    "d165bbb03380cd28",
+    "9c5aafd91294719f",
+    "a3745e8692360e23",
+    "d6c9de51b8abf036",
+    "1ead356d33b66ee3",
+    "308e041a0ddf781f",
+    "4cbbed4e2b952017",
+    "27143b6c70ebe273",
+    "30b38f57f190f0ed",
+    "090ab5f92339cd50",
+    "82b69479535a7b31",
+    "47f5f5707741db77",
+    "06d31dcb939c22ad",
+    "93a69a997320d3d5",
+    "be4d0952fc1810ef",
+    "9822a59d4cc1e597",
+    "ec6f086ec6e5dd8d",
+    "96bca8844b2de3d8",
+    "39d4b3e8cd78a70d",
+];
+/// What the wet-dig scene read at the end, pinned natively on 2026-12-21: the pit's west cell
+/// 10 mm deep with its surface at 10 mm before the dig and the same 10 mm with its surface at
+/// -0.990 right after it (the same water, a metre lower); 4.676 m³ in the pit ten seconds on,
+/// its level within a millimetre, its surface 87 mm higher (the rain alone gives 20 mm: the
+/// rest ran in from round about, from the west and the north as from the east and the south
+/// since the flow goes over every face; 2.625 m³, flat to the bit, and 45 mm until that, when
+/// the pit was fed from two sides); all 1 024 cells of the terrain under water, 291.826 m³ on
+/// the ground (what ran off the edges is spilt, and counted: 17.522 m³ more than before, for
+/// the west and the north edge spill too); the ledger's remainder 0; the ground read again
+/// under no cell before the dig and under the three the rain stood on for it.
+/// `cargo xtask wasm-hash` compares the hashes with wasm's.
+const WET_DIG_READINGS: [&str; 7] = [
+    "10 | 10",
+    "10 | -990",
+    "4676 | 1",
+    "87",
+    "1024 | 291826",
+    "0",
+    "0 | 3",
+];
+
+#[test]
+fn the_wet_dig_scene_hashes_are_pinned_the_rain_stood_on_the_new_floor_and_the_pit_fills() {
+    let o = outcome("wet-dig");
+    let labels = labels(&o);
+    let mut expected: Vec<String> = vec!["tick 0".to_owned()];
+    expected.extend((1..=10).map(|i| format!("tick {}", i * 60)));
+    expected.push("pit dug".to_owned());
+    expected.extend((11..=20).map(|i| format!("tick {}", i * 60)));
+    assert_eq!(&labels[..WET_DIG_HASHES], &expected[..], "{labels:?}");
+    let readings: Vec<String> = labels[WET_DIG_HASHES..]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        readings,
+        [
+            "the pit's west cell before the dig, thousandths of a metre deep and its surface at, thousandths of a metre",
+            "the same cell right after the dig, thousandths of a metre deep and its surface at, thousandths of a metre",
+            "cubic metres in the pit at tick 1200, thousandths, and the spread of its level, thousandths of a metre",
+            "how far the pit's surface rose from right after the dig to tick 1200, thousandths of a metre",
+            "cells with water on the ground at tick 1200, and the cubic metres on it, thousandths",
+            "the ledger's remainder at tick 1200 (given less all it became), thousandths of a cubic metre",
+            "times the ground was read again under the water by tick 600, and by tick 1200",
+        ],
+        "{readings:?}"
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    if got[..WET_DIG_HASHES] != WET_DIG_PINS || WET_DIG_PINS[0].is_empty() {
+        let mut pins = String::new();
+        for h in &got[..WET_DIG_HASHES] {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+    assert_eq!(&got[WET_DIG_HASHES..], WET_DIG_READINGS, "{got:?}");
 }
 
 /// The felling and breaking scene's events, each `tick event`, in order (since 2026-12-20):
@@ -4738,49 +4929,49 @@ const HYDRAULICS_HASHES: usize = 45;
 const HYDRAULICS_PINS: [&str; HYDRAULICS_HASHES] = [
     "69bc48b374f96927",
     "f2d297a1f5c90e6e",
-    "13fe8deeddc282b3",
-    "a5ba42e7ed19df34",
-    "6fc43e07593db3a3",
-    "78f529b5b71acb0a",
-    "796aafc30c7ccc81",
-    "0ee7aa3fcb6aa02d",
-    "f5cc9763296a735d",
-    "49a7e513b7958d36",
-    "e5539f9ea752bc89",
-    "2ddebfcf765b6203",
-    "e6d931112e6736e1",
-    "ee028084451ef38a",
-    "949f3d605cbc0b57",
-    "0d98872eb1770347",
-    "0d98872eb1770347",
-    "018b620580127893",
-    "f7b769dff5d7c1d4",
-    "f7b769dff5d7c1d4",
-    "7a0ea416e165bf78",
-    "3d9a5687606faffe",
-    "0ecb6321ee7f8e2f",
-    "68bb9c72a53f6b35",
-    "68bb9c72a53f6b35",
-    "4da9e8d0c8a04105",
-    "7e3ea2e9a4f06774",
-    "adc6b7ce219d088c",
-    "1e42a8b2b3cf7e9a",
-    "bad1f143d4c027a8",
-    "bad1f143d4c027a8",
-    "ca84011c5b0c5d90",
-    "d8d018231bfd4ef1",
-    "505cd04d6b8d5abc",
-    "4aa3883936e321b6",
-    "4aa3883936e321b6",
-    "abe5d7581f2f5bdf",
-    "6621de72f008869a",
-    "758874593f96d7b3",
-    "3d7ac43be7c182a9",
-    "3d7ac43be7c182a9",
-    "bfc5c5f0fdca5d65",
-    "22d1045e38f0af4f",
-    "22d1045e38f0af4f",
-    "9741e173ab3cda3d",
+    "decb8cb7c50075a8",
+    "34308f5fdbfc5ae0",
+    "5cf9607a9a4c66b2",
+    "656100337a2f259c",
+    "f003828d0a8d59fe",
+    "439c1f9956eec69a",
+    "cf106276f20f9bcb",
+    "c5fe35c3e39b4e16",
+    "f55844dc83f051d9",
+    "7fe138045ab31c71",
+    "708cb627e083915b",
+    "6a99d7419b39a6dd",
+    "237389ac770c03ac",
+    "c5e314fb691d5a43",
+    "c5e314fb691d5a43",
+    "d92173e6452c1327",
+    "397a48558cb70d43",
+    "397a48558cb70d43",
+    "b35745c33b110d57",
+    "0a4052b51d96b530",
+    "b8d070147b6faabe",
+    "77c43da1fa09cd6d",
+    "77c43da1fa09cd6d",
+    "4e3ac94e1ed2281d",
+    "7b155624b29ea7e9",
+    "06aabf2e3d095271",
+    "1a9d9e296681502d",
+    "e4ba2cd213356c7d",
+    "e4ba2cd213356c7d",
+    "0644940205f82485",
+    "6590955831b92ccc",
+    "6b3baea1bb55b4fe",
+    "c022a8ea537a0233",
+    "c022a8ea537a0233",
+    "e5a0d58a0b7997ce",
+    "369557b8e372cb84",
+    "014e738031a98117",
+    "27f8edab799b5eb2",
+    "27f8edab799b5eb2",
+    "db9d8d2ab607ef36",
+    "4eb9ae6b8ccbb171",
+    "4eb9ae6b8ccbb171",
+    "96121cc5dfcd51df",
 ];
 
 /// The hydraulics scene (`hydraulics`, `docs/design/physics.md`, *Actuators*). The scenario
@@ -4921,48 +5112,574 @@ fn the_tool_dig_scene_hashes_are_pinned() {
             "6dbab22726e1abf6",
             "2e9c13c621ad8b7a",
             "d6c63a6a25bf90a9",
-            "0d8d22a31165ff8b",
-            "50fdd03ed750f8f1",
-            "61f181e7bd725a6c",
-            "bcf7e38e3441a833",
-            "8329a9e5be2d35ca",
-            "babb2d37cb9ed949",
-            "751265525b6a5bf7",
-            "d2e4d03d3eea1fc1",
-            "e79f2bb3985f5755",
-            "cd1ed1c43ff247a6",
-            "3bcbc6c5d58601dd",
-            "fd82a00d526d2e5d",
-            "a3e07afc3f22d937",
-            "0a44962601f8aa72",
-            "b18d5066161a0e31",
-            "f5681f8bc79cb1df",
-            "f5681f8bc79cb1df",
-            "d99861800ed88871",
-            "338ebe33a1d7d487",
-            "54a0b1b7f2b2be52",
-            "212b9b4c6964046a",
-            "5bee0891f3927114",
-            "a0dc23c09eeabf5e",
-            "6ced9601fbe9a8f8",
-            "df7c715aadd415ad",
-            "c6a165db12f493fd",
-            "c6a165db12f493fd",
-            "2c356df7f4ca934f",
-            "e2a07ecb1ab08e2b",
-            "8190e04a56278b69",
-            "71de152845945a4a",
-            "5e68b86643c9c2f6",
-            "47a6820660a52140",
-            "a7fedd6a2926268f",
-            "00674d4e5cce093a",
-            "9c34b3b2bbfac8d9",
-            "2237ab1d98712cc9",
-            "9c34b3b2bbfac8d9",
-            "e8a757f6daf9e96b",
-            "b6011f7cc71c50b8",
-            "b6011f7cc71c50b8",
+            "19c56daf92f5be35",
+            "b8e66ed6a9397601",
+            "06132870d386a8a1",
+            "368cbe603e80ebe0",
+            "3b54c26b8543a72b",
+            "18afb95de317eaf1",
+            "da9ba548955754a9",
+            "c4de3c41357c2ce1",
+            "73943576764b695a",
+            "e624159cf610d4f7",
+            "849cd23312e0a954",
+            "e8c89e0a1643add4",
+            "99b87cd3c0b5d5c1",
+            "2d47028de2500501",
+            "da23d46bcd7145be",
+            "4eaf8c8ee26e819e",
+            "4eaf8c8ee26e819e",
+            "ce41cb195150b604",
+            "5409b12232332366",
+            "1175e6414daffd00",
+            "a8ccd51e23e7ba3a",
+            "dfe0633bec931f1f",
+            "5c3f87c48910fa92",
+            "2ca2da81ba2fca53",
+            "234856e3533abc83",
+            "83e6b0e9e2c4a194",
+            "83e6b0e9e2c4a194",
+            "6df86b6724a42afa",
+            "54769b0baf932852",
+            "a904b0b59bbe6258",
+            "391fc25e57fabf9f",
+            "04d5b43ac87b36d9",
+            "325d84725d0b0f92",
+            "88d38e788e969211",
+            "29b7c4feecf035f8",
+            "59f8bb7179fb9dc0",
+            "85d0388b14178339",
+            "59f8bb7179fb9dc0",
+            "c14b022880050e21",
+            "67e836bd1fb15cdb",
+            "67e836bd1fb15cdb",
         ],
         "golden hash changed: {got:#?}"
     );
+}
+
+/// The labels of the dump-body scene's hashes (`dump-body`, `docs/design/soil.md`, *Bodies
+/// that carry*), in order: the tick every second, each order, and the readings of its own.
+const DUMP_BODY_LABELS: &[&str] = &[
+    "tick 0",
+    "stick in",
+    "tick 60",
+    "tick 120",
+    "tick 180",
+    "tick 240",
+    "tick 300",
+    "boom down",
+    "tick 360",
+    "tick 420",
+    "tick 480",
+    "tick 540",
+    "bucket curling",
+    "tick 600",
+    "tick 660",
+    "tick 720",
+    "tick 780",
+    "tick 840",
+    "tick 900",
+    "bucket full",
+    "boom lifting",
+    "tick 960",
+    "tick 1020",
+    "tick 1080",
+    "tick 1140",
+    "tick 1200",
+    "tick 1260",
+    "arm raised",
+    "ring swinging",
+    "tick 1320",
+    "tick 1380",
+    "tick 1440",
+    "tick 1500",
+    "tick 1560",
+    "tick 1620",
+    "tick 1680",
+    "tick 1740",
+    "tick 1800",
+    "tick 1860",
+    "ring over the truck",
+    "bucket opening",
+    "tick 1920",
+    "tick 1980",
+    "tick 2040",
+    "tick 2100",
+    "tick 2160",
+    "tick 2220",
+    "tick 2280",
+    "tick 2340",
+    "load received",
+    "ring to the dig again",
+    "tick 2400",
+    "tick 2460",
+    "tick 2520",
+    "tick 2580",
+    "tick 2640",
+    "tick 2700",
+    "tick 2760",
+    "tick 2820",
+    "tick 2880",
+    "tick 2940",
+    "tick 3000",
+    "bucket closing again",
+    "tick 3060",
+    "tick 3120",
+    "tick 3180",
+    "tick 3240",
+    "tick 3300",
+    "boom down again",
+    "tick 3360",
+    "tick 3420",
+    "tick 3480",
+    "tick 3540",
+    "bucket curling again",
+    "tick 3600",
+    "tick 3660",
+    "tick 3720",
+    "tick 3780",
+    "tick 3840",
+    "tick 3900",
+    "bucket full again",
+    "boom lifting again",
+    "tick 3960",
+    "tick 4020",
+    "tick 4080",
+    "tick 4140",
+    "tick 4200",
+    "tick 4260",
+    "arm raised again",
+    "ring swinging again",
+    "tick 4320",
+    "tick 4380",
+    "tick 4440",
+    "tick 4500",
+    "tick 4560",
+    "tick 4620",
+    "tick 4680",
+    "tick 4740",
+    "tick 4800",
+    "tick 4860",
+    "ring over the truck again",
+    "bucket opening again",
+    "tick 4920",
+    "tick 4980",
+    "tick 5040",
+    "tick 5100",
+    "tick 5160",
+    "tick 5220",
+    "tick 5280",
+    "tick 5340",
+    "load received again",
+    "the truck laden",
+    "ring home",
+    "tick 5400",
+    "tick 5460",
+    "tick 5520",
+    "tick 5580",
+    "tick 5640",
+    "tick 5700",
+    "tick 5760",
+    "tick 5820",
+    "tick 5880",
+    "tick 5940",
+    "driving",
+    "tick 6000",
+    "tick 6060",
+    "tick 6120",
+    "tick 6180",
+    "braking",
+    "tick 6240",
+    "tick 6300",
+    "tick 6360",
+    "tick 6420",
+    "tick 6480",
+    "the truck stopped",
+    "tipping",
+    "tick 6540",
+    "tick 6600",
+    "tick 6660",
+    "tick 6720",
+    "load tipped",
+    "tick 6780",
+    "tick 6840",
+    "tick 6900",
+    "tick 6960",
+    "the heap behind the truck",
+    "heap settled",
+];
+
+/// The native hashes of the dump-body scene, pinned 2026-12-21 with the scene: the tool
+/// dig's excavator loads a truck with two bucketfuls, the truck drives 20 m off and tips
+/// its load out behind itself. Re-pinned the same day, with cause: a vehicle's wheel model
+/// now carries the bodies jointed to its chassis (`design/vehicle-dynamics.md`, *A vehicle's
+/// jointed bodies*), here the excavator's arm and the truck's bed with its load. 143 of the
+/// 146 moved, from the first tick the arm moves; `tick 0`, `stick in` and the numbers of
+/// `the truck laden` stand.
+/// Nobody drives in it and no parking brake comes on: every state hash is as it was.
+/// Re-pinned 2026-12-22 and 2026-12-23 at *the truck stopped* alone, a note whose text is
+/// `vehicle.inspect`'s answer, which shows `parking_brake` and `has_parking_brake` since the
+/// first of those dates (`design/vehicle-dynamics.md`, *The parking brake*).
+const DUMP_BODY_PINS: &[&str] = &[
+    "d1fc198aa8823e9c",
+    "6ccf0f21b1ae9a42",
+    "7a5d0e9604c19ff1",
+    "20b8036c800bdc8c",
+    "b7f0bc7a49641d50",
+    "583e8e4ba91621ad",
+    "247f9e6182d36f56",
+    "f3d4a4c2cc11d12c",
+    "64119e10f350ff7c",
+    "4cf5d10d39efe681",
+    "fb0138aa5526addc",
+    "b11b836c000925a3",
+    "760f9da01c572fb9",
+    "915ac48b6461c34b",
+    "3b8f534b43ccf80e",
+    "3a2e3c474988a108",
+    "f0a09d5bbbb38a01",
+    "6b09e2e98acbad0d",
+    "04373911a4159eee",
+    "04373911a4159eee",
+    "fb24f7020b20786e",
+    "4e3a5b410574c98c",
+    "5b2d5b8fcef7f098",
+    "41077f2add394b68",
+    "32d3111fb7c4f624",
+    "3724a1a6c8831058",
+    "831610c7305a7dfc",
+    "831610c7305a7dfc",
+    "b8788f93ed782012",
+    "dcc2c6d45f0981e1",
+    "b8c37400f0137ad7",
+    "fefa7fc62dcc2d7b",
+    "aa698174e542da0f",
+    "e2cdd9404ad9cd45",
+    "c030b6afc38911cd",
+    "e6345c32c3296c86",
+    "5f145db4a7e60d21",
+    "ee8907eb3d30b741",
+    "4b303d68ede63ba6",
+    "4b303d68ede63ba6",
+    "f3d29bc64bad5188",
+    "b978711f19e73f58",
+    "2c776e9d3328e96d",
+    "4f8338f8a97d1580",
+    "7beaf2378348c696",
+    "73cea0c99b5fa8d1",
+    "47e1bc740e424e4e",
+    "56e54f9b96053371",
+    "9388ba64d37ba9cf",
+    "9388ba64d37ba9cf",
+    "8e9911fb567fcf37",
+    "46b75393a2e2c1a1",
+    "5884e3d5836be048",
+    "a75a0219c3ca7cb4",
+    "9c7309ea76c1d041",
+    "f33d009297145fe9",
+    "3aef5dc06bc27ad2",
+    "2d5ab9fa4d34de2f",
+    "8b839e922e03b249",
+    "cb05b4275857a41b",
+    "a6a727f3a5dbee79",
+    "af2f7f762d7a6d1d",
+    "ad0d988bfcab6001",
+    "ff4acdbc94cd6eec",
+    "2dc1fcd14fd0b88a",
+    "2dff95024393ec4b",
+    "57d8ee7d27db9d4f",
+    "f961818bb0c3b22b",
+    "4f58b9166f8607ab",
+    "b93d6107ff498689",
+    "4e8c26abba58d8b8",
+    "4b739f04081b3eba",
+    "c02c83636cb0662f",
+    "74472cf99414babd",
+    "574da536b0790ed2",
+    "02c63d63ba5d6e6e",
+    "1bb6d971e12fcd31",
+    "6a3a1e94a8fff37d",
+    "2b75afab3a89c3b6",
+    "4491580a5b52be93",
+    "4491580a5b52be93",
+    "62490e134d228013",
+    "11e760cb2555c729",
+    "167ad044efb7a6d7",
+    "8938d2d244f2d5af",
+    "3efc542b07d2168c",
+    "697a91cfba2ff699",
+    "bc330baa4561542d",
+    "bc330baa4561542d",
+    "8e3d8da0cc0393c5",
+    "261e9d0e3b7c0e96",
+    "1ac7ad13a40a29d9",
+    "e647d2c75e8e6d5a",
+    "2912c506d5c89dd3",
+    "9713b7afb1bb6acf",
+    "a85ba8b44532a754",
+    "d854fe4ca696531d",
+    "4a14a929d6f9aba1",
+    "0087d57cddad1e65",
+    "f07ddf6e0c2c6aab",
+    "f07ddf6e0c2c6aab",
+    "47e16e8fcae30b15",
+    "4b8841b24047be09",
+    "a4adfed0bc3c21af",
+    "767363ab584654bf",
+    "784d96c1f91cef43",
+    "c0abf74a8a372f03",
+    "5cdba44f7457ffea",
+    "71b946d98a0518fa",
+    "a0359d46bafb0cda",
+    "a0359d46bafb0cda",
+    "85016bf907bc0edd",
+    "b2bf005a213500bc",
+    "6cf90f01ada4e716",
+    "a5f5ed89d1a4c385",
+    "059cb3671c8ded94",
+    "773481d61f48c3f5",
+    "9adc6bdfd576bc75",
+    "7fa43e3a5b055b31",
+    "f5859143c28f4eed",
+    "4f274892c50ba16a",
+    "852cc58a88612f7b",
+    "2ed4e556d3b71c8e",
+    "7366388a82470945",
+    "32acad7f38bad467",
+    "efc2168578e6e6a4",
+    "1c9b745de075e9d1",
+    "2c9787d992e1d14b",
+    "174bdaec0de59cb6",
+    "bbfca813599f9756",
+    "10c3f030f776c870",
+    "b6eb96f242cdf489",
+    "fd98a2299a191072",
+    "26ebf248a06d0b8e",
+    "be407296482f2939",
+    "0fbd083b0e043bfa",
+    "7d40d3ba3446e130",
+    "4790c1b25e5a8b9f",
+    "a22aa7bf4bf24a12",
+    "caba749c98ba5dfb",
+    "111185c29d92cdad",
+    "3b22f67c47f4eafb",
+    "ef9187491f9e9d22",
+    "ab9cefd9d28a6510",
+    "33dad2c9db342303",
+    "c11273098e2e5535",
+    "dee48fc0df29af9b",
+];
+
+/// The dump body (`dump-body`, `docs/design/soil.md`, *Bodies that carry*). The scenario
+/// itself checks that the body takes both bucketfuls whole, that the truck weighs them,
+/// that the drive keeps them and that the tip leaves a heap of what was loaded, the body
+/// empty and the layer in balance (a failure there is `outcome`'s); here the bits are
+/// pinned.
+#[test]
+fn the_dump_body_scene_hashes_are_pinned() {
+    let o = outcome("dump-body");
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(labels(&o), DUMP_BODY_LABELS, "labels: {:#?}", labels(&o));
+    assert_eq!(got, DUMP_BODY_PINS, "golden hash changed: {got:#?}");
+}
+
+/// The coarse dig (`dig-coarse`, `docs/design/soil.md`, *Tools*). The scenario itself checks
+/// every tick that the undercarriage and the parked truck stay where they rested, that no
+/// joint outruns its drive and that the ground's volume is what the bucket and the truck
+/// hold (a failure there is `outcome`'s); here the bits are pinned.
+#[test]
+fn the_dig_coarse_scene_hashes_are_pinned() {
+    let o = outcome("dig-coarse");
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(labels(&o), DIG_COARSE_LABELS, "labels: {:#?}", labels(&o));
+    assert_eq!(got, DIG_COARSE_PINS, "golden hash changed: {got:#?}");
+}
+
+/// The labels of the coarse dig's hashes (`dig-coarse`), in order: the tick every second,
+/// each order, and what the oracles saw.
+const DIG_COARSE_LABELS: &[&str] = &[
+    "tick 0",
+    "tick 60",
+    "tick 120",
+    "stick in 1",
+    "tick 180",
+    "tick 240",
+    "tick 300",
+    "tick 360",
+    "boom down 1",
+    "tick 420",
+    "tick 480",
+    "tick 540",
+    "tick 600",
+    "bucket curling 1",
+    "tick 660",
+    "tick 720",
+    "tick 780",
+    "tick 840",
+    "tick 900",
+    "tick 960",
+    "boom lifting 1",
+    "tick 1020",
+    "tick 1080",
+    "tick 1140",
+    "tick 1200",
+    "tick 1260",
+    "tick 1320",
+    "ring to the truck 1",
+    "tick 1380",
+    "tick 1440",
+    "tick 1500",
+    "tick 1560",
+    "tick 1620",
+    "tick 1680",
+    "tick 1740",
+    "tick 1800",
+    "tick 1860",
+    "tick 1920",
+    "bucket opening 1",
+    "tick 1980",
+    "tick 2040",
+    "tick 2100",
+    "tick 2160",
+    "tick 2220",
+    "tick 2280",
+    "tick 2340",
+    "tick 2400",
+    "ring home 1",
+    "tick 2460",
+    "tick 2520",
+    "tick 2580",
+    "tick 2640",
+    "tick 2700",
+    "tick 2760",
+    "tick 2820",
+    "tick 2880",
+    "tick 2940",
+    "tick 3000",
+    "bucket closing 1",
+    "tick 3060",
+    "tick 3120",
+    "tick 3180",
+    "tick 3240",
+    "tick 3300",
+    "what the oracles saw",
+];
+/// The native hashes of the coarse dig, pinned 2026-12-21 with the scene: one bucket on 2 m
+/// cells, loaded into the truck parked beside the excavator. Re-pinned 2026-12-23, all but
+/// `tick 0`: the truck's wheels carry the bed jointed to its chassis
+/// (`design/vehicle-dynamics.md`, *A vehicle's jointed bodies*).
+const DIG_COARSE_PINS: &[&str] = &[
+    "ad973fcc4417779d",
+    "6f9c3982b6447ef6",
+    "929b5ba83a9ae355",
+    "d08b7866d4a17f07",
+    "be8ee3ed8c46349f",
+    "1c9352464df8e77b",
+    "20be710b9d55fb9d",
+    "a3af42b75cda7b87",
+    "acecd7a7c646b3f5",
+    "0d4fd7ea3f813de4",
+    "35e07008068e1d2c",
+    "73fd102751471a41",
+    "6c50a98fc595fa8d",
+    "77e41b629700a7b7",
+    "c40fb07ff8f29a8c",
+    "b0b9f78770d557e6",
+    "a140f382e1ee6304",
+    "9a0e4cd4e3b2adc4",
+    "6d08148d5fcc0933",
+    "3dffcd21b35f37f1",
+    "400d46ee6158a571",
+    "945f2f4a994ff976",
+    "ad5c0d136d6fc867",
+    "f0b484492bde645d",
+    "3bd480293b9f1b3d",
+    "2614a585c5d50840",
+    "516c22cc222755b5",
+    "dd467d7f2376d05b",
+    "901f79c82b25967a",
+    "28df03a57ed3161e",
+    "6a7ba5692998219c",
+    "e83cd05ba07a1c00",
+    "e6ac45aa89e3031b",
+    "c9a21dc951c54000",
+    "990a247dfcd19514",
+    "c34f24fbf983a1ba",
+    "9ee0fa577488ccfd",
+    "af526670f4cbf0dd",
+    "2a655f27a05212d3",
+    "60b30ecac6c739a6",
+    "de77482184454124",
+    "29a8ab765df0ac17",
+    "abbdc7835fc6563e",
+    "c03937298df71aa8",
+    "a66f8e017b4598c8",
+    "d94ac1dad7466f89",
+    "e822942e5bf7e72f",
+    "736db2c9fd258db9",
+    "94384182eed8fc5d",
+    "f2ffa76fd3aa41d8",
+    "9597e3a76e856e95",
+    "fe4f085c83822cc2",
+    "671e154d396c7a44",
+    "9ff333aa0096bc95",
+    "f5ef3f6939476d43",
+    "78b5813255640bb0",
+    "b4b0217e15aa55d4",
+    "d48f4f24c9f7b308",
+    "0af7903e42a4f284",
+    "b4a281c42b8ebb9e",
+    "c18e4f2b6ce6f2cd",
+    "81c40d8242d6f3f6",
+    "2b0b3b9fd83d9542",
+    "d141bdc93c71a086",
+    "44bb05cec072d931",
+];
+
+/// The labels of the save-site scene's hashes (`save-site`, `docs/design/save.md`, *A site
+/// that is saved mid-job*), in order: the tick it is saved at, the loaded copy at that tick,
+/// and every second of the play on to its end, with the reads of the end.
+const SAVE_SITE_LABELS: &[&str] = &[
+    "tick 80",
+    "loaded at tick 80",
+    "tick 140",
+    "tick 200",
+    "tick 260",
+    "tick 320",
+    "tick 380",
+    "tick 440",
+    "tick 500",
+    "the reads at the end",
+];
+
+/// The native hashes of the save-site scene, pinned 2026-12-21 with the scene: a site with a
+/// soil layer, a bucket in motion, a laden dumper in its ruts, rain and a spill in progress,
+/// saved by `sim.save` at tick 80, loaded into a fresh session, both played on to 500. The
+/// first two are one: the loaded copy is the run at the tick it was saved at. Re-pinned
+/// 2026-12-23, when the scene met the rest of its line: the dumper's wheels carry its bed, a
+/// resting tyre reads the face under its centre, and the reads at the end hold the water on
+/// the ground and the push on a load over a tenth of a second.
+const SAVE_SITE_PINS: &[&str] = &[
+    "56a47134ddb693f8",
+    "56a47134ddb693f8",
+    "a5fc49e0ad0b6de3",
+    "e5be6e54cfdd324b",
+    "2a5f7ac2e5fe8d7e",
+    "9db26012c8470c27",
+    "64ef45973647ab6e",
+    "33b3ae9ffec23733",
+    "da3e292fa00ad629",
+    "577f3e0ef5d30ca9",
+];
+
+/// A site saved mid-job (`save-site`). The scenario itself checks that no tick of the play on
+/// differs, that a save of the loaded copy is the save byte for byte, and that the reads at
+/// the end are the same (a failure there is `outcome`'s); here the bits are pinned.
+#[test]
+fn the_save_site_scene_hashes_are_pinned() {
+    let o = outcome("save-site");
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(labels(&o), SAVE_SITE_LABELS, "labels: {:#?}", labels(&o));
+    assert_eq!(got, SAVE_SITE_PINS, "golden hash changed: {got:#?}");
 }

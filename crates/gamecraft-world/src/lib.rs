@@ -191,6 +191,9 @@ pub mod throw;
 mod tilemap;
 pub mod tiles;
 mod tool;
+/// The sound of tools and actuators: the `sound` block of the `tool` component and the
+/// `actuator_sound` component (`docs/design/sound.md`, *Tools and actuators*).
+pub mod tool_sound;
 mod transfer;
 pub mod treatment;
 pub mod trimesh;
@@ -199,6 +202,9 @@ pub mod vehicle;
 pub mod vehicle_nodes;
 /// The `sound` block of the `vehicle` component (`docs/design/sound.md`, *Engines*).
 pub mod vehicle_sound;
+/// The `tracks` block of the `vehicle` component (`docs/design/vehicle-dynamics.md`,
+/// *Tracks*).
+pub mod vehicle_tracks;
 mod view;
 pub mod water;
 mod world;
@@ -366,17 +372,18 @@ pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use stock::{Landed, STOCK_COPY_MAX_ENTITIES, Taken};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
-pub use surface::{RAIN_GRIP_LOSS, SoftGround, SoftGroundEntry, Surface};
+pub use surface::{DEFAULT_SOFTENING, RAIN_GRIP_LOSS, SoftGround, SoftGroundEntry, Surface};
 pub use sway::Sway;
 pub use swim::{SWIM_BREATH_DEFAULT_S, SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};
 pub use team::{Formation, ReportRule, Team};
-pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
+pub use terrain::{HeightField, MovedRect, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use throw::Throw;
 pub use tilemap::{EMPTY_TILE, TileMap, TilePlane};
 pub use tiles::CachedBuild;
 pub use tool::{Tool, ToolKind};
+pub use tool_sound::{ActuatorSound, CutLoop, SoundSample, StrainLayer, ToolSound};
 pub use transfer::{
     Applied, Found, ItemThrow, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport,
     REACH_DEFAULT_M, REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind,
@@ -394,6 +401,7 @@ pub use vehicle::{
     VehicleZone, Wheel, ZoneBox, seated_eye_rise,
 };
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
+pub use vehicle_tracks::{Band, Tracks};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{
     UnderWater, WATER_SIGHT_HALVINGS, WATER_SIGHT_STATION_M, WATER_SIGHT_STATIONS_MAX, Water,

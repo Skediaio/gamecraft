@@ -318,6 +318,59 @@ impl WorldRenderer {
         }
     }
 
+    /// Makes the heaps again of the entities among `changed` whose load is not what it was in
+    /// `before`: a bucket fills in the tick its ground goes, and a change of the ground alone
+    /// builds nothing else. Only a body the simulation moves comes here (a load that changes
+    /// on what stands builds the scene), so its heap is of the build that is whole over the
+    /// view.
+    pub(super) fn reheap(&mut self, world: &World, before: &World, changed: &[EntityId]) {
+        let load_of = |world: &World, id: EntityId| world.entity(id).and_then(drawn_load);
+        let again: BTreeSet<EntityId> = changed
+            .iter()
+            .copied()
+            .filter(|&id| load_of(before, id) != load_of(world, id))
+            .collect();
+        if again.is_empty() {
+            return;
+        }
+        let (gone, kept): (Vec<Heap>, Vec<Heap>) = std::mem::take(&mut self.built.loads)
+            .into_iter()
+            .partition(|heap| again.contains(&heap.carrier));
+        self.built.loads = kept;
+        for heap in gone {
+            self.renderer.remove_item(heap.item);
+            self.renderer.remove_mesh(heap.mesh);
+            self.renderer.remove_material(heap.material);
+            self.built.items.retain(|id| *id != heap.item);
+            self.built.meshes.retain(|id| *id != heap.mesh);
+            self.built.materials.retain(|id| *id != heap.material);
+        }
+        let carriers = world.view_keeping(&mut |e| again.contains(&e.id));
+        let mut problems = Vec::new();
+        let mut scene = Scene {
+            r: &mut self.renderer,
+            built: &mut self.built,
+            problems: &mut problems,
+            colors: &mut self.colour_materials,
+            glows: &mut self.glow_materials,
+            plants: &mut self.plant_species,
+            coarsest: &mut self.coarsest,
+            // The number of the last build: what it made still shows.
+            build: self.rebuilds,
+            revision: self.assets_revision,
+            cascades: self.cascades,
+            cache: &mut self.far_cache,
+            plant_meshes: &mut self.plant_meshes,
+            uploads: &mut self.uploads,
+        };
+        scene.loads(&carriers);
+        for problem in problems {
+            if !self.problems.contains(&problem) {
+                self.problems.push(problem);
+            }
+        }
+    }
+
     /// Replaces the ground of the scene over `dirty` ([`DirtyGround`]): the terrain chunks,
     /// the apron when the change reached the border, the chunks of the roads over them, and
     /// what follows from the field as a whole. `Err` when a mesh could not be replaced where
@@ -506,10 +559,12 @@ impl WorldRenderer {
             Some(Cow::Owned(built)) if heights.is_none() => Some(Arc::new(built.clone())),
             _ => None,
         };
-        // The ruts on the ground of this change.
+        // The ruts and the tracks on the ground of this change.
         self.clear_ruts();
         let own = self.own_field.clone();
-        self.place_ruts(heights.or(own.as_deref()), &mut problems);
+        let field = heights.or(own.as_deref());
+        self.place_ruts(field, &mut problems);
+        self.place_tracks(world, field, &mut problems);
         for problem in problems {
             if !self.problems.contains(&problem) {
                 self.problems.push(problem);
@@ -524,9 +579,9 @@ impl WorldRenderer {
     /// terrain chunks the resident cells keep over `dirty` have their data replaced where they
     /// stand, so have the chunks of the roads the view keeps over them, and the apron when it
     /// is drawn and the change reached the border; what is whole over the view stands, as do
-    /// the cells' parts, but for the meshes of the prisms on the ground over the change
-    /// ([`Self::ground_change`]). Whether that was done; false when the parts were built whole
-    /// instead.
+    /// the cells' parts, but for the meshes of the prisms on the ground over the change, the
+    /// whole's as the cells' ([`Self::ground_change`]). Whether that was done; false when the
+    /// parts were built whole instead.
     pub(super) fn restream_ground(
         &mut self,
         source: &World,
@@ -565,6 +620,15 @@ impl WorldRenderer {
         };
         let plane = border_mean(h);
         let natural = self.natural.clone();
+        // The prisms of what is whole over the view whose walls stand on the ground over the
+        // change: made again below, as the cells' are.
+        let whole_again: Vec<(vc::MeshId, Vec<EntityId>)> = self
+            .built
+            .prisms
+            .iter()
+            .filter(|group| group.entities.iter().any(|id| dirty.prisms.contains(id)))
+            .map(|group| (group.mesh, group.entities.clone()))
+            .collect();
         // The number of the last change: what it made still shows, so nothing of it is stale.
         let build = self.rebuilds;
         let budgeted = self.stream_budgeted;
@@ -679,13 +743,15 @@ impl WorldRenderer {
             // The prisms of the resident cells whose walls stand on the ground over the
             // change: the mesh of each cell's item that holds one is made again from the
             // entities it merged, over the new ground, and replaced where it stands, as the
-            // whole world's is ([`WorldRenderer::replace_ground`]).
+            // whole world's is ([`WorldRenderer::replace_ground`]); and so is the mesh of an
+            // item of what is whole over the view that holds one (a cable's post, a vehicle).
             let again: Vec<(vc::MeshId, Vec<EntityId>)> = parts
                 .cells
                 .values()
                 .flat_map(|part| part.built.prisms.iter())
                 .filter(|group| group.entities.iter().any(|id| dirty.prisms.contains(id)))
                 .map(|group| (group.mesh, group.entities.clone()))
+                .chain(whole_again)
                 .collect();
             for (mesh, entities) in again {
                 let Some(data) = prism_group_mesh(view, &entities, h) else {
@@ -721,6 +787,8 @@ impl WorldRenderer {
             scene_bytes,
             budgeted,
         });
+        // The track on the ground of this change, as the whole world's is.
+        self.place_tracks(view, Some(h), &mut problems);
         self.end_of_change(heights, build, &mut problems);
         true
     }

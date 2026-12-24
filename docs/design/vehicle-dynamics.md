@@ -1,8 +1,10 @@
 # Vehicle dynamics: suspension, tyres, drivetrain and soft ground
 
 Status: **steps 1 to 5 are built** (step 4, soft ground, 2026-12-07; step 5, the game,
-2026-12-08) **and step 8, the steering's own state and the handbrake turn (2026-12-09)**; each
-step's *As built* says what is there and what differs from the design. A vehicle rides our own
+2026-12-08) **and step 8, the steering's own state and the handbrake turn (2026-12-09)**, and
+*the parking brake* (2026-12-22), which holds only while its tyres can (2026-12-22); **tracks
+are built, step 1 on firm ground (2026-12-22)**; each step's *As built* says what is there and
+what differs from the design. A vehicle rides our own
 wheel model since step 1 (*Step 1*, *As built*): springs and dampers with real numbers stepped 8
 times in a tick, tyres that hold air and take their force from slip (step 2), a body that holds
 still at rest. Before step 1 a vehicle rode Rapier's ray-cast controller with the suspension
@@ -114,7 +116,14 @@ our own measurements, never from another engine's code, files or numbers.
   after the library steps the body: the hit is a plane for the whole tick. Without tyre fields a
   wheel is a ray of its rest length and its radius, as before, and its sag is read from the
   ground each tick; with them it is a cylinder of the tyre's width, and its contact is the
-  cast's normal and witness point.
+  cast's normal and witness point, except for a tyre that already rests on the ground: its
+  tread then meets several triangles of it at once, and its cast answers with the normal of an
+  edge between two, so the wheel reads the face under its centre instead, by a ray down the
+  strut (2026-12-21). Until then a tyre squashed by a third of its radius read flat ground
+  tilted by up to 16 degrees, lost and regained its load at every seam of the ground, and a
+  laden dumper stopped on a loose ramp it has the pull to climb. The cast's normal stands
+  where the two lie more than 30 degrees apart (an edge or a wall the centre is not over) and
+  where they lie within half a degree: the cast read that face, and keeps it to the bit.
 - **Today's fields, mapped.** A spring left out is `stiffness x` the body's mass (today's 30 per
   kilogram: 36 000 N/m for 1200 kg), a damper left out is `damping x` the body's mass each way
   (today's 5: 6000 N·s/m), the travel is the rest length, the bump stop 5 cm, a wheel 35 kg, a
@@ -328,7 +337,7 @@ our own measurements, never from another engine's code, files or numbers.
     150 kPa) and the laps recorded again with the same driver, 94.0 s dry and 116.6 s in
     the rain for 95.0 and 115.5 (`decisions.md` of that date); the rain lap again on
     2026-12-21, for run-water's soaked soft ground, with the driver braking for the hollow
-    and the jump (125.8 s).
+    and the jump (125.8 s), and that afternoon for the jump only (122.7 s).
   - **As built (2026-12-09): a wet surface that dries.** One number for the whole world, the
     `wetness` of the ground in `environment` (0 dry, 1 soaked), which every wheel's share of
     its grip reads in place of the rain: the share times `1 - 0.3 wetness`, the same 0.7 at
@@ -529,7 +538,9 @@ our own measurements, never from another engine's code, files or numbers.
   - **The soil is data.** A surface of a world takes a `soft` block (`gamecraft-world`'s
     `SoftGround`): Bekker's pressure–sinkage relation, `p = (k_c / b + k_phi) z^n`, by `n`,
     `k_c_pa` and `k_phi_pa`; the soil's shear by Mohr–Coulomb, `cohesion_pa` and
-    `friction_angle_deg`; `slip_sinkage_m` and `recovery_mps`. Every field has its default and
+    `friction_angle_deg`; `slip_sinkage_m` and `recovery_mps`; and since 2026-12-21
+    `softening`, the share of the ground's strength a soaked cell of the runoff layer takes
+    (`run-water.md`, *How much a soaked ground gives way*). Every field has its default and
     its range, validated by member path. The engine's rows are rows of the literature's table
     (`vehicle-dynamics-research.md`, *4.2*), chosen that the default car (1200 kg, its rear
     wheels driven, tyres at 220 kPa) drives on mud, sand, a ploughed field and a snow road and
@@ -579,13 +590,16 @@ our own measurements, never from another engine's code, files or numbers.
     stood in longest ago making room (`sim.state` says how many went). A cell springs back at its
     ground's `recovery_mps`, exactly, and a wheel that stands in a rut keeps it. Hashed under a
     mark of its own only while there are cells; `sim.stop` with `keep` writes them into the
-    document's `deformation`, and a run starts from them (AGENTS.md rule 6). While a run plays
-    the terrain itself is not touched: `query.ground_height` answers `rut_depth_m` and its
-    height less the rut, `world.inspect` the layer's cells and its deepest rut, and the renderer
-    draws the layer over the terrain (`gamecraft-render`'s `ruts`), a dark band per depth, as
-    the host hands it the layer. In a rut that is deeper than its load digs, a wheel stands in
-    ground that was packed before it came: the pressure read is the relation's for its own
-    load's sinkage.
+    document's `deformation`, each cell with how fast it springs back where that is not the
+    engine's mud's (`recovery_mps` of the cell, since 2026-12-21: before, a rut kept on snow
+    or a ploughed field sprang back at the mud's rate in the next run; `design/save.md`, *A
+    site that is saved mid-job*), and a run starts from them (AGENTS.md rule 6). While a run
+    plays the terrain itself is not touched: `query.ground_height` answers `rut_depth_m` and
+    its height less the rut, `world.inspect` the layer's cells and its deepest rut, and the
+    renderer draws the layer over the terrain (`gamecraft-render`'s `ruts`), a dark band per
+    depth, as the host hands it the layer. In a rut that is deeper than its load digs, a wheel
+    stands in ground that was packed before it came: the pressure read is the relation's for
+    its own load's sinkage.
   - **The self-aligning moment.** A tyre's pneumatic trail is 8 % of its radius while it hardly
     slides, and shrinks to nothing at the slip where its sideways force peaks; the moment of the
     trail about the steering axis is `aligning_torque_nm` of `vehicle.inspect`, to the right in a
@@ -662,13 +676,15 @@ roof for ten seconds has lost. Dry and in the rain, with a best time per weather
   ahead, the throttle held back while a wheel slips) and writes what it sent; `play` replays
   it to one state hash, natively and as wasm (`gamecraft-wasmcheck`:
   `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 94.0 s
-  dry and 125.8 s in the rain, on the car retuned on 2026-12-10 (brake bias 0.86, tyres at
+  dry and 122.7 s in the rain, on the car retuned on 2026-12-10 (brake bias 0.86, tyres at
   150 kPa: 95.0 and 115.5 on bias 0.6 and 190 kPa until then, and with a stop that dives as
   it should that car spun in the braking turn into the hollow). In the rain the driver brakes
-  for the hollow's mud and for the jump as for a corner since run-water (2026-12-21): a
-  wheel on soaked soft ground stands on ground half as strong: at the pace of the lap before
-  (116.6 s) the recorded car ran wide in the hollow, and from 7 m/s at the take-off the
-  driver's car lands on its side or roof in the dip.
+  for the jump as for a corner, 6 m/s at the take-off, since run-water (2026-12-21): a wheel
+  on the soaked mud of the hollow stands on ground half as strong and sinks 2 to 4 cm, and at
+  the dry lap's pace the driver's car leaves the road in the dip after gate 4 (the morning's
+  driver slowed for the hollow too, at 10 m/s, and took 125.8 s; with the engine in the loop
+  the hollow is taken at its corners' speed; `decisions.md` of that day). The gravel road is
+  firm and loses nothing when soaked.
 - **What the game asked of the engine**, built with it: the material and surface commands and
   a layer's `made_of`; a vehicle held at rest noticing ground that turns soft under it;
   `body.teleport {still: true}`, which a rule may run (the reset key, `decisions.md`); the
@@ -797,6 +813,332 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
   ratio and the steering wheel are not there (a pack's force feedback reads
   `aligning_torque_nm`). A wheel the service brakes lock keeps the ellipse's sideways force.
 
+## A vehicle's jointed bodies
+
+A vehicle is seldom one body. A dumper's bed hinges on its chassis, a trailer is jointed to
+the tractor, an excavator's boom, stick and bucket are jointed to its deck and hold what they
+lift. The library carries all of that: each joint hands the weight of one body on to the next,
+and the wheels of the chassis carry the sum. The wheel model has to count with the same
+vehicle. Until 2026-12-21 it did not: its copy of the chassis was the chassis body alone, so a
+dumper whose bed and load weighed twice its chassis had its struts, its rolling resistance and
+its landing worked out for a third of the vehicle.
+
+**The rule.** The copy of the chassis the wheel model steps is the chassis body with every
+dynamic body a joint holds to it, as one rigid body: their masses, their centres of mass and
+their inertias, at the poses the step left them. Everything else about the chassis body is as
+it was.
+
+**As built (2026-12-21).** What that is in the engine (`physics.rs`, `carried_of` and
+`stood_carried`):
+
+- **The walk.** From the chassis over its impulse joints that are enabled, one joint further
+  each round; each body once, so a cycle ends where it closes; at most
+  `ACTUATOR_CHAIN_MAX` (32) joints away. It does not enter a body that is not dynamic (a joint
+  to the world holds, it carries nothing) and it ends at the chassis of another vehicle, which
+  has wheels and a copy of its own. A chassis with nothing jointed to it is taken as it stands,
+  to the bit, and a world without a joint makes no walk at all. The bodies are summed in the
+  order of the library's handles: the same bits on every run.
+- **The copy.** Its centre of mass is that of all it carries and its velocity there is the
+  body's own, `v + w x r`. Its inertia is each body's about its own centre with its mass at its
+  arm from the common centre. The wheels hang from the body, so their places, counted from the
+  body's own centre of mass, are moved to the copy's by `Chassis::offset`. What the wheels
+  give is held on the chassis body as a force at the body's own centre and the torque about
+  it, the push of that force at the end of the arm included. The landing (`landing`) is lent
+  with the mass of all it carries and turns with its inertia. The rolling resistance, the drag
+  of a flat tyre and the compaction of a rut are a share of that mass and take at most what
+  stops it; the way the body travelled is read from the body's own centre, whatever a body
+  jointed to it does. The mass the brakes stop (`braking_mps2`) already counted every body
+  jointed to the chassis.
+- **What stays the chassis body's own.** A spring and a damper given for each kilogram are
+  scaled with the mass of the chassis body (`VehicleModel::resolve`, `check`), never with
+  what is jointed to it. Their rate is the vehicle's, the one its builder gave the vehicle as
+  it was built; a bed swung on a hinge with a load in it does not stiffen it. So the same mass
+  bolted to the chassis is another vehicle, on springs so many times stiffer (three times, for
+  the dumper below), and a test that compares the two must give the bolted one the springs of
+  the hinged one.
+- **Where it falls back.** A body carried whose inverse inertia has no inverse (it cannot be
+  turned about some axis), or a sum that is not finite, leaves the chassis carried alone, as
+  before this was built.
+
+**What it measured** (`gamecraft-sim`'s `joint_load` test: the dumper of `ramp_climb`, 12 m³
+of earth in a hinged bed, 30 t on wheels whose chassis body weighs 10.5 t, against the same
+mass on the chassis alone, at the centre of mass of the whole, on the same springs).
+
+- **Before.** Standing on the pack's tyres, the wheels carried 324 kN for a dumper that weighs
+  305 with its wheels (the rear axle 241 kN against 224 with the mass bolted on), and over a
+  launch on tyres let down to 120 kPa the struts read 265 kN under a dumper whose springs carry
+  294. Pushed up by struts that held the whole dumper, the copy of 10.5 t accelerated at
+  15 m/s², and in its frame each wheel weighed 6.8 kN more: the springs settled 28 kN under the
+  tyres. The rolling resistance was 2.6 kN where 7.4 is the share of 30 t, and let go at 6 m/s
+  the dumper took 13.4 s to lose a metre a second where the same mass on its chassis took 4.7.
+- **After.** The tyres carry 305 kN against a dumper of 305 with its wheels, 0.3 percent from
+  the same mass bolted on, axle by axle; its centre of mass stands within two centimetres of
+  the bolted one's; it coasts 4.66 s against 4.67, and empty on tyres let down to 120 kPa
+  4.49 against 4.49. Launched at full throttle on tyres let down to 120 kPa it gains 0.95 m/s²
+  against 0.93. On the pack's own tyres nothing of it touches the ground but the tyres, and
+  over a launch the pull of the wheels is the momentum the dumper gains and its rolling
+  resistance to within a kilonewton: 40.7 kN of pull, 34.2 of momentum and 7.4 of rolling
+  resistance (before: 40.8 and 40.6, with the 2.0 kN that is the share of 10.5 t).
+- **A vehicle with nothing jointed to it steps as it did, to the bit:** the copy is `stood_of`
+  of its body and every impulse is the same expression as before.
+
+**The drive that went missing** (the open item of the ring road, `decisions.md` 2026-12-21)
+was the friction of the chassis' own rear edge. With 12 m³ in the bed and the tyres let down
+from 250 to 120 kPa the dumper squats 4 degrees nose-up, and the rear edge of its chassis box
+rests on the ground: 23 kN standing and 16 to 44 kN over a launch. The friction of that edge
+took 10 to 12 kN of what the engine pulled with, and the dumper gained what was left faster
+than the bolted one only because its rolling resistance was 4.8 kN too small. That is the
+geometry of the pack, not of the joint: the same mass bolted on, on the same springs, rests
+on the same edge with 23 kN standing and 42 kN at most over a launch. On the pack's own tyres
+the edge is 12 cm off the ground and nothing touches but the tyres.
+
+
+## The parking brake (2026-12-22)
+
+**The problem.** Spoilbank's excavator turned 13 to 20 degrees under its own swings. When the
+driver got out, `release_controls` zeroed the brake and the handbrake, and a vehicle nobody
+brakes does not stand still under a load that lasts: gravity on a slope, the reaction of a
+house or an arm swinging on a joint above it. A tyre near a standstill answers a small slip with
+less than its peak (step 2: a locked contact holds as a spring up to
+`LOCKED_SLIDE_MIN_MPS`, 0.5 m/s, and slides beyond it), so the load finds a speed at which the
+tyre's force balances it, and the vehicle creeps. Step 1's rest hold does not help: it holds a
+body that is still to the bit, not one that was set moving. Measured before the change on the
+test car of 1200 kg (`gamecraft-sim`, `tests/it/park_brake.rs`): left on a slope of ten degrees
+it rolled 17.6 m in ten seconds (14.9 m as first reported, taken with the car set 0.2 m
+inside the hill: *The slide of a parked vehicle*, below); under a sideways push of 1000 N a
+tick at its front, a twelfth of its weight and under a tenth of its grip, it moved 0.13 m and
+turned 5.7 degrees; under a house of 400 kg swinging on a ring over it, 3 to 20 cm a cycle.
+
+**What was built.**
+
+- **It is data.** `parking_brake` is a flag of the `brakes` block, true unless written off and
+  written only when false. A vehicle without a block has none and goes as it did; a game gives
+  a trailer, or a vehicle it wants to roll, a block that says `parking_brake` false.
+- **It is state, and it is hashed.** The vehicles on their parking brake are a set of the
+  simulation (`Sim::parking_brake`), written into the state hash under their own mark only while
+  any is on, so every world where none is hashes as it did. Nothing of it is in the document.
+- **The rule.** The brake comes on when the last driver leaves a vehicle that has one and stands
+  still (creeps no faster than `LOCKED_SLIDE_MIN_MPS`): gets out, or is put out because its seat
+  was changed under it. It stays on while a driver sits in it and holds only the brake pedal. It
+  goes when the vehicle's input asks throttle, either way, or works the handbrake, whoever asks:
+  the seated driver, the vehicle's own input (`sim.input` with the vehicle's id), a press. And
+  `vehicle.park` sets it either way. A driver who gets out at speed leaves the vehicle rolling as
+  it did: the brake is for a vehicle that was parked, not a way to stop one. A vehicle nobody
+  ever drove starts without it (see *Not built*).
+- **The hold.** While it is on, the input the wheels take has its brake and its handbrake at
+  full, and the step holds the vehicle where it stands by a wider rest hold: a body on all its
+  wheels that creeps no faster than `LOCKED_SLIDE_MIN_MPS` and turns no faster than that at the
+  wheel furthest from its centre (`VehicleModel::reach_m`) is put back where the step found it,
+  as a body at rest is, from one tick to the next. Under that speed nothing gets it going: a
+  tyre answers any load under its peak with a spring, and the hold makes that exact where the
+  tyre's own blend from the spring to the slide would let it creep. It holds only while nothing
+  that moves touches the vehicle (an active contact with a body that is dynamic or kinematic and
+  not joined to it: a boulder, another vehicle, a character walking into it) and no wheel stands
+  on a body that moves (a ferry carries it along). Its own parts, a house or an arm on a joint,
+  are part of it and do not count. And only while its locked tyres can hold it against what
+  pulls it along the ground (*The slide of a parked vehicle*, below). Over that speed, or
+  over what the tyres give, it goes, and is held again where it comes under it.
+- **What it means in play.** A parked vehicle stays where it was left, to the bit, on a slope
+  its tyres hold and under the swing of an arm over it, and slides down a slope they cannot,
+  on its locked wheels. A touch by something that moves pushes it as ever. A push without a
+  contact that in one tick gives it more than 0.5 m/s moves it (72 kN for a tick
+  on the car of 1200 kg); a smaller one does not, however long it lasts: a parked vehicle is not
+  towed or winched until its brake is let go. Let go, the vehicle steps as its input asks.
+- **Oracles** (`tests/it/park_brake.rs`; before the change in brackets). On the slope of ten
+  degrees, pulled by 2044 N: under 2 cm and under 0.2 degrees in 600 ticks (17.6 m); under the
+  push of 1000 N a tick: the same (0.13 m, 5.7 degrees); under the house swinging 1409 degrees:
+  the same (3 to 20 cm a cycle); as built, all three 0 m and 0 degrees. A boulder of 3000 kg at
+  4 m/s throws it. A push of 100 kN a tick moves it. Let go by the command, it rolls down the
+  slope. With the flag off or without the block it rolls as it did. The state hash differs on
+  or off and is the same again. In `gamecraft-engine` (`tests/it/park_brake.rs`): the block
+  through `vehicle.add` and `vehicle.set`, refused by name; `vehicle.park` on and off, refused
+  by name for a vehicle without one and for hostile parameters; the rule through
+  `vehicle.enter`, `vehicle.exit` and `sim.input`; `parking_brake` and `has_parking_brake` in
+  `vehicle.inspect` and `sim.state`.
+- **Not built, and said so.** Nothing of it is in the document or in a saved world: a world
+  that starts with vehicles nobody drove has none on, and a vehicle on a slope rolls at the start
+  until a driver gets in and out, or a start script parks it with `vehicle.park`. Whether a
+  world should be able to say of a vehicle that it starts parked is an open decision
+  (`docs/decisions.md`).
+
+## The slide of a parked vehicle (2026-12-22)
+
+**The problem.** The hold of the parking brake was by speed alone: a body that crept under
+`LOCKED_SLIDE_MIN_MPS` was put back where the step found it, and a step from rest never reaches
+0.5 m/s. So a parked vehicle never slid, whatever the slope and the grip: a truck parked on ice
+at 45 degrees stayed put. Measured on the oracles' car before the change, with its parking
+brake on from before the first tick: on a slope of 61 degrees, and on ice at 28 degrees, 0 m/s
+and 0 m in a second, where a locked-wheel slide makes 5.3 and 4.1 m/s.
+
+**The rule.** The brake holds a vehicle only while its locked tyres can: what pulls it along
+the ground is no more than what they give (Coulomb's). The pull is what the step knows works on
+the vehicle besides the ground and its own wheels: gravity on it and on all that is jointed to
+it, what rests on it, and a tool's push held for the step (`Physics::push_at`), less what
+presses into the ground; the ground is the plane each wheel stands on, by the load its wheel
+carries. What the tyres give is that load times the friction
+of its tyre on the ground under it, as the wheel model's curves have it
+(`GripModel::on_surface` and `GripModel::friction`: the surface's share, the rain and a flat
+tyre included), and on soft ground no more than the soil's shear strength; a band's road wheel
+gives its load times the band's friction (*Tracks*). A wheel that carries
+nothing gives nothing. So a vehicle stands on a slope under the angle whose tangent is its
+tyres' friction, and slides on a steeper one, on dry ground and on ice alike. Over what the
+tyres give, the step does not hold it at any speed: it slides on its locked wheels as the
+handbrake slide of step 8 does, until it comes under its creep again on ground that holds it.
+The rule reads what the last step read and steps no copy: f64 arithmetic in the order of the
+wheels, and nothing of it in the hash.
+
+**A tyre holds what it carries.** A vehicle set down on its wheels stands on springs that carry
+nothing yet, and for the few ticks they take to take its weight the rule does not hold it on a
+slope: the oracles' car creeps 3.2 cm down the slope its tyres hold before it stands still to
+the bit. A vehicle parked by its driver, or by `vehicle.park`, stands on its springs already.
+A push without a contact that in one tick gives it more than 0.5 m/s still moves it, as before:
+the rule says whether the brake may hold, the creep whether it does this tick.
+
+**The closed form.** A locked tyre does not slide with its peak: at a slip of -1 its force
+curve keeps `sin(C atan(B))` of it, 0.64 at the default tyre's friction of 1.06 and 0.54 on
+ice, which is the share a handbrake slide goes with. So the oracle's closed form is
+`g (sin t - keeps mu cos t) t`: 5.31 m/s after a second on the slope of 61 degrees, where the
+peak's friction gives 3.47 and a frictionless slide 8.56.
+
+**Oracles** (`tests/it/park_brake.rs`). The car is set down on a ramp with its parking brake on
+from before the first tick, level with the slope and its nose down it (a slide on four locked
+wheels is steady only while the axle that leads carries the more load, and nose first downhill
+that is the front: the mass stands over the slope, which loads the wheels below it; tail
+first, the light end leads and swings round). The ramp's car carries its mass 0.48 m above the
+ground, where a racing saloon's is: with its mass in the middle of its box, 0.87 m up, a car
+tips over the axle downhill of it beyond `atan(1.3 m / 0.87 m)`, 56 degrees, and the slope over
+its grip is 61. The pull is read against what the tyres give for each kilogram, with a quarter
+of the weight on each wheel; before the change in brackets.
+
+- **Under the grip**, at 0.6 of the friction's angle (27.6 degrees): the pull is half of what
+  the tyres give (`tan(0.6 atan(mu)) / mu`, 0.5). It creeps 0.032 m while its springs take its
+  weight, then under 2 cm and under 0.2 degrees in 600 ticks. [The same, 0 m: it was pinned
+  from the tick it touched.]
+- **Over the grip**, at 1.3 of the angle (60.8 degrees): the pull is 1.68 times what the tyres
+  give. In its second it slid 2.53 m, nose first, on its four wheels, within 5 degrees of the
+  slope, its brake still on, and went 4.898 m/s at the end of it: 8 % under the closed form's
+  5.307. [0 m and 0 m/s.] It is slower than the form because its tyres wind up like springs
+  over their first millimetres, and under 1 m/s their slip is read against 1 m/s.
+- **On ice** at the slope dry ground holds (friction 0.10: the pull is five times what the ice
+  gives): 1.97 m and 3.863 m/s in the second, 5 % under the form's 4.062. [0 and 0.] Off the
+  foot of the ramp it stopped on the dry ground 130 ticks later, 3.8 m below, and was held
+  where it stopped.
+- **The rule on its own** (`locked_tyres_hold`, in `physics.rs`): held under the friction's
+  angle and just under it on dry ground, on gravel and on ice, let go just over it; two wheels
+  on ice and two on dry ground give what the four give together; a wheel that carries nothing
+  gives nothing (on ten degrees, tyres of 0.2 hold a car on four wheels and not on three); a
+  push along the ground pulls with gravity and one into the ground does not; where no wheel
+  carries anything the body's own up stands for the ground; what is not finite holds nothing.
+
+## A resting load
+
+Most of what a vehicle carries is not jointed to it. A crate stands in a truck's bed, a loose
+body lies on a flatbed, a log leans on a trailer's stakes: each is held by its weight and its
+friction alone. The library carries such a body on the vehicle through their contacts, so
+the chassis body feels it; the wheel model's copy of the chassis did not. Until 2026-12-22 the
+copy was pushed by its struts and pulled by its own weight and nothing else, so its struts
+held the truck while the truck held the crate: they did not sink under the load, the tyres
+did not carry it, and what the copy's springs settled to was the empty truck's.
+
+**The rule.** The copy is pushed by what rests on it as its own body is: the force of the
+contacts between the vehicle's bodies and the dynamic bodies that touch them, at the points
+where they touch. A real truck is loaded that way: the bed takes the crate's weight where it
+stands, the frame hands it on to the springs, and each axle takes its share by the lever.
+
+**As built (2026-12-22)** (`physics.rs`, `Physics::resting_on`; `vehicle_dynamics.rs`,
+`Chassis::load` and `Chassis::load_torque`):
+
+- **What counts.** The contacts of every collider of the vehicle's bodies (the chassis and all
+  it carries by joints, *A vehicle's jointed bodies*) with a dynamic body that is not one of
+  them. The ground, fixed bodies and characters (whose bodies the engine moves itself) are
+  not loads; a body that a joint holds is carried as mass, not as a load. Another vehicle
+  that touches it, or a machine that pushes it, is a load like any other body: the copy
+  feels what the body feels.
+- **What the library gives.** For each contact point the normal impulse of the whole step,
+  over its substeps; for each manifold the friction impulse of its last substep, in the
+  world (the engine's world solves the library's simplified friction: one friction
+  constraint and a twist per manifold). The step's friction is that one scaled as the step's
+  normal impulse is to that of its last substep, at most `SUBSTEPS` times it, which in a
+  steady state is exactly the step's. Both act at the point the normal impulses weigh to. The
+  twist (a turn about the contact's normal) is left out: it does not load a strut.
+- **The copy.** The sum is a force on the copy and its moment about the copy's centre of
+  mass, held over the tick as its weight is: in every substep, in the frame its wheels are
+  stepped in, and in the library's landing (`library_landing`), since the library's body is
+  pushed by the same contacts. What the wheels give back to the body is still only what the
+  wheels gave; the load reaches the body through its contacts, as it always did. It is the
+  last step's contact, one tick behind, as every reading of the contacts is.
+- **The tyres roll under it.** The rolling resistance, the drag of a flat tyre and the
+  compaction of a rut count the weight of the load (its force along gravity, as mass) with
+  the vehicle's: the tyres carry it. A force that lifts weighs nothing.
+- **Bounded and the same on every run.** At most `RESTING_MANIFOLDS_MAX` (256) manifolds a
+  vehicle a tick; they are summed in the order of their colliders' handles. A manifold whose
+  numbers are not finite is left out, and a sum that is not finite is no load. A copy given a
+  load that is not finite is refused, as one with a position that is not.
+- **Nothing hidden.** `VehicleState::load_n` (and so `vehicle.inspect`) says what rested on the
+  vehicle in the last step.
+- **A vehicle that carries nothing steps as it did, to the bit.** The load is added only when
+  there is one.
+
+**What it measured** (`gamecraft-sim`'s `bed_load` test: a flatbed of 6 t on four struts of
+180 kN/m, tyres at 500 kPa, and a loose box of 2 t on its deck, friction 0.8).
+
+- **Before** (the same engine with the load left out of the copy). The struts did sink, by
+  27.2 mm as the closed form says: the copy starts each tick where the body is, and the body
+  sank under the crate. But they did not hold it the way the copy took them to: pushed up
+  by struts that held 2 t more than it weighed, the copy rose in every tick, and the tyres
+  read 83.7 kN for a flatbed that weighs 82.4 with its wheels and its load (1.6 percent
+  over). Set 2 m behind the middle the load put 19.4 kN on the rear axle where the lever
+  gives 17.7 (9.6 percent over) and 1.6 on the front where it gives 2.0. The tyres rolled
+  under the truck alone: with a rolling resistance of 0.08 the laden flatbed took 8.95 s to
+  coast from 10 to 5 m/s where its mass and its weight give 6.69 (the empty one 6.82 against
+  6.80). The copy read no load.
+- **After.** The tyres read 82.40 kN against 82.40; each strut sags 27.3 mm against 27.2;
+  the rear axle takes 17.9 kN against 17.7 and the front 1.7 against 2.0 (a tenth of the
+  load); the laden flatbed coasts 6.72 s against 6.69; the copy reads 19 620 N down, the
+  load's weight, and less than a newton across. Lifted off, the struts stand within
+  0.03 mm of where they stood empty.
+- **What did not change.** The brakes are a force, so the library stopped the whole mass
+  before as after: from 10 m/s the laden flatbed stops in 16.8 m against 16.7 (the empty one
+  12.9 against 12.8), and the load, on a deck with a friction of 0.8, slides 1.6 cm under
+  3 m/s². Within a tick the copy now leans into the stop with the load's friction on the
+  deck as the body does.
+
+## Tracks: a band over road wheels
+
+Step 1, built 2026-12-22 (`gamecraft-world`: the `tracks` block of the vehicle, `vehicle_tracks.rs` and its limits; `gamecraft-sim`: `tracks.rs`, the band's law, `BandModel` in `vehicle_dynamics.rs` and the skid steering in the adapter's `feed`; `gamecraft-engine`'s `vehicle.add`, `vehicle.set` and `vehicle.inspect`). Two users asked for it: Spoilbank's excavator, faked as four stiff wheels, and the sandbox's tanks (AGENTS.md rule 16: a mechanism of the engine). All of it is clean room, from Wong (*Theory of Ground Vehicles*, 2008: chapter 1 on the mechanics of a band, chapter 2 on terramechanics, chapter 6 on the steering of tracked vehicles) and from our own measurements. What was built, and why:
+
+- **The block.** `tracks: {left, right}`, a band a side. A band names its road wheels by their places in `wheels` (each on one band only, none with a tyre of its own), and has a length, a width, the radius of its sprocket and three numbers of grip. A road wheel steers for no one, and for a `drivetrain` block each band is one locked axle: the sprocket drives the whole band, and the band drives all its road wheels together.
+- **Contact.** Each road wheel is a contact station of its band, cast as a tyre-less wheel is: a ray of its rest length and its radius, a spring and a damper. It carries its share of the weight through the band. The band's pressure on the ground is what it carried over its length times its width, `W / (2 L b)`: 70 kPa for 30 t on two bands of 4.2 x 0.5 m, where a car tyre puts 220 kPa. `vehicle.inspect` reads it a side (`bands`). On loose soil a station is today a tyre-less wheel, which takes no sinkage and no rut (*Step 4*): a tracked vehicle crosses loose ground as if it were firm, until the soil takes a band's flat contact (*What is not here yet*).
+- **The grip law is the band's own, simpler than a tyre's.** A tyre's law is built around a rolling carcass: a slip ratio and a slip angle, wound off over a relaxation length of decimetres, curves with a shape and a curvature, load sensitivity and a pneumatic trail. A band is a belt laid flat on the ground, and it is not right for it: with a tyre's relaxation the stations forget a sideways deflection within a fifth of a metre, and two four-metre bands yield more than a degree under half the moment they resist, where an undercarriage under a swing does not visibly pivot. The terramechanics gives a band's law directly (Wong 2008, chapters 2 and 6; Bekker 1956, 1969): the shear stress under a point of the band rises with its shear displacement `j` along the curve of Janosi and Hanamoto, `tau = tau_max (1 - e^(-j / K))`, until the ground shears at its full friction. As built:
+  - **Coulomb friction on the load.** The most a station gives in any direction is `peak_friction` (0.8) times its load, scaled by the surface and the rain as a tyre's is.
+  - **A shear displacement.** A station keeps how far its band has slid over the ground along and across it, in metres. In adhesion its force is the friction times its share of the displacement, against it: the share is the curve above, averaged over a contact the length of the displacement (`1 - (1 - e^(-x)) / x` with `x = j / K`), which is 95 percent at [`ADHESION_SHEAR`] 20 displacements and slides from twice that. `K` is the band's `shear_m`, 2 mm by default. The displacement is wound by the sliding velocity and renews as the band rolls, over `relaxation_length_m` (0.3 m): rolling at a steady slip `kappa` a station stores `kappa` times that length, which is Wong's thrust-slip law of a band. On firm ground the displacement is a spring of millimetres: that is what holds an undercarriage under a moment.
+  - **Wound by the velocity that moved it.** A band station's shear is wound after each substep of the body's copy, from the velocity that carried the body through it. (A tyre's is wound from the substep's start, as it always was.) With a start-of-substep velocity a band the brakes hold wound more one way than it unwound the other, and walked.
+  - **Renewed by the sprocket, not by the ground.** The shear renews as the sprocket lays fresh band under the station, at the sprocket's surface speed. A braked band slides on the same ground the whole way, and what it has wound stays wound.
+  - **Sliding.** Past the adhesion the band slides: its force is the whole friction against the way the station slides, blended smoothly between one adhesion displacement and twice it, so a band that is sliding turns its force about at once when the slide reverses. The adhesion's own force is capped at the friction, and the two are weighed so the resultant never is over it.
+  - **Combined slip.** The two directions share one displacement and one friction: a station driven hard has no grip left sideways. So a tracked vehicle turns more easily once it moves, and a pivot by the bands' own thrust starts from three quarters of the moment an outside one would need (*As built*).
+  - **Damped twenty times a tyre's slip.** In adhesion a station gives a viscous share of its force with the sliding velocity, [`BAND_SLIP_DAMPING_SHARE`] 20 times a tyre's, never over its friction. A belt over its road wheels and its grousers in the ground lose more to a sliding velocity than a rolling carcass winds off, and with it the shear settles in a few ticks where a tyre's rings for a quarter of a second.
+  - **The fence is the spring's.** A band whose shear spring is too soft for the vehicle's `wheel_substeps` is refused naming `tracks.<side>.shear_m`, the nearest value that stands and the substeps that would do, as a strut too stiff is. The tyre's slip-spring fence does not read a band's road wheels: their spring is the band's.
+- **Steering is skid steering, a speed difference between the bands.** Without a `drivetrain` the steering takes the inner band's share of the engine's force to `1 - 2 x |steer|` of the outer's (the left band inner turning left, the right turning right). At half a steer the inner band is undriven, from there it is driven backwards, and at a full steer the two bands counter-drive and the vehicle pivots about its centre, as a tank's or a skid-steer loader's does. With a `drivetrain` the engine's torque is the drivetrain's to share, and the steering holds the inner band with the service brake instead, by the steer's share: a steering brake. Chosen over a steering brake alone: a 30 t vehicle on a gauge of 2.5 m with bands 4.2 m long cannot turn about a braked band on dry ground at all, it needs 188 kN of thrust a band and its grip gives 118 (below), and every machine that pivots in place counter-drives its bands.
+- **The brakes act on the sprockets.** `brake_force_n`, a `brakes` block's torque and the handbrake hold the band's turn as they hold a wheel's, and a braked band keeps what it has wound: the band slides as a whole, along the ground and across it, within its friction.
+
+### As built
+
+The oracles of `gamecraft-sim`'s `tests/it/tracks.rs`, each with its closed form, on a 30 t box over two bands of five road wheels a pitch apart (4.2 m long, 0.5 m wide, a gauge of 2.5 m, a sprocket of 0.3 m, `mu` 0.8, an engine of 176 kN):
+
+1. **Ground pressure.** Standing, the ten stations carry the weight within a percent, each band half, and every station reads `W / (2 L b)`, 70.1 kPa.
+2. **No pivot under a moment below the resistance.** With a uniform pressure two bands resist a turning moment with `mu W L / 4` (each element of band slides sideways at its full friction: `2 x p b x L^2 / 8` over `p = W / (2 L b)`), 247 kN.m here; five stations a side give 96 percent of it. A machine makes such a moment with its bands, driven against each other, and that is how it is applied: each band pushes with `F` along the ground, a couple `F B`. A station's thrust and its scrubbing share its friction, so the pivot starts lower than the closed form: with `f = F / 5` the thrust of a station, the ten stations hold `10.08 m x sqrt((mu n)^2 - f^2)` across, and `F B` passes it at `F` = 73.9 kN, **75 percent** of `mu W L / 4`. Measured: at half the vehicle turns 0.16 degrees and does not move; it gives in its shear as the moment grows, 0.26 degrees at 60 percent, 0.39 at two thirds, 0.5 at 70, 0.8 at 75, and stands still; at 80 it pivots, 55 degrees in five seconds; at full throttle (89 percent) it pivots about its centre, which stays within 2 cm.
+3. **Straight line.** Equal sprocket speeds drive straight: 50 m in under 0.5 degrees.
+4. **A skid turn.** From rest, half a steer (the inner band undriven) does not turn the vehicle on dry ground: to come round about a band that rolls freely takes `mu W (B + L / 4) / B` of thrust a band, 188 kN here, beyond the 118 kN of its grip; only the counter-driven pivot does. At speed it turns: after a second at full throttle (7.8 m/s), half a steer turns it towards the slowed band at **half** the kinematic rate of the two sprocket speeds, `(v_right - v_left) / B`: the other half the bands scrub sideways as they come round, 50 percent measured in both seconds of the turn (49 and 50). A full steer at speed counter-drives the inner band under a vehicle that is still moving fast, and it spins backwards: that input is for a crawl, as on a real machine.
+5. **Climb and stop.** A 30 degree slope pulls `W sin 30` = 147 kN, the rolling resistance another 4 kN. The engine gives 176 kN and a band's grip is what the surface leaves of `mu W cos 30 / 2`: 102 kN on the ground's own surface, 204 kN for the two, so it climbs at `(176 - 151) kN` over 30 t, 0.8 m/s2 (measured 0.78), both bands laying 3 percent faster than the ground; let go from the brake it first slides back a metre and a half before its thrust is whole. On gravel (0.6 of the grip, 123 kN, and 0.48 against the slope's tan 30 of 0.58) the bands spin and it slides down instead of climbing. On a 20 degree slope the brakes hold the bands (`mu W` = 235 kN against a pull of 101 kN), and the vehicle walks down at 7 mm/s all the same: the same lag of the tick as below, not the bands.
+6. **Determinism.** Two runs give the same hash tick by tick, and `gamecraft-wasmcheck`'s `tracked-turn` (a pivot from rest, a stop, a straight run, a turn at half a steer and a stop) is pinned natively and the same in wasm.
+
+### What is not here yet
+
+- **A moment put on the body from outside is seen a tick late.** The physics steps the body under the library before the wheels' step makes its copy, so what the body takes between or during those steps (a yaw impulse, a joint's torque, the pull of a slope) turns or moves it for one tick before its wheels answer: a train of yaw impulses of half the resisting moment turns the tracked vehicle 13.9 degrees in ten seconds, and the same box on tyres 13.5, whatever the grip; a braked vehicle walks down a 20 degree slope at `F dt / m` a second. The band law holds: its copy's shear stands at the deflection of the mean moment. Until the wheels' step sees what the body took in the step (the body stepped after the wheels' copy, or the external force carried into it), an excavator's arm swinging on its undercarriage pivots it by that lag and not by its bands; `an_external_yaw_kick_...` in `tests/it/tracks.rs` is that oracle, ignored until it is. It moves every wheeled hash, so it is its own change.
+- **A top speed for the sprocket.** Without a `drivetrain` the engine is a force, and a band whose grip falls under it (on gravel, in the air, under a full steer at speed) spins up to the rim's cap like a wheel on ice does. A real sprocket is held by its engine's top speed.
+- **A steering unit for a `drivetrain`.** With a drivetrain the steering is a brake on the inner band, which turns a vehicle at speed and cannot pivot it in place on dry ground (above). A double differential or a hydrostatic split, as a tank has, is the missing mechanism.
+- **Loose soil.** A band's road wheel is a tyre-less wheel, and step 4 gives a tyre-less wheel no sinkage and no rut: a tracked vehicle crosses loose ground as if it were firm, with its whole grip. What a band should do is clear and is not built: the ground carries its pressure `W / (2 L b)` over its share of the band, sinks `(p / k')^(1 / n)` (the flattened tyre's branch of step 4's relation), and its rut is pressed and paid over the band's width. With 70 kPa against a tyre's 220 that is where tracks earn their keep; it needs its own oracle and care with the ruts a band of five stations leaves.
+
 ## Later
 
 - **Bodies that deform** (`soft-body-vehicles.md`). A vehicle body as a mesh of masses and beams that bend and break,
@@ -804,5 +1146,7 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
   per vehicle), and hard in the browser and with many players. First a spike that measures how
   many nodes a tick can afford natively and in wasm; a cheaper middle road is damage that
   deforms the visible mesh on impact while the driving stays rigid.
-- **Tracks** (a tracked vehicle as many road wheels and a band), **trailers** (a joint from
-  step 7), **boats and aircraft** (their own forces on a body).
+- **Tracks, the rest of it**: loose soil for a band's flat contact, a steering unit in the
+  `drivetrain` for the two bands, the sprocket's top speed, and the moment a jointed arm puts
+  on the undercarriage seen by the wheels' step (*Tracks*, *What is not here yet*).
+- **Trailers** (a joint from step 7), **boats and aircraft** (their own forces on a body).

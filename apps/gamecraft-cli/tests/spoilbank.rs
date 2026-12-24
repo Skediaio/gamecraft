@@ -80,8 +80,9 @@ fn status(state: &Value, id: &str) -> String {
 
 /// The state hash at the end of the playthrough: the first job paid (1200), the third taken,
 /// the shop's refusal standing, the loader back near the crusher pad. A change means the
-/// simulation, the rules' scripts or the world of the example changed.
-const SPOILBANK_HASH: &str = "78b207c70b4e1e82";
+/// simulation, the rules' scripts or the world of the example changed. (2026-12-23: a vehicle
+/// that rests sleeps.)
+const SPOILBANK_HASH: &str = "24dee2967e1c270f";
 
 fn played(world: &str) -> Value {
     json_of(&[
@@ -645,6 +646,141 @@ fn spoilbank_the_better_dumper_stays_locked_until_it_is_bought() {
     let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
     assert_eq!(vars["machine"], json!("Dumper HD"), "{vars}");
     assert_eq!(vars["capacity"], json!(16.0), "{vars}");
+    assert!(s.finish(), "serve did not end well");
+}
+
+/// How far a vehicle moved between two readings of `entity.get`, metres, and how far it
+/// turned about its up, degrees.
+fn between(before: &Value, after: &Value) -> (f64, f64) {
+    let at = |read: &Value, axis: usize| read["position"][axis].as_f64().unwrap();
+    let (dx, dy, dz) = (
+        at(after, 0) - at(before, 0),
+        at(after, 1) - at(before, 1),
+        at(after, 2) - at(before, 2),
+    );
+    let moved = (dx * dx + dy * dy + dz * dz).sqrt();
+    let mut turned = (after["rotation_y_deg"].as_f64().unwrap()
+        - before["rotation_y_deg"].as_f64().unwrap())
+    .abs();
+    if turned > 180.0 {
+        turned = 360.0 - turned;
+    }
+    (moved, turned)
+}
+
+/// A server with Spoilbank started and its first phase on, once the excavator has a house
+/// to swing. The world committed with the generators is still the loader game, without
+/// the machines' arms (2026-12-21): then there is nothing to swing, and the tests that
+/// need the house have nothing to show.
+fn started_with_a_house_to_swing(tag: &str) -> Option<Server> {
+    let (_dir, mut s) = open_project(tag);
+    s.ok("sim.start", json!({}));
+    s.ok("var.set", json!({"name": "phase", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 6}));
+    let shown = s.ok("vehicle.inspect", json!({"entity": "Excavator"}));
+    let has_house = shown["actuators"]
+        .as_array()
+        .is_some_and(|actuators| actuators.iter().any(|a| a["kind"] == "revolute"));
+    if has_house {
+        Some(s)
+    } else {
+        assert!(s.finish(), "serve did not end well");
+        None
+    }
+}
+
+/// The player gets into the excavator and out again: it stands where it did, with nobody in
+/// it. Where it stands, as `entity.get` shows it.
+fn excavator_left_by_its_player(s: &mut Server) -> Value {
+    stand_beside(s, "Excavator");
+    s.ok(
+        "vehicle.enter",
+        json!({"entity": "Player", "vehicle": "Excavator"}),
+    );
+    s.ok("sim.step", json!({"ticks": 60}));
+    s.ok("vehicle.exit", json!({"entity": "Player"}));
+    s.ok("entity.get", json!({"id": "Excavator"}))
+}
+
+/// Swings the excavator's house to and fro with nobody in it, as a script or an agent may:
+/// a third of a turn each way, twice, and home. How far the house got from home, degrees.
+fn swings(s: &mut Server, house: &Value) -> f64 {
+    let mut farthest = 0.0_f64;
+    for target in [120.0, -120.0, 120.0, -120.0, 0.0] {
+        s.ok(
+            "sim.input",
+            json!({"entity": "Excavator", "targets": {"Excavator house": target}}),
+        );
+        s.ok("sim.step", json!({"ticks": 300}));
+        let shown = s.ok("vehicle.inspect", json!({"entity": "Excavator"}));
+        let house = shown["actuators"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|actuator| actuator["entity"] == *house)
+            .expect("the house's ring");
+        farthest = farthest.max(house["position_deg"].as_f64().unwrap().abs());
+    }
+    farthest
+}
+
+/// The excavator the player got out of stays where it was left while its house swings: its
+/// parking brake came on with the player getting out, and holds the undercarriage under the
+/// swing's reaction, where before (2026-12-22) it turned under its own swings. Let go on
+/// purpose, it is the swing's to turn.
+#[test]
+fn spoilbank_the_excavator_left_by_its_player_stays_put_under_its_own_swings() {
+    let Some(mut s) = started_with_a_house_to_swing("spoilbank-parked") else {
+        return;
+    };
+    let stood = excavator_left_by_its_player(&mut s);
+    assert_eq!(
+        s.ok("vehicle.inspect", json!({"entity": "Excavator"}))["parking_brake"],
+        json!(true),
+        "the player getting out put the parking brake on"
+    );
+    let house = s.ok("entity.get", json!({"id": "Excavator house"}))["id"].clone();
+    let farthest = swings(&mut s, &house);
+    assert!(
+        farthest > 60.0,
+        "the house swung {farthest} degrees from home"
+    );
+    let (moved, turned) = between(&stood, &s.ok("entity.get", json!({"id": "Excavator"})));
+    eprintln!("parked excavator: moved {moved} m, turned {turned} degrees, house swung {farthest}");
+    assert!(
+        moved < 0.02 && turned < 0.2,
+        "with its parking brake on the excavator moved {moved} m and turned {turned} degrees \
+         under swings of {farthest} degrees"
+    );
+    let state = s.ok("sim.state", json!({"hash": false}));
+    assert_eq!(state["problems"], json!([]), "{state}");
+    assert!(s.finish(), "serve did not end well");
+}
+
+/// The same swings with the parking brake let go on purpose turn the excavator: the hold is
+/// the brake's, not the ground's.
+#[test]
+fn spoilbank_the_excavator_turns_under_its_own_swings_once_its_parking_brake_is_let_go() {
+    let Some(mut s) = started_with_a_house_to_swing("spoilbank-unparked") else {
+        return;
+    };
+    let stood = excavator_left_by_its_player(&mut s);
+    s.ok("vehicle.park", json!({"entity": "Excavator", "on": false}));
+    let house = s.ok("entity.get", json!({"id": "Excavator house"}))["id"].clone();
+    let farthest = swings(&mut s, &house);
+    assert!(
+        farthest > 60.0,
+        "the house swung {farthest} degrees from home"
+    );
+    let (moved, turned) = between(&stood, &s.ok("entity.get", json!({"id": "Excavator"})));
+    eprintln!(
+        "unparked excavator: moved {moved} m, turned {turned} degrees, house swung {farthest}"
+    );
+    assert!(
+        moved >= 0.02 || turned >= 0.2,
+        "with its parking brake let go the excavator moved {moved} m and turned {turned} \
+         degrees under swings of {farthest} degrees"
+    );
     assert!(s.finish(), "serve did not end well");
 }
 

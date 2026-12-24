@@ -1,5 +1,6 @@
-//! The `drivetrain` and `brakes` blocks of `vehicle.add` and `vehicle.set` as parameters
-//! (`docs/design/vehicle-dynamics.md`, *Step 3*): read from the command's JSON object the way
+//! The `drivetrain`, `brakes`, `steering` and `tracks` blocks of `vehicle.add` and
+//! `vehicle.set` as parameters (`docs/design/vehicle-dynamics.md`, *Step 3* and *Tracks*):
+//! read from the command's JSON object the way
 //! the file format reads a document, so a block is written the same in both. A field that is
 //! not the block's is refused with the nearest, a value of the wrong shape naming its field
 //! all the way down, and a number out of its range by the document's check, which names the
@@ -8,7 +9,7 @@
 use crate::error::{CommandError, bad};
 use crate::spec::nearest;
 use crate::vehicle_cmds::kind;
-use gamecraft_world::{Brakes, Drivetrain, Steering};
+use gamecraft_world::{Brakes, Drivetrain, Steering, Tracks};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -43,7 +44,7 @@ pub(crate) const DRIVETRAIN_PARAM_DOC: &str = "The drivetrain, when the engine i
 /// The `brakes` parameter of the vehicle commands.
 pub(crate) const BRAKES_PARAM_DOC: &str = "The brakes as a torque on each wheel \
     (design/vehicle-dynamics.md, Step 3): {torque_nm?, bias?, front_wheels?, \
-    handbrake_wheels?, handbrake_torque_nm?}. `torque_nm` 1 to 1e5, the brake torque of a \
+    handbrake_wheels?, handbrake_torque_nm?, parking_brake?}. `torque_nm` 1 to 1e5, the brake torque of a \
     front wheel at full `brake` (left out, 900: a small car stops in 0.7 g). `bias` 0.1 to \
     0.9, the front's share of the whole (left out, 0.65; 0.5 splits evenly, as \
     `brake_force_n` does, which locks the rear first under a stop): the other wheels share \
@@ -53,7 +54,11 @@ pub(crate) const BRAKES_PARAM_DOC: &str = "The brakes as a torque on each wheel 
     places of the wheels the handbrake holds (left out, the wheels furthest back), and \
     `handbrake_torque_nm` 0 \
     to 1e5 what it holds each with at full `handbrake` (left out, twice the brake's \
-    `torque_nm`). null takes the block away: the brake is `brake_force_n` again.";
+    `torque_nm`). `parking_brake` (left out, true) says whether the vehicle has one: it comes \
+    on when the last driver gets out and holds the vehicle where it was left until a driver \
+    gives throttle or works the handbrake (design/vehicle-dynamics.md, *The parking brake*); \
+    false for a trailer, and nothing comes on by itself. null takes the block away: the brake \
+    is `brake_force_n` again.";
 
 /// The `steering` parameter of the vehicle commands.
 pub(crate) const STEERING_PARAM_DOC: &str = "The steering of the vehicle \
@@ -74,6 +79,28 @@ pub(crate) const STEERING_PARAM_DOC: &str = "The steering of the vehicle \
     with the nearest, and a number out of its range by the document's check, by name; a \
     steering too light for its tyres at its `wheel_substeps` is refused with the least inertia.";
 
+/// The `tracks` parameter of the vehicle commands.
+pub(crate) const TRACKS_PARAM_DOC: &str = "The tracks of a tracked vehicle \
+    (design/vehicle-dynamics.md, *Tracks*): {left: {wheels, length_m?, width_m?, \
+    sprocket_radius_m?, peak_friction?, shear_m?, relaxation_length_m?}, right: {the \
+    same}}. Each side's `wheels` are the places of its road wheels in `wheels`, such as [0, \
+    1, 2, 3, 4]: required, each on that band only and without a tyre of its own; a road \
+    wheel steers for no one, and each band is one locked axle for a `drivetrain` block. \
+    `length_m` 0.2 to 20 (left out, 4) and `width_m` 0.05 to 2 (0.4) give the pressure it \
+    puts on the ground: the vehicle's weight over `2 x length x width`. `sprocket_radius_m` \
+    0.02 to 2 (0.25): the band's speed over the ground is the sprocket's turn times it, and \
+    the drivetrain and the brakes act on the sprocket. `peak_friction` 0.01 to 5 (0.8), \
+    which the surface under it scales as a tyre's; `shear_m` 0.0001 to 0.05 (0.002): how \
+    far the band slides over the ground before its grip is whole; `relaxation_length_m` 0.01 \
+    to 5 (0.3): how far it rolls before its shear follows a new slip. The steering is skid \
+    steering: `steer` takes the inner band's share of the engine's force to `1 - 2 x |steer|` \
+    of the outer's, so at half a steer the inner band is undriven and from there driven \
+    backwards, until at a full steer the two bands counter-drive and the vehicle pivots about \
+    its centre; with a `drivetrain` block the steering holds the inner band with the brakes \
+    instead. null takes the block away. A field that is not the block's is refused with the \
+    nearest; a wheel on two bands, a wheel with a tyre, a number out of its range and a band \
+    too soft for the `wheel_substeps` by the document's check, by name.";
+
 /// The `drivetrain` block the parameter's value gives.
 pub(crate) fn drivetrain_of(value: &Value) -> Result<Drivetrain, CommandError> {
     block(
@@ -85,12 +112,23 @@ pub(crate) fn drivetrain_of(value: &Value) -> Result<Drivetrain, CommandError> {
     )
 }
 
+/// The `tracks` block the parameter's value gives.
+pub(crate) fn tracks_of(value: &Value) -> Result<Tracks, CommandError> {
+    block(
+        value,
+        "tracks",
+        "{left: {wheels, length_m?, width_m?, sprocket_radius_m?, peak_friction?, shear_m?, \
+         relaxation_length_m?}, right: {the same}}",
+    )
+}
+
 /// The `brakes` block the parameter's value gives.
 pub(crate) fn brakes_of(value: &Value) -> Result<Brakes, CommandError> {
     block(
         value,
         "brakes",
-        "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?}",
+        "{torque_nm?, bias?, front_wheels?, handbrake_wheels?, handbrake_torque_nm?, \
+         parking_brake?}",
     )
 }
 
@@ -148,6 +186,10 @@ fn sentence<T: DeserializeOwned>(block: &Value, name: &str, error: &str) -> Stri
             (Some("axles"), "wheels") => {
                 "the places of its one or two driven wheels in the vehicle's `wheels`, such \
                  as [2, 3]"
+            }
+            (Some("left") | Some("right"), "wheels") => {
+                "the places of its road wheels in the vehicle's `wheels`, such as [0, 1, 2, \
+                 3, 4]"
             }
             (Some("engine"), "loops") => {
                 "1 to 16 loops, each recorded at one engine speed, such as [{\"rpm\": 800, \

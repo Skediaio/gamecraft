@@ -103,6 +103,10 @@ storage. The default map:
 | `restart` | F6 | restart the simulation from the document, in the starting view again |
 | `release` | Esc | release the pointer |
 
+F3 is no action: it says in the window's title what its last frames cost, stage by stage (the
+same numbers as `view.stats` over the control channel), and F3 again says nothing. A controls
+file that binds F3 has the key.
+
 A binding may carry modifiers (`ctrl+WheelUp`), a trigger (`press`, `release`, `hold`,
 `click`, `toggle`, `double_tap`, `long_press`) and, for an axis, a scale. Two actions on one
 input are a conflict that `input.conflicts` reports; nothing is overwritten. A `click` of one
@@ -325,3 +329,10 @@ night walk with a lantern, `out/window-night.png`. Without a GPU it skips, unles
 test file with a GPU does (`docs/development.md`, Checks). The `relay_page` tests need no GPU:
 they run the window's own frame loop as the page's stand-in with a native peer of the command
 line over a real relay, and keep the scene files of the browser smoke in `out/relay-page/`.
+
+What a frame costs is a measurement, not a gate:
+`cargo test --release -p gamecraft --test sbframe_bench -- --ignored --nocapture` plays
+Spoilbank's playthrough a frame at a time, as the window plays it, and prints what its idle,
+digging and driving frames built and what each stage of them took; `GAMECRAFT_BENCH_QUALITY`
+(`low`, `medium`, `high`) picks the quality of its frames. F3 and `view.stats` say the same of
+the window's own frames while it runs.

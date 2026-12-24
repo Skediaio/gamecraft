@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const HOST_COMMANDS: [&str; 50] = [
+const HOST_COMMANDS: [&str; 52] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -67,8 +67,10 @@ const HOST_COMMANDS: [&str; 50] = [
     "project.save",
     "sim.saves",
     "terrain.import",
+    "view.loading",
     "view.render",
     "view.screenshot",
+    "view.stats",
     "view.streaming",
 ];
 
@@ -1441,6 +1443,11 @@ fn every_listed_example_runs() {
                 wheel(-0.8, 1.3),
                 wheel(0.8, 1.3),
             ]);
+            // `vehicle.park` sets a parking brake: its example needs a vehicle whose
+            // `brakes` block gives it one, and the simulation running.
+            if id == "vehicle.park" {
+                vehicle.brakes = Some(gamecraft_world::Brakes::default());
+            }
             // `vehicle.repair` mends hit zones: its example needs one to mend, and the
             // simulation running.
             if id == "vehicle.repair" {
@@ -1452,7 +1459,7 @@ fn every_listed_example_runs() {
             }
             crate_.set_component(gamecraft_world::Component::Vehicle(vehicle));
             fresh.session_mut().replace_document(world);
-            if id == "vehicle.inspect" || id == "vehicle.repair" {
+            if matches!(id, "vehicle.inspect" | "vehicle.repair" | "vehicle.park") {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }
@@ -1530,7 +1537,7 @@ fn every_listed_example_runs() {
             fresh.set_net(Some(Box::new(StubNet)));
         }
         // The window's frame is the window's to give (the bridge tests give one too).
-        if id == "view.screenshot" {
+        if id == "view.screenshot" || id == "view.stats" {
             fresh = common::host_with_frame(fresh, json!({"view": "third_person"}));
         }
         ok(&mut fresh, id, c["example"].clone());
@@ -1616,8 +1623,10 @@ fn command_docs_matches_the_listing() {
             "shadow_filter",
             "shadow_radius_m",
             "hud",
+            "loading",
             "ui",
             "screen",
+            "menu_state",
             "for",
             "other",
             "exposure"

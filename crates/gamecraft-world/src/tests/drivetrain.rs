@@ -596,6 +596,57 @@ fn the_brakes_split_their_torque_by_the_bias_and_are_checked_by_name() {
     assert_eq!(quiet.handbrake_torque_nm_or_default(), 0.0);
 }
 
+/// The parking brake is a flag of the `brakes` block, on unless written off: a block that
+/// says nothing has one and writes nothing of it; `false` is written and reads back; anything
+/// but a boolean is refused (the commands name the field, `vehicle.set` says).
+#[test]
+fn a_parking_brake_is_on_unless_the_brakes_say_otherwise() {
+    let on = Brakes::default();
+    assert!(on.has_parking_brake());
+    assert_eq!(serde_json::to_string(&on).unwrap(), "{}");
+    let read: Brakes =
+        serde_json::from_str(r#"{"torque_nm": 1500.0, "parking_brake": true}"#).unwrap();
+    assert!(read.has_parking_brake());
+    let off = Brakes {
+        parking_brake: false,
+        ..Brakes::default()
+    };
+    assert!(!off.has_parking_brake());
+    let text = serde_json::to_string(&Component::Vehicle(Vehicle {
+        brakes: Some(off.clone()),
+        ..car()
+    }))
+    .unwrap();
+    assert!(
+        text.contains(r#""brakes":{"parking_brake":false}"#),
+        "{text}"
+    );
+    let read: Component = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        read,
+        Component::Vehicle(Vehicle {
+            brakes: Some(off),
+            ..car()
+        })
+    );
+    world_with(Vehicle {
+        brakes: Some(Brakes {
+            parking_brake: false,
+            ..Brakes::default()
+        }),
+        ..car()
+    })
+    .unwrap()
+    .validate()
+    .unwrap();
+    for given in [r#"{"parking_brake": "no"}"#, r#"{"parking_brake": 0}"#] {
+        let e = serde_json::from_str::<Brakes>(given)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("a boolean"), "{given}: {e}");
+    }
+}
+
 #[test]
 fn unknown_fields_of_the_drivetrain_and_the_brakes_are_refused() {
     for bad in [

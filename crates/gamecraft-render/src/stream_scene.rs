@@ -176,9 +176,11 @@ fn plant_bytes(plant: &GeneratedPlant) -> u64 {
 }
 
 /// The near meshes of plant recipes, kept from one part of the scene to the next while cells
-/// are streamed: a cell that enters takes its recipes' meshes (uploaded when no part showed
-/// them yet, kept otherwise), a cell that leaves lets them go, and at the end of a change
-/// the meshes nothing shows are removed ([`PlantMeshes::settle`]). A frame's count
+/// are streamed, and from one whole build to the next: a cell that enters takes its recipes'
+/// meshes (uploaded when no part showed them yet, kept otherwise), a cell that leaves lets
+/// them go, and at the end of a change the meshes nothing shows are removed
+/// ([`PlantMeshes::settle`]).
+/// A frame's count
 /// ([`PlantMeshes::staged_bytes`]) generates a recipe it does not hold yet, so that what it
 /// would upload is known before the cell comes in.
 #[derive(Default)]
@@ -191,15 +193,12 @@ pub(crate) struct PlantMeshes {
     tick: u64,
     /// How many plant meshes were uploaded since the renderer was made: a count for tests.
     uploads: u64,
+    /// How many plants were generated since the renderer was made: a count for tests (a
+    /// build after a change generates none again: [`WorldRenderer::plants_generated`]).
+    generated: u64,
 }
 
 impl PlantMeshes {
-    /// A build or a change begins ([`Self::settle`]).
-    pub(crate) fn begin(&mut self) {
-        self.earlier = self.since;
-        self.since = self.tick;
-    }
-
     /// The bytes the recipe's meshes upload as; `None` for a species the library does not
     /// know, or one that makes no geometry. The plant is generated when the cache does not
     /// hold it, and kept for the take.
@@ -210,18 +209,26 @@ impl PlantMeshes {
     /// The plant of `recipe`, generated when the cache does not hold it; `None` for a species
     /// the library does not know, or one that makes no geometry.
     fn get(&mut self, recipe: &PlantRecipe) -> Option<Arc<GeneratedPlant>> {
-        self.tick = self.tick.saturating_add(1);
-        let asked = self.tick;
-        match self.plants.get_mut(recipe) {
+        // The counter of generated plants is kept beside the map, so the two are borrowed
+        // apart.
+        let Self {
+            plants,
+            generated,
+            tick,
+            ..
+        } = self;
+        *tick = tick.saturating_add(1);
+        let asked = *tick;
+        match plants.get_mut(recipe) {
             Some(kept) => {
                 kept.asked = asked;
                 if kept.plant.is_none() {
-                    kept.plant = Self::generate(recipe).map(Arc::new);
+                    kept.plant = Self::generate(recipe, generated).map(Arc::new);
                 }
                 kept.plant.clone()
             }
             None => {
-                let plant = Self::generate(recipe).map(Arc::new);
+                let plant = Self::generate(recipe, generated).map(Arc::new);
                 let back = plant.clone();
                 self.plants.insert(
                     recipe.clone(),
@@ -237,10 +244,72 @@ impl PlantMeshes {
         }
     }
 
+    /// Whether a build that shows the recipe would generate it: the cache holds no plant
+    /// of it.
+    pub(crate) fn lacks(&self, recipe: &PlantRecipe) -> bool {
+        !self
+            .plants
+            .get(recipe)
+            .is_some_and(|kept| kept.plant.is_some())
+    }
+
+    /// Takes the middle level of a recipe made ahead of the build
+    /// ([`plants::generate_many`], or read from a kept file): `None` for a recipe with
+    /// nothing to draw. `generated` says whether the generator made it now. A recipe whose
+    /// plant the cache holds keeps it.
+    pub(crate) fn put(
+        &mut self,
+        recipe: &PlantRecipe,
+        plant: Option<GeneratedPlant>,
+        generated: bool,
+    ) {
+        if !self.lacks(recipe) {
+            return;
+        }
+        self.tick = self.tick.saturating_add(1);
+        let plant = plant.filter(|plant| !plant.parts.is_empty()).map(Arc::new);
+        if generated && plant.is_some() {
+            self.generated = self.generated.saturating_add(1);
+        }
+        match self.plants.get_mut(recipe) {
+            Some(kept) => {
+                kept.asked = self.tick;
+                kept.plant = plant;
+            }
+            None => {
+                self.plants.insert(
+                    recipe.clone(),
+                    KeptPlant {
+                        plant,
+                        gpu: None,
+                        users: 0,
+                        asked: self.tick,
+                    },
+                );
+            }
+        }
+    }
+
     /// The near meshes of one recipe, or `None` when there is nothing to draw.
-    fn generate(recipe: &PlantRecipe) -> Option<GeneratedPlant> {
-        plants::generate(&recipe.species, recipe.seed, f64::from_bits(recipe.growth))
-            .filter(|plant| !plant.parts.is_empty())
+    fn generate(recipe: &PlantRecipe, generated: &mut u64) -> Option<GeneratedPlant> {
+        let plant = plants::generate(&recipe.species, recipe.seed, f64::from_bits(recipe.growth))
+            .filter(|plant| !plant.parts.is_empty());
+        if plant.is_some() {
+            *generated = generated.saturating_add(1);
+        }
+        plant
+    }
+
+    /// How many plants were generated since the renderer was made: a count for tests.
+    pub(crate) fn generated(&self) -> u64 {
+        self.generated
+    }
+
+    /// A build or a change begins ([`Self::settle`]): at its end the meshes nothing shows
+    /// are removed, and a recipe asked for in neither this change nor the one before goes.
+    pub(crate) fn begin(&mut self) {
+        self.earlier = self.since;
+        self.since = self.tick;
     }
 
     /// Takes the recipe's meshes in use by one more part of the scene: its parts with the
@@ -327,9 +396,9 @@ impl PlantMeshes {
         }
     }
 
-    /// The change ends: the meshes nothing shows are removed, what was not asked for over the
-    /// two last changes goes, and over [`STAGED_PLANTS`] the generated plants nothing shows
-    /// let go of theirs, the least recently asked for first.
+    /// The change ends, or the whole build: the meshes nothing shows are removed, what was not
+    /// asked for over the two last changes goes, and over [`STAGED_PLANTS`] the generated
+    /// plants nothing shows let go of theirs, the least recently asked for first.
     pub(crate) fn settle(&mut self, r: &mut vc::Renderer) {
         self.plants.retain(|_, kept| {
             if kept.users == 0
@@ -359,18 +428,6 @@ impl PlantMeshes {
                 kept.plant = None;
             }
         }
-    }
-
-    /// The world is drawn from one build again: every recipe and every mesh goes.
-    pub(crate) fn clear(&mut self, r: &mut vc::Renderer) {
-        for kept in self.plants.values() {
-            if let Some(gpu) = &kept.gpu {
-                for (mesh, _) in &gpu.parts {
-                    r.remove_mesh(*mesh);
-                }
-            }
-        }
-        self.plants.clear();
     }
 
     /// How many plant meshes were uploaded since the renderer was made: a count for tests.
