@@ -26,7 +26,7 @@ use gamecraft_automation::{Access, Host, ShotKind, ShotState, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer, install_driving};
 use gamecraft_math::{DVec3, yaw_of};
-use gamecraft_project::Settings;
+use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
 use gamecraft_render::WorldRenderer;
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::foot_ik::{FootGround, under_feet};
@@ -38,7 +38,7 @@ use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
-    Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook,
+    Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Quality, Shot, Tracer, TracerLook,
 };
 use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
@@ -552,12 +552,9 @@ pub struct Game {
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
     quick_save: quick_save::QuickSave,
-    /// The view every start begins with: the one asked for (`--view`), else the world's own
-    /// starting view, read from the document at each start.
-    asked_view: Option<ViewMode>,
-    /// The player's own vertical field of view (`--fov`, `?fov=`), over the world's
-    /// `view.fov_y_deg` as it stands; `None` is the world's.
-    fov: Option<f64>,
+    /// The person asked for at the last frame ([`Game::asked_view`]): a change of it is
+    /// followed at once.
+    followed_view: Option<ViewMode>,
     /// Whom the camera follows: the first character, or the one `--follow` named.
     follow: Follow,
     paused: bool,
@@ -725,6 +722,17 @@ fn pack_loader(files: Option<gamecraft_automation::SoundFiles>) -> crate::audio:
 /// two ticks (`None` for every character when nothing plays: standing tall then).
 fn postures(live: Option<&Sim>) -> impl Fn(EntityId) -> Option<Posture> + '_ {
     move |id| live.and_then(|sim| sim.posture(id)).copied()
+}
+
+/// The person as the setting `view` names it.
+fn view_value(view: ViewMode) -> PlayerValue {
+    PlayerValue::Name(
+        match view {
+            ViewMode::FirstPerson => "first",
+            ViewMode::ThirdPerson => "third",
+        }
+        .to_string(),
+    )
 }
 
 impl Game {
@@ -1070,8 +1078,7 @@ impl Game {
             map_notes_dir: None,
             clock_s: 0.0,
             quick_save: quick_save::QuickSave::default(),
-            asked_view: asked,
-            fov: start.fov,
+            followed_view: asked,
             follow,
             paused: false,
             sent: None,
@@ -1141,6 +1148,10 @@ impl Game {
             ear: None,
             heard: Vec::new(),
         };
+        // `--view` and `--fov` lie over the player's own for the run.
+        game.session_mut()
+            .set_setting_over(PlayerSetting::View, asked.map(view_value));
+        game.set_fov(start.fov);
         game.audio.set_volume(start.volume.unwrap_or(1.0));
         game.audio.set_muted(start.muted);
         let _ = game.host.execute(
@@ -2106,7 +2117,10 @@ impl Game {
 
     /// How gamepads are read (dead zone, look speed, inverted look).
     pub fn set_pad_config(&mut self, config: PadConfig) {
-        self.pad.config = config;
+        self.pad.config = PadConfig {
+            invert_look: config.invert_look || self.inverts_look(),
+            ..config
+        };
     }
 
     /// Does what a window action asks of the game itself.
@@ -2216,7 +2230,7 @@ impl Game {
                 Some(CameraMode::FirstPerson) => ViewMode::FirstPerson,
                 Some(CameraMode::ThirdPerson) => ViewMode::ThirdPerson,
                 _ => self
-                    .asked_view
+                    .asked_view()
                     .unwrap_or(self.session().current_world().view.start),
             };
         }
@@ -2235,6 +2249,7 @@ impl Game {
     /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
         self.sync_look();
+        let (dx, dy) = self.mouse_way(dx, dy);
         if !self.gm_look(dx, dy) {
             self.controls.look(dx, dy);
         }
@@ -2849,6 +2864,7 @@ impl Game {
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         // A menu's row that waits runs once a frame drew it busy; the menus' sounds play.
         self.menu_frame_begin();
+        self.follow_asked_view();
         self.honour_the_view_rule();
         self.sync_look();
         // A peer that waits for the relay's start shows the world, not the screen a condition
@@ -3763,17 +3779,108 @@ impl Game {
     /// The base vertical field of view, degrees, before the aim and focus narrow it.
     /// The game master's free camera has its own field of view.
     pub fn fov_y_deg(&self) -> f64 {
+        let own = self
+            .session()
+            .player_choice(PlayerSetting::Fov)
+            .and_then(PlayerValue::number);
         let view = &self.session().current_world().view;
         match &view.camera {
-            Some(camera) => camera.fov_deg(view.fov_y_deg, self.fov),
-            None => self.fov.unwrap_or(view.fov_y_deg),
+            Some(camera) => camera.fov_deg(view.fov_y_deg, own),
+            None => own.unwrap_or(view.fov_y_deg),
         }
     }
 
-    /// The player's own vertical field of view, degrees ([`crate::args::parse_fov`] reads
-    /// `--fov` and `?fov=`). Applied at the next frame in perspective player views.
+    /// The player's own vertical field of view for this run, degrees
+    /// ([`crate::args::parse_fov`] reads `--fov` and `?fov=`), over the kept one
+    /// (`ui.setting`'s `fov`). Applied at the next frame in perspective player views.
     pub fn set_fov(&mut self, fov: Option<f64>) {
-        self.fov = fov.filter(|degrees| degrees.is_finite());
+        let fov = fov.filter(|degrees| degrees.is_finite());
+        self.session_mut()
+            .set_setting_over(PlayerSetting::Fov, fov.map(PlayerValue::Number));
+    }
+
+    /// The quality of the live frames for this run (`--quality`, `?quality=`), over the
+    /// player's own.
+    pub fn set_quality_over(&mut self, quality: Quality) {
+        self.session_mut().set_setting_over(
+            PlayerSetting::Quality,
+            Some(PlayerValue::Name(quality.name().to_string())),
+        );
+    }
+
+    /// The person the player asked for, by the command line or the kept setting; `None`: the
+    /// world's.
+    fn asked_view(&self) -> Option<ViewMode> {
+        match self.session().player_choice(PlayerSetting::View)?.name()? {
+            "first" => Some(ViewMode::FirstPerson),
+            "third" => Some(ViewMode::ThirdPerson),
+            _ => None,
+        }
+    }
+
+    /// Takes up a change of the person asked for since the last frame, as far as the world
+    /// allows it. The key that switches the view changes no setting.
+    fn follow_asked_view(&mut self) {
+        let asked = self.asked_view();
+        if asked == self.followed_view {
+            return;
+        }
+        self.followed_view = asked;
+        if let Some(view) = asked
+            && self.session().player_fixed(PlayerSetting::View).is_none()
+        {
+            self.view = view;
+        }
+    }
+
+    /// The mouse's way as the player's settings count it, before the controls read it: times
+    /// the sensitivity, as far as the weapon has moved to the eye times the factor of the aim,
+    /// or of the optic that magnifies; upside down when the look is inverted. The input record
+    /// is made of what comes out, so the simulation knows nothing of a setting.
+    fn mouse_way(&self, dx: f64, dy: f64) -> (f64, f64) {
+        let session = self.session();
+        let number = |setting| {
+            session
+                .player_value(setting)
+                .and_then(|v| v.number())
+                .unwrap_or(1.0)
+        };
+        let aimed = self.aim.amount().clamp(0.0, 1.0);
+        let over = if aimed == 0.0 {
+            1.0
+        } else {
+            let factor = if self.optic_magnifies() {
+                number(PlayerSetting::OpticSensitivity)
+            } else {
+                number(PlayerSetting::AimSensitivity)
+            };
+            1.0 + (factor - 1.0) * aimed
+        };
+        let by = number(PlayerSetting::MouseSensitivity) * over;
+        let down = if self.inverts_look() { -by } else { by };
+        (dx * by, dy * down)
+    }
+
+    /// Whether the player's setting inverts the look.
+    fn inverts_look(&self) -> bool {
+        self.session()
+            .player_value(PlayerSetting::InvertLook)
+            .and_then(|v| v.switch())
+            .unwrap_or(false)
+    }
+
+    /// Whether the weapon in the player's hands is aimed through something that magnifies: its
+    /// own lens, or an attachment's.
+    fn optic_magnifies(&self) -> bool {
+        let zoom = self
+            .player()
+            .zip(self.session().live())
+            .map_or(1.0, |(id, sim)| sim.aim_zoom(id));
+        zoom > 1.0
+            || self.carried().is_some_and(|carried| {
+                gamecraft_render::held::lens_magnification(carried.lens.as_ref(), self.fov_y_deg())
+                    .is_some_and(|m| m > 1.0)
+            })
     }
 
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
@@ -4278,7 +4385,7 @@ impl Game {
     fn starting_view(&mut self) {
         // Every start begins in the starting view: the one asked for, else the document's.
         self.view = self
-            .asked_view
+            .asked_view()
             .unwrap_or(self.host.session().current_world().view.start);
         self.camera_on_player();
     }
@@ -4296,7 +4403,7 @@ impl Game {
     fn reset_presentation(&mut self) {
         // Every start begins in the starting view: the one asked for, else the document's.
         self.view = self
-            .asked_view
+            .asked_view()
             .unwrap_or(self.host.session().current_world().view.start);
         // The game master's mode plays again, and the rule is honoured as it stands.
         self.gm_restart();

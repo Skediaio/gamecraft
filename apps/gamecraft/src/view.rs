@@ -10,7 +10,8 @@ use gamecraft_project::streaming::StreamingSettings;
 use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{Build, BuildTimings};
 use gamecraft_render::{
-    CameraView, FarLevelFiles, Quality, RenderError, ShadowFilter, StreamingReport, WorldRenderer,
+    CameraView, FarLevelFiles, LiveTuning, Quality, RenderError, ShadowFilter, StreamingReport,
+    WorldRenderer,
 };
 use gamecraft_world::EntityId;
 use std::collections::BTreeMap;
@@ -140,6 +141,13 @@ pub struct GameView {
 }
 
 impl GameView {
+    /// The effects of the live frames from now on, and what the player's settings lay over
+    /// them.
+    pub fn set_live(&mut self, quality: Quality, tuning: LiveTuning) {
+        self.renderer.set_quality(quality);
+        self.renderer.set_live_tuning(tuning);
+    }
+
     /// A view on `device` with live frames of `quality` and, over the quality's own, the sun's
     /// shadow filter `shadow_filter` (`None`: the quality's), `width` x `height` pixels.
     /// Compiles the renderer's pipelines, so this takes a moment.

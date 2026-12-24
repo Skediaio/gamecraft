@@ -45,7 +45,7 @@ use crate::terrain_surface::{self, LayerDetails, LayerImages};
 use crate::wheels::WheelPose;
 use crate::{
     Build, BuildTimings, Camera, CameraView, FrameStats, FrameTimings, HlodStats, LevelCount,
-    ModelStats, Quality, RenderError, WaterStats,
+    LiveTuning, ModelStats, Quality, RenderError, WaterStats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
@@ -3422,6 +3422,8 @@ pub struct WorldRenderer {
     quality: Quality,
     /// The live frames' shadow filter over the preset's; `None` the preset's own.
     shadow_filter: Option<ShadowFilter>,
+    /// What the player lays over the live quality.
+    tuning: LiveTuning,
     /// The world's word on ambient occlusion (`Environment::ambient_occlusion`) at the last
     /// sync, over the live quality's own; `None` the quality's. A picture without the
     /// occlusion is the only still VisionCraft draws with a quality of its own (`still`).
@@ -4112,6 +4114,7 @@ impl WorldRenderer {
             rebuilds: 0,
             quality: Quality::Low,
             shadow_filter: None,
+            tuning: LiveTuning::default(),
             ambient_occlusion: None,
             units,
             wheel_meshes,
@@ -6592,9 +6595,36 @@ impl WorldRenderer {
         self.apply_quality();
     }
 
-    /// Hands the renderer its live quality: the preset with the shadow filter over it.
+    /// What the player's own settings lay over the quality of the live frames from now on
+    /// ([`LiveTuning`]); a number out of its range counts as the nearest one in it.
+    pub fn set_live_tuning(&mut self, tuning: LiveTuning) {
+        self.tuning = tuning;
+        self.apply_quality();
+    }
+
+    /// The renderer's quality of the live frames: the preset, the shadow filter over it, and
+    /// what the player asked for.
+    fn live(&self) -> vc::Quality {
+        tuned(
+            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion),
+            &self.tuning,
+            self.shadow_filter.is_some(),
+        )
+    }
+
+    /// How many times as far the player's setting draws the live frames.
+    fn draw_distance(&self) -> f32 {
+        let times = self.tuning.draw_distance;
+        if times.is_finite() {
+            times.clamp(0.5, 2.0) as f32
+        } else {
+            1.0
+        }
+    }
+
+    /// Hands the renderer its live quality ([`Self::live`]).
     fn apply_quality(&mut self) {
-        let quality = live_quality(self.quality, self.shadow_filter, self.ambient_occlusion);
+        let quality = self.live();
         self.lod_scale = quality_lod_scale(&quality);
         self.renderer.set_quality(quality);
     }
@@ -6695,10 +6725,10 @@ impl WorldRenderer {
         // The cells round the eye, a frame's budget of them ([`Self::stream_at`]).
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
         self.stream_at(camera.position, camera_view.look(aspect), false, None);
-        let cascades =
-            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
-        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
-        let field = Self::view_field_scale(camera_view);
+        let cascades = self.live().cascades;
+        // The field of the view scales every distance of detail ([`Self::view_field_scale`]),
+        // and so does the player's draw distance.
+        let field = Self::view_field_scale(camera_view) * self.draw_distance();
         self.renderer.set_view_distance(field);
         let lod_scale = self.lod_scale * field;
         let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
@@ -10090,7 +10120,7 @@ impl WorldRenderer {
     /// side the camera came from.
     pub fn count_models(&self, camera: &Camera, aspect: f64) -> Vec<ModelStats> {
         let (view, proj, eye) = camera.matrices(aspect, self.planes(camera));
-        let field = Self::view_field_scale(&CameraView::from(*camera));
+        let field = Self::view_field_scale(&CameraView::from(*camera)) * self.draw_distance();
         self.account(proj * view, eye.into(), self.lod_scale * field)
     }
 
@@ -12423,6 +12453,29 @@ pub(crate) fn live_quality(
         ..preset
     };
     with_ambient_occlusion(preset, quality, word)
+}
+
+/// `quality` with what a player lays over it ([`LiveTuning`]). The shadows' own filter goes
+/// with their level unless one `is_filtered` by hand.
+pub(crate) fn tuned(
+    mut quality: vc::Quality,
+    tuning: &LiveTuning,
+    is_filtered: bool,
+) -> vc::Quality {
+    if let Some(scale) = tuning.render_scale.filter(|s| s.is_finite()) {
+        quality.render_scale = scale.clamp(0.5, 1.0) as f32;
+    }
+    if let Some(level) = tuning.shadows {
+        (quality.shadow_resolution, quality.cascades) = match level {
+            Quality::Low => (1024, 2),
+            Quality::Medium => (2048, 3),
+            Quality::High => (2048, 4),
+        };
+        if !is_filtered {
+            quality.shadow_filter = live_quality(level, None, None).shadow_filter;
+        }
+    }
+    quality
 }
 
 /// `quality` with the ambient occlusion of frames at GameCraft's `at` under the world's

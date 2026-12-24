@@ -13,6 +13,9 @@
 use crate::audio::{Audio, Bank};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::control::Control;
+use crate::display::{Display, host_settings};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::display::{FrameLimiter, WindowMode};
 use crate::game::{Follows, Game};
 use crate::gamepads::Pads;
 use crate::input::Action;
@@ -36,8 +39,12 @@ use winit::application::ApplicationHandler;
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use winit::event_loop::ControlFlow;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
+#[cfg(not(target_arch = "wasm32"))]
+use winit::window::Fullscreen;
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 /// The key that says what the last frames cost in the title bar
@@ -564,9 +571,73 @@ fn confine_cursor(window: &Window, captured: bool, confined: &mut bool, on: bool
     *confined = on && asked.is_ok();
 }
 
+/// Lays the window as the player asked: in a window of the size named, over the whole display,
+/// or full screen in a mode of that size, the one with the most frames a second. A display
+/// without such a mode, or a desktop that gives none away (`never_exclusive`), is covered
+/// borderless, and the console says so.
+#[cfg(not(target_arch = "wasm32"))]
+fn lay_window(window: &Window, asked: &Display, never_exclusive: bool) {
+    match asked.mode {
+        WindowMode::Windowed => {
+            window.set_fullscreen(None);
+            if let Some([w, h]) = asked.resolution {
+                let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(w, h));
+            }
+        }
+        WindowMode::Borderless => window.set_fullscreen(Some(Fullscreen::Borderless(None))),
+        WindowMode::Fullscreen => {
+            let mode = window
+                .current_monitor()
+                .filter(|_| !never_exclusive)
+                .and_then(|monitor| {
+                    let size = asked
+                        .resolution
+                        .map_or(monitor.size(), |[w, h]| winit::dpi::PhysicalSize::new(w, h));
+                    monitor
+                        .video_modes()
+                        .filter(|mode| mode.size() == size)
+                        .max_by_key(|mode| mode.refresh_rate_millihertz())
+                });
+            window.set_fullscreen(Some(match mode {
+                Some(mode) => Fullscreen::Exclusive(mode),
+                None => {
+                    tell(
+                        "Full screen: the display has no mode of that size to give; the window \
+                         covers it without a border instead",
+                    );
+                    Fullscreen::Borderless(None)
+                }
+            }));
+        }
+    }
+}
+
+/// The sizes the window's display has a mode of, from the smallest a menu is drawn at up,
+/// each once.
+#[cfg(not(target_arch = "wasm32"))]
+fn display_sizes(window: &Window) -> Vec<[u32; 2]> {
+    let sizes: std::collections::BTreeSet<[u32; 2]> = window
+        .current_monitor()
+        .into_iter()
+        .flat_map(|monitor| monitor.video_modes().collect::<Vec<_>>())
+        .map(|mode| [mode.size().width, mode.size().height])
+        .filter(|[w, h]| *w >= 640 && *h >= 480)
+        .collect();
+    sizes.into_iter().collect()
+}
+
 /// The window application.
 struct App {
     quality: Quality,
+    /// What the player's settings asked of the window and its picture at the last frame
+    /// ([`App::follow_settings`]); `None` before the first.
+    display: Option<Display>,
+    #[cfg(not(target_arch = "wasm32"))]
+    limiter: FrameLimiter,
+    /// The desktop gives no window a display mode of its own (Wayland): full screen is
+    /// borderless there.
+    #[cfg(not(target_arch = "wasm32"))]
+    never_exclusive: bool,
     /// The live frames' sun shadow filter, over the quality's own.
     shadow_filter: Option<ShadowFilter>,
     game: Option<Game>,
@@ -623,6 +694,11 @@ impl App {
     ) -> App {
         App {
             quality,
+            display: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            limiter: FrameLimiter::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            never_exclusive: false,
             shadow_filter,
             game,
             pads: None,
@@ -663,6 +739,48 @@ impl App {
         self.screen
             .gpu()
             .is_some_and(|gpu| gpu.view.loading_failed())
+    }
+
+    /// Takes up what the player's settings ask of the window and its picture, when it changed
+    /// since the last frame, and tells the session what this window can change.
+    fn follow_settings(&mut self) {
+        let (Some(game), Some(gpu), Some(window)) =
+            (&mut self.game, self.screen.gpu(), &self.window)
+        else {
+            return;
+        };
+        let asked = Display::of(game.session());
+        if self.display == Some(asked) {
+            return;
+        }
+        let before = self.display.replace(asked);
+        gpu.view.set_live(asked.quality, asked.tuning);
+        if before.map_or(!asked.vsync, |b| b.vsync != asked.vsync) {
+            gpu.config.present_mode = if asked.vsync {
+                wgpu::PresentMode::AutoVsync
+            } else {
+                wgpu::PresentMode::AutoNoVsync
+            };
+            gpu.surface.configure(&gpu.device, &gpu.config);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let sizes = {
+            let was = before.map_or((WindowMode::Windowed, None), |b| (b.mode, b.resolution));
+            if was != (asked.mode, asked.resolution) {
+                lay_window(window, &asked, self.never_exclusive);
+            }
+            display_sizes(window)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let sizes = {
+            let _ = window;
+            Vec::new()
+        };
+        game.session_mut().set_host_settings(host_settings(
+            &asked,
+            &sizes,
+            cfg!(target_arch = "wasm32"),
+        ));
     }
 
     fn capture(&mut self) {
@@ -820,6 +938,8 @@ impl App {
         // coming in, and the scene is built when they are all in ([`crate::loading`]).
         let files = game.poll_assets();
         let files_ms = clock.elapsed().as_secs_f64() * 1000.0;
+        self.follow_settings();
+        let Some(game) = &mut self.game else { return };
         // The surface draws at the window's size before the frame, also when the resize came
         // before the GPU existed, or when no event told it (`Screen`).
         let size = self.window.as_ref().map(|window| window.inner_size());
@@ -947,6 +1067,11 @@ impl ApplicationHandler for App {
             }
         };
         self.window = Some(window.clone());
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::ActiveEventLoopExtWayland;
+            self.never_exclusive = event_loop.is_wayland();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         match pollster::block_on(Gpu::new(window.clone(), self.quality, self.shadow_filter)) {
             Ok(gpu) => self.screen.set(gpu),
@@ -1154,6 +1279,9 @@ impl ApplicationHandler for App {
                         tell(&line);
                     }
                     game.session_mut().set_settings(settings);
+                    if crate::web::query("quality").is_some() {
+                        game.set_quality_over(quality);
+                    }
                     game.provide_assets(files);
                     // The page's Web Audio; a browser that gives none is told on the console.
                     let bank = match &sounds {
@@ -1356,6 +1484,15 @@ impl ApplicationHandler for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.serve_control();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let limit = self.display.and_then(|display| display.frame_limit);
+            if let Some(at) = self.limiter.wait_until(Instant::now(), limit) {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+                return;
+            }
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -1395,6 +1532,10 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
     match args.settings_over(game.session().settings()) {
         Ok(settings) => game.session_mut().set_settings(settings),
         Err(e) => tell(&e),
+    }
+    // `--quality` over the player's own, for this run too.
+    if args.quality_asked {
+        game.set_quality_over(args.quality);
     }
     // `--net URL`: the window joins the session a server serves there, as a client, and
     // plays the character the server gives its seat; it returns to the seat when the server

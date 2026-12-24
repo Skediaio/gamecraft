@@ -122,6 +122,8 @@ pub struct Args {
     pub control: Option<PathBuf>,
     /// The live frames' quality.
     pub quality: Quality,
+    /// Whether `--quality` was given: it lies over the player's own for the run.
+    pub quality_asked: bool,
     /// How the sun's shadows are filtered in live frames, over the quality's own; `None` as
     /// the quality does.
     pub shadow_filter: Option<ShadowFilter>,
@@ -171,6 +173,7 @@ impl Default for Args {
             stdin: false,
             control: None,
             quality: Quality::default(),
+            quality_asked: false,
             shadow_filter: None,
             invert_look: false,
             view: None,
@@ -298,6 +301,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                     .next()
                     .ok_or_else(|| "--quality needs a value: low, medium or high".to_string())?;
                 out.quality = Quality::parse(&value)?;
+                out.quality_asked = true;
             }
             "--shadow-filter" => {
                 let value = args.next().ok_or_else(|| {
