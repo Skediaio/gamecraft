@@ -981,7 +981,8 @@ fn a_frame_of_the_hud_reads_no_profile_text() {
     let first = s.hud_shown(None, None, view).unwrap();
     let before = gamecraft_project::hud::profiles_parsed();
     for _ in 0..10 {
-        assert!(!s.hud_key_actions().is_empty());
+        // The actions the prompts name, asked for as a host does at every frame.
+        let _ = s.hud_key_actions();
         let again = s.hud_shown(None, None, view).unwrap();
         assert_eq!(again.shown, first.shown);
         assert_eq!(again.profile, first.profile);

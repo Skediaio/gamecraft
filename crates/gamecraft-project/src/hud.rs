@@ -2047,13 +2047,20 @@ pub fn profiles_parsed() -> u64 {
 /// the weapon, the red flash of a hit, and the death screen. Every pack without profiles gets
 /// it.
 pub fn builtin() -> Arc<Profile> {
-    let parsed = Profile::parse(BUILTIN_TEXT, "the built-in HUD profile");
-    Arc::new(parsed.unwrap_or_else(|_| Profile {
-        id: BUILTIN_ID.to_string(),
-        name: Words::Literal("Built-in".to_string()),
-        inventory_rounds: false,
-        widgets: Vec::new(),
-    }))
+    // Read once: the text is the program's own and never changes, and a frame asks for the
+    // profile several times.
+    static BUILTIN: std::sync::OnceLock<Arc<Profile>> = std::sync::OnceLock::new();
+    BUILTIN
+        .get_or_init(|| {
+            let parsed = Profile::parse(BUILTIN_TEXT, "the built-in HUD profile");
+            Arc::new(parsed.unwrap_or_else(|_| Profile {
+                id: BUILTIN_ID.to_string(),
+                name: Words::Literal("Built-in".to_string()),
+                inventory_rounds: false,
+                widgets: Vec::new(),
+            }))
+        })
+        .clone()
 }
 
 /// What the built-in profile's source text is, for tests.
