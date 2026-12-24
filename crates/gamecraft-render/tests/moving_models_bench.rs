@@ -19,6 +19,7 @@
     clippy::disallowed_methods
 )]
 
+#[allow(dead_code)]
 #[path = "common/glb.rs"]
 mod glb;
 #[path = "common/moving.rs"]
@@ -92,7 +93,8 @@ fn a_vehicle_drives_through_a_town_of_13_900_entities() {
     let frames = number("GAMECRAFT_BENCH_FRAMES", 60);
     let mut world = moving::earth(2048.0, 16.0);
     let yard = moving::yard(&mut world, [0.0, 0.0]);
-    town(&mut world, n.saturating_sub(world.entity_count()));
+    let rest = n.saturating_sub(world.entity_count());
+    town(&mut world, rest);
     let field = world.terrain.as_ref().unwrap().build().unwrap();
     let mut r = WorldRenderer::new(device.clone(), queue.clone());
     moving::provide(&mut r);
@@ -130,7 +132,7 @@ fn a_vehicle_drives_through_a_town_of_13_900_entities() {
         problems.len(),
         r.last_build_timings().to_json(),
     );
-    let mut frame = |r: &mut WorldRenderer, at: [f64; 2], time_s: f64| {
+    let frame = |r: &mut WorldRenderer, at: [f64; 2], time_s: f64| {
         let mut encoder = device.create_command_encoder(&Default::default());
         r.draw(&camera(at), time_s, &target, &mut encoder).unwrap();
         queue.submit([encoder.finish()]);
@@ -145,6 +147,7 @@ fn a_vehicle_drives_through_a_town_of_13_900_entities() {
         r.item_count(),
         r.instance_lists(),
         r.scene_triangles_uploaded(),
+        r.model_moves(),
     );
     let (mut sync, mut build, mut pose, mut encode, mut whole) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -156,26 +159,30 @@ fn a_vehicle_drives_through_a_town_of_13_900_entities() {
         moving::drive(&mut world, &yard, at, -135.0, 0.0);
         r.set_wheels(moving::wheels(&yard, i as f64 * 40.0, 0.0));
         let walked = entity_walks();
+        let builds = r.rebuild_count();
         let _ = r.sync(&world, Some(&field));
         walks += entity_walks() - walked;
+        let built = r.rebuild_count() > builds;
         frame(&mut r, at, i as f64 / 60.0);
         whole.push(clock.elapsed().as_secs_f64() * 1e3);
         let timings = r.last_timings();
         sync.push(timings.sync_ms);
-        build.push(timings.build_ms);
+        // The renderer keeps its last build's time: it counts in the frames that built.
+        build.push(if built { timings.build_ms } else { 0.0 });
         pose.push(timings.pose_ms);
         encode.push(timings.encode_ms);
     }
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     println!(
         "BENCH counts over {frames} frames of driving: scene builds {}, items {} -> {}, \
-         instance lists given {} ({:.1} a frame), walks of the world by the syncs {} ({:.1} a \
-         frame), triangles uploaded {}",
+         instance lists given {} ({:.1} a frame), instances of models placed again {}, walks \
+         of the world by the syncs {} ({:.1} a frame), triangles uploaded {}",
         r.rebuild_count() - start.0,
         start.1,
         r.item_count(),
         r.instance_lists() - start.2,
         (r.instance_lists() - start.2) as f64 / frames as f64,
+        r.model_moves() - start.4,
         walks,
         walks as f64 / frames as f64,
         r.scene_triangles_uploaded() - start.3,

@@ -161,12 +161,7 @@ pub fn car_glb() -> Vec<u8> {
             )
             .over(vec![wheel + 1]),
         );
-        nodes.push(Node::cube(
-            &format!("hub_{index}"),
-            centre,
-            [0.12; 3],
-            2,
-        ));
+        nodes.push(Node::cube(&format!("hub_{index}"), centre, [0.12; 3], 2));
     }
     cubes_glb(
         &nodes,
@@ -335,7 +330,11 @@ pub fn yard(world: &mut World, at: [f64; 2]) -> Yard {
     let driver = world
         .add_entity(EntityDraft {
             name: "Driver".into(),
-            position: [at[0] + DRIVER_SEAT[0], RIDE_M + DRIVER_SEAT[1], at[1] + DRIVER_SEAT[2]],
+            position: [
+                at[0] + DRIVER_SEAT[0],
+                RIDE_M + DRIVER_SEAT[1],
+                at[1] + DRIVER_SEAT[2],
+            ],
             components: vec![Component::Character(Character::default())],
             ..EntityDraft::default()
         })

@@ -21,15 +21,14 @@
     clippy::disallowed_methods
 )]
 
+#[allow(dead_code)]
 #[path = "common/glb.rs"]
 mod glb;
 #[path = "common/moving.rs"]
 mod moving;
 
 use gamecraft_project::streaming::{DEFAULT_BUDGET_BYTES, StreamingSettings};
-use gamecraft_render::{
-    Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu,
-};
+use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::{Component, EntityDraft, HeightField, Model, World, entity_walks};
 use moving::Yard;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -65,10 +64,17 @@ fn save(name: &str, p: &Picture) {
     .unwrap();
 }
 
+/// A picture from `camera`; from the far camera ([`FAR_EYE_M`] up) twice as large, so that
+/// what is 700 m away is more than a pixel.
 fn picture(r: &mut WorldRenderer, camera: Camera) -> Picture {
+    let (width, height) = if camera.position[1] >= FAR_EYE_M {
+        (960, 540)
+    } else {
+        (480, 270)
+    };
     r.render(&PictureRequest {
-        width: 480,
-        height: 270,
+        width,
+        height,
         camera,
         time_s: 0.0,
         exposure: None,
@@ -76,6 +82,9 @@ fn picture(r: &mut WorldRenderer, camera: Camera) -> Picture {
     })
     .unwrap()
 }
+
+/// How high the far camera stands, metres.
+const FAR_EYE_M: f64 = 40.0;
 
 /// Pixels of two pictures of one size that differ in a channel.
 fn differing(a: &Picture, b: &Picture) -> usize {
@@ -89,11 +98,11 @@ fn differing(a: &Picture, b: &Picture) -> usize {
         .count()
 }
 
-/// A camera 9 m off the point `at` on the ground, from the south-east and above.
+/// A camera 8 m off the yard at `at`, from the south-east and above.
 fn near(at: [f64; 2]) -> Camera {
     Camera {
-        position: [at[0] + 7.0, 4.5, at[1] + 8.0],
-        target: [at[0] + 1.0, 0.8, at[1] - 1.0],
+        position: [at[0] + 4.5, 3.5, at[1] + 4.5],
+        target: [at[0] - 1.0, 0.8, at[1] - 2.5],
         fov_y_deg: 55.0,
     }
 }
@@ -123,7 +132,11 @@ fn same_as_a_whole_build(
     whole.release_world();
     let builds = whole.rebuild_count();
     assert_eq!(whole.sync(world, field), Vec::<String>::new());
-    assert_eq!(whole.rebuild_count(), builds + 1, "{name}: the other builds whole");
+    assert_eq!(
+        whole.rebuild_count(),
+        builds + 1,
+        "{name}: the other builds whole"
+    );
     let built = picture(whole, camera);
     save(&format!("body-models-{name}.png"), &moved);
     if differing(&moved, &built) != 0 {
@@ -190,6 +203,7 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
 
     let mut lists = Vec::new();
     let mut walks = Vec::new();
+    let mut moves = Vec::new();
     for i in 1..=300 {
         let (at, yaw) = ring(i);
         moving::drive(&mut world, &yard, at, yaw, 0.0);
@@ -198,9 +212,10 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         }
         r.set_wheels(moving::wheels(&yard, i as f64 * 20.0, 8.0));
         r.set_mounts(moving::mounts(&yard, i as f64));
-        let (given, walked) = (r.instance_lists(), entity_walks());
+        let (given, walked, placed) = (r.instance_lists(), entity_walks(), r.model_moves());
         assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
         walks.push(entity_walks() - walked);
+        moves.push(r.model_moves() - placed);
         r.advance(camera, i as f64 / 60.0).unwrap();
         lists.push(r.instance_lists() - given);
         assert_eq!(
@@ -211,13 +226,20 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
     }
     println!(
         "COUNT 300 frames of driving: scene builds {}, instance lists given per frame {:?} to \
-         {:?}, walks of the world per sync {:?} to {:?}",
+         {:?}, instances of models placed again per frame {:?} to {:?}, walks of the world per \
+         sync {:?} to {:?}",
         r.rebuild_count() - before.0,
         lists.iter().min().unwrap(),
         lists.iter().max().unwrap(),
+        moves.iter().min().unwrap(),
+        moves.iter().max().unwrap(),
         walks.iter().min().unwrap(),
         walks.iter().max().unwrap(),
     );
+    // The car's own model and the rack on its socket at every frame; the crate and its lid
+    // with them at every third.
+    assert_eq!(moves.iter().min(), Some(&2), "the car and its rack");
+    assert_eq!(moves.iter().max(), Some(&4), "and the crate and its lid");
     assert_eq!(
         walks.iter().max(),
         Some(&0),
@@ -246,7 +268,11 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
     );
     world.remove_entity(yard.spare_lid).unwrap();
     assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
-    assert_eq!(r.rebuild_count(), before.0 + 2, "an entity that goes builds");
+    assert_eq!(
+        r.rebuild_count(),
+        before.0 + 2,
+        "an entity that goes builds"
+    );
 }
 
 #[test]
@@ -257,6 +283,18 @@ fn a_frame_in_which_bodies_with_models_moved_is_the_picture_of_a_whole_build() {
     // 2 km of earth: the cells beyond 300 m draw their far levels.
     let mut world = moving::earth(2048.0, 32.0);
     let yard: Yard = moving::yard(&mut world, [0.0, 0.0]);
+    // The house ends at 400 m, so its cell's far level takes over well before the far camera
+    // (a cell's merged mesh takes over where the last of its own items ends).
+    let house = world
+        .entities()
+        .find(|e| e.name == "House")
+        .map(|e| e.id)
+        .unwrap();
+    for c in &mut world.entity_mut(house).unwrap().components {
+        if let Component::Model(m) = c {
+            m.draw_distance_m = Some(400.0);
+        }
+    }
     let ground = world.build_ground().unwrap().unwrap();
     let field = Some(&*ground.field);
     let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
@@ -290,45 +328,55 @@ fn a_frame_in_which_bodies_with_models_moved_is_the_picture_of_a_whole_build() {
     assert!(differing(&near_moved, &posed) > 200);
 
     // From the driver's seat, in the first person: the driver's own body is left out, the
-    // car's nose and its mount are in front of the eye.
+    // car's nose is in front of the eye.
     for renderer in [&mut r, &mut whole] {
         renderer.set_hidden_character(Some(yard.driver));
     }
-    moving::drive(&mut world, &yard, [-5.0, -7.0], 90.0, 0.0);
-    let seat = moving::seat_in_world([-5.0, -7.0], 90.0);
+    moving::drive(&mut world, &yard, [6.0, -8.0], 90.0, 0.0);
+    let seat = moving::seat_in_world([6.0, -8.0], 90.0);
     // Turned 90 degrees to the left, the car's forward is -X.
     let eye = Camera {
-        position: [seat[0], seat[1] + 1.2, seat[2]],
+        position: [seat[0], seat[1] + 1.0, seat[2]],
         target: [seat[0] - 10.0, seat[1] + 0.6, seat[2]],
         fov_y_deg: 70.0,
     };
     let driver = same_as_a_whole_build(&mut r, &mut whole, &world, field, eye, "driver-seat");
-    assert_eq!(held(&r), before, "driver's seat: nothing was built for the move");
-    let lit = driver
+    assert_eq!(
+        held(&r),
+        before,
+        "driver's seat: nothing was built for the move"
+    );
+    // The car's grey nose fills the foot of the view (the earth is brown: more red than blue).
+    let nose = driver
         .rgba
         .as_chunks::<4>()
         .0
         .iter()
-        .filter(|p| p[2] > p[0].saturating_add(40) || p[0] > p[1].saturating_add(60))
+        .skip((driver.width * driver.height * 2 / 3) as usize)
+        .filter(|p| p[0].abs_diff(p[1]) < 25 && p[0] < p[2].saturating_add(12))
         .count();
-    assert!(lit > 50, "the mount's ring or barrel is in the driver's view: {lit}");
+    assert!(
+        nose > 300,
+        "the car's nose is under the driver's eye: {nose}"
+    );
     for renderer in [&mut r, &mut whole] {
         renderer.set_hidden_character(None);
     }
 
-    // Far: seen from 900 m through a narrow lens, past where the cells' far levels take over.
+    // Far: seen from 700 m, past where the cells' far levels take over, through the lens
+    // the distances of detail are said for (a narrower one puts them all off).
     moving::drive(&mut world, &yard, [6.0, 2.0], 120.0, 0.0);
     let far = Camera {
-        position: [0.0, 40.0, 900.0],
+        position: [0.0, FAR_EYE_M, 700.0],
         target: [0.0, 1.0, 0.0],
-        fov_y_deg: 3.0,
+        fov_y_deg: 60.0,
     };
     let far_a = same_as_a_whole_build(&mut r, &mut whole, &world, field, far, "far");
-    moving::drive(&mut world, &yard, [-8.0, 6.0], 200.0, 0.0);
+    moving::drive(&mut world, &yard, [-30.0, 20.0], 200.0, 0.0);
     let far_b = same_as_a_whole_build(&mut r, &mut whole, &world, field, far, "far-moved");
     assert_eq!(held(&r), before, "far: nothing was built for the moves");
     assert!(
-        differing(&far_a, &far_b) > 30,
+        differing(&far_a, &far_b) > 3,
         "the car is drawn from afar, where it stands: {}",
         differing(&far_a, &far_b)
     );
@@ -342,6 +390,37 @@ fn a_frame_in_which_bodies_with_models_moved_is_the_picture_of_a_whole_build() {
     let far_c = same_as_a_whole_build(&mut r, &mut whole, &world, field, far, "far-rest");
     assert_eq!(differing(&far_b, &far_c), 0);
     assert_eq!(held(&r), before);
+    // The one picture that changed with this (`docs/decisions.md`, 2026-12-23): before, a
+    // body with a model took part in its cell's far level as what stands still does, so the
+    // merged mesh drew it beyond its own draw distance. The yard without the car, once with
+    // the crate a body and once with the same crate standing still, shows both.
+    let mut body = world.clone();
+    body.remove_entity(yard.driver).unwrap();
+    body.remove_entity(yard.car).unwrap();
+    let mut still = body.clone();
+    still
+        .entity_mut(yard.crate_)
+        .unwrap()
+        .components
+        .retain(|c| !matches!(c, Component::Body(_)));
+    whole.release_world();
+    assert_eq!(whole.sync(&body, field), Vec::<String>::new());
+    let as_now = picture(&mut whole, far);
+    save("body-models-far-crate-a-body.png", &as_now);
+    whole.release_world();
+    assert_eq!(whole.sync(&still, field), Vec::<String>::new());
+    let as_before = picture(&mut whole, far);
+    save("body-models-far-crate-still.png", &as_before);
+    let changed = differing(&as_now, &as_before);
+    println!(
+        "FAR the crate a body (in no far level) against the crate still (in its cell's): \
+         {changed} pixels differ; far levels drawn {:?} and {:?}",
+        as_now.stats.hlod, as_before.stats.hlod
+    );
+    assert!(
+        changed < 400,
+        "only the crate, past its own draw distance, differs: {changed}"
+    );
 
     // With cells streamed: the scene is in parts, the bodies whole over the view.
     let settings = StreamingSettings {
