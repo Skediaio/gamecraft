@@ -8,6 +8,48 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: A frame in which nothing changed asks the world for nothing
+
+Measured first, on the window's frame over a town of 13,900 entities and over the same town
+with 60 armed soldiers in it, half of them walking (`apps/gamecraft/tests/frameasks_bench.rs`,
+an ignored measurement; a software driver on a shared machine, so the counts prove and the
+times illustrate). The catalogs a frame reads were 0.06 % of it and are left alone. What was
+large on the CPU side of an idle frame was not the picture:
+
+- **The stages of a frame are parts of it** (`GameView::told`, `Stages`). The stages added up
+  to 130 to 138 % of the frame they were stages of: `frame` was timed across the pose and
+  the encoding and so held both, and `build` and `plants` kept the time of the last build in
+  every later frame whose sync built nothing. `frame` is now what is left of the view's work
+  beside `pose` and `encode`, a sync without a build says 0 for both, and what the scene
+  costs beside the sync goes to `world`. A test holds the sum under the whole and `build`
+  and `plants` under `sync`.
+- **A walk is told by the place that asked for it** (`gamecraft_world::entity_walk_places`,
+  `entity_walk_places_since`): the counter of walks over the entities names the file and line
+  of each caller, so a test that forbids walks says whose walk it found.
+- **The separable parts of launchers are asked of the armed** (`Sim::out_nodes`): the
+  simulation keeps, with its other gathered lists and by the same rule at a take-over, the
+  entities that have a model and a launcher, weapons or a character, and the nodes that are
+  out of a model are asked of those. It walked every entity at every frame: 4.8 ms of a
+  frame of the town and 9.9 ms with the soldiers, now 0.07 ms.
+- **The ground under the feet is asked of the characters the simulation names**
+  (`Game::feet_ground`), not of a walk for them.
+- **The sync without a change** costs 0.5 to 0.8 ms on this base and walks nothing: it
+  compares the vehicles, the light spots, the environment's and the scene's keys and the
+  water, and moves the characters and the cables. Nothing to take out.
+- **Counts.** Walks over the entities in an idle frame: 2.2 before, 0.2 after. The stages
+  together: 130 % and 138 % of the frame before, 100 % after.
+- **Open.** (1) Two places still walk now and then while nothing changes: the audio zones
+  are built again every thirtieth frame (`Game::zones`), and a name is looked up by a walk
+  (`World::find`) about every sixth. (2) The HUD's frame is made again at every frame
+  (1.1 to 2.7 ms). (3) A world command on a running world walks the entities once for the
+  standing effects and once for the walks of characters. (4) The tick with nobody doing anything, split by the simulation's and the
+  session's marks (the window's `profile` feature), is only reported: in the bare town 40 %
+  of it comes after the last mark (what the window does with a step once `sim.step` has
+  answered), 20 % is the vehicles' stage and 18 % the start of the command; with the
+  soldiers 36 % comes after the last mark, 17 % is the answer of `sim.step` (every
+  character, body and projectile as JSON at every step), 13 % the characters' movement and
+  10 % the start of the command.
+
 ### 2026-12-24: A moved instance costs one instance
 
 *The models of bodies follow them* (2026-12-23, below) left a driving frame without a build but
