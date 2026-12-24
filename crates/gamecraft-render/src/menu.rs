@@ -2575,7 +2575,12 @@ fn paint_view(
     // The lead of a one-line row: its words are a line's height, centred in the row.
     let lead = (row_h - line_h) * 0.5;
     let style = &view.style;
-    let inks = inks(view, theme);
+    let mut inks = inks(view, theme);
+    if view.is_question() {
+        // Read over the rows under it, whatever its fill's own alpha.
+        let [r, g, b, _] = inks.panel.to_srgba_unmultiplied();
+        inks.panel = Color32::from_rgb(r, g, b);
+    }
     let text = inks.text;
     let dim = inks.dim;
     let highlight = inks.accent;
@@ -6548,6 +6553,54 @@ mod tests {
         assert!(own.contains(&Color32::from_rgb(0x40, 0, 0)));
         assert!(own.contains(&Color32::from_rgb(0, 0x40, 0)));
         assert!(!own.contains(&opaque));
+    }
+
+    /// The question is read over the rows under it: its card is opaque whatever lets the menu
+    /// be seen through, the engine's own panel or a style's fill for the card.
+    #[test]
+    fn nothing_shines_through_a_confirm_card() {
+        use gamecraft_project::menu::ConfirmView;
+        for style in [
+            json!({}),
+            json!({"panel": "#20304080"}),
+            json!({"confirm_panel": "#40000080"}),
+        ] {
+            for palette in [Palette::Default, Palette::HighContrast] {
+                let mut view = tabbed(style.clone(), &at_size(100, "en"));
+                view.confirm = Some(ConfirmView {
+                    element: "back".into(),
+                    row: 0,
+                    text: "Leave?".into(),
+                    yes: "Yes".into(),
+                    no: "No".into(),
+                    look: None,
+                    only: None,
+                    clash: None,
+                });
+                let theme = Theme::new(palette, 1.0);
+                let card = view.confirm_card().unwrap();
+                let area = place(&card, [1280.0, 720.0], &theme, &measure())
+                    .panel
+                    .rect();
+                let frame = MenuFrame {
+                    view: Arc::new(view),
+                    pointer: None,
+                    look: FrameLook::default(),
+                };
+                let fills: Vec<Color32> = painted_shapes(&frame, &theme)
+                    .0
+                    .iter()
+                    .filter_map(|s| match s {
+                        egui::Shape::Rect(r) if r.rect == area => Some(r.fill),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    fills.iter().any(|fill| fill.a() == 255),
+                    "{style} {palette:?}: {fills:?}"
+                );
+            }
+        }
     }
 
     /// A backdrop covers a picture of any shape at its own proportions, cropped about its

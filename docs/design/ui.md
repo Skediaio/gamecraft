@@ -816,7 +816,7 @@ Every field is optional:
 | `panel`, `panel_edge`, `backdrop` | colours of the panel, its edge and what lies over the world behind it |
 | `panel_rect` | `[x, y, w, h]` of the panel, shares of the picture (0 to 1) |
 | `panel_radius` | the panel's corner, a share of a line's height |
-| `confirm_panel`, `notice_panel` | the fill of the confirm dialog's card and of a notice; left out, the panel's colour made opaque |
+| `confirm_panel`, `notice_panel` | the fill of the confirm dialog's card (always opaque) and of a notice; left out, the panel's colour made opaque |
 | `value_rows` | `true`: a slider and a one-row choice are one row, name left, value right (*A row with its value*) |
 | `panel_image`, `backdrop_image` | a pack's PNG drawn over the panel, and over the whole picture (a path inside `assets/`, handed to the renderer when the project opens; one no pack has is a problem of `project.open` and `menu.check`) |
 | `title_align` | `left` or `center` |
@@ -833,8 +833,9 @@ and `selected_fill` the fill within it. Each is left as at rest when a look does
 
 **A dialog and a notice are opaque** (since 2026-12-23): they lie over a menu's words, so where a
 `panel` lets the world through, their fill is the same colour without its alpha. This changed the
-pictures of a dialog and a notice in a style with such a panel, on purpose; `confirm_panel` and
-`notice_panel` with an alpha of their own bring it back. A dialog's card draws neither
+pictures of a dialog and a notice in a style with such a panel, on purpose; a `notice_panel` with
+an alpha of its own brings it back. A dialog's card is opaque always (since 2026-12-24), over the
+engine's own panel too, and the alpha of a `confirm_panel` is ignored. A dialog's card draws neither
 `backdrop_image` nor `panel_image` again.
 
 **A title that is cut is said** (since 2026-12-23): one wider than its panel is a problem of

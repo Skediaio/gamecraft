@@ -1963,6 +1963,9 @@ fn keys_together(actions: &[&ActionRow]) -> Vec<String> {
 /// text size. The question of a key gives the whole name.
 const MARK_NAME_CHARS: usize = 44;
 
+/// What the screen of a confirm dialog adds to the id of the screen it lies over.
+const QUESTION: &str = ".confirm";
+
 /// `name` whole when it has at most `longest` characters; else its words within them, with an
 /// ellipsis.
 fn short_name(name: String, longest: usize) -> String {
@@ -4790,6 +4793,11 @@ impl MenuView {
         out
     }
 
+    /// Whether this is a confirm dialog ([`MenuView::confirm_card`]).
+    pub fn is_question(&self) -> bool {
+        self.card && self.screen.ends_with(QUESTION)
+    }
+
     /// The confirm dialog as a screen of its own: a card titled by the menu's title, the
     /// question as its line and yes and no as its buttons (`ui.act` with `confirm` and
     /// `yes`), drawn over the menu and hit-tested in its place while it is open.
@@ -4849,7 +4857,7 @@ impl MenuView {
             None,
         ));
         Some(MenuView {
-            screen: format!("{}.confirm", self.screen),
+            screen: format!("{}{QUESTION}", self.screen),
             card: true,
             tint: None,
             tabs: Vec::new(),
