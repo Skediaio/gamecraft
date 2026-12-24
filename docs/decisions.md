@@ -13281,6 +13281,23 @@ brake), rule 18 (a parked vehicle sleeps and costs nothing; it falls asleep afte
 140 ticks where the put-back let it after 62, and fifty machines of 28 t kept awake by their
 pedals step at 41 ticks a second for 47).
 
+### 2026-12-24: Tyres reckon with what a push moves, and a drive plans its stop from its limit
+
+- **The rule.** A vehicle's tyres carry everything its joints hold and move what the chassis
+  feels of it, its articulated inertia (`docs/design/vehicle-dynamics.md`, *What a push
+  moves*). An actuator plans its stop from its limit over the inertia that hangs from it.
+- **How far past its order a ring may go.** Within 0.1 degrees where the machine stands still
+  under it. With the arm out a full bucket rocks the machine, and the drive already gives all
+  it has: up to 5 degrees, then at rest within 0.1.
+- **Not chosen.** A wider reserve than a fifth: it makes every swing slower to hide what such a
+  machine does. A servo that learns its load or sums its error: neither is needed, and one that
+  counts on the parking brake is wrong once it is let go.
+- **What hashes otherwise.** Every world with a vehicle that has a body on a joint that gives,
+  and every world with an actuator.
+
+Why: rule 3 (the new state is hashed), rule 11 (`tests/it/ring.rs`), rule 16 (any joints on any
+vehicle), rule 18 (one pass over the bodies a tick, nothing for a vehicle without joints).
+
 ### 2026-12-24: What a tool meets in the ground is resistance the solver works out, not a force
 
 An excavator with a full bucket that tipped over its front wheels was thrown metres high

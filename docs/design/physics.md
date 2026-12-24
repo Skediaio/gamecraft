@@ -1005,43 +1005,52 @@ speed of the document or an actuator that goes where input sends it.
   curve, so it arrives without swinging past and back, which a load near its limit would
   make of a stop asked in one tick. And no more than it can stop from: from speed *v* it needs
   *v*² / (2 *a*) of the way for an acceleration *a* it can hold, a fifth held in reserve
-  (`BRAKE_MARGIN`). What it can hold is its ramp's acceleration, or less once it showed less
-  at its limit: at its limit while it changes its speed toward its target (coming up to
-  speed, or slowing down), the change it managed is kept, half the last step's and half what
-  was kept, never taken under its speed in two seconds (a floor that only keeps a joint from
-  being asked a crawl). A slewing ring of 1000 N·m under a long arm comes up to its speed
-  over a second and, gravity helping it none, needs as long to stop: asked the curve alone it
-  swung 9 degrees past its target and rang (measured 2026-12-20); it is now asked to slow
-  down in time and never passes its target by half a degree. **The ramp.** The speed asked of
-  the joint then moves from the last one asked by at most the actuator's acceleration over a
-  tick, up and down alike: `accel_dps2` (`accel_mps2`) of the joint, or twice its speed when
-  the joint gives none (`ACTUATOR_RAMP_S`: half a second to it). Before the ramp the command
-  was a step and the motor gave its whole torque until the joint was within a creep of it, so
-  a 100 kg bucket was at full speed in a tick and a crate on it was thrown when the arm's
-  joints were ordered together (the `hydraulics` scene, 2026-12-20); two joints with the same
-  speed and acceleration ordered together now move alike from the first tick, and a bucket
-  counter-rotating against its boom stays level. The library's motor is force-based on the joint's axis
-  with that speed as its target and the actuator's limit as its maximum; its damping is the
-  limit over a *creep speed* (half a degree a second for a hinge, a millimetre a second for a
-  slider), so it gives its whole torque at that much speed error. The motor is a spring on the
-  speed error with a finite gain (about a hundred times the inertia it drives, in newton-metres
-  per radian per second), so under a load the joint trails the speed it is asked by the load
-  over that gain: about 4 degrees a second of 30 under half the limit. The simulation measures
-  that droop each tick (what was asked, less what moved) and adds its running estimate to
-  every speed it asks from then on, so the actuator moves at its speed and rests at its target
-  whatever it carries; stalled, nothing can be told and the estimate drains. At the target the
-  speed asked is the droop alone, and the motor carries the load without saturating (the drift
-  oracle: less than 0.1 degree in 3 s under 43 % of the limit); above the limit the motor
-  saturates and the load has its way. `stalled` is read once it has pushed at its limit for 15
-  ticks in a row (a quarter of a second) without gaining a creep's worth on its target: a
-  heavy swing that is still coming up to speed under all it has comes closer every tick and
-  is not stalled (a boom of the sim's tests with 5000 N·m under its 4414 comes up to speed at
-  its limit for half a second, slower than its ramp, and is not stalled); a jib that yields
-  under its load is. The joint is asked again whenever the ramp carried the speed asked, and
-  else only when it changes by more than a quarter of the creep speed, so a joint at rest is
-  left alone and its bodies may sleep (a ramp slower than that band would never move: the
-  joint was told only outside the band, and stayed where it was; found 2026-12-21 with a ramp
-  of 6 degrees a second squared).
+  (`BRAKE_MARGIN`). What it can hold is its ramp's acceleration, or its limit over the inertia
+  of all that hangs from the joint where that is less (`Physics::driven_inertia`, since
+  2026-12-24), or less once it showed less at its limit: at its limit while it changes its
+  speed toward its target (coming up to speed, or slowing down), the change it managed is kept,
+  half the last step's and half what was kept, never taken under its speed in two seconds (a
+  floor that only keeps a joint from being asked a crawl). A slewing ring of 1000 N·m under a
+  long arm comes up to its speed over a second and, gravity helping it none, needs as long to
+  stop: asked the curve alone it swung 9 degrees past its target and rang (measured
+  2026-12-20); it is now asked to slow down in time and never passes its target by half a
+  degree. What it showed is not enough alone: a joint that comes up to speed while its base
+  gives way under it shows more than it has. An excavator's ring with a full bucket went 1 to 4
+  degrees past its order on a base that does not give, and up to 18 on its tyres. **Where the
+  two meet:** close to its target the joint is asked the straight run, `error / (6 dt)`, from
+  the point where that asks the same braking as the stop: before 2026-12-24 it was handed over
+  at twice that. The same ring now stops within 0.03 degrees of its order on a base that does
+  not give, with its arm in or out, and sooner. On its tyres, its arm out, the machine rocks
+  and takes it 4 degrees past (`design/vehicle-dynamics.md`, *What a push moves*). **The
+  ramp.** The speed asked of the joint then moves from the last one asked by at most the
+  actuator's acceleration over a tick, up and down alike: `accel_dps2` (`accel_mps2`) of the
+  joint, or twice its speed when the joint gives none (`ACTUATOR_RAMP_S`: half a second to it).
+  Before the ramp the command was a step and the motor gave its whole torque until the joint
+  was within a creep of it, so a 100 kg bucket was at full speed in a tick and a crate on it
+  was thrown when the arm's joints were ordered together (the `hydraulics` scene, 2026-12-20);
+  two joints with the same speed and acceleration ordered together now move alike from the
+  first tick, and a bucket counter-rotating against its boom stays level. The library's motor
+  is force-based on the joint's axis with that speed as its target and the actuator's limit as
+  its maximum; its damping is the limit over a *creep speed* (half a degree a second for a
+  hinge, a millimetre a second for a slider), so it gives its whole torque at that much speed
+  error. The motor is a spring on the speed error with a finite gain (about a hundred times the
+  inertia it drives, in newton-metres per radian per second), so under a load the joint trails
+  the speed it is asked by the load over that gain: about 4 degrees a second of 30 under half
+  the limit. The simulation measures that droop each tick (what was asked, less what moved) and
+  adds its running estimate to every speed it asks from then on, so the actuator moves at its
+  speed and rests at its target whatever it carries; stalled, nothing can be told and the
+  estimate drains. At the target the speed asked is the droop alone, and the motor carries the
+  load without saturating (the drift oracle: less than 0.1 degree in 3 s under 43 % of the
+  limit); above the limit the motor saturates and the load has its way. `stalled` is read once
+  it has pushed at its limit for 15 ticks in a row (a quarter of a second) without gaining a
+  creep's worth on its target: a heavy swing that is still coming up to speed under all it has
+  comes closer every tick and is not stalled (a boom of the sim's tests with 5000 N·m under its
+  4414 comes up to speed at its limit for half a second, slower than its ramp, and is not
+  stalled); a jib that yields under its load is. The joint is asked again whenever the ramp
+  carried the speed asked, and else only when it changes by more than a quarter of the creep
+  speed, so a joint at rest is left alone and its bodies may sleep (a ramp slower than that
+  band would never move: the joint was told only outside the band, and stayed where it was;
+  found 2026-12-21 with a ramp of 6 degrees a second squared).
 - **What drives it.** Two ways, summed and clamped to -1 to 1. (1) `sim.input` by the id of the
   body the actuator hangs from: `axes: {<actuator>: -1..1}`, held, moves the target at the
   actuator's speed every tick; `targets: {<actuator>: deg | m}` sends it there now, within the
@@ -1118,7 +1127,11 @@ speed of the document or an actuator that goes where input sends it.
   comes in (2.8 for a moment as the arm wakes at the ring's start, back within a second),
   and `body.assembly` carries the crate through all three. Before the ramp the same orders
   threw the crate (2026-12-20).
-- **Open.** A kept world's actuators start again at 0 where the bodies then stand (as every
+- **Open.** On a base that does not give, an arm of three driven joints with a full bucket
+  does not come to rest: its stick sways 0.35 to 0.5 degrees to either side of its order, twice
+  a second, for as long as it is watched (measured 2026-12-24, the same before that day's
+  changes; the cause is not traced). On its own tyres it rests within 0.03 degrees.
+  A kept world's actuators start again at 0 where the bodies then stand (as every
   joint's zero pose is not in the document). The soil a tool on an actuator's body meets is
   *Tools on bodies* below (2026-12-21), with what was found there about a hinge under a load
   near its limit. And a limitation of the library's
