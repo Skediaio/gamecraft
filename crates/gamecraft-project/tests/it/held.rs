@@ -475,3 +475,43 @@ fn a_lens_declares_what_it_is_as_a_telescope_and_what_is_broken_is_left_out() {
         "{warnings}"
     );
 }
+
+/// A socket says how the fingers close round it; what is broken is said by its field and left
+/// to the engine.
+#[test]
+fn a_weapon_says_how_the_fingers_close() {
+    let model = |fingers: serde_json::Value| {
+        Model::new(
+            &[Mesh(1)],
+            vec![
+                Node::new("rifle", Some(0)).children(&[1, 2]),
+                Node::new("socket_handguard", None)
+                    .at(0.0, 0.1, -0.3)
+                    .extras(json!({"gamecraft": {"fingers": fingers}})),
+                Node::new("socket_grip_r", None),
+            ],
+            &[0],
+        )
+        .inspect()
+        .unwrap()
+    };
+    let s = model(json!({"thumb": [10, 15.5, 10], "index": [40, 50, 30]}));
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    assert_eq!(
+        s.held.fingers["handguard"].deg,
+        [
+            Some([10.0, 15.5, 10.0]),
+            Some([40.0, 50.0, 30.0]),
+            None,
+            None,
+            None
+        ]
+    );
+    assert!(s.held.is_valid() && !s.held.is_empty());
+    let s = model(json!({"index": [40, 500, 30], "toe": [1, 2, 3], "pinky": [5, 5, 5]}));
+    assert_eq!(
+        s.held.fingers["handguard"].deg,
+        [None, None, None, None, Some([5.0; 3])]
+    );
+    assert_eq!(s.warnings().len(), 2, "{:?}", s.warnings());
+}

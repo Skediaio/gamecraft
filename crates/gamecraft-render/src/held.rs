@@ -2697,6 +2697,7 @@ mod tests {
                     lens_m: None,
                     lens_focus: None,
                     lens: None,
+                    ..HeldModel::default()
                 },
             ),
             (
@@ -2714,6 +2715,7 @@ mod tests {
                         eye_relief_m: relief,
                         ..Lens::PLAIN
                     }),
+                    ..HeldModel::default()
                 },
             ),
         ])
@@ -2891,6 +2893,7 @@ mod tests {
                 eye_relief_m: Some(0.06),
                 ..Lens::PLAIN
             }),
+            ..HeldModel::default()
         };
         let (world, id) = soldier(
             Model::of(BODY),

@@ -2282,8 +2282,24 @@ fn hold_kit(
         .get(asset)
         .and_then(|m| m.as_ref().ok())
         .map(|m| Vec3::new(0.0, 0.5 * sight.y, m.bounds.1.z));
+    // How the weapon says it is held: the palm on its parts and the fingers at each place.
+    let said = world.model_held(asset).map(|held| &held.fingers);
+    let fingers = |socket: &str| {
+        said.and_then(|by| by.get(socket))
+            .copied()
+            .unwrap_or_default()
+    };
+    let grips = hold::Grips {
+        magazine: frame(hold::MAGAZINE_GRIP_SOCKET),
+        handle: frame(hold::HANDLE_GRIP_SOCKET),
+        right_fingers: fingers(hold::GRIP_SOCKET),
+        handguard_fingers: fingers(hold::HANDGUARD_SOCKET),
+        magazine_fingers: fingers(hold::MAGAZINE_GRIP_SOCKET),
+        handle_fingers: fingers(hold::HANDLE_GRIP_SOCKET),
+    };
     Some((
         HoldKit {
+            grips,
             in_hand: rest.inverse() * rel.as_mat4() * grip.inverse(),
             grip,
             handguard,

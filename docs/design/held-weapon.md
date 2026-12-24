@@ -578,6 +578,40 @@ window no longer starts the clip from the shot that began the reload, it follows
 simulation's phase, so a picture at any tick shows the reload as it is. A file without a clip
 plays the sequence by hand.
 
+**What the weapon says instead** (2026-12-23): where its hands go and how they close (*Hands on a
+weapon*). A weapon that says nothing is drawn as above.
+
+## Hands on a weapon
+
+A hand is on a weapon at a **socket of the weapon's file, which is the frame of the palm**: its
+place and its turning. `socket_grip_r` is the right hand's, `socket_handguard` the left's, as they
+were; two more, both optional, are the left palm's in a reload:
+
+| Socket | The left palm on | Without it |
+|---|---|---|
+| `socket_magazine_grip` | the magazine, as it sits in its well | 0.10 m under `socket_magazine_well`, in the engine's own turning |
+| `socket_handle_grip` | the charging handle, at its rest | on `socket_charging_handle`, in the engine's own turning |
+
+The frame goes with the part: down the well, to the pouch, back with the pull. The turning is as
+the handguard's: the hand's own `socket_hand_l` is laid on it.
+
+**The fingers** close as the socket's node says, per finger its three joints from the knuckle to
+the tip, in degrees from the hand's rest (-45 to 120):
+
+```json
+{"name": "socket_handguard", "extras": {"gamecraft": {"fingers": {
+  "thumb": [10, 15, 10], "index": [40, 50, 30], "middle": [45, 55, 30]}}}}
+```
+
+A finger left out closes as the engine closes it (55, 70 and 45 degrees, the thumb 15, 25 and
+20). Between two places of a reload the fingers go with the hand from the one's to the other's. A
+grip that is mounted on a weapon is not read for the hand yet: its socket would be the mount's,
+and the hold is the weapon's own.
+
+A weapon that says none of it is held as before, to the byte. `asset.list` lists what a model
+says under `held` (`fingers`, by socket), and a value that is broken is a sentence there and in
+`model.check`.
+
 ## Lowered on a toggle
 
 Asked for by the owner on 2026-12-04 (the play test's item 54: a key that lowers the weapon,

@@ -22,6 +22,7 @@ use crate::pose::{
 };
 use crate::reload::{self, Place};
 use gamecraft_math::Portable;
+use gamecraft_world::held::Fingers;
 use glam::{DVec3, Mat4, Quat, Vec3};
 
 /// The joint a weapon is held by, the weapon's node that goes into the fist and the one the
@@ -30,6 +31,11 @@ use glam::{DVec3, Mat4, Quat, Vec3};
 pub const RIGHT_HAND: &str = "hand_r";
 pub const GRIP_SOCKET: &str = "grip_r";
 pub const HANDGUARD_SOCKET: &str = "handguard";
+/// The palm on the magazine in its well and on the charging handle at its rest, as
+/// `socket_handguard` is of the handguard ([`Grips`]); a weapon without them is held there the
+/// engine's own way.
+pub const MAGAZINE_GRIP_SOCKET: &str = "magazine_grip";
+pub const HANDLE_GRIP_SOCKET: &str = "handle_grip";
 pub const LEFT_SOCKET: &str = "hand_l";
 /// The weapon's own sight socket: where it is aimed from when its hold declares no sight.
 pub const SIGHT_SOCKET: &str = "sight";
@@ -191,11 +197,71 @@ const SPINE: [&str; 4] = ["spine_02", "spine_03", "spine_04", "spine_05"];
 /// The fingers of a hand, each as its three joints.
 const FINGERS: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"];
 
+/// How a weapon says it is held, beyond where its grip and its handguard are
+/// (`docs/design/held-weapon.md`, *Hands on a weapon*): the palm's frame on its magazine and
+/// its charging handle (`socket_magazine_grip`, `socket_handle_grip`, as `socket_handguard`
+/// is: the palm's place and its turning), and how the fingers close at each of the four. The
+/// default says nothing, and the weapon is held the engine's own way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Grips {
+    /// The left palm on the magazine in its well, in the weapon's own axes.
+    pub magazine: Option<Mat4>,
+    /// The left palm on the charging handle at its rest.
+    pub handle: Option<Mat4>,
+    /// The right hand's fingers round the grip.
+    pub right_fingers: Fingers,
+    /// The left hand's round the handguard, the magazine and the charging handle.
+    pub handguard_fingers: Fingers,
+    pub magazine_fingers: Fingers,
+    pub handle_fingers: Fingers,
+}
+
+impl HoldKit {
+    /// The left palm's frame at a place of a reload, in the weapon's own axes: on the palm
+    /// the weapon gives ([`Grips`]), else at the socket of the part with the engine's own
+    /// turning. `None` for a place the weapon has no socket for.
+    fn palm_on(&self, place: &Place) -> Option<Mat4> {
+        match place {
+            Place::Handguard => self.handguard,
+            Place::Magazine { .. } | Place::Pouch => match self.grips.magazine {
+                Some(palm) => Some(Mat4::from_translation(place.magazine_offset()) * palm),
+                None => {
+                    let at = self.well?.w_axis.truncate()
+                        + place.magazine_offset()
+                        + Vec3::new(0.0, -reload::MAGAZINE_HOLD_M, 0.0);
+                    Some(Mat4::from_rotation_translation(MAGAZINE_PALM, at))
+                }
+            },
+            Place::Handle { pull } => {
+                let pulled = Vec3::new(0.0, 0.0, reload::HANDLE_PULL_M * pull);
+                match self.grips.handle {
+                    Some(palm) => Some(Mat4::from_translation(pulled) * palm),
+                    None => {
+                        let at = self.handle?.w_axis.truncate() + pulled;
+                        Some(Mat4::from_rotation_translation(HANDLE_PALM, at))
+                    }
+                }
+            }
+        }
+    }
+
+    /// How the left hand's fingers close at a place of a reload.
+    fn fingers_on(&self, place: &Place) -> &Fingers {
+        match place {
+            Place::Handguard => &self.grips.handguard_fingers,
+            Place::Magazine { .. } | Place::Pouch => &self.grips.magazine_fingers,
+            Place::Handle { .. } => &self.grips.handle_fingers,
+        }
+    }
+}
+
 /// What the picture knows of the weapon in the right hand and of the hands, in the units of
 /// the model: built by the renderer for a character from its weapon's sockets
 /// (`socket_grip_r`, `socket_handguard`, the sight) and the frame the weapon is mounted at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoldKit {
+    /// How the hands hold it where the weapon says so itself ([`Grips`]).
+    pub grips: Grips,
     /// The frame of the weapon's origin in the right hand's joint: the weapon is drawn at the
     /// hand joint's model-space matrix times this. It puts the weapon's `socket_grip_r` (the
     /// weapon's origin without one) on the hand's `socket_hand_r`.
@@ -343,9 +409,9 @@ struct Arm {
     upper: usize,
     lower: usize,
     hand: usize,
-    /// Each finger joint's node, with its place in its finger (0 to 2) and whether it is the
-    /// thumb's.
-    fingers: Vec<(usize, usize, bool)>,
+    /// Each finger joint's node, with its place in its finger (0 to 2) and the finger
+    /// ([`FINGERS`]: 0 is the thumb).
+    fingers: Vec<(usize, usize, usize)>,
     /// The axis the fingers close about, in the joints' frames (the model's at rest) and the
     /// thumb's.
     curl: Vec3,
@@ -364,7 +430,7 @@ impl Arm {
         for (f, finger) in FINGERS.iter().enumerate() {
             for k in 0..3 {
                 if let Some(n) = node(format!("{finger}_{:02}_{side}", k + 1)) {
-                    fingers.push((n, k, f == 0));
+                    fingers.push((n, k, f));
                 }
             }
         }
@@ -814,28 +880,22 @@ impl Skeleton {
         let hand_at = |place: &Place| -> Option<Mat4> {
             match place {
                 Place::Handguard => on_handguard(),
-                Place::Magazine { .. } | Place::Pouch => {
-                    let well = kit.well?;
-                    let at = well.w_axis.truncate()
-                        + place.magazine_offset()
-                        + Vec3::new(0.0, -reload::MAGAZINE_HOLD_M, 0.0);
-                    let palm = Mat4::from_rotation_translation(MAGAZINE_PALM, at);
-                    Some(rigid(weapon * palm) * kit.left_socket.inverse())
-                }
-                Place::Handle { pull } => {
-                    let handle = kit.handle?;
-                    let at = handle.w_axis.truncate()
-                        + Vec3::new(0.0, 0.0, reload::HANDLE_PULL_M * pull);
-                    let palm = Mat4::from_rotation_translation(HANDLE_PALM, at);
-                    Some(rigid(weapon * palm) * kit.left_socket.inverse())
-                }
+                _ => Some(rigid(weapon * kit.palm_on(place)?) * kit.left_socket.inverse()),
             }
         };
+        // The fingers go with the hand, from one place's to the other's.
+        let guard = kit.fingers_on(&Place::Handguard);
+        let mut left_fingers = (guard, guard, 0.0);
         let left_target = match phase {
             None => on_handguard(),
             Some(phase) => match (hand_at(&phase.hand.from), hand_at(&phase.hand.to)) {
                 (Some(from), Some(to)) => {
                     let part = phase.hand.part.clamp(0.0, 1.0);
+                    left_fingers = (
+                        kit.fingers_on(&phase.hand.from),
+                        kit.fingers_on(&phase.hand.to),
+                        part,
+                    );
                     Some(Mat4::from_rotation_translation(
                         rotation_of(from).slerp(rotation_of(to), part),
                         from.w_axis.truncate().lerp(to.w_axis.truncate(), part),
@@ -866,9 +926,10 @@ impl Skeleton {
             left_miss = self.reach(&mut pose.locals, &mut globals, &left, target, -1.0, 0.0)?;
             left_reached = left_miss < 0.01;
         }
-        self.close_fingers(&mut pose.locals, &right);
+        let grip = &kit.grips.right_fingers;
+        self.close_fingers(&mut pose.locals, &right, (grip, grip, 0.0));
         if supported {
-            self.close_fingers(&mut pose.locals, &left);
+            self.close_fingers(&mut pose.locals, &left, left_fingers);
         }
         let solved = self.rig.space(&pose.locals);
         if !solved.iter().all(|m| m.is_finite()) {
@@ -1114,30 +1175,52 @@ impl Skeleton {
     /// Closes the fingers of `arm` round a grip: each joint turns about the axis the fingers
     /// close about by its share of [`FINGER_CURL_DEG`] (the thumb's [`THUMB_CURL_DEG`]), on
     /// top of its rest rotation.
-    fn close_fingers(&self, locals: &mut [Trs], arm: &Arm) {
-        for &(node, k, thumb) in &arm.fingers {
-            let (curls, axis) = if thumb {
+    ///
+    /// `fingers`: how the weapon says they close, `part` of the way (0 to 1) from the first to
+    /// the second; a finger one leaves out closes as above.
+    fn close_fingers(
+        &self,
+        locals: &mut [Trs],
+        arm: &Arm,
+        (from, to, part): (&Fingers, &Fingers, f32),
+    ) {
+        for &(node, k, finger) in &arm.fingers {
+            let (curls, axis) = if finger == 0 {
                 (THUMB_CURL_DEG, arm.thumb_curl)
             } else {
                 (FINGER_CURL_DEG, arm.curl)
             };
-            let Some(deg) = curls.get(k) else { continue };
-            if axis == Vec3::ZERO {
-                continue;
-            }
+            let Some(&own) = curls.get(k) else { continue };
+            let said = |by: &Fingers| {
+                by.deg
+                    .get(finger)
+                    .copied()
+                    .flatten()
+                    .and_then(|joints| joints.get(k).copied())
+                    .map_or(own, |deg| deg as f32)
+            };
+            let deg = said(from) + (said(to) - said(from)) * part;
             let Some(slot) = locals.get_mut(node) else {
                 continue;
             };
-            let rest = self
-                .rig
-                .rest
-                .get(node)
-                .map_or(Quat::IDENTITY, |r| Quat::from_array(r.rotation));
-            let turned = rest * Quat::from_axis_angle(axis, deg.to_radians());
-            if turned.is_finite() {
-                slot.rotation = turned.normalize().to_array();
+            if let Some(turned) = self.curled(node, axis, deg) {
+                slot.rotation = turned.to_array();
             }
         }
+    }
+
+    /// A finger joint's own rotation, turned `deg` about `axis` from its rest.
+    fn curled(&self, node: usize, axis: Vec3, deg: f32) -> Option<Quat> {
+        if axis == Vec3::ZERO {
+            return None;
+        }
+        let rest = self
+            .rig
+            .rest
+            .get(node)
+            .map_or(Quat::IDENTITY, |r| Quat::from_array(r.rotation));
+        let turned = rest * Quat::from_axis_angle(axis, deg.to_radians());
+        turned.is_finite().then(|| turned.normalize())
     }
 }
 
