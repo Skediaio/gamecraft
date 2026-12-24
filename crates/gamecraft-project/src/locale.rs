@@ -951,6 +951,10 @@ pub struct LangFile {
     pub messages: BTreeMap<String, String>,
 }
 
+/// The key under which a language file gives the language's own name (`Nederlands (België)`),
+/// which a menu lists it by.
+pub const OWN_NAME_KEY: &str = "language.name";
+
 /// Whether `key` is a key as this engine reads one: 1 to [`MAX_KEY_CHARS`] ASCII letters,
 /// digits, `.`, `_`, `-`, `:` and `[`/`]`, not starting with a dot or a colon.
 pub fn is_key(key: &str) -> bool {
@@ -1235,6 +1239,18 @@ impl Catalog {
             out.extend(layer.keys().cloned());
         }
         out.into_iter().collect()
+    }
+
+    /// Each language's own name for itself ([`OWN_NAME_KEY`]), by tag: never another
+    /// language's word for it, so one whose files give none is not there.
+    pub fn own_names(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (tag, table) in self.layers.iter().flatten() {
+            if let Some(name) = table.get(OWN_NAME_KEY) {
+                out.insert(tag.clone(), name.clone());
+            }
+        }
+        out
     }
 
     /// The key `key` for `lang`: the text and how it was found. A language no layer has, or

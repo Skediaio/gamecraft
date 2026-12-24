@@ -314,13 +314,43 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | Kind | Fields | What it shows, what a click sends |
 |---|---|---|
 | `button` | `text`, `act` | One row; a label too long for one line wraps in the column and its row is as tall as its lines (2026-12-06, like a `text` item's); a click sends `act` as `ui.act` |
-| `choice` | `setting`: `hud_profile`, `language`, `text_size`, `palette` or `reduce_motion`; `heading?`, `max_rows?`, `min_rows?` | One row per choice of the setting, the one in use marked; a click sends the choice's `act` (`{op: "hud", profile}`, `{op: "text_size", ui_scale}`, ...). The profiles and the languages are lists (`hud_profile` at most 5 rows, `language` the system's and 5 others; `max_rows` and `min_rows` cap and keep rows, a list's at least 1) |
-| `slider` | `bus` (`master`, `music`, `effects`, `ui`), `text?` | The player's own volume of the bus; a press sends `{op: "volume", bus, volume}` |
-| `bindings` | `heading?`, `bound_only?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound". A game's controls list names what the game uses: its `controls.json` unbinds the engine's actions the game has no use for (`examples/courier`: the weapons, the mouse look of its fixed camera, the map it has no sheet for), and its menus' `bindings` items say `bound_only` (`decisions.md`, 2026-12-05) |
+| `choice` | `setting`: `hud_profile`, `language`, `text_size`, `palette`, `reduce_motion`, or one of *The player's settings in a menu*; `unavailable?`; `heading?`, `max_rows?`, `min_rows?` | One row per choice of the setting, the one in use marked; a click sends the choice's `act` (`{op: "hud", profile}`, `{op: "text_size", ui_scale}`, ...). The profiles and the languages are lists (`hud_profile` at most 5 rows, `language` the system's and 5 others; `max_rows` and `min_rows` cap and keep rows, a list's at least 1) |
+| `slider` | `bus` (`master`, `music`, `effects`, `ui`) or `setting` (one that is a number); `unavailable?`, `text?` | The player's own volume of the bus: a press sends `{op: "volume", bus, volume}`; or the setting between its least and its most, by its steps: a press sends `{op: "setting", setting, value}` (2026-12-23) |
+| `bindings` | `heading?`, `bound_only?`, `actions?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, in the pack's own language files for an action of a pack; else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound". A game's controls list names what the game uses: its `controls.json` unbinds the engine's actions the game has no use for (`examples/courier`: the weapons, the mouse look of its fixed camera, the map it has no sheet for), and its menus' `bindings` items say `bound_only` (`decisions.md`, 2026-12-05). `actions` (2026-12-23) names the rows and their order, so that a screen has a column for walking and one for the weapon: see *Which controls, and how a key is called* |
 | `text` | `text` | Words, wrapped at the column's width (2026-12-05: a line that does not fit is wrapped, never cut; see *One layout*); a click does nothing |
 | `field` | `label?`, `value?`, `max_chars?`, `placeholder?` | A text field (2026-12-20): one row, its label at the left and the box of its value from there to the row's end, a click sends `{op: "focus", field}`. `label` and `placeholder` are words by key (a literal is allowed), `value` the default until something is typed (text in one line, at most `max_chars` characters, 1 to 64 of them; 64 when left out), `placeholder` what the box shows, dim, while its value is empty. What is typed is the session's (*A text field*): never the file's, the world's or the journal's |
 | `score` | `sides`, `of`, `lit`, `dark`; `heading?` | The score of a game's sides (2026-12-19), a row a side, one row tall: its name (by key) in its `color`, and at the right `of` marks (1 to 12: the points that win), lit one a point of the world variable the side `bind`s (`var.score_w`, rounded and kept to 0..of; a value that is not a number is no point). A lit mark is the pack's image `lit`, the others `dark` (paths inside `assets/`, as a HUD icon's); a picture whose host did not hand them over draws dots and says so in its `problems`. At most 8 sides. A click sends nothing |
 | `saves` | `heading?`, `text?`, `max_rows?`, `min_rows?` | The host's saved games by slot (`design/save.md`), newest first (at most 5 rows unless `max_rows`): a row a slot, a click sends `{op: "command", "command": "sim.load", "params": {"slot": ...}}`. The words are the engine's (`menu.save_row`: `1 — 2026-12-06 09:41`, else `menu.save_row_tick`: `1 — tick 120` where the host has no clock), or a pack's own by key with the arguments `slot`, `tick`, `time_s` and `when`. With nothing saved the item is one row, `menu.no_saves` ("No saved games yet"), that sends nothing (2026-12-06) |
+
+**The player's settings in a menu** (2026-12-23). A `choice` or a `slider` names one of the
+settings of `ui.setting` (`locale.md`, *The player's settings*):
+
+```json
+{"kind": "slider", "id": "fov", "setting": "fov"},
+{"kind": "choice", "id": "window", "setting": "window_mode", "unavailable": "disable"}
+```
+
+A slider takes the numbers (`fov`, `mouse_sensitivity`, `aim_sensitivity`, `optic_sensitivity`,
+`render_scale`, `draw_distance`), a choice any of them; the name, the choices' words, the least,
+the most and the step are the engine's, in the player's language. What cannot be changed here
+(the browser's own window; a world that decides the view) is left out, or with `"unavailable":
+"disable"` drawn dim with the reason under it (`fixed` in `ui.state`); a press on it says the
+reason. A slider's element has `range` `{least, most, step, now}` and `shown`, its value in
+words (`90°`).
+
+**Which controls, and how a key is called** (2026-12-23):
+
+```json
+{"kind": "bindings", "id": "moving", "heading": {"key": "my.moving"}, "actions": [
+  {"text": {"key": "my.walk"}, "actions": ["move_forward", "move_right"]}, "jump", "crouch"]}
+```
+
+An action by id is a row to bind; `{text, actions}` is one row of words for several, with their
+keys together (`W A S D`), and is not bound from there. An id the controls lack is a problem of
+`menu.check`. Everywhere in a menu a key has the name a person reads on it, by language
+(`key.<input>`: Left Shift, Muis links), the way of a press in words (`tap C`, `hold C`), an
+axis its keys and a stick one name. `ui.state`'s `actions` keep the raw names in `keys` and have
+these in `names`, and an axis's sides in `axis` `{plus, minus, whole}`.
 
 **The operations.** A row's `act` is the `ui.act` a click sends; the menu has no other door:
 
@@ -330,6 +360,7 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `open` | `menu`, `screen?` | Opens that menu at that screen; it must be one the project has |
 | `back` | | Returns to the menu this one replaced, at its screen; closes it when there was none |
 | `command` | `command`, `params?`, `move?` | Sends it as an agent would; a refusal is the menu's. With `move: true` the host sends `sim.step {ticks: 1, move: true}` once the command went through (2026-12-07): the button's command is a move of a world played in turns (`turns.md`, *A move that is no player's control*), so the rules of the command run on that step (one may end the screen the button is on) and the tick comes with the click, under a menu that makes the game wait too |
+| `setting` | `setting`, `value` | Changes one of the player's settings (`ui.setting`); null is the default, a number is put on its slider's steps |
 | `hud`, `language`, `text_size`, `palette`, `reduce_motion` | `profile`, `lang`, `ui_scale`, `palette`, `on` | Chooses it (`hud.set`, `ui.setting`) |
 | `rebind`, `cancel_rebind` | `action`, `key?` | Makes the menu wait for the key of `action`, or calls it off |
 | `volume` | `bus`, `volume` | `audio.player.set` |
@@ -395,8 +426,10 @@ columns with their widths, the foot. Down a column, each item takes its gap, its
 and its rows; a slider is a short row (two lines where the column is narrower than 13
 capitals). A column's **lists share the rows its other items leave** above the foot, in order:
 a list that would get fewer rows than its `min_rows` gives way with its heading (the profiles
-do, under three rows); else it takes the least of its rows, its `max_rows`, and what is left
+do, under three rows), and since 2026-12-23 `menu.check` and a picture's `problems` say which list
+and what it needed; else it takes the least of its rows, its `max_rows`, and what is left
 less the minimums of the lists after it. The `bindings` list is the one that fills the column:
+it takes the height that is left to the pixel (its rows are of any height),
 it is never dropped while it has a row, and it scrolls with the menu's `scroll` (its heading
 says `3-14 of 66`). A **bindings row is measured**, not guessed (2026-12-05): the layout asks
 the renderer's fonts (`gamecraft_render::menu::Measure`; a window measures with the renderer's

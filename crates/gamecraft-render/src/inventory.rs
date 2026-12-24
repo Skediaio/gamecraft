@@ -806,7 +806,7 @@ pub(crate) fn text_sentence(
     )
 }
 
-fn text_capped(
+pub(crate) fn text_capped(
     painter: &egui::Painter,
     text: &str,
     at: (f32, f32),

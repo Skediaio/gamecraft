@@ -1423,9 +1423,10 @@ fn state_spec() -> CommandSpec {
         "{open, screen (inventory | a screen's id)}, a menu {menu, screen, screens: [id], title, \
          columns: \
          [[{id, kind (button | choice | slider | bindings | text), setting, bus, heading, text, \
-         value, space, rows: [{id, text, keys: [text], chosen, act}], act, max_rows, min_rows}]], \
+         value, range: {least, most, step, now}, shown, fixed (why a setting cannot be changed \
+         here), space, rows: [{id, text, keys: [text], chosen, act}], act, max_rows, min_rows}]], \
          foot: [the same], foot_refusal, profiles: [{id, name, pack}], current, default, actions: \
-         [{id, label, label_key, group, keys: [text]}] | null, mixer: [{bus, label, volume}], \
+         [{id, label, label_key, group, keys: [text], names: [text as a menu shows it], axis}] | null, mixer: [{bus, label, volume}], \
          rebinding, refusal, scroll, quit, restart, pause (the game waits while this menu is \
          open: its file says so)}; the inventory screen {for, other, layout (whether a pack lays it \
          out), panes: {own, other: \
@@ -1434,7 +1435,8 @@ fn state_spec() -> CommandSpec {
          held, folded, holds}], max_count, window: {first, total, fits}}], ground: [items], mass_kg}}, \
          moving: [{item, by, kind, to_container, to_slot, done_at_s, progress}], refusal: {reason, text, message, item} | \
          null, scroll: {own, other}, folded: [id], split: {item, count, of} | null, time_s}, or closed {open: false, screen: null, menu: null, \
-         layout, closed}; always {lang, source, settings: {lang, ui_scale, palette, reduce_motion}, \
+         layout, closed}; always {lang, source, settings: {lang, ui_scale, palette, reduce_motion, and ui.setting's others by name, null \
+         for one not chosen}, \
          texts: {key: text}, refusals: {reason: text}}",
         json!({}),
     )
@@ -1483,6 +1485,8 @@ fn act_spec() -> CommandSpec {
          `text_size` with `ui_scale`, `palette` with `palette` and `reduce_motion` with `on` \
          are ui.setting; `rebind` with `action` makes the menu wait for the key pressed, and \
          with `key` too (`KeyG`, `MouseLeft`) is input.bind, replace on; `cancel_rebind`; \
+         `setting` with `setting` (fov, mouse_sensitivity, vsync, ...) and `value` (null for the \
+         default) is ui.setting too, a number put on its slider's steps; \
          `scroll` moves the controls list `by` rows; `volume` sets the player's own volume of a \
          `bus` (0 to 1, as the sliders do); `quit` asks the window to close; `restart` asks \
          the game to play again from the document (the simulation stops and starts again; a \
@@ -1509,7 +1513,7 @@ fn act_spec() -> CommandSpec {
          its dialog (ui.state's `confirm`), and with `defer` true the row is kept `busy` and \
          runs at the next `settle`, as the window draws it busy for a frame. `nav` with `dir` \
          (up, down, left, right, next, prev) moves the `selected` row as the keys and the \
-         pad's cross do (left and right move a selected slider's volume); `hover` with \
+         pad's cross do (left and right move a selected slider by a step); `hover` with \
          `element` and `row` is the pointer's row (left out, none); `confirm` with `yes` \
          answers the open dialog, with `defer` as for activate. `tab` opens another tab of a \
          menu that has them (ui.state's `tabs`): the one of `screen`, or with `dir` next or prev \
@@ -1526,7 +1530,7 @@ fn act_spec() -> CommandSpec {
                  drop, scroll, fold, split, split_count or split_cancel; on a menu resume, hud, \
                  language, text_size, palette, reduce_motion, rebind, cancel_rebind, scroll, \
                  volume, quit, restart, open, command, back, press, type, focus, activate, \
-                 nav, hover, confirm, settle or tab.",
+                 nav, hover, confirm, settle, tab or setting.",
             )
             .required()
             .allowed(&[
@@ -1564,7 +1568,13 @@ fn act_spec() -> CommandSpec {
                 "confirm",
                 "settle",
                 "tab",
+                "setting",
             ]),
+            param(
+                "setting",
+                T::String,
+                "For setting: the setting's name, as ui.setting takes it (fov, vsync, ...).",
+            ),
             param(
                 "item",
                 T::Entity,
@@ -1690,8 +1700,8 @@ fn act_spec() -> CommandSpec {
             ),
             param(
                 "value",
-                T::String,
-                "For type: the text field `field`'s whole text, in one line (no control \
+                T::Any,
+                "For setting: the setting's value, or null for its default. For type: the text field `field`'s whole text, in one line (no control \
                  character) and at most the field's `max_chars` characters, as ui.state gives \
                  them. An empty string empties the field.",
             ),

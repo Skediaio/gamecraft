@@ -87,6 +87,21 @@ of the engine's own, so every Settings button there is opens yours.
   `{"column": 1}` for the end of a column (counted from 0).
 - Every word is a key of the language files, so the menu speaks every language you write one for.
 
+The settings of the view, the mouse and the picture need no words of yours: name one, and the
+engine has its name, its choices or its least and most, and keeps what the player picks
+(`design/ui.md`, *The player's settings in a menu*, lists them):
+
+```json
+{"kind": "slider", "id": "fov", "setting": "fov"},
+{"kind": "choice", "id": "vsync", "setting": "vsync", "unavailable": "disable"},
+{"kind": "bindings", "id": "moving", "actions": [
+  {"text": {"key": "mygame.walk"}, "actions": ["move_forward", "move_right"]}, "jump"]}
+```
+
+What the player's machine or browser cannot change is left out, or with `"unavailable":
+"disable"` drawn dim with the reason. `actions` picks the controls a list shows, in your order;
+several in one row show their keys together (W A S D).
+
 ## 3. The words (one minute)
 
 `mygame/lang/en.json` (another language is another file beside it, `nl-BE.json`):
