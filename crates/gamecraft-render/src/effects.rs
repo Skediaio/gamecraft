@@ -4,6 +4,7 @@
 
 use crate::{Camera, CameraView};
 use gamecraft_math::{DMat4, DVec3, Portable, deg_to_rad};
+use gamecraft_world::EntityId;
 
 /// How long an impact puff lasts, seconds: an [`Impact`] older than this is not drawn.
 pub const IMPACT_LIFE_S: f64 = 1.0;
@@ -122,6 +123,18 @@ pub struct OwnTracer {
     pub launch: [f64; 3],
 }
 
+/// Whose weapon one of [`Effects::tracers`] left, and where from in the simulation, so that
+/// its streak leaves the muzzle of that weapon as it is drawn ([`converge`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Launch {
+    /// The streak's place in [`Effects::tracers`].
+    pub tracer: usize,
+    /// The character that holds the weapon.
+    pub shooter: EntityId,
+    /// The true launch point, world metres.
+    pub at: [f64; 3],
+}
+
 /// The streak of `own` as drawn when the weapon's muzzle is at `drawn`: each end of the true
 /// streak is moved by the gap from the launch point to `drawn`, less of it the farther the
 /// end is from the launch, none from [`TRACER_CONVERGE_M`] on (linearly, so the gap only
@@ -162,6 +175,9 @@ pub struct Impact {
 pub struct Effects {
     /// The projectiles' streaks.
     pub tracers: Vec<Tracer>,
+    /// Which of `tracers` left a weapon a character holds. One that is not named here, or
+    /// whose weapon is not drawn, is drawn where the simulation has it.
+    pub launches: Vec<Launch>,
     /// The streaks of the projectiles the view's own character fired, drawn from its weapon's
     /// muzzle when it holds one ([`converge`]); the others are in `tracers`.
     pub own_tracers: Vec<OwnTracer>,

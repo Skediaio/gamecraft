@@ -484,6 +484,17 @@ pub fn hidden_body(followed: Option<EntityId>, first_person: bool) -> Option<Ent
     followed.filter(|_| first_person)
 }
 
+/// A projectile's streak in a picture ([`RenderRequest::tracers`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StreakState {
+    pub streak: gamecraft_sim::Streak,
+    /// The character whose own weapon fired it, so that the streak can leave that weapon as it
+    /// is drawn; `None` for the round of a mount.
+    pub held_by: Option<EntityId>,
+    /// Where the simulation launched it, world metres.
+    pub launch: [f64; 3],
+}
+
 /// What `view.render` asks a renderer for.
 /// Where the eyes of a followed character are, and where it looks: by its posture (stance, lean,
 /// free look) as the simulation keeps it when the picture is asked for.
@@ -970,7 +981,7 @@ pub struct RenderRequest {
     /// that names no round. A renderer applies them as
     /// `gamecraft_render::WorldRenderer::set_effects`. Empty when nothing plays or nothing is
     /// in flight.
-    pub tracers: Vec<gamecraft_sim::Streak>,
+    pub tracers: Vec<StreakState>,
     /// The holes and the dust where rounds hit or went through, and the scuffs where they
     /// glanced off, oldest first, placed as the simulation stands at `tick`
     /// (`gamecraft_engine::Session::placed_marks`): each where what it stays on is now, on

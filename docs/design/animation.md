@@ -48,7 +48,7 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   else its pull on an empty magazine, with the tick, the time and the muzzle. It is never part
   of the state hash, and whether anybody asks changes nothing.
 - The window hands each shot to the renderer ([`WorldRenderer::shot`]): the clips play, a shot
-  kicks what fired it and lights a muzzle flash at the point the simulation names. A host that
+  kicks what fired it and lights a muzzle flash (*The flash*, below). A host that
   has no window to do so with every frame (`view.render`, the MCP server) gets the last
   second's shots from the session (`Session::shots`, `RenderRequest::shots`) and hands them
   over with every picture (`clips.md`, *A host without a window*, 2026-12-08). The window
@@ -65,7 +65,12 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   same angle to its pitch ([`WorldRenderer::recoil_deg`]). In the model's own frame the
   barrel points along -Z, as an entity faces.
 - **The flash**: a point light of 6 000 lm, warm, reaching 12 m, and a quad of 0.45 m that glows
-  and faces the camera, at the muzzle. Since 2026-12-22 the quad shows the flash's image
+  and faces the camera, at the muzzle. The weapon a character holds flashes at its muzzle as it
+  is drawn (its `muzzle` socket, on the posed body, with the kick), standing, crouched or prone,
+  near and far, and since 2026-12-24 also when somebody else looks: the simulation's own muzzle
+  is at the character's eye. A weapon without a known muzzle, and a launcher that is no
+  character, flash where the simulation says. The streak of a round leaves the drawn muzzle too
+  and comes onto its true path over 15 m (`effects::converge`). Since 2026-12-22 the quad shows the flash's image
   (`playback::flash_image`): a white-hot body that cools to orange at its rim, four long tongues
   of flame and four short ones, blended over what is behind it, its corners clear; before, a
   plain glowing square of 0.35 m (Salvo's request 113, seen at a vehicle's mount). It shows for

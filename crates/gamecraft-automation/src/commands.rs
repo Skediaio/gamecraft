@@ -13,7 +13,7 @@ use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
 use crate::host::{
     BodyState, CameraRequest, Eye, Host, PictureShadowFilter, PoseRequest, RenderRequest,
-    SocketFrame, StreamingAsk, streaming_json, streaming_off_json,
+    SocketFrame, StreakState, StreamingAsk, streaming_json, streaming_off_json,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::projects::PackAssets;
@@ -2778,7 +2778,13 @@ impl Host {
             .map(|sim| {
                 sim.projectiles()
                     .iter()
-                    .filter_map(|p| p.streak(0.0, gamecraft_sim::TRACER_STREAK_S))
+                    .filter_map(|p| {
+                        Some(StreakState {
+                            streak: p.streak(0.0, gamecraft_sim::TRACER_STREAK_S)?,
+                            held_by: sim.mount_at(p.shooter).is_none().then_some(p.shooter),
+                            launch: p.muzzle,
+                        })
+                    })
                     .collect()
             })
             .unwrap_or_default();

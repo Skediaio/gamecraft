@@ -39,7 +39,8 @@ use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
-    Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Quality, Shot, Tracer, TracerLook,
+    Camera, CameraView, Cycle, Effects, Impact, Launch, OwnTracer, Quality, Shot, Tracer,
+    TracerLook,
 };
 use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
@@ -3938,6 +3939,7 @@ impl Game {
             .hidden_character()
             .filter(|id| sim.mount_at(*id).is_none());
         let mut tracers = Vec::new();
+        let mut launches = Vec::new();
         let mut own_tracers = Vec::new();
         for p in sim.projectiles() {
             let Some(streak) = p.streak(ahead, TRACER_STREAK_S) else {
@@ -3957,6 +3959,13 @@ impl Game {
                     launch: p.muzzle,
                 });
             } else {
+                if sim.mount_at(p.shooter).is_none() {
+                    launches.push(Launch {
+                        tracer: tracers.len(),
+                        shooter: p.shooter,
+                        at: p.muzzle,
+                    });
+                }
                 tracers.push(tracer);
             }
         }
@@ -4007,6 +4016,7 @@ impl Game {
             .collect();
         Effects {
             tracers,
+            launches,
             own_tracers,
             impacts,
             marks,

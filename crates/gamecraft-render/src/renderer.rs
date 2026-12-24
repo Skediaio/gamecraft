@@ -8,7 +8,7 @@ use crate::cables;
 use crate::camera::{self, Planes};
 use crate::culling::{self, LodDistance};
 use crate::decals::{self, DecalKey};
-use crate::effects::{self, Effects, Segment};
+use crate::effects::{self, Effects, OwnTracer, Segment};
 use crate::foot_ik::FootGround;
 use crate::glow;
 use crate::held::{self, Carried, Hands, Held, Mount};
@@ -6344,7 +6344,6 @@ impl WorldRenderer {
     /// empty ones clear them. Cheap enough for every frame; no rebuild.
     pub fn set_effects(&mut self, effects: &Effects) {
         self.effects = effects.clone();
-        self.place_tracers();
         let instances: Vec<Mat4> = effects
             .impacts
             .iter()
@@ -6477,19 +6476,30 @@ impl WorldRenderer {
 
     /// Draws the tracers of the last effects: those of the view's own projectiles
     /// ([`Effects::own_tracers`]) from the muzzle of the weapon as drawn this frame, coming
-    /// onto their true path ([`effects::converge`]), the rest where the simulation has them.
-    /// With no weapon held there is no drawn muzzle, and every streak is the true one.
-    fn place_tracers(&mut self) {
+    /// onto their true path ([`effects::converge`]), those that left a weapon another
+    /// character holds ([`Effects::launches`]) from that one's ([`Self::drawn_muzzle`]) alike,
+    /// the rest where the simulation has them. With no weapon drawn there is no drawn muzzle,
+    /// and the streak is the true one.
+    fn place_tracers(&mut self, time_s: f64) {
         let drawn = self.held_muzzle;
         let own = self.effects.own_tracers.iter().map(|o| match drawn {
             Some(muzzle) => effects::converge(o, muzzle),
             None => o.tracer,
         });
-        self.tracer_lines = self
-            .effects
-            .tracers
-            .iter()
-            .copied()
+        let mut tracers = self.effects.tracers.clone();
+        for launch in &self.effects.launches {
+            if let Some(tracer) = tracers.get_mut(launch.tracer)
+                && let Some(muzzle) = self.drawn_muzzle(launch.shooter, time_s)
+            {
+                let named = OwnTracer {
+                    tracer: *tracer,
+                    launch: launch.at,
+                };
+                *tracer = effects::converge(&named, muzzle);
+            }
+        }
+        self.tracer_lines = tracers
+            .into_iter()
             .chain(own)
             .flat_map(|t| effects::tracer_segments(&t))
             .flat_map(|s| line_pair(&s))
@@ -7078,7 +7088,6 @@ impl WorldRenderer {
         self.restore_poses();
         parts.restore_ms = lap();
         self.place_held(camera, time_s);
-        self.place_tracers();
         parts.held_ms = lap();
         let lod_distance = LodDistance::for_projection(proj, eye);
         let bone_frames = self.skin(time_s, lod_distance, lod_scale);
@@ -7087,8 +7096,10 @@ impl WorldRenderer {
         // The wheels are placed at the end of it and say their own time.
         parts.wheels_ms = self.pose_timings.wheels_ms;
         parts.clips_ms = (lap() - parts.wheels_ms).max(0.0);
-        self.restore_bone_frames(bone_frames);
+        // Where the weapons are drawn: before the lists have their own frames back.
+        self.place_tracers(time_s);
         self.show_flashes(time_s, view, eye);
+        self.restore_bone_frames(bone_frames);
         parts.other_ms = lap();
         self.place_far_cells(lod_distance, lod_scale, false);
         parts.far_ms = lap();
@@ -8939,9 +8950,11 @@ impl WorldRenderer {
     /// of `entity` that has a clip for the shot plays it (its own model and its attachments;
     /// `fire`, `reload_empty` or `reload`, `dry`, `selector_<mode>` for a change of fire mode,
     /// as [`Clip::name`] chooses), a shot kicks
-    /// what fired it ([`Self::recoil_deg`]) and lights a muzzle flash at `muzzle`; when
-    /// `entity` is the hidden character of a view through its eyes, its flash shows at its
-    /// held weapon's muzzle instead, small, and with no muzzle known its light alone. Nothing
+    /// what fired it ([`Self::recoil_deg`]) and lights a muzzle flash: at the muzzle of the
+    /// weapon a character holds, as it is drawn ([`Self::drawn_muzzle`]), and at `muzzle`
+    /// for anything else and for a weapon whose muzzle is not known. When `entity` is the
+    /// hidden character of a view through its eyes its flash is small, and with no muzzle
+    /// known its light alone. Nothing
     /// changes for a model without the clip. With `cycle`, the launcher's numbers, the clip is
     /// fitted to the simulation's duration ([`playback::fit`]): a shot's cycle ends at
     /// `rate_s`, a reload at `reload_s`; without it plays as authored. The frames from `at_s`
@@ -8995,9 +9008,9 @@ impl WorldRenderer {
         if shot == Shot::Fire {
             self.playback.recoil(entity, at_s);
             let mut flash = playback::Flash::muzzle(at_s, muzzle).of_shot(entity);
-            // The flash of a weapon held in the first person shows at its muzzle, wherever
-            // the weapon is held then; a mount's at the mount's.
-            flash.held = (Some(entity) == self.hidden).then_some(entity);
+            // The flash of a held weapon shows at its muzzle, wherever the weapon is drawn
+            // then; a mount's at the mount's.
+            flash.held = Some(entity);
             flash.mount = mount;
             self.playback.flash(flash);
         }
@@ -10106,10 +10119,44 @@ impl WorldRenderer {
         })
     }
 
+    /// The muzzle of the weapon the character `entity` holds, world metres, where this frame
+    /// draws the weapon: in the first person where the view holds it ([`Self::held_muzzle`]),
+    /// else on the frame of its model in the hand, with the kick of its latest shot. Asked
+    /// while the lists have the bones' frames ([`Self::skin`]). `None` for a character that
+    /// holds no weapon with a muzzle, one that is not drawn, and anything but a character.
+    fn drawn_muzzle(&self, entity: EntityId, time_s: f64) -> Option<[f64; 3]> {
+        if self.hidden == Some(entity) {
+            return self.held_muzzle;
+        }
+        let world = self.last_world.as_ref()?;
+        let e = world.entity(entity)?;
+        let carried = held::carried_in(world, e, Some(hands_of(&self.hands, e).held()))?;
+        let muzzle = DVec3::from_array(carried.muzzle_m?);
+        let (group, at) = self.built.characters.iter().find_map(|group| {
+            let at = group
+                .ids
+                .iter()
+                .zip(&group.mounts)
+                .position(|(&id, mount)| id == entity && *mount == carried.weapon)?;
+            Some((group, group.listed_at(at)?))
+        })?;
+        let frame = group.instances.get(at)?.as_dmat4();
+        // Only a weapon with parts that move is kicked ([`Built::rows_of`]).
+        let (pitch, back) = if group.items.iter().any(|item| item.mover.is_some()) {
+            self.playback.recoil_of(entity, time_s)
+        } else {
+            (0.0, 0.0)
+        };
+        let kick = DMat4::from_rotation_x(deg_to_rad(pitch))
+            * DMat4::from_translation(DVec3::new(0.0, 0.0, back));
+        let at = (frame * kick).transform_point3(muzzle);
+        at.is_finite().then(|| at.to_array())
+    }
+
     /// The flashes that show at `time_s` from `view`, taken by `eye`: their lights beside
     /// the world's (set again when they change), and a glowing quad at each muzzle, turned to
-    /// the camera. The flash of the held weapon is at that weapon's muzzle, wherever it is
-    /// held this frame, and small as the engine's quad looks from
+    /// the camera. The flash of a weapon a character holds is at that weapon's muzzle as this
+    /// frame draws it ([`Self::drawn_muzzle`]). That of the view's own is small as the engine's quad looks from
     /// [`playback::FLASH_HELD_DISTANCE_M`] ([`playback::Flash::quad_m`]); with no muzzle
     /// known it is where the simulation named it and has no quad, its light only. The flash of
     /// the mount the view's character serves is at the mount's muzzle, as small.
@@ -10122,10 +10169,11 @@ impl WorldRenderer {
             .filter(|f| f.shows_at(time_s))
             .collect();
         let mut lights: Vec<vc::Light> = self.spots.iter().map(vc_light).collect();
-        let (hidden, muzzle) = (self.hidden, self.held_muzzle);
+        let hidden = self.hidden;
         // Where each showing flash is, and how wide its quad is (`None`: no quad). A flash of
-        // the held weapon shows at the weapon's muzzle when it is known, and is small there;
-        // without a muzzle it is at the point the simulation named and has no quad at all.
+        // a held weapon shows at the weapon's muzzle when it is known, else at the point the
+        // simulation named; that of the view's own weapon is small, and has no quad at all
+        // without a muzzle.
         let placed: Vec<(DVec3, Option<f32>)> = showing
             .iter()
             .map(|f| {
@@ -10135,13 +10183,13 @@ impl WorldRenderer {
                     let distance = (named.as_vec3() - eye).length();
                     return (named, f.quad_m(true, distance));
                 }
-                match own.and(muzzle) {
-                    Some(m) => {
-                        let m = DVec3::from_array(m);
-                        (m, f.quad_m(true, (m.as_vec3() - eye).length()))
-                    }
-                    None => (named, f.quad_m(own.is_some(), 0.0)),
-                }
+                let muzzle = f
+                    .held
+                    .filter(|_| !f.mount)
+                    .and_then(|entity| self.drawn_muzzle(entity, time_s))
+                    .map(DVec3::from_array);
+                let distance = muzzle.map_or(0.0, |m| (m.as_vec3() - eye).length());
+                (muzzle.unwrap_or(named), f.quad_m(own.is_some(), distance))
             })
             .collect();
         lights.extend(showing.iter().zip(&placed).map(|(f, (at, _))| vc::Light {
@@ -10586,12 +10634,13 @@ impl WorldRenderer {
         );
         self.restore_poses();
         self.place_held(&camera.camera, request.time_s);
-        self.place_tracers();
         let lod_distance = LodDistance::for_projection(proj, eye);
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.pose(request.time_s);
-        self.restore_bone_frames(bone_frames);
+        // Where the weapons are drawn: before the lists have their own frames back.
+        self.place_tracers(request.time_s);
         self.show_flashes(request.time_s, view, eye);
+        self.restore_bone_frames(bone_frames);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(lod_distance, field, true);
         self.place_reticle_dots(camera, aspect, height, request.time_s);

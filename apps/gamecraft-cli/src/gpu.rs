@@ -420,6 +420,7 @@ impl GpuPictures {
             tracers: request
                 .tracers
                 .iter()
+                .map(|s| s.streak)
                 .map(|s| gamecraft_render::Tracer {
                     from: s.from,
                     to: s.to,
@@ -428,6 +429,18 @@ impl GpuPictures {
                         gamecraft_render::TracerLook::DEFAULT,
                         gamecraft_render::TracerLook::of_color,
                     ),
+                })
+                .collect(),
+            launches: request
+                .tracers
+                .iter()
+                .enumerate()
+                .filter_map(|(tracer, s)| {
+                    Some(gamecraft_render::Launch {
+                        tracer,
+                        shooter: s.held_by?,
+                        at: s.launch,
+                    })
                 })
                 .collect(),
             own_tracers: Vec::new(),

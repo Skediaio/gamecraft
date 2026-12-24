@@ -193,11 +193,11 @@ pub struct Flash {
     pub range_m: f32,
     /// The glowing quad's width, metres.
     pub size_m: f32,
-    /// The character whose held weapon fired it, when that weapon is drawn in the first
-    /// person: the flash then shows at the weapon's muzzle, wherever it is held, and not at
-    /// `position` (where the simulation's muzzle is), and its quad is small
-    /// ([`Self::quad_m`]); with no muzzle known, only its light shows, at `position`. `None`
-    /// for every other flash.
+    /// What fired it. The flash of a weapon a character holds shows at the weapon's muzzle,
+    /// wherever it is drawn, and not at `position` (where the simulation's muzzle is, at the
+    /// character's eye); with no muzzle known, and for anything but a character, at
+    /// `position`. Through the eyes of the one that fired its quad is small
+    /// ([`Self::quad_m`]), and with no muzzle known only its light shows.
     pub held: Option<EntityId>,
     /// The mount of the seat that character sits on fired it, not the weapon it holds: the
     /// flash stays at `position`, the mount's muzzle, small as the held weapon's is.
