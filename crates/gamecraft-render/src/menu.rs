@@ -1467,7 +1467,6 @@ fn place_in(
         // Whether everything fits from the top, its lists giving way first as they do when
         // all is drawn: a list that would get fewer rows than its `min_rows` gives way
         // (the bindings never do), and what is kept takes its heading and its least rows.
-        let mut gave_way = vec![false; items.len()];
         let later_least = |items: &[ItemBox], kept: &[bool]| -> Vec<usize> {
             // What the lists after each item need at least, with the lists `kept` only.
             let mut later = 0usize;
@@ -1483,31 +1482,38 @@ fn place_in(
             out
         };
         let all_kept = vec![true; items.len()];
-        let later_min = later_least(&items, &all_kept);
-        let fixed_all: f32 = items.iter().map(|it| it.gap + it.fixed).sum();
-        let mut left = room(fixed_all);
-        for (i, it) in items.iter().enumerate() {
-            if !it.e.is_list() {
-                continue;
-            }
-            if it.e.rows.is_empty()
-                || (left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) < it.min
-                    && it.e.kind != ElementKind::Bindings)
-            {
-                if let Some(g) = gave_way.get_mut(i) {
-                    *g = true;
+        // The rows that were left for each list that gives way when the column is drawn from
+        // the item `from` on, with no gap before it; `None`: it is kept.
+        let gives_way = |items: &[ItemBox], from: usize| -> Vec<Option<usize>> {
+            let later_min = later_least(items, &all_kept);
+            let drawn = || items.iter().enumerate().skip(from);
+            let fixed: f32 = drawn()
+                .map(|(i, it)| it.fixed + if i == from { 0.0 } else { it.gap })
+                .sum();
+            let mut left = room(fixed);
+            let mut out = vec![None; items.len()];
+            for (i, it) in drawn().filter(|(_, it)| it.e.is_list()) {
+                if it.e.rows.is_empty()
+                    || (left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) < it.min
+                        && it.e.kind != ElementKind::Bindings)
+                {
+                    if let Some(o) = out.get_mut(i) {
+                        *o = Some(left);
+                    }
+                } else {
+                    left = left.saturating_sub(it.min);
                 }
-            } else {
-                left = left.saturating_sub(it.min);
             }
-        }
+            out
+        };
+        let gave_way = gives_way(&items, 0);
         // What each item takes at its least once the lists gave way: a list keeps its
         // heading and its least rows (a row of the bindings).
         let least = |items: &[ItemBox], i: usize| -> f32 {
             let Some(it) = items.get(i).or_else(|| items.first()) else {
                 return 0.0;
             };
-            if !it.e.is_list() || gave_way.get(i).copied().unwrap_or(false) {
+            if !it.e.is_list() || gave_way.get(i).copied().flatten().is_some() {
                 it.fixed
             } else if it.e.kind == ElementKind::Bindings {
                 it.fixed + row_h
@@ -1586,41 +1592,29 @@ fn place_in(
         if let Some(it) = shown.first().and_then(|i| items.get_mut(*i)) {
             it.gap = 0.0;
         }
-        for it in &mut items {
-            it.dropped = false;
+        let dropped = gives_way(&items, starts.get(first).copied().unwrap_or(0));
+        for (it, left) in items.iter_mut().zip(&dropped) {
+            it.dropped = left.is_some();
         }
-        let later_min = later_least(&items, &all_kept);
-        let fixed_all: f32 = shown
-            .iter()
-            .filter_map(|i| items.get(*i))
-            .map(|it| it.gap + it.fixed)
-            .sum();
-        let mut left = room(fixed_all);
-        for &i in &shown {
-            let Some(it) = items.get_mut(i) else {
+        for (i, it) in items.iter().enumerate() {
+            let Some(left) = dropped.get(i).copied().flatten() else {
                 continue;
             };
-            if !it.e.is_list() {
-                continue;
-            }
-            if it.e.rows.is_empty()
-                || (left.saturating_sub(later_min.get(i).copied().unwrap_or(0)) < it.min
-                    && it.e.kind != ElementKind::Bindings)
-            {
-                it.dropped = true;
-                // One the column's scroll brings up is no fault, as a line below the foot is
-                // none.
-                let is_reached = over && it.fixed + it.min as f32 * row_h <= avail + 0.01;
-                if !it.e.rows.is_empty() && !is_reached {
-                    problems.push(format!(
-                        "menu {}, screen {}, item {:?}: the list needs {} rows (its min_rows) and \
-                         its column has room for {left} at text size {percent} %; it is not drawn; \
-                         lower its min_rows, or give the column more room",
-                        view.menu, view.screen, it.e.id, it.min
-                    ));
-                }
-            } else {
-                left = left.saturating_sub(it.min);
+            // One that is drawn once the column's scroll has its block at the top is no
+            // fault, as a line below the foot is none.
+            let block = block_of.get(i).copied().unwrap_or(0);
+            let is_reached = over
+                && block >= end
+                && gives_way(&items, starts.get(block).copied().unwrap_or(0))
+                    .get(i)
+                    .is_some_and(Option::is_none);
+            if !it.e.rows.is_empty() && !is_reached {
+                problems.push(format!(
+                    "menu {}, screen {}, item {:?}: the list needs {} rows (its min_rows) and \
+                     its column has room for {left} at text size {percent} %; it is not drawn; \
+                     lower its min_rows, or give the column more room",
+                    view.menu, view.screen, it.e.id, it.min
+                ));
             }
         }
         let mut kept = vec![false; items.len()];
@@ -6566,8 +6560,7 @@ mod tests {
     }
 
     /// The bindings' rows take the room there is: what is left under them is less than the
-    /// next row needs, at every text size and scroll, whatever the heights of the rows. The
-    /// foot of the list is where its lowest row ends at any scroll.
+    /// next row needs, at every text size and scroll, whatever the heights of the rows.
     #[test]
     fn a_list_of_controls_fills_the_room_there_is() {
         let measure = measure();
@@ -6605,10 +6598,9 @@ mod tests {
                             heights[row.index] = row.area.h;
                         }
                         let last = rows.last().unwrap();
-                        ends.push((last.index, last.area.y + last.area.h));
+                        ends.push((last.index, last.area.y + last.area.h, placed.foot_top));
                     }
-                    let foot = ends.iter().map(|(_, end)| *end).fold(0.0, f32::max);
-                    for (scroll, (last, end)) in ends.into_iter().enumerate() {
+                    for (scroll, (last, end, foot)) in ends.into_iter().enumerate() {
                         let Some(next) = heights.get(last + 1) else {
                             continue;
                         };
@@ -6659,5 +6651,47 @@ mod tests {
         let placed = place(&view, size, &Theme::default(), &measure);
         assert!(placed.problems.is_empty(), "{:?}", placed.problems);
         assert!(placed.rows_of("profiles").len() > 3);
+    }
+
+    /// The first list of a column that gives way to those below it is on no scroll of the
+    /// column: it is said, though the column scrolls.
+    #[test]
+    fn a_list_that_no_scroll_brings_back_is_a_problem_too() {
+        let measure = measure();
+        let list = |id: &str, min: usize| {
+            let mut list = item(id, ElementKind::Choice, "");
+            list.setting = Some(Setting::HudProfile);
+            list.heading = Some(id.into());
+            list.max_rows = 40;
+            list.min_rows = min;
+            list.rows = (0..40)
+                .map(|i| gamecraft_project::menu::ElementRow {
+                    id: format!("{id}{i}"),
+                    text: format!("Row {i}"),
+                    act: Some(json!({"op": "hud", "profile": format!("p{i}")})),
+                    ..Default::default()
+                })
+                .collect();
+            list
+        };
+        let mut column = vec![list("lost", 4), list("seen", 4)];
+        for n in 0..12 {
+            let mut button = item(&format!("b{n}"), ElementKind::Button, "Press");
+            button.heading = Some(format!("Group {n}"));
+            column.push(button);
+        }
+        let mut view = view_of(vec![column]);
+        let size = [1280.0, 720.0];
+        let mut shown = false;
+        for scroll in 0..20 {
+            view.scroll = scroll;
+            let placed = place(&view, size, &Theme::default(), &measure);
+            shown |= !placed.rows_of("lost").is_empty();
+        }
+        assert!(!shown, "the case is one where no scroll shows it");
+        view.scroll = 0;
+        let placed = place(&view, size, &Theme::default(), &measure);
+        let said = placed.problems.join("; ");
+        assert!(said.contains("\"lost\": the list needs 4 rows"), "{said}");
     }
 }
