@@ -3604,6 +3604,8 @@ struct NodeItem {
     /// World space from the node's own axes, as the model rests: an instance is the loose
     /// part's frame ([`crate::parts::LoosePart::frame`]) after it.
     from_node: DMat4,
+    /// What the node is scaled by, as the model rests.
+    scale: DVec3,
     item: vc::ItemId,
     instances: Vec<Mat4>,
 }
@@ -9625,11 +9627,10 @@ impl WorldRenderer {
             };
             // A part's pose is a place and a turn: what its node is scaled by is put back, as
             // `from_node` takes it out.
-            let (scale, _, _) = item.axes.to_scale_rotation_translation();
-            let from_node = if scale.abs_diff_eq(DVec3::ONE, 1e-5) {
+            let from_node = if item.scale.abs_diff_eq(DVec3::ONE, 1e-5) {
                 item.from_node
             } else {
-                DMat4::from_scale(scale) * item.from_node
+                DMat4::from_scale(item.scale) * item.from_node
             };
             let instances: Vec<Mat4> = frames
                 .iter()
@@ -9793,6 +9794,7 @@ impl WorldRenderer {
         if !from_node.is_finite() {
             return None;
         }
+        let (scale, _, _) = rest.to_scale_rotation_translation();
         let item = self.renderer.add_lod_item(&drawn, &[]);
         self.renderer.set_item_cull_fade(item, MODEL_CULL_FADE);
         self.built.items.push(item);
@@ -9800,6 +9802,7 @@ impl WorldRenderer {
             asset: asset.to_string(),
             node: node.to_string(),
             from_node,
+            scale,
             item,
             instances: Vec::new(),
         })
