@@ -194,6 +194,20 @@ pub struct World {
     copies: Copies,
 }
 
+/// How much of a document [`World::to_text`] writes around the entities it is handed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// All of it.
+    Whole,
+    /// The fields written before the entities but the prefabs; the prefabs and the fields
+    /// after the entities as an empty document's.
+    Head,
+    /// The prefabs; every other field as an empty document's.
+    Prefabs,
+    /// The fields written after the entities; those before them as an empty document's.
+    Tail,
+}
+
 /// A world document, typed: the `.gamecraft` file layout, in the order the fields are
 /// written. [`World::from_json`] and [`World::from_value`] read it from JSON, and a host
 /// that assembles a document from many files (a project's layers and cells) and has its
@@ -2758,9 +2772,14 @@ impl World {
                 format!("a world holds at most {MAX_PREFABS} prefabs"),
             ));
         }
+        // The prefabs of `before` passed: the same list (a world and its copies share it
+        // until one changes a prefab) is not read again, prefab by prefab and part by part.
+        let same_prefabs = before.is_some_and(|b| b.prefabs == self.prefabs);
         let mut prefabs: BTreeMap<&str, &Prefab> = BTreeMap::new();
         for prefab in &self.prefabs {
-            prefab.validate()?;
+            if !same_prefabs {
+                prefab.validate()?;
+            }
             if prefabs.insert(prefab.id.as_str(), prefab).is_some() {
                 return Err(WorldError::Prefab {
                     prefab: prefab.id.clone(),
@@ -2770,7 +2789,9 @@ impl World {
                 });
             }
         }
-        Lookup::new(&self.prefabs)?;
+        if !same_prefabs {
+            Lookup::new(&self.prefabs)?;
+        }
         // A road that flattens the ground may take at most ROAD_FLATTEN_WORK_MAX on the
         // terrain's grid, and a river that cuts its bed RIVER_BED_WORK_MAX: checked here,
         // where the terrain is known, as the terrain's own edits are above. Only a flattening
@@ -3757,35 +3778,96 @@ impl World {
             let seen = view(e.id).unwrap_or(Cow::Borrowed(e));
             entities.push(self.entity_file(lookup, plan, view, &seen));
         }
-        self.to_text(entities, plan.derived, without_wetness)
+        self.to_text(entities, plan.derived, without_wetness, Part::Whole)
     }
 
-    /// The document's text around its entities, with none of them: the head up to the `[`
-    /// of the `entities` array and the tail from its `]` ([`Text`](crate::Text)). `derived`:
-    /// whether any instance has children from its prefab (the file then says so).
-    /// `without_wetness`: as [`World::write_as`].
-    pub(crate) fn frame_as(
+    /// What the document's text says before its entities but for the prefabs, with no
+    /// entity and nothing of what follows them: the text up to the `[` of the `entities`
+    /// array is the head of the document's text ([`Text`](crate::Text)) with the prefabs
+    /// left out. `derived`: whether any instance has children from its prefab (the file then
+    /// says so). `without_wetness`: as [`World::write_as`].
+    pub(crate) fn frame_head_as(
         &self,
         derived: bool,
         without_wetness: bool,
     ) -> Result<String, WorldError> {
-        self.to_text(Vec::new(), derived, without_wetness)
+        self.to_text(Vec::new(), derived, without_wetness, Part::Head)
+    }
+
+    /// What the document's text says of the prefabs, in a document with nothing else: the
+    /// lines of its `prefabs` field are the ones the whole document writes.
+    pub(crate) fn frame_prefabs(&self) -> Result<String, WorldError> {
+        self.to_text(Vec::new(), false, false, Part::Prefabs)
+    }
+
+    /// What the document's text says after its entities, with none of them and nothing of
+    /// what precedes them: the text from the `]` of the `entities` array is the tail of the
+    /// document's text ([`Text`](crate::Text)). The prefabs, the terrain and the environment
+    /// are before the entities, so this costs none of them.
+    pub(crate) fn frame_tail(&self) -> Result<String, WorldError> {
+        self.to_text(Vec::new(), false, false, Part::Tail)
+    }
+
+    /// Whether everything the head of the document's text is written from but the prefabs
+    /// ([`World::frame_head_as`]) is as in `before`. Asked the other way round, so that it
+    /// never says yes wrongly: this world with the entities, what a host measured, the
+    /// prefabs and every field written after the entities taken from `before` is `before`.
+    /// A field this does not know to be written elsewhere counts as written there.
+    pub(crate) fn same_head(&self, before: &World) -> bool {
+        let as_before = World {
+            entities: before.entities.clone(),
+            measured: before.measured.clone(),
+            prefabs: before.prefabs.clone(),
+            vars: before.vars.clone(),
+            objectives: before.objectives.clone(),
+            triggers: before.triggers.clone(),
+            scripts: before.scripts.clone(),
+            timers: before.timers.clone(),
+            materials: before.materials.clone(),
+            surfaces: before.surfaces.clone(),
+            soils: before.soils.clone(),
+            soil: before.soil.clone(),
+            deformation: before.deformation.clone(),
+            runoff: before.runoff.clone(),
+            sheets: before.sheets.clone(),
+            sides: before.sides.clone(),
+            sound: before.sound.clone(),
+            network: before.network.clone(),
+            audio_environment: before.audio_environment.clone(),
+            audio: before.audio.clone(),
+            physics: before.physics.clone(),
+            ..self.clone()
+        };
+        as_before == *before
     }
 
     /// The document as `entities` are written, in the `.gamecraft` format, with the
-    /// environment without the wetness of the ground when `without_wetness`.
+    /// environment without the wetness of the ground when `without_wetness`: all of it, or
+    /// with the fields of one side of the entities left as an empty document has them
+    /// ([`Part`]). Every field is written on its own, so what a part writes of its side is
+    /// what the whole document writes there.
     fn to_text(
         &self,
         entities: Vec<EntityFile>,
         derived: bool,
         without_wetness: bool,
+        part: Part,
     ) -> Result<String, WorldError> {
+        let head = matches!(part, Part::Whole | Part::Head);
+        let prefabs = matches!(part, Part::Whole | Part::Prefabs);
+        let tail = matches!(part, Part::Whole | Part::Tail);
         let file = Document {
             gamecraft: FORMAT_VERSION,
-            name: self.name.clone(),
-            seed: self.seed,
-            terrain: self.terrain.clone(),
-            environment: if without_wetness {
+            name: if head {
+                self.name.clone()
+            } else {
+                String::new()
+            },
+            seed: if head { self.seed } else { 0 },
+            terrain: self.terrain.clone().filter(|_| head),
+            environment: if !head {
+                Environment::default()
+            } else if without_wetness {
                 Environment {
                     wetness: None,
                     ..self.environment.clone()
@@ -3793,30 +3875,79 @@ impl World {
             } else {
                 self.environment.clone()
             },
-            view: self.view.clone(),
-            prefabs: self.prefabs.to_vec(),
-            next_entity_id: Some(self.next_entity_id),
-            derived_children: derived,
+            view: if head {
+                self.view.clone()
+            } else {
+                View::default()
+            },
+            prefabs: if prefabs {
+                self.prefabs.to_vec()
+            } else {
+                Vec::new()
+            },
+            // Written beside the prefabs too: it is the line that ends them in the text.
+            next_entity_id: Some(self.next_entity_id).filter(|_| head || prefabs),
+            derived_children: derived && head,
             entities,
-            vars: self.vars.clone(),
-            objectives: self.objectives.clone(),
-            triggers: self.triggers.to_vec(),
-            scripts: self.scripts.to_vec(),
-            timers: self.timers.clone(),
-            materials: self.materials.clone(),
-            surfaces: self.surfaces.clone(),
-            soils: self.soils.clone(),
-            soil: self.soil.clone(),
-            deformation: self.deformation.clone(),
-            runoff: self.runoff.clone(),
-            sheets: self.sheets.clone(),
-            sides: self.sides.clone(),
-            sound: self.sound.clone(),
-            network: self.network.clone(),
-            audio_environment: self.audio_environment.clone(),
+            vars: if tail {
+                self.vars.clone()
+            } else {
+                BTreeMap::new()
+            },
+            objectives: if tail {
+                self.objectives.clone()
+            } else {
+                Vec::new()
+            },
+            triggers: if tail {
+                self.triggers.to_vec()
+            } else {
+                Vec::new()
+            },
+            scripts: if tail {
+                self.scripts.to_vec()
+            } else {
+                Vec::new()
+            },
+            timers: if tail {
+                self.timers.clone()
+            } else {
+                Vec::new()
+            },
+            materials: if tail {
+                self.materials.clone()
+            } else {
+                BTreeMap::new()
+            },
+            surfaces: if tail {
+                self.surfaces.clone()
+            } else {
+                BTreeMap::new()
+            },
+            soils: if tail {
+                self.soils.clone()
+            } else {
+                BTreeMap::new()
+            },
+            soil: self.soil.clone().filter(|_| tail),
+            deformation: self.deformation.clone().filter(|_| tail),
+            runoff: self.runoff.clone().filter(|_| tail),
+            sheets: if tail {
+                self.sheets.clone()
+            } else {
+                BTreeMap::new()
+            },
+            sides: if tail {
+                self.sides.clone()
+            } else {
+                Sides::default()
+            },
+            sound: self.sound.clone().filter(|_| tail),
+            network: self.network.clone().filter(|_| tail),
+            audio_environment: self.audio_environment.clone().filter(|_| tail),
             // An entry with nothing in it is not written, as one with lists left empty.
-            audio: self.audio.clone().filter(|a| !a.is_empty()),
-            physics: self.physics.clone(),
+            audio: self.audio.clone().filter(|a| tail && !a.is_empty()),
+            physics: self.physics.clone().filter(|_| tail),
         };
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),

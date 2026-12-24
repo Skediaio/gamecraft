@@ -431,3 +431,53 @@ fn the_text_of_the_static_hash_leaves_the_wetness_of_the_ground_out() {
             .contains("\"wetness\": 0.1")
     );
 }
+
+/// What is not an entity is written for what changed of it. A variable writes what comes
+/// after the entities and none of the prefabs; the name of the world, and an entity added
+/// (the next id is written before the entities), write what comes before the entities
+/// without the prefabs. Each of them wrote all of it, the prefabs of every pack with every
+/// variable set. (A change to a prefab cannot be listed, and makes the text again.)
+#[test]
+fn what_is_not_an_entity_is_written_for_what_changed_of_it() {
+    let mut before = mixed();
+    for i in 0..60 {
+        let mut prefab = house();
+        prefab.id = format!("house-{i}");
+        before.put_prefab(prefab).unwrap();
+    }
+    let prefabs = serde_json::to_string_pretty(&before.prefabs.to_vec())
+        .unwrap()
+        .len();
+    assert!(prefabs > 20_000, "{prefabs} bytes of prefabs");
+    let mut text = before.text().unwrap();
+    let step = |text: &mut Text, before: &World, after: &World, what: &str| {
+        let changes = after.changes_since(before).unwrap();
+        let was = crate::text_bytes_written();
+        text.update(before, after, &changes, &as_is).unwrap();
+        let written = crate::text_bytes_written() - was;
+        assert_eq!(
+            text.as_str(),
+            after.to_json_unchecked().unwrap(),
+            "{what}: not the document's text"
+        );
+        assert_eq!(text.len(), text.as_str().len(), "{what}: the length");
+        written as usize
+    };
+
+    let mut after = before.clone();
+    after.vars.insert("alarm".into(), VarValue::Bool(true));
+    let written = step(&mut text, &before, &after, "a variable");
+    assert!(written < 1_000, "a variable wrote {written} bytes");
+    let before = after;
+
+    let mut after = before.clone();
+    after.name = "another town".into();
+    let written = step(&mut text, &before, &after, "the name");
+    assert!(written < 1_000, "the name wrote {written} bytes");
+    let before = after;
+
+    let mut after = before.clone();
+    after.add_entity(plain("late", [9.0, 0.0, 9.0])).unwrap();
+    let written = step(&mut text, &before, &after, "an entity added");
+    assert!(written < 2_000, "an entity added wrote {written} bytes");
+}
