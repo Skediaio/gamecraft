@@ -201,6 +201,9 @@ pub(crate) struct Moment<'a> {
     /// What a line meets wherever it runs, each with its box now
     /// ([`SpatialIndex::standing_everywhere`]): made at the first line.
     everywhere: OnceCell<Vec<(EntityId, Reach)>>,
+    /// What the light leaves of a view range and how far the air lets one see
+    /// ([`light_factor`], [`visibility_m`]): worked out at the first look.
+    air: OnceCell<(f64, f64)>,
     /// What the lines of the ticks before stopped at.
     stopped: &'a RefCell<Stopped>,
 }
@@ -210,6 +213,7 @@ impl<'a> Moment<'a> {
     pub(crate) fn new(stopped: &'a RefCell<Stopped>) -> Moment<'a> {
         Moment {
             everywhere: OnceCell::new(),
+            air: OnceCell::new(),
             stopped,
         }
     }
@@ -286,6 +290,19 @@ fn revealed(s: &Sight, b: &Entity) -> bool {
 }
 
 impl Sight<'_> {
+    /// What the light leaves of a view range, and how far the air lets one see, metres.
+    fn air(&self) -> (f64, f64) {
+        let around = &self.world.environment;
+        let ask = || (light_factor(around), visibility_m(around));
+        self.moment.map_or_else(ask, |m| *m.air.get_or_init(ask))
+    }
+
+    /// [`effective_range_m`] here and now.
+    pub(crate) fn effective_range_m(&self, view_range_m: f64) -> f64 {
+        let (light, visibility_m) = self.air();
+        (view_range_m * light).min(visibility_m)
+    }
+
     /// The eyes of `a` and the eyes and chest of `b`; `None` when either is not a character.
     fn points(&self, a: &Entity, b: &Entity) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
         let (Some((eye, _)), Some((their_eye, chest))) =
@@ -385,64 +402,99 @@ pub(crate) fn sees(s: &Sight, a: &Entity, b: &Entity) -> bool {
     sight_of(s, a, b).is_some()
 }
 
-/// Whether `a` sees `b`, and with how much visibility: `Some(visibility)` where it does, the
-/// share the leaves leave of the line it is seen by (the eye line, else the chest line: the
-/// first clear one that reaches, 1 with no leaf in the way), `None` where it does not. The
-/// same test as [`sees`], once: what a behaviour's knowledge ([`crate::ai`]) rises by.
+/// Whether `a` sees `b`, and with how much visibility ([`Looker::sight_of`]).
 pub(crate) fn sight_of(s: &Sight, a: &Entity, b: &Entity) -> Option<f64> {
-    if a.id == b.id {
-        return None;
-    }
-    count(SightWork {
-        asked: 1,
-        ..SightWork::default()
-    });
-    let (eye, their_eye, chest) = s.points(a, b)?;
-    let (view, fov) = a
-        .behaviour()
-        .map_or((DEFAULT_VIEW_RANGE_M, DEFAULT_FOV_DEG), |bh| {
-            (bh.view_range_m, bh.fov_deg)
+    Looker::of(s, a)?.sight_of(s, b)
+}
+
+/// One that looks: what is the same whomever it looks at.
+pub(crate) struct Looker<'a> {
+    who: &'a Entity,
+    eye: [f64; 3],
+    /// Its effective range ([`effective_range_m`]), and how far the air lets one see.
+    range: f64,
+    visibility_m: f64,
+    /// Where its head looks on the ground plane (x, z), and the cosine of half its field of
+    /// view; `None` for one that sees all around.
+    cone: Option<([f64; 2], f64)>,
+}
+
+impl<'a> Looker<'a> {
+    /// The character `a` as it looks now; `None` when it is not a character.
+    pub(crate) fn of(s: &Sight, a: &'a Entity) -> Option<Looker<'a>> {
+        let (eye, _) = eye_and_chest(s, a)?;
+        let (view, fov) = a
+            .behaviour()
+            .map_or((DEFAULT_VIEW_RANGE_M, DEFAULT_FOV_DEG), |bh| {
+                (bh.view_range_m, bh.fov_deg)
+            });
+        let cone = (fov < 360.0).then(|| {
+            let f = yaw_forward(look_yaw_deg(a.rotation_y_deg, &posture(s, a.id)));
+            ([f.x, f.z], (fov / 2.0).to_radians().pcos())
         });
-    let env = &s.world.environment;
-    let range = effective_range_m(env, view);
-    let (dx, dy, dz) = (
-        their_eye[0] - eye[0],
-        their_eye[1] - eye[1],
-        their_eye[2] - eye[2],
-    );
-    let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-    let by_flash =
-        distance.is_finite() && distance <= REVEAL_RANGE_M.min(visibility_m(env)) && revealed(s, b);
-    let walk = b.character().map_or(0.0, |c| c.walk_speed_mps);
-    let seen_range = range * motion_factor(speed(s, b.id), walk);
-    if !(distance.is_finite() && (distance <= seen_range || by_flash)) {
-        return None;
+        Some(Looker {
+            who: a,
+            eye,
+            range: s.effective_range_m(view),
+            visibility_m: s.air().1,
+            cone,
+        })
     }
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    if horizontal > MIN_FACING_DISTANCE_M && fov < 360.0 {
-        let f = yaw_forward(look_yaw_deg(a.rotation_y_deg, &posture(s, a.id)));
-        let cos = (f.x * dx + f.z * dz) / horizontal;
-        let half = (fov / 2.0).to_radians().pcos();
-        if cos < half {
+
+    /// Whether it sees `b`, and with how much visibility: `Some(visibility)` where it does, the
+    /// share the leaves leave of the line it is seen by (the eye line, else the chest line: the
+    /// first clear one that reaches, 1 with no leaf in the way), `None` where it does not. The
+    /// same test as [`sees`], once: what a behaviour's knowledge ([`crate::ai`]) rises by.
+    pub(crate) fn sight_of(&self, s: &Sight, b: &Entity) -> Option<f64> {
+        let (a, eye) = (self.who, self.eye);
+        if a.id == b.id {
             return None;
         }
-    }
-    [(their_eye, false), (chest, true)]
-        .into_iter()
-        .find_map(|(to, low)| {
-            if !s.clear(a, b, eye, to, low) {
+        count(SightWork {
+            asked: 1,
+            ..SightWork::default()
+        });
+        let (their_eye, chest) = eye_and_chest(s, b)?;
+        let (dx, dy, dz) = (
+            their_eye[0] - eye[0],
+            their_eye[1] - eye[1],
+            their_eye[2] - eye[2],
+        );
+        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+        let by_flash = distance.is_finite()
+            && distance <= REVEAL_RANGE_M.min(self.visibility_m)
+            && revealed(s, b);
+        let walk = b.character().map_or(0.0, |c| c.walk_speed_mps);
+        let seen_range = self.range * motion_factor(speed(s, b.id), walk);
+        if !(distance.is_finite() && (distance <= seen_range || by_flash)) {
+            return None;
+        }
+        let horizontal = (dx * dx + dz * dz).sqrt();
+        if horizontal > MIN_FACING_DISTANCE_M
+            && let Some(([fx, fz], half)) = self.cone
+        {
+            let cos = (fx * dx + fz * dz) / horizontal;
+            if cos < half {
                 return None;
             }
-            // A shot shows through the leaves and the murk alike, as long as the water leaves
-            // something of the line.
-            let (visibility, water) = along(s, eye, to);
-            (if by_flash {
-                water > 0.0
-            } else {
-                distance <= seen_range * visibility
+        }
+        [(their_eye, false), (chest, true)]
+            .into_iter()
+            .find_map(|(to, low)| {
+                if !s.clear(a, b, eye, to, low) {
+                    return None;
+                }
+                // A shot shows through the leaves and the murk alike, as long as the water
+                // leaves something of the line.
+                let (visibility, water) = along(s, eye, to);
+                (if by_flash {
+                    water > 0.0
+                } else {
+                    distance <= seen_range * visibility
+                })
+                .then_some(visibility)
             })
-            .then_some(visibility)
-        })
+    }
 }
 
 /// What the plants and the water leave on the best of the two lines from `a`'s eyes to `b`

@@ -129,7 +129,7 @@ use crate::combat::cone_offset;
 use crate::cover::{self, CoverAsk, Threat};
 use crate::index::SpatialIndex;
 use crate::patrol;
-use crate::perception::{self, effective_range_m, sees, sight_of};
+use crate::perception::{self, Looker, sees};
 use crate::solid::Solids;
 use crate::steer::Steer;
 use crate::teams::{self, Overwatch, TeamMind, TeamView};
@@ -1005,6 +1005,10 @@ impl Mind<'_> {
         let Some(mine) = team_of(self.me) else {
             return Vec::new();
         };
+        let sight = self.sight();
+        let Some(looker) = Looker::of(&sight, self.me) else {
+            return Vec::new();
+        };
         // The characters, few and known: not every entity of the world.
         self.characters
             .iter()
@@ -1016,7 +1020,9 @@ impl Mind<'_> {
                 if !enemy_of(self.world, mine, other) {
                     return None;
                 }
-                sight_of(&self.sight(), self.me, other).map(|visibility| (other, visibility))
+                looker
+                    .sight_of(&sight, other)
+                    .map(|visibility| (other, visibility))
             })
             .collect()
     }
@@ -1042,7 +1048,7 @@ impl Mind<'_> {
     /// time of 0), and by a tick's share of `calm_s` out of sight.
     fn learn(&self, ai: &mut Ai, seen: &[(&Entity, f64)], time_factor: f64) {
         let b = self.behaviour;
-        let range = effective_range_m(&self.world.environment, b.view_range_m);
+        let range = self.sight().effective_range_m(b.view_range_m);
         let spot_s = b.spot_time_s * time_factor;
         for k in ai.knowledge.values_mut() {
             k.seen = false;
@@ -1618,7 +1624,7 @@ impl Mind<'_> {
         ai::peek_s(
             self.behaviour,
             knowledge,
-            effective_range_m(&self.world.environment, self.behaviour.view_range_m),
+            self.sight().effective_range_m(self.behaviour.view_range_m),
             horizontal(peek, first.point),
             horizontal(self.me.position, peek),
             self.me.character().map_or(0.0, |c| c.walk_speed_mps),
