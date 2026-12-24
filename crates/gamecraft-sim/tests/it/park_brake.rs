@@ -164,6 +164,9 @@ fn seat(id: &str, role: &str, position: [f64; 3], exit: [f64; 3]) -> Seat {
         posture: SeatPosture::Sit,
         cushion: None,
         feet: None,
+        clip: None,
+        hands: None,
+        steering_wheel: None,
         mount: None,
         controls: Vec::new(),
     }
