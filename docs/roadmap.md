@@ -38,6 +38,9 @@ milestone below has a *Done when*. The order:
    Since 2026-12-23 the models of bodies follow them too (a vehicle whose body is a file, with
    its wheels, its mount and what is mounted on it): a driving frame builds nothing
    (`decisions.md`, 2026-12-23; `crates/gamecraft-render/tests/moving_models_bench.rs`).
+   Since 2026-12-24 what moves is written where it is in its item's list, and a frame no
+   longer walks the world for its vehicles (`decisions.md`, 2026-12-24); open: a character
+   that moves still gives its lists whole.
    Its machines never rested, so every frame gave nine instance lists again and drew every
    shadow map again; since 2026-12-22 a vehicle that rests may sleep and an actuator that
    holds wakes nothing. Idle, a tick wrote 11 poses, cast 16 wheels and told 2.8 actuators;
@@ -964,6 +967,21 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    world command on the running world 155 ms to 49 ms, a start with 60 trigger commands 9.9 s
    to 3.5 s. A menu's text is found key by key, without the table of its language. Open: what
    a world command on a large running world costs beside its copies (49 ms there).
+   **A take-over costs what the command changed** (done 2026-12-24, `decisions.md`): the
+   49 ms were the simulation's take-over, measured apart: the static hash's text put
+   together and read whole, every collision triangle compared in the spatial index, and
+   four walks over the entities. The static hash is taken when it is asked for (its value
+   is the same to the bit), its text is kept in parts and written for what changed, the
+   index asks whether the measured pieces are the same pieces, and the walks look at the
+   entities that differ. Equal to the whole take-over over a run of every kind of command
+   (`take_over.rs`). Counted (`entity_walks`, `text_bytes_written`, `static_bytes_hashed`):
+   a variable set, a trigger switched and an entity moved walk no entity and read no text
+   for the hash, where each walked four times and read all of it. In a release build on the
+   town: a take-over of one variable set 37.6 ms to 0.75 ms, a start with 60 trigger
+   commands 2.7 s to 0.41 s. A window reads the prefabs for their assets when a prefab or a
+   sheet changed, not with every frame. Open: the hash itself, when asked (a journal that
+   hashes every entry asks with every command); instances with children; the session's
+   look for the characters told to walk.
    **A tick with bodies that move does not walk the bodies** (done 2026-12-22,
    `decisions.md`): the town itself has no body that moves, and there a tick was cheap
    already; with four cars in it every tick went through the body of every house three

@@ -91,8 +91,7 @@ impl LateFiles {
         };
         let look = self.looks.look(world);
         look.visit(&mut name);
-        // A prefab that came or changed is a look over the whole world.
-        if look.whole {
+        if look.prefabs {
             visit_prefabs(world, &mut name);
         }
         (wanted != Wanted::default()).then(|| (self.order.ask(), wanted))

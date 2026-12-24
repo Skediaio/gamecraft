@@ -93,10 +93,12 @@ fn shadow_draws(passes: &[(&'static str, u32)]) -> u32 {
         .map_or(0, |(_, n)| *n)
 }
 
-/// What one frame took: the instance lists given at its sync and its shadow draws.
+/// What one frame took: the instance lists given whole and the instances written in their
+/// place at its sync and its frame, and its shadow draws.
 #[derive(Clone, Copy, Debug)]
 struct Frame {
     lists: u64,
+    writes: u64,
     shadow: u32,
 }
 
@@ -111,13 +113,14 @@ fn tick_and_draw(
     camera: &Camera,
 ) -> Frame {
     sim.step(1);
-    let lists = r.instance_lists();
+    let (lists, writes) = (r.instance_lists(), r.instance_writes());
     assert_eq!(r.sync(sim.world(), None), Vec::<String>::new());
     let mut encoder = device.create_command_encoder(&Default::default());
     r.draw(camera, 0.0, view, &mut encoder).unwrap();
     queue.submit([encoder.finish()]);
     Frame {
         lists: r.instance_lists() - lists,
+        writes: r.instance_writes() - writes,
         shadow: shadow_draws(&r.frame_pass_draws()),
     }
 }
@@ -144,15 +147,16 @@ fn machines_at_rest_give_the_renderer_no_instance_lists_and_build_nothing() {
     assert_eq!(r.sync(sim.world(), None), Vec::<String>::new());
 
     // Before they sleep: the machines settle on their wheels and tracks, their poses change,
-    // and the renderer is given their lists again at every frame. This shows the counters see
-    // a machine that moves.
+    // and the renderer is given them again at every frame: written where they are in their
+    // lists, or a list whole when one left its ground cell (since 2026-12-24). This shows the
+    // counters see a machine that moves.
     let before: Vec<Frame> = (0..FRAMES)
         .map(|_| tick_and_draw(&mut sim, &mut r, &device, &queue, &view, &camera))
         .collect();
     println!("BEFORE per frame: {before:?}");
     assert!(
-        before.iter().all(|f| f.lists > 0),
-        "machines that move give their lists at every frame: {before:?}"
+        before.iter().all(|f| f.lists + f.writes > 0),
+        "machines that move are given to the renderer at every frame: {before:?}"
     );
     let shadows_moving = before.iter().map(|f| f.shadow).max().unwrap_or(0);
     assert!(shadows_moving > 0, "and cast shadows: {before:?}");
@@ -190,8 +194,9 @@ fn machines_at_rest_give_the_renderer_no_instance_lists_and_build_nothing() {
     println!("ASLEEP per frame: {rest:?}");
     for (i, f) in rest.iter().enumerate() {
         assert_eq!(
-            f.lists, 0,
-            "frame {i} of the rest is given no list: {rest:?}"
+            (f.lists, f.writes),
+            (0, 0),
+            "frame {i} of the rest is given no list and no instance: {rest:?}"
         );
         assert!(
             f.shadow <= shadows_moving,
@@ -219,7 +224,7 @@ fn machines_at_rest_give_the_renderer_no_instance_lists_and_build_nothing() {
         .collect();
     println!("AWAKE per frame: {awake:?}");
     assert!(
-        awake.iter().any(|f| f.lists > 0),
-        "a machine that moves is given lists again: {awake:?}"
+        awake.iter().any(|f| f.lists + f.writes > 0),
+        "a machine that moves is given to the renderer again: {awake:?}"
     );
 }

@@ -17,8 +17,8 @@ use crate::controls::{self, ActionMap, Binding, Input, InputKind, Listed, Owner,
 use crate::session::Session;
 use gamecraft_project::locale::Translate;
 use gamecraft_project::menu::{
-    ActionRow, AxisNames, Catalog, Kind, MixRow, Notice, Outcome, ProfileRow, SaveRow, TabTo,
-    Target, Values,
+    ActionRow, AxisNames, Catalog, Kind, MenuCommand, MixRow, Notice, Outcome, ProfileRow, SaveRow,
+    TabTo, Target, Values,
 };
 use gamecraft_world::{CameraLook, Condition, WorldCamera};
 use serde_json::{Value, json};
@@ -50,8 +50,9 @@ pub(crate) struct OpenMenu {
     pub(crate) scroll: u32,
     /// Quit was asked and not yet taken ([`Session::take_quit`]).
     pub(crate) quit: bool,
-    /// Restart was asked and not yet taken ([`Session::take_restart`]).
-    pub(crate) restart: bool,
+    /// Restart was asked and not yet taken ([`Session::take_restart`]), with the commands to
+    /// run on the new world.
+    pub(crate) restart: Option<Vec<MenuCommand>>,
     /// What was set or typed into the text fields of the screen shown, by item id
     /// ([`Session::menu_type`]; 2026-12-20): the session's, never the world's, the state hash
     /// or the journal, and gone when the menu closes or shows another screen.
@@ -206,6 +207,15 @@ impl Session {
             .iter()
             .position(|s| s.id == open.screen)?;
         Some((menu, at))
+    }
+
+    /// Whether the menu `id` is open, or among those the open one was opened from (where
+    /// `back` returns).
+    pub fn menu_open_or_behind(&self, id: &str) -> bool {
+        self.ui
+            .menu
+            .as_ref()
+            .is_some_and(|open| open.id == id || self.ui.menu_stack.iter().any(|(m, _)| m == id))
     }
 
     /// Whether the open screen is one of its menu's tabs.
@@ -443,19 +453,18 @@ impl Session {
 
     /// Asks the game to play again from the document (`ui.act` with `restart`): a window
     /// restarts the simulation at its next frame, as its own restart does; a host that no
-    /// window draws restarts it at once ([`Self::take_restart`]).
-    pub fn menu_ask_restart(&mut self) {
+    /// window draws restarts it at once ([`Self::take_restart`]). The commands of `then` are
+    /// for the new world, before anything of it is shown.
+    pub fn menu_ask_restart(&mut self, then: Vec<MenuCommand>) {
         if let Some(menu) = self.ui.menu.as_mut() {
-            menu.restart = true;
+            menu.restart = Some(then);
         }
     }
 
-    /// Takes the request to restart the game (`ui.act` with `restart`): `true` once for each.
-    pub fn take_restart(&mut self) -> bool {
-        self.ui
-            .menu
-            .as_mut()
-            .is_some_and(|m| std::mem::take(&mut m.restart))
+    /// Takes the request to restart the game (`ui.act` with `restart`), once for each: the
+    /// commands to run on the new world, in their order.
+    pub fn take_restart(&mut self) -> Option<Vec<MenuCommand>> {
+        self.ui.menu.as_mut()?.restart.take()
     }
 
     /// The text fields of the open menu's screen: each item's id with the most characters it
@@ -700,7 +709,7 @@ impl Session {
             refusal,
             scroll,
             quit: self.ui.menu.as_ref().is_some_and(|m| m.quit),
-            restart: self.ui.menu.as_ref().is_some_and(|m| m.restart),
+            restart: self.ui.menu.as_ref().is_some_and(|m| m.restart.is_some()),
             vars: self
                 .current_world()
                 .vars

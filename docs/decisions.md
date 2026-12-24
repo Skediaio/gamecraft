@@ -8,6 +8,76 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: A moved instance costs one instance
+
+*The models of bodies follow them* (2026-12-23, below) left a driving frame without a build but
+gave the renderer 26 instance lists whole at every frame, each a scene change to it (every
+item's bounds made again, every shadow cache dropped), and its pose took 10 ms. Split first,
+on the bench of a town of 13,900 entities (`PoseTimings`, `WorldRenderer::last_pose_timings`):
+**9.9 of the 10 ms were the wheels' part, the same for one vehicle and for ten**: a frame
+walked the world twice to find its vehicles. Of the lists, 14 a frame came from the sync (the
+car's and its rack's rows, an item each level and part, its glow, its driver) and 12 from the
+frame (the wheels', the hubs' and the mount's nodes, the decal). None of it is the bench's
+software driver: that draws, after these.
+
+- **What follows the simulation is written where it is** (`renderer/move_models.rs`,
+  `place_list`): the models of bodies and what is mounted on them, the stand-ins, the wheels'
+  and the mounts' nodes, the wheel cylinders, the shapes and the loads of bodies, the glows
+  and the decals. The renderer keeps an item's instances sorted by ground cell (8 m) and
+  draws them in clusters of a cell, and an instance written in its place stays in its
+  cluster. So a list whose moved instances all stay in their cells is written instance by
+  instance, which costs the bounds of that one item and the shadow maps its shadow reaches;
+  a list in which one left its cell is given whole, as a build gives it. Either way the
+  renderer holds what a whole build would give it: the picture is a whole build's to the
+  pixel (`tests/body_models.rs`, the cases `centred` and `nudged`).
+- **The models of bodies are in items of their own** (`ModelKey::follows`): a crate that is
+  pushed is written among the crates that are bodies, not in the list of the thousand crates
+  of the same model that stand still, whose list, bounds and shadow caches stay.
+- **A frame walks the world for nothing**: the ids of the vehicles are kept level by every
+  sync from the entities that changed, as the lights are (`update_vehicles`).
+- **Counts** (`WorldRenderer::instance_writes`, `instance_lists`, `entity_walks`). One
+  vehicle and ten, each moving within its ground cell for 30 frames: no list given whole, 24
+  instances written a frame a vehicle, 240 for ten; neither the sync nor the frame walks the
+  world. On the bench, one vehicle driving 15 m/s: lists given 25.9 a frame before and 2.9
+  after, walks of the world by a frame 2 (read in the code) and 0 (counted), the pose 11 ms and 1.5 to 2.6 ms (shared
+  machine); ten vehicles: 25.9 and 5.1 lists, the pose 10 ms and 4.7 to 7.8 ms, now in
+  proportion to what moves.
+- **Open.** (1) *A character that moves gives its group's lists whole*, as before this, and a
+  driver moves with his vehicle: one or two lists at every frame of the bench are his, so a
+  frame with a driver in it is still a scene change to the renderer. The same holds for
+  every walking character; it wants the same rule (the matrix in place, the palette in
+  place already). (2) *A list is given whole when an instance leaves its ground cell*: a
+  wheel at 15 m/s crosses one twice a second, and with ten vehicles 47 frames of 60 give a
+  list. VisionCraft's `move_instances` (branch `perf/move-instances`, tested there: the item
+  sorted and clustered again, the scene told of a move only) makes that the cost of a move
+  too; `place_list` calls it in place of the whole list once the engine is on that
+  revision. (3) The wheels' part is 0.3 to 0.5 ms a vehicle on the bench's machine: names
+  compared and lists made per wheel at every frame.
+
+### 2026-12-23: The settings of the view, the mouse and the picture are the player's, by `ui.setting` and a menu; a host says what it cannot change
+
+Asked for by a game on the engine: a settings menu needs more than language, text and sound.
+
+- **One table of settings** (`gamecraft_project::player`): name, values, step, default and words.
+  The command, the settings file, a menu's `choice` and `slider` and the window all read it, so a
+  setting cannot be in a menu and not in the command.
+- **None can reach the simulation.** They are outside the world, the hash and the journal. The
+  sensitivity changes the mouse's way before the input record is made, never the record: a replay
+  on another player's machine plays the same.
+- **Three sources, in order**: the command line or the page's address (this run, never kept),
+  what the player chose (kept), what the host or the world has.
+- **Who decides says so.** A world with a view or a lens of its own, a browser with its own
+  window: the setting is left out of the menu, or dim with the reason under it where the menu
+  asks for that, and the command refuses it with the same words. Chosen over a control that
+  moves and does nothing.
+- **`plants` is in the table and fixed in the window**: the renderer has one detail for
+  everything. It becomes a control when VisionCraft draws plants at their own.
+- **A key has the name on it, by language**, in menus only; JSON keeps the raw names beside it,
+  because a controls file is written with those.
+
+Why: rules 1 and 4 (a command and `ui.state` for each), rule 3 (the input record is the whole of
+what a player did), rule 13 (the renderer's settings stay behind its adapter).
+
 ### 2026-12-23: The hands on a weapon are sockets of its file, and a reload is a clip of the body that says when the hand holds what
 
 - **The palm is a socket's frame.** `socket_grip_r` and `socket_handguard` already gave a place
@@ -73,8 +143,8 @@ none after.
   (`tests/body_models.rs`): near with shadows, with the wheels turned and the mount trained
   on a slope, from the driver's seat in the first person, far past the cells' far levels, and
   with cells streamed.
-- **Open.** A row's list is given whole when one of its instances moves, as a build gives
-  it, so the renderer makes the item's bounds again and drops its shadow caches for that
+- **Open** (*closed 2026-12-24 but for what the entry of that day leaves open, above*). A
+  row's list is given whole when one of its instances moves, as a build gives it, so the renderer makes the item's bounds again and drops its shadow caches for that
   frame; an instance set in its place would keep the caches of the cascades it is not in
   (the wheels' nodes give their lists whole in the same frame already). A body that shares
   its model's item with thousands that stand still gives that whole list again: an item of
@@ -357,30 +427,6 @@ neighbours. The pictures showed it; the numbers said where.
   again and told the height range of the ground without its moved soil (0 to 0 m in the
   `soil-dig-dump` scene of `gamecraft-wasmcheck`, which lies between -1 and 1.056 m). The
   ground itself was right there; one pinned answer was made again.
-
-### 2026-12-23: The settings of the view, the mouse and the picture are the player's, by `ui.setting` and a menu; a host says what it cannot change
-
-Asked for by a game on the engine: a settings menu needs more than language, text and sound.
-
-- **One table of settings** (`gamecraft_project::player`): name, values, step, default and words.
-  The command, the settings file, a menu's `choice` and `slider` and the window all read it, so a
-  setting cannot be in a menu and not in the command.
-- **None can reach the simulation.** They are outside the world, the hash and the journal. The
-  sensitivity changes the mouse's way before the input record is made, never the record: a replay
-  on another player's machine plays the same.
-- **Three sources, in order**: the command line or the page's address (this run, never kept),
-  what the player chose (kept), what the host or the world has.
-- **Who decides says so.** A world with a view or a lens of its own, a browser with its own
-  window: the setting is left out of the menu, or dim with the reason under it where the menu
-  asks for that, and the command refuses it with the same words. Chosen over a control that
-  moves and does nothing.
-- **`plants` is in the table and fixed in the window**: the renderer has one detail for
-  everything. It becomes a control when VisionCraft draws plants at their own.
-- **A key has the name on it, by language**, in menus only; JSON keeps the raw names beside it,
-  because a controls file is written with those.
-
-Why: rules 1 and 4 (a command and `ui.state` for each), rule 3 (the input record is the whole of
-what a player did), rule 13 (the renderer's settings stay behind its adapter).
 
 ### 2026-12-22: Menus answer every press, and their look is a style file of the menus folder
 
@@ -13557,6 +13603,79 @@ Why: rule 18 (the work is counted), rule 2 (derived data, handed over and thrown
 will, never in the text), rule 3 (no hash moves), rule 16 (a mechanism of the engine, found by
 a game).
 
+### 2026-12-24: A take-over costs what the command changed: no walk, no text read for the hash
+
+- **A World command on a large running world still cost the world.** The take-over was
+  already kept to the entities a change touched (`Sim::takeover_reads`), yet a variable set
+  on a town of 13 900 entities took 26 to 49 ms, and the start of a run whose trigger sends
+  60 commands froze for seconds. Measured apart before anything was changed (a probe of the
+  take-over's sections, in a release build): of 32 ms, 20 ms was the static hash (its whole
+  text put together again and read for the hash), 6.3 ms a comparison of every collision
+  triangle of the packs, 1.6 ms a walk for the convex parts, 1.4 ms two walks for the bodies
+  that ask for contact events, 1.3 ms a walk for the runoff's sources and 1.2 ms the check
+  of the change, most of it the prefabs. Everything else together was under 0.3 ms.
+- **The static hash is taken when it is asked for.** It is FNV-1a over the whole text, one
+  byte after the other, and the text's length comes first, so no change can be brought into
+  it: it is read whole or not at all. A take-over now marks it stale and
+  `Sim::state_hash` takes it once (`Still::hash`). Sixty commands between two hashes read
+  the text once. The value is the one it was, to the bit: the text and the assets it is
+  taken of are kept as they were when the world was taken over.
+- **The text is kept in its pieces** (`gamecraft_world::Text`): what comes before the
+  entities (the prefabs apart), a piece an entity, what comes after. The pieces are in runs of 64 a copy shares,
+  so a copy of a simulation costs a reference count a run and a change copies one run; the
+  text in one string is put together only for who asks (`Text::as_str`; the hash reads the
+  pieces in order, `Text::for_each_chunk`). What comes after the entities (variables,
+  triggers, materials) is written with every update; what comes before them (the terrain,
+  the environment, the prefabs) only when any of it may differ, asked so that it cannot say
+  "the same" wrongly: the world with its entities, what the host measured and every field
+  known to be written after the entities taken from the world before must be that world
+  (`World::same_head`). A field added later counts as written before the entities until it
+  is listed.
+- **Which entities read which asset for the hash** (`still.rs`, `Assets`) is one piece the
+  copies of a simulation share; an entity without a model leaves it alone.
+- **The spatial index asks whether the measured pieces are the same pieces**
+  (`Measured::same`) where it compared the maps behind them value by value: 36 MB of
+  triangles with every take-over, which the counter of 2026-12-23 could not see (it counts
+  the comparisons of the pieces, and this one went around them).
+- **The walks are gone from a listed take-over.** The convex parts are looked for among the
+  entities that differ from the world of the take-over before (the change's, and what the
+  ticks changed, made or took away since); so are the runoff's sources; the bodies that ask
+  for contact events are looked for only while something is remembered to touch (there is
+  nothing to forget otherwise). The check of a change does not read the prefabs again when
+  they are the list the world before had.
+- **A window reads the prefabs for their assets when a prefab or a sheet changed**
+  (`Host::wanted_assets`), not with every frame: with both as at the last hand-over every
+  asset they name was looked at then.
+- **Equal to the whole take-over, to the bit** (`take_over.rs`,
+  `a_run_of_commands_of_every_kind_is_taken_over_as_the_whole_one`): a variable, a trigger
+  added, switched and removed, an entity added, moved, set and removed, a model that
+  collides as its triangles, the triangles handed over again, a prefab changed, the terrain
+  edited and an earlier world taken over again, each taken over as the change it is by one
+  simulation and whole by another, the same state and hash after each and after the ticks
+  that follow; and the same run with the hash asked for at its end only.
+- **Counted** (`gamecraft_world::entity_walks`, `text_bytes_written`,
+  `gamecraft_sim::static_bytes_hashed`; `a_command_on_a_large_world_walks_no_entity_and_hashes_no_text`):
+  on a world of 4 001 entities a variable set, a trigger switched and an entity moved
+  walked the entities four times each, wrote 1.86 MB of text and read 1.86 MB for the hash;
+  each now walks none, reads none and writes under 4 kB, and the hash asked for afterwards
+  reads the text once. On the town of 13 900 entities, in a release build on a busy
+  machine: a take-over of one variable set 37.6 ms to 0.75 ms, of one entity moved 37.7 ms
+  to 1.3 ms; a start whose trigger sends 60 commands 2.7 s to 0.41 s; with 200 models that
+  collide as their triangles a take-over 113 ms to 1.2 ms (the hash, when asked, 85 ms).
+- **Open.** The hash still reads the whole text and the triangles of every model that
+  collides as its triangles when it is asked for: a journal that hashes after every entry
+  (the default; a window hashes at checkpoints) pays it with every command, 6.5 MB on the
+  town. A changed entity that is an instance with children from its prefab still walks the
+  entities for them (`Text::update`). A world in which a body asks for contact events and
+  something touches is still walked twice for the askers. After a World command the
+  session looks through the entities once for the characters that are told to walk
+  (`walk::sync_walks`). A change to a prefab cannot be listed and is taken over whole. A
+  window still asks the catalogs (HUD, loading screens, menus, the inventory's layout and
+  the prefabs' icons) for their images with every frame.
+
+Why: rule 18 (the work is counted), rule 3 (no hash moves; the equivalence is the test),
+rule 6 (a running world takes the same commands, and a game master sends many).
+
 ### 2026-12-22: What a simulation derives from the world is shared by its copies
 
 - **Every copy of a simulation copied every list it derives.** A copy is made often: a peer
@@ -13719,3 +13838,26 @@ branch before the change), rule 16 (any wheel with a
 brake), rule 18 (a parked vehicle sleeps and costs nothing; it falls asleep after about 110 to
 140 ticks where the put-back let it after 62, and fifty machines of 28 t kept awake by their
 pedals step at 41 ticks a second for 47).
+
+### 2026-12-24: The start menu's command changes the running world, in a window too
+
+A window ran the command of a row of the start menu on the document and started the simulation
+after it; a host without a window started first. So in a window no rule heard the choice (the
+player of Spoilbank was not seated, the clock of Ridgeback Run never started, its race in the
+rain never left the start menu), the choice stayed in the document as a step to undo, and
+`restart` skipped the start menu.
+
+- **Chosen.** The window starts first and then runs the command, as the other hosts do: a command
+  that changes the world, on the start menu or on a menu opened from it. A refused one ends the
+  simulation again. Rows that load a world or a session keep their order.
+- **Play again.** A plain `restart` asks once more where the start menu opens by a condition: that
+  is "Quit to main menu". A menu's `restart` takes commands for the new world (`then`), run before
+  anything of it is shown, so "Play again" goes straight into play (`docs/menus.md`, *A start menu,
+  and Play again*). They are commands that change the world and no other.
+- **Ridgeback Run.** Its race in the rain is begun by a rule, and no rule runs while the menu makes
+  the game wait: the row says `move: true`, the one tick a button's move already has.
+- **Not chosen.** Raising `var` events for a change of the document at the start: rules would run
+  on what an editor wrote as well. Writing the difference down and keeping it: every example's
+  rules would need a second way to begin.
+
+Why: rule 2 (the document is the author's), rule 6 (a running world takes the same commands).

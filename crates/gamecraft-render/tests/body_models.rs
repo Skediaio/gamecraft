@@ -31,6 +31,7 @@ use gamecraft_project::streaming::{DEFAULT_BUDGET_BYTES, StreamingSettings};
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::{Component, EntityDraft, HeightField, Model, World, entity_walks};
 use moving::Yard;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -240,10 +241,11 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         );
     }
     println!(
-        "COUNT 300 frames of driving: scene builds {}, instance lists given per frame {:?} to \
-         {:?}, instances of models placed again per frame {:?} to {:?}, walks of the world per \
-         sync {:?} to {:?}",
+        "COUNT 300 frames of driving: scene builds {}, instance lists given {} in all, per \
+         frame {:?} to {:?}, instances of models placed again per frame {:?} to {:?}, walks of \
+         the world per sync {:?} to {:?}",
         r.rebuild_count() - before.0,
+        lists.iter().sum::<u64>(),
         lists.iter().min().unwrap(),
         lists.iter().max().unwrap(),
         moves.iter().min().unwrap(),
@@ -260,12 +262,19 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         Some(&0),
         "a sync in which only bodies moved does not walk the world"
     );
-    // What a frame gives the renderer is in proportion to what moved: the lists of the car's
-    // own rows, its wheels' and its mount's nodes, the crate's and the lids', never the town's.
+    // What a frame gives the renderer is in proportion to what moved. The car, its rack,
+    // its wheels and its mount are written where they are; a list is given whole only for
+    // one of them that left its ground cell, and for the driver, who moves with the car (a
+    // character's lists are given whole). Before, every frame gave 25 to 27.
     assert!(
-        lists.iter().all(|&n| n <= 40),
-        "the lists a frame gives are those of what moved: {:?}",
+        lists.iter().all(|&n| n <= 20),
+        "the lists a frame gives are those of what left its cell: {:?}",
         lists.iter().max()
+    );
+    assert!(
+        lists.iter().sum::<u64>() < 300 * 8,
+        "and few frames give them: {} lists in 300 frames",
+        lists.iter().sum::<u64>()
     );
 
     // A scene that really changes is still built: another model on the crate, and a body
@@ -287,6 +296,80 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         r.rebuild_count(),
         before.0 + 2,
         "an entity that goes builds"
+    );
+
+    // A moved instance costs one instance. One vehicle, then ten, each moving, turning,
+    // rolling its wheels and training its mount within the renderer's ground cell (8 m) it
+    // stands in the middle of: not one list is given whole, so every list that stands still
+    // keeps its bounds and its shadow caches; each instance that moved is written where it
+    // is, and ten vehicles write ten times what one does. (Nobody sits in them: a character
+    // that moves gives its group's lists whole, which is not this change.)
+    let mut written = Vec::new();
+    for vehicles in [1_usize, 10] {
+        let mut world = moving::earth(512.0, 8.0);
+        let centre = |k: usize| [16.0 * k as f64 + 4.0, 20.0];
+        let yards: Vec<Yard> = (0..vehicles)
+            .map(|k| moving::yard(&mut world, centre(k)))
+            .collect();
+        for yard in &yards {
+            world.remove_entity(yard.driver).unwrap();
+        }
+        town(&mut world, 400);
+        let field = world.terrain.as_ref().unwrap().build().unwrap();
+        r.release_world();
+        assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
+        let mut nudge = |r: &mut WorldRenderer, j: usize| {
+            let (mut wheels, mut mounts) = (BTreeMap::new(), BTreeMap::new());
+            for (k, yard) in yards.iter().enumerate() {
+                let [x, z] = centre(k);
+                let at = [x + 0.02 * j as f64, z - 0.015 * j as f64];
+                moving::drive_empty(&mut world, yard, at, 3.0 * j as f64, 0.0);
+                wheels.extend(moving::wheels(yard, j as f64 * 20.0, 5.0));
+                mounts.extend(moving::mounts(yard, j as f64));
+            }
+            r.set_wheels(wheels);
+            r.set_mounts(mounts);
+            let walked = entity_walks();
+            assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
+            r.advance(camera, j as f64 / 60.0).unwrap();
+            assert_eq!(
+                entity_walks(),
+                walked,
+                "neither the sync nor the frame walks the world"
+            );
+        };
+        nudge(&mut r, 1);
+        let start = (held(&r), r.instance_lists(), r.instance_writes());
+        let mut per_frame = Vec::new();
+        for j in 2..=31 {
+            let writes = r.instance_writes();
+            nudge(&mut r, j);
+            per_frame.push(r.instance_writes() - writes);
+        }
+        println!(
+            "COUNT {vehicles} vehicles moving within their ground cells, 30 frames: lists \
+             given whole {}, instances written in place per frame {:?} to {:?}",
+            r.instance_lists() - start.1,
+            per_frame.iter().min().unwrap(),
+            per_frame.iter().max().unwrap(),
+        );
+        assert_eq!(held(&r), start.0, "{vehicles} vehicles: nothing is built");
+        assert_eq!(
+            r.instance_lists(),
+            start.1,
+            "{vehicles} vehicles: no list is given whole"
+        );
+        assert!(per_frame[0] > 0, "what moved is written");
+        assert!(
+            per_frame.iter().all(|n| *n == per_frame[0]),
+            "the same instances move at every frame: {per_frame:?}"
+        );
+        written.push(per_frame[0]);
+    }
+    assert_eq!(
+        written[1],
+        10 * written[0],
+        "ten vehicles cost ten times one, whatever stands round them"
     );
 }
 
@@ -341,6 +424,29 @@ fn a_frame_in_which_bodies_with_models_moved_is_the_picture_of_a_whole_build() {
     let posed = same_as_a_whole_build(&mut r, &mut whole, &world, field, near([0.0, 0.0]), "posed");
     assert_eq!(held(&r), before, "posed: nothing was built for the move");
     assert!(differing(&near_moved, &posed) > 200);
+
+    // Within a ground cell of the renderer (8 m): the car in the middle of one, then moved
+    // and turned a little with its wheels and its mount. Each instance that moved is written
+    // where it is, and the models' and the wheels' lists are not given again; the picture
+    // is still a whole build's. (The driver moves with it: a character's lists are given
+    // whole, as before.)
+    let middle = [4.0, -12.0];
+    moving::drive(&mut world, &yard, middle, 90.0, 0.0);
+    let centred = same_as_a_whole_build(&mut r, &mut whole, &world, field, near(middle), "centred");
+    moving::drive(&mut world, &yard, [4.3, -11.8], 97.0, 0.0);
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_wheels(moving::wheels(&yard, 150.0, 12.0));
+        renderer.set_mounts(moving::mounts(&yard, 80.0));
+    }
+    let writes = r.instance_writes();
+    let nudged = same_as_a_whole_build(&mut r, &mut whole, &world, field, near(middle), "nudged");
+    assert_eq!(held(&r), before, "nudged: nothing was built for the move");
+    assert!(
+        r.instance_writes() >= writes + 10,
+        "the car, its rack, its wheels and its mount are written where they are: {}",
+        r.instance_writes() - writes
+    );
+    assert!(differing(&centred, &nudged) > 100);
 
     // From the driver's seat, in the first person: the driver's own body is left out, the
     // car's nose is in front of the eye.

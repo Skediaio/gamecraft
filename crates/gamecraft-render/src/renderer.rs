@@ -46,7 +46,7 @@ use crate::terrain_surface::{self, LayerDetails, LayerImages};
 use crate::wheels::WheelPose;
 use crate::{
     Build, BuildTimings, Camera, CameraView, FrameStats, FrameTimings, HlodStats, LevelCount,
-    LiveTuning, ModelStats, Quality, RenderError, WaterStats,
+    LiveTuning, ModelStats, PoseTimings, Quality, RenderError, WaterStats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
@@ -498,10 +498,9 @@ fn place_decals_of(lists: &mut Lists<'_>, built: &mut Built, eye: DVec3) {
                 instances.push(decals::matrix(&p.placed, lift));
             }
         }
-        if instances != group.instances {
-            lists.set_instances(group.item, &instances);
-            group.instances = instances;
-        }
+        // A decal that followed its entity, or whose lift changed, where it is in the list;
+        // the list whole when it is another list or one left its ground cell.
+        lists.place(group.item, &mut group.instances, &instances);
     }
 }
 
@@ -1938,6 +1937,11 @@ struct ModelKey {
     /// of its own. `None` without an override (attachments always: their root's override is not
     /// theirs).
     emissive: Option<([u32; 3], u64)>,
+    /// The simulation moves these entities and their models follow them ([`rolls`]): an item
+    /// of their own, so that one that moves is written among the few that move and not among
+    /// the thousands of the same model that stand still, whose list, bounds and shadow caches
+    /// stay ([`WorldRenderer::move_models`]).
+    follows: bool,
 }
 
 /// What makes one model item of an asset: what decides its levels ([`ModelKey`]), the nodes
@@ -3059,6 +3063,36 @@ impl GeometryKey {
     }
 }
 
+/// Brings the ids of the vehicles up to date with `world` ([`WorldRenderer::vehicles`]): for
+/// the `changed` entities only, or from every entity when there is no change list or no set
+/// yet.
+fn update_vehicles(
+    set: &mut Option<BTreeSet<EntityId>>,
+    world: &World,
+    changed: Option<&[EntityId]>,
+) {
+    match (set.as_mut(), changed) {
+        (Some(set), Some(changed)) => {
+            for &id in changed {
+                if world.entity(id).is_some_and(|e| e.vehicle().is_some()) {
+                    set.insert(id);
+                } else {
+                    set.remove(&id);
+                }
+            }
+        }
+        _ => {
+            *set = Some(
+                world
+                    .entities()
+                    .filter(|e| e.vehicle().is_some())
+                    .map(|e| e.id)
+                    .collect(),
+            );
+        }
+    }
+}
+
 /// Brings the lights kept per entity up to date with `world`: for the `changed` entities only,
 /// or from every entity when there is no change list or no map yet. Whether the lights differ.
 fn update_spots(
@@ -3248,7 +3282,15 @@ pub struct WorldRenderer {
     /// ([`give_instances`], [`WorldRenderer::instance_lists`]): each is a scene change
     /// to it, so a count for tests and measurements (AGENTS.md rule 18). Shared with the
     /// methods that borrow the renderer and the scene apart.
-    instance_lists: Arc<AtomicU64>,
+    /// With it, how many instances that follow the simulation were written in their place,
+    /// where a whole list would have been given ([`move_models::place_list`],
+    /// [`WorldRenderer::instance_writes`]).
+    instance_lists: Arc<ListCounts>,
+    /// The entities of the mounted world that are vehicles, kept level with it by every sync
+    /// from the entities that changed, as the lights are ([`update_vehicles`]): what a frame
+    /// places the wheels and the mounts of ([`WorldRenderer::place_wheels`]) without walking
+    /// the world. `None` before the first sync.
+    vehicles: Option<BTreeSet<EntityId>>,
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
     environment: Option<(Environment, bool)>,
     /// The lights handed to the renderer at the last sync.
@@ -3570,6 +3612,8 @@ pub struct WorldRenderer {
     timings: FrameTimings,
     /// Where the time of the last whole build went ([`Self::last_build_timings`]).
     build_timings: BuildTimings,
+    /// Where the time of the last live frame's pose went ([`Self::last_pose_timings`]).
+    pose_timings: PoseTimings,
     /// A whole build being prepared in slices ([`prepare`]): the plants still to make.
     preparation: Option<prepare::Preparation>,
     /// The materials of plain colours (a shape's, near or far; a character's body; the
@@ -4431,6 +4475,7 @@ impl WorldRenderer {
             adapted: None,
             timings: FrameTimings::default(),
             build_timings: BuildTimings::default(),
+            pose_timings: PoseTimings::default(),
             preparation: None,
             asset_files: BTreeMap::new(),
             fonts: None,
@@ -4456,7 +4501,8 @@ impl WorldRenderer {
             stream_parts: None,
             plant_meshes: PlantMeshes::default(),
             uploads: UploadCounts::default(),
-            instance_lists: Arc::new(AtomicU64::new(0)),
+            instance_lists: Arc::new(ListCounts::default()),
+            vehicles: None,
             ground_rebuilds: 0,
             ground_drawn: GroundDrawn::default(),
             hlod_builds: 0,
@@ -4674,6 +4720,7 @@ impl WorldRenderer {
         changed: Option<&[EntityId]>,
         budgeted: bool,
     ) -> Vec<String> {
+        update_vehicles(&mut self.vehicles, source, changed);
         let mut spot_map = self.light_spots.take();
         let spots_changed = match changed {
             Some(changed) if !self.lamps_changed.is_empty() => {
@@ -4887,6 +4934,7 @@ impl WorldRenderer {
         self.foretold_shape = None;
         self.loose_separable.clear();
         self.light_spots = None;
+        self.vehicles = None;
         self.lamps.clear();
         self.lamp_look = None;
         self.lamps_changed.clear();
@@ -7013,7 +7061,12 @@ impl WorldRenderer {
         let camera = &camera_view.camera;
         // The cells round the eye, a frame's budget of them ([`Self::stream_at`]).
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
+        // Where the pose's time goes ([`PoseTimings`]): a clock read between its parts.
+        let mut parts = PoseTimings::default();
+        let mut clock = Lap::start();
+        let mut lap = || clock.take();
         self.stream_at(camera.position, camera_view.look(aspect), false, None);
+        parts.stream_ms = lap();
         let cascades = self.live().cascades;
         // The field of the view scales every distance of detail ([`Self::view_field_scale`]),
         // and so does the player's draw distance.
@@ -7021,18 +7074,29 @@ impl WorldRenderer {
         self.renderer.set_view_distance(field);
         let lod_scale = self.lod_scale * field;
         let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
+        parts.aim_ms = lap();
         self.restore_poses();
+        parts.restore_ms = lap();
         self.place_held(camera, time_s);
         self.place_tracers();
+        parts.held_ms = lap();
         let lod_distance = LodDistance::for_projection(proj, eye);
         let bone_frames = self.skin(time_s, lod_distance, lod_scale);
+        parts.skin_ms = lap();
         self.pose(time_s);
+        // The wheels are placed at the end of it and say their own time.
+        parts.wheels_ms = self.pose_timings.wheels_ms;
+        parts.clips_ms = (lap() - parts.wheels_ms).max(0.0);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(time_s, view, eye);
+        parts.other_ms = lap();
         self.place_far_cells(lod_distance, lod_scale, false);
+        parts.far_ms = lap();
         self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
         self.set_stars();
         self.adapt_exposure(DVec3::from_array(camera.position), time_s);
+        parts.other_ms += lap();
+        self.pose_timings = parts;
         Ok((view, proj, eye))
     }
 
@@ -7247,7 +7311,8 @@ impl WorldRenderer {
                 ids,
                 instances,
             } = group;
-            let mut changed = false;
+            // The group's list as it is now: made only when one of its bodies moved.
+            let mut placed: Option<Vec<Mat4>> = None;
             for (at, id) in ids.iter().enumerate() {
                 if !moved.contains(id) {
                     continue;
@@ -7257,15 +7322,16 @@ impl WorldRenderer {
                     continue;
                 };
                 let now = placement_of(e, shape_size(e, shape));
-                if let Some(at) = instances.get_mut(at)
-                    && *at != now
+                if instances.get(at).is_some_and(|before| *before != now)
+                    && let Some(at) = placed.get_or_insert_with(|| instances.clone()).get_mut(at)
                 {
                     *at = now;
-                    changed = true;
                 }
             }
-            if changed {
-                give_instances(instance_lists, renderer, *item, instances);
+            // Each that moved where it is in the list, or the list whole when one left its
+            // ground cell ([`move_models::place_list`]).
+            if let Some(placed) = placed {
+                move_models::place_list(instance_lists, renderer, *item, instances, &placed);
             }
         }
         for heap in &mut built.loads {
@@ -7277,8 +7343,9 @@ impl WorldRenderer {
             };
             let now = placement_of(e, [1.0; 3]);
             if heap.at != now {
+                let mut held = vec![heap.at];
+                move_models::place_list(instance_lists, renderer, heap.item, &mut held, &[now]);
                 heap.at = now;
-                give_instances(instance_lists, renderer, heap.item, &[now]);
             }
         }
     }
@@ -9305,7 +9372,9 @@ impl WorldRenderer {
         self.hold_parts(time_s);
         self.hide_out();
         self.place_loose();
+        let wheels_clock = Instant::now();
         self.place_wheels();
+        self.pose_timings.wheels_ms = elapsed_ms(wheels_clock);
     }
 
     /// Places the wheels of every vehicle before the frame or the picture: as the simulation
@@ -9324,6 +9393,19 @@ impl WorldRenderer {
             return;
         };
         let count = self.instance_lists.clone();
+        // The vehicles of the world: those the syncs know of ([`update_vehicles`]), looked up
+        // one by one; the world walked only when no sync listed them.
+        let vehicles: Vec<&Entity> = match &self.vehicles {
+            Some(ids) => ids.iter().filter_map(|id| world.entity(*id)).collect(),
+            None => world.entities().filter(|e| e.vehicle().is_some()).collect(),
+        };
+        let vehicles_of = || vehicles.iter().copied();
+        let wheeled: Vec<_> = vehicles_of()
+            .filter_map(crate::wheels::vehicle_of)
+            .collect();
+        let mounted: Vec<_> = vehicles_of()
+            .filter_map(crate::mounts::vehicle_of)
+            .collect();
         let Self {
             renderer,
             built,
@@ -9342,7 +9424,7 @@ impl WorldRenderer {
             let asset = &model?.asset;
             carriers.iter().find(|carrier| carrier.asset == *asset)
         };
-        for vehicle in crate::wheels::vehicles_of(&world) {
+        for vehicle in wheeled {
             let Some(e) = world.entity(vehicle.entity) else {
                 continue;
             };
@@ -9392,7 +9474,7 @@ impl WorldRenderer {
         // The steering wheels the seats name, turned with the wheels they steer: about their
         // own axis, as the hands on them go ([`gamecraft_world::SteeringWheel`]); a turn in the
         // entity's own frame, as a mount's below.
-        for e in world.entities() {
+        for e in vehicles {
             let (Some(vehicle), Some(model)) = (e.vehicle(), e.visible_model()) else {
                 continue;
             };
@@ -9425,7 +9507,7 @@ impl WorldRenderer {
         }
         // The ring mounts of the seats, turned as the simulation has them: a turn in the
         // entity's own frame, so at its rest a mount is where the row has it.
-        for vehicle in crate::mounts::vehicles_of(&world) {
+        for vehicle in mounted {
             let (Some(e), Some(model)) = (world.entity(vehicle.entity), &vehicle.model) else {
                 continue;
             };
@@ -9485,6 +9567,7 @@ impl WorldRenderer {
                     };
                     if now != rest {
                         renderer.set_instance(item.item, index as usize, now);
+                        count.writes.fetch_add(1, Ordering::Relaxed);
                         posed.push((item.item, index, rest));
                     }
                 }
@@ -9496,15 +9579,11 @@ impl WorldRenderer {
         } else {
             &cylinders
         };
-        if let Some(item) = &mut built.wheel_cylinders
-            && item.instances != wanted
-        {
-            Lists {
-                count: &count,
-                renderer: &mut *renderer,
-            }
-            .set_instances(item.item, wanted);
-            item.instances = wanted.to_vec();
+        // A wheel that turned or rolled on is written where it is in its item's list; the
+        // list is given whole when the wheels are others or one left its ground cell
+        // ([`move_models::place_list`]).
+        if let Some(item) = &mut built.wheel_cylinders {
+            move_models::place_list(&count, renderer, item.item, &mut item.instances, wanted);
         }
         self.last_world = Some(world);
     }
@@ -10345,28 +10424,35 @@ impl WorldRenderer {
     /// without a rebuild); called by every sync. An item whose entities all stand still
     /// uploads nothing.
     fn move_glows(&mut self, world: &World) {
-        let mut uploads: Vec<(vc::ItemId, Vec<Mat4>)> = Vec::new();
-        for group in &mut self.built.glows {
+        let Self {
+            built,
+            renderer,
+            instance_lists,
+            ..
+        } = self;
+        for group in &mut built.glows {
             if !group.placed.iter().any(|p| p.walks) {
                 continue;
             }
             let mut instances = Vec::with_capacity(group.placed.len());
-            let mut changed = false;
             for (p, before) in group.placed.iter().zip(&group.instances) {
                 let now = world
                     .entity(p.id)
                     .and_then(|e| e.visible_glow().and_then(|g| glow::matrix(e, g)))
                     .unwrap_or(*before);
-                changed |= now != *before;
                 instances.push(now);
             }
-            if changed {
-                group.instances = instances.clone();
-                uploads.push((group.item, instances));
+            // Each that moved where it is in the list, or the list whole when one left its
+            // ground cell ([`move_models::place_list`]); nothing when none moved.
+            if instances.len() == group.instances.len() {
+                move_models::place_list(
+                    instance_lists,
+                    renderer,
+                    group.item,
+                    &mut group.instances,
+                    &instances,
+                );
             }
-        }
-        for (item, instances) in uploads {
-            give_instances(&self.instance_lists, &mut self.renderer, item, &instances);
         }
     }
 
@@ -10809,13 +10895,40 @@ impl WorldRenderer {
     /// tests and measurements: a frame in which nothing was built and nobody moved gives
     /// none, and a walking character or a turning wheel gives none either.
     pub fn instance_lists(&self) -> u64 {
-        self.instance_lists.load(Ordering::Relaxed)
+        self.instance_lists.lists.load(Ordering::Relaxed)
     }
 
     /// What the last sync and the last live frame took, in milliseconds ([`FrameTimings`]):
     /// for a window's frame line and `view.stats`. Zeros before any.
     pub fn last_timings(&self) -> FrameTimings {
         self.timings
+    }
+
+    /// How many instances that follow the simulation were written in their place since the
+    /// renderer was made (the model of a body that moved, a wheel that rolled on), where a
+    /// whole list would have been given: each costs the bounds of its own item and the shadow
+    /// maps its shadow can be seen in, and leaves every other list, its bounds and its shadow
+    /// caches as they were. A count for tests and measurements ([`Self::instance_lists`] for
+    /// the lists given whole).
+    pub fn instance_writes(&self) -> u64 {
+        self.instance_lists.writes.load(Ordering::Relaxed)
+    }
+
+    /// Where the time of the last live frame's pose went ([`PoseTimings`]). Zeros before any.
+    pub fn last_pose_timings(&self) -> PoseTimings {
+        self.pose_timings
+    }
+
+    /// How many of the sun's shadow maps the frame or picture drawn last drew again: a
+    /// count for tests and measurements. A frame in which nothing of the scene changed and
+    /// nothing moved in a map's reach draws none of the cached ones again; an instance list
+    /// given whole ([`Self::instance_lists`]) has every one drawn again.
+    pub fn shadow_maps_drawn(&self) -> usize {
+        self.renderer
+            .shadow_cascades_drawn()
+            .iter()
+            .filter(|drawn| **drawn)
+            .count()
     }
 
     /// How many terrain chunks were uploaded since the renderer was made: a count for tests
@@ -12854,15 +12967,24 @@ const FLASH_EMISSIVE_STRENGTH: f32 = 50_000.0;
 /// orange of the image.
 const FLASH_SPRITE_EMISSIVE_STRENGTH: f32 = 1_000_000.0;
 
+/// The counts of how the renderer was given instances since the host's renderer was made:
+/// the lists given whole ([`WorldRenderer::instance_lists`]) and the instances written in
+/// their place ([`WorldRenderer::instance_writes`]).
+#[derive(Default)]
+struct ListCounts {
+    lists: AtomicU64,
+    writes: AtomicU64,
+}
+
 /// An item's instance list whole ([`vc::Renderer::set_instances`]), counted in `lists`: a
 /// scene change to the renderer, so what a frame gives is counted, not guessed.
 fn give_instances(
-    lists: &AtomicU64,
+    lists: &ListCounts,
     renderer: &mut vc::Renderer,
     item: vc::ItemId,
     instances: &[Mat4],
 ) {
-    lists.fetch_add(1, Ordering::Relaxed);
+    lists.lists.fetch_add(1, Ordering::Relaxed);
     renderer.set_instances(item, instances);
 }
 
@@ -12870,7 +12992,7 @@ fn give_instances(
 /// host's renderer was made ([`WorldRenderer::instance_lists`]): what a function that walks
 /// the scene with needs to give an item's instances whole and count it.
 struct Lists<'a> {
-    count: &'a AtomicU64,
+    count: &'a ListCounts,
     renderer: &'a mut vc::Renderer,
 }
 
@@ -12878,6 +13000,12 @@ impl Lists<'_> {
     /// An item's instance list whole, counted ([`give_instances`]).
     fn set_instances(&mut self, item: vc::ItemId, instances: &[Mat4]) {
         give_instances(self.count, self.renderer, item, instances);
+    }
+
+    /// The list `held` of an item made `now`: each instance that moved written where it is,
+    /// or the list whole ([`move_models::place_list`]).
+    fn place(&mut self, item: vc::ItemId, held: &mut Vec<Mat4>, now: &[Mat4]) {
+        move_models::place_list(self.count, self.renderer, item, held, now);
     }
 
     /// The same for a skinned item's instances with their palettes
@@ -12888,7 +13016,7 @@ impl Lists<'_> {
         instances: &[Mat4],
         palettes: &[&[Mat4]],
     ) -> Result<(), String> {
-        self.count.fetch_add(1, Ordering::Relaxed);
+        self.count.lists.fetch_add(1, Ordering::Relaxed);
         self.renderer
             .set_skinned_instances(item, instances, palettes)
     }
@@ -14955,6 +15083,9 @@ impl Scene<'_> {
         followed: Option<EntityId>,
         plan: &HlodPlan,
     ) {
+        // Who the simulation moves: their models are in items of their own
+        // ([`ModelKey::follows`]).
+        let moved = moved_by_the_simulation(world);
         // Every model shown, by asset: the entities' own models and their attachments.
         let mut by_asset: BTreeMap<String, Vec<Source<'_>>> = BTreeMap::new();
         for e in world.entities() {
@@ -15149,6 +15280,7 @@ impl Scene<'_> {
                         .then_some(model.emissive)
                         .flatten()
                         .map(|glow| (glow.color.map(f32::to_bits), glow.strength.to_bits())),
+                    follows: rolls(e, &moved),
                 };
                 // What the mounts on the model hide, and what gear skinned on the skeleton
                 // that the entity wears hides of its body (declared in the gear's file).

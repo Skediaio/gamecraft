@@ -385,7 +385,7 @@ pub use swim::{SWIM_BREATH_DEFAULT_S, SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEF
 pub use task::{Task, Worker};
 pub use team::{Formation, ReportRule, Team};
 pub use terrain::{HeightField, MovedRect, Rebuilt, Shared, Terrain, TerrainSource};
-pub use text::{Still, Text};
+pub use text::{Still, Text, text_bytes_written};
 pub use throw::Throw;
 pub use tilemap::{EMPTY_TILE, TileMap, TilePlane};
 pub use tiles::CachedBuild;

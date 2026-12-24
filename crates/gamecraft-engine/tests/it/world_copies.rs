@@ -467,38 +467,126 @@ fn timings_on_a_million_triangles() {
         before.since()
     );
 
-    // A world command on the running world.
+    // A world command on the running world: a variable set, and an entity moved.
     const COMMANDS: u32 = 60;
-    let before = Counted::now();
-    let clock = Instant::now();
-    for i in 0..COMMANDS {
-        s.run("var.set", &json!({"name": "kitted", "value": i}))
-            .unwrap();
+    let house = s.current_world().entities().next().unwrap().id;
+    let work = || {
+        (
+            gamecraft_world::entity_walks(),
+            gamecraft_world::text_bytes_written(),
+            gamecraft_sim::static_bytes_hashed(),
+        )
+    };
+    for (command, hashes) in [
+        ("var.set", true),
+        ("entity.set", true),
+        ("var.set", false),
+        ("entity.set", false),
+    ] {
+        // A journal hashes the state after every entry, or (a window) at its checkpoints.
+        s.set_journal_hashes(hashes);
+        let journal = if hashes {
+            "a hash an entry"
+        } else {
+            "hashes at checkpoints, as a window"
+        };
+        let before = Counted::now();
+        let (walks, written, hashed) = work();
+        let clock = Instant::now();
+        for i in 0..COMMANDS {
+            let params = match command {
+                "var.set" => json!({"name": "kitted", "value": i}),
+                _ => json!({"id": house.0, "at": [-1000.0 + f64::from(i) * 0.01, -1000.0]}),
+            };
+            s.run(command, &params).unwrap();
+        }
+        let elapsed = ms(clock.elapsed()) / f64::from(COMMANDS);
+        let (walks_after, written_after, hashed_after) = work();
+        let each = |n: u64| n / u64::from(COMMANDS);
+        println!(
+            "{command} on the running world ({journal}): {elapsed:.3} ms, {COMMANDS} commands {:?}; a command: {} walks of the entities, {} bytes of text written, {} bytes hashed",
+            before.since(),
+            each(walks_after - walks),
+            each(written_after - written),
+            each(hashed_after - hashed),
+        );
     }
-    println!(
-        "a world command on the running world: {:.3} ms, {COMMANDS} commands {:?}",
-        ms(clock.elapsed()) / f64::from(COMMANDS),
-        before.since()
-    );
+    s.set_journal_hashes(true);
 
-    // Where a world command's time goes beside its copies: the check of the changed world
-    // against the running one, and the simulation's take-over of it.
-    let running = s.live().unwrap().world().clone();
+    // Where a world command's time goes beside its copies: the simulation's take-over of
+    // the changed world, by the kind of change.
+    let house = s.live().unwrap().world().entities().next().unwrap().id;
+    type Change = fn(&mut gamecraft_world::World, EntityId, u32);
+    let kinds: [(&str, Change); 3] = [
+        ("one variable set", |world, _, i| {
+            world.vars.insert(
+                "kitted".into(),
+                gamecraft_world::VarValue::Number(f64::from(i)),
+            );
+        }),
+        ("one entity moved", |world, house, i| {
+            world.entity_mut(house).unwrap().position[1] = f64::from(i) * 0.01;
+        }),
+        ("one trigger switched", |world, _, i| {
+            world.triggers[1].enabled = i % 2 == 0;
+        }),
+    ];
+    for (kind, change) in kinds {
+        let mut sim = s.live().unwrap().clone();
+        let mut take_ms = 0.0;
+        for i in 0..COMMANDS {
+            let mut changed = sim.world().clone();
+            change(&mut changed, house, i + 1);
+            let clock = Instant::now();
+            sim.replace_world(changed).unwrap();
+            take_ms += ms(clock.elapsed());
+        }
+        println!(
+            "  a take-over of {kind}: {:.3} ms, {} entities read",
+            take_ms / f64::from(COMMANDS),
+            sim.takeover_reads()
+        );
+    }
+
+    // The same with models that collide as the triangles the host handed over: the static
+    // hash reads the triangles of each such model's asset whenever it is taken.
+    const AS_TRIANGLES: usize = 200;
     let mut sim = s.live().unwrap().clone();
-    let (mut check_ms, mut take_ms) = (0.0, 0.0);
+    let mut changed = sim.world().clone();
+    let houses: Vec<EntityId> = changed
+        .entities()
+        .filter(|e| e.model().is_some())
+        .take(AS_TRIANGLES)
+        .map(|e| e.id)
+        .collect();
+    for id in houses {
+        let entity = changed.entity_mut(id).unwrap();
+        let model = entity.model().cloned().unwrap();
+        entity.set_component(Component::Model(gamecraft_world::Model {
+            collider: gamecraft_world::ModelCollider::Trimesh,
+            ..model
+        }));
+    }
+    sim.replace_world(changed).unwrap();
+    let _ = sim.state_hash();
+    let (mut take_ms, mut hash_ms) = (0.0, 0.0);
     for i in 0..COMMANDS {
         let mut changed = sim.world().clone();
-        changed.name = format!("world copies {i}");
-        let clock = Instant::now();
-        changed.validate_change(&running).unwrap();
-        check_ms += ms(clock.elapsed());
+        changed.vars.insert(
+            "kitted".into(),
+            gamecraft_world::VarValue::Number(f64::from(i)),
+        );
         let clock = Instant::now();
         sim.replace_world(changed).unwrap();
         take_ms += ms(clock.elapsed());
+        let clock = Instant::now();
+        let _ = sim.state_hash();
+        hash_ms += ms(clock.elapsed());
     }
     println!(
-        "  of which the check of the change: {:.3} ms, the simulation's take-over: {:.3} ms",
-        check_ms / f64::from(COMMANDS),
-        take_ms / f64::from(COMMANDS)
+        "  with {AS_TRIANGLES} models that collide as their triangles, a take-over of one \
+         variable set: {:.3} ms, and the state hash asked for after it: {:.3} ms",
+        take_ms / f64::from(COMMANDS),
+        hash_ms / f64::from(COMMANDS)
     );
 }

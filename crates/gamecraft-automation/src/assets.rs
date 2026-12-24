@@ -772,10 +772,23 @@ pub fn prefab_assets_of(world: &World, prefab: &str) -> BTreeSet<String> {
     out
 }
 
+thread_local! {
+    /// Prefabs read for the assets they show on this thread ([`prefab_asset_reads`]).
+    static PREFAB_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many prefabs were read for the assets they show on this thread since it started
+/// (every prefab of a world, each time all of them are asked): a measure for tests that
+/// assert a frame costs what changed (AGENTS.md rule 18); it is not part of any state.
+pub fn prefab_asset_reads() -> u64 {
+    PREFAB_READS.with(std::cell::Cell::get)
+}
+
 /// The assets the world's prefabs show, placed or not ([`prefab_assets_of`] of every one). An
 /// instance shows them once it is placed; a picture of a prefab alone (`prefab.picture`) shows
 /// them before, so they are handed over like an entity's.
 pub(crate) fn prefab_assets(world: &World) -> BTreeSet<String> {
+    PREFAB_READS.with(|reads| reads.set(reads.get().saturating_add(world.prefabs.len() as u64)));
     let mut out = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for definition in &world.prefabs {
@@ -1280,11 +1293,14 @@ impl Host {
             assets.extend(layer_images(world).into_keys());
         }
         let mut wanted: Vec<String> = assets.into_iter().collect();
+        // What the prefabs show, placed or not: a picture of one alone (`prefab.picture`,
+        // the catalog's tiles) shows it before anything is placed. Read again only when they
+        // may name another file, so a frame in which something walked reads no prefab.
+        if look.prefabs {
+            wanted.extend(prefab_assets(world));
+        }
         // The map sheets' images, whenever the project declares sheets (`docs/design/map.md`):
         // handed over once, like a model's files.
-        // What the prefabs show, placed or not: a picture of one alone (`prefab.picture`,
-        // the catalog's tiles) shows it before anything is placed.
-        wanted.extend(prefab_assets(world));
         if let Some((project, _)) = self.project() {
             for sheet in project.maps().values() {
                 wanted.extend(sheet.image_paths().map(|(_, path)| path.to_string()));

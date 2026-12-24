@@ -2516,17 +2516,60 @@ impl Catalog {
         for entry in &self.menus {
             let file = entry.file();
             for (path, item) in entry.menu.placed_items() {
-                if let Kind::Button { act, .. } = &item.kind
-                    && let Ok(MenuOp::Command { command, .. }) = MenuOp::from_params(act)
-                    && !commands.contains(command.as_str())
-                {
+                let Kind::Button { act, .. } = &item.kind else {
+                    continue;
+                };
+                for (field, command, _) in commands_of(act) {
+                    if commands.contains(command) {
+                        continue;
+                    }
                     let why = format!(
                         "{command:?} is no command the registry knows; the id is the one \
                          control-protocol.md lists, like \"view.set\"{}",
-                        closest(&command, commands.iter().copied())
+                        closest(command, commands.iter().copied())
                     );
                     let at = Where { file: &file };
-                    out.push(at.fail(&format!("{path}.act.command"), why).to_string());
+                    out.push(
+                        at.fail(&format!("{path}.act.{field}command"), why)
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    /// Every command a `restart` runs on the new world that is none of `changing` (the
+    /// commands that change the world), as sentences naming the menu's file and the command:
+    /// `ui.act` refuses such a restart. A command nobody knows is [`Self::command_problems`]'s.
+    pub fn restart_problems(
+        &self,
+        changing: &BTreeSet<&str>,
+        commands: &BTreeSet<&str>,
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        for entry in &self.menus {
+            let file = entry.file();
+            for (path, item) in entry.menu.placed_items() {
+                let Kind::Button { act, .. } = &item.kind else {
+                    continue;
+                };
+                for (field, command, _) in commands_of(act) {
+                    if field.is_empty() || changing.contains(command) || !commands.contains(command)
+                    {
+                        continue;
+                    }
+                    let at = Where { file: &file };
+                    out.push(
+                        at.fail(
+                            &format!("{path}.act.{field}command"),
+                            format!(
+                                "{command:?} does not change the world; a restart runs commands \
+                                 that do, like \"var.set\""
+                            ),
+                        )
+                        .to_string(),
+                    );
                 }
             }
         }
@@ -2928,6 +2971,32 @@ pub fn is_field_binding(name: &str) -> Option<&str> {
     is_plain_name(item).then_some(item)
 }
 
+/// A command a button's `act` sends: where it stands in the `act` (nothing for the op
+/// `command`, `then[1].` for one a `restart` runs), its id and its parameters.
+type SentCommand<'a> = (String, &'a str, Option<&'a Map<String, Value>>);
+
+/// The commands a button's `act` sends.
+fn commands_of(act: &Map<String, Value>) -> Vec<SentCommand<'_>> {
+    let sent: Vec<(String, &Map<String, Value>)> = match act.get("op").and_then(Value::as_str) {
+        Some("command") => vec![(String::new(), act)],
+        Some("restart") => act
+            .get("then")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, entry)| Some((format!("then[{i}]."), entry.as_object()?)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    sent.into_iter()
+        .filter_map(|(at, map)| {
+            let command = map.get("command").and_then(Value::as_str)?;
+            Some((at, command, map.get("params").and_then(Value::as_object)))
+        })
+        .collect()
+}
+
 /// Every `command` button of a screen whose parameters bind a text field
 /// (`{"bind": "field.<id>"}`) names a `field` item of that screen, in one of its columns or in
 /// its foot: the error names the button's parameter, the field it binds and the fields the
@@ -2948,23 +3017,20 @@ fn check_field_binds(
             fields.push(item.id.as_str());
         }
     }
+    let in_columns = columns.iter().enumerate().flat_map(|(c, column)| {
+        let items = column.items.iter().enumerate();
+        items.map(move |(i, item)| (format!("{path}.columns[{c}].items[{i}]"), item))
+    });
+    let in_foot = foot.items.iter().enumerate();
+    let in_foot = in_foot.map(|(i, item)| (format!("{path}.foot.items[{i}]"), item));
     let mut buttons: Vec<(String, &Map<String, Value>)> = Vec::new();
-    for (c, column) in columns.iter().enumerate() {
-        for (i, item) in column.items.iter().enumerate() {
-            if let Kind::Button { act, .. } = &item.kind
-                && act.get("op").and_then(Value::as_str) == Some("command")
-                && let Some(Value::Object(params)) = act.get("params")
-            {
-                buttons.push((format!("{path}.columns[{c}].items[{i}]"), params));
+    for (path, item) in in_columns.chain(in_foot) {
+        if let Kind::Button { act, .. } = &item.kind {
+            for (field, _, params) in commands_of(act) {
+                if let Some(params) = params {
+                    buttons.push((format!("{path}.act.{field}params"), params));
+                }
             }
-        }
-    }
-    for (i, item) in foot.items.iter().enumerate() {
-        if let Kind::Button { act, .. } = &item.kind
-            && act.get("op").and_then(Value::as_str) == Some("command")
-            && let Some(Value::Object(params)) = act.get("params")
-        {
-            buttons.push((format!("{path}.foot.items[{i}]"), params));
         }
     }
     for (button, params) in buttons {
@@ -2981,7 +3047,7 @@ fn check_field_binds(
             if !bind.starts_with(FIELD_BINDING) {
                 continue;
             }
-            let field_path = format!("{button}.act.params.{name}");
+            let field_path = format!("{button}.{name}");
             let Some(item) = is_field_binding(bind) else {
                 return Err(at.fail(
                     &field_path,
@@ -4774,6 +4840,87 @@ fn flag(map: &Map<String, Value>, key: &str) -> Result<bool, String> {
     }
 }
 
+/// Most commands the `then` of a menu's `restart` holds.
+pub const MAX_RESTART_COMMANDS: usize = 8;
+
+/// A command a menu's `restart` runs on the new world (one of its `then`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuCommand {
+    /// The command's id (`var.set`).
+    pub command: String,
+    /// Its parameters.
+    pub params: Value,
+}
+
+impl MenuCommand {
+    /// Reads `{"command": id, "params": {...}}`; `path` stands before a field's name in an
+    /// error (`then[0].`, or nothing for the `act` of a `command` button).
+    fn read(map: &Map<String, Value>, path: &str) -> Result<Self, String> {
+        let command = match map.get("command") {
+            Some(Value::String(id)) if MenuOp::is_command_id(id) => id.clone(),
+            Some(other) => {
+                return Err(format!(
+                    "`{path}command` is {other}; it is a command's id, like \"view.set\""
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "`{path}command` (a command's id, like \"view.set\") is needed"
+                ));
+            }
+        };
+        let params = match map.get("params") {
+            None | Some(Value::Null) => json!({}),
+            Some(params @ Value::Object(_)) => params.clone(),
+            Some(other) => {
+                return Err(format!(
+                    "`{path}params` is {other}; it is an object from a parameter's name to its \
+                     value, like {{\"hud\": \"builtin\"}}"
+                ));
+            }
+        };
+        Ok(MenuCommand { command, params })
+    }
+
+    /// Reads the `then` of a `restart`.
+    fn read_then(value: Option<&Value>) -> Result<Vec<Self>, String> {
+        let list = match value {
+            None | Some(Value::Null) => return Ok(Vec::new()),
+            Some(Value::Array(list)) if list.len() <= MAX_RESTART_COMMANDS => list,
+            Some(Value::Array(list)) => {
+                return Err(format!(
+                    "`then` has {} commands; a restart runs at most {MAX_RESTART_COMMANDS}",
+                    list.len()
+                ));
+            }
+            Some(other) => {
+                return Err(format!(
+                    "`then` is {other}; it is the list of commands to run on the new world, like \
+                     [{{\"command\": \"var.set\", \"params\": {{\"name\": \"phase\", \"value\": 1}}}}]"
+                ));
+            }
+        };
+        list.iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let Value::Object(map) = entry else {
+                    return Err(format!(
+                        "`then[{i}]` is {entry}; it is a command with its parameters, like \
+                         {{\"command\": \"var.set\", \"params\": {{\"name\": \"phase\", \"value\": 1}}}}"
+                    ));
+                };
+                if let Some(unknown) = map.keys().find(|k| *k != "command" && *k != "params") {
+                    return Err(format!(
+                        "`then[{i}].{unknown}` is no field of a command after a restart; the \
+                         fields are command and params"
+                    ));
+                }
+                Self::read(map, &format!("then[{i}]."))
+            })
+            .collect()
+    }
+}
+
 /// What a person asks of an open menu: `ui.act`'s `op` on a menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuOp {
@@ -4829,8 +4976,12 @@ pub enum MenuOp {
     /// Leave the game: the window closes.
     Quit,
     /// Play again from the document: the simulation stops and starts again, as the window's
-    /// own restart does.
-    Restart,
+    /// own restart does. The commands of `then` follow on the new world, before anything of it
+    /// is shown: a "Play again" that skips the start menu sets the variable that menu opens on.
+    Restart {
+        /// The commands, in their order; none for a plain restart.
+        then: Vec<MenuCommand>,
+    },
     /// Open another menu in place of this one (a button of a menu).
     Open {
         /// The menu's id.
@@ -5112,7 +5263,14 @@ impl MenuOp {
                 json!({"op": "volume", "bus": bus, "volume": volume})
             }
             MenuOp::Quit => json!({"op": "quit"}),
-            MenuOp::Restart => json!({"op": "restart"}),
+            MenuOp::Restart { then } if then.is_empty() => json!({"op": "restart"}),
+            MenuOp::Restart { then } => {
+                let then: Vec<Value> = then
+                    .iter()
+                    .map(|c| json!({"command": c.command, "params": c.params}))
+                    .collect();
+                json!({"op": "restart", "then": then})
+            }
             MenuOp::Open { menu, screen } => {
                 json!({"op": "open", "menu": menu, "screen": screen})
             }
@@ -5315,7 +5473,9 @@ impl MenuOp {
                 Ok(MenuOp::Volume { bus, volume })
             }
             "quit" => Ok(MenuOp::Quit),
-            "restart" => Ok(MenuOp::Restart),
+            "restart" => Ok(MenuOp::Restart {
+                then: MenuCommand::read_then(map.get("then"))?,
+            }),
             "open" => {
                 let menu = text("menu")?;
                 if !is_plain_name(&menu) {
@@ -5335,22 +5495,7 @@ impl MenuOp {
                 Ok(MenuOp::Open { menu, screen })
             }
             "command" => {
-                let command = text("command")?;
-                if !Self::is_command_id(&command) {
-                    return Err(format!(
-                        "`command` is {command:?}; it is a command's id, like \"view.set\""
-                    ));
-                }
-                let params = match map.get("params") {
-                    None | Some(Value::Null) => json!({}),
-                    Some(params @ Value::Object(_)) => params.clone(),
-                    Some(other) => {
-                        return Err(format!(
-                            "`params` is {other}; it is an object from a parameter's name to its \
-                             value, like {{\"hud\": \"builtin\"}}"
-                        ));
-                    }
-                };
+                let MenuCommand { command, params } = MenuCommand::read(map, "")?;
                 // `move`: the button's command is a move of a world played in turns, and the
                 // host sends the step after it (`design/turns.md`).
                 let makes_move = match map.get("move") {
@@ -6671,6 +6816,26 @@ mod tests {
                 json!({"op": "open", "menu": "pause", "screen": 3}),
                 "screen",
             ),
+            (json!({"op": "restart", "then": 3}), "then"),
+            (json!({"op": "restart", "then": ["var.set"]}), "then[0]"),
+            (json!({"op": "restart", "then": [{}]}), "then[0].command"),
+            (
+                json!({"op": "restart", "then": [{"command": "a"}, {"command": "a b"}]}),
+                "then[1].command",
+            ),
+            (
+                json!({"op": "restart", "then": [{"command": "a", "params": 3}]}),
+                "then[0].params",
+            ),
+            (
+                json!({"op": "restart", "then": [{"command": "a", "move": true}]}),
+                "then[0].move",
+            ),
+            (
+                json!({"op": "restart",
+                       "then": vec![json!({"command": "a"}); MAX_RESTART_COMMANDS + 1]}),
+                "then",
+            ),
             (json!({"op": "command"}), "command"),
             (json!({"op": "command", "command": "a b"}), "command"),
             (
@@ -6773,11 +6938,18 @@ mod tests {
             "{error}"
         );
         // `restart` is an op that takes nothing, as `resume` does.
-        assert_eq!(MenuOp::Restart.to_value(), json!({"op": "restart"}));
+        let plain = MenuOp::Restart { then: Vec::new() };
+        assert_eq!(plain.to_value(), json!({"op": "restart"}));
+        // With commands for the new world: written as read.
+        let act = json!({"op": "restart", "then": [
+            {"command": "var.set", "params": {"name": "phase", "value": 1}},
+            {"command": "sim.x", "params": {}}]});
+        let then = MenuOp::from_params(act.as_object().unwrap()).unwrap();
+        assert_eq!(then.to_value(), act);
         let params = |v: Value| v.as_object().cloned().unwrap();
         assert_eq!(
             MenuOp::from_params(&params(json!({"op": "restart"}))).unwrap(),
-            MenuOp::Restart
+            plain
         );
         assert!(MenuOp::OPS.contains(&"restart"));
     }
@@ -6901,6 +7073,32 @@ mod tests {
             .command_problems(&BTreeSet::from(["environment.set"]))
             .join("\n");
         assert!(error.contains("no.such"), "{error}");
+        // The commands of a `restart` too, and those must change the world.
+        let again = Catalog::of_packs(&[(
+            "skirmish",
+            &[Arc::new(
+                Menu::parse(
+                    r#"{"gamecraft_menu": 1, "id": "again", "screens": [{"title": {"key": "x"}, "columns": [{"items": [
+                        {"kind": "button", "id": "x", "text": {"key": "x"}, "act": {"op": "restart", "then": [
+                            {"command": "var.set"}, {"command": "no.such"}, {"command": "sim.stop"}]}}]}]}]}"#,
+                    FILE,
+                )
+                .unwrap(),
+            )],
+        )]);
+        let commands = BTreeSet::from(["var.set", "sim.stop"]);
+        let unknown = again.command_problems(&commands);
+        assert_eq!(unknown.len(), 1, "{unknown:?}");
+        assert!(
+            unknown[0].contains("act.then[1].command") && unknown[0].contains("no.such"),
+            "{unknown:?}"
+        );
+        let still = again.restart_problems(&BTreeSet::from(["var.set"]), &commands);
+        assert_eq!(still.len(), 1, "{still:?}");
+        assert!(
+            still[0].contains("act.then[2].command") && still[0].contains("sim.stop"),
+            "{still:?}"
+        );
     }
 
     /// A `score` item reads (its sides with their colour and the variable of their points,
@@ -7523,6 +7721,15 @@ mod tests {
         );
         // A bind of another store is the command's to read, not the menu's to check.
         assert!(parse(with_bind("var.score")).is_ok());
+        // The commands of a restart are checked as a button's own.
+        let mut again = lobby();
+        again["screens"][0]["columns"][0]["items"][2]["act"] = json!({"op": "restart", "then": [
+            {"command": "var.set", "params": {"name": "p", "value": {"bind": "field.nope"}}}]});
+        let why = parse(again).unwrap_err();
+        assert!(
+            why.contains("screens[0].columns[0].items[2].act.then[0].params.value"),
+            "{why}"
+        );
     }
 
     /// The view shows a text field as an element of kind `field`: its label as its words, its

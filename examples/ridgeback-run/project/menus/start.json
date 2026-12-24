@@ -76,6 +76,7 @@
               "act": {
                 "op": "command",
                 "command": "var.set",
+                "move": true,
                 "params": {
                   "name": "wet",
                   "value": 1
