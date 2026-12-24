@@ -45,6 +45,7 @@ use crate::terrain_surface::{self, LayerDetails, LayerImages};
 use crate::wheels::WheelPose;
 use crate::{
     Build, BuildTimings, Camera, CameraView, FrameStats, FrameTimings, HlodStats, LevelCount,
+    PoseTimings,
     ModelStats, Quality, RenderError, WaterStats,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -3451,6 +3452,8 @@ pub struct WorldRenderer {
     timings: FrameTimings,
     /// Where the time of the last whole build went ([`Self::last_build_timings`]).
     build_timings: BuildTimings,
+    /// Where the time of the last live frame's pose went ([`Self::last_pose_timings`]).
+    pose_timings: PoseTimings,
     /// A whole build being prepared in slices ([`prepare`]): the plants still to make.
     preparation: Option<prepare::Preparation>,
     /// The materials of plain colours (a shape's, near or far; a character's body; the
@@ -4209,6 +4212,7 @@ impl WorldRenderer {
             adapted: None,
             timings: FrameTimings::default(),
             build_timings: BuildTimings::default(),
+            pose_timings: PoseTimings::default(),
             preparation: None,
             asset_files: BTreeMap::new(),
             fonts: None,
@@ -6713,7 +6717,12 @@ impl WorldRenderer {
         let camera = &camera_view.camera;
         // The cells round the eye, a frame's budget of them ([`Self::stream_at`]).
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
+        // Where the pose's time goes ([`PoseTimings`]): a clock read between its parts.
+        let mut parts = PoseTimings::default();
+        let mut clock = Lap::start();
+        let mut lap = || clock.take();
         self.stream_at(camera.position, camera_view.look(aspect), false, None);
+        parts.stream_ms = lap();
         let cascades =
             live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
         // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
@@ -6721,18 +6730,29 @@ impl WorldRenderer {
         self.renderer.set_view_distance(field);
         let lod_scale = self.lod_scale * field;
         let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
+        parts.aim_ms = lap();
         self.restore_poses();
+        parts.restore_ms = lap();
         self.place_held(camera, time_s);
         self.place_tracers();
+        parts.held_ms = lap();
         let lod_distance = LodDistance::for_projection(proj, eye);
         let bone_frames = self.skin(time_s, lod_distance, lod_scale);
+        parts.skin_ms = lap();
         self.pose(time_s);
+        // The wheels are placed at the end of it and say their own time.
+        parts.wheels_ms = self.pose_timings.wheels_ms;
+        parts.clips_ms = (lap() - parts.wheels_ms).max(0.0);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(time_s, view, eye);
+        parts.other_ms = lap();
         self.place_far_cells(lod_distance, lod_scale, false);
+        parts.far_ms = lap();
         self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
         self.set_stars();
         self.adapt_exposure(DVec3::from_array(camera.position), time_s);
+        parts.other_ms += lap();
+        self.pose_timings = parts;
         Ok((view, proj, eye))
     }
 
@@ -8821,7 +8841,9 @@ impl WorldRenderer {
         self.hold_parts(time_s);
         self.hide_out();
         self.place_loose();
+        let wheels_clock = Instant::now();
         self.place_wheels();
+        self.pose_timings.wheels_ms = elapsed_ms(wheels_clock);
     }
 
     /// Places the wheels of every vehicle before the frame or the picture: as the simulation
@@ -10296,6 +10318,23 @@ impl WorldRenderer {
     /// for a window's frame line and `view.stats`. Zeros before any.
     pub fn last_timings(&self) -> FrameTimings {
         self.timings
+    }
+
+    /// Where the time of the last live frame's pose went ([`PoseTimings`]). Zeros before any.
+    pub fn last_pose_timings(&self) -> PoseTimings {
+        self.pose_timings
+    }
+
+    /// How many of the sun's shadow maps the frame or picture drawn last drew again: a
+    /// count for tests and measurements. A frame in which nothing of the scene changed and
+    /// nothing moved in a map's reach draws none of the cached ones again; an instance list
+    /// given whole ([`Self::instance_lists`]) has every one drawn again.
+    pub fn shadow_maps_drawn(&self) -> usize {
+        self.renderer
+            .shadow_cascades_drawn()
+            .iter()
+            .filter(|drawn| **drawn)
+            .count()
     }
 
     /// How many terrain chunks were uploaded since the renderer was made: a count for tests

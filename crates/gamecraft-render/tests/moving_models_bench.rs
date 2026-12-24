@@ -27,6 +27,7 @@ mod moving;
 
 use gamecraft_render::{Camera, WorldRenderer, headless_gpu};
 use gamecraft_world::{Component, EntityDraft, Model, Shape, ShapeKind, World, entity_walks};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 /// Metres between two entities of the town.
@@ -91,13 +92,38 @@ fn a_vehicle_drives_through_a_town_of_13_900_entities() {
     };
     let n = number("GAMECRAFT_BENCH_ENTITIES", 13_900);
     let frames = number("GAMECRAFT_BENCH_FRAMES", 60);
+    let mut r = WorldRenderer::new(device.clone(), queue.clone());
+    moving::provide(&mut r);
+    // One vehicle, then ten: `GAMECRAFT_BENCH_VEHICLES` says another number, alone.
+    let runs = match number("GAMECRAFT_BENCH_VEHICLES", 0) {
+        0 => vec![1, 10],
+        vehicles => vec![vehicles],
+    };
+    for vehicles in runs {
+        r.release_world();
+        drive(&device, &queue, &mut r, n, frames, vehicles);
+    }
+}
+
+/// `frames` live frames of `vehicles` vehicles driving side by side through a town of `n`
+/// entities, drawn by `r`: the counts and the times, printed.
+fn drive(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    r: &mut WorldRenderer,
+    n: usize,
+    frames: usize,
+    vehicles: usize,
+) {
     let mut world = moving::earth(2048.0, 16.0);
-    let yard = moving::yard(&mut world, [0.0, 0.0]);
+    // The yards stand 14 m apart across the way they drive.
+    let base = |k: usize| [k as f64 * 10.0, k as f64 * -10.0];
+    let yards: Vec<moving::Yard> = (0..vehicles)
+        .map(|k| moving::yard(&mut world, base(k)))
+        .collect();
     let rest = n.saturating_sub(world.entity_count());
     town(&mut world, rest);
     let field = world.terrain.as_ref().unwrap().build().unwrap();
-    let mut r = WorldRenderer::new(device.clone(), queue.clone());
-    moving::provide(&mut r);
     let (width, height) = (640, 360);
     r.resize(width, height);
     let target = device
@@ -138,7 +164,7 @@ fn a_vehicle_drives_through_a_town_of_13_900_entities() {
         queue.submit([encoder.finish()]);
     };
     for _ in 0..3 {
-        frame(&mut r, [0.0, 0.0], 0.0);
+        frame(r, [0.0, 0.0], 0.0);
     }
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 
@@ -152,18 +178,37 @@ fn a_vehicle_drives_through_a_town_of_13_900_entities() {
     let (mut sync, mut build, mut pose, mut encode, mut whole) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut walks = 0;
+    // The lists the syncs gave and the lists the frames gave; the shadow maps drawn again;
+    // the parts of the pose, summed.
+    let (mut lists_sync, mut lists_frame, mut maps) = (0, 0, 0);
+    let mut parts: BTreeMap<String, f64> = BTreeMap::new();
     for i in 1..=frames {
         // Along the diagonal into the town, 0.25 m a frame (15 m/s at 60 frames a second).
         let at = [i as f64 * 0.18, i as f64 * 0.18];
         let clock = Instant::now();
-        moving::drive(&mut world, &yard, at, -135.0, 0.0);
-        r.set_wheels(moving::wheels(&yard, i as f64 * 40.0, 0.0));
+        let mut wheels = BTreeMap::new();
+        for (k, yard) in yards.iter().enumerate() {
+            let [x, z] = base(k);
+            moving::drive(&mut world, yard, [x + at[0], z + at[1]], -135.0, 0.0);
+            wheels.extend(moving::wheels(yard, i as f64 * 40.0, 0.0));
+        }
+        r.set_wheels(wheels);
         let walked = entity_walks();
         let builds = r.rebuild_count();
+        let lists = r.instance_lists();
         let _ = r.sync(&world, Some(&field));
         walks += entity_walks() - walked;
+        lists_sync += r.instance_lists() - lists;
         let built = r.rebuild_count() > builds;
-        frame(&mut r, at, i as f64 / 60.0);
+        let lists = r.instance_lists();
+        frame(r, at, i as f64 / 60.0);
+        lists_frame += r.instance_lists() - lists;
+        maps += r.shadow_maps_drawn();
+        if let serde_json::Value::Object(map) = r.last_pose_timings().to_json() {
+            for (part, ms) in map {
+                *parts.entry(part).or_default() += ms.as_f64().unwrap_or(0.0);
+            }
+        }
         whole.push(clock.elapsed().as_secs_f64() * 1e3);
         let timings = r.last_timings();
         sync.push(timings.sync_ms);
@@ -173,6 +218,19 @@ fn a_vehicle_drives_through_a_town_of_13_900_entities() {
         encode.push(timings.encode_ms);
     }
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    println!(
+        "BENCH {vehicles} vehicles, {frames} frames: lists given by the syncs {:.1} a frame, by \
+         the frames {:.1} a frame; shadow maps drawn again {:.1} a frame; the pose in parts, ms \
+         a frame: {}",
+        lists_sync as f64 / frames as f64,
+        lists_frame as f64 / frames as f64,
+        maps as f64 / frames as f64,
+        parts
+            .iter()
+            .map(|(part, ms)| format!("{part} {:.2}", ms / frames as f64))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
     println!(
         "BENCH counts over {frames} frames of driving: scene builds {}, items {} -> {}, \
          instance lists given {} ({:.1} a frame), instances of models placed again {}, walks \
