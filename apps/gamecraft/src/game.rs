@@ -646,6 +646,9 @@ pub struct Game {
     /// The audio zones of the world shown: the revision of the view they were built at, how
     /// many frames ago, the entity count then, and the zones.
     zones: (Option<u64>, u32, usize, Zones),
+    /// The world the zones were built from, or were found to stand for since
+    /// ([`Zones::stand`]): what the next look compares the world shown with.
+    zones_of: Option<World>,
     /// The world's id counter and entity count at the last search: either moving means an
     /// entity was added or removed, whatever ran the command (a key, a control line, a
     /// trigger between two ticks, the session's own user).
@@ -1112,6 +1115,7 @@ impl Game {
                 0,
                 Zones::none(gamecraft_world::ENVIRONMENT_DEFAULT),
             ),
+            zones_of: None,
             assets: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             late: None,
@@ -3260,22 +3264,32 @@ impl Game {
         }
     }
 
-    /// The audio zones of the world shown: built again when the view changed and an entity
+    /// The audio zones of the world shown: looked at again when the view changed and an entity
     /// came or went, or every thirtieth frame a command may have moved one (the view's
-    /// revision moves with every step, and the world's entities are not walked per frame).
-    fn zones(&mut self) -> &Zones {
+    /// revision moves with every step), and built again when an entity that changed since is
+    /// a zone or was one ([`Zones::stand`]): the world's entities are walked for them only
+    /// then.
+    pub(crate) fn zones(&mut self) -> &Zones {
         let revision = self.session().view_revision();
         let count = self.session().current_world().entity_count();
         let (at, frames, built_count, _) = &mut self.zones;
         *frames = frames.saturating_add(1);
         let stale = *at != Some(revision);
         if stale && (*built_count != count || *frames >= 30) {
-            self.zones = (
-                Some(revision),
-                0,
-                count,
-                Zones::build(self.session().current_world()),
-            );
+            // Built again only when a zone may differ: the entities that changed since the
+            // zones were built say so, and the world is not walked for the zones it still has.
+            let world = self.session().current_world().clone();
+            let stand = self
+                .zones_of
+                .as_ref()
+                .is_some_and(|before| self.zones.3.stand(before, &world));
+            let zones = if stand {
+                std::mem::take(&mut self.zones.3)
+            } else {
+                Zones::build(&world)
+            };
+            self.zones_of = Some(world);
+            self.zones = (Some(revision), 0, count, zones);
             self.audio_from_world();
         }
         &self.zones.3
