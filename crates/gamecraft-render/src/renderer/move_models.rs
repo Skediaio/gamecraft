@@ -19,15 +19,71 @@
 //! - its lamp: the lights follow the entities that changed at every sync.
 //!
 //! The work is in proportion to what moved: the entities that changed since the sync before
-//! are looked up in an index made once after a build ([`Followers`]), and only the lists of
-//! the rows one of them is in are given again. A list given again whole is what a build gives,
-//! so the picture is a whole build's to the pixel (`tests/body_models.rs`).
+//! are looked up in an index made once after a build ([`Followers`]), and only the instances
+//! that moved are written, each where it is in its item's list ([`place_list`]): the models
+//! of what the simulation moves are in items of their own ([`ModelKey::follows`]), so the
+//! lists of what stands still, their bounds and their shadow caches stay. The renderer keeps
+//! an item's instances sorted by ground cell and draws them in clusters of a cell; an
+//! instance written in its place stays in its cluster, so one that left its cell has its
+//! item's list given whole instead, as a build gives it. Either way the renderer holds what a
+//! whole build would give it, so the picture is a whole build's to the pixel
+//! (`tests/body_models.rs`).
 //!
 //! A build stays where the scene really changes: another model, scale, mount or override, a
 //! part that comes or goes, an entity that comes or goes (with cells streamed: one that
 //! enters or leaves the resident cells), a file that arrives.
 
 use super::*;
+
+/// Whether the renderer keeps `now` in the cluster `before` is in: both lie in one ground cell
+/// of its instance sort. Asked of the sort itself ([`vc::Renderer::instance_order`], which is
+/// stable): two instances of one cell stay in the order they are listed in, either way round.
+fn same_cluster(before: &Mat4, now: &Mat4) -> bool {
+    const AS_LISTED: [u32; 2] = [0, 1];
+    vc::Renderer::instance_order(&[*before, *now]) == AS_LISTED
+        && vc::Renderer::instance_order(&[*now, *before]) == AS_LISTED
+}
+
+/// Whether every instance of `held` that differs in `now` may be written where it is: the
+/// lists are as long, and each that moved is finite and stays in its cluster.
+fn stays(held: &[Mat4], now: &[Mat4]) -> bool {
+    held.len() == now.len()
+        && held
+            .iter()
+            .zip(now)
+            .all(|(before, now)| before == now || (now.is_finite() && same_cluster(before, now)))
+}
+
+/// Makes the instances of `item`, which holds the list `held`, the list `now`: each that
+/// differs written where it is when all of them stay in their clusters ([`stays`]; counted
+/// as writes), else the list given whole (counted as a list). Nothing when the lists are the
+/// same.
+pub(super) fn place_list(
+    counts: &ListCounts,
+    renderer: &mut vc::Renderer,
+    item: vc::ItemId,
+    held: &mut Vec<Mat4>,
+    now: &[Mat4],
+) {
+    if held.as_slice() == now {
+        return;
+    }
+    if !stays(held, now) {
+        give_instances(counts, renderer, item, now);
+        *held = now.to_vec();
+        return;
+    }
+    // Where the renderer has each instance of the list: no instance left its cell since the
+    // list was given, so the order is still the one it was sorted in.
+    let order = vc::Renderer::instance_order(held);
+    for ((before, now), index) in held.iter_mut().zip(now).zip(order) {
+        if before != now {
+            renderer.set_instance(item, index as usize, *now);
+            counts.writes.fetch_add(1, Ordering::Relaxed);
+            *before = *now;
+        }
+    }
+}
 
 /// The magenta boxes of a build, one item: the entity and the mount each stands in for, in
 /// the list's order, and the list as last handed to the renderer.
@@ -148,9 +204,10 @@ impl WorldRenderer {
     }
 
     /// Moves the models of the entities the simulation moves to where they stand now
-    /// ([`rolls`]): the list of each row that holds one is made again, in its order, as a
-    /// whole build places it, and given to every item of the row; the stand-ins' the same. A
-    /// list that did not change is not given again. `changed` are the entities that differ
+    /// ([`rolls`]): each is placed as a whole build places it and written where it is in the
+    /// list of every item of its row, or the row's list is given whole when one left its
+    /// ground cell ([`place_list`]); the stand-ins' the same. An instance that did not move is
+    /// not written. `changed` are the entities that differ
     /// from the sync before (`None`: every entity of the index is looked at), so a sync in
     /// which a vehicle drove looks at the vehicle, not at the world. What a frame posed in a
     /// row that is given again (a wheel's node left out, a part a clip moved) is at rest in
@@ -189,13 +246,15 @@ impl WorldRenderer {
             return;
         }
         let no_hands = BTreeMap::new();
-        let mut dirty: BTreeSet<usize> = BTreeSet::new();
-        let mut stand_ins_dirty = false;
+        // Per row with an instance that moved: its list as it is now. A row's own list is
+        // left as the renderer holds it until the row is placed, below.
+        let mut dirty: BTreeMap<usize, Vec<Mat4>> = BTreeMap::new();
+        let mut stood_in: Option<Vec<Mat4>> = None;
         for id in ids {
             let Some(e) = world.entity(id) else { continue };
             let Some(model) = e.model() else { continue };
             for &(at_row, at) in followers.rows.get(&id).map_or(&[][..], Vec::as_slice) {
-                let Some(row) = models.get_mut(at_row) else {
+                let Some(row) = models.get(at_row) else {
                     continue;
                 };
                 if row.ids.get(at) != Some(&id) {
@@ -208,15 +267,15 @@ impl WorldRenderer {
                 else {
                     continue;
                 };
-                if let Some(instance) = row.instances.get_mut(at)
+                let list = dirty.entry(at_row).or_insert_with(|| row.instances.clone());
+                if let Some(instance) = list.get_mut(at)
                     && *instance != now
                 {
                     *instance = now;
                     *model_moves += 1;
-                    dirty.insert(at_row);
                 }
             }
-            let Some(stand_ins) = stand_ins.as_mut() else {
+            let Some(stand_ins) = stand_ins.as_ref() else {
                 continue;
             };
             for &at in followers.stand_ins.get(&id).map_or(&[][..], Vec::as_slice) {
@@ -228,35 +287,61 @@ impl WorldRenderer {
                 else {
                     continue;
                 };
-                if let Some(instance) = stand_ins.instances.get_mut(at)
+                let list = stood_in.get_or_insert_with(|| stand_ins.instances.clone());
+                if let Some(instance) = list.get_mut(at)
                     && *instance != now
                 {
                     *instance = now;
                     *model_moves += 1;
-                    stand_ins_dirty = true;
                 }
             }
         }
-        for at_row in dirty {
+        let counts: &ListCounts = instance_lists;
+        for (at_row, now) in dirty {
             let Some(row) = models.get_mut(at_row) else {
                 continue;
             };
-            // Where the renderer puts each instance of the new list: what poses one finds
-            // it through this.
-            let order = vc::Renderer::instance_order(&row.instances);
-            for item in &mut row.items {
-                give_instances(instance_lists, renderer, item.item, &row.instances);
-                item.order.clone_from(&order);
-                // Every instance of the item is at rest again: nothing is left to put back.
-                posed.retain(|(moved, _, _)| *moved != item.item);
+            if row.instances == now {
+                continue;
             }
+            if stays(&row.instances, &now) {
+                // Each that moved, where each item of the row has it. What a frame posed
+                // there is at rest again at its new place: nothing is left to put back.
+                for (at, (before, now)) in row.instances.iter().zip(&now).enumerate() {
+                    if before == now {
+                        continue;
+                    }
+                    for item in &row.items {
+                        let Some(&index) = item.order.get(at) else {
+                            continue;
+                        };
+                        renderer.set_instance(item.item, index as usize, *now);
+                        counts.writes.fetch_add(1, Ordering::Relaxed);
+                        posed.retain(|(moved, i, _)| !(*moved == item.item && *i == index));
+                    }
+                }
+            } else {
+                // One left its ground cell: the list whole, as a build gives it. Where the
+                // renderer puts each instance of the new list: what poses one finds it
+                // through this.
+                let order = vc::Renderer::instance_order(&now);
+                for item in &mut row.items {
+                    give_instances(counts, renderer, item.item, &now);
+                    item.order.clone_from(&order);
+                    // Every instance of the item is at rest again: nothing is left to put
+                    // back.
+                    posed.retain(|(moved, _, _)| *moved != item.item);
+                }
+            }
+            row.instances = now;
         }
-        if stand_ins_dirty && let Some(stand_ins) = stand_ins.as_ref() {
-            give_instances(
-                instance_lists,
+        if let (Some(now), Some(stand_ins)) = (stood_in, stand_ins.as_mut()) {
+            place_list(
+                counts,
                 renderer,
                 stand_ins.item,
-                &stand_ins.instances,
+                &mut stand_ins.instances,
+                &now,
             );
         }
     }
@@ -267,5 +352,43 @@ impl WorldRenderer {
     /// one at rest moves nothing).
     pub fn model_moves(&self) -> u64 {
         self.model_moves
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(x: f32, z: f32) -> Mat4 {
+        Mat4::from_translation(Vec3::new(x, 0.5, z))
+    }
+
+    /// An instance that stays in the renderer's ground cell (8 m) may be written where it is;
+    /// one that crossed into another, either way and on either axis, may not.
+    #[test]
+    fn an_instance_stays_in_its_cluster_while_it_stays_in_its_ground_cell() {
+        assert!(same_cluster(&at(1.0, 1.0), &at(7.5, 0.2)));
+        assert!(same_cluster(&at(-1.0, -1.0), &at(-7.5, -0.2)));
+        assert!(same_cluster(
+            &at(3.0, 3.0),
+            &(at(4.0, 2.0) * Mat4::from_rotation_y(1.0))
+        ));
+        assert!(!same_cluster(&at(7.9, 1.0), &at(8.1, 1.0)));
+        assert!(!same_cluster(&at(8.1, 1.0), &at(7.9, 1.0)));
+        assert!(!same_cluster(&at(1.0, 0.1), &at(1.0, -0.1)));
+        assert!(!same_cluster(&at(1.0, -0.1), &at(1.0, 0.1)));
+    }
+
+    /// A list may be placed instance by instance when it is as long as the one held and each
+    /// instance that differs is finite and stays in its cell; one that did not move may stand
+    /// anywhere.
+    #[test]
+    fn a_list_is_placed_in_place_only_when_every_moved_instance_stays() {
+        let held = [at(1.0, 1.0), at(100.0, 100.0), at(-20.0, 3.0)];
+        assert!(stays(&held, &held));
+        assert!(stays(&held, &[at(2.0, 2.0), at(100.0, 100.0), at(-19.0, 3.5)]));
+        assert!(!stays(&held, &[at(9.0, 1.0), at(100.0, 100.0), at(-20.0, 3.0)]));
+        assert!(!stays(&held, &held[..2]));
+        assert!(!stays(&held, &[at(f32::NAN, 1.0), held[1], held[2]]));
     }
 }

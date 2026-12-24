@@ -91,17 +91,17 @@ pub struct VehicleWheels {
 
 /// The vehicles of the world that have a wheel, in the order the entities come.
 pub fn vehicles_of(world: &World) -> Vec<VehicleWheels> {
-    world
-        .entities()
-        .filter_map(|e| {
-            let wheels = e.vehicle()?.wheels.clone();
-            (!wheels.is_empty()).then(|| VehicleWheels {
-                entity: e.id,
-                model: e.visible_model().cloned(),
-                wheels,
-            })
-        })
-        .collect()
+    world.entities().filter_map(vehicle_of).collect()
+}
+
+/// The wheels of `e` when it is a vehicle with wheels.
+pub fn vehicle_of(e: &Entity) -> Option<VehicleWheels> {
+    let wheels = e.vehicle()?.wheels.clone();
+    (!wheels.is_empty()).then(|| VehicleWheels {
+        entity: e.id,
+        model: e.visible_model().cloned(),
+        wheels,
+    })
 }
 
 /// The entity's own frame in the world: where it is and how it is turned, at a scale of
