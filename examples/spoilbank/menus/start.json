@@ -37,23 +37,6 @@
               }
             },
             {
-              "kind": "button",
-              "id": "play",
-              "text": {
-                "key": "sb.play"
-              },
-              "act": {
-                "op": "command",
-                "command": "var.set",
-                "params": {
-                  "name": "phase",
-                  "value": 1
-                }
-              },
-              "space": 1,
-              "look": "primary"
-            },
-            {
               "kind": "saves",
               "id": "saves",
               "heading": {
@@ -69,6 +52,22 @@
       "foot": {
         "refusal": true,
         "items": [
+          {
+            "kind": "button",
+            "id": "play",
+            "text": {
+              "key": "sb.play"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "phase",
+                "value": 1
+              }
+            },
+            "look": "primary"
+          },
           {
             "kind": "button",
             "id": "settings",

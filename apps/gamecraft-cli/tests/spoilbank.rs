@@ -343,7 +343,8 @@ fn spoilbank_hud_shows_the_money_the_job_the_load_and_the_paid_card() {
     assert_eq!(ui["open"], json!(true), "{ui}");
     assert_eq!(ui["menu"], "start");
     assert_eq!(ui["title"], "Spoilbank");
-    assert!(ids_of(&ui["columns"][0]).contains(&"play"), "{ui}");
+    // At the foot, so that it is on the picture at every text size.
+    assert_eq!(ids_of(&ui["foot"]), ["play", "settings", "quit"], "{ui}");
 
     // The start and the first job on hand: the money, the job and how far it is, and the
     // machine's readings, in English.
@@ -492,11 +493,10 @@ fn spoilbank_paid_card_opens_by_itself_and_the_board_says_what_is_done() {
     assert_eq!(ui["title"], "Job board");
     assert_eq!(
         ids_of(&ui["columns"][0]),
-        [
-            "intro", "job1", "done1", "job2", "take2", "job3", "take3", "shop", "back"
-        ],
+        ["intro", "job1", "done1", "job2", "take2", "job3", "take3"],
         "{ui}"
     );
+    assert_eq!(ids_of(&ui["foot"]), ["shop", "back"], "{ui}");
     let column = ui["columns"][0].as_array().unwrap();
     assert_eq!(column[2]["text"], "Done.", "{ui}");
     assert_eq!(
@@ -508,6 +508,13 @@ fn spoilbank_paid_card_opens_by_itself_and_the_board_says_what_is_done() {
     s.ok("ui.setting", json!({"lang": "nl-BE"}));
     let ui = s.ok("ui.state", json!({}));
     assert_eq!(ui["title"], "Klussenbord");
+    // The pack's own actions have their words in its languages too.
+    let action = |id: &str| {
+        let of = ui["actions"].as_array().unwrap();
+        of.iter().find(|a| a["id"] == id).cloned().unwrap()
+    };
+    assert_eq!(action("jobs")["label"], "Het klussenbord");
+    assert_eq!(action("jobs")["keys"][0], "J");
     assert_eq!(
         ui["columns"][0].as_array().unwrap()[2]["text"],
         "Klaar.",
@@ -523,10 +530,11 @@ fn spoilbank_paid_card_opens_by_itself_and_the_board_says_what_is_done() {
     assert_eq!(
         ids_of(&ui["columns"][0]),
         [
-            "intro", "job1", "done1", "job2", "state2", "quit2", "job3", "take3", "shop", "back"
+            "intro", "job1", "done1", "job2", "state2", "quit2", "job3", "take3"
         ],
         "{ui}"
     );
+    assert_eq!(ids_of(&ui["foot"]), ["shop", "back"], "{ui}");
     let column = ui["columns"][0].as_array().unwrap();
     // The pad's middle stake stands on level ground from the start; the eight around it on
     // the mounds and in the hollows the site began with.
