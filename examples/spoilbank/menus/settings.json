@@ -61,18 +61,6 @@
                 "key": "sb.help_language"
               },
               "min_rows": 1
-            },
-            {
-              "kind": "choice",
-              "id": "hud_profile",
-              "setting": "hud_profile",
-              "heading": {
-                "key": "menu.hud_profile"
-              },
-              "help": {
-                "key": "sb.help_hud"
-              },
-              "min_rows": 1
             }
           ]
         }
@@ -137,6 +125,18 @@
               "help": {
                 "key": "sb.help_motion"
               }
+            },
+            {
+              "kind": "choice",
+              "id": "hud_profile",
+              "setting": "hud_profile",
+              "heading": {
+                "key": "menu.hud_profile"
+              },
+              "help": {
+                "key": "sb.help_hud"
+              },
+              "min_rows": 1
             }
           ]
         }

@@ -499,11 +499,8 @@ fn spoilbank_paid_card_opens_by_itself_and_the_board_says_what_is_done() {
     assert_eq!(ids_of(&ui["foot"]), ["shop", "back"], "{ui}");
     let column = ui["columns"][0].as_array().unwrap();
     assert_eq!(column[2]["text"], "Done.", "{ui}");
-    assert_eq!(
-        column[3]["text"],
-        "2. Level the building pad round the nine stakes, within 12 cm of its height. Pays €900.",
-        "{ui}"
-    );
+    assert_eq!(column[3]["heading"], "The building pad, €900", "{ui}");
+    assert_eq!(column[3]["text"], "Level it to within 12 cm.", "{ui}");
     // In Flemish Dutch too.
     s.ok("ui.setting", json!({"lang": "nl-BE"}));
     let ui = s.ok("ui.state", json!({}));

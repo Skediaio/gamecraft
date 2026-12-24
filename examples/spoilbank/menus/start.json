@@ -15,11 +15,7 @@
               "kind": "text",
               "id": "rules1",
               "text": {
-                "key": "sb.rules1",
-                "args": {
-                  "haul": 6.0,
-                  "fill": 20.0
-                }
+                "key": "sb.rules1"
               }
             },
             {
@@ -27,6 +23,9 @@
               "id": "rules2",
               "text": {
                 "key": "sb.rules2"
+              },
+              "heading": {
+                "key": "sb.work_heading"
               }
             },
             {
@@ -34,6 +33,9 @@
               "id": "keys",
               "text": {
                 "key": "sb.keys"
+              },
+              "heading": {
+                "key": "sb.keys_heading"
               }
             },
             {
