@@ -8,6 +8,50 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: To see an enemy a man asks whether the line is blocked, not what it meets first
+
+With sixty men in a town a tick in which nobody searched for cover cost over 100 ms, 97 % of it
+the question of each man whom he sees. Not the number of lines was wrong (range, light, side and
+the cone of view already come before any line) but the price of one: each looked at every entity
+in the cells it crossed, about 160 in a town, and worked out the nearest hit on all of them.
+
+- **Every member of the spatial index keeps its box**, and a ray looks only at those whose box it
+  passes through. Doors, items, rigid bodies and characters move without the index being told, so
+  they keep none and are always looked at. This serves every ray through the index.
+- **A line of sight stops at the first thing in its way**, near or far, and looks at the ground
+  last. What stopped the same line the last time is tested first: the wall that hid a man a tick
+  ago mostly still does. That memory only says where to begin, so it is no state: in no hash, and
+  a copy of a simulation starts without it.
+- **Light, range and cone of view once a look**, not once a pair of men.
+- **The terrain is asked by blocks first.** A height field keeps, for every 16 by 16 cells, a
+  height no sample is above; a ray that stays over all the blocks below it is done, any other
+  walks the cells as before. A written sample raises its blocks and never lowers them, so digging
+  costs nothing and only makes the short cut rarer. Every ray at the ground gains by it.
+- **No budget of lines and no turns.** The goal, 60 men under 16 ms, was met without in the ticks
+  in which nobody searches, and a budget would change when a man notices what. Nor one line for two men who look at each other: the line
+  back is not the same to the bit, and one's chest is not the other's eyes.
+
+Every answer is the one it was: no state hash moves. The ticks in which nobody searches, median
+in ms, before and after:
+
+| Scene | 20 men | 60 men | 120 men |
+|---|---|---|---|
+| town | 10.6 to 0.7 | 107 to 4.3 | 545 to 15.9 |
+| town, men with a solid shape | 13.8 to 1.0 | 154 to 5.7 | 1090 to 23.3 |
+| open field | 1.2 to 0.6 | 8.8 to 5.6 | 37 to 13.0 |
+
+(The old figures are one run of 5 s on a server with little else to do, the new ones the shortest
+of seven runs of each tick of 10 s on a busy one.) In the town a line looks at one entity instead of 160.
+Two fights of 24 men over 192 seeds each end as they did, man for man.
+
+What is left still grows with the square of the men. Of the ticks in which men do search, 16 of
+206 take longer than 16 ms with sixty men in the town, and half of them when every man has a
+shape of his own: the search looks for the nearest hit and tests every character on each of its
+lines. Hilly ground, where the short cut helps less, and forests, where a clear line also asks
+the leaves, are not in the measurement.
+
+Why: work that is not needed goes before work is put off (rules 3 and 18).
+
 ### 2026-12-24: The search for cover asks the index, and the searches of a tick share a fixed number of lines
 
 A game built on the engine saw frames of 44 to 75 ms in a fight, with the search for cover on
@@ -49,7 +93,8 @@ tick's searches stay within the lines hashes as it did.
 
 Not solved by this: with many men the ordinary tick, in which nobody searches, costs more than
 the searches. Every man casts lines to every enemy in every tick to see him
-(`design/ai.md`, *Perception*), so it grows with the square of the men.
+(`design/ai.md`, *Perception*), so it grows with the square of the men. (Its price fell the same
+day: the entry above.)
 
 Why: work is counted, not timed (rules 3 and 18), and what costs must be seen (rule 4).
 
