@@ -116,6 +116,12 @@ that runner when the three tests were started by hand. So it is a race between t
 that each make a device and a renderer, not a fault of one test: the first frame comes fifty
 seconds in on that runner, and the crash came at two.
 
+Renderers on one device share their pipelines (`docs/decisions.md`, 2026-12-23): the first
+renderer of a process compiles them and the next ones find them, so a picture test file pays
+for one renderer whatever its number of tests, as long as they share the file's device. Count
+with `WorldRenderer::pipeline_builds` (what this renderer compiled) and
+`pipeline_share_stats(device)` (what the device's renderers compiled and found).
+
 Keep one `WorldRenderer` alive at a time in a test: compare the pictures, the statistics and
 the counts, then drop the renderer before the next one is made. On the software adapter a
 renderer's pipelines hold about 0.7 GB of host memory for as long as it lives (1.4 GB before

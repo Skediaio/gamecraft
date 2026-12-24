@@ -178,6 +178,8 @@ impl Gpu {
         .await?;
         // A GPU error is told, never a crash (wgpu's default handler panics).
         device.on_uncaptured_error(Arc::new(|e| tell(&format!("GPU error: {e}"))));
+        // The view and the picture renderer share their pipelines on this device.
+        gamecraft_render::adopt_device(&device);
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats

@@ -185,11 +185,11 @@ impl GameView {
         }
     }
 
-    /// How many times the scene's pipelines were compiled since the view was made
-    /// (`WorldRenderer::pipeline_builds`): 1 for a view that kept its quality's shaders. A
+    /// How many families of scene pipelines the view holds
+    /// (`WorldRenderer::pipeline_families`): 1 for a view that kept its quality's shaders. A
     /// count for tests and measurements.
-    pub fn pipeline_builds(&self) -> u32 {
-        self.renderer.pipeline_builds()
+    pub fn pipeline_families(&self) -> usize {
+        self.renderer.pipeline_families()
     }
 
     /// The renderer, for what a frame of loading asks of it ([`crate::loading`]).

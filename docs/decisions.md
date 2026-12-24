@@ -13310,3 +13310,63 @@ is told, so it stayed green.
 
 Why: rule 18 (counted: families of pipelines per renderer, and where a thread's time goes),
 rule 11 (the count is a test, red at 2 before), rule 13 (what is VisionCraft's stays there).
+
+### 2026-12-23: The pipelines of a device are shared by every renderer made on it
+
+After the entry above a renderer compiles its pipelines once, but every renderer still compiles
+them: 17 renderers in the window's picture tests, one per test in most of `gamecraft-render`'s,
+and two in a window that takes a picture (its view and its picture renderer). VisionCraft now
+keeps the shader modules and the pipeline sets of a device in a handle that a host passes to
+every renderer (its decision of the same date), and a renderer compiles only what none before
+it did.
+
+- **GameCraft is that host in one place.** `gamecraft-render` keeps a handle per device,
+  found by the device (`pipeline_share.rs`), and `WorldRenderer::start`, the one place that
+  makes a VisionCraft renderer, asks for it. No constructor takes a handle: there are over a
+  hundred places that make a `WorldRenderer` (the tests' files, the window's view and its
+  picture renderer, the command line's host), and a parameter is what one of them forgets.
+  Natively the handles are the process's, under a lock, since every test of a file makes its
+  renderer on a thread of its own; in the browser a device cannot leave its thread and they
+  are the thread's.
+- **Only a device that was told at its making shares** (`adopt_device`: `headless_gpu` does
+  it, and the window for its own). wgpu compares two devices by a number that is unique only
+  within one wgpu instance, and every `headless_gpu` has an instance of its own: two devices
+  of one process look the same device, and pipelines of the one handed to a renderer on the
+  other are a panic inside wgpu (`map_tiles.rs` and `map_vector.rs`, a device per test, found
+  it). Told of every device at its making, the crate sees a device that looks like one it
+  knows, and from then on neither shares: their renderers compile for themselves as before
+  (`tests/pipeline_share_devices.rs`, which panicked before). A device it was never told of
+  shares nothing, unless it looks like one it knows: a host that makes devices of its own on
+  several wgpu instances in one process tells the crate of each. The devices told of are kept
+  for the comparison, eight at the most; a process with more shares nothing from then on.
+- **Counted.** `WorldRenderer::pipeline_builds` is what a renderer compiled: 1 for the first
+  on a device, 0 for one that found its set. `pipeline_families` is how many sets it holds
+  (the test of the entry above asks that it is 1), and `pipeline_share_stats(device)` what the
+  device's renderers compiled and found together. `far_cache.rs` has the test: a second live
+  renderer and a second picture renderer compile nothing, the device's count stands still, and
+  the pictures are the same bytes.
+- **What is kept.** VisionCraft keeps a set while a renderer holds it and, of the sets nobody
+  holds, up to every key of one output format; a window that changes quality for hours holds
+  at the most those. On the software adapter a set is about 0.45 GB, and renderers that live
+  together now hold one copy between them.
+- **Measured** on the software adapter, the build server under a load of 50 to 120 on 32
+  cores, before (the commit of the entry above with the VisionCraft it pins) and after (this
+  one with the new VisionCraft, which also holds its change of 8 December: a still's set is
+  kept for the next still). The window's `offscreen.rs`, 17 renderers and 318 frames: 940 s
+  before and 371 s after, 1254 s of processor time and 557 s; the making of its renderers 722 s
+  and 128 s together; its peak of memory 14.5 GB and 3.7 GB. `gamecraft-render`'s `mounts.rs`,
+  2 renderers and 8 pictures: 583 s and 111 s, the pictures 512 s and 72 s together (the first
+  one 68 s, the others under a second). `far_cache.rs`: 1423 s with six tests, 191 s with
+  seven. The command line's `gpu.rs` (36 renderers in 36 processes) and `spoilbank_pictures`
+  (one renderer) gain nothing: a process has one renderer there, and a handle does not outlive
+  its process. Their times went with the server's load: `gpu.rs` 474 s before and 986 s, 749 s
+  and 694 s in three runs after, 4018 s of processor time before and 4655 s and 3762 s after.
+- **The pictures are the same.** 72 pictures of those four files hashed before and after: 71
+  the same bytes, and one, `menu-wrap-saved.png`, a menu that shows when a game was saved: two
+  runs of one build give two pictures of it.
+- **Open.** A process that makes one renderer pays for it as before: the command line's
+  tests start a server per test. What would help there is a pipeline cache that survives the
+  process, which is VisionCraft's to offer.
+
+Why: rule 18 (counted: sets compiled per renderer and per device), rule 11 (the count is a
+test), rule 13 (the handle is VisionCraft's; GameCraft passes it and nothing else).
