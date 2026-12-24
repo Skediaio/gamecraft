@@ -36,6 +36,11 @@ const FRAMES: u32 = 60;
 /// Entities the world holds when the frames are measured.
 const ENTITIES: usize = 14_000;
 
+thread_local! {
+    /// When the stage of the tick being timed began: the mark before, or the game's frame.
+    static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
 /// The work counted on this thread: walks over the entities and prefabs read for their
 /// assets.
 fn work() -> (u64, u64) {
@@ -54,6 +59,8 @@ struct Stretch {
     whole_ms: f64,
     walks: u64,
     prefabs: u64,
+    /// The places that walked over the entities, with how often.
+    places: std::collections::BTreeMap<String, u64>,
 }
 
 impl Stretch {
@@ -87,6 +94,9 @@ impl Stretch {
             self.walks as f64 / n,
             self.prefabs as f64 / n
         );
+        for (place, count) in &self.places {
+            println!("    {count} walks in the stretch at {place}");
+        }
     }
 }
 
@@ -100,7 +110,9 @@ fn frame(
     into: &mut Stretch,
 ) {
     let (walks, prefabs) = work();
+    let places = gamecraft_world::entity_walk_places();
     let started = Instant::now();
+    LAST.with(|last| last.set(Some(started)));
     let ticks = game.frame(1.0 / FPS);
     let tick_ms = started.elapsed().as_secs_f64() * 1e3;
     let clock = Instant::now();
@@ -127,6 +139,9 @@ fn frame(
     let (walks_after, prefabs_after) = work();
     into.walks += walks_after - walks;
     into.prefabs += prefabs_after - prefabs;
+    for (place, count) in gamecraft_world::entity_walk_places_since(&places) {
+        *into.places.entry(place).or_default() += count;
+    }
 }
 
 /// One ask, `FRAMES` times: its time a call and the work it did.
@@ -289,11 +304,60 @@ fn measure(soldiers: usize) {
         clock.elapsed().as_secs_f64() * 1e3
     );
 
+    // Where the tick goes (with `--features profile`): the simulation's own stages, timed
+    // between its marks, over the frames nobody touches a key in.
+    #[cfg(feature = "profile")]
+    let stages = {
+        use std::cell::RefCell;
+        use std::collections::BTreeMap;
+        use std::rc::Rc;
+        let stages: Rc<RefCell<BTreeMap<&'static str, f64>>> = Rc::default();
+        let kept = Rc::clone(&stages);
+        gamecraft_sim::profile::set_hook(Some(Box::new(move |stage| {
+            // What ran since the mark before, or since the game's frame began: the first
+            // mark of a frame's first tick ends the game's own work before the step too.
+            let took = LAST.with(|last| {
+                let took = last
+                    .get()
+                    .map_or(0.0, |at| at.elapsed().as_secs_f64() * 1e3);
+                last.set(Some(Instant::now()));
+                took
+            });
+            *kept.borrow_mut().entry(stage).or_default() += took;
+        })));
+        stages
+    };
     let mut idle = Stretch::default();
     for _ in 0..FRAMES {
         frame(&mut game, &mut view, &device, &queue, &target, &mut idle);
     }
+    #[cfg(feature = "profile")]
+    gamecraft_sim::profile::set_hook(None);
     idle.tell("nobody at the keys");
+    #[cfg(feature = "profile")]
+    {
+        let stages = stages.borrow();
+        let tick = idle.stages.tick / f64::from(FRAMES);
+        let mut sorted: Vec<_> = stages.iter().collect();
+        sorted.sort_by(|a, b| b.1.total_cmp(a.1));
+        let mut inside = 0.0;
+        println!("  the tick of {tick:.3} ms a frame, by the simulation's stages:");
+        for (stage, took) in sorted {
+            let ms = took / f64::from(FRAMES);
+            inside += ms;
+            println!(
+                "    {ms:>8.4} ms  {:5.1} % of the tick  {stage}",
+                100.0 * ms / tick.max(f64::MIN_POSITIVE)
+            );
+        }
+        println!(
+            "    {:>8.4} ms  {:5.1} % of the tick  after the tick's last mark (the command's \
+             answer, the scripts and triggers, the journal, the game's frame after the step); \
+             the first stage has the game's frame before the step in it",
+            tick - inside,
+            100.0 * (tick - inside) / tick.max(f64::MIN_POSITIVE)
+        );
+    }
 
     let mut counting = Stretch::default();
     for i in 0..FRAMES {
@@ -338,6 +402,30 @@ fn measure(soldiers: usize) {
         game.display_world().name.len()
     });
     ask("Game::hud_frame", whole, || game.hud_frame().is_some());
+    let who = game.player();
+    let view_kind = if game.first_person_view() {
+        gamecraft_project::hud::ViewKind::First
+    } else {
+        gamecraft_project::hud::ViewKind::Third
+    };
+    ask("  of it, Session::hud_shown", whole, || {
+        game.session().hud_shown(None, who, view_kind).is_ok()
+    });
+    if let Some(who) = who {
+        ask(
+            "  of it, hud_cmds::bindings (the character's state)",
+            whole,
+            || gamecraft_engine::hud_cmds::bindings(game.session(), who).len(),
+        );
+    }
+    ask("Game::reloads", whole, || game.reloads().len());
+    ask("Game::plays", whole, || game.plays().len());
+    ask("Game::held_view_frame", whole, || {
+        game.held_view_frame(WIDTH, HEIGHT).is_some()
+    });
+    ask("Game::map_frame", whole, || {
+        game.map_frame(WIDTH, HEIGHT, &mut |_| None).is_some()
+    });
     ask("Game::menu_frame", whole, || {
         game.menu_frame(WIDTH, HEIGHT).is_some()
     });
