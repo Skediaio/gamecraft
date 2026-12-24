@@ -63,8 +63,8 @@ The start screen (`project/menus/start.json`) shows the rules and the keys and o
 (`project/menus/won.json`) opens at `phase` 3 with the score. Two game-over screens open at
 `phase` 2, by `over_reason`: `project/menus/lost.json` for three crashes (1) and
 `project/menus/lost-night.json` for the night (2); both show the lamps that were lit and
-offer *Drift again* (`restart`: the simulation starts again from the document, which puts
-`phase` back to 0 and the start screen back up). Each menu says with `opens` which
+offer *Drift again* (`restart`: the simulation starts again from the document, and its
+`then` sets `phase` to 1, so the drift begins at once). Each menu says with `opens` which
 condition brings it up and with `pause` whether the game waits behind it
 (`docs/design/ui.md`). Their words are in `project/lang/`, English and Flemish Dutch.
 

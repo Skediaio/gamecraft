@@ -687,6 +687,11 @@ def sound_event(loudness_db, name, file):
             "layers": [{"name": name, "files": [file], "distance_m": [0, 0, 40, 60]}]}
 
 
+# Play again: the world from its file, straight into play (`phase` 1 is what Play sets).
+PLAY_AGAIN = {"op": "restart", "then": [
+    {"command": "var.set", "params": {"name": "phase", "value": 1}}]}
+
+
 def project_files():
     files = {}
     files["pack.json"] = {
@@ -839,7 +844,7 @@ def project_files():
             ],
             "foot": {"refusal": True, "items": [
                 {"kind": "button", "id": "again", "text": {"key": "burrow.again"},
-                 "act": {"op": "restart"}},
+                 "act": PLAY_AGAIN},
                 {"kind": "button", "id": "quit", "text": {"key": "menu.quit"},
                  "act": {"op": "quit"}},
             ]},
@@ -858,7 +863,7 @@ def project_files():
                  "text": {"key": "burrow.won_score",
                           "args": {"food": {"bind": "var.food"}, "workers": {"bind": "var.alive"}}}},
                 {"kind": "button", "id": "again", "text": {"key": "burrow.again"},
-                 "act": {"op": "restart"}},
+                 "act": PLAY_AGAIN},
                 {"kind": "button", "id": "quit", "text": {"key": "menu.quit"},
                  "act": {"op": "quit"}},
             ]}],
@@ -877,7 +882,7 @@ def project_files():
                 "columns": [{"items": [
                     {"kind": "text", "id": "why", "text": {"key": why_key}},
                     {"kind": "button", "id": "again", "text": {"key": "burrow.again"},
-                     "act": {"op": "restart"}},
+                     "act": PLAY_AGAIN},
                     {"kind": "button", "id": "quit", "text": {"key": "menu.quit"},
                      "act": {"op": "quit"}},
                 ]}],

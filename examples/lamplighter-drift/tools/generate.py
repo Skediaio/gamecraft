@@ -535,9 +535,14 @@ def text(item_id, key, args=None):
     return {"kind": "text", "id": item_id, "text": by_key}
 
 
+# Play again: the world from its file, straight into play (`phase` 1 is what Play sets).
+PLAY_AGAIN = {"op": "restart", "then": [
+    {"command": "var.set", "params": {"name": "phase", "value": 1}}]}
+
+
 def menus():
     lamps = len(LAMPS)
-    again = button("again", "ld.again", {"op": "restart"})
+    again = button("again", "ld.again", PLAY_AGAIN)
     quit_ = button("quit", "menu.quit", {"op": "quit"})
     start = menu("start", "ld.title", [
         text("rules1", "ld.rules1", args={"lamps": lamps}), text("rules2", "ld.rules2"), text("rules3", "ld.rules3"),
