@@ -4019,6 +4019,28 @@ impl WorldRenderer {
         Self::start(device, queue, vc::Quality::LOW)
     }
 
+    /// A renderer that draws live frames at `quality` with the sun's shadow filter
+    /// `shadow_filter` over the quality's own (`None`: the quality's), as a window does: the
+    /// same as [`WorldRenderer::new`] followed by [`WorldRenderer::set_quality`] and
+    /// [`WorldRenderer::set_shadow_filter`], with the scene's pipelines made once, for the
+    /// shaders and the sample count the live frames are drawn with. A live frame uses the
+    /// full shaders at every quality (`live_quality`) and `new` makes the pipelines of the
+    /// fast ones, so a renderer made with `new` and then told its quality compiled every
+    /// pipeline of the scene a second time and kept both sets
+    /// ([`WorldRenderer::pipeline_builds`] says 2 there and 1 here).
+    pub fn new_live(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        quality: Quality,
+        shadow_filter: Option<ShadowFilter>,
+    ) -> WorldRenderer {
+        let mut renderer = Self::start(device, queue, live_quality(quality, shadow_filter, None));
+        renderer.quality = quality;
+        renderer.shadow_filter = shadow_filter;
+        renderer.apply_quality();
+        renderer
+    }
+
     /// A renderer that only makes pictures, as the CLI's `serve` and the picture tests: the
     /// same as [`WorldRenderer::new`], with the scene's pipelines made for the quality a
     /// picture is drawn at. A picture is always drawn at the highest quality, and a renderer

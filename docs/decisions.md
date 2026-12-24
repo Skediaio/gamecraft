@@ -8,6 +8,66 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-23: A renderer that draws live frames is made for them: a window's view compiled every pipeline of the scene twice
+
+The window's picture tests (`apps/gamecraft/tests/offscreen.rs`, 17 renderers in 10 tests) took
+15 to 65 minutes on a software adapter and under half a minute on a graphics card. Measured on
+the software adapter, a test's time is the making of its view and little else: in the test of
+the field of view, five views with one frame each, `GameView::new` was 77 to 123 s of
+processor time on the calling thread each, the frame 0.7 to 0.9 s and reading it back 2 s.
+All 61 stack samples of that thread, 8 s apart, were in the driver's making of a render
+pipeline: it translates and optimises the shader again for every pipeline, on the thread that
+asks, which is why one core of the machine works and why the driver's shader cache on disk
+does not help. None were in our own shader translation and none in drawing.
+
+A view made its pipelines twice. `WorldRenderer::new` makes VisionCraft's renderer for the
+fast shaders (the low preset's), and a live frame is drawn with the full shaders at every
+quality (`live_quality`, 2026-11-18), so the `set_quality` that followed in `GameView::new`
+compiled the shader modules and every pipeline of the scene a second time and kept the first
+ones beside them, drawn by nothing: 22 of the 61 samples were in the first, 39 in the second.
+The test of 2026-12-03 (`a_new_renderer_compiles_its_pipelines_once`) counts before a quality
+is told, so it stayed green.
+
+- **`WorldRenderer::new_live(device, queue, quality, shadow_filter)`** is `new`, `set_quality`
+  and `set_shadow_filter` with the pipelines made once, for the shaders and the sample count
+  of that live quality. `GameView::new` uses it, so the window does, natively and in the
+  browser. `WorldRenderer::pipeline_builds` (and `GameView::pipeline_builds`) says 1 where it
+  said 2, which two tests of `offscreen.rs` and one of `far_cache.rs` now hold.
+- **`new` stays what it was**, the fast shaders' pipelines: a renderer made with it that is
+  never told a quality draws its live frames with them, and the picture tests that do so
+  keep their pictures.
+- **The pictures are the same to the byte**: the 14 pictures `offscreen.rs` writes, hashed
+  before and after.
+- **What it saves is the cheaper half.** The fast shaders compile in less time than the full
+  ones, so a renderer costs a third less, not half: made the old way and the new way in
+  turns, four times each, 82 s of processor time against 54 s in the mean (94, 78, 69 and 87
+  against 58, 48, 56 and 55). The test of the field of view went from 472 s of processor
+  time to 328 s (`GameView::new` from 92 s to 63 s in the mean). The whole file, one run
+  each on a shared machine, went from 1543 s to 1469 s (1761 s to 1731 s of processor
+  time): less than its share, and within what a run's time moves there. For a player the
+  window compiles one family of pipelines at its start where it compiled two, and holds one
+  (0.7 GB less on a software adapter).
+- **What is left is one family per renderer**, 50 to 70 s of one core on a loaded software
+  adapter, 17 times in this file (1155 s of its 1469 s), and it is VisionCraft's to take:
+  its pipelines belong to one renderer, and a second renderer on the same device compiles
+  them all again. Asked of VisionCraft: the shader modules and the pipelines kept per device,
+  in a handle the host passes to every renderer it makes (wgpu's pipelines are shared
+  handles), so a second renderer finds what the first compiled; and the forward family
+  (fourteen pipelines over one fragment shader, 28 of the 42 samples that are left) made at
+  the first use of each, as the skinned and the tangent twins are, or on several threads.
+  Sharing one view between the tests of the file instead was not done: a view and its
+  renderer keep too much (the exposure's adaptation, the caches of what was handed over) to
+  show that a test cannot see what an earlier one left.
+- **Other picture tests with the same two families**: the renderers made with `new` and told
+  a quality after, in `far_cells` (2), `far_cells_bench` (3), `far_shadows` (2), `reticle`
+  (3), `ssao` (2), `lod`, `animation`, `body_rest`, `horizon_blocks`, `water` and `gpu` (1
+  each): 18 places, counted by their calls of `set_quality`. `far_cache` had three and is
+  changed with this. The others want their own pictures hashed before and after in the same
+  way.
+
+Why: rule 18 (counted: families of pipelines per renderer, and where a thread's time goes),
+rule 11 (the count is a test, red at 2 before), rule 13 (what is VisionCraft's stays there).
+
 ### 2026-12-23: What an entity names of a pack is said in one place, component by component
 
 A weapon given through `weapons` after a picture was drawn as a magenta box: the look over the

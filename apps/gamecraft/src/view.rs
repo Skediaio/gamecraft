@@ -152,9 +152,9 @@ impl GameView {
     ) -> GameView {
         #[cfg(not(target_arch = "wasm32"))]
         let stills_on = (device.clone(), queue.clone());
-        let mut renderer = WorldRenderer::new(device, queue);
-        renderer.set_quality(quality);
-        renderer.set_shadow_filter(shadow_filter);
+        // Made for the live quality: made for another shading and told the quality after,
+        // the renderer compiled every pipeline of the scene twice (`WorldRenderer::new_live`).
+        let mut renderer = WorldRenderer::new_live(device, queue, quality, shadow_filter);
         renderer.resize(width, height);
         GameView {
             renderer,
@@ -183,6 +183,13 @@ impl GameView {
             menu_loads: 0,
             given_up: None,
         }
+    }
+
+    /// How many times the scene's pipelines were compiled since the view was made
+    /// (`WorldRenderer::pipeline_builds`): 1 for a view that kept its quality's shaders. A
+    /// count for tests and measurements.
+    pub fn pipeline_builds(&self) -> u32 {
+        self.renderer.pipeline_builds()
     }
 
     /// The renderer, for what a frame of loading asks of it ([`crate::loading`]).
