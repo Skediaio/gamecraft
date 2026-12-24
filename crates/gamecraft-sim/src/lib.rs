@@ -5166,6 +5166,15 @@ impl Sim {
             .collect();
         ids.sort_unstable();
         ids.dedup();
+        // The searches for cover share the lines of a tick ([`ai::COVER_RAYS_PER_TICK`]): who
+        // waits its turn decides first, the longest waiting first. A decision reads what the
+        // tick before left, so the order says who searches and nothing else.
+        let waits = |id: &EntityId| {
+            let ai = self.brains.get(id)?.ai.as_ref()?;
+            ai.cover_waits_since
+        };
+        ids.sort_by_key(|id| waits(id).unwrap_or(u64::MAX));
+        let cover_rays_left = core::cell::Cell::new(ai::COVER_RAYS_PER_TICK);
         for id in ids {
             if self.taken_over.contains(&id) {
                 continue;
@@ -5233,8 +5242,14 @@ impl Sim {
                 teams: &teams,
                 minds: &self.teams,
                 work: core::cell::Cell::new(cover::CoverWork::ZERO),
+                cover_rays_left: &cover_rays_left,
+                waits_since: brain.and_then(|b| b.ai.as_ref()?.cover_waits_since),
             };
             let mut next = brain.cloned();
+            // It keeps its turn by asking again.
+            if let Some(ai) = next.as_mut().and_then(|b| b.ai.as_mut()) {
+                ai.cover_waits_since = None;
+            }
             let walk = self.walks.get_mut(&id);
             // Its way, out of the map for the decision and back in after it: the decision
             // walks it on.
@@ -5258,6 +5273,7 @@ impl Sim {
             cover_work = cover_work.plus(mind.work.get());
             decided.push((id, next, decision, steer));
         }
+        decided.sort_unstable_by_key(|(id, ..)| *id);
         // The cover queries of the tick's decisions are the run's sums' ([`Sim::cover_rays`]).
         self.cover_rays = self.cover_rays.saturating_add(cover_work.rays);
         self.cover_weighs = self.cover_weighs.saturating_add(cover_work.weighs);

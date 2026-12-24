@@ -90,6 +90,13 @@ pub const STRESS_COMBAT_AT: f64 = 0.3;
 pub const MAX_KNOWN: usize = 32;
 /// Ticks between two cover queries of one behaviour at skill 1 (more at a lower skill).
 pub const COVER_EVAL_TICKS: u32 = 30;
+/// The lines of sight and of the way the searches for cover of all behaviours together may
+/// begin on in one tick ([`crate::cover::CoverWork::rays`]): a search begins while any of them
+/// are left and is then done whole, so a tick casts at most this and one decision's more.
+/// Counted, never timed: the same world gives the same state on every machine. Who finds none
+/// left waits its turn ([`Ai::cover_waits_since`]). About seven searches: with half of it more
+/// men fell in a fight against odds than without a budget (`docs/decisions.md`, 2026-12-24).
+pub const COVER_RAYS_PER_TICK: u64 = 1200;
 /// Seconds it stays down in cover before it peeks, at skill 1.
 pub const HIDE_S: f64 = 2.0;
 /// Seconds it fires from the peek once it has spotted its enemy, before it goes back down:
@@ -132,6 +139,10 @@ pub const HASH_MARK_AI: u64 = 0x5A11_A151_111E_D0A1;
 /// Marks that a behaviour was seen at rest in its cover in the state hash, only while one is
 /// fighting from there or has left such a cover.
 pub const HASH_MARK_SEEN_IN_COVER: u64 = 0x5EE2_1C0F_E2AC_0B21;
+
+/// Marks that a behaviour waits its turn to search for cover in the state hash, only while one
+/// does ([`Ai::cover_waits_since`]).
+pub const HASH_MARK_WAITS_FOR_COVER: u64 = 0x3A17_5F02_C0FE_2B57;
 
 /// A number of 0 to 1 that is not finite, as 1: the best a pack can have meant (the document
 /// refuses such a number; a world built in code may hold one).
@@ -719,6 +730,11 @@ pub struct Ai {
     /// How many covers in a row it left because it was seen at rest there
     /// ([`MAX_COVER_TRIES`]).
     pub cover_tries: u8,
+    /// The tick since which it waits for its turn to search for cover: the lines of
+    /// [`COVER_RAYS_PER_TICK`] were spent when it asked. Those who wait go before those who ask
+    /// anew, the longest waiting first and the lowest id among equals, so nobody waits for
+    /// ever. `None` for whoever does not wait.
+    pub cover_waits_since: Option<u64>,
     /// What a patrol remembers ([`crate::patrol`]): the shot it heard, its pause and the
     /// corners it paused at. Hashed under its own mark, only while any patrol has some.
     pub patrol: crate::patrol::Patrol,
@@ -820,6 +836,11 @@ impl Ai {
             hasher.write_u64(HASH_MARK_SEEN_IN_COVER);
             hasher.write_bool(open);
             hasher.write_u64(u64::from(self.cover_tries));
+        }
+        // Only while it waits its turn: a fight of a few hashes without it.
+        if let Some(since) = self.cover_waits_since {
+            hasher.write_u64(HASH_MARK_WAITS_FOR_COVER);
+            hasher.write_u64(since);
         }
     }
 }
