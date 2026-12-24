@@ -348,10 +348,123 @@ enum Place {
     Everywhere,
 }
 
+/// The box a ray must pass through to meet a member.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reach {
+    /// This box, from the lowest corner to the highest, [`BOX_MARGIN_M`] wider than the
+    /// member on every side.
+    Within([f64; 3], [f64; 3]),
+    /// Not known, or not kept: any ray through its cells may meet it.
+    Anywhere,
+}
+
+/// How much wider than the member its box is, metres: far more than the rounding of a hit.
+const BOX_MARGIN_M: f64 = 0.01;
+
+impl Reach {
+    /// The box of `e`. Kept only for what the index is told of whenever it moves: a door
+    /// swings, an item is picked up and laid down and a character walks without it, so any ray
+    /// may meet those; so it may a rigid body, which a query of what moves meets by the
+    /// collider of the physics, a road, whose ground the terrain says, and a plant, whose
+    /// leaves are read with those of its neighbours in a hedge.
+    fn of(world: &World, e: &Entity, footprint: Option<([f64; 2], [f64; 2])>) -> Reach {
+        let kept = e.character().is_none()
+            && e.item().is_none()
+            && e.door().is_none()
+            && e.body().is_none()
+            && e.road().is_none()
+            && e.plant().is_none();
+        let (Some((lo, hi)), Some((bottom, top)), true) = (footprint, height_span(world, e), kept)
+        else {
+            return Reach::Anywhere;
+        };
+        let m = BOX_MARGIN_M;
+        let (lo, hi) = (
+            [lo[0] - m, bottom - m, lo[1] - m],
+            [hi[0] + m, top + m, hi[1] + m],
+        );
+        if lo.iter().chain(&hi).all(|v| v.is_finite()) {
+            Reach::Within(lo, hi)
+        } else {
+            Reach::Anywhere
+        }
+    }
+
+    /// Whether the segment from `origin` along `dir` up to `max_m` may meet it.
+    fn met_by(&self, origin: [f64; 3], dir: [f64; 3], max_m: f64) -> bool {
+        let Reach::Within(lo, hi) = self else {
+            return true;
+        };
+        let (mut from, mut to) = (0.0f64, max_m);
+        for ((o, d), (lo, hi)) in origin.iter().zip(&dir).zip(lo.iter().zip(hi)) {
+            if *d == 0.0 {
+                if o < lo || o > hi {
+                    return false;
+                }
+                continue;
+            }
+            let (a, b) = ((lo - o) / d, (hi - o) / d);
+            from = from.max(a.min(b));
+            to = to.min(a.max(b));
+        }
+        from <= to
+    }
+}
+
+/// How high what a ray meets of `e` reaches, from its lowest point to its highest: its shape
+/// and its model's collider. `None` where it is not said here: a prism, whose walls go down to
+/// the ground under them, and a shape that is tipped.
+fn height_span(world: &World, e: &Entity) -> Option<(f64, f64)> {
+    let (mut bottom, mut top) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut grow = |lo: f64, hi: f64| {
+        bottom = bottom.min(lo);
+        top = top.max(hi);
+    };
+    if let Some(shape) = e.shape() {
+        if shape.kind == gamecraft_world::ShapeKind::Prism || !e.orientation().is_upright() {
+            return None;
+        }
+        let tall = e.scale.times(shape.size)[1];
+        // A ball stands on its height's half and is as tall as it is wide.
+        let round = e.scale.middle() * shape.size[0];
+        let half = match shape.kind {
+            gamecraft_world::ShapeKind::Sphere => tall.max(round) / 2.0,
+            _ => tall / 2.0,
+        };
+        let middle = e.position[1] + tall / 2.0;
+        grow(middle - half, middle + half);
+    }
+    world.model_parts_placed(e, &mut |part, _| match part {
+        ModelPart::Box(b) => {
+            // However it is turned, no corner is farther from its middle than this.
+            let [x, y, z] = b.half;
+            let half = if b.orientation().is_upright() {
+                y.abs()
+            } else {
+                (x * x + y * y + z * z).sqrt()
+            };
+            grow(b.center[1] - half, b.center[1] + half);
+        }
+        ModelPart::Hull(hull) => {
+            for corner in hull.points() {
+                grow(corner[1], corner[1]);
+            }
+        }
+        ModelPart::Mesh(mesh) => {
+            for corner in &mesh.positions {
+                grow(corner[1], corner[1]);
+            }
+        }
+    });
+    (bottom <= top).then_some((bottom, top))
+}
+
 /// One indexed entity.
 #[derive(Clone, Debug)]
 struct Member {
     id: EntityId,
+    /// The box a ray must pass through to meet it.
+    reach: Reach,
     /// The cells it is in (`Place::Cells`).
     cells: Vec<[i64; 2]>,
 }
@@ -484,14 +597,16 @@ impl SpatialIndex {
         if world.is_stowed(e.id) {
             return;
         }
+        let footprint = parts_box(&self.plants, world, e);
         // A character moves every tick, and what has more cells than the grid holds for it
         // has no place: both are found everywhere.
-        let (place, cells) = match Self::cells_of_entity(&self.plants, world, e) {
+        let (place, cells) = match Self::cells_of_entity(footprint, e) {
             Placed::Nothing => return,
             _ if e.character().is_some() => (Place::Everywhere, Vec::new()),
             Placed::Everywhere => (Place::Everywhere, Vec::new()),
             Placed::Cells(cells) => (Place::Cells, cells),
         };
+        let reach = Reach::of(world, e, footprint);
         // The world holds at most a million entities: a member always fits.
         let Some(slot) = self
             .free
@@ -507,7 +622,11 @@ impl SpatialIndex {
             self.cells.entry(cell).or_default().push(slot);
         }
         if let Some(member) = self.members.get_mut(slot as usize) {
-            *member = Some(Member { id: e.id, cells });
+            *member = Some(Member {
+                id: e.id,
+                reach,
+                cells,
+            });
             self.by_entity.insert(e.id, slot);
             if place == Place::Everywhere {
                 self.everywhere.insert(e.id);
@@ -516,16 +635,13 @@ impl SpatialIndex {
     }
 
     /// Where `e` goes: nothing to meet, everywhere, or in these cells sorted and each once.
-    /// The box around its shape, model collider and plant (of a species `plants` knows)
-    /// counts as one footprint, at most [`MAX_CELLS`] cells. A road counts by its segments: the cells each segment's box
-    /// ([`gamecraft_world::Road::segment_boxes`]) touches, at most [`MAX_ROAD_CELLS`] in all.
-    fn cells_of_entity(
-        plants: &BTreeMap<String, PlantSpecies>,
-        world: &World,
-        e: &Entity,
-    ) -> Placed {
+    /// The box around its shape, model collider and plant ([`parts_box`]) counts as one
+    /// `footprint`, at most [`MAX_CELLS`] cells. A road counts by its segments: the cells each
+    /// segment's box ([`gamecraft_world::Road::segment_boxes`]) touches, at most
+    /// [`MAX_ROAD_CELLS`] in all.
+    fn cells_of_entity(footprint: Option<([f64; 2], [f64; 2])>, e: &Entity) -> Placed {
         let mut cells = Vec::new();
-        if let Some((lo, hi)) = parts_box(plants, world, e) {
+        if let Some((lo, hi)) = footprint {
             let Some((from, to)) = cells_of((lo, hi)) else {
                 return Placed::Everywhere;
             };
@@ -613,7 +729,8 @@ impl SpatialIndex {
 
     /// The candidates for a ray from `origin` along the unit `dir` up to `max_m`: every entity
     /// whose footprint could meet the segment (a superset of what it hits), sorted by id, each
-    /// once. `None` when walking the cells would be more work than looking at every entity.
+    /// once: those of the cells it crosses whose box it passes through ([`Reach`]). `None` when
+    /// walking the cells would be more work than looking at every entity.
     pub fn ray_candidates(
         &self,
         origin: [f64; 3],
@@ -642,7 +759,12 @@ impl SpatialIndex {
             if let Some(key) = cell(c)
                 && let Some(list) = index.cells.get(&key)
             {
-                out.extend(list.iter().map(|&s| index.entity_of(s)));
+                out.extend(
+                    list.iter()
+                        .filter_map(|&s| index.members.get(s as usize)?.as_ref())
+                        .filter(|m| m.reach.met_by(origin, dir, max_m))
+                        .map(|m| m.id),
+                );
             }
         };
         // Amanatides and Woo's walk: the parameter of the next crossing of each grid line.
@@ -738,6 +860,73 @@ impl SpatialIndex {
 mod tests {
     use super::*;
     use gamecraft_world::{Component, EntityDraft, Plant, Scale, Shape, ShapeKind};
+
+    /// A box that a ray misses only leaves out what the ray misses: every hit through the index
+    /// is the one a walk over every entity finds, among solids of every kind, turned, tipped,
+    /// scaled and raised, near and far, level, steep and straight up and down.
+    #[test]
+    fn a_ray_through_the_boxes_hits_what_a_walk_hits() {
+        let mut rng = gamecraft_math::Rng::new(7);
+        let mut world = World::new("boxes", 1);
+        for i in 0..300 {
+            let (wide, tall) = (rng.range(0.2, 8.0), rng.range(0.2, 9.0));
+            let (kind, size) = match i % 3 {
+                0 => (ShapeKind::Box, [wide, tall, rng.range(0.1, 5.0)]),
+                1 => (ShapeKind::Cylinder, [wide, tall, wide]),
+                _ => (ShapeKind::Sphere, [wide; 3]),
+            };
+            let tipped = i % 5 == 0;
+            world
+                .add_entity(EntityDraft {
+                    position: [
+                        rng.range(-90.0, 90.0),
+                        rng.range(-3.0, 6.0),
+                        rng.range(-90.0, 90.0),
+                    ],
+                    rotation_y_deg: rng.range(0.0, 360.0),
+                    pitch_deg: if tipped { rng.range(-80.0, 80.0) } else { 0.0 },
+                    scale: Scale::uniform(if i % 7 == 0 { rng.range(0.3, 3.0) } else { 1.0 }),
+                    components: vec![Component::Shape(Shape {
+                        kind,
+                        size,
+                        ..Shape::default()
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let index = SpatialIndex::build(&world);
+        let (mut hits, mut looked, mut walked) = (0, 0, 0);
+        for i in 0..3000 {
+            let origin = [
+                rng.range(-100.0, 100.0),
+                rng.range(-4.0, 12.0),
+                rng.range(-100.0, 100.0),
+            ];
+            let toward = match i % 10 {
+                0 => [0.0, -1.0, 0.0],
+                1 => [1.0, 0.0, 0.0],
+                2 => [0.0, 0.0, -1.0],
+                _ => [
+                    rng.range(-1.0, 1.0),
+                    rng.range(-0.3, 0.3),
+                    rng.range(-1.0, 1.0),
+                ],
+            };
+            let dir = crate::ray::normalize(toward).unwrap();
+            let max_m = rng.range(0.5, 150.0);
+            let ask = |index| {
+                crate::ray::cast_counted(&world, None, index, origin, dir, max_m, |_| false)
+            };
+            let ((through, some), (all, every)) = (ask(Some(&index)), ask(None));
+            assert_eq!(through, all, "ray {i}: {origin:?} {dir:?} {max_m}");
+            hits += usize::from(all.is_some());
+            looked += some;
+            walked += every;
+        }
+        assert!(hits > 500, "{hits} hits");
+        assert!(looked * 20 < walked, "{looked} looked at, {walked} walked");
+    }
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
@@ -908,14 +1097,14 @@ mod tests {
         }
         let index = SpatialIndex::build(&world);
         assert_eq!(index.len(), 40);
-        // A ray along the row z = 0: the boxes on that row, and those 20 m beside it that
-        // share its cell (a candidate is more than a hit), and none of those 20 m below.
+        // A ray along the row z = 0: the boxes on that row, and none of those 20 m beside it,
+        // in its cells (since 2026-12-24 a ray must pass through a member's box) or below.
         let c = index
             .ray_candidates([-400.0, 1.0, 0.0], [1.0, 0.0, 0.0], 1000.0)
             .unwrap();
-        assert_eq!(c.len(), 26, "{c:?}");
+        assert_eq!(c.len(), 13, "{c:?}");
         for (i, id) in ids.iter().enumerate() {
-            assert_eq!(c.contains(id), i % 3 != 0, "box {i}");
+            assert_eq!(c.contains(id), i % 3 == 1, "box {i}");
         }
         // The same length looking down the column x = -300: the one box in its cell, none
         // of the next column's.
