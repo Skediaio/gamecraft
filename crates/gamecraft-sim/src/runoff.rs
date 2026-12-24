@@ -363,7 +363,9 @@ impl Runoff {
     /// again; the sources; and the ground read again: under every cell when `refresh` (the
     /// terrain, the painted layers, the surfaces or the waters changed, or nothing is known
     /// of where it moved), else under the cells over `moved` alone, the rectangles the ground
-    /// moved in ([`HeightField::moved_from`]; [`Runoff::ground_moved`]).
+    /// moved in ([`HeightField::moved_from`]; [`Runoff::ground_moved`]). `since`: the
+    /// entities that differ from the world of the take-over before, in id order, when they
+    /// can be listed; the sources are then looked for among them alone.
     pub fn take_over(
         &mut self,
         world: &mut World,
@@ -371,6 +373,7 @@ impl Runoff {
         areas: &[WaterArea],
         refresh: bool,
         moved: &[MovedRect],
+        since: Option<&[EntityId]>,
     ) {
         let settings = world.runoff.clone().unwrap_or_default();
         if settings.cell_size() != self.cell_m {
@@ -387,7 +390,37 @@ impl Runoff {
         } else {
             self.ground_moved(world, heights, areas, moved);
         }
-        self.sources_of(world);
+        match since {
+            Some(ids) => self.sources_since(world, ids),
+            None => self.sources_of(world),
+        }
+    }
+
+    /// [`Runoff::sources_of`] for a world that differs from the one the sources were listed
+    /// for in the entities `ids` alone (in id order): what each of them was is taken out and
+    /// what it is now put in, and nothing is touched when none of them was or is a source.
+    fn sources_since(&mut self, world: &World, ids: &[EntityId]) {
+        let rate = |id: &EntityId| {
+            world
+                .entity(*id)
+                .and_then(|entity| entity.runoff_source())
+                .map(|source| (*id, source.rate_m3_per_s))
+        };
+        let was = |sources: &[(EntityId, f64)], id: &EntityId| {
+            sources
+                .binary_search_by_key(id, |(source, _)| *source)
+                .is_ok()
+        };
+        if !ids
+            .iter()
+            .any(|id| was(&self.sources, id) || rate(id).is_some())
+        {
+            return;
+        }
+        self.sources
+            .retain(|(id, _)| ids.binary_search(id).is_err());
+        self.sources.extend(ids.iter().filter_map(rate));
+        self.sources.sort_by_key(|(id, _)| *id);
     }
 
     /// The water the document puts on the ground (`runoff.cells` of `world`) is given to the
@@ -1815,7 +1848,7 @@ mod tests {
             .position
             .copy_from_slice(&[14.0, 0.0, 14.0]);
         let waters = areas(&world);
-        layer.take_over(&mut world, Some(&field), &waters, false, &[]);
+        layer.take_over(&mut world, Some(&field), &waters, false, &[], None);
         run(&mut layer, &world, &field, 10);
         assert!(layer.depth_at(14.0, 14.0) > 0.0);
         assert!(
@@ -1831,7 +1864,7 @@ mod tests {
             .position
             .copy_from_slice(&[26.0, 0.0, -26.0]);
         let waters = areas(&world);
-        layer.take_over(&mut world, Some(&field), &waters, true, &[]);
+        layer.take_over(&mut world, Some(&field), &waters, true, &[], None);
         run(&mut layer, &world, &field, 10);
         let ledger = layer.ledger();
         assert!((ledger.spilled_m3 - 10.0).abs() < 1e-9, "{ledger:?}");
@@ -2033,7 +2066,7 @@ mod tests {
         pond(&mut world, [20.0, 0.0], 8.0, 0.1);
         let field = world.terrain.as_ref().unwrap().build().unwrap();
         let waters = areas(&world);
-        layer.take_over(&mut world, Some(&field), &waters, true, &[]);
+        layer.take_over(&mut world, Some(&field), &waters, true, &[], None);
         assert_eq!(layer.depth_at(20.0, 0.0), 0.0, "under the pond: spilled");
         assert!((layer.ledger().spilled_m3 - 0.16).abs() < 1e-12);
         assert_eq!(layer.len(), 1);
@@ -2047,7 +2080,7 @@ mod tests {
             ..Kept::default()
         });
         let waters = areas(&world);
-        layer.take_over(&mut world, Some(&field), &waters, false, &[]);
+        layer.take_over(&mut world, Some(&field), &waters, false, &[], None);
         assert!(world.runoff.as_ref().unwrap().cells.is_empty());
         assert!((layer.depth_at(6.0, 0.0) - 0.1).abs() < 1e-12);
         assert_eq!(layer.wetness_at(6.0, 0.0), 0.2);

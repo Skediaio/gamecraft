@@ -365,7 +365,6 @@ pub use compaction::{
     WRITE_EVERY_TICKS as COMPACTION_WRITE_EVERY_TICKS,
 };
 pub use derived::{copied_elements, sim_copies};
-pub use still::static_bytes_hashed;
 pub use dive::{
     BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, DROWNED_FLOAT_DEPTH_M,
     Diving,
@@ -417,6 +416,7 @@ pub use soil::{Settled, settle as settle_soil, settle_keeping_off as settle_soil
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
+pub use still::static_bytes_hashed;
 pub use sway::{LABEL_SWAY, offset_mrad as sway_offset_mrad};
 pub use tasks::TaskMind;
 pub use teams::{
@@ -7870,10 +7870,28 @@ impl Sim {
         // triangles the host handed over, once for an asset and a group of settings, and
         // handed to the world before anything below reads them (the static hash, the
         // colliders).
-        self.provide_decompositions(&mut world);
         // The world the simulation derived everything last, at the take-over before (what
         // the static hash's text is as): what the ticks changed since is brought along too.
         let as_of = self.still.as_ref().map(|still| still.as_of().clone());
+        // What differs from that world, under a listed change: the entities the change
+        // touched or drove out and those the ticks changed, made or took away since. `None`
+        // when it cannot be listed, and under a whole take-over: every entity then.
+        let since = changes.as_ref().and_then(|changes| {
+            let since = as_of
+                .as_ref()
+                .and_then(|as_of| world.changes_since(as_of))?;
+            Some(
+                changes
+                    .touched()
+                    .into_iter()
+                    .chain(since.changed)
+                    .chain(since.removed)
+                    .collect::<BTreeSet<EntityId>>()
+                    .into_iter()
+                    .collect::<Vec<EntityId>>(),
+            )
+        });
+        self.provide_decompositions(&mut world, since.as_deref());
         // The static hash: of the running world's text in pieces and of the assets that
         // collide, brought up to date from the world they are as where the change lets it
         // be (a character the ticks moved or hurt is among what it writes again).
@@ -8337,6 +8355,7 @@ impl Sim {
             self.water.areas(),
             runoff_refresh,
             &moved,
+            since.as_deref(),
         );
         self.index = index;
         self.sync_kits();
@@ -8344,8 +8363,10 @@ impl Sim {
         self.layers = Derived::new(LayerTable::of(&self.world));
         // Whether a body asks for contact events went from none to some: what touches then
         // is not known to have begun, so nothing is raised for it.
+        // Asked only while something is remembered to touch: there is nothing to forget
+        // otherwise, and a world in which no body asks is not walked for it.
         let asks = |world: &World| world.entities().any(queries::asks_contacts);
-        if !asks(&running) && asks(&self.world) {
+        if self.touching_before.is_some() && !asks(&running) && asks(&self.world) {
             self.touching_before = None;
         }
         // The physics world last: the rigid bodies from the world just taken over, then the
@@ -9665,21 +9686,28 @@ impl Sim {
     /// now and handed to the world ([`World::set_model_decompositions`]) in place of the one
     /// made with the same settings. A model whose asset has no triangles handed over gets
     /// none, and [`World::model_decomposition_trouble`] says so.
-    fn provide_decompositions(&self, world: &mut World) {
+    fn provide_decompositions(&self, world: &mut World, since: Option<&[EntityId]>) {
         let mut wanted: Vec<(String, gamecraft_world::Decompose)> = Vec::new();
-        for entity in world.entities() {
+        let mut want = |entity: &Entity| {
             let Some(model) = entity.model() else {
-                continue;
+                return;
             };
             let Some(gamecraft_world::ModelCollider::Decomposed(settings)) =
                 world.model_collider(entity)
             else {
-                continue;
+                return;
             };
             let key = (model.asset.clone(), *settings);
             if !wanted.contains(&key) {
                 wanted.push(key);
             }
+        };
+        match since {
+            Some(ids) => ids
+                .iter()
+                .filter_map(|id| world.entity(*id))
+                .for_each(&mut want),
+            None => world.entities().for_each(&mut want),
         }
         let mut fresh: Vec<(String, gamecraft_world::ModelDecomposition)> = Vec::new();
         for (asset, settings) in wanted {

@@ -477,7 +477,19 @@ fn timings_on_a_million_triangles() {
             gamecraft_sim::static_bytes_hashed(),
         )
     };
-    for command in ["var.set", "entity.set"] {
+    for (command, hashes) in [
+        ("var.set", true),
+        ("entity.set", true),
+        ("var.set", false),
+        ("entity.set", false),
+    ] {
+        // A journal hashes the state after every entry, or (a window) at its checkpoints.
+        s.set_journal_hashes(hashes);
+        let journal = if hashes {
+            "a hash an entry"
+        } else {
+            "hashes at checkpoints, as a window"
+        };
         let before = Counted::now();
         let (walks, written, hashed) = work();
         let clock = Instant::now();
@@ -492,13 +504,14 @@ fn timings_on_a_million_triangles() {
         let (walks_after, written_after, hashed_after) = work();
         let each = |n: u64| n / u64::from(COMMANDS);
         println!(
-            "{command} on the running world: {elapsed:.3} ms, {COMMANDS} commands {:?}; a              command: {} walks of the entities, {} bytes of text written, {} bytes hashed",
+            "{command} on the running world ({journal}): {elapsed:.3} ms, {COMMANDS} commands {:?}; a command: {} walks of the entities, {} bytes of text written, {} bytes hashed",
             before.since(),
             each(walks_after - walks),
             each(written_after - written),
             each(hashed_after - hashed),
         );
     }
+    s.set_journal_hashes(true);
 
     // Where a world command's time goes beside its copies: the simulation's take-over of
     // the changed world, by the kind of change.
@@ -506,9 +519,10 @@ fn timings_on_a_million_triangles() {
     type Change = fn(&mut gamecraft_world::World, EntityId, u32);
     let kinds: [(&str, Change); 3] = [
         ("one variable set", |world, _, i| {
-            world
-                .vars
-                .insert("kitted".into(), gamecraft_world::VarValue::Number(f64::from(i)));
+            world.vars.insert(
+                "kitted".into(),
+                gamecraft_world::VarValue::Number(f64::from(i)),
+            );
         }),
         ("one entity moved", |world, house, i| {
             world.entity_mut(house).unwrap().position[1] = f64::from(i) * 0.01;
