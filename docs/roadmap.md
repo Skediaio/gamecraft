@@ -35,6 +35,9 @@ milestone below has a *Done when*. The order:
    them and the generated plants stay from one whole build to the next, so an idle, digging or
    driving frame builds nothing (`decisions.md`, 2026-12-22; `apps/gamecraft/tests/sbframe_bench.rs`
    measures it, `view.stats` and F3 say it in the window).
+   Since 2026-12-23 the models of bodies follow them too (a vehicle whose body is a file, with
+   its wheels, its mount and what is mounted on it): a driving frame builds nothing
+   (`decisions.md`, 2026-12-23; `crates/gamecraft-render/tests/moving_models_bench.rs`).
    Its machines never rested, so every frame gave nine instance lists again and drew every
    shadow map again; since 2026-12-22 a vehicle that rests may sleep and an actuator that
    holds wakes nothing. Idle, a tick wrote 11 poses, cast 16 wheels and told 2.8 actuators;
