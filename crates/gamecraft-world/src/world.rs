@@ -3886,7 +3886,7 @@ impl World {
                 Vec::new()
             },
             // Written beside the prefabs too: it is the line that ends them in the text.
-            next_entity_id: Some(self.next_entity_id).filter(|_| head || prefabs),
+            next_entity_id: (head || prefabs).then_some(self.next_entity_id),
             derived_children: derived && head,
             entities,
             vars: if tail {

@@ -89,12 +89,15 @@ fn wrote(n: usize) {
 /// How many pieces a run holds when the pieces are cut into runs.
 const RUN: usize = 64;
 
+/// A run of pieces, in id order: each with the entity it is the text of.
+type Run = Vec<(EntityId, Arc<str>)>;
+
 /// The pieces of the entities written on their own, in id order, in runs of about [`RUN`]
 /// that a copy shares: a copy costs a reference count a run, and a change copies the run it
 /// is in.
 #[derive(Clone, Debug, Default)]
 struct Pieces {
-    runs: Vec<Arc<Vec<(EntityId, Arc<str>)>>>,
+    runs: Vec<Arc<Run>>,
     count: usize,
 }
 

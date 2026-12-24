@@ -1027,7 +1027,11 @@ fn a_command_on_a_large_world_walks_no_entity_and_hashes_no_text() {
             written <= text_written,
             "{what}: {written} bytes of text written, of a text of {text}"
         );
-        assert!(sim.takeover_reads() <= 2, "{what}: {}", sim.takeover_reads());
+        assert!(
+            sim.takeover_reads() <= 2,
+            "{what}: {}",
+            sim.takeover_reads()
+        );
         // Asked for, the hash is taken once, of the whole text.
         let before = static_bytes_hashed();
         let hash = sim.state_hash();
