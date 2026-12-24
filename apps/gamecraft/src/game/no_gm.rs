@@ -188,6 +188,12 @@ impl Game {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gm_tile_failed(&mut self, _shot: &gamecraft_engine::PrefabShot) {}
 
+    /// No tile, so no pixels of one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_pixels(&self, _path: &str) -> Option<gamecraft_render::model::Rgba> {
+        None
+    }
+
     /// None.
     pub fn gm_tiles_drawn(&self) -> usize {
         0

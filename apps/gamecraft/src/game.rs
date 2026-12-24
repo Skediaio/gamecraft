@@ -78,6 +78,7 @@ mod quick_save;
 // The pictures of the game master's catalog: asked for by the game, drawn by the view (a
 // native window's: a page draws no still).
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "game-master"), allow(dead_code))] // no catalog, no pictures of it
 mod tiles;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
