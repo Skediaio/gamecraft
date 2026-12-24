@@ -84,6 +84,9 @@ thread_local! {
     /// its menus (`menus/<id>.json`).
     static BUNDLE_INTERFACE: std::cell::RefCell<(Option<gamecraft_project::hud::HudSpec>, Vec<String>)> =
         const { std::cell::RefCell::new((None, Vec::new())) };
+    /// The manifest and the catalogs of the bundled game, as its marker names them.
+    static BUNDLE_CATALOGS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The languages of the bundled game's interface, as its marker names them ([`load_world`]).
@@ -735,6 +738,35 @@ pub async fn load_bundle_interface() -> Option<(
     }
 }
 
+/// The catalogs of the bundled game, as its marker names them, fetched from beside the world
+/// file ([`crate::bundled::Catalogs`]). `None` when the bundle names none, or when one cannot
+/// be fetched or read: that is told on the console, and the page has none of them.
+pub async fn load_bundle_catalogs() -> Option<crate::bundled::Catalogs> {
+    let paths = BUNDLE_CATALOGS.with_borrow(Clone::clone);
+    if paths.is_empty() {
+        return None;
+    }
+    let base = crate::heightmap::world_folder(&world_url().unwrap_or_default());
+    let read = async {
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let bytes = fetch_bytes(&format!("{base}{path}")).await?;
+            let text = String::from_utf8(bytes).map_err(|why| format!("{path}: {why}"))?;
+            files.push((path, text));
+        }
+        crate::bundled::Catalogs::read(files)
+    };
+    match read.await {
+        Ok(catalogs) => Some(catalogs),
+        Err(why) => {
+            console(&format!(
+                "The catalogs of the bundled game are not loaded: {why}"
+            ));
+            None
+        }
+    }
+}
+
 /// The languages of the bundled game, as its marker names them ([`bundle_languages`]): each
 /// `lang/<tag>.json` fetched from beside the world file and read into one layer for the
 /// session ([`crate::bundled::language_tables`], over the engine's own, as the pack of a world
@@ -875,6 +907,7 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
                 BUNDLE_SOUNDS
                     .with_borrow_mut(|kept| *kept = bundled.game.sounds().map(str::to_owned));
                 BUNDLE_LANGS.with_borrow_mut(|kept| *kept = bundled.game.languages.clone());
+                BUNDLE_CATALOGS.with_borrow_mut(|kept| *kept = bundled.game.catalogs.clone());
                 BUNDLE_INTERFACE.with_borrow_mut(|kept| {
                     *kept = (bundled.game.hud.clone(), bundled.game.menus.clone());
                 });

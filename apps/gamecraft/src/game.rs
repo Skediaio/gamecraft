@@ -1255,6 +1255,19 @@ impl Game {
         None
     }
 
+    /// The catalogs of a bundled game, read from beside its world file: what the host and the
+    /// session have of an open pack. The world was handed its part before it was opened
+    /// ([`crate::bundled::Catalogs::give`]); the user's own controls go over these.
+    pub fn set_bundle_catalogs(&mut self, given: crate::bundled::Catalogs) {
+        let crate::bundled::Catalogs { read, controls } = given;
+        for problem in &read.loading.problems {
+            crate::say!("{problem}");
+        }
+        self.host.set_catalogs(read.catalogs, read.presets);
+        self.session_mut().set_loading_screens(read.loading);
+        self.host.controls_mut().set_pack(controls);
+    }
+
     /// The fonts of a bundled game's interface, as its marker names them: paths beside its
     /// world file (`assets/fonts/<file>`; `crate::bundled`), here without that folder
     /// (`fonts/<file>`, as [`Game::provide_assets`] hands files over).

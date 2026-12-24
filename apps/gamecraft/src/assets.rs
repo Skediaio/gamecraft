@@ -67,9 +67,11 @@ where
     };
     let FetchedModels { models, files } = models;
     let mut used: BTreeSet<String> = BTreeSet::new();
+    let mut reticles: BTreeSet<String> = BTreeSet::new();
     for (asset, (bytes, refers)) in models {
         match measure(&asset, &bytes, &files) {
             Ok(summary) => {
+                reticles.extend(summary.reticle_images().map(str::to_string));
                 out.bounds.insert(asset.clone(), summary.bounds);
                 out.materials
                     .insert(asset.clone(), summary.collider.materials);
@@ -116,6 +118,13 @@ where
     }
     out.files
         .extend(files.into_iter().filter(|(path, _)| used.contains(path)));
+    // The images its lenses show, which no field of a model's file refers to.
+    for image in reticles.difference(&used) {
+        match fetch(image.clone()).await {
+            Ok(bytes) => out.files.push((image.clone(), bytes)),
+            Err(why) => out.failed.push((image.clone(), why)),
+        }
+    }
     out
 }
 
