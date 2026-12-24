@@ -87,7 +87,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
-use gamecraft_math::{Portable, StateHasher, deg_to_rad, rad_to_deg};
+use gamecraft_math::{DQuat, DVec3, Portable, StateHasher, deg_to_rad, rad_to_deg};
 use gamecraft_world::ConvexHull;
 use gamecraft_world::Decompose;
 use gamecraft_world::Deformation;
@@ -3141,9 +3141,9 @@ pub struct Physics {
     /// when it ended: where each body was, to be put back exactly by the wheel step of the
     /// tick ([`REST_SPEED_MPS`]).
     held: Vec<Held>,
-    /// The forces a tool's edge met in the ground this tick ([`Physics::push_at`]), on the
+    /// What a tool's edge met in the ground this tick ([`Physics::resist_at`]), on the
     /// body and at the point given: over the next step only.
-    pushes: Vec<Push>,
+    drags: Vec<Drag>,
     /// What each dynamic body was given with [`Physics::weigh`], kilograms: a body that
     /// carries nothing is never touched (the library makes a body's mass properties whole
     /// again when they are set, and a world of bodies that roll is not bit for bit the
@@ -3379,14 +3379,37 @@ fn tyres_hold(gravity: [f64; 3], body: &RigidBody, vehicle: &Vehicle) -> bool {
     locked_tyres_hold(pull, &standing, up)
 }
 
-/// A force on a body at a point, over one step ([`Physics::push_at`]).
+/// What holds a point of a body back along a way, over one step ([`Physics::resist_at`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Push {
+struct Drag {
     body: EntityId,
-    /// Newtons, on the world axes.
-    force: [f64; 3],
+    /// The way it holds the point along, of length 1, on the world axes.
+    way: [f64; 3],
+    /// The most it holds with, newtons.
+    most_n: f64,
     /// The world point it acts at.
     at: [f64; 3],
+}
+
+/// The speed at which a drag ([`Physics::resist_at`]) holds with all it has, metres per
+/// second: under it the point is as good as stopped, and is held with that share of it.
+const DRAG_FULL_MPS: f64 = 0.002;
+
+/// The joint a drag is to the library for one step: a motor to rest along the way, between
+/// the world and the point, with at most the drag's force.
+fn drag_joint(drag: &Drag, body: &RigidBody) -> GenericJoint {
+    let turn = DQuat::from_rotation_arc(DVec3::X, DVec3::from_array(drag.way));
+    let point =
+        LibraryPose::from_parts(vector(drag.at), rotation([turn.x, turn.y, turn.z, turn.w]));
+    let mut data = GenericJoint {
+        local_frame1: point,
+        local_frame2: library_pose(pose_of(body)).inverse() * point,
+        ..GenericJoint::default()
+    };
+    data.set_motor_model(JointAxis::LinX, MotorModel::ForceBased);
+    data.set_motor_velocity(JointAxis::LinX, 0.0, drag.most_n / DRAG_FULL_MPS);
+    data.set_motor_max_force(JointAxis::LinX, drag.most_n);
+    data
 }
 
 /// A vector's squared length.
@@ -3448,7 +3471,7 @@ impl Clone for Physics {
             damage: self.damage.clone(),
             flat_tyres: Vec::new(),
             held: Vec::new(),
-            pushes: Vec::new(),
+            drags: Vec::new(),
             weighed: BTreeMap::new(),
             dynamic: self.dynamic.clone(),
             work: self.work,
@@ -3482,7 +3505,7 @@ impl Physics {
             damage: BTreeMap::new(),
             flat_tyres: Vec::new(),
             held: Vec::new(),
-            pushes: Vec::new(),
+            drags: Vec::new(),
             weighed: BTreeMap::new(),
             dynamic: BTreeSet::new(),
             work: Work::ZERO,
@@ -4887,20 +4910,28 @@ impl Physics {
                     rested: vehicle.parked
                         && has_parking_brake(vehicle)
                         && !body.is_sleeping()
-                        && !self.pushes.iter().any(|push| push.body == *id)
+                        && !self.drags.iter().any(|drag| drag.body == *id)
                         && parked_long_enough_to_sleep(vehicle),
                 })
             })
             .collect();
-        for push in &self.pushes {
-            if let Some(handle) = self.bodies.get(&push.body).copied()
-                && let Some(body) = self.world.bodies.get_mut(handle)
+        let mut held_back = Vec::new();
+        for drag in std::mem::take(&mut self.drags) {
+            if let Some(handle) = self.bodies.get(&drag.body).copied()
+                && let Some(anchor) = self.anchor
+                && let Some(body) = self.world.bodies.get(handle)
             {
-                body.add_force_at_point(vector(push.force), vector(push.at), true);
+                let data = drag_joint(&drag, body);
+                let joint = self.world.impulse_joints.insert(anchor, handle, data, true);
+                held_back.push(joint);
             }
         }
         self.set_rested_wait(0.0);
         self.world.step();
+        // What held a point back was over this step alone.
+        for joint in held_back {
+            self.world.impulse_joints.remove(joint, false);
+        }
         self.set_rested_wait(RigidBodyActivation::default_time_until_sleep());
         // What the wheels gave was over this step. A vehicle that sleeps keeps it: whatever
         // wakes it within a step (a touch, a joint) finds the body held up as its last step
@@ -4917,16 +4948,6 @@ impl Physics {
             body.reset_forces(false);
             body.reset_torques(false);
         }
-        // A tool's push was over this step alone.
-        for push in &self.pushes {
-            if let Some(handle) = self.bodies.get(&push.body).copied()
-                && let Some(body) = self.world.bodies.get_mut(handle)
-            {
-                body.reset_forces(false);
-                body.reset_torques(false);
-            }
-        }
-        self.pushes.clear();
         // What was lent is taken back, but not from a body the step put to sleep: it is
         // still, and stays so.
         for (chassis, impulse, torque) in &lent {
@@ -5781,32 +5802,64 @@ impl Physics {
         Ok(pose_of(self.body(id)?))
     }
 
-    /// A force, newtons on the world axes, at the world point `at` on the dynamic body of
-    /// entity `id`, over the next step alone ([`Physics::step`]): what a tool's edge meets
-    /// in the ground (`crate::tools`). Wakes the body. A force that is not finite, or a point
-    /// outside the world, is refused before anything changes.
-    pub fn push_at(&mut self, id: EntityId, force: [f64; 3], at: [f64; 3]) -> Result<(), SimError> {
+    /// Holds the world point `at` of the dynamic body of entity `id` back along `way`, over
+    /// the next step alone ([`Physics::step`]), with at most `most_n` newtons: what a tool's
+    /// edge meets in the ground (`crate::tools`). It is dry resistance: against the way the
+    /// point moves, and never more than stops it. The library solves it with the joints and
+    /// contacts of the body, for how much a push moves the point depends on the whole chain:
+    /// a bucket free on its pin gives way to a push that hardly slows the machine it hangs
+    /// from. Wakes the body. A way without a length, a force that is not a finite number
+    /// above zero or a point outside the world is refused before anything changes.
+    pub fn resist_at(
+        &mut self,
+        id: EntityId,
+        way: [f64; 3],
+        most_n: f64,
+        at: [f64; 3],
+    ) -> Result<(), SimError> {
         self.disturb(id);
-        if !force.iter().all(|v| v.is_finite()) {
+        let Some(unit) = DVec3::from_array(way).try_normalize() else {
             return Err(SimError::BadInput(format!(
-                "the force on entity {id} is {force:?}; give a finite force"
+                "the way entity {id} is held back along is {way:?}; give a finite vector with \
+                 a length"
+            )));
+        };
+        if !(most_n.is_finite() && most_n > 0.0) {
+            return Err(SimError::BadInput(format!(
+                "entity {id} is held back with at most {most_n} N; give a finite force above 0"
             )));
         }
         within(
             id,
-            "the point the force is given at",
+            "the point the body is held back at",
             "m",
             at,
             MAX_COORDINATE_M,
             "give a point within the world",
         )?;
         self.dynamic_handle(id)?;
-        self.pushes.push(Push {
+        self.world_anchor_for(id)?;
+        self.drags.push(Drag {
             body: id,
-            force,
+            way: unit.to_array(),
+            most_n,
             at,
         });
         Ok(())
+    }
+
+    /// The body that stands for the world's frame, made when entity `id` is the first to
+    /// need it.
+    fn world_anchor_for(&mut self, id: EntityId) -> Result<RigidBodyHandle, SimError> {
+        if let Some(anchor) = self.anchor {
+            return Ok(anchor);
+        }
+        if !self.has_room() {
+            return Err(too_full(id));
+        }
+        let anchor = world_anchor(&mut self.world);
+        self.anchor = Some(anchor);
+        Ok(anchor)
     }
 
     /// Adds `mass_kg` to what the dynamic body of entity `id` weighs, on top of what its
@@ -6796,18 +6849,7 @@ impl Physics {
             }
             None => {
                 let entity = jointed_handle(self, id)?;
-                let anchor = match self.anchor {
-                    Some(anchor) => anchor,
-                    None => {
-                        if !self.has_room() {
-                            return Err(too_full(id));
-                        }
-                        let anchor = world_anchor(&mut self.world);
-                        self.anchor = Some(anchor);
-                        anchor
-                    }
-                };
-                (anchor, entity)
+                (self.world_anchor_for(id)?, entity)
             }
         };
         let (frame1, frame2) = match frames {
@@ -11675,5 +11717,49 @@ mod tests {
         standing[0].friction = f64::NAN;
         assert!(!locked_tyres_hold(pull, &standing, up));
         assert!(!locked_tyres_hold(pull, &[], [0.0; 3]));
+    }
+
+    #[test]
+    fn what_holds_a_point_back_slows_it_and_never_turns_it_round() {
+        // A cube of 1 kg in the air at 2 m/s along x, held back at its middle: with 6 N it
+        // loses 0.1 m/s a tick; with far more than stops it, it stops and stays so.
+        let held = |most_n: f64| -> Vec<f64> {
+            let mut physics = floor_and_cube(49.5);
+            let thrown = Velocity {
+                linear: [2.0, 0.0, 0.0],
+                angular: [0.0; 3],
+            };
+            physics.set_velocity(BOX, thrown).expect("a velocity");
+            (0..5)
+                .map(|_| {
+                    let middle = physics.pose(BOX).expect("the box").position;
+                    physics
+                        .resist_at(BOX, [3.0, 0.0, 0.0], most_n, middle)
+                        .expect("a hold");
+                    physics.step();
+                    physics.velocity(BOX).expect("the box").linear[0]
+                })
+                .collect()
+        };
+        for (tick, speed) in (1..).zip(held(6.0)) {
+            assert!(
+                (speed - (2.0 - 0.1 * f64::from(tick))).abs() < 1e-6,
+                "{speed}"
+            );
+        }
+        for speed in held(1.0e9) {
+            assert!(speed.abs() < 1e-3, "{speed}");
+        }
+        let mut physics = floor_and_cube(49.5);
+        let at = [0.0, 50.0, 0.0];
+        for (way, most_n, point) in [
+            ([0.0; 3], 1.0, at),
+            ([f64::NAN, 0.0, 0.0], 1.0, at),
+            ([1.0, 0.0, 0.0], 0.0, at),
+            ([1.0, 0.0, 0.0], f64::INFINITY, at),
+            ([1.0, 0.0, 0.0], 1.0, [f64::NAN, 0.0, 0.0]),
+        ] {
+            assert!(physics.resist_at(BOX, way, most_n, point).is_err());
+        }
     }
 }
