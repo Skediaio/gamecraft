@@ -31,8 +31,8 @@ use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
 use gamecraft_render::WorldRenderer;
 use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
-    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, fov_zoomed_deg,
-    steadied,
+    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_deg, fov_lens_deg,
+    fov_zoomed_deg, lens_magnifies, steadied, turn_share,
 };
 use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
@@ -3749,22 +3749,10 @@ impl Game {
         // widens the view at once; `docs/design/attachments.md`, *What an attachment changes
         // about its weapon*); a held view raised narrows towards its item's own field (while
         // raised the window sends no `aiming`, so the two never narrow at once).
-        let aim_zoom = session.live().map_or(1.0, |sim| sim.aim_zoom(entity.id));
         let camera = if self.view == ViewMode::FirstPerson {
-            let carried = self.carried();
             Camera {
-                fov_y_deg: self.held_view_fov_deg(fov_zoomed_deg(
-                    fov_lens_deg(
-                        camera.fov_y_deg,
-                        self.aim.amount(),
-                        self.focus.amount(),
-                        self.view_focus.0,
-                        self.view_focus.1,
-                        carried.as_ref().and_then(|carried| carried.lens.as_ref()),
-                    ),
-                    self.aim.amount(),
-                    aim_zoom,
-                )),
+                fov_y_deg: self
+                    .held_view_fov_deg(self.aimed_fov_deg(camera.fov_y_deg, self.focus.amount())),
                 ..camera
             }
         } else {
@@ -4056,10 +4044,31 @@ impl Game {
         }
     }
 
+    /// The first-person field of view of `base_deg` as the aim, the sight, the mounts of the
+    /// weapon and `focus` of the focus (0 to 1) leave it.
+    fn aimed_fov_deg(&self, base_deg: f64, focus: f64) -> f64 {
+        let carried = self.carried();
+        let lens = carried.as_ref().and_then(|carried| carried.lens.as_ref());
+        let (hip, sight) = self.view_focus;
+        let aim = self.aim.amount();
+        let through_the_lens = fov_lens_deg(base_deg, aim, focus, hip, sight, lens);
+        fov_zoomed_deg(through_the_lens, aim, self.mounts_zoom())
+    }
+
+    /// What the mounts of the weapon in the player's hands magnify the aimed view by.
+    fn mounts_zoom(&self) -> f64 {
+        self.player()
+            .zip(self.session().live())
+            .map_or(1.0, |(id, sim)| sim.aim_zoom(id))
+    }
+
     /// The mouse's way as the player's settings count it, before the controls read it: times
     /// the sensitivity, as far as the weapon has moved to the eye times the factor of the aim,
-    /// or of the optic that magnifies; upside down when the look is inverted. The input record
-    /// is made of what comes out, so the simulation knows nothing of a setting.
+    /// or of the optic that magnifies; upside down when the look is inverted. Through an optic
+    /// that magnifies the view turns by what its picture shows first
+    /// ([`Game::optic_turn_share`]; `docs/design/locale.md`, *Through a sight that magnifies*).
+    /// The input record is made of what comes out, so the simulation knows nothing of a
+    /// setting.
     fn mouse_way(&self, dx: f64, dy: f64) -> (f64, f64) {
         let session = self.session();
         let number = |setting| {
@@ -4072,12 +4081,11 @@ impl Game {
         let over = if aimed == 0.0 {
             1.0
         } else {
-            let factor = if self.optic_magnifies() {
-                number(PlayerSetting::OpticSensitivity)
-            } else {
-                number(PlayerSetting::AimSensitivity)
+            let (share, factor) = match self.optic_turn_share(aimed) {
+                Some(share) => (share, PlayerSetting::OpticSensitivity),
+                None => (1.0, PlayerSetting::AimSensitivity),
             };
-            1.0 + (factor - 1.0) * aimed
+            share * (1.0 + (number(factor) - 1.0) * aimed)
         };
         let by = number(PlayerSetting::MouseSensitivity) * over;
         let down = if self.inverts_look() { -by } else { by };
@@ -4092,18 +4100,33 @@ impl Game {
             .unwrap_or(false)
     }
 
-    /// Whether the weapon in the player's hands is aimed through something that magnifies: its
-    /// own lens, or an attachment's.
-    fn optic_magnifies(&self) -> bool {
-        let zoom = self
-            .player()
-            .zip(self.session().live())
-            .map_or(1.0, |(id, sim)| sim.aim_zoom(id));
-        zoom > 1.0
-            || self.carried().is_some_and(|carried| {
-                gamecraft_render::held::lens_magnification(carried.lens.as_ref(), self.fov_y_deg())
-                    .is_some_and(|m| m > 1.0)
-            })
+    /// The share of the plain aimed view's turn that moves the picture through the player's
+    /// sight equally far across the screen, with the weapon `aimed` of the way to the eye: a
+    /// quarter through 4x. The focus narrows it further. `None`: nothing the player looks
+    /// through magnifies (no lens and no mount does, or the picture is not the first person's).
+    fn optic_turn_share(&self, aimed: f64) -> Option<f64> {
+        if !self.first_person_view() || self.sits_at_a_camera() {
+            return None;
+        }
+        let base = self.fov_y_deg();
+        let magnifies = self.mounts_zoom() > 1.0
+            || self
+                .carried()
+                .is_some_and(|carried| lens_magnifies(carried.lens.as_ref(), base));
+        if !magnifies {
+            return None;
+        }
+        let through = self.aimed_fov_deg(base, 0.0);
+        let focused = turn_share(self.aimed_fov_deg(base, self.focus.amount()), through);
+        // The hip's focus slows no mouse, so the sight's comes in as the weapon does.
+        Some(turn_share(through, fov_deg(base, aimed)) * (1.0 + (focused - 1.0) * aimed))
+    }
+
+    /// Whether the seat the player sits in has a camera of its own, which no aim narrows.
+    fn sits_at_a_camera(&self) -> bool {
+        let seat = self.session().live().zip(self.player());
+        seat.and_then(|(sim, player)| Some(sim.seat_of(sim.seated(player)?)?.1.camera.is_some()))
+            .unwrap_or(false)
     }
 
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
