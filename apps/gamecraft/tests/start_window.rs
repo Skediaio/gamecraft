@@ -424,7 +424,7 @@ fn start_bench() {
     let mut quiet = 0;
     let mut n = 0;
     while quiet < 5 {
-        let (before, compiled) = (view.rebuild_count(), view.pipeline_builds());
+        let (before, compiled) = (view.rebuild_count(), view.pipeline_families());
         let f = frame(&mut game, &mut view);
         n += 1;
         longest = longest.max(f.whole_ms());
@@ -439,8 +439,8 @@ fn start_bench() {
                 f.scene_ms,
                 if built {
                     format!(
-                        ", {} pipelines made, built: {}",
-                        view.pipeline_builds() - compiled,
+                        ", {} families of pipelines more, built: {}",
+                        view.pipeline_families() - compiled,
                         view.last_build_timings().to_json()
                     )
                 } else {
