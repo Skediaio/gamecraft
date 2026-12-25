@@ -485,12 +485,8 @@ impl Gm {
 
     /// The right button went down at `at`: the hold begins.
     pub(crate) fn hold_pressed(&mut self, at: [f64; 2]) {
-        self.hold = Some(Hold::pressed(
-            at,
-            self.clock_s,
-            self.formation,
-            self.shift(),
-        ));
+        let (_, to_s) = self.seen_s();
+        self.hold = Some(Hold::pressed(at, to_s, self.formation, self.shift()));
     }
 
     /// The hold is over (the button let go, the window lost the mouse, the mode left).
@@ -1075,7 +1071,7 @@ fn dashed(from: DVec3, to: DVec3, ink: Ink, out: &mut Vec<WorldLine>) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
-    use crate::{Command, Event, Flight, Input, State, pixel};
+    use crate::{Command, Event, Flight, Input, Seen, State, pixel};
     use gamecraft_engine::Session;
     use gamecraft_project::locale::Catalog;
     use gamecraft_render::Camera;
@@ -2141,6 +2137,33 @@ mod tests {
             &mut session,
             Event::Button(Input::MouseRight, false),
         );
+    }
+
+    #[test]
+    fn a_click_at_long_frames_springs_no_bar() {
+        // The right button is down for 190 ms, less than the hold's 200, and the frames take
+        // 140: the frame that begins while it is down hears of it at its end.
+        let (mut gm, mut session) = up(world(false));
+        gm.set_hold_s(0.2);
+        click(
+            &mut gm,
+            &mut session,
+            Input::MouseLeft,
+            DVec3::new(0.0, 0.9, 0.0),
+        );
+        cursor_at(&mut gm, &mut session, POINT);
+        frame(&mut gm, &mut session, 0.14);
+        gm.happened(Seen::handed_over(140.0, None));
+        send(
+            &mut gm,
+            &mut session,
+            Event::Button(Input::MouseRight, true),
+        );
+        frame(&mut gm, &mut session, 0.14);
+        frame(&mut gm, &mut session, 0.14);
+        assert!(!gm.order_bar_open(), "heard of it 140 ms ago");
+        frame(&mut gm, &mut session, 0.14);
+        assert!(gm.order_bar_open(), "held on: 280 ms");
     }
 
     #[test]

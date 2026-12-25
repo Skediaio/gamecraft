@@ -19,12 +19,12 @@ use crate::audio::{Audio, Bank, Hearing, Listener, OwnShot, Shooter, Zones};
 use crate::clock::FixedStep;
 use crate::input::{Action, Controls, InputRecord, Key};
 use crate::notices::Notices;
-use crate::pad::{PadConfig, PadMapper, PadState};
+use crate::pad::{PadConfig, PadMapper, PadState, PadStep};
 use crate::pose::{Pose, Poses};
 use crate::rig::{self, ViewMode};
 use gamecraft_automation::{Access, Host, ShotKind, ShotState, rpc};
 use gamecraft_engine::Session;
-use gamecraft_engine::controls::{Input, Layer, install_driving};
+use gamecraft_engine::controls::{Input, Layer, Seen, install_driving};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_project::menu::MenuCommand;
 use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
@@ -78,6 +78,7 @@ mod quick_save;
 // The pictures of the game master's catalog: asked for by the game, drawn by the view (a
 // native window's: a page draws no still).
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "game-master"), allow(dead_code))] // no catalog, no pictures of it
 mod tiles;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
@@ -1588,6 +1589,15 @@ impl Game {
         self.input(key.input(), pressed)
     }
 
+    /// The events that come next happened at `seen`, counted from the last frame's start
+    /// ([`Controls::happened`]): the window says it before it hands one over, so a tap, a
+    /// hold and a double click are told apart by the events' own time and not by the frames
+    /// between them.
+    pub fn happened(&mut self, seen: Seen) {
+        self.controls.happened(seen);
+        self.gm_happened(seen);
+    }
+
     /// A button went down or up: a key, a mouse button or a pad button, by the controls'
     /// input (`KeyR`, `MouseLeft`, `PadSouth`). What it does is the controls' map (the
     /// defaults, a pack's `controls.json`, the user's overrides). The window's actions act
@@ -1598,6 +1608,7 @@ impl Game {
         // A browser lets its audio sound from the user's first press on.
         self.audio.resume();
         let was_free = self.pointer_is_free();
+        let was_over = self.screen_over();
         self.refresh_controls();
         // The key a rebind of the menu waits for is bound and read by nothing else.
         if self.menu_takes_key(input, pressed) {
@@ -1629,9 +1640,18 @@ impl Game {
         }
         let release = self.acted();
         self.gm_input(input, pressed);
+        if was_over || self.paused || self.screen_over() {
+            self.controls.forget_shot();
+        }
         (self.pointer_is_free() && !was_free)
             .then_some(Action::Release)
             .or(release)
+    }
+
+    /// Whether a screen over the game takes the clicks: a menu, the inventory, the map or the
+    /// game master's camera.
+    fn screen_over(&self) -> bool {
+        self.menu_open() || self.inventory_open() || self.map_open() || self.gm_camera().is_some()
     }
 
     /// Whether `input` is held: the window said it went down and not yet up. What tells a
@@ -2153,6 +2173,26 @@ impl Game {
         self.sync_look();
         for action in self.pad.update(state, dt_s, &mut self.controls) {
             self.act(Some(action));
+        }
+    }
+
+    /// What a pad did since the last frame, `dt_s` seconds ago: a snapshot for each button
+    /// that went down or up, in order and at its own time, and the pad as it is now last
+    /// ([`Game::pad`]).
+    pub fn pad_steps(&mut self, steps: &[PadStep], dt_s: f64) {
+        let Some((last, before)) = steps.split_last() else {
+            return;
+        };
+        let elapsed_ms = frame_s_to_ms(dt_s);
+        for step in before {
+            self.happened(Seen::handed_over(elapsed_ms, step.age_ms));
+            // The sticks turn the view once, by the pad as it is now.
+            self.pad(&step.state, 0.0);
+        }
+        self.happened(Seen::handed_over(elapsed_ms, last.age_ms));
+        self.pad(&last.state, dt_s);
+        if self.paused || self.screen_over() {
+            self.controls.forget_shot();
         }
     }
 

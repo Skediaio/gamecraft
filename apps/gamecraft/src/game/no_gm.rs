@@ -5,7 +5,7 @@
 use super::Game;
 use crate::input::InputRecord;
 use gamecraft_automation::Host;
-use gamecraft_engine::controls::Input;
+use gamecraft_engine::controls::{Input, Seen};
 use gamecraft_math::DVec3;
 use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::{Camera, Tracer};
@@ -41,6 +41,8 @@ impl Game {
     pub(super) fn gm_fired(&mut self) {}
 
     /// Nothing.
+    pub(super) fn gm_happened(&mut self, _seen: Seen) {}
+
     pub(super) fn gm_input(&mut self, _input: Input, _pressed: bool) {}
 
     /// Nothing.
@@ -185,6 +187,12 @@ impl Game {
     /// Nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gm_tile_failed(&mut self, _shot: &gamecraft_engine::PrefabShot) {}
+
+    /// No tile, so no pixels of one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_pixels(&self, _path: &str) -> Option<gamecraft_render::model::Rgba> {
+        None
+    }
 
     /// None.
     pub fn gm_tiles_drawn(&self) -> usize {

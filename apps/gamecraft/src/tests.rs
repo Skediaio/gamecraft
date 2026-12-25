@@ -10,7 +10,9 @@ use crate::input::{Action, Controls, Key};
 use crate::notices::{Notices, shown_to};
 use crate::pose::{self, Pose, Poses};
 use crate::rig;
-use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer};
+use gamecraft_engine::controls::{
+    ActionMap, DOUBLE_TAP_MS, HOLD_MS, Input, LONG_PRESS_MS, Layer, Seen,
+};
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward, yaw_of};
 use gamecraft_project::menu::MenuOp;
@@ -1369,6 +1371,222 @@ fn stance_cycle_uses_one_key_for_taps_and_holds() {
     gesture(&mut c, false, "crouch");
     gesture(&mut c, true, "prone"); // crouch -> prone
     gesture(&mut c, false, "crouch"); // prone -> crouch
+}
+
+/// C as the one key of the stance: tapped it crouches, held it lies down.
+fn one_stance_key() -> Controls {
+    let mut map = ActionMap::defaults();
+    map.set_pack(
+        Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["KeyC"]}}"#)
+            .unwrap(),
+    );
+    Controls::with_map(0.0, Arc::new(map))
+}
+
+/// What the one stance key asked for: C went down at `down_ms` and up `held_ms` later, in a
+/// window whose frames take `frame_ms`. As the platform does it: what happened during a frame
+/// is handed over once that frame is done, before the next one begins, and each frame gives
+/// the simulation a tick. `dated` says whether the events carry their own time.
+fn stance_asked_at(frame_ms: f64, down_ms: f64, held_ms: f64, dated: bool) -> Option<&'static str> {
+    let mut c = one_stance_key();
+    let events = [(down_ms, true), (down_ms + held_ms, false)];
+    let mut asked = None;
+    for frame in 1..20 {
+        let (begun, now) = (f64::from(frame - 1) * frame_ms, f64::from(frame) * frame_ms);
+        for (at, pressed) in events {
+            if at > begun && at <= now {
+                c.happened(Seen::handed_over(now - begun, dated.then_some(now - at)));
+                c.input(Input::KeyC, pressed);
+            }
+        }
+        c.advance_ms(frame_ms);
+        asked = asked.or(c.record().stance);
+        c.ticked();
+    }
+    asked
+}
+
+#[test]
+fn a_press_is_a_tap_or_a_hold_by_its_own_time_however_long_a_frame_takes() {
+    // From a play test at 7 to 10 frames a second: short taps of the stance key lay the
+    // character down, for a press counted from the frame before it.
+    for frame_ms in [16.0, 100.0, 140.0, 170.0] {
+        for dated in [false, true] {
+            for step in 1..=20 {
+                let down_ms = frame_ms * f64::from(step) / 20.0;
+                for held_ms in [40.0, 120.0, 190.0] {
+                    assert_eq!(
+                        stance_asked_at(frame_ms, down_ms, held_ms, dated),
+                        Some("crouch"),
+                        "frames of {frame_ms} ms, down at {down_ms} for {held_ms} ms, \
+                         dated: {dated}"
+                    );
+                }
+                // A hold is one as soon as the events say so; undated, once the frames can
+                // tell: at most a frame to hear of the press and one to hear of the release.
+                let held_ms = if dated {
+                    HOLD_MS + 5.0
+                } else {
+                    HOLD_MS + 2.0 * frame_ms + 5.0
+                };
+                assert_eq!(
+                    stance_asked_at(frame_ms, down_ms, held_ms, dated),
+                    Some("prone"),
+                    "frames of {frame_ms} ms, down at {down_ms} for {held_ms} ms, dated: {dated}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_press_and_its_release_within_one_frame_are_not_lost() {
+    // The trigger: a click shorter than the frame fires a shot, once.
+    let mut c = Controls::new(0.0);
+    c.advance_ms(140.0);
+    c.happened(Seen::handed_over(140.0, None));
+    c.input(Input::MouseLeft, true);
+    c.input(Input::MouseLeft, false);
+    c.advance_ms(140.0);
+    assert!(c.record().fire, "the click reaches the frame's tick");
+    c.ticked();
+    assert!(!c.record().fire, "one tick");
+    // A click made while the game is paused, or on a menu over it, is no shot afterwards.
+    let mut game = Game::new(example_world());
+    game.frame(DT);
+    for screen in [Key::Pause, Key::Release] {
+        game.key(screen, true);
+        game.key(screen, false);
+        game.input(Input::MouseLeft, true);
+        game.input(Input::MouseLeft, false);
+        game.key(screen, true);
+        game.key(screen, false);
+        // Less than a tick: the record the next one will run with is stored.
+        game.frame(DT / 4.0);
+        assert_eq!(stored_input(&mut game)["fire"], json!(false), "{screen:?}");
+        game.frame(DT);
+    }
+    game.input(Input::MouseLeft, true);
+    game.input(Input::MouseLeft, false);
+    game.frame(DT / 4.0);
+    assert_eq!(
+        stored_input(&mut game)["fire"],
+        json!(true),
+        "a click is a shot"
+    );
+    // A hold that began and ended within a long frame, by the events' own time.
+    let mut c = one_stance_key();
+    c.happened(Seen::at(10.0));
+    c.input(Input::KeyC, true);
+    c.happened(Seen::at(10.0 + HOLD_MS));
+    c.input(Input::KeyC, false);
+    c.advance_ms(300.0);
+    assert_eq!(c.record().stance, Some("prone"));
+    // Two taps within one frame are a double tap (Alt latches the free look), and two that
+    // the events date too far apart are not.
+    for (gap_ms, latched) in [(DOUBLE_TAP_MS - 20.0, true), (DOUBLE_TAP_MS + 20.0, false)] {
+        let mut c = Controls::new(0.0);
+        for down_ms in [10.0, 10.0 + gap_ms] {
+            c.happened(Seen::at(down_ms));
+            c.input(Input::AltLeft, true);
+            c.happened(Seen::at(down_ms + 40.0));
+            c.input(Input::AltLeft, false);
+        }
+        c.advance_ms(500.0);
+        let yaw = c.yaw_deg();
+        c.look(100.0, 0.0);
+        assert_eq!(close(c.yaw_deg(), yaw, 1e-9), latched, "{gap_ms} ms apart");
+    }
+}
+
+#[test]
+fn two_taps_are_a_double_tap_at_long_frames_too() {
+    // 200 ms apart at 170 ms frames, wherever they fall: the frames that hear of them are up
+    // to two apart, 340 ms.
+    let frame_ms = 170.0;
+    for step in 1..=20 {
+        let first = frame_ms * f64::from(step) / 20.0;
+        let mut c = Controls::new(0.0);
+        for frame in 1..6 {
+            let (begun, now) = (f64::from(frame - 1) * frame_ms, f64::from(frame) * frame_ms);
+            for (at, pressed) in [
+                (first, true),
+                (first + 60.0, false),
+                (first + 200.0, true),
+                (first + 260.0, false),
+            ] {
+                if at > begun && at <= now {
+                    c.happened(Seen::handed_over(now - begun, None));
+                    c.input(Input::AltLeft, pressed);
+                }
+            }
+            c.advance_ms(frame_ms);
+            c.ticked();
+        }
+        let yaw = c.yaw_deg();
+        c.look(100.0, 0.0);
+        assert!(close(c.yaw_deg(), yaw, 1e-9), "first tap at {first} ms");
+    }
+}
+
+#[test]
+fn a_pad_s_buttons_keep_their_order_and_their_time_within_a_frame() {
+    use crate::pad::{PadState, PadStep};
+    let step = |state: PadState, age_ms: f64| PadStep {
+        state,
+        age_ms: Some(age_ms),
+    };
+    let south = PadState {
+        south: true,
+        ..PadState::default()
+    };
+    let now = PadStep::default();
+    let start = PadState {
+        start: true,
+        ..PadState::default()
+    };
+    // One button for the stance: a tap crouches, a hold lies down.
+    let mut game = Game::new(example_world());
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["PadSouth"], "jump": []}}"#
+            .to_string(),
+    ));
+    game.frame(DT);
+    game.pad_steps(
+        &[step(south, 130.0), step(PadState::default(), 10.0), now],
+        0.14,
+    );
+    game.frame(0.14);
+    assert_eq!(stored_input(&mut game)["stance"], "crouch", "120 ms: a tap");
+    game.pad_steps(
+        &[step(south, 230.0), step(PadState::default(), 10.0), now],
+        0.25,
+    );
+    game.frame(0.25);
+    assert_eq!(stored_input(&mut game)["stance"], "prone", "220 ms: a hold");
+    // Down and up within a frame, the pad at rest again when it is read: not lost.
+    let _ = game.take_notices();
+    game.pad_steps(
+        &[step(start, 90.0), step(PadState::default(), 30.0), now],
+        0.14,
+    );
+    assert!(game.take_notices().iter().any(|line| line == "Paused"));
+    // The trigger pulled meanwhile fires nothing once the game goes on; pulled then, it does.
+    let pulled = PadState {
+        right_trigger: 1.0,
+        ..PadState::default()
+    };
+    let pull = [step(pulled, 90.0), step(PadState::default(), 30.0), now];
+    game.pad_steps(&pull, 0.14);
+    game.pad_steps(
+        &[step(start, 90.0), step(PadState::default(), 30.0), now],
+        0.14,
+    );
+    game.frame(DT / 4.0);
+    assert_eq!(stored_input(&mut game)["fire"], json!(false));
+    game.pad_steps(&pull, 0.14);
+    game.frame(DT / 4.0);
+    assert_eq!(stored_input(&mut game)["fire"], json!(true));
 }
 
 #[test]
@@ -6732,6 +6950,35 @@ fn press_left(game: &mut Game) {
 }
 
 #[test]
+fn a_double_click_on_an_item_is_one_at_long_frames_too() {
+    // The two clicks end 350 ms apart, within the 400 ms of a double click; at 170 ms frames
+    // the window hears of them up to 510 ms apart.
+    let (mut game, scout, _, bolt) = split_game();
+    let _ = game.inventory_frame(1280, 720);
+    let row = game
+        .inventory_placed()
+        .unwrap()
+        .item_area(bolt)
+        .unwrap()
+        .centre();
+    point_at(&mut game, row);
+    let hands = |game: &mut Game| {
+        let slots = execute(game, "inventory.get", json!({"entity": scout.0}));
+        slots["slots"][1]["items"].as_array().unwrap().len()
+    };
+    assert_eq!(hands(&mut game), 1);
+    game.happened(Seen::handed_over(170.0, None));
+    press_left(&mut game);
+    for _ in 0..3 {
+        game.frame(0.17);
+    }
+    game.happened(Seen::handed_over(170.0, None));
+    press_left(&mut game);
+    frames(&mut game, 8);
+    assert_eq!(hands(&mut game), 0, "sent to the other pane");
+}
+
+#[test]
 fn a_stack_splits_from_the_screen_by_the_key_shift_and_the_entry_s_buttons() {
     let (mut game, scout, rounds, bolt) = split_game();
     assert!(game.inventory_open());
@@ -7659,30 +7906,24 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         .area;
     game.menu_click(at(jump.centre()));
     assert_eq!(game.menu_rebinding().as_deref(), Some("jump"));
-    // A mouse button is a key too. One another action has is refused with a sentence, shown
-    // on the menu, and the wait goes on; a free key is bound.
+    // A mouse button is a key too. One another action has is asked about, on the menu; "another
+    // key" goes on waiting, and a free key is bound.
     let pressed = game
         .menu_press(Input::MouseRight)
         .expect("the button was the rebind's");
-    assert_eq!(pressed["ok"], json!(false), "{pressed}");
-    assert!(
-        pressed["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("`MouseRight` is bound to `"),
-        "{pressed}"
+    assert_eq!(pressed["asked"]["key"], json!("MouseRight"), "{pressed}");
+    assert_eq!(game.menu_rebinding(), None, "the question first");
+    assert_eq!(
+        game.menu_state()["confirm"]["clash"],
+        pressed["asked"],
+        "the menu asks"
     );
+    let dialog = game.menu_placed().unwrap();
+    click(&mut game, dialog.row("confirm_no").unwrap().area.centre());
     assert_eq!(
         game.menu_rebinding().as_deref(),
         Some("jump"),
         "still waiting"
-    );
-    assert!(
-        game.menu_state()["refusal"]
-            .as_str()
-            .unwrap()
-            .starts_with("`MouseRight` is bound to `"),
-        "the menu shows why"
     );
     game.input(Input::MouseRight, false);
     let pressed = game
@@ -8782,7 +9023,7 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
     game.input(Input::KeyW, false);
     game.frame(DT);
     // While a rebind waits for its key, F9 is the rebind's: it is `quick_load`'s key, so the
-    // menu refuses it, says why and goes on waiting, and nothing is loaded.
+    // menu asks what to do with it, and nothing is loaded.
     escape(&mut game);
     let _ = game.menu_frame(1280, 720);
     let placed = game.menu_placed().unwrap();
@@ -8797,15 +9038,26 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
     let tick = game.session().live().unwrap().tick();
     game.input(Input::F9, true);
     game.input(Input::F9, false);
-    assert_eq!(
-        game.menu_rebinding().as_deref(),
-        Some("run"),
-        "F9 was the rebind's, and was refused"
-    );
     assert_eq!(game.session().live().unwrap().tick(), tick, "no quick load");
     let state = game.menu_state();
-    let refusal = state["refusal"].as_str().unwrap_or_default();
-    assert!(refusal.contains("`quick_load`"), "{state}");
+    let asked = &state["confirm"]["clash"];
+    assert_eq!(asked["action"], json!("run"), "{state}");
+    assert_eq!(asked["with"], json!(["quick_load"]), "{state}");
+    // Its third button takes the key off the other action: from then on it runs, and loads
+    // nothing.
+    let dialog = game.menu_placed().unwrap();
+    click(&mut game, dialog.row("confirm_only").unwrap().area.centre());
+    assert_eq!(game.menu_state()["confirm"], json!(null));
+    assert_eq!(game.menu_rebinding(), None);
+    assert!(game.host().controls().conflicts().is_empty());
+    let keys = |game: &Game, id: &str| {
+        let listed = game.host().controls().listed();
+        let of_id = listed.into_iter().filter(|l| l.action.id == id);
+        let bound = of_id.flat_map(|l| l.bindings);
+        bound.map(|(b, _)| b.input).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&game, "run"), [Input::F9]);
+    assert!(!keys(&game, "quick_load").contains(&Input::F9));
     assert!(game.menu_open());
 }
 

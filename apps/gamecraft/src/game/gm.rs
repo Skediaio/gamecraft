@@ -17,7 +17,7 @@ use gamecraft_automation::Host;
 use gamecraft_automation::Pictures;
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_engine::PrefabShot;
-use gamecraft_engine::controls::Input;
+use gamecraft_engine::controls::{Input, Seen};
 use gamecraft_gm::{
     Command, Ctx, Effect, Event, Flight, Gm, KeyCaps, MODE, State, actions, install,
 };
@@ -192,6 +192,11 @@ impl Game {
             self.gm_apply(effects);
         }
         self.gm_told();
+    }
+
+    /// When the events that come next happened, since the last frame ([`Game::happened`]).
+    pub(super) fn gm_happened(&mut self, seen: Seen) {
+        self.gm.gm.happened(seen);
     }
 
     /// A mouse button or a Shift key went down or up: the mode keeps track of its own mouse (a

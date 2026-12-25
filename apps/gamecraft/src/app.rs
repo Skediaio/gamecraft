@@ -23,7 +23,7 @@ use crate::pad::PadConfig;
 use crate::view::GameView;
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_automation::Rendered;
-use gamecraft_engine::controls::Input;
+use gamecraft_engine::controls::{Input, Seen};
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{Quality, ShadowFilter};
@@ -854,7 +854,7 @@ impl App {
         // Opened on the first frame: the browser reports pads only once the page is running.
         let pads = self.pads.get_or_insert_with(Pads::new);
         game.set_pad_config(self.pad_config);
-        game.pad(&pads.poll(), frame_s);
+        game.pad_steps(&pads.poll(), frame_s);
         let tick_clock = Instant::now();
         let stepped =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| game.frame(frame_s)));
@@ -1030,6 +1030,20 @@ impl App {
         {
             self.release();
         }
+    }
+
+    /// Tells the game when the event being handled happened, since the last frame's start.
+    /// winit gives an event no time: the page's own event has one, and natively what came
+    /// during a frame is handed over at its end, so it happened between that frame's start
+    /// and now.
+    fn date_event(&mut self) {
+        let Some(game) = &mut self.game else { return };
+        let elapsed_ms = self.last_frame.map_or(0.0, ms_since);
+        #[cfg(target_arch = "wasm32")]
+        let age_ms = crate::web::event_age_ms();
+        #[cfg(not(target_arch = "wasm32"))]
+        let age_ms = None;
+        game.happened(Seen::handed_over(elapsed_ms, age_ms));
     }
 
     /// The window's attributes on this platform.
@@ -1329,6 +1343,15 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::ModifiersChanged(_)
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        ) {
+            self.date_event();
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.screen.resized(size.width, size.height),

@@ -88,6 +88,7 @@
     "gear_up": [],
     "gear_down": [],
     "clutch": [],
+    "seat_next": [],
     "move_forward": [],
     "move_right": [],
     "run": [],

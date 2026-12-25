@@ -75,6 +75,8 @@ web-sys = { workspace = true, features = [
     "Location",
     # The browser's own language, the interface's when the player chose none.
     "Navigator",
+    # When a key or a button was pressed, by the page's own clock.
+    "Performance",
     "Request",
     "RequestInit",
     "Response",

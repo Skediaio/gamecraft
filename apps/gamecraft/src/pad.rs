@@ -131,6 +131,28 @@ pub fn look_step(x: f64, y: f64, dt_s: f64, config: &PadConfig) -> (f64, f64) {
     (-x * step, pitch * step)
 }
 
+/// A snapshot of a pad and how long ago it was taken, in milliseconds: `None` where the
+/// platform does not date the pad's events (the browser's pad is read once a frame).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PadStep {
+    /// The pad as it was.
+    pub state: PadState,
+    /// How long before now, milliseconds.
+    pub age_ms: Option<f64>,
+}
+
+/// Most snapshots a frame keeps: a pad that says more of its buttons than that in one frame
+/// has the oldest of them merged into the next.
+pub const MAX_PAD_STEPS: usize = 256;
+
+/// Adds `step` to what the pad did since the last frame.
+pub fn push_step(steps: &mut Vec<PadStep>, step: PadStep) {
+    if steps.len() >= MAX_PAD_STEPS {
+        steps.remove(0);
+    }
+    steps.push(step);
+}
+
 /// Turns pad snapshots into controls changes and window actions.
 #[derive(Clone, Debug, Default)]
 pub struct PadMapper {

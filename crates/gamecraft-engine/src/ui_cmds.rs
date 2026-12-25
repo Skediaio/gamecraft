@@ -1752,7 +1752,17 @@ fn act_spec() -> CommandSpec {
             param(
                 "yes",
                 T::Boolean,
-                "For confirm: true runs the row that asked, false calls it off.",
+                "For confirm: true runs the row that asked, false calls it off. On the question \
+                 of a key another action has too (ui.state's `confirm.clash`): true keeps it \
+                 with both, false binds nothing and waits for another key.",
+            ),
+            param(
+                "take",
+                T::Boolean,
+                "For rebind with a key another action has too, a press of which would act on \
+                 both: true takes the key off the other action (input.unbind), false keeps it \
+                 with both; left out, the menu asks. For confirm of that question, with `yes`: \
+                 true takes it off the other.",
             ),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \

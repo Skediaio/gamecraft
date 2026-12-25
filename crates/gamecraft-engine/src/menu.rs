@@ -17,8 +17,8 @@ use crate::controls::{self, ActionMap, Binding, Input, InputKind, Listed, Owner,
 use crate::session::Session;
 use gamecraft_project::locale::Translate;
 use gamecraft_project::menu::{
-    ActionRow, AxisNames, Catalog, Kind, MenuCommand, MixRow, Notice, Outcome, ProfileRow, SaveRow,
-    TabTo, Target, Values,
+    ActionRow, AxisNames, Catalog, ClashAsk, KeyClash, Kind, MenuCommand, MixRow, Notice, Outcome,
+    ProfileRow, SaveRow, TabTo, Target, Values,
 };
 use gamecraft_world::{CameraLook, Condition, WorldCamera};
 use serde_json::{Value, json};
@@ -70,6 +70,8 @@ pub(crate) struct OpenMenu {
     pub(crate) busy: Option<(Target, Value)>,
     /// The row whose confirm dialog is open, with the operation its yes runs.
     pub(crate) confirm: Option<(Target, Value)>,
+    /// The key that dialog asks about, when it is one another action has (2026-12-24).
+    pub(crate) clash: Option<ClashAsk>,
     /// What came of the last press of a row.
     pub(crate) result: Option<Outcome>,
 }
@@ -385,7 +387,24 @@ impl Session {
         confirm: Option<(Target, Value)>,
     ) -> Option<(Target, Value)> {
         let menu = self.ui.menu.as_mut()?;
+        menu.clash = None;
         std::mem::replace(&mut menu.confirm, confirm)
+    }
+
+    /// Asks what to do with a key other actions have too: the confirm dialog of the row
+    /// `target`, whose yes runs `act`. The menu waits for no key meanwhile.
+    pub fn menu_ask_clash(&mut self, target: Target, act: Value, ask: ClashAsk) {
+        self.menu_set_confirm(Some((target, act)));
+        if let Some(menu) = self.ui.menu.as_mut() {
+            menu.clash = Some(ask);
+            menu.rebinding = None;
+            menu.refusal = None;
+        }
+    }
+
+    /// The key the open confirm dialog asks about, when it is one another action has.
+    pub fn menu_clash(&self) -> Option<&ClashAsk> {
+        self.ui.menu.as_ref()?.clash.as_ref()
     }
 
     /// What came of the last press of a row (`None`: nothing to say).
@@ -738,6 +757,7 @@ impl Session {
                 .menu
                 .as_ref()
                 .and_then(|m| m.confirm.as_ref().map(|(t, _)| t.clone())),
+            clash: self.menu_clash().cloned(),
             result: self.ui.menu.as_ref().and_then(|m| m.result.clone()),
             notice: self.ui.menu_notice.clone(),
             style: Default::default(),
@@ -809,6 +829,7 @@ impl Session {
                     values.scroll = 0;
                     values.refusal = None;
                     values.confirm = None;
+                    values.clash = None;
                     values.file_problem = None;
                 })
             })
@@ -841,6 +862,7 @@ impl Session {
             values.attention = None;
             values.busy = None;
             values.confirm = None;
+            values.clash = None;
             values.result = None;
         }
         values.style = catalog.style_of(&menu.id, Some(&screen.id));
@@ -939,6 +961,7 @@ pub fn action_rows(
     label_of: &dyn Fn(&str, &str) -> String,
     texts: &dyn Translate,
 ) -> Vec<ActionRow> {
+    let clashes = map.clashes();
     map.listed()
         .iter()
         .map(
@@ -958,6 +981,16 @@ pub fn action_rows(
                     group: action.group_name.to_string(),
                     keys: each_once(bindings.iter().map(|(b, _)| key_text(b))),
                     names: each_once(bindings.iter().map(|(b, _)| shown_key(b, texts))),
+                    clashes: bindings
+                        .iter()
+                        .filter_map(|(b, _)| {
+                            let at = (action.id.to_string(), b.input, b.modifiers);
+                            Some(KeyClash {
+                                key: shown_key(b, texts),
+                                with: clashes.get(&at)?.clone(),
+                            })
+                        })
+                        .collect(),
                     axis: (action.kind == controls::Kind::Axis)
                         .then(|| axis_names(bindings, texts)),
                 }
@@ -1008,7 +1041,7 @@ fn input_name(input: Input, texts: &dyn Translate) -> String {
 
 /// A binding as a menu shows it: its modifiers and its input by name (`Ctrl + F`), and what a
 /// press is when it is not a plain one, in words (`tap C`, `hold C`).
-fn shown_key(binding: &Binding, texts: &dyn Translate) -> String {
+pub fn shown_key(binding: &Binding, texts: &dyn Translate) -> String {
     let mut parts: Vec<String> = binding
         .modifiers
         .names()
