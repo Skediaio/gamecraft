@@ -123,6 +123,7 @@ use rapier::geometry::{
     TriMeshFlags,
 };
 use rapier::math::{Pose as LibraryPose, Rotation, Vector};
+use rapier::parry::bounding_volume::BoundingVolume;
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
 use rapier::parry::shape::ConvexPolyhedron;
 use rapier::parry::shape::Shape as LibraryShape;
@@ -6460,6 +6461,79 @@ impl Physics {
         vehicle.loose_seen = Vec::new();
         vehicle.soft_changed_at = None;
         Ok(())
+    }
+
+    /// Where the centre of mass of entity `id`'s body is, metres on the world axes.
+    pub(crate) fn centre_of_mass(&self, id: EntityId) -> Result<[f64; 3], SimError> {
+        Ok(vector_to_array(self.body(id)?.center_of_mass()))
+    }
+
+    /// How high the nearest fixed collider under `from` is, metres: a deck, a floor, a
+    /// ground; `None` over nothing but the terrain, which is not one of them.
+    pub(crate) fn deck_below(&self, from: [f64; 3]) -> Option<f64> {
+        let (ray, _) = ray_of(from, [0.0, -1.0, 0.0], MAX_COORDINATE_M)?;
+        let capsules: HashSet<ColliderHandle> = self
+            .characters
+            .values()
+            .map(|capsule| capsule.collider)
+            .collect();
+        self.world
+            .colliders
+            .iter()
+            .filter(|(handle, collider)| {
+                self.terrain != Some(*handle)
+                    && !capsules.contains(handle)
+                    && !collider
+                        .parent()
+                        .and_then(|parent| self.world.bodies.get(parent))
+                        .is_some_and(RigidBody::is_dynamic)
+            })
+            .filter_map(|(_, collider)| {
+                collider
+                    .shape()
+                    .cast_ray(&self.standing(collider), &ray, MAX_COORDINATE_M, true)
+            })
+            .filter(|way| way.is_finite())
+            .min_by(f64::total_cmp)
+            .map(|way| from[1] - way)
+    }
+
+    /// Whether the bodies of `placed`, each at the pose given with it, would overlap
+    /// anything they collide with that is none of them: the terrain, a solid, a body, a
+    /// character.
+    pub(crate) fn would_meet(&self, placed: &[(EntityId, Pose)]) -> Result<bool, SimError> {
+        let mut own = HashSet::new();
+        let mut parts = Vec::new();
+        for (id, pose) in placed {
+            let pose = library_pose(check_pose(*id, *pose)?);
+            for &handle in self.body(*id)?.colliders() {
+                own.insert(handle);
+                let Some(collider) = self.world.colliders.get(handle) else {
+                    continue;
+                };
+                let Some(offset) = collider.position_wrt_parent() else {
+                    continue;
+                };
+                let at = pose * *offset;
+                parts.push((collider, at, collider.shape().compute_aabb(&at)));
+            }
+        }
+        for (handle, other) in self.world.colliders.iter() {
+            if own.contains(&handle) {
+                continue;
+            }
+            let there = self.standing(other);
+            let bounds = other.shape().compute_aabb(&there);
+            for (collider, at, around) in &parts {
+                if collider.collision_groups().test(other.collision_groups())
+                    && bounds.intersects(around)
+                    && overlapping(at, collider.shape(), &there, other.shape())?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Where a ray from `origin` along `direction` (of any length) first meets the terrain,

@@ -102,6 +102,7 @@ mod reperfusion;
 mod reports;
 mod reset;
 mod revive;
+mod righting;
 mod river_bed;
 mod road_cmds;
 mod road_flatten;

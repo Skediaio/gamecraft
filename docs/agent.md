@@ -245,6 +245,8 @@ built, saved and changed with commands like everything else.
   works the handbrake, or `vehicle.park {entity: "Car", on: false}` lets it go;
   `vehicle.park {entity: "Car"}` puts it on (`parking_brake` in `vehicle.inspect`; a block
   with `parking_brake: false`, a trailer's, has none).
+  A vehicle that lies over is set on its wheels again, with what joints hang on it, by
+  `vehicle.right {entity: "Car"}`; `tilt` in a rule says how far one leans.
   `entered` and `exited` are events for triggers, and a seated
   character is `seated` in `sim.state`, whose `weapons` says whether the seat lets it use the
   weapon it carries of its own: `weapons: false` on a seat (true unless set) keeps that weapon

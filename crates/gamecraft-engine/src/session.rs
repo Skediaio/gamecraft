@@ -309,6 +309,7 @@ const MODULES: &[&[Registration]] = &[
     crate::actuator_cmds::SPECS,
     crate::vehicle_cmds::SPECS,
     crate::park_cmds::SPECS,
+    crate::right_cmds::SPECS,
     crate::mount_cmds::SPECS,
     crate::seat_cmds::SPECS,
     crate::door_cmds::SPECS,
