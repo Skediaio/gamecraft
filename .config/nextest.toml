@@ -113,6 +113,7 @@ binary_id(=gamecraft::loading_window) |
 binary_id(=gamecraft::start_window) |
 binary_id(=gamecraft::frame_bench) |
 binary_id(=gamecraft::sbframe_bench) |
+binary_id(=gamecraft::frameasks_bench) |
 binary_id(=gamecraft::gm_badges_pictures) |
 binary_id(=gamecraft::gm_controls_pictures) |
 binary_id(=gamecraft::gm_direct_pictures) |
