@@ -7,7 +7,7 @@
 //!
 //! The marker is a document of format `gamecraft_game` 1 (`docs/design/formats.md`):
 //! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?, "fonts"?,
-//! "sounds"?, "languages"?, "hud"?, "menus"?, "catalogs"?}`. `project` is a project folder, relative to the marker, opened with the world
+//! "sounds"?, "languages"?, "hud"?, "menus"?, "catalogs"?, "measured"?}`. `project` is a project folder, relative to the marker, opened with the world
 //! `world` names (else its first); `file` is a `.gamecraft` world file beside the marker, with
 //! its `assets/` folder, which is what the page in a browser opens. Exactly one of the two.
 //! `fonts` ([`Fonts`]) names the interface's fonts beside the file (`assets/fonts/`), for a
@@ -105,6 +105,10 @@ pub struct Game {
     /// `graphs/<id>.json`, ...), sorted, for the page in a browser ([`Catalogs::read`]); empty
     /// when the packs give none or the bundle is a project.
     pub catalogs: Vec<String>,
+    /// The file beside a world file with what the export measured of the models named only
+    /// while the game is played ([`gamecraft_world::ModelMeasurements`]), for the page in a
+    /// browser; `None` when there are none or the bundle is a project.
+    pub measured: Option<String>,
 }
 
 /// The fonts of a bundled game's interface, as its marker names them: the body's and the
@@ -149,8 +153,8 @@ impl Game {
         let unknown = |key: &str| -> String {
             format!(
                 "{file}: unknown key `{key}`; a game bundle holds gamecraft_game, name, project \
-                 or file, world, engine, fonts, sounds, languages, hud, menus and catalogs \
-                 (GameCraft {})",
+                 or file, world, engine, fonts, sounds, languages, hud, menus, catalogs \
+                 and measured (GameCraft {})",
                 gamecraft_world::format::ENGINE_VERSION
             )
         };
@@ -167,6 +171,7 @@ impl Game {
             hud: hud_field(map, file)?,
             menus: menus_field(map, file)?,
             catalogs: catalogs_field(map, file)?,
+            measured: text_field(map, file, "measured", false)?,
         };
         for key in map.keys() {
             if !matches!(
@@ -183,6 +188,7 @@ impl Game {
                     | "hud"
                     | "menus"
                     | "catalogs"
+                    | "measured"
             ) {
                 return Err(unknown(key));
             }
@@ -260,6 +266,14 @@ impl Game {
                 "{file}: `catalogs` goes with a `file`, beside which they lie"
             ));
         }
+        if let Some(measured) = &game.measured {
+            plain_path(measured, file, "measured")?;
+            if game.file.is_none() {
+                return Err(format!(
+                    "{file}: `measured` goes with a `file`, beside which it lies"
+                ));
+            }
+        }
         Ok(game)
     }
 
@@ -324,6 +338,9 @@ impl Game {
         }
         if !self.catalogs.is_empty() {
             map.insert("catalogs".into(), Value::from(self.catalogs.clone()));
+        }
+        if let Some(measured) = &self.measured {
+            map.insert("measured".into(), Value::from(measured.clone()));
         }
         Value::Object(map)
     }
@@ -805,6 +822,7 @@ mod tests {
                 hud: None,
                 menus: Vec::new(),
                 catalogs: Vec::new(),
+                measured: None,
             }
         );
         let game = Game::parse(FILE, "game.gamecraft.json").unwrap();
@@ -935,7 +953,7 @@ mod tests {
             ),
             (
                 r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "voice": 1}"#,
-                "fonts, sounds, languages, hud, menus and catalogs",
+                "fonts, sounds, languages, hud, menus, catalogs",
             ),
         ] {
             let e = Game::parse(bad, "game.gamecraft.json").unwrap_err();
@@ -990,6 +1008,21 @@ mod tests {
         let project = r#"{"name": "G", "project": "g", "catalogs": ["pack.json"]}"#;
         let e = Game::parse(project, "m").unwrap_err();
         assert!(e.contains("`catalogs` goes with a `file`"), "{e}");
+    }
+
+    #[test]
+    fn a_marker_names_the_measurements_beside_its_world_file() {
+        let text = r#"{"name": "G", "file": "w.gamecraft", "measured": "measured.bin"}"#;
+        let game = Game::parse(text, "m").unwrap();
+        assert_eq!(game.measured.as_deref(), Some("measured.bin"));
+        assert_eq!(Game::parse(&game.to_value().to_string(), "m"), Ok(game));
+        for bad in [
+            r#"{"name": "G", "file": "w.gamecraft", "measured": "../m.bin"}"#,
+            r#"{"name": "G", "project": "g", "measured": "m.bin"}"#,
+        ] {
+            let e = Game::parse(bad, "m").unwrap_err();
+            assert!(e.contains("`measured`"), "{e}");
+        }
     }
 
     /// The page hands its game what the files beside the world file give, as `file.open` does

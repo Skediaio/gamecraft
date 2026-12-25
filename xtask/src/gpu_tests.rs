@@ -433,6 +433,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "hearthward_pages"),
     ("gamecraft", "kindle_isle_peers"),
     ("gamecraft", "kindle_late"),
+    ("gamecraft", "late_model"),
     ("gamecraft", "held"),
     ("gamecraft", "held_view"),
     ("gamecraft", "net"),

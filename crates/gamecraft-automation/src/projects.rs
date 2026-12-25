@@ -409,7 +409,8 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              | null}, sounds: null | {manifest: pack.json | null, files, packs}, languages: null | \
              {dir, files: [lang/<tag>.json], written}, interface: null | {manifest: pack.json | \
              null, profiles: [hud/<id>.json], default: id | null, menus: [menus/<id>.json], written}, \
-             catalogs: null | {manifest: pack.json, files, written}, warnings: [sentences]}",
+             catalogs: null | {manifest: pack.json, files, written}, measured: null | \
+             measured.bin, warnings: [sentences]}",
             json!({"path": "skirmish.gamecraft", "with_assets": true}),
         ),
         host_spec(
@@ -2562,6 +2563,14 @@ impl Host {
         let named =
             crate::named_files::named_in_play(self.session.document(), &open.project, &self.assets);
         pack_files.extend(crate::assets::sources_of(&named.assets, &self.assets));
+        // A page fetches a model named only in play when it is named, and must collide with it
+        // from the first tick as a host that has the pack does: what was measured of it goes
+        // beside the file.
+        let mut measured_file = BTreeMap::new();
+        if with_assets && let Some(measured) = self.measured_in_play(&named.assets) {
+            let bytes = measured.to_bytes().map_err(|e| e.to_string())?;
+            measured_file.insert(gamecraft_world::MEASURED_FILE.to_owned(), bytes);
+        }
         if let Some(fonts) = open.project.fonts() {
             pack_files.extend(crate::assets::font_sources(fonts, &self.assets));
         }
@@ -2690,6 +2699,7 @@ impl Host {
                     .iter()
                     .chain(&interface_files)
                     .chain(&catalog_files)
+                    .chain(&measured_file)
                     .map(|(path, bytes)| (path.clone(), Beside::Held(bytes.clone()))),
             )
             .collect();
@@ -2712,6 +2722,7 @@ impl Host {
             .keys()
             .chain(interface_files.keys())
             .chain(catalog_files.keys())
+            .chain(measured_file.keys())
             .map(String::as_str)
             .collect();
         let files = |tiles: bool| -> Vec<&String> {
@@ -2806,6 +2817,7 @@ impl Host {
             "languages": languages,
             "interface": interface_answer,
             "catalogs": catalogs_answer,
+            "measured": measured_file.keys().next(),
             "sounds": if catalog.is_empty() {
                 Value::Null
             } else {

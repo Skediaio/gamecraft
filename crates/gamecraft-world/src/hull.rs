@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use gamecraft_math::Orientation;
+use serde::{Deserialize, Serialize};
 
 use crate::model::ModelBounds;
 
@@ -52,7 +53,7 @@ const TINY: f64 = 1e-12;
 
 /// The convex hull of a point set: its corners and the triangles between them, each wound
 /// counter-clockwise seen from outside, every edge shared by exactly two triangles.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ConvexHull {
     points: Vec<[f64; 3]>,
     faces: Vec<[u32; 3]>,

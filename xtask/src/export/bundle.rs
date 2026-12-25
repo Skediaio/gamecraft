@@ -189,8 +189,13 @@ pub fn marker_of_file(
     } else {
         format!(",\n  \"catalogs\": {}", list(&interface.catalogs, "  "))
     };
+    let measured = interface
+        .measured
+        .as_ref()
+        .map(|path| format!(",\n  \"measured\": {}", quoted(path)))
+        .unwrap_or_default();
     format!(
-        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}{sounds}{languages}{hud}{menus}{catalogs}\n}}\n",
+        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}{sounds}{languages}{hud}{menus}{catalogs}{measured}\n}}\n",
         quoted(&game.name),
         quoted(file),
         quoted(env!("CARGO_PKG_VERSION"))
@@ -211,6 +216,8 @@ pub struct Interface {
     pub fonts: Option<(String, Option<String>)>,
     /// The manifest and the catalogs of the packs beside the world file (`catalogs`), sorted.
     pub catalogs: Vec<String>,
+    /// The file with what was measured of the models named only in play (`measured`).
+    pub measured: Option<String>,
 }
 
 impl Interface {
@@ -221,6 +228,7 @@ impl Interface {
             .cloned()
             .chain(self.menus.iter().map(|id| format!("menus/{id}.json")))
             .chain(self.catalogs.iter().cloned())
+            .chain(self.measured.clone())
             .collect()
     }
 }
@@ -282,6 +290,10 @@ pub fn interface_of(exported: &Value) -> Result<Interface, String> {
         menus,
         fonts: font("body").map(|body| (body, font("title"))),
         catalogs,
+        measured: exported
+            .get("measured")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -609,6 +621,7 @@ mod tests {
             "fonts": {"body": "assets/fonts/round.ttf", "title": "assets/fonts/round-bold.ttf"},
             "catalogs": {"manifest": "pack.json", "files": ["graphs/limp.json", "ammo.json"],
                 "written": []},
+            "measured": "measured.bin",
         });
         let marker = |exported: &Value| -> Value {
             let beside = interface_of(exported).unwrap();
@@ -622,8 +635,11 @@ mod tests {
         );
         let catalogs = ["ammo.json", "graphs/limp.json", "pack.json"];
         assert_eq!(value["catalogs"], serde_json::json!(catalogs));
+        assert_eq!(value["measured"], "measured.bin");
         // Each is a file the export is checked to have written.
-        assert_eq!(interface_of(&exported).unwrap().files(), catalogs);
+        let files = interface_of(&exported).unwrap().files();
+        assert_eq!(files[..3], catalogs);
+        assert_eq!(files[3..], ["measured.bin"]);
         // One font only: the titles' are the body's. No catalogs: not named.
         exported["fonts"]["title"] = Value::Null;
         exported["catalogs"] = Value::Null;

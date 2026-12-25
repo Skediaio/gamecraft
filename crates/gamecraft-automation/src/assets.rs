@@ -386,40 +386,79 @@ pub(crate) fn clips(
 ) -> gamecraft_world::ModelClips {
     catalog
         .iter()
-        .filter_map(|(path, a)| {
-            let said = match &a.summary {
-                Some(Ok(s)) => s,
-                _ => return None,
-            };
-            let mut clips: Vec<gamecraft_world::ModelClip> = said
-                .animations
-                .iter()
-                .map(|a| gamecraft_world::ModelClip {
-                    name: a.name.clone(),
-                    duration_s: a.duration_s,
-                    loops: a.looped,
-                })
-                .collect();
-            // The list beside the model, when there is a readable one: a broken one leaves
-            // the file's clips as they are.
-            let list_path = format!("{path}{}", gamecraft_project::retarget::LIST_SUFFIX);
-            let recipes = read(&list_path)
-                .and_then(|bytes| gamecraft_project::retarget::read_list(&bytes).ok())
-                .unwrap_or_default();
-            for recipe in recipes {
-                let made = gamecraft_world::ModelClip {
-                    name: recipe.name.clone(),
-                    duration_s: 0.0,
-                    loops: recipe.options.loop_.unwrap_or(false),
-                };
-                match clips.iter_mut().find(|c| c.name == recipe.name) {
-                    Some(own) => *own = made,
-                    None => clips.push(made),
-                }
-            }
-            Some((path.clone(), clips))
+        .filter_map(|(path, a)| match &a.summary {
+            Some(Ok(s)) => Some((path.clone(), clips_of(path, s, read))),
+            _ => None,
         })
         .collect()
+}
+
+/// The clips of the model `path`, measured as `said`: its file's, and over them those of the
+/// list beside it.
+fn clips_of(
+    path: &str,
+    said: &ModelSummary,
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Vec<gamecraft_world::ModelClip> {
+    let mut clips: Vec<gamecraft_world::ModelClip> = said
+        .animations
+        .iter()
+        .map(|a| gamecraft_world::ModelClip {
+            name: a.name.clone(),
+            duration_s: a.duration_s,
+            loops: a.looped,
+        })
+        .collect();
+    // The list beside the model, when there is a readable one: a broken one leaves the file's
+    // clips as they are.
+    let recipes = read(&format!(
+        "{path}{}",
+        gamecraft_project::retarget::LIST_SUFFIX
+    ))
+    .and_then(|bytes| gamecraft_project::retarget::read_list(&bytes).ok())
+    .unwrap_or_default();
+    for recipe in recipes {
+        let made = gamecraft_world::ModelClip {
+            name: recipe.name.clone(),
+            duration_s: 0.0,
+            loops: recipe.options.loop_.unwrap_or(false),
+        };
+        match clips.iter_mut().find(|c| c.name == recipe.name) {
+            Some(own) => *own = made,
+            None => clips.push(made),
+        }
+    }
+    clips
+}
+
+impl Host {
+    /// What was measured of the models among `named` that the document does not show or have in
+    /// a prefab: a page fetches and measures those itself before it starts. `None` when there
+    /// are none.
+    pub(crate) fn measured_in_play(
+        &self,
+        named: &BTreeSet<String>,
+    ) -> Option<gamecraft_world::ModelMeasurements> {
+        let world = self.session.document();
+        let mut at_the_start = BTreeSet::new();
+        let mut shown = |file: gamecraft_world::named::NamedFile<'_>| {
+            at_the_start.insert(file.path.to_string());
+        };
+        for entity in world.entities() {
+            gamecraft_world::named::visit_named(world, &entity.components, &mut shown);
+        }
+        gamecraft_world::named::visit_prefabs(world, &mut shown);
+        let mut out = gamecraft_world::ModelMeasurements::default();
+        for path in named.difference(&at_the_start) {
+            if let Some(Ok(summary)) = self.assets.get(path).and_then(|a| a.summary.as_ref()) {
+                summary.measured_into(path, &mut out);
+                // With the clips of the list beside it, as this host's own world has them.
+                let clips = clips_of(path, summary, &|p| self.read_inside(p).ok());
+                out.clips.insert(path.clone(), clips);
+            }
+        }
+        (!out.bounds.is_empty()).then_some(out)
+    }
 }
 
 /// What a model declares for the first person, for `asset.list`: its hold and the centre of

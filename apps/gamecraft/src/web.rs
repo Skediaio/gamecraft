@@ -87,6 +87,9 @@ thread_local! {
     /// The manifest and the catalogs of the bundled game, as its marker names them.
     static BUNDLE_CATALOGS: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The file of measurements of the bundled game, as its marker names it.
+    static BUNDLE_MEASURED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The languages of the bundled game's interface, as its marker names them ([`load_world`]).
@@ -625,18 +628,35 @@ pub async fn load_assets(
     for (asset, why) in &loaded.failed {
         console(&format!("The model {asset} is not loaded: {why}"));
     }
-    world.set_model_bounds(loaded.bounds);
-    world.set_model_parts(loaded.parts, loaded.materials);
-    world.set_model_hulls(loaded.hulls);
-    world.set_model_meshes(loaded.meshes);
-    world.set_model_defaults(loaded.defaults);
-    world.set_model_sockets(loaded.sockets);
-    world.set_model_holds(loaded.held);
-    world.set_model_nodes(loaded.nodes);
-    world.set_model_clips(loaded.clips);
+    // First what the export measured of the models that the game names only while it is
+    // played: they come late, and must collide from the first tick as on a native host.
+    let mut measured = load_measurements().await;
+    measured.extend(loaded.measured);
+    measured.give(world);
     let mut files = loaded.files;
     files.extend(load_images(wanted.images).await);
     (files, Some(late))
+}
+
+/// The measurements the bundled game's marker names ([`gamecraft_world::ModelMeasurements`]),
+/// from beside the world file; none when it names none or they cannot be had, which is told on
+/// the console.
+async fn load_measurements() -> gamecraft_world::ModelMeasurements {
+    let Some(path) = BUNDLE_MEASURED.with_borrow(Clone::clone) else {
+        return Default::default();
+    };
+    let base = crate::heightmap::world_folder(&world_url().unwrap_or_default());
+    let read = fetch_bytes(&format!("{base}{path}"))
+        .await
+        .and_then(|bytes| {
+            gamecraft_world::ModelMeasurements::from_bytes(&bytes).map_err(|why| why.to_string())
+        });
+    read.unwrap_or_else(|why| {
+        console(&format!(
+            "The models that come while the game runs collide with nothing: {why}"
+        ));
+        Default::default()
+    })
 }
 
 /// Fetches `images` (paths inside `assets/`) from [`assets_base`], for the view
@@ -908,6 +928,7 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
                     .with_borrow_mut(|kept| *kept = bundled.game.sounds().map(str::to_owned));
                 BUNDLE_LANGS.with_borrow_mut(|kept| *kept = bundled.game.languages.clone());
                 BUNDLE_CATALOGS.with_borrow_mut(|kept| *kept = bundled.game.catalogs.clone());
+                BUNDLE_MEASURED.with_borrow_mut(|kept| *kept = bundled.game.measured.clone());
                 BUNDLE_INTERFACE.with_borrow_mut(|kept| {
                     *kept = (bundled.game.hud.clone(), bundled.game.menus.clone());
                 });

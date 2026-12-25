@@ -493,7 +493,7 @@ fn combine(declared: Option<f64>, factor: &mut f64, any: &mut bool) {
 /// `socket_<name>` stands and how it is turned (the full rotation, as a unit quaternion
 /// `[x, y, z, w]`), and the nodes a mount on it hides. Derived data, measured by the host;
 /// never written to a file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Socket {
     /// The node's position, metres.
     pub position: [f64; 3],
@@ -527,7 +527,7 @@ pub struct Socket {
 }
 
 /// A frame relative to another: a position, metres, and a rotation `[x, y, z, w]`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalFrame {
     /// The position, metres.
     pub position: [f64; 3],
