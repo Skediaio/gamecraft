@@ -8,6 +8,46 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: A walking character is no scene change
+
+*A moved instance costs one instance* (below) left the characters out: a character whose
+place changed had the list of every item that draws it given whole, 12 lists a frame for one
+soldier with a weapon, a helmet and a vest (16 items, 2 of them skinned), the same for a
+crowd, since the count is per item. So every frame in which anyone walked, and every frame of
+an occupied moving vehicle, was a scene change to the renderer.
+
+- **The rule of that entry, for characters** (`WorldRenderer::move_characters`,
+  `CharacterGroup::places_of_moved`): when the list of a group is as long as the one its
+  items hold, leaves out the same entries and each instance that moved stays in its ground
+  cell, each is written where every item has it. A plain item (rigid gear, a weapon, a part
+  that moves with a node) has the whole list; a skinned item has the instances of its level
+  of detail, in the list's order, as `send_at_level` gave them (`skinned_lod::at_level` says
+  which, for both). The palettes went in place already.
+- **A list is still given whole** when an instance leaves its cell, when the list changes
+  (a character comes, goes, is hidden or shown), when a body changes its level of detail
+  (the lists of its levels), while the skinned items still wait for a list, and when an item
+  does not hold what the levels say (a wearer that was not posed). All of these are right
+  in the frame they happen in: they take the path of before.
+- **Counts** (`tests/char_move.rs`). 1, 20 and 60 soldiers walking within their cells for 30
+  frames: 12 lists a frame before (measured for one), none after; 11 instances written a
+  frame a soldier (11, 220, 660). One who leaves his cell gives his group's 12 lists in that
+  frame, and none in the next. The driver of the vehicle that drives round a ring for 300
+  frames (`tests/body_models.rs`): 600 lists before, 309 after, what is left being cells
+  left.
+- **Pictures.** Four soldiers followed through five steps, with the frames between, draw as
+  a renderer that built the world whole where they stand and ran the same frames, to the
+  pixel, the walk's clip and the shadows included; so do the frames after one left his cell
+  and after frames from far. Fifty bodies at two levels of detail moved in place draw as a
+  whole build (`tests/skinned_lod.rs`).
+- **Open.** (1) The pictures are stills, whose shadow maps are drawn for each picture: that
+  a walker's shadow moves in a *cached* cascade of a live frame rests on the renderer's own
+  rule for an instance written in place (the maps its old or new shadow reaches are made
+  stale), tested in VisionCraft, not on a picture here. (2) Cells left: as below, until
+  `move_instances`. (3) What a fight adds at every frame is still given whole: the lists of
+  dust, flashes, holes and loose parts grow and shrink (`place_dust`, `show_flashes`,
+  `place_holes`, `place_loose`). (4) Posing costs about 0.5 ms a soldier a frame on the
+  test's machine whether he moves or not; that is the animation, not the lists.
+
 ### 2026-12-24: Tyres reckon with what a push moves, and a drive plans its stop from its limit
 
 - **The rule.** A vehicle's tyres carry everything its joints hold and move what the chassis
@@ -113,8 +153,8 @@ software driver: that draws, after these.
   after, walks of the world by a frame 2 (read in the code) and 0 (counted), the pose 11 ms and 1.5 to 2.6 ms (shared
   machine); ten vehicles: 25.9 and 5.1 lists, the pose 10 ms and 4.7 to 7.8 ms, now in
   proportion to what moves.
-- **Open.** (1) *A character that moves gives its group's lists whole*, as before this, and a
-  driver moves with his vehicle: one or two lists at every frame of the bench are his, so a
+- **Open.** (1) (*closed the same day, above*) *A character that moves gives its group's
+  lists whole*, as before this, and a driver moves with his vehicle: one or two lists at every frame of the bench are his, so a
   frame with a driver in it is still a scene change to the renderer. The same holds for
   every walking character; it wants the same rule (the matrix in place, the palette in
   place already). (2) *A list is given whole when an instance leaves its ground cell*: a
