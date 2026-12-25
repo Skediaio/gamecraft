@@ -175,7 +175,7 @@
       "anchor": "top_left",
       "offset": [
         0.03,
-        0.085
+        0.105
       ],
       "size": 0.03,
       "when": {
@@ -212,7 +212,7 @@
       "anchor": "top_left",
       "offset": [
         0.03,
-        0.085
+        0.105
       ],
       "size": 0.03,
       "when": {
@@ -249,7 +249,7 @@
       "anchor": "top_left",
       "offset": [
         0.03,
-        0.085
+        0.105
       ],
       "size": 0.03,
       "when": {
@@ -288,7 +288,7 @@
         -0.03,
         -0.04
       ],
-      "size": 0.07,
+      "size": 0.055,
       "bind": "vehicle.speed_kmh",
       "when": {
         "all": [
@@ -323,7 +323,7 @@
       "anchor": "bottom_right",
       "offset": [
         -0.03,
-        -0.115
+        -0.145
       ],
       "size": 0.034,
       "bind": "vehicle.gear",
@@ -385,7 +385,7 @@
       "anchor": "bottom_right",
       "offset": [
         -0.03,
-        -0.16
+        -0.21
       ],
       "size": 0.012,
       "bind": "vehicle.engine_rpm",
@@ -515,7 +515,7 @@
       "anchor": "bottom_left",
       "offset": [
         0.03,
-        -0.085
+        -0.105
       ],
       "size": 0.034,
       "when": {
@@ -601,7 +601,7 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
+        -0.24
       ],
       "size": 0.03,
       "when": {
@@ -639,7 +639,7 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
+        -0.24
       ],
       "size": 0.03,
       "when": {
@@ -677,7 +677,7 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
+        -0.24
       ],
       "size": 0.03,
       "when": {
@@ -715,7 +715,7 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
+        -0.24
       ],
       "size": 0.034,
       "when": {
@@ -753,7 +753,7 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.165
+        -0.31
       ],
       "size": 0.034,
       "when": {
@@ -791,7 +791,7 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
+        -0.24
       ],
       "size": 0.034,
       "when": {
@@ -835,7 +835,7 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
+        -0.24
       ],
       "size": 0.034,
       "when": {
@@ -873,7 +873,7 @@
       "anchor": "top",
       "offset": [
         0.0,
-        0.145
+        0.17
       ],
       "size": 0.03,
       "lines": 3,

@@ -364,6 +364,9 @@ TRACK_HOLD_NM = 600.0         # what its engine brakes with: the travel motors o
 TRACK_STIFF = 4.0             # its springs, four times a wheeled machine's (2 cm of sag)
 TRACK_WHEEL_M = 0.5           # the radius of a track's wheel
 TRACK_SIDEWALL_M = 0.25
+TRACK_LOOK_SHOE_M = 0.8        # a track is drawn at least this wide, and as high and as long as
+                              # its wheels ask: at a shoe of 0.6 and 0.4 m past the wheels'
+                              # middles they stuck out of its ends, and out of its sides in a turn
 TRACK_PRESSURE_KPA = 750.0    # ... and its tyre's pressure: it gives 4 cm, a track nothing.
                               # On a working tyre's 250 it gave 15, and the hull lay on the
                               # ground (2026-12-24)
@@ -398,7 +401,8 @@ def tracked(name, mass_kg, gross_kg, colour, base, gauge, on_ground, shoe, chass
     under = r3(min(floor, roof - DRIVER_M))
     seat_of = seat([-0.6, under, 0.2], [-0.6, r3(floor + 1.6), r3(glass_z - EYE_OUT_M)],
                    [-3.0, 0.0, 0.4], [0.0, camera[0], camera[1]], 2.8)
-    track = [shoe, 0.95, r3(on_ground + 0.8)]
+    track = [max(shoe, TRACK_LOOK_SHOE_M), 2.0 * TRACK_WHEEL_M,
+             r3(on_ground + 2.0 * TRACK_WHEEL_M + 0.1)]
     children = [box(track, [-side, r3(-base), 0.0], DARK, name=f"{name} track left"),
                 box(track, [side, r3(-base), 0.0], DARK, name=f"{name} track right"),
                 ] + list(children)

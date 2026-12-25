@@ -2088,8 +2088,10 @@ fn the_ridgeback_run_roofed_script_loses() {
 /// The state hash after Spoilbank's first job is hauled and paid (six buckets dug into the
 /// dumper, driven up out of the pit and tipped at the crusher) and 185 s in all, as the CLI
 /// test of the example pins the playthrough's end (`apps/gamecraft-cli/tests/spoilbank.rs`);
-/// its `haul.json` steps go on to tick 12803.
-const SPOILBANK_HAUL_HASH: &str = "92ae6a7c1acc2599";
+/// its `haul.json` steps go on to tick 12803. (2026-12-25, from `92ae6a7c1acc2599`: the boxes
+/// the tracks are drawn as cover their wheels; not solid, so every body ends as before and only
+/// the document's part of the hash moved.)
+const SPOILBANK_HAUL_HASH: &str = "0fcdcfe0f62e20a8";
 
 #[test]
 fn the_spoilbank_haul_is_paid() {

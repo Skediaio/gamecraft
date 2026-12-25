@@ -97,7 +97,8 @@ def hud():
     """The HUD of the working site: the money, the job on hand and how far it is, the
     machine's readings, what its tool holds and the keys of its tool. Everything is drawn
     from world variables, so the same numbers are in `world.inspect` and in the state
-    hash."""
+    hash. The words may be half as large again (`ui.setting`, `ui_scale` 1.5) and the offsets do
+    not grow with them: each line stands clear of the next at that size too."""
     white = [1, 1, 1, 1]
     soft = [0.93, 0.95, 0.98, 0.85]
     orange = [1.0, 0.62, 0.18, 1]
@@ -129,7 +130,7 @@ def hud():
     on_foot = v("machine", "==", "")
     driving = v("machine", "!=", "")
     hint = [0.08, 0.1, 0.16, 0.6]
-    gear = {"kind": "text", "anchor": "bottom_right", "offset": [-0.03, -0.115], "size": 0.034,
+    gear = {"kind": "text", "anchor": "bottom_right", "offset": [-0.03, -0.145], "size": 0.034,
             "bind": "vehicle.gear", "when": when(driving), "color": soft, "backing": ink,
             "format": "{0}", "bands": [
                 [0.5, {"key": "hud.gear_forward", "args": {"gear": {"bind": "vehicle.gear"}}}],
@@ -146,19 +147,19 @@ def hud():
             text("top_left", [0.03, 0.04], 0.036, soft, "sb.hud_job2", conditions=(v("job", "==", 2),)),
             text("top_left", [0.03, 0.04], 0.036, soft, "sb.hud_job3", conditions=(v("job", "==", 3),)),
             text("top_left", [0.03, 0.04], 0.036, soft, "sb.hud_nojob", conditions=(v("job", "==", 0),)),
-            text("top_left", [0.03, 0.085], 0.03, orange, "sb.hud_prog1", {"n": bound("hauled_m3")},
+            text("top_left", [0.03, 0.105], 0.03, orange, "sb.hud_prog1", {"n": bound("hauled_m3")},
                  conditions=(v("job", "==", 1),)),
-            text("top_left", [0.03, 0.085], 0.03, orange, "sb.hud_prog2", {"n": bound("level_ok")},
+            text("top_left", [0.03, 0.105], 0.03, orange, "sb.hud_prog2", {"n": bound("level_ok")},
                  conditions=(v("job", "==", 2),)),
-            text("top_left", [0.03, 0.085], 0.03, orange, "sb.hud_prog3", {"n": bound("filled_m3")},
+            text("top_left", [0.03, 0.105], 0.03, orange, "sb.hud_prog3", {"n": bound("filled_m3")},
                  conditions=(v("job", "==", 3),)),
             # The machine's readings: the speed, the gear and the engine (the engine's
             # dashboard), and what is on board.
-            {"kind": "text", "anchor": "bottom_right", "offset": [-0.03, -0.04], "size": 0.07,
+            {"kind": "text", "anchor": "bottom_right", "offset": [-0.03, -0.04], "size": 0.055,
              "bind": "vehicle.speed_kmh", "when": when(driving), "color": white,
              "format": "{0} km/h", "backing": ink},
             gear,
-            {"kind": "bar", "anchor": "bottom_right", "offset": [-0.03, -0.16], "size": 0.012,
+            {"kind": "bar", "anchor": "bottom_right", "offset": [-0.03, -0.21], "size": 0.012,
              "bind": "vehicle.engine_rpm", "when": when(driving), "range": [0, 2300],
              "length": 0.2, "color": [0.95, 0.45, 0.12, 0.95], "back_color": [0.08, 0.09, 0.14, 0.6]},
             # What the machine's tool holds and how it stands (the rules read it from the
@@ -169,31 +170,32 @@ def hud():
                  conditions=(v("kind", "==", 1),), backing=ink),
             text("bottom_left", [0.03, -0.04], 0.034, soft, "sb.hud_load",
                  {"m3": bound("load_m3")}, conditions=(v("kind", "==", 2),), backing=ink),
-            text("bottom_left", [0.03, -0.085], 0.034, soft, "sb.hud_tip",
+            text("bottom_left", [0.03, -0.105], 0.034, soft, "sb.hud_tip",
                  {"deg": bound("tip_deg")}, conditions=(v("kind", "==", 2),), backing=ink),
             text("bottom_left", [0.03, -0.04], 0.034, soft, "sb.hud_blade",
                  {"cm": bound("blade_cm")}, conditions=(v("kind", "==", 3),), backing=ink),
             # The keys of this machine's tool (the rules' `hint`).
-            text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint1", conditions=(v("hint", "==", 1),),
+            text("bottom", [0.0, -0.24], 0.03, orange, "sb.hint1", conditions=(v("hint", "==", 1),),
                  backing=hint),
-            text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint2", conditions=(v("hint", "==", 2),),
+            text("bottom", [0.0, -0.24], 0.03, orange, "sb.hint2", conditions=(v("hint", "==", 2),),
                  backing=hint),
-            text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint3", conditions=(v("hint", "==", 3),),
+            text("bottom", [0.0, -0.24], 0.03, orange, "sb.hint3", conditions=(v("hint", "==", 3),),
                  backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, soft, "sb.hint5", conditions=(v("hint", "==", 5),),
+            text("bottom", [0.0, -0.24], 0.034, soft, "sb.hint5", conditions=(v("hint", "==", 5),),
                  backing=hint),
             # The arm out to the side of an excavator that drives.
-            text("bottom", [0.0, -0.165], 0.034, orange, "sb.hud_arm_out",
+            text("bottom", [0.0, -0.31], 0.034, orange, "sb.hud_arm_out",
                  conditions=(v("arm_out", "==", 1),), backing=hint),
             # A machine that lies over, and the crane that sets it up again.
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint6",
+            text("bottom", [0.0, -0.24], 0.034, orange, "sb.hint6",
                  {"machine": bound("over"), "price": quarry.CRANE_PRICE},
                  conditions=(v("hint", "==", 6),), backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint7", conditions=(v("hint", "==", 7),),
+            text("bottom", [0.0, -0.24], 0.034, orange, "sb.hint7", conditions=(v("hint", "==", 7),),
                  backing=hint),
-            # The notices of the rules, under the job block (its second line ends at 0.13 of
-            # the height): a hint over it hid the job's progress in the first stills.
-            {"kind": "notices", "anchor": "top", "offset": [0.0, 0.145], "size": 0.03, "lines": 3,
+            # The notices of the rules, under the job block (its second line ends at 0.16 of
+            # the height with the largest words): a hint over it hid the job's progress in the
+            # first stills.
+            {"kind": "notices", "anchor": "top", "offset": [0.0, 0.17], "size": 0.03, "lines": 3,
              "fade_s": 0.5, "backing": [0.08, 0.1, 0.16, 0.55]},
         ],
     }
