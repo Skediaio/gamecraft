@@ -85,7 +85,7 @@ pub const JOURNAL_FADE_S: f64 = 0.5;
 
 /// The mode's own asks, journaled as every command is: they change nothing, so the journal
 /// line passes over them to the last command that did.
-const ASKS: [&str; 2] = ["gm.overview", "prefab.list"];
+const ASKS: [&str; 3] = ["gm.overview", "gm.characters", "prefab.list"];
 
 /// The journal line as it stands: what the screen shows at the bottom centre.
 #[derive(Clone, Debug, PartialEq)]
