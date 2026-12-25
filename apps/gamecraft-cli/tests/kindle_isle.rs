@@ -1282,21 +1282,44 @@ fn report(child: Child) -> (Value, String, bool) {
     (report, said, out.status.success())
 }
 
+/// How often the round is played before a machine that lets it end early every time is a
+/// failure.
+const ROUNDS: usize = 3;
+
 #[test]
 fn two_agents_play_the_round_over_a_lossy_relay_to_the_hash_of_one_session() {
-    // Every forwarded frame takes three to five ticks, a tenth is lost and a fiftieth comes
-    // twice: the records of a peer come late, the others predict them and step again.
-    let relay = Relay::start(&[
-        "--delay", "3", "--jitter", "2", "--loss", "100", "--dup", "20",
-    ]);
     let temp = Temp::new("kindle-isle-relay");
     let log = temp.path("log.json");
-    let a = peer(&relay, "0", &log);
-    std::thread::sleep(Duration::from_millis(300));
-    let b = peer(&relay, "1", &temp.path("other.json"));
-    let (a, a_said, a_ok) = report(a);
-    let (b, b_said, b_ok) = report(b);
-    println!("a: {a}\nb: {b}\nrelay: {}", relay.log.text());
+    let mut played = 0;
+    let (relay, (a, a_said, a_ok), (b, b_said, b_ok)) = loop {
+        played += 1;
+        // Every forwarded frame takes three to five ticks, a tenth is lost and a fiftieth comes
+        // twice: the records of a peer come late, the others predict them and step again.
+        let relay = Relay::start(&[
+            "--delay", "3", "--jitter", "2", "--loss", "100", "--dup", "20",
+        ]);
+        let a = peer(&relay, "0", &log);
+        std::thread::sleep(Duration::from_millis(300));
+        let b = peer(&relay, "1", &temp.path("other.json"));
+        let (a, b) = (report(a), report(b));
+        println!("a: {}\nb: {}\nrelay: {}", a.0, b.0, relay.log.text());
+        // A machine that held a peer up long enough to lose the record that starts a run has
+        // the character stand elsewhere than its script expects, and a later record of the
+        // script may be refused there: the peer leaves, saying so, and the round is played again.
+        if !peers::refused_after_a_miss([&a.0, &b.0]) {
+            break (relay, a, b);
+        }
+        assert!(
+            played < ROUNDS,
+            "{ROUNDS} rounds ended early after missed ticks: {}{}",
+            a.1,
+            b.1
+        );
+        println!(
+            "round {played} ended early after missed ticks: {}{}",
+            a.1, b.1
+        );
+    };
     for (who, report, said, ok) in [("a", &a, &a_said, a_ok), ("b", &b, &b_said, b_ok)] {
         assert!(ok, "{who} did not end well: {said}");
         assert_eq!(report["ended"], Value::Null, "{who}: {report}");
@@ -1331,4 +1354,85 @@ fn two_agents_play_the_round_over_a_lossy_relay_to_the_hash_of_one_session() {
         "{log}"
     );
     assert!(!log.contains("refused"), "{log}");
+}
+
+/// A round is played again only when a refused record ended it after a missed tick; what the
+/// session itself may never do, two hashes of one tick, stands whatever the machine did.
+#[test]
+fn only_a_record_refused_after_a_missed_tick_has_the_round_played_again() {
+    let report = |ended: Value, missed: u64, desync: Value, beyond: Value| {
+        json!({"ended": ended, "net": {
+            "ungiven_ticks": missed, "desync": desync, "beyond_window": beyond,
+        }})
+    };
+    let refused = json!(
+        "the record for tick 828: sim.input: bad parameters: `face` [0, 0] is where the \
+         character stands; give a point away from it"
+    );
+    let well = |missed| report(Value::Null, missed, Value::Null, Value::Null);
+    let left = |missed| report(refused.clone(), missed, Value::Null, Value::Null);
+    let again = |a: &Value, b: &Value| peers::refused_after_a_miss([a, b]);
+    assert!(again(&left(7), &well(8)) && again(&well(1), &left(0)));
+    assert!(!again(&left(0), &well(0)), "no tick was missed");
+    assert!(!again(&well(3), &well(4)), "the round went to its end");
+    let parted = json!({"tick": 5, "peer": 0, "mine": "1", "theirs": "2"});
+    for other in [
+        report(Value::Null, 4, parted, Value::Null),
+        report(Value::Null, 4, Value::Null, json!({"tick": 5})),
+        report(json!("the connection ended"), 4, Value::Null, Value::Null),
+    ] {
+        assert!(
+            !again(&left(4), &other) && !again(&other, &left(4)),
+            "{other}"
+        );
+    }
+}
+
+/// The log of a round in which Liese ran onto the point she faces plays in a session alone: her
+/// records name the point still, which `sim.input` takes from nobody who stands on it. There she
+/// steps over the point and back, a twelfth of a metre a tick, and stands on it every other
+/// tick: of two records on ticks in a row one is for a tick she stands on it.
+#[test]
+fn a_log_of_a_character_on_the_point_it_faces_plays_in_a_session_alone() {
+    let file = game().join("world.gamecraft");
+    let mut host = peers::started(&file);
+    let liese = host
+        .session()
+        .live()
+        .unwrap()
+        .world()
+        .entities()
+        .find(|e| e.name == "Liese")
+        .unwrap()
+        .id;
+    // She starts seven metres off, 84 ticks of running.
+    host.execute(
+        "sim.input",
+        &json!({"entity": "Liese", "forward": 1.0, "run": true, "face": [0.0, 0.0]}),
+    )
+    .unwrap();
+    host.execute("sim.step", &json!({"ticks": 148})).unwrap();
+    let refused = [149, 150].map(|_| {
+        host.execute("sim.step", &json!({"ticks": 1})).unwrap();
+        host.execute("sim.input", &json!({"entity": "Liese", "face": [0.0, 0.0]}))
+            .is_err_and(|why| why.to_string().contains("is where the character stands"))
+    });
+    assert!(refused.contains(&true), "she never stood on the point");
+
+    let record = |tick: u64, interact: bool| gamecraft_engine::rollback::TickInputs {
+        tick,
+        records: vec![gamecraft_engine::rollback::EntityInput {
+            entity: liese,
+            input: gamecraft_sim::Input {
+                forward: 1.0,
+                run: true,
+                interact,
+                face: Some(gamecraft_sim::Face::Point([0.0, 0.0])),
+                ..Default::default()
+            },
+            look_follows: false,
+        }],
+    };
+    let log = [record(1, false), record(150, true), record(151, false)];
+    peers::alone(&file, &log, 160);
 }
