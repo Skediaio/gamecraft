@@ -83,52 +83,52 @@ CORNERING_PER_N = 13.0        # a tyre's cornering stiffness per radian, for eac
 TYRE_PRESSURE_KPA = 250.0     # a working machine's tyres run soft
 
 
-def wheel(x, y, z, radius, rest, steer=False, grip=OFF_HIGHWAY_GRIP, mass_kg=None, carries=1.0,
-          stiff=1.0, cornering=1.0):
-    """A wheel: where it hangs, its tyre's size and spring, and `peak_friction` (1 is a road
-    tyre on dry asphalt): a working machine's off-highway tyres bite more, so the loader's
-    first gear does not spin its wheels on gravel (grip there 0.6: with a road tyre's 1 the
-    engine's pull through the first gear was past the grip, the wheels spun, the gearbox
-    took their spin for speed, shifted up, and hunted between first and second for ever).
-
-    With `mass_kg` (the machine's) the wheel gets a tyre and the grip numbers of one that
-    carries its quarter of the weight: the reference load, and a cornering stiffness to
-    match (`CORNERING_PER_N`). `carries` is what the springs hold over the chassis's own
-    mass, as a share of it (the parts a machine's joints hang on it): the engine's rates are
-    per kilogram of the chassis, so they are raised by it and the machine sags as much as
-    one without parts. `stiff` raises the spring's rate by that factor (its damper by the
-    factor's root, so it is damped alike): a machine on tracks hardly gives. `cornering`
-    raises its cornering stiffness by that factor: a track's footprint gives far less
-    sideways than a tyre's."""
-    out = {"position": [r3(x), r3(y), r3(z)], "radius_m": radius, "suspension_m": rest,
-           "stiffness": r3(STIFFNESS * carries * stiff),
-           "damping": r3(DAMPING * carries * math.sqrt(stiff)), "drive": True,
-           "steer": steer,
-           "peak_friction": grip}
-    if mass_kg is not None:
-        load_n = mass_kg * 9.81 / 4.0
-        out.update({
-            "wheel_mass_kg": round(0.09 * load_n / 9.81, 1),
-            "tyre_pressure_kpa": TYRE_PRESSURE_KPA,
-            "tyre_width_m": r3(min(0.8 * radius, 2.0)),
-            "tyre_sidewall_m": r3(0.45 * radius),
-            "reference_load_n": round(load_n, 1),
-            "cornering_stiffness_n_per_rad": round(CORNERING_PER_N * cornering * load_n, 1),
-        })
-    return out
+def tyre(mass_kg, radius, width=None, sidewall=None, pressure_kpa=TYRE_PRESSURE_KPA):
+    """The tyre of a machine of `mass_kg`: its size, its pressure and the load it is made for,
+    a quarter of the weight."""
+    return {"load_n": mass_kg * 9.81 / 4.0, "pressure_kpa": pressure_kpa, "radius": radius,
+            "width": width or r3(min(0.8 * radius, 2.0)), "sidewall": sidewall or r3(0.45 * radius)}
 
 
-REACH_MARGIN_M = 0.10          # how far the wheel's cast reaches below the ground at rest
+def squash(of):
+    """How far a `tyre` gives under its load, metres: the engine's own law
+    (`docs/design/vehicle-dynamics.md`, `TyreModel::stiffness_n_per_m`)."""
+    tread = (1.03 - 0.4 * of["sidewall"] / of["width"]) * of["width"]
+    rate = 2.75 * of["pressure_kpa"] * 1000.0 * math.sqrt(tread * 2.0 * of["radius"]) + 33_800.0
+    return of["load_n"] / rate
 
 
-def mount(radius, rest, base_m, stiff=1.0):
-    """Where a spring hangs its wheel, in the machine's frame (its y, from the base): the
-    wheel hangs from it by the spring's length, so its rim is `base_m` under the base when
-    the spring gives the sag under the machine's weight, and the base rests `base_m` over
-    the ground. The cast that finds the ground is as long as the spring at rest and the
-    radius, so it reaches `REACH_MARGIN_M` past the rim: a spring that gives less than the sag
-    still finds the ground."""
-    return r3(radius + rest - SAG_M / stiff - base_m - REACH_MARGIN_M)
+def wheel(x, z, of, rest, base_m, steer=False, grip=OFF_HIGHWAY_GRIP, carries=1.0, stiff=1.0):
+    """A wheel under a machine that rests `base_m` over the ground: where it hangs (`mount`),
+    its `tyre` and its spring of the length `rest`, and `peak_friction` (1 is a road tyre on
+    dry asphalt): a working machine's off-highway tyres bite more, so its first gear does not
+    spin its wheels on gravel (grip there 0.6: with a road tyre's 1 the engine's pull through
+    the first gear was past the grip, the wheels spun, the gearbox took their spin for speed,
+    shifted up, and hunted between first and second for ever).
+
+    The grip numbers are those of a tyre that carries its quarter of the weight: the reference
+    load, and a cornering stiffness to match (`CORNERING_PER_N`). `carries` is what the springs
+    hold over the chassis's own mass, as a share of it (the parts a machine's joints hang on
+    it): the engine's rates are per kilogram of the chassis, so they are raised by it and the
+    machine sags as much as one without parts. `stiff` raises the spring's rate by that factor
+    (its damper by the factor's root, so it is damped alike): a machine on tracks hardly
+    gives."""
+    load_n = of["load_n"]
+    return {"position": [r3(x), mount(of, rest, base_m, stiff), r3(z)], "radius_m": of["radius"],
+            "suspension_m": rest, "stiffness": r3(STIFFNESS * carries * stiff),
+            "damping": r3(DAMPING * carries * math.sqrt(stiff)), "drive": True, "steer": steer,
+            "peak_friction": grip, "wheel_mass_kg": round(0.09 * load_n / 9.81, 1),
+            "tyre_pressure_kpa": of["pressure_kpa"], "tyre_width_m": of["width"],
+            "tyre_sidewall_m": of["sidewall"], "reference_load_n": round(load_n, 1),
+            "cornering_stiffness_n_per_rad": round(CORNERING_PER_N * load_n, 1)}
+
+
+def mount(of, rest, base_m, stiff=1.0):
+    """Where a spring hangs its wheel, in the machine's frame (its y, from the base): under
+    the machine's weight the spring is shorter by its sag and the `tyre` by its squash, and
+    the base then rests `base_m` over the ground."""
+    return r3(of["radius"] - squash(of) + rest - SAG_M / stiff - base_m)
+
 
 SHIFT_UP_RPM = 2000.0    # the automatic shifts up at: under the limiter, where a diesel pulls
 SHIFT_DOWN_RPM = 1000.0  # ... and down at, well over the idle: at 700 the engine bogged down
@@ -141,24 +141,34 @@ SHIFT_DOWN_RPM = 1000.0  # ... and down at, well over the idle: at 700 the engin
 # there, launched at the clutch's slip, it never changed down again and never moved.
 
 
-def diesel(curve, inertia, ratios, final_drive, braking_nm=250.0):
+def diesel(curve, inertia, ratios, final_drive, braking_nm=250.0, tracks=False):
     """The drivetrain of a working diesel: a torque curve that peaks in the middle of its
     range, a heavy flywheel, a gearbox that shifts by itself (four close gears, so a shift
     drops the engine by a third at most) and a final drive with the hub reduction a slow
-    machine has. All four wheels are driven."""
+    machine has. All four wheels are driven; with `tracks` the two of a side turn as one, as
+    the sprocket and the idler of a track do."""
+    if tracks:
+        # Paired by axle, a wheel an arm out to the side took the weight off spun backwards on
+        # 20 degrees and let the other three run at three times the speed of the engine's
+        # limiter (2026-12-24).
+        axles = [{"wheels": [side, side + 2], "differential": {"kind": "locked"}}
+                 for side in (0, 1)]
+    else:
+        # Limited-slip differentials, two to one, on both axles and between them: what a
+        # working machine drives with on firm ground. Locked, the front tyres (steered, on a
+        # longer path) were held back by the rear axle in every turn and the loader crept at
+        # a walking pace or stopped; open, the lighter axle spins on a climb (the engine's own
+        # hill test locks the centre by hand, which the engine's driver never does).
+        axles = [{"wheels": [left, left + 1],
+                  "differential": {"kind": "limited_slip", "bias_ratio": 2.0}}
+                 for left in (0, 2)]
     return {
         "engine": {"torque_curve": curve, "idle_rpm": curve[0][0], "limiter_rpm": curve[-1][0],
                    "inertia_kg_m2": inertia, "braking_nm": braking_nm},
         "clutch": {"torque_nm": 3000.0},
         "gearbox": {"ratios": ratios, "final_drive": final_drive, "mode": "automatic",
                     "shift_up_rpm": SHIFT_UP_RPM, "shift_down_rpm": SHIFT_DOWN_RPM},
-        # Limited-slip differentials, two to one, on both axles and between them: what a
-        # working machine drives with on firm ground. Locked, the front tyres (steered, on a
-        # longer path) were held back by the rear axle in every turn and the loader crept at
-        # a walking pace or stopped; open, the lighter axle spins on a climb (the engine's own
-        # hill test locks the centre by hand, which the engine's driver never does).
-        "axles": [{"wheels": [0, 1], "differential": {"kind": "limited_slip", "bias_ratio": 2.0}},
-                  {"wheels": [2, 3], "differential": {"kind": "limited_slip", "bias_ratio": 2.0}}],
+        "axles": axles,
         "transfer": {"kind": "limited_slip", "bias_ratio": 2.0},
     }
 
@@ -236,13 +246,18 @@ def part(name, size, local, colour, mass_kg, joint, tool=None, children=(), com=
             "joint": joint, "tool": tool, "children": list(children)}
 
 
-def hinge(other, anchor, other_anchor, limits_deg, speed_dps, torque_nm, axis=(1.0, 0.0, 0.0)):
+def hinge(other, anchor, other_anchor, limits_deg, speed_dps, torque_nm, accel_dps2=None,
+          axis=(1.0, 0.0, 0.0)):
     """A hinge driven by a hydraulic actuator (`joint.add`'s parameters): about `axis` of
-    the part's own frame, `anchor` in it meeting `other_anchor` in `other`'s."""
+    the part's own frame, `anchor` in it meeting `other_anchor` in `other`'s. It comes up to
+    its speed and stops in half a second unless `accel_dps2` says otherwise."""
+    actuator = {"speed_dps": speed_dps, "max_torque_nm": torque_nm}
+    if accel_dps2:
+        actuator["accel_dps2"] = accel_dps2
     return {"kind": "revolute", "other": other, "anchor": [r3(v) for v in anchor],
             "other_anchor": [r3(v) for v in other_anchor], "axis": list(axis),
             "limits_deg": list(limits_deg),
-            "actuator": {"speed_dps": speed_dps, "max_torque_nm": torque_nm}}
+            "actuator": actuator}
 
 
 # ---------------------------------------------------------------- the dumpers
@@ -271,14 +286,14 @@ def dumper(name="Dumper", mass_kg=DUMPER_MASS_KG, colour=GREEN, big=False):
     points it was driven to).
     """
     if big:
-        base, (front_r, rear_r, rest), track = 0.55, (0.9, 1.05, 0.55), 1.5
+        base, (front_r, rear_r, rest), track = 0.59, (0.9, 1.05, 0.55), 1.5
         z_front, z_rear, chassis, cab, bed_len, bed_w, wall_h, bed_z = (
             -2.3, 2.1, [3.0, 1.6, 7.2], [2.6, 1.9, 1.9], 4.0, 3.3, 1.1, 0.9)
         curve, inertia, brake_nm = ([[600, 1050], [1200, 1950], [1800, 2000], [2200, 1400]],
                                     4.0, 45000.0)
         body_kg, capacity = 2500.0, DUMPER_HD_CAPACITY_M3
     else:
-        base, (front_r, rear_r, rest), track = 0.45, (0.7, 0.85, 0.5), 1.3
+        base, (front_r, rear_r, rest), track = 0.5, (0.7, 0.85, 0.5), 1.3
         z_front, z_rear, chassis, cab, bed_len, bed_w, wall_h, bed_z = (
             -2.1, 1.9, [2.6, 1.3, 6.4], [2.3, 1.75, 1.9], 3.6, 2.9, 0.9, DUMPER_BODY_Z)
         curve, inertia, brake_nm = ([[600, 930], [1200, 1720], [1800, 1770], [2200, 1230]],
@@ -287,14 +302,11 @@ def dumper(name="Dumper", mass_kg=DUMPER_MASS_KG, colour=GREEN, big=False):
     chassis_kg = mass_kg - body_kg
     carries = mass_kg / chassis_kg
     st = DUMPER_STIFF
-    wheels = [wheel(-track, mount(front_r, rest, base, st), z_front, front_r, rest, steer=True,
-                    mass_kg=mass_kg, carries=carries, stiff=st),
-              wheel(track, mount(front_r, rest, base, st), z_front, front_r, rest, steer=True,
-                    mass_kg=mass_kg, carries=carries, stiff=st),
-              wheel(-track, mount(rear_r, rest, base, st), z_rear, rear_r, rest, mass_kg=mass_kg,
-                    carries=carries, stiff=st),
-              wheel(track, mount(rear_r, rest, base, st), z_rear, rear_r, rest, mass_kg=mass_kg,
-                    carries=carries, stiff=st)]
+    front, rear = tyre(mass_kg, front_r), tyre(mass_kg, rear_r)
+    of = dict(rest=rest, base_m=base, carries=carries, stiff=st)
+    wheels = [wheel(-track, z_front, front, steer=True, **of),
+              wheel(track, z_front, front, steer=True, **of),
+              wheel(-track, z_rear, rear, **of), wheel(track, z_rear, rear, **of)]
     drivetrain = diesel(curve, inertia, [2.5, 1.8, 1.35, 1.15], 9.5)
     brakes = {"torque_nm": brake_nm, "bias": 0.6, "handbrake_wheels": [2, 3]}
     top = chassis[1]
@@ -332,64 +344,81 @@ def dumper(name="Dumper", mass_kg=DUMPER_MASS_KG, colour=GREEN, big=False):
 
 # ---------------------------------------------------------------- the tracked machines
 
-TRACK_GRIP = 2.0              # a track's grousers in gravel, against a road tyre's 1
-TRACK_BRAKE_NM = 60_000.0     # a tracked machine's brakes, each track wheel
-TRACK_CORNERING = 1.0         # a track's side-slip stiffness against a tyre's (eight times
-                              # a tyre's threw the excavator and the dumper it loaded)
-TRACK_STIFF = 4.0      # a machine on tracks: its springs four times a wheeled one's (2 cm of sag)
-TRACK_GAUGE_M = 1.9    # the middle of each track from the machine's middle, and the wheels under it
-TRACK_REACH_M = 1.8    # ... and the wheels' distance ahead and behind the middle
+# A machine on tracks stands on four stiff tyres under the ends of its tracks: the engine's
+# bands take no arm's swing and cannot turn on the spot with a drivetrain yet
+# (`docs/design/vehicle-dynamics.md`, *Tracks*).
+TRACK_GRIP = 1.4              # a track pulls 0.84 of its machine's weight on gravel (where a
+                              # tyre keeps 0.6 of its grip): the 203 kN of the 24.6 t excavator
+TRACK_BRAKE_NM = 25_000.0     # a track wheel's brake: the four hold what the tracks pull
+TRACK_PARKING_NM = 60_000.0   # ... and its parking brake, which locks it
+TRACK_HOLD_NM = 600.0         # what its engine brakes with: the travel motors of a tracked
+                              # machine hold it back downhill (6.5 times 15 to the tracks:
+                              # its own weight down 20 degrees); with a truck's 250 it ran
+                              # away on 15 (2026-12-24)
+TRACK_STIFF = 4.0             # its springs, four times a wheeled machine's (2 cm of sag)
+TRACK_WHEEL_M = 0.5           # the radius of a track's wheel
+TRACK_SIDEWALL_M = 0.25
+TRACK_PRESSURE_KPA = 750.0    # ... and its tyre's pressure: it gives 4 cm, a track nothing.
+                              # On a working tyre's 250 it gave 15, and the hull lay on the
+                              # ground (2026-12-24)
+SEAT_UP_M = 1.46              # the driver's floor over the ground
 
 
-def tracked(name, mass_kg, colour, curve, ratios, children, camera, carries=1.0, eye_z=0.0):
-    """A machine on tracks: two long boxes over four small wheels (drawn inside the tracks;
-    the engine has no tracks yet) under a chassis of 2.6 by 1.1 by 4.6 m, with the driver's
-    seat high on it. The wheels stand under the tracks' middles and their springs hardly
-    give (`TRACK_STIFF`): on the soft springs of a wheeled machine, inside the tracks, the
-    excavator rolled up 40 cm on its far side as it swung a full bucket over the dumper
-    (2026-12-21). `children` are the boxes of its look on the chassis."""
-    base, radius, rest = 0.06, 0.5, 0.3
-    y = mount(radius, rest, base, TRACK_STIFF)
-    gauge, reach = TRACK_GAUGE_M, TRACK_REACH_M
-    track = dict(mass_kg=mass_kg, carries=carries, stiff=TRACK_STIFF, grip=TRACK_GRIP,
-                 cornering=TRACK_CORNERING)
-    wheels = [wheel(-gauge, y, -reach, radius, rest, steer=True, **track),
-              wheel(gauge, y, -reach, radius, rest, steer=True, **track),
-              wheel(-gauge, y, reach, radius, rest, **track),
-              wheel(gauge, y, reach, radius, rest, **track)]
-    drivetrain = diesel(curve, 3.5, ratios, 15.0)
+def tracked(name, mass_kg, gross_kg, colour, base, gauge, on_ground, shoe, chassis, curve, ratios,
+            children, camera):
+    """A machine on tracks: `mass_kg` is its chassis's, `gross_kg` the whole machine's, `base`
+    how high the hull rides over the ground, `gauge` between the middles of its tracks,
+    `on_ground` how long they lie on the ground, `shoe` how wide they are and `chassis` the
+    solid box they carry, metres. Four small wheels, hidden in the tracks, stand under the
+    tracks' middles at the ends of what lies on the ground, and hardly give: on the soft
+    springs of a wheeled machine the excavator rolled up 40 cm on its far side as it swung a
+    full bucket over the dumper (2026-12-21). `children` are the boxes of its look."""
+    rest, side, reach = 0.3, gauge / 2.0, on_ground / 2.0
+    of = dict(of=tyre(gross_kg, TRACK_WHEEL_M, shoe, TRACK_SIDEWALL_M, TRACK_PRESSURE_KPA),
+              rest=rest, base_m=base, carries=gross_kg / mass_kg, stiff=TRACK_STIFF,
+              grip=TRACK_GRIP)
+    wheels = [wheel(-side, -reach, steer=True, **of), wheel(side, -reach, steer=True, **of),
+              wheel(-side, reach, **of), wheel(side, reach, **of)]
+    drivetrain = diesel(curve, 3.5, ratios, 15.0, TRACK_HOLD_NM, tracks=True)
     # Parked, the tracks hold all round: with the handbrake on the rear pair alone and brakes
     # that could not lock a wheel under 13 t, the excavator turned on the ground under the
     # swings of its house, four degrees a bucket, until its arm met the dumper it loaded.
     brakes = {"torque_nm": TRACK_BRAKE_NM, "bias": 0.5, "handbrake_wheels": [0, 1, 2, 3],
-              "handbrake_torque_nm": TRACK_BRAKE_NM}
-    floor = 1.4
-    seat_of = seat([-0.6, floor, eye_z + 0.2], [-0.6, round(floor + 1.6, 2), eye_z - 0.2],
+              "handbrake_torque_nm": TRACK_PARKING_NM}
+    floor = r3(SEAT_UP_M - base)
+    seat_of = seat([-0.6, floor, 0.2], [-0.6, r3(floor + 1.6), -0.2],
                    [-3.0, 0.0, 0.4], [0.0, camera[0], camera[1]], 2.8)
-    children = [
-        box([0.8, 1.4, 4.6], [-gauge, 0.0, 0.0], DARK, name=f"{name} track left"),
-        box([0.8, 1.4, 4.6], [gauge, 0.0, 0.0], DARK, name=f"{name} track right"),
-    ] + list(children)
-    return machine(name, mass_kg, [2.6, 1.1, 4.6], base, wheels, drivetrain, brakes,
+    track = [shoe, 0.95, r3(on_ground + 0.8)]
+    children = [box(track, [-side, r3(-base), 0.0], DARK, name=f"{name} track left"),
+                box(track, [side, r3(-base), 0.0], DARK, name=f"{name} track right"),
+                ] + list(children)
+    return machine(name, mass_kg, chassis, base, wheels, drivetrain, brakes,
                    35.0, seat_of, children, colour, stiff=TRACK_STIFF)
 
 
-EXCAVATOR_CAPACITY_M3 = 1.5   # a bucket of the excavator: 2.5 t of gravel at its reach
-EXCAVATOR_CHASSIS_KG = 12_000.0
-# The arm weighs what a 20 t machine's does (a boom of 2.5 t, a stick of 1.5 and a bucket of
-# 1.2): on parts a fifth as heavy, each drive's limit swung its light part back and forth
-# every tick, two to five degrees, at rest (2026-12-21).
-EXCAVATOR_PARTS_KG = {"house": 8000.0, "boom": 2500.0, "stick": 1500.0, "bucket": 1200.0}
-# Each joint's actuator: degrees a second, newton metres.
-# The boom lifts the arm and a full bucket (about 510 kN·m at full reach) with room to
+EXCAVATOR_CAPACITY_M3 = 1.3   # a bucket of the excavator: 2.2 t of gravel at its reach
+# The excavator is a machine of 24.6 t with a boom of 5.7 m and a stick of 2.9: its measures
+# and its parts' weights are a maker's (README.md, *Where the machines' numbers come from*).
+# The house is what the whole weighs without the undercarriage and the arm, and carries a
+# counterweight of 5.4 t: its centre lies as far back as the loads the maker lifts over the
+# side ask for (5.8 t at 7.5 m tips it).
+EXCAVATOR_CHASSIS_KG = 7550.0
+EXCAVATOR_PARTS_KG = {"house": 12_540.0, "boom": 2350.0, "stick": 1200.0, "bucket": 960.0}
+EXCAVATOR_HOUSE_BACK_M = 1.8
+EXCAVATOR_CLEARANCE_M = 0.47
+EXCAVATOR_GAUGE_M = 2.38
+EXCAVATOR_ON_GROUND_M = 3.65
+EXCAVATOR_SHOE_M = 0.6
+# Each joint's actuator: degrees a second, newton metres and, where it is not up to its speed
+# in half a second, degrees a second squared.
+# The boom lifts the arm and a full bucket (about 500 kN·m at full reach) with room to
 # spare, and not the machine itself over its front: a bucket caught in the ground holds the
-# boom back rather than tipping the excavator. At 900 kN·m and 30 degrees a second its
-# reaction, raising a full bucket on the 20 t machine's arm, tipped the machine over its
-# side (2026-12-22).
-# The house turns with less than its tracks' grip resists: at 250 kN m every swing of a full
-# bucket turned the whole machine a few degrees on the ground, 33 degrees in eight buckets;
-# at 80 kN m it could not stop a full bucket's swing, 15 degrees past where it was sent.
-EXCAVATOR_DRIVES = {"house": (40.0, 150_000.0), "boom": (20.0, 650_000.0),
+# boom back rather than tipping the excavator. It starts and stops softly, as a cushioned
+# ram does: stopped within half a second, a full bucket on its way down over the side asked
+# 200 kN·m more of a machine that has 130 to spare there, and threw it over (2026-12-24).
+# The house turns with the torque a maker gives, less than its tracks' grip resists: at 250
+# kN·m every swing of a full bucket turned the whole machine a few degrees on the ground.
+EXCAVATOR_DRIVES = {"house": (40.0, 82_000.0), "boom": (20.0, 650_000.0, 15.0),
                     "stick": (35.0, 450_000.0), "bucket": (60.0, 250_000.0)}
 EXCAVATOR_BUCKET = [2.0, 1.0, 1.1]   # width, height, depth of the bucket, metres
 # The boom and the stick, metres: a 20 t machine's. At 4.2 and 2.1 the arm reached 6.5 m at
@@ -410,7 +439,7 @@ EXCAVATOR_PIN_INSET_M = 0.2
 # collider of the arm caught in the soil a dig turns over (a ridge, a heap settling) is
 # thrown out of it.
 EXCAVATOR_ARM_COLLISION = {"boom": "ghost", "stick": "ghost", "bucket": "ghost"}
-TOP = 1.1                     # the undercarriage's top over its base: the ring
+TOP = 0.63                    # the undercarriage's top over its base: the ring
 
 
 def excavator():
@@ -422,10 +451,12 @@ def excavator():
     the front of its floor: curled through the ground it digs, and tipped past 100 degrees
     it lets its load go under itself. The house carries the counterweight at its back."""
     parts_kg = sum(EXCAVATOR_PARTS_KG.values())
-    carries = (EXCAVATOR_CHASSIS_KG + parts_kg) / EXCAVATOR_CHASSIS_KG
-    entity, children = tracked("Excavator", EXCAVATOR_CHASSIS_KG, GREY,
-                               [[600, 700], [1200, 1150], [1800, 1050], [2200, 700]],
-                               [4.0, 2.2], [], (3.4, 12.5), carries=carries)
+    # Two speeds of travel, 4.4 and 5.7 km/h at the engine's limit.
+    entity, children = tracked(
+        "Excavator", EXCAVATOR_CHASSIS_KG, EXCAVATOR_CHASSIS_KG + parts_kg, GREY,
+        EXCAVATOR_CLEARANCE_M, EXCAVATOR_GAUGE_M, EXCAVATOR_ON_GROUND_M, EXCAVATOR_SHOE_M,
+        [2.88, TOP, 4.45],
+        [[600, 700], [1200, 1150], [1800, 1050], [2200, 700]], [6.3, 4.84], [], (3.4, 12.5))
     boom_len, stick_len, bucket = EXCAVATOR_BOOM_M, EXCAVATOR_STICK_M, EXCAVATOR_BUCKET
     arm = {k: GHOST if v == "ghost" else COLLISION for k, v in EXCAVATOR_ARM_COLLISION.items()}
     drive = EXCAVATOR_DRIVES
@@ -441,7 +472,7 @@ def excavator():
                            box([0.9, 0.9, 0.06], [-0.75, 1.6, -1.67], GLASS),
                            box([2.6, 0.9, 0.6], [0.0, 0.2, 1.75], DARK,
                                name="Excavator counterweight")],
-                 com=(0.0, 0.5, 1.2))
+                 com=(0.0, 0.0, EXCAVATOR_HOUSE_BACK_M))
     boom = part("Excavator boom", [0.42, 0.42, boom_len], [0.0, TOP + pin_up - 0.21, boom_z],
                 ORANGE, EXCAVATOR_PARTS_KG["boom"],
                 hinge("Excavator house", [0.0, 0.21, boom_len / 2.0 - 0.2], [0.0, pin_up, -EXCAVATOR_PIN_AHEAD_M],
@@ -468,34 +499,43 @@ def excavator():
     return entity, children
 
 
-DOZER_CHASSIS_KG = 16_000.0
-DOZER_BLADE_KG = 1500.0
+# The dozer is a machine of 22.7 t with a straight blade: a maker's too (README.md).
+DOZER_CHASSIS_KG = 19_900.0
+DOZER_BLADE_KG = 2800.0       # with its push arms
+DOZER_CLEARANCE_M = 0.36
+DOZER_GAUGE_M = 2.08
+DOZER_ON_GROUND_M = 2.96
+DOZER_SHOE_M = 0.76
 BLADE = [3.6, 1.1, 0.35]      # the blade: width, height, thickness
 BLADE_UP_M = 0.35             # how high the blade's edge rides over the ground at 0
+BLADE_AHEAD_M = 3.075         # the blade's middle ahead of the machine's
 
 
 def dozer():
     """A dozer on tracks with a blade at the front on a slider (`tool_lift` raises and
     lowers it): driven with the blade down, its edge cuts what lies above it and pushes it
     on as a ridge, and the ridge falls into the hollows it crosses."""
-    carries = (DOZER_CHASSIS_KG + DOZER_BLADE_KG) / DOZER_CHASSIS_KG
-    entity, children = tracked("Dozer", DOZER_CHASSIS_KG, YELLOW,
-                               [[600, 650], [1200, 1050], [1800, 950], [2200, 650]], [4.0, 2.2],
-                               [box([2.4, 1.5, 2.6], [0.0, 1.1, 0.6], YELLOW, name="Dozer house"),
-                                box([0.25, 0.3, 1.6], [-1.0, 0.4, -2.6], DARK),
-                                box([0.25, 0.3, 1.6], [1.0, 0.4, -2.6], DARK)],
-                               (3.2, 11.5), carries=carries)
-    # The blade at the chassis's front, its base (and edge) BLADE_UP_M over the machine's
-    # base; the slider is upright, from -0.6 (the edge under the ground) to 0.8 m.
-    front = -2.3 - 0.6 - BLADE[2] / 2.0
-    blade = part("Dozer blade", BLADE, [0.0, BLADE_UP_M - 0.06, front], DARK, DOZER_BLADE_KG,
+    # Three speeds, 3.6, 6.5 and 11.7 km/h at the engine's limit.
+    top = 0.8
+    entity, children = tracked(
+        "Dozer", DOZER_CHASSIS_KG, DOZER_CHASSIS_KG + DOZER_BLADE_KG, YELLOW, DOZER_CLEARANCE_M,
+        DOZER_GAUGE_M, DOZER_ON_GROUND_M, DOZER_SHOE_M,
+        [2.74, top, 3.8],
+        [[600, 650], [1200, 1050], [1800, 950], [2200, 650]], [7.67, 4.26, 2.36],
+        [box([2.4, 1.5, 2.6], [0.0, top, 0.6], YELLOW, name="Dozer house"),
+         box([0.25, 0.3, 1.6], [-1.0, 0.1, -2.6], DARK),
+         box([0.25, 0.3, 1.6], [1.0, 0.1, -2.6], DARK)], (3.2, 11.5))
+    # The blade at the chassis's front; the slider is upright, from -0.6 (the edge under the
+    # ground) to 0.8 m.
+    up, back = r3(BLADE_UP_M - DOZER_CLEARANCE_M), BLADE[2] / 2.0
+    blade = part("Dozer blade", BLADE, [0.0, up, -BLADE_AHEAD_M], DARK, DOZER_BLADE_KG,
                  {"kind": "prismatic", "other": "Dozer",
-                  "anchor": [0.0, 0.5, BLADE[2] / 2.0], "other_anchor": [0.0, BLADE_UP_M - 0.06 + 0.5,
-                                                                    front + BLADE[2] / 2.0],
+                  "anchor": [0.0, 0.5, back], "other_anchor": [0.0, r3(up + 0.5),
+                                                               r3(back - BLADE_AHEAD_M)],
                   "axis": [0.0, 1.0, 0.0], "limits_m": [-0.6, 0.8],
                   "actuator": {"speed_mps": 0.3, "max_force_n": 300_000.0}},
-                 tool={"kind": "blade", "edge": [[-BLADE[0] / 2.0, 0.0, -BLADE[2] / 2.0],
-                                                 [BLADE[0] / 2.0, 0.0, -BLADE[2] / 2.0]]})
+                 tool={"kind": "blade", "edge": [[-BLADE[0] / 2.0, 0.0, -back],
+                                                 [BLADE[0] / 2.0, 0.0, -back]]})
     entity["parts"] = [blade]
     entity["controls"] = [("Dozer blade", "tool_lift")]
     return entity, children

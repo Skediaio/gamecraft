@@ -12,7 +12,7 @@ dozer's blade pushes it, and it stays as you leave it. The name, the site, the m
 the rules are this game's own.
 
 It is a pack (`pack.json`): terrain and loose soil built by commands, four machines as data
-(bodies, hydraulic joints, tools), twelve scripts in Rhai for the rules, a HUD profile, seven
+(bodies, hydraulic joints, tools), fifteen scripts in Rhai for the rules, a HUD profile, seven
 menus, English and Flemish Dutch words and eleven synthesised sounds. The engine has no code
 for this game: the machines are its vehicles, joints with actuators and tools
 (`docs/design/soil.md`, *Tools* and *Bodies that carry*), and the jobs read the world through
@@ -44,19 +44,19 @@ They are the engine's vehicles (`docs/design/vehicle-dynamics.md`) with parts on
 joints (`docs/design/physics.md`, *Actuators*) and tools (`docs/design/soil.md`, *Tools*),
 drawn from boxes (`tools/machines.py`):
 
-- **The excavator** (25 t): an undercarriage of 12 t on tracks, drawn as four stiff wheels
-  under the tracks' middles with brakes on all four, a house of 8 t on a slewing ring with
-  the cab and the counterweight, a boom (5.7 m, 2.5 t), a stick (2.9 m, 1.5 t) and a bucket
-  (1.2 t, 1.5 m³), each on a hinge driven by an actuator. The arm's parts are as long and
-  weigh as much as a real 20 t machine's: light ones rang on their hinges at rest, and a
-  shorter arm could not reach a dumper parked a metre further off. The boom's drive lifts a
-  full bucket at full reach with a third to spare and no more: with more, raising a full
-  bucket tipped the machine over its side. Seated, the operator works it parked: the pack's
-  rule puts its parking brake on as the player sits down, so its tracks hold under the swings
-  of its house, and the throttle lets it go to drive. The bucket's edge is the front of its floor: driven
-  through the gravel it digs (the soil's resistance against what the arm's actuators can push
-  with), raised it keeps what it holds, and tipped past 100 degrees it lets it go under
-  itself; over a dumper's body, the body takes it.
+- **The excavator** (24.6 t): an undercarriage of 7.6 t on tracks, drawn round four stiff
+  wheels under the tracks' ends with brakes on all four, a house of 12.5 t on a slewing ring
+  with the cab and the counterweight, a boom (5.7 m, 2.4 t), a stick (2.9 m, 1.2 t) and a
+  bucket (1 t, 1.3 m³), each on a hinge driven by an actuator. Its hull rides 47 cm over the
+  ground. The boom starts and stops softly: braked within half a second, a full bucket on its
+  way down over the side threw the machine over. The boom's drive lifts a full bucket at full reach with a third to spare and no
+  more: with more, raising a full bucket tipped the machine over its side. Seated, the
+  operator works it parked: the pack's rule puts its parking brake on as the player sits
+  down, so its tracks hold under the swings of its house, and the throttle lets it go to
+  drive. The bucket's edge is the front of its floor: driven through the gravel it digs (the
+  soil's resistance against what the arm's actuators can push with), raised it keeps what it
+  holds, and tipped past 100 degrees it lets it go under itself; over a dumper's body, the
+  body takes it.
 - **The dumper** (12 t, a body of 12 m³) and **the Dumper HD** (19 t, 20 m³, bought at the
   dealer's): a body hinged at its tail to the chassis, between the axles, and tipped by a
   ram strong enough for a full body. Loaded, the body weighs what it holds and the truck
@@ -64,8 +64,37 @@ drawn from boxes (`tools/machines.py`):
   past 35 degrees the load slides out over the tail as a heap behind the truck. Its engine
   pulls it up the ring road laden and its brakes stop it there. The tyres sink into loose
   soil as the soil layer says, and pack it.
-- **The dozer** (17.5 t): a blade on a slider at its front. Lowered to the ground and driven,
+- **The dozer** (22.7 t): a blade on a slider at its front. Lowered to the ground and driven,
   its edge cuts what lies above it and pushes it on as a ridge.
+
+### Where the machines' numbers come from
+
+Facts from the makers' published pages, looked up on 2026-12-24; the machines themselves are
+the pack's own and look like nobody's.
+
+| Number | Value | Page |
+|---|---|---|
+| Excavator: whole weight 24.6 t (long undercarriage, boom 5.7 m, stick 2.9 m, bucket 1.3 m³, shoes of 600 mm, counterweight 5.4 t) | 24,600 kg | [A], *Weights* |
+| ... undercarriage: base frame with rollers 4470 kg and track shoes 3080 kg | 7550 kg | [A], *Major Component Weights* |
+| ... boom 2010 kg with its cylinders' 340; stick 1200 kg; bucket 960 kg | as listed | [A], *Major Component Weights* |
+| ... house: what is left of the whole | 12,540 kg | reckoned from [A] |
+| ... ground clearance, track gauge, length to the centre of the rollers, track length | 0.47, 2.38, 3.65, 4.45 m | [A], *Dimensions*; [B] has 0.44 and 3.655 m |
+| ... tipping load over the side, which puts the house's centre 1.8 m behind the ring | 4350 kg lifted at 7.5 m, three quarters of what tips it | [A], *Lift Capacities* |
+| ... greatest travel speed, drawbar pull (0.84 of the weight) | 5.7 km/h, 203 kN | [A], *Drive* |
+| ... swing torque | 82 kN·m | [A], *Swing System* |
+| Dozer: whole weight, blade with push arms | 22,740 and 2827 kg | [C], *Configuration Tables* (30 in shoes) |
+| ... ground clearance, gauge, length of track on the ground, shoe | 0.361, 2.08, 2.964, 0.76 m | [C], the same table |
+| ... speeds in its three gears | 3.6, 6.5, 11.7 km/h | [C], *Travel Speed* |
+
+[A]: <https://s7d2.scene7.com/is/content/Caterpillar/CM20220922-a569b-2ce04>,
+[B]: <https://www.komatsu.com/content/dam/komatsu/websites/oceania/documents/brochures/excavators/pc210lc-11.pdf>,
+[C]: <https://www.hawthornecat.com/wp-content/uploads/2021/03/Technical-Specs-D6-and-D6-XE-Dozers.pdf>.
+
+Not a maker's: how softly the boom starts and stops (15 degrees a second squared) and both
+dumpers. The smallest rigid dumper found
+(<https://www.mmtitalia.it/macchine_edili/marchi/terex/pdf/Depliant-Terex-dumperrigidi-SERIETR.pdf>:
+23.7 t empty, a heaped body of 19.4 m³, 0.5 m of clearance, a wheelbase of 3.4 m) stands between
+the pack's two; their clearance is that page's.
 
 ## Rules
 
@@ -82,6 +111,11 @@ drawn from boxes (`tools/machines.py`):
   pay, the cash and how many of the three jobs are done, and offers the board and the way
   back to work. When all three are done the site is done (`phase` 3): the done card says what
   was earned, and the ground stays as it was left.
+- **A machine that lies over** (30 degrees or more) is set up again by the crane: beside it or
+  in it the HUD offers key B, and 6 seconds later the machine stands on its wheels where it
+  lay or beside it, its arm or body as it was delivered and empty (`vehicle.right`). The crane
+  asks €150, or what there is in cash, and nothing where it finds no room. An agent presses the same key (`sim.input`'s `actions: {crane: 1}`) or
+  sends `vehicle.right` itself.
 - **Saving.** The pause menu saves the site by slot (1 to 3) and loads a saved one: the
   world's document, its variables and the simulation's tick, as `docs/design/save.md` has it.
   The start screen lists the saved sites too.
@@ -101,6 +135,7 @@ drawn from boxes (`tools/machines.py`):
 | Z / X, gamepad right stick left and right | Swing the excavator's house left and right |
 | Mouse | Look round (the right stick works the arm) |
 | E, gamepad west button | Get in or out |
+| B, gamepad north button | Call the crane, by a machine that lies over |
 | J, gamepad east button | The job board |
 | K, gamepad left stick press | The shop |
 | Escape | Pause menu |
@@ -159,7 +194,7 @@ three speeds on and off load, the starter, a shift and the tyres on gravel and o
 - `tools/generate.py` writes `build.json`, the script that builds the world with engine
   commands (`terrain.set` and a hundred `terrain.sculpt`, the layers and the paint, the two
   roads and the pond, the plants and the scatter, the machines, the markers, the camera, the
-  variables, the three objectives and the twelve scripts), and the pack's files:
+  variables, the three objectives and the fifteen scripts), and the pack's files:
   `pack.json`, `controls.json` and `hud/spoilbank.json`. The menus (`menus/`) and the two
   languages (`lang/`) are written by hand; the script leaves them alone.
   `tools/make_sounds.py` writes the sounds.

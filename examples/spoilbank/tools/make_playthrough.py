@@ -108,7 +108,7 @@ DUMP_SWING_TRIES = 2
 DIG_RINGS = (0, -12, -24, 12, -36, -48)
 DIG_REACHES = (-30, -15, 0)
 DIG_TIE_M = 0.1  # a place of the heap is higher than another by more than this
-# Buckets of 1.5 m3: five for the crusher's 6 m3 (a bucket over, for what stays in the body),
+# Buckets of 1.3 m3: six for the crusher's 6 m3 (a bucket over, for what stays in the body),
 # and two loads for the hollow's 20 m3, the dumper's 12 and seven more.
 HAUL_M3 = 7.4            # in the body for the crusher's 6 m3: what stays in it, or rolls off
 FILL_LOAD_M3 = 11.0      # a load for the hollow, the body's 12 short of what spills

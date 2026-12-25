@@ -2275,7 +2275,7 @@
       "name": "Stake 1",
       "position": [
         80.0,
-        0.1111111119389534,
+        0.0,
         20.0
       ],
       "rotation_y_deg": 0.0,
@@ -2377,7 +2377,7 @@
       "name": "Stake 4",
       "position": [
         80.0,
-        0.1111111119389534,
+        0.0,
         28.0
       ],
       "rotation_y_deg": 0.0,
@@ -2513,7 +2513,7 @@
       "name": "Stake 8",
       "position": [
         80.0,
-        0.1111111119389534,
+        0.0,
         12.0
       ],
       "rotation_y_deg": 0.0,
@@ -24141,7 +24141,7 @@
       "name": "Excavator",
       "position": [
         -82.41,
-        -6.931799345016481,
+        -6.521799345016481,
         -40.33
       ],
       "rotation_y_deg": -105.05,
@@ -24151,9 +24151,9 @@
           "type": "shape",
           "kind": "box",
           "size": [
-            2.6,
-            1.1,
-            4.6
+            2.88,
+            0.63,
+            4.45
           ],
           "color": [
             0.55,
@@ -24171,7 +24171,7 @@
         },
         {
           "type": "body",
-          "mass_kg": 12000.0,
+          "mass_kg": 7550.0,
           "centre_of_mass_offset_m": [
             0.0,
             -0.3,
@@ -24183,77 +24183,77 @@
           "wheels": [
             {
               "position": [
-                -1.9,
-                0.622,
-                -1.8
+                -1.19,
+                0.273,
+                -1.825
               ],
               "radius_m": 0.5,
-              "stiffness": 294.0,
-              "damping": 21.0,
+              "stiffness": 456.159,
+              "damping": 32.583,
               "drive": true,
               "steer": true,
-              "wheel_mass_kg": 270.0,
-              "tyre_pressure_kpa": 250.0,
-              "tyre_width_m": 0.4,
-              "tyre_sidewall_m": 0.225,
-              "peak_friction": 2.0,
-              "reference_load_n": 29430.0,
-              "cornering_stiffness_n_per_rad": 382590.0
+              "wheel_mass_kg": 553.5,
+              "tyre_pressure_kpa": 750.0,
+              "tyre_width_m": 0.6,
+              "tyre_sidewall_m": 0.25,
+              "peak_friction": 1.4,
+              "reference_load_n": 60331.5,
+              "cornering_stiffness_n_per_rad": 784309.5
             },
             {
               "position": [
-                1.9,
-                0.622,
-                -1.8
+                1.19,
+                0.273,
+                -1.825
               ],
               "radius_m": 0.5,
-              "stiffness": 294.0,
-              "damping": 21.0,
+              "stiffness": 456.159,
+              "damping": 32.583,
               "drive": true,
               "steer": true,
-              "wheel_mass_kg": 270.0,
-              "tyre_pressure_kpa": 250.0,
-              "tyre_width_m": 0.4,
-              "tyre_sidewall_m": 0.225,
-              "peak_friction": 2.0,
-              "reference_load_n": 29430.0,
-              "cornering_stiffness_n_per_rad": 382590.0
+              "wheel_mass_kg": 553.5,
+              "tyre_pressure_kpa": 750.0,
+              "tyre_width_m": 0.6,
+              "tyre_sidewall_m": 0.25,
+              "peak_friction": 1.4,
+              "reference_load_n": 60331.5,
+              "cornering_stiffness_n_per_rad": 784309.5
             },
             {
               "position": [
-                -1.9,
-                0.622,
-                1.8
+                -1.19,
+                0.273,
+                1.825
               ],
               "radius_m": 0.5,
-              "stiffness": 294.0,
-              "damping": 21.0,
+              "stiffness": 456.159,
+              "damping": 32.583,
               "drive": true,
-              "wheel_mass_kg": 270.0,
-              "tyre_pressure_kpa": 250.0,
-              "tyre_width_m": 0.4,
-              "tyre_sidewall_m": 0.225,
-              "peak_friction": 2.0,
-              "reference_load_n": 29430.0,
-              "cornering_stiffness_n_per_rad": 382590.0
+              "wheel_mass_kg": 553.5,
+              "tyre_pressure_kpa": 750.0,
+              "tyre_width_m": 0.6,
+              "tyre_sidewall_m": 0.25,
+              "peak_friction": 1.4,
+              "reference_load_n": 60331.5,
+              "cornering_stiffness_n_per_rad": 784309.5
             },
             {
               "position": [
-                1.9,
-                0.622,
-                1.8
+                1.19,
+                0.273,
+                1.825
               ],
               "radius_m": 0.5,
-              "stiffness": 294.0,
-              "damping": 21.0,
+              "stiffness": 456.159,
+              "damping": 32.583,
               "drive": true,
-              "wheel_mass_kg": 270.0,
-              "tyre_pressure_kpa": 250.0,
-              "tyre_width_m": 0.4,
-              "tyre_sidewall_m": 0.225,
-              "peak_friction": 2.0,
-              "reference_load_n": 29430.0,
-              "cornering_stiffness_n_per_rad": 382590.0
+              "wheel_mass_kg": 553.5,
+              "tyre_pressure_kpa": 750.0,
+              "tyre_width_m": 0.6,
+              "tyre_sidewall_m": 0.25,
+              "peak_friction": 1.4,
+              "reference_load_n": 60331.5,
+              "cornering_stiffness_n_per_rad": 784309.5
             }
           ],
           "max_steer_deg": 35.0,
@@ -24265,7 +24265,7 @@
               "role": "driver",
               "position": [
                 -0.6,
-                1.4,
+                0.99,
                 0.2
               ],
               "exit": [
@@ -24285,7 +24285,7 @@
               },
               "eye": [
                 -0.6,
-                3.0,
+                2.59,
                 -0.2
               ],
               "controls": [
@@ -24316,14 +24316,14 @@
                 0,
                 1
               ],
-              "n_per_m": 504000.0
+              "n_per_m": 317100.0
             },
             {
               "wheels": [
                 2,
                 3
               ],
-              "n_per_m": 504000.0
+              "n_per_m": 317100.0
             }
           ],
           "drivetrain": {
@@ -24349,15 +24349,15 @@
               "idle_rpm": 600.0,
               "limiter_rpm": 2200.0,
               "inertia_kg_m2": 3.5,
-              "braking_nm": 250.0
+              "braking_nm": 600.0
             },
             "clutch": {
               "torque_nm": 3000.0
             },
             "gearbox": {
               "ratios": [
-                4.0,
-                2.2
+                6.3,
+                4.84
               ],
               "final_drive": 15.0,
               "shift_up_rpm": 2000.0,
@@ -24367,21 +24367,19 @@
               {
                 "wheels": [
                   0,
-                  1
+                  2
                 ],
                 "differential": {
-                  "kind": "limited_slip",
-                  "bias_ratio": 2.0
+                  "kind": "locked"
                 }
               },
               {
                 "wheels": [
-                  2,
+                  1,
                   3
                 ],
                 "differential": {
-                  "kind": "limited_slip",
-                  "bias_ratio": 2.0
+                  "kind": "locked"
                 }
               }
             ],
@@ -24391,7 +24389,7 @@
             }
           },
           "brakes": {
-            "torque_nm": 60000.0,
+            "torque_nm": 25000.0,
             "bias": 0.5,
             "handbrake_wheels": [
               0,
@@ -24424,7 +24422,7 @@
               "shift": "assets/audio/shift.wav",
               "position": [
                 0.0,
-                0.61,
+                0.785,
                 0.0
               ]
             },
@@ -24451,9 +24449,9 @@
       "id": 659,
       "name": "Excavator track left",
       "position": [
-        -81.91664243608547,
-        -6.931799345016481,
-        -42.16482923296102
+        -82.10100236786406,
+        -6.991799345016481,
+        -41.479182519591376
       ],
       "rotation_y_deg": -105.05,
       "scale": 1.0,
@@ -24463,9 +24461,9 @@
           "type": "shape",
           "kind": "box",
           "size": [
-            0.8,
-            1.4,
-            4.6
+            0.6,
+            0.95,
+            4.45
           ],
           "color": [
             0.12,
@@ -24480,9 +24478,9 @@
       "id": 660,
       "name": "Excavator track right",
       "position": [
-        -82.90335756391453,
-        -6.931799345016481,
-        -38.49517076703898
+        -82.71899763213594,
+        -6.991799345016481,
+        -39.18081748040862
       ],
       "rotation_y_deg": -105.05,
       "scale": 1.0,
@@ -24492,9 +24490,9 @@
           "type": "shape",
           "kind": "box",
           "size": [
-            0.8,
-            1.4,
-            4.6
+            0.6,
+            0.95,
+            4.45
           ],
           "color": [
             0.12,
@@ -24510,7 +24508,7 @@
       "name": "Excavator house",
       "position": [
         -82.41,
-        -5.8317993450164805,
+        -5.89179934501648,
         -40.33
       ],
       "rotation_y_deg": -105.05,
@@ -24533,11 +24531,11 @@
         },
         {
           "type": "body",
-          "mass_kg": 8000.0,
+          "mass_kg": 12540.0,
           "centre_of_mass_offset_m": [
             0.0,
-            0.5,
-            1.2
+            0.0,
+            1.8
           ]
         },
         {
@@ -24561,12 +24559,12 @@
           ],
           "actuator": {
             "speed_dps": 40.0,
-            "max_torque_nm": 150000.0
+            "max_torque_nm": 82000.0
           },
           "other": 658,
           "other_anchor": [
             0.0,
-            1.1,
+            0.63,
             0.0
           ]
         }
@@ -24577,7 +24575,7 @@
       "name": "Excavator cab",
       "position": [
         -81.24955399689635,
-        -4.531799345016481,
+        -4.59179934501648,
         -40.79461282147696
       ],
       "rotation_y_deg": -105.05,
@@ -24606,7 +24604,7 @@
       "name": "",
       "position": [
         -80.60253526737853,
-        -4.23179934501648,
+        -4.29179934501648,
         -40.62063936472815
       ],
       "rotation_y_deg": -105.05,
@@ -24635,7 +24633,7 @@
       "name": "Excavator counterweight",
       "position": [
         -84.09997429351672,
-        -5.63179934501648,
+        -5.69179934501648,
         -40.78440828255286
       ],
       "rotation_y_deg": -105.05,
@@ -24664,7 +24662,7 @@
       "name": "Excavator boom",
       "position": [
         -79.271,
-        -4.247806488990783,
+        -4.51,
         -39.486
       ],
       "rotation_y_deg": -105.05,
@@ -24687,7 +24685,7 @@
         },
         {
           "type": "body",
-          "mass_kg": 2500.0
+          "mass_kg": 2350.0
         },
         {
           "type": "collision",
@@ -24708,7 +24706,8 @@
           ],
           "actuator": {
             "speed_dps": 20.0,
-            "max_torque_nm": 650000.0
+            "max_torque_nm": 650000.0,
+            "accel_dps2": 15.0
           },
           "other": 661,
           "anchor": [
@@ -24729,7 +24728,7 @@
       "name": "Excavator stick",
       "position": [
         -75.505,
-        -3.5690540778636923,
+        -4.49,
         -38.473
       ],
       "rotation_y_deg": -105.05,
@@ -24752,7 +24751,7 @@
         },
         {
           "type": "body",
-          "mass_kg": 1500.0
+          "mass_kg": 1200.0
         },
         {
           "type": "collision",
@@ -24794,7 +24793,7 @@
       "name": "Excavator bucket",
       "position": [
         -73.767,
-        -3.834654036045075,
+        -5.3,
         -38.006
       ],
       "rotation_y_deg": -105.05,
@@ -24817,7 +24816,7 @@
         },
         {
           "type": "body",
-          "mass_kg": 1200.0
+          "mass_kg": 960.0
         },
         {
           "type": "collision",
@@ -24866,7 +24865,7 @@
               -0.55
             ]
           ],
-          "capacity_m3": 1.5
+          "capacity_m3": 1.3
         }
       ]
     },
@@ -24875,7 +24874,7 @@
       "name": "Dumper",
       "position": [
         -80.31,
-        -6.546739618778228,
+        -6.4967396187782285,
         -45.46
       ],
       "rotation_y_deg": -105.05,
@@ -24958,7 +24957,7 @@
             {
               "position": [
                 -1.3,
-                0.753,
+                0.761,
                 1.9
               ],
               "radius_m": 0.85,
@@ -24977,7 +24976,7 @@
             {
               "position": [
                 1.3,
-                0.753,
+                0.761,
                 1.9
               ],
               "radius_m": 0.85,
@@ -25149,7 +25148,7 @@
               "shift": "assets/audio/shift.wav",
               "position": [
                 0.0,
-                1.1,
+                1.15,
                 0.0
               ]
             },
@@ -25177,7 +25176,7 @@
       "name": "Dumper cab",
       "position": [
         -78.28203084777994,
-        -5.2467396187782285,
+        -5.196739618778229,
         -44.91471006093657
       ],
       "rotation_y_deg": -105.05,
@@ -25206,7 +25205,7 @@
       "name": "",
       "position": [
         -77.33564524341057,
-        -4.346739618778228,
+        -4.296739618778228,
         -44.66024142270697
       ],
       "rotation_y_deg": -105.05,
@@ -25235,7 +25234,7 @@
       "name": "Dumper body",
       "position": [
         -80.986,
-        -5.239629884243011,
+        -5.189629884243011,
         -45.642
       ],
       "rotation_y_deg": -105.05,
@@ -25319,7 +25318,7 @@
       "name": "",
       "position": [
         -80.62506999271515,
-        -4.989629884243011,
+        -4.939629884243011,
         -46.984322438850434
       ],
       "rotation_y_deg": -105.05,
@@ -25348,7 +25347,7 @@
       "name": "",
       "position": [
         -81.34693000728485,
-        -4.989629884243011,
+        -4.939629884243011,
         -44.29967756114957
       ],
       "rotation_y_deg": -105.05,
@@ -25377,7 +25376,7 @@
       "name": "",
       "position": [
         -79.30568270244623,
-        -4.989629884243011,
+        -4.939629884243011,
         -45.190188336204585
       ],
       "rotation_y_deg": -105.05,
@@ -25406,7 +25405,7 @@
       "name": "Dumper HD",
       "position": [
         31.0,
-        0.55,
+        0.59,
         61.0
       ],
       "rotation_y_deg": 0.0,
@@ -25449,7 +25448,7 @@
             {
               "position": [
                 -1.5,
-                0.753,
+                0.75,
                 -2.3
               ],
               "radius_m": 0.9,
@@ -25469,7 +25468,7 @@
             {
               "position": [
                 1.5,
-                0.753,
+                0.75,
                 -2.3
               ],
               "radius_m": 0.9,
@@ -25489,7 +25488,7 @@
             {
               "position": [
                 -1.5,
-                0.903,
+                0.909,
                 2.1
               ],
               "radius_m": 1.05,
@@ -25508,7 +25507,7 @@
             {
               "position": [
                 1.5,
-                0.903,
+                0.909,
                 2.1
               ],
               "radius_m": 1.05,
@@ -25680,7 +25679,7 @@
               "shift": "assets/audio/shift.wav",
               "position": [
                 0.0,
-                1.35,
+                1.39,
                 0.0
               ]
             },
@@ -25708,7 +25707,7 @@
       "name": "Dumper HD cab",
       "position": [
         31.0,
-        2.1500000000000004,
+        2.19,
         58.7
       ],
       "rotation_y_deg": 0.0,
@@ -25737,7 +25736,7 @@
       "name": "",
       "position": [
         31.0,
-        3.05,
+        3.09,
         57.72
       ],
       "rotation_y_deg": 0.0,
@@ -25766,7 +25765,7 @@
       "name": "Dumper HD body",
       "position": [
         31.0,
-        2.15,
+        2.19,
         61.9
       ],
       "rotation_y_deg": 0.0,
@@ -25850,7 +25849,7 @@
       "name": "",
       "position": [
         29.41,
-        2.4,
+        2.44,
         61.9
       ],
       "rotation_y_deg": 0.0,
@@ -25879,7 +25878,7 @@
       "name": "",
       "position": [
         32.59,
-        2.4,
+        2.44,
         61.9
       ],
       "rotation_y_deg": 0.0,
@@ -25908,7 +25907,7 @@
       "name": "",
       "position": [
         31.0,
-        2.4,
+        2.44,
         59.96
       ],
       "rotation_y_deg": 0.0,
@@ -25937,7 +25936,7 @@
       "name": "Dozer",
       "position": [
         60.0,
-        0.06,
+        0.36,
         20.0
       ],
       "rotation_y_deg": -90.0,
@@ -25947,9 +25946,9 @@
           "type": "shape",
           "kind": "box",
           "size": [
-            2.6,
-            1.1,
-            4.6
+            2.74,
+            0.8,
+            3.8
           ],
           "color": [
             0.93,
@@ -25967,7 +25966,7 @@
         },
         {
           "type": "body",
-          "mass_kg": 16000.0,
+          "mass_kg": 19900.0,
           "centre_of_mass_offset_m": [
             0.0,
             -0.3,
@@ -25979,77 +25978,77 @@
           "wheels": [
             {
               "position": [
-                -1.9,
-                0.622,
-                -1.8
+                -1.04,
+                0.39,
+                -1.48
               ],
               "radius_m": 0.5,
-              "stiffness": 153.125,
-              "damping": 10.938,
+              "stiffness": 159.698,
+              "damping": 11.407,
               "drive": true,
               "steer": true,
-              "wheel_mass_kg": 360.0,
-              "tyre_pressure_kpa": 250.0,
-              "tyre_width_m": 0.4,
-              "tyre_sidewall_m": 0.225,
-              "peak_friction": 2.0,
-              "reference_load_n": 39240.0,
-              "cornering_stiffness_n_per_rad": 510120.0
+              "wheel_mass_kg": 510.7,
+              "tyre_pressure_kpa": 750.0,
+              "tyre_width_m": 0.76,
+              "tyre_sidewall_m": 0.25,
+              "peak_friction": 1.4,
+              "reference_load_n": 55671.8,
+              "cornering_stiffness_n_per_rad": 723732.8
             },
             {
               "position": [
-                1.9,
-                0.622,
-                -1.8
+                1.04,
+                0.39,
+                -1.48
               ],
               "radius_m": 0.5,
-              "stiffness": 153.125,
-              "damping": 10.938,
+              "stiffness": 159.698,
+              "damping": 11.407,
               "drive": true,
               "steer": true,
-              "wheel_mass_kg": 360.0,
-              "tyre_pressure_kpa": 250.0,
-              "tyre_width_m": 0.4,
-              "tyre_sidewall_m": 0.225,
-              "peak_friction": 2.0,
-              "reference_load_n": 39240.0,
-              "cornering_stiffness_n_per_rad": 510120.0
+              "wheel_mass_kg": 510.7,
+              "tyre_pressure_kpa": 750.0,
+              "tyre_width_m": 0.76,
+              "tyre_sidewall_m": 0.25,
+              "peak_friction": 1.4,
+              "reference_load_n": 55671.8,
+              "cornering_stiffness_n_per_rad": 723732.8
             },
             {
               "position": [
-                -1.9,
-                0.622,
-                1.8
+                -1.04,
+                0.39,
+                1.48
               ],
               "radius_m": 0.5,
-              "stiffness": 153.125,
-              "damping": 10.938,
+              "stiffness": 159.698,
+              "damping": 11.407,
               "drive": true,
-              "wheel_mass_kg": 360.0,
-              "tyre_pressure_kpa": 250.0,
-              "tyre_width_m": 0.4,
-              "tyre_sidewall_m": 0.225,
-              "peak_friction": 2.0,
-              "reference_load_n": 39240.0,
-              "cornering_stiffness_n_per_rad": 510120.0
+              "wheel_mass_kg": 510.7,
+              "tyre_pressure_kpa": 750.0,
+              "tyre_width_m": 0.76,
+              "tyre_sidewall_m": 0.25,
+              "peak_friction": 1.4,
+              "reference_load_n": 55671.8,
+              "cornering_stiffness_n_per_rad": 723732.8
             },
             {
               "position": [
-                1.9,
-                0.622,
-                1.8
+                1.04,
+                0.39,
+                1.48
               ],
               "radius_m": 0.5,
-              "stiffness": 153.125,
-              "damping": 10.938,
+              "stiffness": 159.698,
+              "damping": 11.407,
               "drive": true,
-              "wheel_mass_kg": 360.0,
-              "tyre_pressure_kpa": 250.0,
-              "tyre_width_m": 0.4,
-              "tyre_sidewall_m": 0.225,
-              "peak_friction": 2.0,
-              "reference_load_n": 39240.0,
-              "cornering_stiffness_n_per_rad": 510120.0
+              "wheel_mass_kg": 510.7,
+              "tyre_pressure_kpa": 750.0,
+              "tyre_width_m": 0.76,
+              "tyre_sidewall_m": 0.25,
+              "peak_friction": 1.4,
+              "reference_load_n": 55671.8,
+              "cornering_stiffness_n_per_rad": 723732.8
             }
           ],
           "max_steer_deg": 35.0,
@@ -26061,7 +26060,7 @@
               "role": "driver",
               "position": [
                 -0.6,
-                1.4,
+                1.1,
                 0.2
               ],
               "exit": [
@@ -26081,7 +26080,7 @@
               },
               "eye": [
                 -0.6,
-                3.0,
+                2.7,
                 -0.2
               ],
               "controls": [
@@ -26100,14 +26099,14 @@
                 0,
                 1
               ],
-              "n_per_m": 672000.0
+              "n_per_m": 835800.0
             },
             {
               "wheels": [
                 2,
                 3
               ],
-              "n_per_m": 672000.0
+              "n_per_m": 835800.0
             }
           ],
           "drivetrain": {
@@ -26133,15 +26132,16 @@
               "idle_rpm": 600.0,
               "limiter_rpm": 2200.0,
               "inertia_kg_m2": 3.5,
-              "braking_nm": 250.0
+              "braking_nm": 600.0
             },
             "clutch": {
               "torque_nm": 3000.0
             },
             "gearbox": {
               "ratios": [
-                4.0,
-                2.2
+                7.67,
+                4.26,
+                2.36
               ],
               "final_drive": 15.0,
               "shift_up_rpm": 2000.0,
@@ -26151,21 +26151,19 @@
               {
                 "wheels": [
                   0,
-                  1
+                  2
                 ],
                 "differential": {
-                  "kind": "limited_slip",
-                  "bias_ratio": 2.0
+                  "kind": "locked"
                 }
               },
               {
                 "wheels": [
-                  2,
+                  1,
                   3
                 ],
                 "differential": {
-                  "kind": "limited_slip",
-                  "bias_ratio": 2.0
+                  "kind": "locked"
                 }
               }
             ],
@@ -26175,7 +26173,7 @@
             }
           },
           "brakes": {
-            "torque_nm": 60000.0,
+            "torque_nm": 25000.0,
             "bias": 0.5,
             "handbrake_wheels": [
               0,
@@ -26208,7 +26206,7 @@
               "shift": "assets/audio/shift.wav",
               "position": [
                 0.0,
-                0.61,
+                0.76,
                 0.0
               ]
             },
@@ -26236,8 +26234,8 @@
       "name": "Dozer track left",
       "position": [
         60.0,
-        0.06,
-        18.1
+        0.0,
+        18.96
       ],
       "rotation_y_deg": -90.0,
       "scale": 1.0,
@@ -26247,9 +26245,9 @@
           "type": "shape",
           "kind": "box",
           "size": [
-            0.8,
-            1.4,
-            4.6
+            0.76,
+            0.95,
+            3.76
           ],
           "color": [
             0.12,
@@ -26265,8 +26263,8 @@
       "name": "Dozer track right",
       "position": [
         60.0,
-        0.06,
-        21.9
+        0.0,
+        21.04
       ],
       "rotation_y_deg": -90.0,
       "scale": 1.0,
@@ -26276,9 +26274,9 @@
           "type": "shape",
           "kind": "box",
           "size": [
-            0.8,
-            1.4,
-            4.6
+            0.76,
+            0.95,
+            3.76
           ],
           "color": [
             0.12,
@@ -26323,7 +26321,7 @@
       "name": "",
       "position": [
         62.6,
-        0.46,
+        0.45999999999999996,
         19.0
       ],
       "rotation_y_deg": -90.0,
@@ -26352,7 +26350,7 @@
       "name": "",
       "position": [
         62.6,
-        0.46,
+        0.45999999999999996,
         21.0
       ],
       "rotation_y_deg": -90.0,
@@ -26404,7 +26402,7 @@
         },
         {
           "type": "body",
-          "mass_kg": 1500.0
+          "mass_kg": 2800.0
         },
         {
           "type": "collision",
@@ -26437,7 +26435,7 @@
           ],
           "other_anchor": [
             0.0,
-            0.79,
+            0.49,
             -2.9
           ]
         },
@@ -26500,7 +26498,7 @@
       "name": "Stockpile",
       "position": [
         -72.8,
-        -5.638951802253725,
+        -5.59375,
         -37.7
       ],
       "rotation_y_deg": 0.0,
@@ -26577,6 +26575,8 @@
     "blade_cm": 0.0,
     "buy": 0.0,
     "cash": 0.0,
+    "crane": 0.0,
+    "crane_for": "",
     "fill_pct": 0.0,
     "filled_m3": 0.0,
     "hauled_m3": 0.0,
@@ -26593,6 +26593,7 @@
     "machine": "",
     "open_jobs": 0.0,
     "open_shop": 0.0,
+    "over": "",
     "owned_hd": 0.0,
     "paid_job": "",
     "phase": 0.0,
@@ -26684,6 +26685,31 @@
       "source": "// The shop key: the shop opens over the working site (the game waits while it does).\nif variable(\"phase\") == 1 {\n  emit(\"var.set\", #{name: \"screen\", value: 2});\n}\n"
     },
     {
+      "id": "crane-key",
+      "when": {
+        "event": "action",
+        "name": "crane",
+        "on": true
+      },
+      "source": "// The crane key, by a machine that lies over (tick.rhai keeps its name in `over`): the crane\n// is called for it, and is there after a while (crane.rhai).\nif variable(\"phase\") == 1 && variable(\"over\") != \"\" && variable(\"crane\") == 0 {\n  emit(\"var.set\", #{name: \"crane_for\", value: variable(\"over\")});\n  emit(\"var.set\", #{name: \"crane\", value: 1});\n  emit(\"timer.start\", #{id: \"crane\"});\n}\n"
+    },
+    {
+      "id": "crane",
+      "when": {
+        "event": "timer",
+        "timer": "crane"
+      },
+      "source": "// The crane is there: it sets the machine it was called for on its wheels again, with its arm\n// or its body as it was delivered and empty: what it held is not lifted with it. The next\n// rule (crane_paid.rhai) sees whether it stands, and pays the crane.\nlet m = variable(\"crane_for\");\nfor tool in [m + \" bucket\", m + \" body\"] {\n  if (tool == \"Excavator bucket\" || tool == \"Dumper body\" || tool == \"Dumper HD body\") && load(tool) > 0.0 {\n    emit(\"entity.remove_component\", #{id: tool, type: \"load\"});\n  }\n}\nemit(\"vehicle.right\", #{entity: m});\nemit(\"var.set\", #{name: \"crane\", value: 2});\n"
+    },
+    {
+      "id": "crane-paid",
+      "when": {
+        "event": "var",
+        "name": "crane"
+      },
+      "source": "// The crane has been (crane.rhai): it takes its price, or what there is in cash, for a machine\n// that stands again (nobody is left with a machine it cannot pay to have set up), and nothing\n// where it found no room for one.\nif variable(\"crane\") == 2 {\n  let m = variable(\"crane_for\");\n  emit(\"var.set\", #{name: \"crane\", value: 0});\n  if tilt(m) > 30.0 {\n    emit(\"message.show\", #{text: #{key: \"sb.msg_no_room\", args: #{machine: m}}, seconds: 5, role: \"objective\"});\n  } else {\n    let price = 150;\n    if variable(\"cash\") < price { price = variable(\"cash\"); }\n    emit(\"var.set\", #{name: \"cash\", add: -price});\n    emit(\"message.show\", #{text: #{key: \"sb.msg_righted\", args: #{machine: m, price: price}}, seconds: 5, role: \"objective\"});\n  }\n}\n"
+    },
+    {
       "id": "pick",
       "when": {
         "event": "var",
@@ -26729,7 +26755,7 @@
         "event": "tick",
         "period_ticks": 6
       },
-      "source": "// Six times a second: the readings of the machine the player works, from the world (its\n// tool's load, its body's tip, its blade's height over the ground), and the hint for the HUD.\nlet h = 0;\nlet k = variable(\"kind\");\nlet held = 0.0;\nlet tip = 0;\nlet blade = 0;\nif variable(\"phase\") == 1 {\n  let m = variable(\"machine\");\n  if m == \"\" {\n    h = 5;\n  } else if k == 1 {\n    held = load(\"Excavator bucket\");\n    h = 1;\n  } else if k == 2 {\n    held = load(m + \" body\");\n    tip = round(tilt(m + \" body\") - tilt(m));\n    h = 2;\n  } else if k == 3 {\n    let b = position(\"Dozer blade\");\n    blade = round(100.0 * (b[1] - ground(b[0], b[2])));\n    h = 3;\n  }\n}\nheld = round(10.0 * held) / 10.0;\nif held != variable(\"load_m3\") { emit(\"var.set\", #{name: \"load_m3\", value: held}); }\nlet fill = round(100.0 * held / 1.5);\nif k == 1 && fill != variable(\"fill_pct\") { emit(\"var.set\", #{name: \"fill_pct\", value: fill}); }\nif tip != variable(\"tip_deg\") { emit(\"var.set\", #{name: \"tip_deg\", value: tip}); }\nif blade != variable(\"blade_cm\") { emit(\"var.set\", #{name: \"blade_cm\", value: blade}); }\nif h != variable(\"hint\") { emit(\"var.set\", #{name: \"hint\", value: h}); }\n"
+      "source": "// Six times a second: the readings of the machine the player works, from the world (its\n// tool's load, its body's tip, its blade's height over the ground), and the hint for the HUD.\nlet h = 0;\nlet k = variable(\"kind\");\nlet held = 0.0;\nlet tip = 0;\nlet blade = 0;\nif variable(\"phase\") == 1 {\n  let m = variable(\"machine\");\n  if m == \"\" {\n    h = 5;\n  } else if k == 1 {\n    held = load(\"Excavator bucket\");\n    h = 1;\n  } else if k == 2 {\n    held = load(m + \" body\");\n    tip = round(tilt(m + \" body\") - tilt(m));\n    h = 2;\n  } else if k == 3 {\n    let b = position(\"Dozer blade\");\n    blade = round(100.0 * (b[1] - ground(b[0], b[2])));\n    h = 3;\n  }\n}\nheld = round(10.0 * held) / 10.0;\nif held != variable(\"load_m3\") { emit(\"var.set\", #{name: \"load_m3\", value: held}); }\nlet fill = round(100.0 * held / 1.3);\nif k == 1 && fill != variable(\"fill_pct\") { emit(\"var.set\", #{name: \"fill_pct\", value: fill}); }\nif tip != variable(\"tip_deg\") { emit(\"var.set\", #{name: \"tip_deg\", value: tip}); }\nif blade != variable(\"blade_cm\") { emit(\"var.set\", #{name: \"blade_cm\", value: blade}); }\n// The machine that lies over, by name: the one the player sits in, or the nearest it stands by.\nlet over = \"\";\nif variable(\"phase\") == 1 {\n  let p = position(\"Player\");\n  let near = 12.0;\n  for name in [\"Excavator\", \"Dumper\", \"Dumper HD\", \"Dozer\"] {\n    let q = position(name);\n    let away = sqrt((q[0] - p[0]) * (q[0] - p[0]) + (q[2] - p[2]) * (q[2] - p[2]));\n    if away < near && tilt(name) > 30.0 { over = name; near = away; }\n  }\n  if variable(\"crane\") == 1 { h = 7; } else if over != \"\" { h = 6; }\n}\nif over != variable(\"over\") { emit(\"var.set\", #{name: \"over\", value: over}); }\nif h != variable(\"hint\") { emit(\"var.set\", #{name: \"hint\", value: h}); }\n"
     },
     {
       "id": "judge",
@@ -26738,6 +26764,12 @@
         "period_ticks": 6
       },
       "source": "// Six times a second, what the ground says of the jobs: the loose soil within reach of the\n// crusher and of the hollow, and the stakes whose ground is at the pad's height. A job on\n// hand that is done is paid at once and its card shows (all three: the site is done).\nif variable(\"phase\") == 1 {\n  let job = variable(\"job\");\n  let ok = 0;\n  for n in 1..=9 {\n    let s = position(\"Stake \" + text(n));\n    if abs(ground(s[0], s[2]) - 0.0) <= 0.12 { ok = ok + 1; }\n  }\n  if ok != variable(\"level_ok\") { emit(\"var.set\", #{name: \"level_ok\", value: ok}); }\n  let hauled = round(10.0 * loose_soil(-2.0, -12.0, 12.0)) / 10.0;\n  if hauled != variable(\"hauled_m3\") { emit(\"var.set\", #{name: \"hauled_m3\", value: hauled}); }\n  let filled = round(10.0 * loose_soil(80.0, 55.0, 12.0)) / 10.0;\n  if filled != variable(\"filled_m3\") { emit(\"var.set\", #{name: \"filled_m3\", value: filled}); }\n  let pay = 0;\n  if job == 1 && hauled >= 6.0 { pay = 1200; }\n  if job == 2 && ok >= 9 { pay = 900; }\n  if job == 3 && filled >= 20.0 { pay = 1800; }\n  if pay > 0 {\n    let oid = [\"haul\", \"level\", \"fill\"][whole(job) - 1];\n    emit(\"var.set\", #{name: \"paid_job\", value: oid});\n    emit(\"var.set\", #{name: \"job\" + text(job) + \"_done\", value: 1});\n    emit(\"objective.set\", #{id: oid, status: \"done\"});\n    emit(\"var.set\", #{name: \"last_pay\", value: pay});\n    emit(\"var.set\", #{name: \"cash\", add: pay});\n    emit(\"var.set\", #{name: \"jobs_done\", add: 1});\n    emit(\"var.set\", #{name: \"job\", value: 0});\n    emit(\"sound.emit\", #{entity: \"Player\", level_db: 98.0, event: \"spoilbank.cash\"});\n    emit(\"message.show\", #{text: #{key: \"sb.msg_paid_\" + oid, args: #{pay: pay}}, seconds: 5, role: \"objective\"});\n    if variable(\"jobs_done\") + 1 >= 3 {\n      emit(\"var.set\", #{name: \"phase\", value: 3});\n    } else {\n      emit(\"var.set\", #{name: \"phase\", value: 2});\n    }\n  }\n}\n"
+    }
+  ],
+  "timers": [
+    {
+      "id": "crane",
+      "duration_s": 6.0
     }
   ],
   "materials": {
@@ -26772,66 +26804,10 @@
     "samples": [
       {
         "at": [
-          61,
-          79
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          61,
-          80
-        ],
-        "fill_m": 0.478294295934481,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          61,
-          81
-        ],
-        "fill_m": 0.5866803102352072,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          61,
-          82
-        ],
-        "fill_m": 0.478294295934481,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          61,
-          83
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          62,
-          78
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          62,
-          79
-        ],
-        "fill_m": 0.7757309990152068,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
           62,
           80
         ],
-        "fill_m": 0.6346155489479155,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26839,7 +26815,7 @@
           62,
           81
         ],
-        "fill_m": 0.703125,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26847,31 +26823,7 @@
           62,
           82
         ],
-        "fill_m": 0.6346155489479155,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          62,
-          83
-        ],
-        "fill_m": 0.7757309990152068,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          62,
-          84
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          63,
-          78
-        ],
-        "fill_m": 0.4491831234932826,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26879,7 +26831,7 @@
           63,
           79
         ],
-        "fill_m": 0.6055043765067174,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26887,7 +26839,7 @@
           63,
           80
         ],
-        "fill_m": 1.1049047290929603,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26903,7 +26855,7 @@
           63,
           82
         ],
-        "fill_m": 1.1049047290929603,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26911,23 +26863,7 @@
           63,
           83
         ],
-        "fill_m": 0.6055043765067174,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          63,
-          84
-        ],
-        "fill_m": 0.4491831234932826,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          64,
-          78
-        ],
-        "fill_m": 0.4491831234932826,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26935,7 +26871,7 @@
           64,
           79
         ],
-        "fill_m": 0.6055043765067174,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26943,7 +26879,7 @@
           64,
           80
         ],
-        "fill_m": 1.1049047290929603,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26959,7 +26895,7 @@
           64,
           82
         ],
-        "fill_m": 1.1049047290929603,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26967,31 +26903,7 @@
           64,
           83
         ],
-        "fill_m": 0.6055043765067174,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          64,
-          84
-        ],
-        "fill_m": 0.4491831234932826,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          65,
-          78
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          65,
-          79
-        ],
-        "fill_m": 0.7757309990152068,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -26999,7 +26911,7 @@
           65,
           80
         ],
-        "fill_m": 0.6346155489479155,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -27007,7 +26919,7 @@
           65,
           81
         ],
-        "fill_m": 0.703125,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -27015,63 +26927,7 @@
           65,
           82
         ],
-        "fill_m": 0.6346155489479155,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          65,
-          83
-        ],
-        "fill_m": 0.7757309990152068,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          65,
-          84
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          79
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          80
-        ],
-        "fill_m": 0.478294295934481,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          81
-        ],
-        "fill_m": 0.5866803102352072,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          82
-        ],
-        "fill_m": 0.478294295934481,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          83
-        ],
-        "fill_m": 0.1143696359459164,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {

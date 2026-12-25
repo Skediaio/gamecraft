@@ -818,6 +818,7 @@ fn spoilbank_binds_its_driving_keys_and_its_machines_joints_and_unbinds_a_walker
         ("swing", vec!["KeyZ", "KeyX", "PadRightStickX"]),
         ("jobs", vec!["KeyJ", "PadEast"]),
         ("shop", vec!["KeyK", "PadLeftThumb"]),
+        ("crane", vec!["KeyB", "PadNorth"]),
         // The right stick is the arm's: the view looks round with the mouse alone.
         ("look_x", vec!["MouseX"]),
         ("look_y", vec!["MouseY"]),

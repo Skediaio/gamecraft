@@ -97,6 +97,12 @@ LEVEL_TOL_M = 0.12            # job 2: every stake's ground within this of the p
 CRUSHER_REACH_M = 12.0        # loose gravel this near the marker is at the crusher
 HOLLOW_REACH_M = 12.0         # ... and loose soil this near the hollow's marker in it
 
+# The crane that sets a machine up again that lies over.
+OVER_DEG = 30.0               # a machine that leans this far lies over: no ground here is so steep
+CRANE_REACH_M = 12.0          # the player calls it for a machine this near
+CRANE_S = 6.0                 # how long it takes to come
+CRANE_PRICE = 150             # what it asks
+
 # What the scripts' sources are written with.
 def rule_constants():
     return {
@@ -111,6 +117,8 @@ def rule_constants():
         "@PAY_HAUL@": str(JOBS[0]["pay"]), "@PAY_LEVEL@": str(JOBS[1]["pay"]),
         "@PAY_FILL@": str(JOBS[2]["pay"]),
         "@HD_PRICE@": str(machines.DUMPER_HD_PRICE),
+        "@OVER_DEG@": f"{OVER_DEG:.1f}", "@CRANE_REACH@": f"{CRANE_REACH_M:.1f}",
+        "@CRANE_PRICE@": str(CRANE_PRICE),
     }
 
 
@@ -507,10 +515,13 @@ def world_commands():
             for name in MATERIALS]
     out += ground_commands()
     out += road_commands()
-    out += soil_commands()
     out += plant_commands()
     out += scatter_commands()
+    # The machines stand on the ground as it is before the soil is heaped on it: every part is
+    # placed over the ground under its own middle, and the excavator's arm reaches out over the
+    # stockpile, whose heap lifted it up to 0.7 m off its pins (2026-12-24).
     out += machine_commands()
+    out += soil_commands()
     out += marker_commands()
     out.append(("camera.set", {"mode": "fixed", "position": [62.0, 40.0, 98.0],
                                "look_at": [2.0, 0.0, 12.0], "fov_deg": 60.0}))
@@ -538,22 +549,28 @@ def rule_commands():
                         ("level_ok", 0), ("job1_done", 0), ("job2_done", 0), ("job3_done", 0),
                         ("jobs_done", 0), ("kind", 0), ("load_m3", 0.0), ("fill_pct", 0),
                         ("tip_deg", 0), ("blade_cm", 0), ("hint", 0), ("last_pay", 0),
-                        ("shop_refused", 0)):
+                        ("shop_refused", 0), ("crane", 0)):
         out.append(("var.set", {"name": name, "value": value}))
     # The job last paid, as its id: the paid and done cards take their colour from it (a
     # card's tint is named by a text variable: a number names no colour).
     out.append(("var.set", {"name": "machine", "value": ""}))
+    out.append(("var.set", {"name": "over", "value": ""}))
+    out.append(("var.set", {"name": "crane_for", "value": ""}))
     out.append(("var.set", {"name": "paid_job", "value": ""}))
     out += stake_vars()
     out.append(("sound.set", {}))
     for job in JOBS:
         out.append(("objective.add", {"id": job["id"], "title": objective_title(job["id"])}))
+    out.append(("timer.add", {"id": "crane", "duration_s": CRANE_S}))
     for sid, when, name in (
             ("start", {"event": "var", "name": "phase"}, "start.rhai"),
             ("seated", {"event": "entered", "who": "tag:player"}, "seated.rhai"),
             ("left", {"event": "exited", "who": "tag:player"}, "left.rhai"),
             ("jobs-key", {"event": "action", "name": "jobs", "on": True}, "jobs_key.rhai"),
             ("shop-key", {"event": "action", "name": "shop", "on": True}, "shop_key.rhai"),
+            ("crane-key", {"event": "action", "name": "crane", "on": True}, "crane_key.rhai"),
+            ("crane", {"event": "timer", "timer": "crane"}, "crane.rhai"),
+            ("crane-paid", {"event": "var", "name": "crane"}, "crane_paid.rhai"),
             ("pick", {"event": "var", "name": "pick"}, "pick.rhai"),
             ("quit-job", {"event": "var", "name": "quit"}, "quit.rhai"),
             ("buy", {"event": "var", "name": "buy"}, "buy.rhai"),

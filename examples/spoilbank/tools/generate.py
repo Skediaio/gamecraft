@@ -86,6 +86,8 @@ def controls():
              "group": "interface", "bindings": [{"input": "KeyJ"}, {"input": "PadEast"}]},
             {"name": "shop", "kind": "button", "label": "The shop",
              "group": "interface", "bindings": [{"input": "KeyK"}, {"input": "PadLeftThumb"}]},
+            {"name": "crane", "kind": "button", "label": "Call the crane",
+             "group": "vehicles", "bindings": [{"input": "KeyB"}, {"input": "PadNorth"}]},
         ],
         "bindings": off,
     }
@@ -179,6 +181,12 @@ def hud():
             text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint3", conditions=(v("hint", "==", 3),),
                  backing=hint),
             text("bottom", [0.0, -0.11], 0.034, soft, "sb.hint5", conditions=(v("hint", "==", 5),),
+                 backing=hint),
+            # A machine that lies over, and the crane that sets it up again.
+            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint6",
+                 {"machine": bound("over"), "price": quarry.CRANE_PRICE},
+                 conditions=(v("hint", "==", 6),), backing=hint),
+            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint7", conditions=(v("hint", "==", 7),),
                  backing=hint),
             # The notices of the rules, under the job block (its second line ends at 0.13 of
             # the height): a hint over it hid the job's progress in the first stills.

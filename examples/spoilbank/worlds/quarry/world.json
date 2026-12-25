@@ -81,6 +81,8 @@
     "blade_cm": 0.0,
     "buy": 0.0,
     "cash": 0.0,
+    "crane": 0.0,
+    "crane_for": "",
     "fill_pct": 0.0,
     "filled_m3": 0.0,
     "hauled_m3": 0.0,
@@ -97,6 +99,7 @@
     "machine": "",
     "open_jobs": 0.0,
     "open_shop": 0.0,
+    "over": "",
     "owned_hd": 0.0,
     "paid_job": "",
     "phase": 0.0,
@@ -189,6 +192,31 @@
       }
     },
     {
+      "id": "crane-key",
+      "source": "// The crane key, by a machine that lies over (tick.rhai keeps its name in `over`): the crane\n// is called for it, and is there after a while (crane.rhai).\nif variable(\"phase\") == 1 && variable(\"over\") != \"\" && variable(\"crane\") == 0 {\n  emit(\"var.set\", #{name: \"crane_for\", value: variable(\"over\")});\n  emit(\"var.set\", #{name: \"crane\", value: 1});\n  emit(\"timer.start\", #{id: \"crane\"});\n}\n",
+      "when": {
+        "event": "action",
+        "name": "crane",
+        "on": true
+      }
+    },
+    {
+      "id": "crane",
+      "source": "// The crane is there: it sets the machine it was called for on its wheels again, with its arm\n// or its body as it was delivered and empty: what it held is not lifted with it. The next\n// rule (crane_paid.rhai) sees whether it stands, and pays the crane.\nlet m = variable(\"crane_for\");\nfor tool in [m + \" bucket\", m + \" body\"] {\n  if (tool == \"Excavator bucket\" || tool == \"Dumper body\" || tool == \"Dumper HD body\") && load(tool) > 0.0 {\n    emit(\"entity.remove_component\", #{id: tool, type: \"load\"});\n  }\n}\nemit(\"vehicle.right\", #{entity: m});\nemit(\"var.set\", #{name: \"crane\", value: 2});\n",
+      "when": {
+        "event": "timer",
+        "timer": "crane"
+      }
+    },
+    {
+      "id": "crane-paid",
+      "source": "// The crane has been (crane.rhai): it takes its price, or what there is in cash, for a machine\n// that stands again (nobody is left with a machine it cannot pay to have set up), and nothing\n// where it found no room for one.\nif variable(\"crane\") == 2 {\n  let m = variable(\"crane_for\");\n  emit(\"var.set\", #{name: \"crane\", value: 0});\n  if tilt(m) > 30.0 {\n    emit(\"message.show\", #{text: #{key: \"sb.msg_no_room\", args: #{machine: m}}, seconds: 5, role: \"objective\"});\n  } else {\n    let price = 150;\n    if variable(\"cash\") < price { price = variable(\"cash\"); }\n    emit(\"var.set\", #{name: \"cash\", add: -price});\n    emit(\"message.show\", #{text: #{key: \"sb.msg_righted\", args: #{machine: m, price: price}}, seconds: 5, role: \"objective\"});\n  }\n}\n",
+      "when": {
+        "event": "var",
+        "name": "crane"
+      }
+    },
+    {
       "id": "pick",
       "source": "// A job chosen on the board: one that is not done and not running is taken; the board closes.\n// The ask is set back to 0 once handled: a `var` event fires on a change only, so an ask\n// left at 1 would not fire a second time.\nif variable(\"pick\") != 0 {\n  let p = whole(variable(\"pick\"));\n  if p >= 1 && p <= 3 {\n    let open = 0;\n    if p == 1 && variable(\"job1_done\") == 0 { open = 1; }\n    if p == 2 && variable(\"job2_done\") == 0 { open = 1; }\n    if p == 3 && variable(\"job3_done\") == 0 { open = 1; }\n    if open == 1 {\n      if variable(\"job\") != p {\n        emit(\"var.set\", #{name: \"job\", value: p});\n        emit(\"message.show\", #{text: #{key: \"sb.msg_job_\" + text(p)}, seconds: 5, role: \"objective\"});\n      }\n    } else {\n      emit(\"message.show\", #{text: #{key: \"sb.msg_job_done_already\"}, seconds: 4, role: \"warning\"});\n    }\n  }\n  emit(\"var.set\", #{name: \"screen\", value: 0});\n  emit(\"var.set\", #{name: \"pick\", value: 0});\n}\n",
       "when": {
@@ -230,7 +258,7 @@
     },
     {
       "id": "tick",
-      "source": "// Six times a second: the readings of the machine the player works, from the world (its\n// tool's load, its body's tip, its blade's height over the ground), and the hint for the HUD.\nlet h = 0;\nlet k = variable(\"kind\");\nlet held = 0.0;\nlet tip = 0;\nlet blade = 0;\nif variable(\"phase\") == 1 {\n  let m = variable(\"machine\");\n  if m == \"\" {\n    h = 5;\n  } else if k == 1 {\n    held = load(\"Excavator bucket\");\n    h = 1;\n  } else if k == 2 {\n    held = load(m + \" body\");\n    tip = round(tilt(m + \" body\") - tilt(m));\n    h = 2;\n  } else if k == 3 {\n    let b = position(\"Dozer blade\");\n    blade = round(100.0 * (b[1] - ground(b[0], b[2])));\n    h = 3;\n  }\n}\nheld = round(10.0 * held) / 10.0;\nif held != variable(\"load_m3\") { emit(\"var.set\", #{name: \"load_m3\", value: held}); }\nlet fill = round(100.0 * held / 1.5);\nif k == 1 && fill != variable(\"fill_pct\") { emit(\"var.set\", #{name: \"fill_pct\", value: fill}); }\nif tip != variable(\"tip_deg\") { emit(\"var.set\", #{name: \"tip_deg\", value: tip}); }\nif blade != variable(\"blade_cm\") { emit(\"var.set\", #{name: \"blade_cm\", value: blade}); }\nif h != variable(\"hint\") { emit(\"var.set\", #{name: \"hint\", value: h}); }\n",
+      "source": "// Six times a second: the readings of the machine the player works, from the world (its\n// tool's load, its body's tip, its blade's height over the ground), and the hint for the HUD.\nlet h = 0;\nlet k = variable(\"kind\");\nlet held = 0.0;\nlet tip = 0;\nlet blade = 0;\nif variable(\"phase\") == 1 {\n  let m = variable(\"machine\");\n  if m == \"\" {\n    h = 5;\n  } else if k == 1 {\n    held = load(\"Excavator bucket\");\n    h = 1;\n  } else if k == 2 {\n    held = load(m + \" body\");\n    tip = round(tilt(m + \" body\") - tilt(m));\n    h = 2;\n  } else if k == 3 {\n    let b = position(\"Dozer blade\");\n    blade = round(100.0 * (b[1] - ground(b[0], b[2])));\n    h = 3;\n  }\n}\nheld = round(10.0 * held) / 10.0;\nif held != variable(\"load_m3\") { emit(\"var.set\", #{name: \"load_m3\", value: held}); }\nlet fill = round(100.0 * held / 1.3);\nif k == 1 && fill != variable(\"fill_pct\") { emit(\"var.set\", #{name: \"fill_pct\", value: fill}); }\nif tip != variable(\"tip_deg\") { emit(\"var.set\", #{name: \"tip_deg\", value: tip}); }\nif blade != variable(\"blade_cm\") { emit(\"var.set\", #{name: \"blade_cm\", value: blade}); }\n// The machine that lies over, by name: the one the player sits in, or the nearest it stands by.\nlet over = \"\";\nif variable(\"phase\") == 1 {\n  let p = position(\"Player\");\n  let near = 12.0;\n  for name in [\"Excavator\", \"Dumper\", \"Dumper HD\", \"Dozer\"] {\n    let q = position(name);\n    let away = sqrt((q[0] - p[0]) * (q[0] - p[0]) + (q[2] - p[2]) * (q[2] - p[2]));\n    if away < near && tilt(name) > 30.0 { over = name; near = away; }\n  }\n  if variable(\"crane\") == 1 { h = 7; } else if over != \"\" { h = 6; }\n}\nif over != variable(\"over\") { emit(\"var.set\", #{name: \"over\", value: over}); }\nif h != variable(\"hint\") { emit(\"var.set\", #{name: \"hint\", value: h}); }\n",
       "when": {
         "event": "tick",
         "period_ticks": 6
@@ -245,7 +273,12 @@
       }
     }
   ],
-  "timers": [],
+  "timers": [
+    {
+      "duration_s": 6.0,
+      "id": "crane"
+    }
+  ],
   "materials": {
     "dirt": {
       "resistance_mpa": 100.0
@@ -286,66 +319,10 @@
     "samples": [
       {
         "at": [
-          61,
-          79
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          61,
-          80
-        ],
-        "fill_m": 0.478294295934481,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          61,
-          81
-        ],
-        "fill_m": 0.5866803102352072,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          61,
-          82
-        ],
-        "fill_m": 0.478294295934481,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          61,
-          83
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          62,
-          78
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          62,
-          79
-        ],
-        "fill_m": 0.7757309990152068,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
           62,
           80
         ],
-        "fill_m": 0.6346155489479155,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -353,7 +330,7 @@
           62,
           81
         ],
-        "fill_m": 0.703125,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -361,31 +338,7 @@
           62,
           82
         ],
-        "fill_m": 0.6346155489479155,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          62,
-          83
-        ],
-        "fill_m": 0.7757309990152068,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          62,
-          84
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          63,
-          78
-        ],
-        "fill_m": 0.4491831234932826,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -393,7 +346,7 @@
           63,
           79
         ],
-        "fill_m": 0.6055043765067174,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -401,7 +354,7 @@
           63,
           80
         ],
-        "fill_m": 1.1049047290929603,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -417,7 +370,7 @@
           63,
           82
         ],
-        "fill_m": 1.1049047290929603,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -425,23 +378,7 @@
           63,
           83
         ],
-        "fill_m": 0.6055043765067174,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          63,
-          84
-        ],
-        "fill_m": 0.4491831234932826,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          64,
-          78
-        ],
-        "fill_m": 0.4491831234932826,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -449,7 +386,7 @@
           64,
           79
         ],
-        "fill_m": 0.6055043765067174,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -457,7 +394,7 @@
           64,
           80
         ],
-        "fill_m": 1.1049047290929603,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -473,7 +410,7 @@
           64,
           82
         ],
-        "fill_m": 1.1049047290929603,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -481,31 +418,7 @@
           64,
           83
         ],
-        "fill_m": 0.6055043765067174,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          64,
-          84
-        ],
-        "fill_m": 0.4491831234932826,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          65,
-          78
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          65,
-          79
-        ],
-        "fill_m": 0.7757309990152068,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -513,7 +426,7 @@
           65,
           80
         ],
-        "fill_m": 0.6346155489479155,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -521,7 +434,7 @@
           65,
           81
         ],
-        "fill_m": 0.703125,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
@@ -529,63 +442,7 @@
           65,
           82
         ],
-        "fill_m": 0.6346155489479155,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          65,
-          83
-        ],
-        "fill_m": 0.7757309990152068,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          65,
-          84
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          79
-        ],
-        "fill_m": 0.1143696359459164,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          80
-        ],
-        "fill_m": 0.478294295934481,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          81
-        ],
-        "fill_m": 0.5866803102352072,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          82
-        ],
-        "fill_m": 0.478294295934481,
-        "soil": "stockpile"
-      },
-      {
-        "at": [
-          66,
-          83
-        ],
-        "fill_m": 0.1143696359459164,
+        "fill_m": 1.40625,
         "soil": "stockpile"
       },
       {
