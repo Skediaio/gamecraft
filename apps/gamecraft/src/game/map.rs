@@ -153,8 +153,7 @@ impl Game {
 
     /// The first sheet of the project's packs, by name (`docs/design/map.md`).
     fn first_sheet(&self) -> Option<Arc<MapSheet>> {
-        let (project, _) = self.host.project()?;
-        let (_, sheet) = project.maps().into_iter().next()?;
+        let sheet = self.host.maps().values().next()?;
         Some(Arc::new(sheet.clone()))
     }
 
@@ -302,7 +301,7 @@ impl Game {
         // The click that closed nothing must not leave the weapon aiming (the right button is
         // the pan on the sheet).
         self.controls.unlatch("aim");
-        let count = self.host.project().map_or(0, |(p, _)| p.maps().len());
+        let count = self.host.maps().len();
         self.told.push(format!(
             "Map open: the sheet `{}`{} of this project's packs. M or Esc closes it, Tab \
              cycles the tools ({}), Delete erases the last line or marker, the wheel zooms, a \
@@ -387,11 +386,7 @@ impl Game {
         let Some(sheet) = self.map.sheet.clone() else {
             return;
         };
-        let still_there = self
-            .host
-            .project()
-            .is_some_and(|(p, _)| p.maps().contains_key(sheet.name.as_str()));
-        if !still_there {
+        if !self.host.maps().contains_key(&sheet.name) {
             self.told.push(format!(
                 "Map closed: the sheet `{}` is no longer one of this project's packs",
                 sheet.name

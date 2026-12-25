@@ -1,5 +1,6 @@
 mod ammo;
 mod assets;
+mod bundle;
 mod cards;
 mod cells;
 mod colliders;

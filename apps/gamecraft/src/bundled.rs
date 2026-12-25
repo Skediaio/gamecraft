@@ -7,7 +7,7 @@
 //!
 //! The marker is a document of format `gamecraft_game` 1 (`docs/design/formats.md`):
 //! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?, "fonts"?,
-//! "sounds"?, "languages"?, "hud"?, "menus"?}`. `project` is a project folder, relative to the marker, opened with the world
+//! "sounds"?, "languages"?, "hud"?, "menus"?, "catalogs"?, "measured"?}`. `project` is a project folder, relative to the marker, opened with the world
 //! `world` names (else its first); `file` is a `.gamecraft` world file beside the marker, with
 //! its `assets/` folder, which is what the page in a browser opens. Exactly one of the two.
 //! `fonts` ([`Fonts`]) names the interface's fonts beside the file (`assets/fonts/`), for a
@@ -22,7 +22,11 @@
 //! and the one a window starts with, as a `pack.json` names them, and `menus` the ids of the
 //! menus it wrote (`menus/<id>.json`): the project's, every pack's layered, which the page
 //! reads into the session ([`interface`]); left out when the packs give none
-//! (`docs/design/hud.md`, *A bundle*).
+//! (`docs/design/hud.md`, *A bundle*). `catalogs` names the other files of the pack the export
+//! wrote beside the file, its `pack.json` first among them: the rounds, the kinds of road
+//! marking, the effect presets, the state machines, the controls, the layout of the inventory
+//! screen, the loading screens and the vector layers of the map sheets, which the page reads
+//! ([`Catalogs`]; `docs/design/projects.md`, *An export*).
 
 use gamecraft_project::locale::{self, LangFile, Table};
 use gamecraft_world::format::Format;
@@ -56,6 +60,9 @@ const MAX_BUNDLE_LANGS: usize = 128;
 /// Most menus a bundle's marker names: a pack gives at most 16 (`menu::MAX_MENUS`), and the
 /// packs of a project are layered by id; the list sizes what the page fetches.
 const MAX_BUNDLE_MENUS: usize = 128;
+/// Most catalog files a bundle's marker names: a pack's state machines, map sheets and loading
+/// screens have caps of their own, and the rest is a file each.
+const MAX_BUNDLE_CATALOGS: usize = 128;
 /// The pack the files beside a bundle's world file stand for, as `hud.list` and `menu.list`
 /// name it (a native host that opens the file names the manifest's pack the same).
 pub const BUNDLE_PACK: &str = "export";
@@ -94,6 +101,14 @@ pub struct Game {
     /// The ids of the menus beside a world file (`menus/<id>.json`, the project's packs',
     /// layered by id), sorted, for the page in a browser; empty when the packs give none.
     pub menus: Vec<String>,
+    /// The manifest and the catalogs beside a world file (`pack.json`, `ammo.json`,
+    /// `graphs/<id>.json`, ...), sorted, for the page in a browser ([`Catalogs::read`]); empty
+    /// when the packs give none or the bundle is a project.
+    pub catalogs: Vec<String>,
+    /// The file beside a world file with what the export measured of the models named only
+    /// while the game is played ([`gamecraft_world::ModelMeasurements`]), for the page in a
+    /// browser; `None` when there are none or the bundle is a project.
+    pub measured: Option<String>,
 }
 
 /// The fonts of a bundled game's interface, as its marker names them: the body's and the
@@ -138,7 +153,8 @@ impl Game {
         let unknown = |key: &str| -> String {
             format!(
                 "{file}: unknown key `{key}`; a game bundle holds gamecraft_game, name, project \
-                 or file, world, engine, fonts, sounds, languages, hud and menus (GameCraft {})",
+                 or file, world, engine, fonts, sounds, languages, hud, menus, catalogs \
+                 and measured (GameCraft {})",
                 gamecraft_world::format::ENGINE_VERSION
             )
         };
@@ -154,6 +170,8 @@ impl Game {
             languages: languages_field(map, file)?,
             hud: hud_field(map, file)?,
             menus: menus_field(map, file)?,
+            catalogs: catalogs_field(map, file)?,
+            measured: text_field(map, file, "measured", false)?,
         };
         for key in map.keys() {
             if !matches!(
@@ -169,6 +187,8 @@ impl Game {
                     | "languages"
                     | "hud"
                     | "menus"
+                    | "catalogs"
+                    | "measured"
             ) {
                 return Err(unknown(key));
             }
@@ -241,6 +261,19 @@ impl Game {
                  them; a project's packs keep their own"
             ));
         }
+        if !game.catalogs.is_empty() && game.file.is_none() {
+            return Err(format!(
+                "{file}: `catalogs` goes with a `file`, beside which they lie"
+            ));
+        }
+        if let Some(measured) = &game.measured {
+            plain_path(measured, file, "measured")?;
+            if game.file.is_none() {
+                return Err(format!(
+                    "{file}: `measured` goes with a `file`, beside which it lies"
+                ));
+            }
+        }
         Ok(game)
     }
 
@@ -302,6 +335,12 @@ impl Game {
                         .collect(),
                 ),
             );
+        }
+        if !self.catalogs.is_empty() {
+            map.insert("catalogs".into(), Value::from(self.catalogs.clone()));
+        }
+        if let Some(measured) = &self.measured {
+            map.insert("measured".into(), Value::from(measured.clone()));
         }
         Value::Object(map)
     }
@@ -410,6 +449,79 @@ pub fn interface(
     let catalog =
         gamecraft_project::menu::Catalog::of_packs(&[(BUNDLE_PACK, given.as_slice())]).linked();
     Ok((hud, catalog))
+}
+
+/// The marker's `catalogs`: absent, `null` or empty is none; else a list of `.json` files
+/// beside the world file, each once, at most [`MAX_BUNDLE_CATALOGS`], `pack.json` among them.
+/// Sorted.
+fn catalogs_field(map: &Map<String, Value>, file: &str) -> Result<Vec<String>, String> {
+    let items = match map.get("catalogs") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(value) => {
+            return Err(format!(
+                "{file}: `catalogs` is {value}; it is a list of files, or left out"
+            ));
+        }
+    };
+    if items.len() > MAX_BUNDLE_CATALOGS {
+        return Err(format!(
+            "{file}: `catalogs` lists {} files; a bundle names at most {MAX_BUNDLE_CATALOGS}",
+            items.len()
+        ));
+    }
+    let mut out = std::collections::BTreeSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let at = format!("catalogs[{index}]");
+        let Some(path) = item.as_str().filter(|path| path.ends_with(".json")) else {
+            return Err(format!(
+                "{file}: `{at}` is {item}; it is a .json file beside the world file, as \
+                 \"ammo.json\""
+            ));
+        };
+        plain_path(path, file, &at)?;
+        if !out.insert(path.to_string()) {
+            return Err(format!("{file}: `catalogs` lists {path:?} twice"));
+        }
+    }
+    if !(out.is_empty() || out.contains("pack.json")) {
+        return Err(format!(
+            "{file}: `catalogs` does not list \"pack.json\", the manifest of the pack they are of"
+        ));
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// What the manifest and the catalogs beside a bundled game's world file give its page: what
+/// `file.open` reads of the same folder for a native host.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Catalogs {
+    /// The catalogs of the pack.
+    pub read: gamecraft_project::Bundled,
+    /// Its controls (`controls.json`), nothing without the file.
+    pub controls: gamecraft_engine::controls::Layer,
+}
+
+impl Catalogs {
+    /// Reads `files`, the marker's paths with the text of each as it was fetched. An error
+    /// names the file and what is wrong.
+    pub fn read(files: Vec<(String, String)>) -> Result<Catalogs, String> {
+        use gamecraft_engine::controls::{CONTROLS_FILE, Layer};
+        let files: std::collections::BTreeMap<String, String> = files.into_iter().collect();
+        let controls = match files.get(CONTROLS_FILE) {
+            Some(text) => Layer::parse(text).map_err(|why| format!("{CONTROLS_FILE}: {why}"))?,
+            None => Layer::new(),
+        };
+        let read =
+            gamecraft_project::Bundled::read(BUNDLE_PACK, files).map_err(|why| why.to_string())?;
+        Ok(Catalogs { read, controls })
+    }
+
+    /// Hands `world` what its components name by id, before its files are listed and it is
+    /// played.
+    pub fn give(&self, world: &mut gamecraft_world::World) {
+        self.read.catalogs.give(&self.read.presets, world);
+    }
 }
 
 /// The marker's `languages`: absent, `null` or empty is none; else a list of language tags,
@@ -709,6 +821,8 @@ mod tests {
                 languages: Vec::new(),
                 hud: None,
                 menus: Vec::new(),
+                catalogs: Vec::new(),
+                measured: None,
             }
         );
         let game = Game::parse(FILE, "game.gamecraft.json").unwrap();
@@ -839,12 +953,136 @@ mod tests {
             ),
             (
                 r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "voice": 1}"#,
-                "fonts, sounds, languages, hud and menus",
+                "fonts, sounds, languages, hud, menus, catalogs",
             ),
         ] {
             let e = Game::parse(bad, "game.gamecraft.json").unwrap_err();
             assert!(e.contains(said), "{bad}: {e}");
         }
+    }
+
+    #[test]
+    fn a_marker_names_the_catalogs_beside_its_world_file_or_leaves_them_out() {
+        let marker = |catalogs: Value| {
+            serde_json::json!({"gamecraft_game": 1, "name": "G", "file": "w.gamecraft",
+                "catalogs": catalogs})
+            .to_string()
+        };
+        for none in [serde_json::json!([]), Value::Null] {
+            let game = Game::parse(&marker(none), "m").unwrap();
+            assert!(game.catalogs.is_empty());
+            assert!(game.to_value().get("catalogs").is_none(), "left out");
+        }
+        let listed = serde_json::json!(["pack.json", "graphs/limp.json", "ammo.json"]);
+        let game = Game::parse(&marker(listed), "m").unwrap();
+        assert_eq!(
+            game.catalogs,
+            ["ammo.json", "graphs/limp.json", "pack.json"]
+        );
+        let again = Game::parse(&game.to_value().to_string(), "m").unwrap();
+        assert_eq!(again, game);
+        for (bad, said) in [
+            (serde_json::json!("pack.json"), "it is a list of files"),
+            (serde_json::json!(["pack.json", 3]), "`catalogs[1]` is 3"),
+            (
+                serde_json::json!(["pack.json", "a.txt"]),
+                "it is a .json file",
+            ),
+            (
+                serde_json::json!(["pack.json", "../a.json"]),
+                "not a plain relative path",
+            ),
+            (serde_json::json!(["pack.json", "pack.json"]), "twice"),
+            (
+                serde_json::json!(["ammo.json"]),
+                "does not list \"pack.json\"",
+            ),
+            (
+                Value::from(vec!["a.json"; MAX_BUNDLE_CATALOGS + 1]),
+                "names at most",
+            ),
+        ] {
+            let e = Game::parse(&marker(bad.clone()), "m").unwrap_err();
+            assert!(e.contains(said), "{bad}: {e}");
+        }
+        let project = r#"{"name": "G", "project": "g", "catalogs": ["pack.json"]}"#;
+        let e = Game::parse(project, "m").unwrap_err();
+        assert!(e.contains("`catalogs` goes with a `file`"), "{e}");
+    }
+
+    #[test]
+    fn a_marker_names_the_measurements_beside_its_world_file() {
+        let text = r#"{"name": "G", "file": "w.gamecraft", "measured": "measured.bin"}"#;
+        let game = Game::parse(text, "m").unwrap();
+        assert_eq!(game.measured.as_deref(), Some("measured.bin"));
+        assert_eq!(Game::parse(&game.to_value().to_string(), "m"), Ok(game));
+        for bad in [
+            r#"{"name": "G", "file": "w.gamecraft", "measured": "../m.bin"}"#,
+            r#"{"name": "G", "project": "g", "measured": "m.bin"}"#,
+        ] {
+            let e = Game::parse(bad, "m").unwrap_err();
+            assert!(e.contains("`measured`"), "{e}");
+        }
+    }
+
+    /// The page hands its game what the files beside the world file give, as `file.open` does
+    /// for a native host; a file that cannot be read is an error naming it.
+    #[test]
+    fn the_catalogs_of_a_bundle_reach_the_game_of_its_page() {
+        let text = |path: &str, value: Value| (path.to_string(), value.to_string());
+        let files = vec![
+            text(
+                "pack.json",
+                serde_json::json!({"gamecraft_pack": 1, "id": "export", "maps": [
+                    {"name": "plan", "vector": "maps/plan.json",
+                     "grid": {"origin_m": [0, 0], "square_m": 10, "figures": 4}}]}),
+            ),
+            text(
+                "maps/plan.json",
+                serde_json::json!({"extent_m": [[0, 0], [64, 64]], "features": [
+                    {"kind": "point", "at": [3, 3], "image": "maps/mark.png", "size_px": 8}]}),
+            ),
+            text(
+                "markings.json",
+                serde_json::json!({"markings": [{"id": "bus-lane", "color": [0.9, 0.3, 0.1]}]}),
+            ),
+            text(
+                "effects.json",
+                serde_json::json!({"presets": [{"id": "embers", "preset": "smoke"}]}),
+            ),
+            text(
+                "loading/default.json",
+                serde_json::json!({"gamecraft_loading": 1, "id": "default",
+                    "background": {"image": "ui/loading.png"},
+                    "widgets": [{"kind": "text", "anchor": "center", "size": 0.05,
+                        "bind": "loading.title"}]}),
+            ),
+            text(
+                "controls.json",
+                serde_json::json!({"gamecraft_controls": 1, "actions": [
+                    {"name": "ring", "kind": "button", "label": "Ring", "group": "own",
+                     "bindings": [{"input": "KeyB"}]}]}),
+            ),
+        ];
+        let catalogs = Catalogs::read(files.clone()).unwrap();
+        assert_eq!(catalogs.read.loading.problems, Vec::<String>::new());
+        let images: Vec<String> = catalogs.read.images().into_iter().collect();
+        assert_eq!(images, ["maps/mark.png", "ui/loading.png"]);
+        let mut world = gamecraft_world::World::new("w", 1);
+        catalogs.give(&mut world);
+        assert!(world.marking_kind("bus-lane").is_some());
+        let mut game = crate::game::Game::open(world, &crate::game::Start::default()).unwrap();
+        game.set_bundle_catalogs(catalogs);
+        assert!(game.host().maps().contains_key("plan"));
+        assert!(game.host().controls().known("ring").is_some());
+        assert_eq!(game.session().loading_images(), ["ui/loading.png"]);
+        let document = game.session().document();
+        assert!(document.marking_kind("bus-lane").is_some());
+        assert!(document.effect_preset("embers").is_some());
+        let mut broken = files;
+        broken.push(("ammo.json".into(), "{".into()));
+        let e = Catalogs::read(broken).unwrap_err();
+        assert!(e.contains("ammo.json"), "{e}");
     }
 
     #[test]

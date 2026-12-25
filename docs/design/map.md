@@ -184,7 +184,7 @@ wheel zooms, a drag of the right button pans whatever the tool, the left button 
 and a press on the compass's card drags the compass. The platform that can keeps the cursor
 inside the window during a drag. The character walks and neither fires, nor aims, nor runs
 (`Game::send_input`), as through a raised view; while a marker is typed it stands still, and the
-window's other actions wait except Esc. `map.list` names the sheets of the open project.
+window's other actions wait except Esc. `map.list` names the sheets of the open project, or of the pack of the open world file.
 
 ## The tools
 
@@ -245,7 +245,9 @@ sheets' images over as it does a model's files); an image it cannot read is a pr
 picture, never a crash. The stills of `crates/gamecraft-render/tests/map.rs`
 (`out/render-map-*.png`) are made that way.
 
-`map.list` and `view.render` with `follow.map` require a native host with an open project.
+`map.list` and `view.render` with `follow.map` work on an open project and on a world file whose
+pack gives sheets, an exported game's among them (`docs/design/projects.md`, `project.export`).
+The page of a web export draws the sheets the marker's `catalogs` name.
 
 ## Open
 

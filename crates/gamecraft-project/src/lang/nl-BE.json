@@ -5,6 +5,7 @@
     "loading.back": "Terug",
     "loading.stage.connect": "Verbinden met de sessie",
     "loading.stage.snapshot": "De wereld ontvangen",
+    "loading.stage.start": "Het spel starten",
     "loading.stage.files": "Bestanden lezen",
     "loading.stage.models": "Modellen laden",
     "loading.stage.ground": "De grond opbouwen",

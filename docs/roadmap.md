@@ -2558,7 +2558,9 @@ whole: the dear part of the build (the plants' levels) is made in slices of a fr
 window draws a loading screen with a bar that only moves forward, the stage in words (en and
 nl-BE), a count and tips. A loading screen is a pack file `loading/<id>.json` in the HUD's
 vocabulary (the engine's `default` is one); `view.loading` reads it, `view.render {loading}`
-previews one (`design/hud.md`, *Loading screens*).
+previews one (`design/hud.md`, *Loading screens*). Since 2026-12-24 the start of a game shows it
+too (Play, `--play`, a restart that takes a while): what waits for the start runs in slices
+(`decisions.md`, 2026-12-24). Open: the scene's build is still one frame.
 
 **The HUD and the inventory screen as data, asked for on 2026-12-03** (slices 4 and 5 of the
 inventories in M5): HUD profiles as pack files with widgets (text, icon, bar, compass tape,
@@ -3061,6 +3063,15 @@ fixed with a test each: a dependency's `..` behind the verbatim path of `canonic
 (`read_packs` of the automation, `select::packs` of xtask), and `--out` compared by spelling
 with the project. The job is complete but untested: no release has run it. Open under M11: the
 browser place.
+
+**An exported game is the whole game** (2026-12-25; `releasing.md`, *Exporting a game*,
+`design/projects.md`): an export carries everything its packs give (maps, loading screens with
+their images, controls, graphs, effects, markings, ammunition, the inventory's screen, credits),
+the models only a prefab, a trigger's command or a script names, and a warning that names the
+script where a name cannot be known. The page of a web export reads the same files, and
+`measured.bin` gives it the measurements of the models that come late, so a page and a native
+window agree on them from the first tick. A test exports a project with one of everything and
+compares what both answer. Open: the page has not the clips a list beside a model adds.
 
 **Done when:** a game and a mod are packaged, a release ships the binaries, an AppImage and a web
 export of every example, every reader carries a format version, and a person in the browser

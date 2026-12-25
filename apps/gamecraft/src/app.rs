@@ -235,6 +235,7 @@ impl Gpu {
         let joining = game.joining();
         let files = game.assets_progress();
         let step = self.view.load_step(game, joining, files);
+        game.hold_ticks(self.view.starting());
         let wait_clock = Instant::now();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -897,6 +898,10 @@ impl App {
         // its picture yet: its title bar and its console carry the mode).
         #[cfg(target_arch = "wasm32")]
         crate::web::hud(&game.hud_text());
+        #[cfg(target_arch = "wasm32")]
+        crate::web::keys(
+            game.keys_line_shows() && self.screen.gpu().is_none_or(|gpu| !gpu.view.loading()),
+        );
         if let Some(window) = &self.window {
             confine_cursor(
                 window,
@@ -1105,6 +1110,14 @@ impl ApplicationHandler for App {
                 let started = async {
                     crate::web::wait_for_webgpu().await?;
                     let (mut world, game_name) = crate::web::load_world().await?;
+                    let named = crate::web::begin_files(&world);
+                    // The bundled game's catalogs before the files its world names: a round,
+                    // a kind of road marking and an effect are named by id.
+                    let catalogs = crate::web::load_bundle_catalogs().await;
+                    if let Some(catalogs) = &catalogs {
+                        catalogs.give(&mut world);
+                        crate::web::expect_named(&world, named);
+                    }
                     let (mut files, late) = crate::web::load_assets(&mut world).await;
                     // The bundled game's fonts, beside its models (`design/ui.md`, *Fonts*).
                     files.extend(crate::web::load_bundle_fonts().await);
@@ -1139,6 +1152,8 @@ impl ApplicationHandler for App {
                         menu: crate::web::query("play").is_none()
                             && crate::web::query("net").is_none()
                             && crate::web::query("relay").is_none(),
+                        slices: crate::web::query("net").is_none()
+                            && crate::web::query("relay").is_none(),
                         ..crate::game::Start::default()
                     };
                     let mut game = match game_name {
@@ -1146,6 +1161,13 @@ impl ApplicationHandler for App {
                         None => Game::open(world, &start)?,
                     };
                     game.set_bundle_fonts(crate::web::bundle_fonts());
+                    if let Some(catalogs) = catalogs {
+                        // The images first: the loading screen is the first picture.
+                        let images = catalogs.read.images();
+                        crate::files_bar::expect(images.len());
+                        game.provide_assets(crate::web::load_images(images).await);
+                        game.set_bundle_catalogs(catalogs);
+                    }
                     // The bundled game's languages, beside its world file (`design/locale.md`,
                     // *A bundle*): one layer over the engine's own, before the first frame, so
                     // the HUD and the messages by key speak them.
@@ -1158,9 +1180,12 @@ impl ApplicationHandler for App {
                     if let Some((hud, menus)) = crate::web::load_bundle_interface().await {
                         // Their images first, so that the start menu is drawn with its own.
                         let images = hud.images().into_iter().chain(menus.images().into_keys());
+                        let images: Vec<String> = images.collect();
+                        crate::files_bar::expect(images.len());
                         game.provide_assets(crate::web::load_images(images).await);
                         game.set_bundle_interface(hud, menus);
                     }
+                    crate::files_bar::over();
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.

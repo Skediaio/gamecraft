@@ -5,6 +5,7 @@
     "loading.back": "Back",
     "loading.stage.connect": "Connecting to the session",
     "loading.stage.snapshot": "Receiving the world",
+    "loading.stage.start": "Starting the game",
     "loading.stage.files": "Reading files",
     "loading.stage.models": "Loading models",
     "loading.stage.ground": "Building the ground",

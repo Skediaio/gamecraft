@@ -8,7 +8,8 @@
 //!
 //! What came late is for the picture alone. The simulation is not given its measurements
 //! (bounds, collision parts, sockets): when it arrives depends on the network, and a run must
-//! not.
+//! not. It has them from its first tick, since a web export carries those of every model it
+//! knows the game to name in play (`gamecraft_world::ModelMeasurements`).
 //!
 //! How a file is fetched is the caller's (`web` fetches over HTTP); the rest is plain and is
 //! tested natively.
@@ -93,6 +94,20 @@ impl LateFiles {
         look.visit(&mut name);
         if look.prefabs {
             visit_prefabs(world, &mut name);
+        }
+        // The terrain's layers are no entity.
+        if look.whole || look.layers {
+            let layers = world.terrain.iter().flat_map(|terrain| &terrain.layers);
+            for path in layers
+                .filter_map(|l| l.material.as_ref())
+                .flat_map(|m| m.images())
+            {
+                name(NamedFile {
+                    kind: Named::Image,
+                    field: "terrain.layers[].material",
+                    path,
+                });
+            }
         }
         (wanted != Wanted::default()).then(|| (self.order.ask(), wanted))
     }
@@ -184,6 +199,26 @@ mod tests {
             files: vec![(path.into(), vec![1])],
             failed: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_images_of_the_terrain_s_layers_are_asked_for_with_the_world_and_when_they_change() {
+        let mut world = World::new("page", 1);
+        let terrain = |image: &str| {
+            serde_json::from_value(json!({"size_m": 64, "cell_m": 2,
+                "source": {"kind": "flat", "height_m": 0},
+                "layers": [{"name": "grass", "color": [0.2, 0.4, 0.1], "roughness": 0.9,
+                    "material": {"base": image}}]}))
+            .unwrap()
+        };
+        world.terrain = Some(terrain("terrain/grass.png"));
+        let wanted = Wanted::of_world(&world);
+        assert_eq!(wanted.images, set(&["terrain/grass.png"]));
+        let mut late = LateFiles::new(wanted.paths());
+        assert_eq!(late.ask(&world), None, "the page loaded it");
+        world.terrain = Some(terrain("terrain/moss.png"));
+        let wanted = late.ask(&world).map(|(_, wanted)| wanted.images);
+        assert_eq!(wanted, Some(set(&["terrain/moss.png"])));
     }
 
     #[test]

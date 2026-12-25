@@ -48,6 +48,8 @@ pub enum Cause {
     Rebuild,
     /// A session is joined.
     Join,
+    /// A game starts: Play on its start menu, `--play`, or a restart that takes a while.
+    Start,
 }
 
 impl Cause {
@@ -56,6 +58,7 @@ impl Cause {
             Cause::Open => "open",
             Cause::Rebuild => "rebuild",
             Cause::Join => "join",
+            Cause::Start => "start",
         }
     }
 }
@@ -73,6 +76,8 @@ pub struct Loader {
     /// The most milliseconds one frame's slice took, and how many slices there were.
     longest_slice_ms: f64,
     slices: u64,
+    /// How many files the window had read before those of this loading.
+    files_before: Option<u64>,
 }
 
 impl Loader {
@@ -88,6 +93,13 @@ impl Loader {
             ],
             Cause::Open => &[Stage::Files, Stage::Plan, Stage::Plants, Stage::Scene],
             Cause::Rebuild => &[Stage::Plan, Stage::Plants, Stage::Scene],
+            Cause::Start => &[
+                Stage::Start,
+                Stage::Files,
+                Stage::Plan,
+                Stage::Plants,
+                Stage::Scene,
+            ],
         };
         Loader {
             tracker: Tracker::new(stages),
@@ -97,6 +109,7 @@ impl Loader {
             ready: false,
             longest_slice_ms: 0.0,
             slices: 0,
+            files_before: None,
         }
     }
 
@@ -120,6 +133,14 @@ impl Loader {
     pub fn report(&mut self, stage: Stage, done: u64, total: u64) {
         let elapsed = self.elapsed_ms();
         self.tracker.report(stage, done, total, elapsed);
+    }
+
+    /// The world's files: `files_in` were read and `files_out` were not. The files read before
+    /// this loading, `before`, are not its own.
+    pub fn read_files(&mut self, (files_in, files_out): (u64, u64), before: u64) {
+        let before = *self.files_before.get_or_insert(before);
+        let done = files_in.saturating_sub(before);
+        self.report(Stage::Files, done, done.saturating_add(files_out));
     }
 
     /// The renderer's preparation is where `p` says.
@@ -232,13 +253,23 @@ impl GameView {
                 self.loader = Some(Loader::new(Cause::Open));
             }
         }
+        // A game starts: its commands run a slice at a frame, in the game's own part of it.
+        if let Some((done, total)) = game.start_progress() {
+            if !self.starting() {
+                self.renderer_mut().cancel_preparation();
+                self.loader = Some(Loader::new(Cause::Start));
+            }
+            if let Some(loader) = self.loader.as_mut() {
+                loader.report(Stage::Start, done, total);
+            }
+            return LoadStep::Screen;
+        }
         // The world's files, before anything of it is built: a first open waits for them,
         // so it opens on the whole picture.
-        let (files_in, files_out) = files;
-        if files_out > 0 && (self.rebuild_count() == 0 || self.loader.is_some()) {
+        let first = self.rebuild_count() == 0;
+        if files.1 > 0 && (first || self.loader.is_some()) {
             let loader = self.loader.get_or_insert_with(|| Loader::new(Cause::Open));
-            let total = files_in.saturating_add(files_out);
-            loader.report(Stage::Files, files_in, total);
+            loader.read_files(files, if first { 0 } else { files.0 });
             return if loader.shows() {
                 LoadStep::Screen
             } else {
@@ -355,6 +386,13 @@ impl GameView {
         self.loader.as_ref().is_some_and(Loader::failed)
     }
 
+    /// Whether what loads is a game that starts: its ticks wait ([`Game::hold_ticks`]).
+    pub fn starting(&self) -> bool {
+        self.loader
+            .as_ref()
+            .is_some_and(|l| l.cause() == Cause::Start)
+    }
+
     /// Whether the window is loading.
     pub fn loading(&self) -> bool {
         self.loader.is_some()
@@ -394,6 +432,15 @@ impl GameView {
     pub fn loading_frame(&self, game: &Game) -> Option<LoadingFrame> {
         let loader = self.loader.as_ref()?;
         Some(frame_of(game, &loader.progress()))
+    }
+
+    /// What the last loading screen could not draw (an image that is not there), and what is
+    /// wrong with the fonts.
+    pub fn loading_problems(&mut self) -> Vec<String> {
+        let renderer = self.renderer_mut();
+        let mut problems = renderer.ui_problems().to_vec();
+        problems.extend(renderer.font_problems().iter().cloned());
+        problems
     }
 
     /// Draws the loading screen into `target` instead of the frame.
@@ -437,6 +484,58 @@ mod tests {
         );
         rebuild.fail("The scene could not be prepared.");
         assert!(rebuild.shows(), "a failure always shows");
+    }
+
+    /// The steps a loading screen shows while a world's files are read, one let through at a
+    /// time: a reader's jobs of one batch, whose results come out together at the end.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_bar_moves_with_each_file_of_a_batch_and_never_back() {
+        use crate::asset_reader::AssetReader;
+        use std::sync::{Arc, Mutex, mpsc};
+        let (let_through, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let work = move |file: u32| {
+            let _ = gate.lock().unwrap().recv();
+            file
+        };
+        let mut reader = AssetReader::new(2, Arc::new(work));
+        let mut l = Loader::new(Cause::Open);
+        let mut steps: Vec<(String, f64)> = Vec::new();
+        let mut done = 0;
+        // Two batches, as when the first files name others: the total grows.
+        for batch in [0..6, 6..8] {
+            reader.ask(batch.clone().collect());
+            for _ in batch {
+                let_through.send(()).unwrap();
+                done += 1;
+                let clock = Instant::now();
+                while reader.progress().0 < done && clock.elapsed().as_secs() < 2 {
+                    reader.poll();
+                    std::thread::yield_now();
+                }
+                l.read_files(reader.progress(), 0);
+                let p = l.progress();
+                steps.push((p.count().unwrap_or_default(), p.fraction));
+            }
+        }
+        let counts: Vec<&str> = steps.iter().map(|(count, _)| count.as_str()).collect();
+        let first = ["1 / 6", "2 / 6", "3 / 6", "4 / 6", "5 / 6", "6 / 6"];
+        assert_eq!(counts[..6], first);
+        assert_eq!(counts[6..], ["7 / 8", "8 / 8"]);
+        assert!(steps[..6].is_sorted_by(|a, b| a.1 < b.1), "{steps:?}");
+        assert!(steps.is_sorted_by(|a, b| a.1 <= b.1), "{steps:?}");
+    }
+
+    #[test]
+    fn a_later_loading_counts_its_own_files() {
+        let mut l = Loader::new(Cause::Start);
+        let mut counts = Vec::new();
+        for (files, before) in [((117, 3), 117), ((118, 2), 118), ((120, 0), 120)] {
+            l.read_files(files, before);
+            counts.push(l.progress().count().unwrap_or_default());
+        }
+        assert_eq!(counts, ["0 / 3", "1 / 3", "3 / 3"]);
     }
 
     #[test]

@@ -17,6 +17,29 @@ Only the viewer's own is, since for everybody else the clips' own feet and heigh
 right, and no picture of another body changes (`docs/design/held-weapon.md`, *The body in the
 first person*).
 
+### 2026-12-24: A game starts in slices, behind the loading screen
+
+After Play the window stood still while `sim.start` ran what waits for the start: a game places
+its units there, each by commands. Measured by step first (`apps/gamecraft/tests/start_window.rs`,
+`start_bench`: 61 triggers that place a camp in a field of 6,000 entities).
+
+- **`sim.start` can be run a command at a time** (`Session::start_begin`, `start_some`): the same
+  steps as in one go, which is what `sim.start` itself runs, so the state, the hash, the journal
+  and the answer are the same whatever the slices were. A command from outside ends a start that
+  is under way first: nobody meets half of one.
+- **The window shows the loading screen from the frame after the press**, the same screen, bar and
+  `view.loading` as an opening, with a stage `start`. No tick runs until the scene is built. A
+  restart gets 80 ms before the screen comes: a small game plays again without a flash of it.
+- **The scene's build stays whole.** It is one frame: what it draws has to be what a build in one
+  go draws, and its parts read each other. Making pipelines is not cut either: the bench
+  draws with a software driver, where they take most of a minute, and makes them before the
+  press. What they cost with a graphics card's driver was not measured.
+- **The loading screen's picture and the fonts are read by the frame itself**, ahead of the
+  reader's threads, whose first batch is given out whole: the screen came before its own picture.
+
+Why: a window that does not answer looks broken; rule 3 (the slices are not in the state), rule 4
+(`view.loading` says how far the start is).
+
 ### 2026-12-24: A moved instance costs one instance
 
 *The models of bodies follow them* (2026-12-23, below) left a driving frame without a build but
@@ -13871,3 +13894,34 @@ rain never left the start menu), the choice stayed in the document as a step to 
   rules would need a second way to begin.
 
 Why: rule 2 (the document is the author's), rule 6 (a running world takes the same commands).
+
+### 2026-12-24: An exported game is the project's packs as one pack
+
+`project.export {with_assets: true}` had grown by one kind of file at a time (sounds, languages,
+HUD, menus), and what nobody had added was missing for every player: the map sheets, the loading
+screens, the controls, the rounds, the road markings, the effect presets, the state machines, the
+inventory's layout, the images of reticles, and each model that only a command or a script names.
+
+- **Chosen.** One value holds what the packs give beside the world (`PackCatalogs`), read by one
+  reader for a project, a world file's pack and the page. The export writes it as the one pack
+  `export` beside the world file (`Project::bundle`) and reads it back before it answers. The
+  export of a game compares by id what the bundle lists with what the project lists.
+- **Names.** What a prefab, an icon, a menu, a trigger's command or a text in a script names is
+  carried. A name a script makes up is a warning that names the script, and a pack lists such
+  files in `named_in_play`.
+- **Not chosen.** Copying the whole `assets/` of every pack into a web export: a player would
+  download what no world of the game shows. Running the scripts to see what they name: they
+  depend on what the player does.
+- **Not chosen.** The packs' folders beside a web export's world file: the page would need the
+  layering of a project and one request for each entity file.
+
+- **A late model collides on a page.** What was measured of the models named only in play is
+  written beside the world, and the page reads it before it starts. It is binary, not JSON: it
+  can hold the triangles of a mesh, and they must come back to the bit. It leaves out the
+  models the world and its prefabs name, which the page measures itself, so that a player does
+  not download them twice.
+- **Not chosen.** Giving the simulation the measurements when the file arrives: that tick
+  depends on the network, and the hashes of a session would part.
+
+Why: rule 2 (one reader, derived data checked), rule 4 (what an export cannot know is said),
+rule 16 (any pack).

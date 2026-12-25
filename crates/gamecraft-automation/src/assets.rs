@@ -386,40 +386,79 @@ pub(crate) fn clips(
 ) -> gamecraft_world::ModelClips {
     catalog
         .iter()
-        .filter_map(|(path, a)| {
-            let said = match &a.summary {
-                Some(Ok(s)) => s,
-                _ => return None,
-            };
-            let mut clips: Vec<gamecraft_world::ModelClip> = said
-                .animations
-                .iter()
-                .map(|a| gamecraft_world::ModelClip {
-                    name: a.name.clone(),
-                    duration_s: a.duration_s,
-                    loops: a.looped,
-                })
-                .collect();
-            // The list beside the model, when there is a readable one: a broken one leaves
-            // the file's clips as they are.
-            let list_path = format!("{path}{}", gamecraft_project::retarget::LIST_SUFFIX);
-            let recipes = read(&list_path)
-                .and_then(|bytes| gamecraft_project::retarget::read_list(&bytes).ok())
-                .unwrap_or_default();
-            for recipe in recipes {
-                let made = gamecraft_world::ModelClip {
-                    name: recipe.name.clone(),
-                    duration_s: 0.0,
-                    loops: recipe.options.loop_.unwrap_or(false),
-                };
-                match clips.iter_mut().find(|c| c.name == recipe.name) {
-                    Some(own) => *own = made,
-                    None => clips.push(made),
-                }
-            }
-            Some((path.clone(), clips))
+        .filter_map(|(path, a)| match &a.summary {
+            Some(Ok(s)) => Some((path.clone(), clips_of(path, s, read))),
+            _ => None,
         })
         .collect()
+}
+
+/// The clips of the model `path`, measured as `said`: its file's, and over them those of the
+/// list beside it.
+fn clips_of(
+    path: &str,
+    said: &ModelSummary,
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Vec<gamecraft_world::ModelClip> {
+    let mut clips: Vec<gamecraft_world::ModelClip> = said
+        .animations
+        .iter()
+        .map(|a| gamecraft_world::ModelClip {
+            name: a.name.clone(),
+            duration_s: a.duration_s,
+            loops: a.looped,
+        })
+        .collect();
+    // The list beside the model, when there is a readable one: a broken one leaves the file's
+    // clips as they are.
+    let recipes = read(&format!(
+        "{path}{}",
+        gamecraft_project::retarget::LIST_SUFFIX
+    ))
+    .and_then(|bytes| gamecraft_project::retarget::read_list(&bytes).ok())
+    .unwrap_or_default();
+    for recipe in recipes {
+        let made = gamecraft_world::ModelClip {
+            name: recipe.name.clone(),
+            duration_s: 0.0,
+            loops: recipe.options.loop_.unwrap_or(false),
+        };
+        match clips.iter_mut().find(|c| c.name == recipe.name) {
+            Some(own) => *own = made,
+            None => clips.push(made),
+        }
+    }
+    clips
+}
+
+impl Host {
+    /// What was measured of the models among `named` that the document does not show or have in
+    /// a prefab: a page fetches and measures those itself before it starts. `None` when there
+    /// are none.
+    pub(crate) fn measured_in_play(
+        &self,
+        named: &BTreeSet<String>,
+    ) -> Option<gamecraft_world::ModelMeasurements> {
+        let world = self.session.document();
+        let mut at_the_start = BTreeSet::new();
+        let mut shown = |file: gamecraft_world::named::NamedFile<'_>| {
+            at_the_start.insert(file.path.to_string());
+        };
+        for entity in world.entities() {
+            gamecraft_world::named::visit_named(world, &entity.components, &mut shown);
+        }
+        gamecraft_world::named::visit_prefabs(world, &mut shown);
+        let mut out = gamecraft_world::ModelMeasurements::default();
+        for path in named.difference(&at_the_start) {
+            if let Some(Ok(summary)) = self.assets.get(path).and_then(|a| a.summary.as_ref()) {
+                summary.measured_into(path, &mut out);
+                // With the clips of the list beside it, as this host's own world has them.
+                let clips = clips_of(path, summary, &|p| self.read_inside(p).ok());
+                out.clips.insert(path.clone(), clips);
+            }
+        }
+        (!out.bounds.is_empty()).then_some(out)
+    }
 }
 
 /// What a model declares for the first person, for `asset.list`: its hold and the centre of
@@ -1070,6 +1109,31 @@ pub(crate) fn needed_sources(
     (files, missing)
 }
 
+/// The files of `assets` (paths inside `assets/`) with their licence records, each to the folder
+/// of the pack that has it; one that no pack has is left out.
+pub(crate) fn sources_of(
+    assets: &BTreeSet<String>,
+    catalog: &Catalog,
+) -> BTreeMap<String, PathBuf> {
+    let found = assets.iter().filter_map(|path| catalog.get(path));
+    found
+        .flat_map(|asset| files_with_records(&asset.asset).map(|file| (file, asset.dir.clone())))
+        .collect()
+}
+
+/// The images the lenses of the models among `files` (`assets/<path>`) name for their reticles.
+pub(crate) fn reticle_images(
+    files: &BTreeMap<String, PathBuf>,
+    catalog: &Catalog,
+) -> BTreeSet<String> {
+    files
+        .keys()
+        .filter_map(|file| catalog.get(file.strip_prefix(ASSETS_DIR)?.strip_prefix('/')?))
+        .filter_map(|asset| asset.summary.as_ref()?.as_ref().ok())
+        .flat_map(|summary| summary.reticle_images().map(str::to_string))
+        .collect()
+}
+
 /// The files of the sounds the project's packs name, with their licence records, as an export
 /// copies them beside a world file: the sounds of every layer ([`gamecraft_project::SoundCatalog`]),
 /// each file read from the pack that has it (`assets/sounds/rain.wav` to the folder of the
@@ -1299,22 +1363,16 @@ impl Host {
         if look.prefabs {
             wanted.extend(prefab_assets(world));
         }
-        // The map sheets' images, whenever the project declares sheets (`docs/design/map.md`):
+        // The map sheets' images, whenever the packs declare sheets (`docs/design/map.md`):
         // handed over once, like a model's files.
-        if let Some((project, _)) = self.project() {
-            for sheet in project.maps().values() {
-                wanted.extend(sheet.image_paths().map(|(_, path)| path.to_string()));
-                if let Some(font) = &sheet.font {
-                    wanted.push(font.image.clone());
-                }
-            }
+        for sheet in self.maps().values() {
+            wanted.extend(sheet.image_paths().map(|(_, path)| path.to_string()));
+            wanted.extend(sheet.font.iter().map(|font| font.image.clone()));
         }
         // The font files of the interface, once (`docs/design/ui.md`, *Fonts*): the renderer
         // is told which they are by [`Host::font_paths`], through [`Pictures::set_fonts`] and
         // the window.
-        if let Some((project, _)) = self.project()
-            && let Some(fonts) = project.fonts()
-        {
+        if let Some(fonts) = &self.catalogs.fonts {
             wanted.push(fonts.body.path.clone());
             if let Some(title) = &fonts.title {
                 wanted.push(title.path.clone());
@@ -1360,35 +1418,32 @@ impl Host {
                 });
             }
         }
-        // The state machine graphs of the open project (`docs/design/state-machines.md`), by
+        // The state machine graphs of the open packs (`docs/design/state-machines.md`), by
         // their path in a pack (`graphs/<id>.json`): a model whose
         // `asset.extras.gamecraft.locomotion_graph` names one reads it from the handed-over
         // files. Small text files, handed once like a model's files; the engine's own
         // `locomotion` needs none, the renderer has it.
-        if let Some((project, _)) = self.project() {
-            for graph in project.graphs() {
-                let path = gamecraft_project::graphs::graph_path(&graph.id);
-                if self.provided.contains(&path) {
-                    continue;
-                }
-                self.provided.insert(path.clone());
-                wants.push(AssetWant {
-                    asset: path.clone(),
-                    source: AssetSource::Bytes(graph.machine.to_text().into_bytes()),
-                    path,
-                });
+        for graph in &self.catalogs.graphs {
+            let path = gamecraft_project::graphs::graph_path(&graph.id);
+            if !self.provided.insert(path.clone()) {
+                continue;
             }
+            wants.push(AssetWant {
+                asset: path.clone(),
+                source: AssetSource::Bytes(graph.machine.to_text().into_bytes()),
+                path,
+            });
         }
         wants
     }
 
     /// [`Host::hand_over_assets`] to the host's pictures, if it has any, and where the cooked
     /// far levels of the open project are kept.
-    /// The fonts of the open project's interface, as paths inside `assets/` (the body's and
-    /// the titles'), or `None` without a project or when no pack names any: the engine's fonts
+    /// The fonts of the open packs' interface, as paths inside `assets/` (the body's and
+    /// the titles'), or `None` when no pack names any: the engine's fonts
     /// then. What a renderer and the window are told with [`crate::Pictures::set_fonts`].
     pub fn font_paths(&self) -> Option<(String, Option<String>)> {
-        let fonts = self.project()?.0.fonts()?;
+        let fonts = self.catalogs.fonts.as_ref()?;
         Some((
             fonts.body.path.clone(),
             fonts.title.as_ref().map(|t| t.path.clone()),

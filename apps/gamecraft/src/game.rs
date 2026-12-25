@@ -75,6 +75,7 @@ mod menu;
 mod net;
 // The window's saves by slot: the quick save (F5, F9) and a menu's.
 mod quick_save;
+mod starting;
 // The pictures of the game master's catalog: asked for by the game, drawn by the view (a
 // native window's: a page draws no still).
 #[cfg(not(target_arch = "wasm32"))]
@@ -301,6 +302,10 @@ pub struct Start {
     /// Whether the window opens on the start menu, the simulation waiting for Play
     /// (`game/menu.rs`). Default true; `--play` and [`Game::new`] start at once.
     pub menu: bool,
+    /// Whether the simulation starts in slices, a few milliseconds of it at each frame, while
+    /// a loading screen shows (`game/starting.rs`): what a window asks. Default false: it has
+    /// started when Play, a restart or the constructor returns.
+    pub slices: bool,
 }
 
 impl Default for Start {
@@ -313,6 +318,7 @@ impl Default for Start {
             volume: None,
             muted: false,
             menu: true,
+            slices: false,
         }
     }
 }
@@ -616,6 +622,11 @@ pub struct Game {
     /// How many frames read a file of the project themselves ([`Game::poll_assets`]): a count
     /// of work, zero while the reader's threads do the reading.
     frames_reading: u64,
+    /// Whether the simulation starts in slices ([`Start::slices`]), the start under way, and
+    /// whether the ticks wait for the scene ([`Game::hold_ticks`]).
+    slices: bool,
+    beginning: Option<starting::Beginning>,
+    held: bool,
     /// The threads that read the project's files for the view, joined when the game ends.
     #[cfg(not(target_arch = "wasm32"))]
     reader: crate::asset_reader::AssetReader<
@@ -1108,6 +1119,9 @@ impl Game {
             hit_materials: Vec::new(),
             shots: Vec::new(),
             own_shots: Vec::new(),
+            slices: start.slices,
+            beginning: None,
+            held: false,
             zones: (
                 None,
                 0,
@@ -1187,7 +1201,7 @@ impl Game {
         if start.menu && game.show_start_menu() {
             game.starting_view();
         } else {
-            game.start();
+            game.begin_start_unseen();
         }
         game
     }
@@ -1242,6 +1256,19 @@ impl Game {
         None
     }
 
+    /// The catalogs of a bundled game, read from beside its world file: what the host and the
+    /// session have of an open pack. The world was handed its part before it was opened
+    /// ([`crate::bundled::Catalogs::give`]); the user's own controls go over these.
+    pub fn set_bundle_catalogs(&mut self, given: crate::bundled::Catalogs) {
+        let crate::bundled::Catalogs { read, controls } = given;
+        for problem in &read.loading.problems {
+            crate::say!("{problem}");
+        }
+        self.host.set_catalogs(read.catalogs, read.presets);
+        self.session_mut().set_loading_screens(read.loading);
+        self.host.controls_mut().set_pack(controls);
+    }
+
     /// The fonts of a bundled game's interface, as its marker names them: paths beside its
     /// world file (`assets/fonts/<file>`; `crate::bundled`), here without that folder
     /// (`fonts/<file>`, as [`Game::provide_assets`] hands files over).
@@ -1285,7 +1312,7 @@ impl Game {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut files = std::mem::take(&mut self.assets);
-            self.ask_reader();
+            self.ask_reader(&mut files);
             let read = self.reader.wait();
             self.keep_read(read, &mut files);
             files
@@ -1305,7 +1332,7 @@ impl Game {
         {
             let mut files = std::mem::take(&mut self.assets);
             let before = self.reader.done_here();
-            self.ask_reader();
+            self.ask_reader(&mut files);
             let read = self.reader.poll();
             self.keep_read(read, &mut files);
             if self.reader.done_here() > before {
@@ -1346,12 +1373,29 @@ impl Game {
     }
 
     /// Asks the reader for what the host wants handed over now, one batch of a job per asset.
+    ///
+    /// The images of the loading screens and the interface's fonts do not wait their turn:
+    /// they are read here, into `files`. The loading screen is what is drawn while the
+    /// reader is busy, and a batch is given out whole, so behind the world's models they
+    /// would come when the screen is over. They are a few files, read once.
     #[cfg(not(target_arch = "wasm32"))]
-    fn ask_reader(&mut self) {
+    fn ask_reader(&mut self, files: &mut Vec<(String, Vec<u8>)>) {
         let wants = self.host.wanted_assets();
         if wants.is_empty() {
             return;
         }
+        let mut first = self.host.session().loading_images();
+        if let Some((body, title)) = self.host.font_paths() {
+            first.push(body);
+            first.extend(title);
+        }
+        let (now, wants): (Vec<_>, Vec<_>) = wants
+            .into_iter()
+            .partition(|want| first.contains(&want.asset));
+        files.extend(
+            now.into_iter()
+                .filter_map(gamecraft_automation::AssetWant::read),
+        );
         // The graphs come as bytes the host holds: every model read from now on may name one.
         let new: Vec<(String, Vec<u8>)> = wants
             .iter()
@@ -1607,6 +1651,9 @@ impl Game {
     pub fn input(&mut self, input: Input, pressed: bool) -> Option<Action> {
         // A browser lets its audio sound from the user's first press on.
         self.audio.resume();
+        if self.beginning() {
+            return None;
+        }
         let was_free = self.pointer_is_free();
         let was_over = self.screen_over();
         self.refresh_controls();
@@ -1668,6 +1715,9 @@ impl Game {
     /// the pointer while that screen is open, and the open menu's bindings list and the
     /// columns of it that do not fit the window.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
+        if self.beginning() {
+            return None;
+        }
         self.refresh_controls();
         if self.inventory_open() {
             // The pane's list under the pointer scrolls; the pace's axis does not step.
@@ -2170,6 +2220,9 @@ impl Game {
     /// same controls as the keys, and the map says what each does (by default start pauses
     /// and select switches the view).
     pub fn pad(&mut self, state: &PadState, dt_s: f64) {
+        if self.beginning() {
+            return;
+        }
         self.sync_look();
         for action in self.pad.update(state, dt_s, &mut self.controls) {
             self.act(Some(action));
@@ -2329,6 +2382,9 @@ impl Game {
     /// up looks up. With the game master's camera looking (its right button held) the camera
     /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
+        if self.beginning() {
+            return;
+        }
         self.sync_look();
         let (dx, dy) = self.mouse_way(dx, dy);
         if !self.gm_look(dx, dy) {
@@ -2919,8 +2975,17 @@ impl Game {
     /// stopped, or waiting on a menu that makes the game wait) and reads what the scenario
     /// tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
-        // A menu's row that waits runs once a frame drew it busy; the menus' sounds play.
-        self.menu_frame_begin();
+        // A start under way goes on; nothing else of the game runs meanwhile.
+        if self.beginning() {
+            self.starting_frame();
+        } else {
+            // A menu's row that waits runs once a frame drew it busy; the menus' sounds play.
+            self.menu_frame_begin();
+        }
+        if self.beginning() {
+            self.step.reset();
+            return 0;
+        }
         self.follow_asked_view();
         self.honour_the_view_rule();
         self.sync_look();
@@ -2971,7 +3036,7 @@ impl Game {
                 .hold
                 .is_some_and(|tick| self.session().live().is_some_and(|sim| sim.tick() >= tick));
         if !self.session().is_playing()
-            || (self.paused && !keeps_stepping)
+            || ((self.paused || self.held) && !keeps_stepping)
             || (self.menu_waits() && !keeps_stepping)
         {
             // A step another host ran meanwhile (the control socket's) is told here too.
@@ -3418,6 +3483,8 @@ impl Game {
     /// Runs one line of the control protocol (`gamecraft-cli serve`'s JSON lines) on the
     /// session and returns the reply line; `None` for a blank line. Never panics.
     pub fn control(&mut self, line: &str) -> Option<String> {
+        // A command never meets half a start: the rest of it runs first.
+        self.end_starting();
         // The view's revision moves with every command that changes the world shown, and with
         // no query: so only a line that changed something searches for the player again.
         let before = self.session().view_revision();
@@ -3428,7 +3495,14 @@ impl Game {
         let was_peering = self.peering();
         #[cfg(target_arch = "wasm32")]
         let was_peering = false;
+        let waited =
+            !self.session().is_playing() && self.session().menu_open_or_behind(menu::START_ID);
         let reply = rpc::handle_line(&mut self.host, line);
+        // The game began while the start menu waited (a row of it, by `ui.act`): the window
+        // begins with it.
+        if waited && self.session().is_playing() && self.session().resume_revision() == resume {
+            self.started();
+        }
         if self.session().resume_revision() != resume {
             self.present_loaded_game();
         } else if self.session().view_revision() != before {
@@ -3474,9 +3548,12 @@ impl Game {
         {
             self.error(e.to_string());
         }
-        let failed = self.start().is_some();
-        self.told.push("Restarted".to_string());
-        if failed || then.is_empty() {
+        self.begin_restart(then);
+    }
+
+    /// Runs the commands a menu's `restart` brought on the world that has just started.
+    fn for_the_new_world(&mut self, then: &[MenuCommand]) {
+        if then.is_empty() || !self.session().is_playing() {
             return;
         }
         for next in then {
@@ -4133,7 +4210,7 @@ impl Game {
             .title
             .clone()
             .unwrap_or_else(|| format!("GameCraft: {}", self.session().current_world().name));
-        if !self.session().is_playing() && !self.at_start_menu() {
+        if !self.session().is_playing() && !self.at_start_menu() && !self.beginning() {
             title.push_str(" (stopped; F6 starts)");
         } else if self.paused {
             title.push_str(" (paused)");
@@ -4234,7 +4311,7 @@ impl Game {
     pub fn assets_progress(&self) -> (u64, u64) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            (self.reader.given(), self.reader.outstanding())
+            self.reader.progress()
         }
         #[cfg(target_arch = "wasm32")]
         (0, 0)
@@ -4507,6 +4584,13 @@ impl Game {
             self.error(why.clone());
         }
         self.start.sim_start_ms = clock.elapsed().as_secs_f64() * 1000.0;
+        self.started();
+        failed
+    }
+
+    /// The controls, the step and the poses at the start of the simulation, which was just
+    /// made.
+    fn started(&mut self) {
         self.reset_presentation();
         let yaw = self
             .player()
@@ -4542,7 +4626,6 @@ impl Game {
         // what the controls ask for now, so nothing is sent until they change (and an agent's
         // input is not overwritten meanwhile).
         self.sent = self.player().map(|id| (id, self.controls.record()));
-        failed
     }
 
     /// Ends the simulation a button of the start menu started for its command, which was then

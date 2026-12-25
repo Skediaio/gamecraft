@@ -54,6 +54,7 @@
 //! state hash, and the simulation knows nothing of it (a shot leaves along the look, whatever
 //! the picture shows).
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Where a model's origin sits at the hip by default, metres in the view's axes: to the
@@ -109,7 +110,7 @@ pub const EYEPIECE_DIAMETER_MAX_M: f64 = 0.1;
 /// What a lens declares of itself as a telescope, in its reticle
 /// (`extras.gamecraft.reticle`, `docs/design/attachments.md`, *A reticle*; built 2026-12-04
 /// for a game's request): every field is optional and refused when out of range.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lens {
     /// Its magnification, [`LENS_MAGNIFICATION_MIN`] to [`LENS_MAGNIFICATION_MAX`]: aimed
     /// through it, an object is this many times as many pixels as in the same aimed view at
@@ -190,7 +191,7 @@ impl Lens {
 /// Declared by a weapon's hold (at the hip and through its own sights) and by an optic's
 /// reticle (through that optic); every field has a stated default. A hook for a stamina
 /// limit later: nothing of the simulation reads it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Focus {
     /// The share of the view's field of view that is left while focusing, [`FOCUS_ZOOM_MIN`]
     /// to [`FOCUS_ZOOM_MAX`] (1: no zoom). Default [`FOCUS_ZOOM_DEFAULT`].
@@ -221,7 +222,7 @@ impl Focus {
 
 /// How a model is held, as its file declares it in `extras.gamecraft.hold` (every field has
 /// a stated default).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hold {
     /// Where the model's origin sits at the hip, metres in the view's axes (+X right, +Y up,
     /// -Z forward).
@@ -283,7 +284,7 @@ pub const MAX_RELOAD_CLIP_CHARS: usize = 128;
 /// (`extras.gamecraft.fingers` of the socket's node): per finger ([`FINGER_NAMES`]) its three
 /// joints from the knuckle to the tip, degrees from the hand's rest. A finger left out closes
 /// as the engine closes it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Fingers {
     /// Per finger its joints; `None`: the engine's own.
     pub deg: [Option<[f64; 3]>; 5],
@@ -302,7 +303,7 @@ impl Fingers {
 
 /// What the host measured of a model asset for the first person: its hold, if its file
 /// declares one, and its lens. Derived data, never written to a file.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HeldModel {
     /// How the model is held, when its file says (`extras.gamecraft.hold`); `None` leaves
     /// every number at its default.

@@ -534,7 +534,8 @@ once its Play's command changed the world (`var.set` for the phase).
 **When a row's command runs** (2026-12-24): a command of the start menu, or of a menu opened from
 it, that changes the world runs right after the simulation started, so triggers on `start` and
 the first state see the world without the choice, and rules that wait for the change
-(`{"event": "var", "name": "phase"}`) run on it. It is the same on a host without a window. The
+(`{"event": "var", "name": "phase"}`) run on it. It is the same on a host without a window, and for
+`ui.act` over a window's control channel (there the answer has the `sim.start` under `sent`). The
 document stays as it was read, there is nothing to undo, and a plain `restart` asks again (one
 with `then` can answer for the player). The game waits while the menu is open, so a row whose
 command only a rule turns into the menu's end says `move: true`. When the

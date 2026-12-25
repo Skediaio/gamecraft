@@ -12,8 +12,10 @@
 use std::collections::BTreeMap;
 
 use gamecraft_world::format::{Format, Read};
-use gamecraft_world::{Effect, EffectPreset, is_preset_id, preset, preset_names};
-use serde::Deserialize;
+use gamecraft_world::{
+    Effect, EffectPreset, Emission, Emitter, is_preset_id, preset, preset_names,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::PackSource;
@@ -381,6 +383,83 @@ pub fn layer(
         }
     }
     Ok(merged.into_values().collect())
+}
+
+/// One `effects.json` that gives the layered `presets` ([`layer`]) again: each as the fields
+/// that differ from one of the engine's presets.
+pub(crate) fn text_of(presets: &[EffectPreset]) -> Result<String, ProjectError> {
+    #[derive(Serialize)]
+    struct Entry<'a> {
+        id: &'a str,
+        /// Said here: an effect leaves the preset it takes by default out.
+        #[serde(rename = "preset")]
+        base: String,
+        #[serde(flatten)]
+        effect: Effect,
+    }
+    #[derive(Serialize)]
+    struct File<'a> {
+        gamecraft_effects: u32,
+        presets: Vec<Entry<'a>>,
+    }
+    // An override gives an emitter an end, and nothing takes one away: the base has none.
+    let base = preset_names()
+        .into_iter()
+        .filter_map(|name| Some((name, preset(name)?)))
+        .find(|(_, emitter)| emitter.duration_s.is_none());
+    let Some((name, base)) = base else {
+        return Err(ProjectError::new(
+            "no preset of the engine lets out without an end",
+        ));
+    };
+    // Every preset of the packs stands on the engine's own `name`, so one of that id, which
+    // the others would build on, comes last.
+    let (own, others): (Vec<_>, Vec<_>) = presets.iter().partition(|p| p.id == name);
+    let presets = others.into_iter().chain(own).map(|given| Entry {
+        id: &given.id,
+        base: name.to_string(),
+        effect: difference(&base, &given.emitter),
+    });
+    crate::text::pretty_typed(&File {
+        gamecraft_effects: EFFECTS_VERSION,
+        presets: presets.collect(),
+    })
+}
+
+/// The effect that makes `to` of the emitter `base`: its preset is left to who writes it.
+fn difference(base: &Emitter, to: &Emitter) -> Effect {
+    fn set<T: PartialEq + Clone>(base: &T, to: &T) -> Option<T> {
+        (base != to).then(|| to.clone())
+    }
+    let (count, per_s) = match to.emission {
+        _ if to.emission == base.emission => (None, None),
+        Emission::Burst { count } => (Some(count), None),
+        Emission::Rate { per_s } => (None, Some(per_s)),
+    };
+    Effect {
+        shape: set(&base.shape, &to.shape),
+        radius_m: set(&base.radius_m, &to.radius_m),
+        box_m: set(&base.box_m, &to.box_m),
+        angle_deg: set(&base.angle_deg, &to.angle_deg),
+        direction: set(&base.direction, &to.direction),
+        count,
+        per_s,
+        duration_s: to.duration_s,
+        lifetime_s: set(&base.lifetime_s, &to.lifetime_s),
+        speed_mps: set(&base.speed_mps, &to.speed_mps),
+        spread_deg: set(&base.spread_deg, &to.spread_deg),
+        gravity: set(&base.gravity, &to.gravity),
+        drag: set(&base.drag, &to.drag),
+        wind: set(&base.wind, &to.wind),
+        size_m: set(&base.size_m, &to.size_m),
+        color: set(&base.color, &to.color),
+        spin_degps: set(&base.spin_degps, &to.spin_degps),
+        blend: set(&base.blend, &to.blend),
+        sprite: set(&base.sprite, &to.sprite),
+        lit: set(&base.lit, &to.lit),
+        seed: set(&base.seed, &to.seed),
+        ..Effect::default()
+    }
 }
 
 /// The presets of the `effects.json` files of `packs`, in the load order `order` gives:

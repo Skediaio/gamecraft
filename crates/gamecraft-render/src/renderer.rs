@@ -5259,6 +5259,12 @@ impl WorldRenderer {
         &self.font_problems
     }
 
+    /// What the last frame could not draw of the interface: the HUD, a screen, or the loading
+    /// screen ([`WorldRenderer::draw_loading`]).
+    pub fn ui_problems(&self) -> &[String] {
+        &self.ui_problems
+    }
+
     /// Gives the interface the fonts named ([`WorldRenderer::set_fonts`]) from the files
     /// handed over so far: the outcome's problems are the frames'. Called when the names
     /// change and when an asset file arrives.

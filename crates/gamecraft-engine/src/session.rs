@@ -547,6 +547,8 @@ pub(crate) type After = Box<dyn FnOnce(&mut Value, &mut Session) + 'static>;
 pub struct Session {
     document: World,
     live: Option<Sim>,
+    /// The start of `live` while it is run in slices ([`crate::starting`]).
+    pub(crate) starting: Option<Box<crate::starting::Starting>>,
     commands: BTreeMap<String, Command>,
     undo: VecDeque<UndoStep>,
     redo: Vec<UndoStep>,
@@ -710,6 +712,7 @@ impl Session {
             heights: HeightCache::for_world(&world),
             document: world,
             live: None,
+            starting: None,
             commands,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -1376,6 +1379,9 @@ impl Session {
     /// undo step) or, while playing, the running world. On any error nothing changes, and the
     /// message starts with the command id.
     pub fn run(&mut self, command: &str, params: &Value) -> Result<Value, CommandError> {
+        if self.depth == 0 && self.starting.is_some() {
+            self.finish_start();
+        }
         let Some(entry) = self.commands.get(command) else {
             let hint = nearest(command, self.commands.keys().map(String::as_str))
                 .map(|n| format!("; did you mean `{n}`?"))
@@ -1743,6 +1749,7 @@ impl Session {
     /// Stops playing and hands back the simulation; the play log is cleared.
     pub(crate) fn take_live(&mut self) -> Option<Sim> {
         let end = self.journal_end();
+        self.starting = None;
         let sim = self.live.take();
         if sim.is_some() {
             self.view_revision += 1;
