@@ -487,6 +487,8 @@ fn a_soil_that_keeps_less_of_its_volume_packs_more_per_pass_than_one_that_keeps_
             "earth".to_owned(),
             gamecraft_world::SoilEntry {
                 packed_volume_share: Some(share),
+                falls: None,
+                dust: None,
                 ..Default::default()
             },
         );

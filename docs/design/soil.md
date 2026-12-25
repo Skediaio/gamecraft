@@ -51,7 +51,9 @@ neither is not in the list. The height of the ground at a sample is the firm gro
 
 The world's `soils` is a table by name; the engine knows six, and a world's entry replaces
 the engine's field by field (`gamecraft_world::Soil`, `World::soil`). An entry is
-`{density_kg_m3, repose_deg, cut_resistance_mpa, layer, soft, packed_volume_share}` (`soft`
+`{density_kg_m3, repose_deg, cut_resistance_mpa, layer, soft, packed_volume_share, falls,
+dust}` (`falls` and `dust`, how it is seen falling, since 2026-12-25: *Falling soil* in
+`effects.md`; `soft`
 since 2026-12-21: below, *Loose soil under a wheel*; `packed_volume_share` since 2026-12-21:
 *The share*, under *Compaction by wheels*). The numbers are the
 public tables', rounded: angles of repose as Wikipedia's *Angle of repose* lists them for dry

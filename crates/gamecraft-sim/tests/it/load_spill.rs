@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_sim::{
-    GRAVITY_MPS2, Sim, TOOL_BODY_DUMP_TICKS, TOOL_DUMP_GAP_M, TOOL_DUMP_STRIP_M, TOOL_HEAP_SKIRT_M,
-    TOOL_SPILL_TICKS,
+    FallKind, GRAVITY_MPS2, Sim, TOOL_BODY_DUMP_TICKS, TOOL_DUMP_GAP_M, TOOL_DUMP_STRIP_M,
+    TOOL_HEAP_SKIRT_M, TOOL_SPILL_TICKS,
 };
 use gamecraft_world::joint::{
     Fixed, Joint, JointKind, LinearActuator, Prismatic, Revolute, RotaryActuator,
@@ -82,6 +82,8 @@ fn sand_world(repose_deg: f64) -> World {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     world
@@ -872,4 +874,58 @@ fn a_buckets_dump_lands_as_a_heap_too() {
     at_repose(&sim, REPOSE, "the bucket's heap");
     let (_, fill) = ground(&sim);
     assert!((fill - LOAD).abs() < 1e-9, "the heap is the load: {fill}");
+}
+
+#[test]
+fn what_leaves_a_body_is_told_as_it_falls() {
+    // A body tipped 50 degrees over its tail and one that spills over a wall: every tick, what
+    // the falls say is what the tool let go, over the line it left by, down to the ground
+    // beyond it; and once nothing leaves, nothing is told.
+    const LOAD: f64 = 1.2;
+    for (pitch_deg, roll_deg, how) in [(50.0, 0.0, FallKind::Dump), (0.0, 34.5, FallKind::Spill)] {
+        let mut world = sand_world(30.0);
+        let body = body_in(
+            &mut world,
+            "Body",
+            [0.0, 3.0, 0.0],
+            BodySpec {
+                load: Some(SoilLoad::new(LOAD, "sand", None)),
+                capacity_m3: if how == FallKind::Dump { 4.0 } else { 1.0 },
+                pitch_deg,
+                roll_deg,
+                ..BodySpec::default()
+            },
+        );
+        let mut sim = Sim::new(world).unwrap();
+        let mut told = 0.0;
+        for tick in 0..240 {
+            sim.step(1);
+            let read = sim.tool(body).unwrap();
+            let left = read.dumped_m3 + read.spilled_m3;
+            let falls = sim.soil_falls();
+            let volume: f64 = falls.iter().map(|fall| fall.volume_m3).sum();
+            assert!((volume - left).abs() < 1e-12, "tick {tick}: {falls:?}");
+            told += volume;
+            for fall in falls {
+                assert_eq!((fall.entity, fall.how, &*fall.soil), (body, how, "sand"));
+                assert_eq!(fall.onto, None);
+                let ground = sim
+                    .heights()
+                    .unwrap()
+                    .height_at(fall.lands[0], fall.lands[2])
+                    .unwrap();
+                assert!((fall.lands[1] - ground).abs() < 1e-9, "{fall:?}");
+                // Clear of the line it left by, by the gap a dump keeps.
+                let away =
+                    [0, 2].map(|k| fall.lands[k] - (fall.line[0][k] + fall.line[1][k]) * 0.5);
+                let away = away[0].phypot(away[1]);
+                assert!(away > TOOL_DUMP_GAP_M * 0.5, "{away} m off: {fall:?}");
+                let high = fall.line[0][1].min(fall.line[1][1]);
+                assert!(high > ground, "it falls: {fall:?}");
+            }
+        }
+        assert!((told - (LOAD - load_of(&sim, body))).abs() < 1e-9, "{told}");
+        assert!(told > 0.1, "{how:?}: {told}");
+        assert!(sim.soil_falls().is_empty(), "it is over");
+    }
 }

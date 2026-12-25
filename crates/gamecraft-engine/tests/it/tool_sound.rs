@@ -184,6 +184,8 @@ fn digger_world() -> (World, [EntityId; 5]) {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     let slew = machine_part(

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use gamecraft_math::{Portable, deg_to_rad};
-use gamecraft_sim::{GRAVITY_MPS2, Sim, SimError, TOOL_CUT_CLEARANCE_M, TOOL_DUMP_TICKS};
+use gamecraft_sim::{FallKind, GRAVITY_MPS2, Sim, SimError, TOOL_CUT_CLEARANCE_M, TOOL_DUMP_TICKS};
 use gamecraft_world::joint::{Fixed, LinearActuator, Prismatic, Revolute, RotaryActuator};
 use gamecraft_world::sculpt::TerrainLayer;
 use gamecraft_world::{
@@ -97,6 +97,8 @@ fn dig_world(layer: &str) -> World {
                 layer: Some("rock".into()),
                 soft: Default::default(),
                 packed_volume_share: None,
+                falls: None,
+                dust: None,
             },
         );
     }
@@ -451,7 +453,19 @@ fn a_blade_pushes_a_ridge_that_stands_at_its_angle() {
     let blade = tray(&mut world, "Blade", TRAY_AT, Tool::blade(EDGE), STRONG_N);
     let mut sim = Sim::new(world).unwrap();
     drive(&mut sim, blade).unwrap();
-    sim.step(300);
+    let mut rolled = 0.0;
+    for _ in 0..300 {
+        sim.step(1);
+        // What it pushes is told as it goes: on to the ridge before its edge.
+        let read = sim.tool(blade).unwrap();
+        for fall in sim.soil_falls() {
+            assert_eq!((fall.entity, fall.how), (blade, FallKind::Push));
+            assert_eq!(fall.volume_m3, read.pushed_m3);
+            assert!(fall.lands[2] < fall.line[0][2], "ahead of it: {fall:?}");
+            rolled += fall.volume_m3;
+        }
+    }
+    assert!(rolled > 0.1, "{rolled} m3 rolled before the blade");
     let read = sim.tool(blade).unwrap();
     assert!(!read.held, "{read:?}");
     assert!(read.load_m3 == 0.0 && read.carried_m3 == 0.0, "{read:?}");

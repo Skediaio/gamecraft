@@ -15163,6 +15163,8 @@ pub fn tool_dig(hashes: &mut Hashes) -> Result<(), String> {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     let [slew, upper, boom, stick, bucket] = digger(&mut world)?;
@@ -15591,6 +15593,8 @@ pub fn dump_body(hashes: &mut Hashes) -> Result<(), String> {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     let [slew, upper, boom, stick, bucket] = digger(&mut world)?;
@@ -19881,6 +19885,8 @@ pub fn dig_coarse(hashes: &mut Hashes) -> Result<(), String> {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     let [slew, upper, boom, stick, bucket] = digger(&mut world)?;

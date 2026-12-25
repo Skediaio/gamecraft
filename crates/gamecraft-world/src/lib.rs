@@ -374,7 +374,8 @@ pub use seat_hands::{HandCarrier, HandParts, HandPoint, SeatHands, SteeringWheel
 pub use sides::{DEFAULT_RELATION, Relation, SIDE_TAG_PREFIX, Sides};
 pub use sky::Date;
 pub use soil::{
-    Amount, Footprint, LooseSoil, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take, loose_share,
+    Amount, EARTH_COLOR, Footprint, LooseSoil, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take,
+    loose_share,
 };
 pub use sound::{Footsteps, Sound};
 pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};
