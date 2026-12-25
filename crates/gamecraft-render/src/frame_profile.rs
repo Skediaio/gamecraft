@@ -1,6 +1,8 @@
-//! What the window's frames cost, stage by stage: kept by the view ([`crate::view::GameView`]),
-//! answered by `view.stats` over the window's control channel (`--control`, `--stdin`, the MCP
-//! bridge), and said in the window's title while the frame line is on (F3). The timers say
+//! What a host's frames cost, stage by stage: kept by a window's view of the frames it
+//! draws and by a host without a window of the pictures it draws (`view.render`), answered
+//! by `view.stats`, and said in the window's title while the frame line is on (F3). Both
+//! hosts keep the same profile, so a name means the same in either; what a host does not
+//! have is left out of its answer and named there ([`FrameProfile::picture_summary`]). The timers say
 //! where the time of a frame goes and the counters how much work it did (AGENTS.md rule 18:
 //! count the work, never guess): a window that is slow is asked first, not guessed at
 //! (2026-12-22, Spoilbank's window on a fast machine).
@@ -9,6 +11,7 @@
 //! stage to its last is the whole frame, which the window measures itself. The last
 //! [`FRAMES`] frames are kept; the averages and the maxima are taken over them.
 
+use crate::WorldRenderer;
 use serde_json::{Value, json};
 use web_time::Instant;
 
@@ -16,7 +19,7 @@ use web_time::Instant;
 pub const FRAMES: usize = 240;
 
 /// The name of the shadow passes in the renderer's statistics
-/// ([`gamecraft_render::WorldRenderer::frame_pass_draws`]).
+/// ([`WorldRenderer::frame_pass_draws`]).
 pub const SHADOW_PASS: &str = "shadow";
 
 /// The stages of one frame of the window, in milliseconds, in the order they run. The whole
@@ -26,9 +29,9 @@ pub const SHADOW_PASS: &str = "shadow";
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stages {
     /// The game's frame: the ticks the simulation ran and the game's own work between them
-    /// ([`crate::game::Game::frame`]).
+    /// (the window's `Game::frame`).
     pub tick: f64,
-    /// The world as shown, made for the renderer ([`crate::game::Game::display_world`]) and
+    /// The world as shown, made for the renderer (the window's `Game::display_world`) and
     /// what the frame hands the renderer before the sync (the wheels, the ruts, the water,
     /// the lamps, the echoes).
     pub world: f64,
@@ -57,6 +60,11 @@ pub struct Stages {
     pub wait: f64,
     /// The commands given to the GPU and the frame handed to the surface. 0 without a surface.
     pub present: f64,
+    /// A picture drawn and read back ([`WorldRenderer::render_view_over`]): its commands
+    /// recorded, the GPU's work on them and the read of its pixels, which the host waits
+    /// for. Only a picture has it: a window's frame records its commands ([`Self::encode`])
+    /// and does not wait, so it is 0 there and not in a window's answer.
+    pub draw: f64,
 }
 
 impl Stages {
@@ -73,6 +81,7 @@ impl Stages {
             encode,
             wait,
             present,
+            draw: _,
         } = self;
         json!({
             "tick": tick,
@@ -93,27 +102,39 @@ impl Stages {
 /// by in it ([`Work`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
-    /// The scene built whole ([`gamecraft_render::WorldRenderer::rebuild_count`]).
+    /// The scene built whole ([`WorldRenderer::rebuild_count`]).
     pub rebuilds: u64,
     /// The chunks and items a change of the moved ground touched, built where they stand
-    /// ([`gamecraft_render::WorldRenderer::ground_rebuild_count`]).
+    /// ([`WorldRenderer::ground_rebuild_count`]).
     pub ground_rebuilds: u64,
     /// Terrain chunks uploaded
-    /// ([`gamecraft_render::WorldRenderer::terrain_chunk_uploads`]).
+    /// ([`WorldRenderer::terrain_chunk_uploads`]).
     pub chunks: u64,
     /// Triangles the scene's builds uploaded
-    /// ([`gamecraft_render::WorldRenderer::scene_triangles_uploaded`]).
+    /// ([`WorldRenderer::scene_triangles_uploaded`]).
     pub triangles_uploaded: u64,
-    /// Instance lists given whole ([`gamecraft_render::WorldRenderer::instance_lists`]): each
+    /// Instance lists given whole ([`WorldRenderer::instance_lists`]): each
     /// a scene change to the renderer, which makes the bounds of everything again and draws
     /// every shadow map again for the frame after.
     pub instance_lists: u64,
     /// Plants generated since the renderer was made
-    /// ([`gamecraft_render::WorldRenderer::plants_generated`]).
+    /// ([`WorldRenderer::plants_generated`]).
     pub plants_generated: u64,
 }
 
 impl Totals {
+    /// The counters of `renderer` as they stand.
+    pub fn of(renderer: &WorldRenderer) -> Totals {
+        Totals {
+            rebuilds: renderer.rebuild_count(),
+            ground_rebuilds: renderer.ground_rebuild_count(),
+            chunks: renderer.terrain_chunk_uploads(),
+            triangles_uploaded: renderer.scene_triangles_uploaded(),
+            instance_lists: renderer.instance_lists(),
+            plants_generated: renderer.plants_generated(),
+        }
+    }
+
     /// As JSON: each counter by its name.
     pub fn to_json(self) -> Value {
         json!({
@@ -140,6 +161,62 @@ pub struct Drawn {
     /// Calls issued in every pass.
     pub calls: u64,
 }
+
+/// The draw calls of the passes named `pass` in the frame or picture `renderer` drew last.
+pub fn pass_draws(renderer: &WorldRenderer, pass: &str) -> u64 {
+    renderer
+        .frame_pass_draws()
+        .into_iter()
+        .find(|(name, _)| *name == pass)
+        .map_or(0, |(_, draws)| u64::from(draws))
+}
+
+/// The calls issued in every pass of the frame or picture `renderer` drew last.
+pub fn calls(renderer: &WorldRenderer) -> u64 {
+    u64::from(
+        renderer
+            .frame_pass_calls()
+            .iter()
+            .map(|(_, calls)| calls)
+            .sum::<u32>(),
+    )
+}
+
+/// The passes of the frame or picture `renderer` drew last, as `view.stats` answers them:
+/// `[{pass, calls, draws}]` by pass group.
+pub fn passes(renderer: &WorldRenderer) -> Value {
+    Value::Array(
+        renderer
+            .frame_pass_calls()
+            .into_iter()
+            .map(|(pass, calls)| {
+                json!({
+                    "pass": pass,
+                    "calls": calls,
+                    "draws": pass_draws(renderer, pass),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// What `view.stats` of a host without a window leaves out, each by its place in a window's
+/// answer: a picture is not paced by a display (`fps`), no simulation steps and no game's
+/// frame run in it (`tick`, `world`, `frame`, `ticks`), it is drawn into no surface (`wait`,
+/// `present`), its commands are not recorded apart from the GPU's work on them (`encode`:
+/// [`Stages::draw`] has both), and the GPU's own time is not read for it (`gpu_ms`).
+pub const PICTURE_LEFT_OUT: [&str; 10] = [
+    "fps",
+    "stages_ms.tick",
+    "stages_ms.world",
+    "stages_ms.frame",
+    "stages_ms.encode",
+    "stages_ms.wait",
+    "stages_ms.present",
+    "work.ticks",
+    "work_max.ticks",
+    "gpu_ms",
+];
 
 /// What one frame did: the simulation's ticks, what was built and uploaded in it, and what
 /// it drew.
@@ -476,6 +553,49 @@ impl FrameProfile {
             "work_max": most.to_json(),
         })
     }
+
+    /// [`Self::summary`] of a host without a window, whose frames are the pictures it drew:
+    /// the same names with the same meaning, without what a picture does not have
+    /// ([`PICTURE_LEFT_OUT`], named in `left_out`: left out, never 0), and with the stage
+    /// only a picture has (`stages_ms.draw`, [`Stages::draw`]). `frames_are` says
+    /// `"pictures"`. `None` while no picture is kept: there is nothing to tell.
+    pub fn picture_summary(&self) -> Option<Value> {
+        if self.kept.is_empty() {
+            return None;
+        }
+        let mut out = self.summary();
+        let n = self.kept.len() as f64;
+        let draws: Vec<f64> = self.kept.iter().map(|kept| kept.stages.draw).collect();
+        let draw = json!({
+            "avg": draws.iter().sum::<f64>() / n,
+            "max": draws.iter().copied().fold(0.0_f64, f64::max),
+        });
+        if let Some(stages) = out.get_mut("stages_ms").and_then(Value::as_object_mut) {
+            stages.insert("draw".into(), draw);
+        }
+        for name in PICTURE_LEFT_OUT {
+            let mut at = &mut out;
+            let mut parts = name.split('.').peekable();
+            while let Some(part) = parts.next() {
+                let Some(fields) = at.as_object_mut() else {
+                    break;
+                };
+                if parts.peek().is_none() {
+                    fields.remove(part);
+                    break;
+                }
+                let Some(next) = fields.get_mut(part) else {
+                    break;
+                };
+                at = next;
+            }
+        }
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("frames_are".into(), json!("pictures"));
+            fields.insert("left_out".into(), json!(PICTURE_LEFT_OUT));
+        }
+        Some(out)
+    }
 }
 
 #[cfg(test)]
@@ -528,6 +648,53 @@ mod tests {
             Work::of(0, totals(5), totals(2), Drawn::default()).rebuilds,
             0
         );
+    }
+
+    /// A host without a window answers its pictures under the window's names, leaves out
+    /// what a picture does not have (absent, never 0) and names what it left out.
+    #[test]
+    fn the_summary_of_pictures_leaves_out_what_a_picture_has_not_and_says_so() {
+        let mut profile = FrameProfile::new();
+        assert_eq!(profile.picture_summary(), None, "no picture yet");
+        for (sync, draw) in [(4.0, 10.0), (0.0, 30.0)] {
+            let stages = profile.stages();
+            stages.sync = sync;
+            stages.pose = 2.0;
+            stages.draw = draw;
+            profile.end(sync + 2.0 + draw, 0, totals(1), Drawn::default());
+        }
+        let window = profile.summary();
+        let pictures = profile.picture_summary().unwrap();
+        assert_eq!(pictures["frames"], 2);
+        assert_eq!(pictures["frames_are"], "pictures");
+        assert_eq!(
+            pictures["stages_ms"]["draw"],
+            json!({"avg": 20.0, "max": 30.0})
+        );
+        assert_eq!(pictures["stages_ms"]["sync"], window["stages_ms"]["sync"]);
+        assert_eq!(pictures["frame_ms"], window["frame_ms"]);
+        assert_eq!(pictures["left_out"], json!(PICTURE_LEFT_OUT));
+        for name in PICTURE_LEFT_OUT {
+            let pointer = format!("/{}", name.replace('.', "/"));
+            // The GPU's time is the view's to add to a window's answer, not the profile's.
+            assert!(
+                window.pointer(&pointer).is_some() || name == "gpu_ms",
+                "{name} is the window's"
+            );
+            assert_eq!(pictures.pointer(&pointer), None, "{name} is left out");
+        }
+        // Everything else of the window's answer is there, under the same name.
+        for (group, fields) in [
+            ("stages_ms", &window["stages_ms"]),
+            ("work", &window["work"]),
+        ] {
+            for name in fields.as_object().unwrap().keys() {
+                let left = PICTURE_LEFT_OUT.contains(&format!("{group}.{name}").as_str());
+                assert_eq!(pictures[group].get(name).is_none(), left, "{group}.{name}");
+            }
+        }
+        profile.reset();
+        assert_eq!(profile.picture_summary(), None, "forgotten");
     }
 
     /// `summary[name]` as a number, when it is one.

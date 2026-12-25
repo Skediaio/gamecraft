@@ -189,6 +189,15 @@ impl Pictures for FakePictures {
         }
     }
 
+    /// The pictures drawn so far, in the shape of a renderer's answer with small numbers,
+    /// and whether the command asked to forget them.
+    fn stats(&mut self, reset: bool) -> Result<Value, String> {
+        Ok(
+            json!({"frames": self.seen.borrow().len(), "frames_are": "pictures",
+                  "reset_asked": reset, "left_out": ["fps"]}),
+        )
+    }
+
     fn streaming(&mut self) -> Option<StreamingReport> {
         let streamer = self.streamer.as_ref()?;
         let mut report = streamer.report();
