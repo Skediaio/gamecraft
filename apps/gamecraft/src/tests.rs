@@ -9949,6 +9949,51 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
     );
 }
 
+/// A seat's own camera that is narrower than the plain aimed view is a sight: the mouse turns
+/// by what it shows, with the player's factor of an optic over it.
+#[test]
+fn a_seat_s_camera_that_magnifies_slows_the_mouse_as_a_sight_does() {
+    let turned = |view: ViewMode, camera: Value, settings: Value| {
+        let start = Start {
+            view: Some(view),
+            menu: false,
+            ..Start::default()
+        };
+        let mut game = Game::open(car_world(Some(camera)), &start).unwrap();
+        game.frame(DT);
+        execute(&mut game, "ui.setting", settings);
+        execute(
+            &mut game,
+            "vehicle.enter",
+            json!({"entity": "Driver", "vehicle": "Car"}),
+        );
+        for _ in 0..3 {
+            game.frame(DT);
+        }
+        let before = game.controls().view_yaw_deg();
+        game.look(100.0, 0.0);
+        (before - game.controls().view_yaw_deg() + 180.0).rem_euclid(360.0) - 180.0
+    };
+    let none = json!({"aim_sensitivity": 1});
+    let half = json!({"optic_sensitivity": 0.5});
+    // tan(10) over tan(30.8), of 12 degrees.
+    let sight = json!({"mode": "first_person", "fov_deg": 20});
+    let first = ViewMode::FirstPerson;
+    let by = turned(first, sight.clone(), none);
+    assert!(close(by, 3.54950, 1e-4), "{by}");
+    assert!(close(
+        turned(first, sight.clone(), half.clone()),
+        by / 2.0,
+        1e-9
+    ));
+    // A wide view, and the same one from behind the vehicle, are no sights.
+    let wide = json!({"mode": "first_person", "fov_deg": 65});
+    for (view, camera) in [(first, wide), (ViewMode::ThirdPerson, sight)] {
+        let by = turned(view, camera.clone(), half.clone());
+        assert!(close(by, 12.0, 1e-9), "{view:?} {camera}: {by}");
+    }
+}
+
 #[test]
 fn a_seats_eye_is_the_first_person_camera_and_the_third_person_orbits_the_vehicle() {
     // The driver's seat with a first-person block and an eye: the model's camera socket.
