@@ -553,6 +553,26 @@ pub(crate) fn moved_by_the_simulation(world: &World) -> BTreeSet<EntityId> {
     moved
 }
 
+/// Whether `e` of `world` is one the simulation moves ([`moved_by_the_simulation`]), asked of
+/// this entity alone: it has a `body`, or what it hangs on has, up the same number of links.
+/// Work in proportion to the chain, not to the world.
+pub(crate) fn moved_one(world: &World, e: &Entity) -> bool {
+    if e.body().is_some() {
+        return true;
+    }
+    let mut at = e.parent;
+    for _ in 0..=gamecraft_world::limits::MAX_HIERARCHY_DEPTH {
+        let Some(parent) = at.and_then(|id| world.entity(id)) else {
+            return false;
+        };
+        if parent.body().is_some() {
+            return true;
+        }
+        at = parent.parent;
+    }
+    false
+}
+
 /// Whether what `e` draws in its own place follows it between builds: it is moved by the
 /// simulation ([`moved_by_the_simulation`]) and draws a shape with a unit mesh (a box, a sphere
 /// or a cylinder: [`WorldRenderer::move_shapes`]), a model with what is mounted on it
@@ -565,8 +585,13 @@ pub(crate) fn moved_by_the_simulation(world: &World) -> BTreeSet<EntityId> {
 /// its own way ([`walks`]); a prism, a plant, a road, a water, a cable and a tile map are built
 /// where the entity stood, so an entity with one of them is built again when it moves.
 pub(crate) fn rolls(e: &Entity, moved: &BTreeSet<EntityId>) -> bool {
-    moved.contains(&e.id)
-        && draws(e)
+    moved.contains(&e.id) && rolls_when_moved(e)
+}
+
+/// [`rolls`] for an entity the simulation moves: what it draws is nothing that is built where
+/// it stands.
+fn rolls_when_moved(e: &Entity) -> bool {
+    draws(e)
         && e.character().is_none()
         && e.visible_shape().is_none_or(|s| s.kind != ShapeKind::Prism)
         && e.standing_plant().is_none()
@@ -3041,12 +3066,36 @@ impl GeometryKey {
         self.same_inputs(world, heights, assets)
             && changed.iter().all(|&id| {
                 let kept = self.entities.binary_search_by_key(&id, |k| k.id).ok();
-                match (kept.and_then(|i| self.entities.get(i)), world.entity(id)) {
-                    (Some(k), Some(e)) => draws(e) && k.is(e),
-                    (None, Some(e)) => !draws(e),
-                    (Some(_), None) => false,
-                    (None, None) => true,
-                }
+                same_drawn(kept.and_then(|i| self.entities.get(i)), world.entity(id))
+            })
+    }
+
+    /// What [`Self::matches_changed`] says of `world` for a key made of `before` with the
+    /// height field's grid `shape` and the same assets, without making the key: the inputs
+    /// are compared world with world, and of `before` only the `changed` entities are looked
+    /// at, each as the key would have kept it ([`Self::of_shape`]). Work in proportion to
+    /// `changed`, where the key costs a walk over the world and a copy of all it draws.
+    fn same_but_for(
+        before: &World,
+        shape: Option<FieldShape>,
+        world: &World,
+        heights: Option<&HeightField>,
+        changed: &[EntityId],
+    ) -> bool {
+        before.terrain == world.terrain
+            && shape == heights.map(FieldShape::of)
+            && before.sheets == world.sheets
+            && before.soil == world.soil
+            && before.soils == world.soils
+            && changed.iter().all(|&id| {
+                let kept = before.entity(id).and_then(|e| {
+                    let mut drawn = DrawnEntity::of(e)?;
+                    if rolls_when_moved(e) && moved_one(before, e) {
+                        drawn.pose = None;
+                    }
+                    Some(drawn)
+                });
+                same_drawn(kept.as_ref(), world.entity(id))
             })
     }
 
@@ -3060,6 +3109,17 @@ impl GeometryKey {
             .iter()
             .all(|k| drawn.next().is_some_and(|e| k.is(e)))
             && drawn.next().is_none()
+    }
+}
+
+/// Whether the entity a key kept as `kept` (`None`: it drew nothing, or was not there) and
+/// the entity `now` of another world (`None`: it is gone) draw the same.
+fn same_drawn(kept: Option<&DrawnEntity>, now: Option<&Entity>) -> bool {
+    match (kept, now) {
+        (Some(k), Some(e)) => draws(e) && k.is(e),
+        (None, Some(e)) => !draws(e),
+        (Some(_), None) => false,
+        (None, None) => true,
     }
 }
 
@@ -4599,13 +4659,21 @@ impl WorldRenderer {
         let build = match self.foretold.as_ref() {
             None => Build::Scene,
             Some(before) => {
-                let key = GeometryKey::of_shape(before, self.foretold_shape, self.assets_revision);
                 let changed = mounted.changed_entities_since(before);
+                // The key of the world before is made only when every entity has to be
+                // looked at; a frame of play looks at the entities that changed.
                 let unchanged = match changed.as_deref() {
-                    Some(list) => {
-                        key.matches_changed(&mounted, heights, self.assets_revision, list)
+                    Some(list) => GeometryKey::same_but_for(
+                        before,
+                        self.foretold_shape,
+                        &mounted,
+                        heights,
+                        list,
+                    ),
+                    None => {
+                        GeometryKey::of_shape(before, self.foretold_shape, self.assets_revision)
+                            .matches(&mounted, heights, self.assets_revision)
                     }
-                    None => key.matches(&mounted, heights, self.assets_revision),
                 };
                 if unchanged {
                     Build::Nothing
@@ -7686,6 +7754,21 @@ impl WorldRenderer {
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.restore_bone_frames(bone_frames);
         Ok(())
+    }
+
+    /// The entities the scene draws as characters, in id order, each once: those
+    /// [`Self::character_feet`] may know the feet of. For a host that asks for each one's
+    /// feet without walking over the world.
+    pub fn drawn_characters(&self) -> Vec<EntityId> {
+        let mut ids: Vec<EntityId> = self
+            .built
+            .characters
+            .iter()
+            .flat_map(|group| group.ids.iter().copied())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 
     /// Where the feet of the character `entity` stood in the last frame or picture, in world
@@ -17222,6 +17305,126 @@ mod tests {
         assert!(agrees(&key, &world, &more));
         // Other terrain or other assets are other geometry whatever changed.
         assert!(!key.matches_changed(&world, None, 1, &[]));
+    }
+
+    /// A foretelling looks at the entities that changed and makes no key of the world before
+    /// ([`GeometryKey::same_but_for`]): it says what that key says, for a walker, a body that
+    /// rolls, what hangs on a body, a box that moves, comes, goes dark or changes, another
+    /// terrain and another field, and it walks over the entities of neither world.
+    #[test]
+    fn a_foretelling_by_the_change_list_says_what_the_key_of_the_world_before_says() {
+        use gamecraft_world::entity_walk_places;
+        let (mut before, walker) = town(40);
+        let boxes: Vec<EntityId> = before.entities().map(|e| e.id).take(4).collect();
+        let (still, rolling, carrier, dark) = (boxes[0], boxes[1], boxes[2], boxes[3]);
+        for id in [rolling, carrier] {
+            before
+                .entity_mut(id)
+                .unwrap()
+                .set_component(Component::Body(gamecraft_world::Body::of_mass(10.0)));
+        }
+        let hung = before
+            .add_entity_under(
+                EntityDraft {
+                    name: "Hung".into(),
+                    // Below a body a child holds no collider.
+                    components: vec![Component::Shape(Shape {
+                        solid: false,
+                        ..Shape::default()
+                    })],
+                    ..EntityDraft::default()
+                },
+                carrier,
+            )
+            .unwrap();
+        // What the key of the world before says of `world`, and whether the foretelling's
+        // comparison says the same without a walk.
+        let check = |world: &World, what: &str| -> bool {
+            let changed = world.changed_entities_since(&before).unwrap();
+            let by_key =
+                GeometryKey::of_shape(&before, None, 0).matches_changed(world, None, 0, &changed);
+            let walks = entity_walk_places();
+            let by_list = GeometryKey::same_but_for(&before, None, world, None, &changed);
+            let walked = gamecraft_world::entity_walk_places_since(&walks);
+            assert!(walked.is_empty(), "{what}: walked {walked:#?}");
+            assert_eq!(by_list, by_key, "{what}");
+            by_list
+        };
+        let edited = |edit: &dyn Fn(&mut World)| {
+            let mut world = before.clone();
+            edit(&mut world);
+            world
+        };
+        let step = |id: EntityId| {
+            edited(&|w: &mut World| w.entity_mut(id).unwrap().position = [3.0, 2.0, 1.0])
+        };
+        assert!(check(&before.clone(), "nothing changed"));
+        assert!(check(&step(walker), "a walker walks"));
+        assert!(check(&step(rolling), "a body rolls"));
+        assert!(check(&step(hung), "what hangs on a body goes with it"));
+        assert!(!check(&step(still), "a box that stands is built again"));
+        assert!(!check(
+            &edited(&|w: &mut World| {
+                w.entity_mut(dark)
+                    .unwrap()
+                    .set_component(Component::Shape(Shape {
+                        visible: false,
+                        ..Shape::default()
+                    }));
+            }),
+            "a box hidden"
+        ));
+        assert!(!check(
+            &edited(&|w: &mut World| {
+                w.entity_mut(rolling)
+                    .unwrap()
+                    .set_component(Component::Shape(Shape {
+                        color: [1.0, 0.0, 0.0],
+                        ..Shape::default()
+                    }));
+            }),
+            "a body recoloured"
+        ));
+        assert!(check(
+            &edited(&|w: &mut World| {
+                w.add_entity(EntityDraft::default()).unwrap();
+            }),
+            "an entity that draws nothing comes"
+        ));
+        assert!(!check(
+            &edited(&|w: &mut World| {
+                w.add_entity(EntityDraft {
+                    components: vec![Component::Shape(Shape::default())],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            }),
+            "a box comes"
+        ));
+        assert!(!check(
+            &edited(&|w: &mut World| w.terrain = Some(Terrain::default())),
+            "another terrain"
+        ));
+        // Another grid of the height field is other geometry, as the key says it.
+        let field = Terrain::default().build().unwrap();
+        assert!(!GeometryKey::same_but_for(
+            &before,
+            None,
+            &before,
+            Some(&field),
+            &[]
+        ));
+        assert!(!GeometryKey::of_shape(&before, None, 0).matches_changed(
+            &before,
+            Some(&field),
+            0,
+            &[]
+        ));
+        // One entity asked alone is moved when the walk over all says so.
+        let moved = moved_by_the_simulation(&before);
+        for e in before.entities() {
+            assert_eq!(moved_one(&before, e), moved.contains(&e.id), "{}", e.name);
+        }
     }
 
     #[test]
