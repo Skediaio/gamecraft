@@ -68,6 +68,7 @@ pub mod limited;
 pub mod loading;
 pub mod notices;
 pub mod pad;
+pub mod pipelines;
 /// The grown plants of a page's world, kept in the browser from one visit to the next.
 pub mod plant_shelf;
 pub mod pose;

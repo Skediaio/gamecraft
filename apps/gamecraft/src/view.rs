@@ -134,6 +134,16 @@ pub struct GameView {
     /// The loading going on ([`crate::loading`]): while it is, the frame does not bring the
     /// scene level with the world.
     pub(crate) loader: Option<crate::loading::Loader>,
+    /// Compiles the pipelines beside the frames ([`GameView::compile_beside`]); `None`, and a
+    /// frame compiles what it needs itself.
+    pub(crate) compiler: Option<crate::pipelines::Compiler>,
+    /// Whether a world was drawn since: until then nothing of it is, but whole.
+    pub(crate) world_shown: bool,
+    /// The quality changed since: the next frame of the world waits for all that it can come
+    /// to need at this one.
+    pub(crate) quality_changed: bool,
+    /// The files the renderer had when the pipelines of the world were last asked for.
+    pub(crate) asked_at: Option<u64>,
     /// Where the first loading's bar begins ([`Self::loading_goes_on_from`]).
     pub(crate) bar_so_far: Option<f64>,
     /// The last loading, as it ended: what `view.loading` says after it.
@@ -149,13 +159,15 @@ impl GameView {
     /// The effects of the live frames from now on, and what the player's settings lay over
     /// them.
     pub fn set_live(&mut self, quality: Quality, tuning: LiveTuning) {
+        self.quality_changed = true;
         self.renderer.set_quality(quality);
         self.renderer.set_live_tuning(tuning);
     }
 
     /// A view on `device` with live frames of `quality` and, over the quality's own, the sun's
     /// shadow filter `shadow_filter` (`None`: the quality's), `width` x `height` pixels.
-    /// Compiles the renderer's pipelines, so this takes a moment.
+    /// Nothing is compiled yet: a pipeline is when a frame first needs it, unless the view is
+    /// told to do that beside its frames ([`GameView::compile_beside`]).
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -194,6 +206,10 @@ impl GameView {
             #[cfg(target_arch = "wasm32")]
             kept_plants: None,
             loader: None,
+            compiler: None,
+            world_shown: false,
+            quality_changed: false,
+            asked_at: None,
             bar_so_far: None,
             last_loading: None,
             menu_loads: 0,
@@ -286,6 +302,7 @@ impl GameView {
         let (width, height) = self.renderer.size();
         fields.insert("size".into(), serde_json::json!([width, height]));
         fields.insert("scene".into(), self.totals().to_json());
+        fields.insert("pipelines".into(), self.pipelines_json());
         let passes: Vec<Value> = self
             .renderer
             .frame_pass_calls()
@@ -574,6 +591,10 @@ impl GameView {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Vec<String>, RenderError> {
         let (camera, fresh, scene_ms, clock) = self.prepare(game)?;
+        if self.waits_for_pipelines(game) {
+            self.draw_loading(game, target, encoder)?;
+            return Ok(self.told(fresh, scene_ms, clock));
+        }
         self.eye = Some(camera.camera.position);
         self.renderer
             .draw_view(&camera, game.time_s(), target, encoder)?;
@@ -751,7 +772,7 @@ impl GameView {
         }
         // While the window loads ([`crate::loading`]) the scene stays as it was: the
         // preparation makes its plants in slices, and the frame after it builds.
-        let problems = if self.loader.is_some() {
+        let problems = if self.loader.as_ref().is_some_and(|l| !l.builds()) {
             self.problems.clone()
         } else {
             self.renderer.sync(&world, game.heights())

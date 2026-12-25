@@ -77,6 +77,7 @@ use web_time::Instant;
 pub(crate) mod far_cache;
 mod ground;
 mod move_models;
+pub(crate) mod pipelines;
 pub(crate) mod plant_files;
 pub(crate) mod prepare;
 mod stream_parts;
@@ -3651,6 +3652,9 @@ pub struct WorldRenderer {
     adapted: Option<(f64, f64)>,
     /// Asset files the host handed over, by path inside a pack's `assets/` folder.
     asset_files: BTreeMap<String, Vec<u8>>,
+    /// What the model files handed over can make the scene draw, all of them together
+    /// ([`WorldRenderer::pipelines_ahead`]).
+    file_needs: pipelines::FileNeeds,
     /// The fonts of the interface the host named ([`WorldRenderer::set_fonts`]): the body's
     /// and the titles', by path inside a pack's `assets/` folder.
     fonts: Option<(String, Option<String>)>,
@@ -4246,8 +4250,8 @@ fn check_frame(camera_view: &CameraView, time_s: f64) -> Result<(), RenderError>
 
 impl WorldRenderer {
     /// A renderer on `device`, with the physical sky, the three terrain layers and the unit
-    /// shapes uploaded, and the default environment. Pipelines are compiled here, so this
-    /// takes a moment.
+    /// shapes uploaded, and the default environment. No pipeline is compiled here: each is when
+    /// a frame first uses it, or ahead ([`WorldRenderer::pipelines_ahead`]).
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
         Self::start(device, queue, vc::Quality::LOW)
     }
@@ -4572,6 +4576,7 @@ impl WorldRenderer {
             pose_timings: PoseTimings::default(),
             preparation: None,
             asset_files: BTreeMap::new(),
+            file_needs: pipelines::FileNeeds::default(),
             fonts: None,
             fonts_installed: None,
             fonts_at: 0,
@@ -6898,6 +6903,7 @@ impl WorldRenderer {
         if self.asset_files.get(path) == Some(&bytes) {
             return;
         }
+        self.file_needs.add(pipelines::FileNeeds::of(path, &bytes));
         self.asset_files.insert(path.to_string(), bytes);
         if let Some(bytes) = self.asset_files.get(path) {
             self.far_cache.file(path, bytes);

@@ -208,6 +208,7 @@ pub use plants::GENERATOR_VERSION as PLANT_GENERATOR;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;
+pub use renderer::pipelines::PipelineJob;
 pub use renderer::plant_files::PlantCacheStats;
 pub use renderer::prepare::{PrepareStage, Preparing};
 pub use reticle::{Dot, dot, drawn_radius_px, radius_px};

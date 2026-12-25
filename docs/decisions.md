@@ -8,6 +8,37 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: The first start of a game compiles its shaders under the loading screen
+
+A graphics driver compiles a scene's shaders once and keeps them on disk. The very first start of
+a game was a window with nothing in it for 65 to 85 s, and then one frame of the world that took
+up to 33 s; the first change to high quality was a frame of 45 to 89 s. Warm, all of it is under
+a second, so nobody who develops a game sees it and everybody who is given one does.
+
+- **A pipeline is compiled when it is first used**, no longer when a renderer is made, and the
+  renderer lists those its frames will need (VisionCraft's `Ahead`;
+  `WorldRenderer::pipelines_ahead`). The first picture needs only the interface's own.
+- **The window compiles the list under its loading screen**, on every thread of the machine but
+  one, as a stage with an honest count: compiled of listed. The list is what the world can come to
+  need, not what it first shows (`design/hud.md`, *Loading screens*): a pipeline made in the
+  middle of play is a frame of seconds, which is worse than a longer bar.
+- **Two pipelines of one shader never compile at once**: the driver finds the second in its cache
+  when the first is there, and would do the work twice otherwise.
+- **Nothing that stands in the world is ever left out of the picture.** A soldier, a vehicle or
+  a wall that is there and not drawn is a worse fault than a late frame, so a frame compiles what
+  the list missed; only smoke, rain and other particles wait. `view.stats` counts both.
+- **The blended shader shaded twice** and cost 20 s and 17 s in its two forms; shading once and
+  choosing afterwards halved both.
+- **wgpu's own pipeline cache is not used**: making one is `unsafe`, which this repository
+  forbids, and it would only help where the driver keeps no cache.
+- **Measured** natively on an integrated Intel GPU with eight threads, low quality, an empty
+  shader cache, three starts each of two example games: the first picture after 0.32 to 0.55 s
+  (was 65.7 to 84.5 s) and the world after 13.4 to 16.1 s (was 67.3 to 115.6 s). With the cache
+  there: 0.23 to 0.30 s and 1.0 to 1.2 s (was 0.43 to 0.97 s and 1.2 to 2.1 s). The first change
+  to high quality counts for 17 to 19 s and its longest frame is 0.1 s (was one frame of 45 to
+  89 s). Twelve example games played by their recorded inputs from an empty cache, at low and at
+  high, with a character, a model, smoke, sparks and rain added in play, needed no pipeline late.
+
 ### 2026-12-25: A wood is of a few different trees, as many as the game says
 
 A page that opens Spoilbank spent nearly all its wait on growing trees: `entity.scatter` gave

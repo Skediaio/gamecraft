@@ -234,8 +234,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      {screen?, stage?, done?, total?, fraction?, error?, title?, elapsed_s?}. \
                      `screen` is a loading screen's id (the project's `default` unless given: a \
                      pack's loading/default.json, else the engine's); `stage` one of connect, \
-                     snapshot, start, files, models, ground, plan, plants, scene, done (plants \
-                     unless given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
+                     snapshot, start, files, models, ground, plan, plants, scene, pipelines, done \
+                     (plants unless given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
                      opening a world shows at that stage); `error` a sentence, drawn with the \
                      Back button; `title` the game's name (the world's unless given); \
                      `elapsed_s` picks the tip. Nothing of the world is drawn, and the \
@@ -730,7 +730,10 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              uploaded), triangles_uploaded, instance_lists (an item's instances given whole: \
              bounds made again and shadow caches dropped), instances, triangles (every pass), \
              shadow_draws, calls}. `size` is the frame's `[width, height]`, `scene` the \
-             renderer's counters since it was made, `passes` the last frame's draw calls by \
+             renderer's counters since it was made, `pipelines` the graphics driver's work \
+             ({compiled, listed} of those the world can come to need, and `late` how many a frame \
+             of the game needed before they were compiled, since the window opened, with the \
+             first 16 `late_names`), `passes` the last frame's draw calls by \
              pass group with their draws, and `gpu_ms` the GPU's own time by pass when the \
              device can time it (empty otherwise). With `reset` true the window forgets its \
              frames after answering, so the next view.stats tells of the frames since. Only a \
@@ -746,7 +749,7 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 .default(json!(false)),
             ],
             "{frames, since_reset, fps, frame_ms: {last, avg, max}, stages_ms: {tick, world, sync, \
-             build, frame, pose, encode, wait, present}, work, work_max, size, scene, passes: \
+             build, frame, pose, encode, wait, present}, work, work_max, size, scene, pipelines, passes: \
              [{pass, calls, draws}], gpu_ms: [{pass, ms}]}",
             json!({}),
         ),
@@ -774,7 +777,7 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              opens, a session is joined or the scene is built whole again, the window draws \
              its loading screen and keeps pumping its events, and this says `loading` true \
              with the `stage` (connect, snapshot, start, files, models, ground, plan, \
-             plants, scene), `done` of `total` of the stage, `fraction` of the whole (0 to 1, \
+             plants, scene, pipelines), `done` of `total` of the stage, `fraction` of the whole (0 to 1, \
              never moving back), \
              `elapsed_ms`, `error` (a sentence when it failed; the screen then has a Back \
              button), `cause` (open, start, rebuild or join), `shown` (whether the screen is drawn: a \

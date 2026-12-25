@@ -108,10 +108,11 @@ pub(crate) fn of(device: &wgpu::Device) -> Option<vc::PipelineShare> {
 /// What the renderers of a device compiled and found so far ([`pipeline_share_stats`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PipelineShareStats {
-    /// Sets of pipelines compiled on the device since its first renderer: the scene's, the
+    /// Sets of pipelines made on the device since its first renderer (each compiled when it is
+    /// first used, or ahead: [`crate::WorldRenderer::pipelines_ahead`]): the scene's, the
     /// sampled ones, the skinned and the tangent twins, each counted once.
     pub compiled: u32,
-    /// Sets a renderer asked for and found compiled.
+    /// Sets a renderer asked for and found made.
     pub found: u32,
     /// Sets held now, by renderers or for the next one.
     pub held: usize,
