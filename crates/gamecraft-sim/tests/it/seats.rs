@@ -15,6 +15,7 @@
 )]
 
 use crate::common;
+use gamecraft_math::Portable;
 use gamecraft_sim::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DT, EventKind, Input, Posture, Seated, Sim, VehicleInput,
 };
@@ -460,6 +461,125 @@ fn leaving_a_seat_stands_the_character_on_free_ground_or_says_why() {
     assert!(
         (at[1] - GROUND).abs() < 1e-6,
         "a drop of a metre and a half is taken: {at:?}"
+    );
+}
+
+/// A press of `interact` by `who`, which faces `yaw_deg`: whether the screen offered the
+/// vehicle on the tick before, and whether it sits in one after.
+fn offered_and_seated(sim: &mut Sim, who: EntityId, yaw_deg: f64) -> (bool, bool) {
+    let turned = Input {
+        yaw_deg,
+        ..Input::default()
+    };
+    sim.set_input(who, turned.clone()).unwrap();
+    sim.step(1);
+    let offered = sim.reached_prompt(who).is_some();
+    let interact = true;
+    sim.set_input(who, Input { interact, ..turned }).unwrap();
+    sim.step(1);
+    (offered, sim.seated(who).is_some())
+}
+
+/// The way from `from` to `to` along the ground, degrees counter-clockwise from north.
+fn yaw_to(from: [f64; 3], to: [f64; 3]) -> f64 {
+    (from[0] - to[0]).patan2(from[2] - to[2]).to_degrees()
+}
+
+/// A lorry 8 m long, its cab's seats 3 m ahead of its middle: at the cab's door, looking at
+/// it, the middle is out of reach and out of the way it faces, and the seat is neither.
+#[test]
+fn interact_at_the_cab_of_a_long_truck_gets_in() {
+    let place = |who_at: [f64; 3], full: bool| {
+        let mut world = common::flat_world(GROUND);
+        let truck = seats_car(&mut world, "Truck", CAR_AT);
+        let entity = world.entity_mut(truck).unwrap();
+        for component in &mut entity.components {
+            if let Component::Shape(shape) = component {
+                shape.size = [2.4, 1.2, 8.0];
+            }
+        }
+        let vehicle = entity.vehicle_mut().unwrap();
+        for (index, wheel) in vehicle.wheels.iter_mut().enumerate() {
+            wheel.position[2] = if index < 2 { -2.8 } else { 2.8 };
+        }
+        for seat in &mut vehicle.seats {
+            seat.position[2] = -3.0;
+            seat.exit = [seat.exit[0].signum() * 2.2, 0.0, -3.0];
+        }
+        let others =
+            [[-3.0, GROUND, 97.0], [3.0, GROUND, 97.0]].map(|at| person(&mut world, "other", at));
+        let who = person(&mut world, "driver", who_at);
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(30);
+        if full {
+            for (seat, other) in ["driver", "passenger"].into_iter().zip(others) {
+                sim.set_input(other, Input::default()).unwrap();
+                sim.enter(other, truck, Some(seat)).unwrap();
+            }
+        }
+        (sim, who)
+    };
+    let door = [-2.2, GROUND, 97.0];
+    let (mut sim, who) = place(door, false);
+    assert_eq!(offered_and_seated(&mut sim, who, 270.0), (true, true));
+    // With its back to the cab, and at the tail 7 m from it, there is nothing to get into.
+    let (mut sim, who) = place(door, false);
+    assert_eq!(offered_and_seated(&mut sim, who, 90.0), (false, false));
+    let (mut sim, who) = place([-2.2, GROUND, 103.5], false);
+    assert_eq!(offered_and_seated(&mut sim, who, 270.0), (false, false));
+    // Every seat taken: nothing is offered.
+    let (mut sim, who) = place(door, true);
+    assert_eq!(offered_and_seated(&mut sim, who, 270.0), (false, false));
+}
+
+/// All round a small car, looking at its middle, at its seat and past it: whoever got in by its
+/// middle being reached and faced still does, and the screen offers it exactly when the press
+/// gets in.
+#[test]
+fn a_small_car_is_entered_from_where_it_was_and_the_prompt_says_so() {
+    let (mut by_the_middle, mut entered, mut tried) = (0, 0, 0);
+    for x in [-3.0_f64, -2.2, -1.4, 0.0, 1.4, 2.2, 3.0] {
+        for z in [96.8_f64, 97.5, 98.5, 99.5, 100.5, 101.5, 102.5, 103.2] {
+            // Not inside the car.
+            if x.abs() < 1.35 && (z - 100.0).abs() < 2.45 {
+                continue;
+            }
+            let at = [x, GROUND, z];
+            let middle = yaw_to(at, CAR_AT);
+            let mut seat = DRIVER_SEAT;
+            seat[0] = if x > 0.0 { 0.4 } else { -0.4 };
+            let seat = [CAR_AT[0] + seat[0], GROUND, CAR_AT[2] + seat[2]];
+            for yaw in [
+                middle,
+                middle + 40.0,
+                middle - 40.0,
+                yaw_to(at, seat),
+                middle + 180.0,
+            ] {
+                let mut world = common::flat_world(GROUND);
+                seats_car(&mut world, "Car", CAR_AT);
+                let who = person(&mut world, "driver", at);
+                let mut sim = Sim::new(world).unwrap();
+                sim.step(5);
+                let to = |p: [f64; 3]| (p[0] - x).phypot(p[2] - z);
+                let eye_over_the_roof = 1.62 - (START_Y + CAR[1]);
+                let turned = (yaw - middle).rem_euclid(360.0);
+                let before = to(CAR_AT).phypot(eye_over_the_roof) <= 2.99
+                    && to(seat) <= 2.99
+                    && !(44.9..=315.1).contains(&turned);
+                let (offered, seated) = offered_and_seated(&mut sim, who, yaw);
+                assert_eq!(offered, seated, "at {at:?} facing {yaw}");
+                assert!(seated || !before, "at {at:?} facing {yaw}");
+                tried += 1;
+                by_the_middle += usize::from(before);
+                entered += usize::from(seated);
+            }
+        }
+    }
+    println!("{tried} tried: {by_the_middle} by the middle, {entered} get in");
+    assert!(
+        by_the_middle > 40 && entered < tried,
+        "{by_the_middle}, {entered}"
     );
 }
 

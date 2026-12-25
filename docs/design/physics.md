@@ -1770,7 +1770,12 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   a trigger's `do`, and nothing of them is a crash: every refusal is a sentence naming the seat,
   the distance or the seats that are free. The player's `interact` beside a vehicle with seats
   gets in, and gets out again while seated (since 2026-12-08 the window's `interact` is E, F
-  or the pad's west button: the same key acts on foot, and beside a vehicle it gets in).
+  or the pad's west button: the same key acts on foot, and beside a vehicle it gets in). Since
+  2026-12-25 it reaches as `vehicle.enter` does: the nearest free seat with a door, along the
+  ground, within `enter_reach_m`, and faced when that seat or the vehicle's middle is within 45
+  degrees of where the character looks. Until then both were measured to the middle, so that at
+  the cab of a long truck the key did nothing. The prompt is the same reach
+  (`Sim::reached_prompt`): it shows when the press gets in, and not beside a full vehicle.
 - **Doors and changing seats (2026-12-08).** A seat with `door` false (a gunner's on the roof)
   is not entered from beside the vehicle: the unnamed `vehicle.enter` passes it by, and naming it
   is refused with the free seats that have a door. Inside, a press of `seat_next` or

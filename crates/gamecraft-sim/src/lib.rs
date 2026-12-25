@@ -4118,6 +4118,7 @@ impl Sim {
             who,
             &self.posture_or_default(id),
             &self.watch.interactables,
+            |vehicle, from| self.seat_to_enter(vehicle, from),
         )
     }
 
@@ -7857,6 +7858,7 @@ impl Sim {
                         who,
                         &self.posture_or_default(id),
                         &self.watch.interactables,
+                        |vehicle, from| self.seat_to_enter(vehicle, from),
                     )
                 {
                     // A door is worked by the press: it swings open or closed from the next
