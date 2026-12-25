@@ -51,11 +51,13 @@ mod loading;
 mod map;
 pub mod mcp;
 mod menu;
-pub use menu::{PressBegun, Preview as MenuPreview};
+pub use menu::{PressBegun, Preview as MenuPreview, opens_peers};
 #[cfg(not(target_arch = "wasm32"))]
 mod menu_files;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_check;
+#[cfg(not(target_arch = "wasm32"))]
+mod named_files;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;
 pub mod records;
@@ -83,10 +85,10 @@ pub use docs::{CommandDoc, ParamDoc};
 pub use files::{read_save_json, write_save_json};
 pub use host::{
     Access, BodyState, CameraRequest, CycleState, DEFAULT_MAX_WORLD_BYTES, DownState, Eye, Frame,
-    Host, Indexer, LoadingRequest, MapRequest, NetBackend, PictureShadowFilter, Pictures,
-    PoseAnswer, PoseRequest, ProjectIndex, Remote, RenderRequest, Rendered, SeatState, ShotKind,
-    ShotState, SocketFrame, StreakState, StreamingAsk, hidden_body, streaming_json,
-    streaming_off_json,
+    HandsState, Host, Indexer, LoadingRequest, MapRequest, NetBackend, PictureShadowFilter,
+    Pictures, PoseAnswer, PoseRequest, ProjectIndex, Remote, RenderRequest, Rendered, SeatState,
+    ShotKind, ShotState, SocketFrame, StreakState, StreamingAsk, empty_handed, hidden_body,
+    streaming_json, streaming_off_json,
 };
 pub use lines::{Line, read_line};
 #[cfg(not(target_arch = "wasm32"))]

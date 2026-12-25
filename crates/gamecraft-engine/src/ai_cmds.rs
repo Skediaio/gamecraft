@@ -506,7 +506,9 @@ fn inspect_spec() -> CommandSpec {
          null for the engine's own), the one it runs or would run (`id`; the engine's own \
          when the one it names cannot be run: `refused` says why) and, while playing, its \
          state with the doing, what the last step was fed and what it found odd \
-         (`design/state-machines.md`); `drive` is its order to drive while it has one \
+         (`design/state-machines.md`); `waits_for_cover_since` is there only while it waits its \
+         turn to search for cover: the tick it asked in, when the searches of a tick were used \
+         up; `drive` is its order to drive while it has one \
          (ai.drive). While editing, the running parts are null; a character \
          without a behaviour has `behaviour` null (`design/ai.md`).",
         vec![param("entity", T::Entity, "The character: its id or name.").required()],
@@ -518,7 +520,7 @@ fn inspect_spec() -> CommandSpec {
          squad: {id, name, leader, role, rank} | null, graph: {named, id, own, state: {id, \
          doing, time_s, since_s}, fed: \
          {name: value}, problems, refused} | null, drive: {to, speed_mps, arrived, gave_up, \
-         since_tick, distance_m, vehicle, seat} | null, taken_over}",
+         since_tick, distance_m, vehicle, seat} | null, waits_for_cover_since?, taken_over}",
         json!({"entity": "Scout"}),
     )
     .query()
@@ -624,7 +626,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         }),
         _ => Value::Null,
     };
-    Ok(json!({
+    let mut answer = json!({
         "id": id.0,
         "name": e.name,
         "team": team_of(e),
@@ -641,7 +643,14 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "graph": behaviour.map(|b| graph_json(session, sim, id, b)),
         "drive": sim.map_or(Value::Null, |s| drive_json(s, id)),
         "taken_over": sim.is_some_and(|s| s.is_taken_over(id)),
-    }))
+    });
+    // Said only while it waits, so that the text of every other answer is the one it was.
+    if let Some(since) = ai.and_then(|a| a.cover_waits_since)
+        && let Some(object) = answer.as_object_mut()
+    {
+        object.insert("waits_for_cover_since".into(), json!(since));
+    }
+    Ok(answer)
 }
 
 /// The order that drives `id`, as `ai.inspect` shows it: where to, how fast, how it goes,

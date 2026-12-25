@@ -1466,6 +1466,28 @@ impl Menu {
         } else {
             Vec::new()
         };
+        // The question of a key another action has: the engine's own words.
+        let clash = values.clash.as_ref().zip(values.confirm.as_ref());
+        let clash = clash.map(|(ask, target)| {
+            let known = actions.unwrap_or_default();
+            let own = std::slice::from_ref(&ask.action);
+            let words = |key: &str, of: &[String]| {
+                clash_words(&values.words, key, &ask.name, of, known, usize::MAX)
+            };
+            let name = known.iter().find(|a| a.id == ask.action);
+            let name = name.map_or_else(|| ask.action.clone(), |a| a.label_in(&values.words));
+            ConfirmView {
+                element: target.element.clone(),
+                row: target.row,
+                title: Some(short_name(name, TITLE_NAME_CHARS)),
+                text: words("menu.clash", &ask.with),
+                yes: words("menu.clash_both", &ask.with),
+                only: Some(words("menu.clash_only", own)),
+                no: words("menu.clash_other_key", &ask.with),
+                look: None,
+                clash: Some(ask.clone()),
+            }
+        });
         // The confirm dialog that is open: the words of the item that asked, else the engine's.
         let confirm = values.confirm.as_ref().and_then(|target| {
             let item = Self::items(screen).find(|i| i.id == target.element)?;
@@ -1482,12 +1504,16 @@ impl Menu {
             Some(ConfirmView {
                 element: target.element.clone(),
                 row: target.row,
+                title: None,
                 text: resolve(&asked.text),
                 yes: word(&asked.yes, "menu.confirm_yes"),
                 no: word(&asked.no, "menu.confirm_no"),
                 look: item.look.clone(),
+                only: None,
+                clash: None,
             })
         });
+        let confirm = clash.or(confirm);
         // The tint: the colour the variable's value names, else the one for any other value;
         // a screen whose variable holds a value it names no colour for is not tinted.
         let tint = screen.tint.as_ref().and_then(|tint| {
@@ -1589,6 +1615,7 @@ impl Menu {
                     points: None,
                     lit: None,
                     act: element.act.clone(),
+                    clash: false,
                 }];
             }
             Kind::Text { text } => {
@@ -1603,6 +1630,7 @@ impl Menu {
                     points: None,
                     lit: None,
                     act: None,
+                    clash: false,
                 }];
             }
             Kind::Field {
@@ -1630,6 +1658,7 @@ impl Menu {
                     points: None,
                     lit: None,
                     act: Some(json!({"op": "focus", "field": item.id})),
+                    clash: false,
                 }];
             }
             Kind::Saves {
@@ -1653,6 +1682,7 @@ impl Menu {
                         points: None,
                         lit: None,
                         act: None,
+                        clash: false,
                     }]
                 } else {
                     values
@@ -1745,6 +1775,7 @@ impl Menu {
                     points: None,
                     lit: None,
                     act: element.act.clone(),
+                    clash: false,
                 }];
             }
             Kind::Bindings {
@@ -1754,10 +1785,29 @@ impl Menu {
                 element.kind = ElementKind::Bindings;
                 let waiting = values.rebinding.as_deref();
                 let known = actions.unwrap_or_default();
+                // A key another action has too names that action.
+                let also = |clash: &KeyClash| {
+                    clash_words(
+                        &values.words,
+                        "menu.key_also",
+                        &clash.key,
+                        &clash.with,
+                        known,
+                        MARK_NAME_CHARS,
+                    )
+                };
                 let row_of = |action: &ActionRow| ElementRow {
                     id: action.id.clone(),
                     text: action.label_in(&values.words),
-                    keys: action.shown().to_vec(),
+                    clash: !action.clashes.is_empty(),
+                    keys: action
+                        .shown()
+                        .iter()
+                        .map(|key| {
+                            let clash = action.clashes.iter().find(|c| c.key == *key);
+                            clash.map_or_else(|| key.clone(), also)
+                        })
+                        .collect(),
                     act: Some(if waiting == Some(action.id.as_str()) {
                         json!({"op": "cancel_rebind"})
                     } else {
@@ -1784,6 +1834,9 @@ impl Menu {
                             if of.len() > 1 {
                                 // The keys of several actions: no one of them to change.
                                 row.keys = keys_together(&of);
+                                let shared = of.iter().flat_map(|a| &a.clashes);
+                                row.keys.extend(shared.map(also));
+                                row.clash = of.iter().any(|a| !a.clashes.is_empty());
                                 row.act = None;
                             }
                             Some(row)
@@ -1829,6 +1882,7 @@ impl Menu {
                             color: Some(side.color),
                             points,
                             lit: Some(marks as u32),
+                            clash: false,
                         }
                     })
                     .collect();
@@ -1908,6 +1962,55 @@ fn keys_together(actions: &[&ActionRow]) -> Vec<String> {
     out
 }
 
+/// The most characters of an action's name beside a key it shares ([`clash_words`]): a label
+/// may be a whole sentence, and two of those are more than a row of the list holds at a large
+/// text size. The question of a key gives the whole name.
+const MARK_NAME_CHARS: usize = 44;
+
+/// What the screen of a confirm dialog adds to the id of the screen it lies over.
+const QUESTION: &str = ".confirm";
+
+/// The most characters of an action's name as the title of the question about its key: what a
+/// title of the dialog's width holds at a text size of 150 %.
+const TITLE_NAME_CHARS: usize = 18;
+
+/// `name` whole when it has at most `longest` characters; else its words within them, with an
+/// ellipsis.
+fn short_name(name: String, longest: usize) -> String {
+    let Some((end, _)) = name.char_indices().nth(longest) else {
+        return name;
+    };
+    let start = name.get(..end).unwrap_or(&name);
+    let words = start.rsplit_once(' ').map_or(start, |(words, _)| words);
+    format!("{words}\u{2026}")
+}
+
+/// The engine's words `text` of a key and the actions `ids` that have it, by their labels
+/// among `known`, each at most `longest` characters.
+fn clash_words(
+    words: &BTreeMap<String, String>,
+    text: &str,
+    key: &str,
+    ids: &[String],
+    known: &[ActionRow],
+    longest: usize,
+) -> String {
+    let labels: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            known
+                .iter()
+                .find(|a| a.id == *id)
+                .map_or_else(|| id.clone(), |a| a.label_in(words))
+        })
+        .map(|name| short_name(name, longest))
+        .collect();
+    let template = words.get(text).map_or(text, String::as_str);
+    template
+        .replace("{key}", key)
+        .replace("{actions}", &labels.join(", "))
+}
+
 /// A choice's value as a person reads it, in the language in use.
 fn player_text(setting: PlayerSetting, now: &Value, texts: &dyn Translate) -> String {
     let name = now.as_str().unwrap_or_default();
@@ -1942,6 +2045,7 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
                 points: None,
                 lit: None,
                 act: Some(json!({"op": "hud", "profile": profile.id})),
+                clash: false,
             })
             .collect(),
         Setting::Language => std::iter::once(ElementRow {
@@ -1953,6 +2057,7 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             points: None,
             lit: None,
             act: Some(json!({"op": "language", "lang": Value::Null})),
+            clash: false,
         })
         .chain(settings.languages.iter().map(|tag| ElementRow {
             id: tag.clone(),
@@ -1964,6 +2069,7 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             points: None,
             lit: None,
             act: Some(json!({"op": "language", "lang": tag})),
+            clash: false,
         }))
         .collect(),
         Setting::TextSize => {
@@ -1980,6 +2086,7 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
                     "op": "text_size",
                     "ui_scale": next_choice(&settings.ui_scale_choices, settings.ui_scale),
                 })),
+                clash: false,
             }]
         }
         Setting::Palette => vec![ElementRow {
@@ -1994,6 +2101,7 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
                 "op": "palette",
                 "palette": next_name(&settings.palettes, &settings.palette),
             })),
+            clash: false,
         }],
         Setting::ReduceMotion => vec![ElementRow {
             id: "reduce_motion".into(),
@@ -2011,6 +2119,7 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             points: None,
             lit: None,
             act: Some(json!({"op": "reduce_motion", "on": !settings.reduce_motion})),
+            clash: false,
         }],
         Setting::Player(setting) => {
             let row = settings.player.get(setting.name()).cloned();
@@ -2088,6 +2197,7 @@ fn save_row(
             "command": "sim.load",
             "params": {"slot": save.slot}
         })),
+        clash: false,
     }
 }
 
@@ -4003,6 +4113,8 @@ pub struct Values {
     pub busy: Option<Target>,
     /// The row whose confirm dialog is open, waiting for its yes or no.
     pub confirm: Option<Target>,
+    /// The key that question is about, when it is one another action has.
+    pub clash: Option<ClashAsk>,
     /// The outcome of the last press of a row: a sentence shown under its item.
     pub result: Option<Outcome>,
     /// The last notice (a toast), with its number: what a window shows for a while.
@@ -4080,6 +4192,10 @@ pub struct ConfirmView {
     /// The row that asked.
     pub element: String,
     pub row: usize,
+    /// What is asked about, over the question: the action a key was chosen for. `None`: the
+    /// menu's title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The question.
     pub text: String,
     /// The words of the button that goes on.
@@ -4090,6 +4206,13 @@ pub struct ConfirmView {
     /// dangerous in the menu is so in its dialog. `None`: the style's `primary`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look: Option<String>,
+    /// The words of the button that takes the key off the other actions, on the question of a
+    /// key they have too (2026-12-24): `yes` keeps it with both, `no` waits for another key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only: Option<String>,
+    /// The key and the actions of that question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clash: Option<ClashAsk>,
 }
 
 /// How an element's words are coloured beyond the plain: a result line's.
@@ -4147,6 +4270,33 @@ pub struct ActionRow {
     /// An axis's keys by the side they push to, for a row that shows several actions together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<AxisNames>,
+    /// Its keys another action has too, a press of which acts on both (2026-12-24): what the
+    /// list says beside the key, and what `input.conflicts` lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clashes: Vec<KeyClash>,
+}
+
+/// A key of an action that other actions have too.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyClash {
+    /// The key as a menu shows it (`names`).
+    pub key: String,
+    /// The other actions, by id.
+    pub with: Vec<String>,
+}
+
+/// A key chosen in the controls list that other actions have too: what the menu asks before
+/// it is bound ([`ConfirmView`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ClashAsk {
+    /// The action the key was chosen for, by id.
+    pub action: String,
+    /// The key as `input.bind` takes it (`KeyC`).
+    pub key: String,
+    /// The key as a menu shows it (`C`).
+    pub name: String,
+    /// The other actions, by id.
+    pub with: Vec<String>,
 }
 
 /// The keys of an axis as a menu shows them, by side.
@@ -4280,6 +4430,10 @@ pub struct ElementRow {
     /// How many of the element's marks the row lights (a score).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lit: Option<u32>,
+    /// A key of the row is another action's too, and one press acts on both: its `keys` say
+    /// which.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clash: bool,
 }
 
 /// What the slider of a setting moves between.
@@ -4651,7 +4805,13 @@ impl MenuView {
         out
     }
 
-    /// The confirm dialog as a screen of its own: a card titled by the menu's title, the
+    /// Whether this is a confirm dialog ([`MenuView::confirm_card`]).
+    pub fn is_question(&self) -> bool {
+        self.card && self.screen.ends_with(QUESTION)
+    }
+
+    /// The confirm dialog as a screen of its own: a card titled by what it asks about, else by
+    /// the menu's title, the
     /// question as its line and yes and no as its buttons (`ui.act` with `confirm` and
     /// `yes`), drawn over the menu and hit-tested in its place while it is open.
     pub fn confirm_card(&self) -> Option<MenuView> {
@@ -4667,8 +4827,8 @@ impl MenuView {
             }],
             ..Element::blank()
         };
-        let button = |id: &str, words: &str, yes: bool, look: Option<&str>| {
-            let act = json!({"op": "confirm", "yes": yes});
+        let button = |id: &str, words: &str, act: MenuOp, look: Option<&str>| {
+            let act = act.to_value();
             Element {
                 id: id.into(),
                 kind: ElementKind::Button,
@@ -4688,9 +4848,30 @@ impl MenuView {
         let selected = self
             .selected
             .clone()
-            .filter(|t| t.element == "confirm_yes" || t.element == "confirm_no");
+            .filter(|t| t.element.starts_with("confirm_"));
+        let answer = |yes: bool, take: bool| MenuOp::Confirm {
+            yes,
+            defer: false,
+            take,
+        };
+        let mut foot = vec![button(
+            "confirm_yes",
+            &confirm.yes,
+            answer(true, false),
+            yes_look,
+        )];
+        if let Some(only) = &confirm.only {
+            foot.push(button("confirm_only", only, answer(true, true), None));
+        }
+        foot.push(button(
+            "confirm_no",
+            &confirm.no,
+            answer(false, false),
+            None,
+        ));
         Some(MenuView {
-            screen: format!("{}.confirm", self.screen),
+            screen: format!("{}{QUESTION}", self.screen),
+            title: confirm.title.as_ref().unwrap_or(&self.title).clone(),
             card: true,
             tint: None,
             tabs: Vec::new(),
@@ -4698,10 +4879,7 @@ impl MenuView {
             file_problem: None,
             widths: vec![1.0],
             columns: vec![vec![line]],
-            foot: vec![
-                button("confirm_yes", &confirm.yes, true, yes_look),
-                button("confirm_no", &confirm.no, false, None),
-            ],
+            foot,
             foot_refusal: false,
             refusal: None,
             rebinding: None,
@@ -4958,6 +5136,10 @@ pub enum MenuOp {
         action: String,
         /// The input to bind (`KeyG`, `MouseLeft`), when given.
         key: Option<String>,
+        /// What to do with a key other actions have too, a press of which would act on both:
+        /// `true` takes it off them, `false` keeps it with both, `None` asks
+        /// ([`ConfirmView::clash`]).
+        take: Option<bool>,
     },
     /// Call the rebind off.
     CancelRebind,
@@ -5062,6 +5244,8 @@ pub enum MenuOp {
         yes: bool,
         /// Wait for `settle` before running it.
         defer: bool,
+        /// With `yes`, on the question of a key other actions have too: take it off them.
+        take: bool,
     },
     /// Another tab of the menu (2026-12-23): the one of the screen named, or the next or the
     /// one before, round at the ends. No step of `back`.
@@ -5254,8 +5438,12 @@ impl MenuOp {
             MenuOp::ReduceMotion { on } => {
                 json!({"op": "reduce_motion", "on": on})
             }
-            MenuOp::Rebind { action, key } => {
-                json!({"op": "rebind", "action": action, "key": key})
+            MenuOp::Rebind { action, key, take } => {
+                let mut act = json!({"op": "rebind", "action": action, "key": key});
+                if let (Some(take), Value::Object(map)) = (take, &mut act) {
+                    map.insert("take".into(), json!(take));
+                }
+                act
             }
             MenuOp::CancelRebind => json!({"op": "cancel_rebind"}),
             MenuOp::Scroll { by } => json!({"op": "scroll", "by": by}),
@@ -5325,10 +5513,14 @@ impl MenuOp {
             MenuOp::Hover { element, row } => {
                 json!({"op": "hover", "element": element, "row": row})
             }
-            MenuOp::Confirm { yes, defer } => {
+            MenuOp::Confirm { yes, defer, take } => {
                 let mut act = json!({"op": "confirm", "yes": yes});
-                if *defer && let Value::Object(map) = &mut act {
-                    map.insert("defer".into(), json!(true));
+                if let Value::Object(map) = &mut act {
+                    for (name, on) in [("defer", defer), ("take", take)] {
+                        if *on {
+                            map.insert(name.into(), json!(true));
+                        }
+                    }
                 }
                 act
             }
@@ -5424,6 +5616,10 @@ impl MenuOp {
                 Ok(MenuOp::Rebind {
                     action: text("action")?,
                     key,
+                    take: match map.get("take") {
+                        None | Some(Value::Null) => None,
+                        Some(_) => Some(flag(map, "take")?),
+                    },
                 })
             }
             "cancel_rebind" => Ok(MenuOp::CancelRebind),
@@ -5643,6 +5839,7 @@ impl MenuOp {
                 Ok(MenuOp::Confirm {
                     yes,
                     defer: flag(map, "defer")?,
+                    take: flag(map, "take")?,
                 })
             }
             "settle" => Ok(MenuOp::Settle),
@@ -5749,6 +5946,15 @@ mod tests {
     /// A menu's text shows a record of the player's runs beside the world
     /// (`{"bind": "record.best_s"}`, since 2026-12-07) as it shows a variable; one that is
     /// not there reads null.
+    #[test]
+    fn a_long_name_is_cut_at_a_word_beside_a_key() {
+        let short = |name: &str| short_name(name.to_string(), 12);
+        assert_eq!(short("Crouch"), "Crouch");
+        assert_eq!(short("Twelve chars"), "Twelve chars");
+        assert_eq!(short("Lock the differentials"), "Lock the\u{2026}");
+        assert_eq!(short("Differentiëlen"), "Differentiël\u{2026}");
+    }
+
     #[test]
     fn a_menu_text_shows_a_record() {
         let item = |id: &str, bind: &str| {
@@ -6564,14 +6770,16 @@ mod tests {
             read(json!({"op": "rebind", "action": "fire", "key": "KeyG"})),
             Ok(MenuOp::Rebind {
                 action: "fire".into(),
-                key: Some("KeyG".into())
+                key: Some("KeyG".into()),
+                take: None
             })
         );
         assert_eq!(
             read(json!({"op": "rebind", "action": "fire", "key": null})),
             Ok(MenuOp::Rebind {
                 action: "fire".into(),
-                key: None
+                key: None,
+                take: None
             })
         );
         assert_eq!(
@@ -6715,6 +6923,17 @@ mod tests {
             MenuOp::Confirm {
                 yes: true,
                 defer: true,
+                take: false,
+            },
+            MenuOp::Confirm {
+                yes: true,
+                defer: false,
+                take: true,
+            },
+            MenuOp::Rebind {
+                action: "crouch".into(),
+                key: Some("KeyC".into()),
+                take: Some(false),
             },
             MenuOp::Settle,
             MenuOp::Tab {

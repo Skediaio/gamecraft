@@ -591,6 +591,10 @@ Enough for enemies that patrol and react; navigation proper is M7.
   for its fog, so what a player cannot see in the picture an enemy cannot see either) and with
   the leaves along the line; a moving target is seen farther, and for a while after its shot a
   shooter is seen whatever the leaves (*Cover in vegetation*, below).
+  What it costs (since 2026-12-24): side, range and field of view are asked before any line; the
+  line stops at the first thing in its way, begins with what stopped it the tick before and
+  looks at the ground last (`ray.rs`, `is_blocked`), with the answer of `query.line_of_sight`.
+  `perception::sight_work` counts pairs, lines and entities looked at for the tests.
 - **Hearing**: a shot produces a `heard` event for every character within a range that falls
   with distance, measured to its ear: where its posture puts its eye, and the eyes themselves
   of a character in a seat that says where they are (`physics.md`, *Seats*, since 2026-12-09). In a world with `sound` settings the range is not a number but follows from
@@ -2624,7 +2628,9 @@ picture's (rule 2), and nothing of it is in the world document.
   calibre, the age, `on_body`, `follows`): all a picture needs and nothing of the simulation.
   `view.render` hands them over (`RenderRequest::marks`, no longer the ring's own marks), and
   the CLI and the window draw them through one door, `gamecraft_render::marks::Mark::placed`.
-- **No dust on a body** (`on_body`): a wound is another topic. A scuff raises none, as before;
+- **No dust on a body** (`on_body`): the burst the engine raises shows the hit (`effects.md`).
+  A picture through the eyes of a character leaves out the marks on that character (since
+  2026-12-25): its body is not drawn, and its holes hung before the eye as black dots. A scuff raises none, as before;
   a hole in a rigid body raises its dust as a wall's does.
 - **Pictures say what they drew.** `stats.marks.followed` (`WorldRenderer::followed_drawn`):
   the marks drawn that stay on what they hit and move or turn with it. `holes`, `scuffs` and

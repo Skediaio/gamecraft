@@ -347,3 +347,47 @@ fn getting_out_or_a_seat_that_lets_again_gives_the_weapon_back() {
         "on foot the trigger fires again"
     );
 }
+
+/// A seat taken and left changes who fires what, never who the simulation keeps as armed:
+/// the kept list is a fresh walk's before, in the seat and after it
+/// (`common::armed_as_a_walk`).
+#[test]
+fn a_seat_taken_and_left_leaves_the_armed_a_fresh_walk_s() {
+    use crate::common::armed_as_a_walk;
+    let mut s = car_world(Some(true));
+    for name in ["Driver", "Passenger", "Car"] {
+        s.run(
+            "entity.set_component",
+            &json!({"id": name, "component": {"type": "model", "asset": "models/crate.glb"}}),
+        )
+        .unwrap();
+    }
+    s.run("sim.start", &json!({})).unwrap();
+    step(&mut s, 30);
+    assert_eq!(armed_as_a_walk(&s, "the start"), 2, "the two characters");
+    seated_passenger(&mut s);
+    armed_as_a_walk(&s, "the passenger's seat taken");
+    step(&mut s, 30);
+    armed_as_a_walk(&s, "the passenger seated");
+    s.run(
+        "vehicle.enter",
+        &json!({"entity": "Driver", "vehicle": "Car", "seat": "driver"}),
+    )
+    .unwrap();
+    step(&mut s, 30);
+    armed_as_a_walk(&s, "the driver seated");
+    s.run("vehicle.exit", &json!({"entity": "Passenger"}))
+        .unwrap();
+    armed_as_a_walk(&s, "the passenger's seat left");
+    step(&mut s, 30);
+    s.run("vehicle.exit", &json!({"entity": "Driver"})).unwrap();
+    step(&mut s, 30);
+    assert_eq!(armed_as_a_walk(&s, "both on foot"), 2);
+    // The one in the seat removed, and the car under the other.
+    seated_passenger(&mut s);
+    step(&mut s, 5);
+    s.run("entity.remove", &json!({"id": "Passenger"})).unwrap();
+    assert_eq!(armed_as_a_walk(&s, "the seated one removed"), 1);
+    step(&mut s, 5);
+    armed_as_a_walk(&s, "and five ticks");
+}

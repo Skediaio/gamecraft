@@ -56,6 +56,7 @@ pub mod clock;
 pub mod control;
 pub mod diag;
 pub mod display;
+pub mod files_bar;
 pub mod game;
 pub mod gamepads;
 pub mod heightmap;

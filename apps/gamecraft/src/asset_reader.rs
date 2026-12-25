@@ -176,6 +176,15 @@ impl<J: Clone + Send + 'static, T: Send + 'static> AssetReader<J, T> {
         self.given
     }
 
+    /// How many jobs are done and how many are not, whether their results were given out or
+    /// not: what a loading bar shows. A batch is given out whole, so what was given stands
+    /// still while its files come in one by one.
+    pub fn progress(&self) -> (u64, u64) {
+        let asked = self.ends.back().copied().unwrap_or(self.given);
+        let left = u64::try_from(self.pending.len()).unwrap_or(u64::MAX);
+        (asked.saturating_sub(left), left)
+    }
+
     /// How many jobs the asking thread did itself: zero while the threads work.
     pub fn done_here(&self) -> u64 {
         self.done_here

@@ -25,17 +25,24 @@ const MAX_DEPTH: usize = 32;
 const CACHES: [[&str; 2]; 2] = [["terrain", "cache"], ["far-levels", "cache"]];
 
 /// The files every pack may have besides its manifest, prefabs, worlds and assets: the
-/// ammunition catalog, the controls and the layout of the inventory screen
-/// (`docs/design/projects.md`).
-const PACK_FILES: [&str; 3] = ["ammo.json", "controls.json", "ui/inventory.json"];
+/// ammunition catalog, the kinds of road marking, the effect presets, the controls and the
+/// layout of the inventory screen (`docs/design/projects.md`).
+const PACK_FILES: [&str; 5] = [
+    "ammo.json",
+    "markings.json",
+    "effects.json",
+    "controls.json",
+    "ui/inventory.json",
+];
 
 /// The folders of a pack that hold its JSON files by name: the language files
 /// (`lang/<bcp47>.json`, `docs/design/locale.md`), the menus (`menus/<id>.json`,
-/// `docs/design/ui.md`) and the state machine graphs (`graphs/<id>.json`,
-/// `docs/design/state-machines.md`). Until 2026-12-05 an export left them home, so a bundled
+/// `docs/design/ui.md`), the state machine graphs (`graphs/<id>.json`,
+/// `docs/design/state-machines.md`) and the loading screens (`loading/<id>.json`,
+/// `docs/design/hud.md`). Until 2026-12-05 an export left them home, so a bundled
 /// game opened on the engine's start menu with the keys of its words for text (the Courier
 /// example).
-const PACK_DIRS: [&str; 3] = ["lang", "menus", "graphs"];
+const PACK_DIRS: [&str; 4] = ["lang", "menus", "graphs", "loading"];
 
 /// The folder a dependency is looked up in: `path` relative to the folder of the pack that
 /// names it, else `packs/<id>` in the project; in both without `.` and `..`
@@ -303,7 +310,7 @@ pub fn named_files(manifest: &Value, shown: &str) -> Result<BTreeSet<String>, St
 /// Whether the file at `path` (relative to a pack, `/` between its parts) is copied for the
 /// world `world` (`None`: the pack's worlds are not this world's, as for a dependency that
 /// brings none of it... still its world folders are never copied then): the manifest, the
-/// prefab files, the menus, languages and graphs (`menus/<id>.json`, `lang/<tag>.json`,
+/// prefab files, the menus, languages, graphs and loading screens (`menus/<id>.json`, `lang/<tag>.json`,
 /// `graphs/<id>.json`, found by their folders as `project.open` finds them), the files under
 /// `assets/` (the licence records with them), the pack's own small files, the files its
 /// manifest names, and the world's folder without its derived caches. Everything else stays
@@ -564,6 +571,10 @@ mod tests {
             "lang/nl-BE.json",
             "menus/start.json",
             "graphs/look.json",
+            "ammo.json",
+            "markings.json",
+            "effects.json",
+            "loading/default.json",
         ] {
             assert!(wanted(world, &named, path), "{path} is not copied");
         }

@@ -5,6 +5,7 @@ use crate::cells::Cell;
 use crate::fields::parse_world;
 use crate::fonts::Fonts;
 use crate::hud::Profile;
+use crate::inventory_ui::{LAYOUT_FILE, Layout};
 use crate::layer::Layer;
 use crate::manifest::Manifest;
 use crate::paths::{FileKind, classify};
@@ -111,6 +112,8 @@ pub(crate) struct Pack {
     pub hud_texts: Vec<String>,
     /// The layout of the inventory screen (`ui/inventory.json`), when the pack has one.
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
+    /// The text of that file, as it was read.
+    pub inventory_text: Option<String>,
     /// The pack's language files (`lang/<bcp47>.json`, `docs/design/locale.md`), parsed: a
     /// language tag to its texts. Empty when the pack has none.
     pub locale: BTreeMap<String, crate::locale::Table>,
@@ -136,6 +139,57 @@ impl Pack {
     pub(crate) fn file(&self, path: &str) -> String {
         format!("{}/{path}", self.location)
     }
+}
+
+/// The pack's rounds (`ammo.json`), none without the file.
+pub(crate) fn rounds_of(source: &PackSource) -> Result<AmmoCatalog, ProjectError> {
+    match source.files.get(AMMO_FILE) {
+        Some(text) => AmmoCatalog::parse(text, &format!("{}/{AMMO_FILE}", source.location)),
+        None => Ok(AmmoCatalog::default()),
+    }
+}
+
+/// The pack's kinds of road marking (`markings.json`), none without the file.
+pub(crate) fn markings_of(source: &PackSource) -> Result<MarkingCatalog, ProjectError> {
+    match source.files.get(MARKINGS_FILE) {
+        Some(text) => MarkingCatalog::parse(text, &format!("{}/{MARKINGS_FILE}", source.location)),
+        None => Ok(MarkingCatalog::default()),
+    }
+}
+
+/// The pack's layout of the inventory screen (`ui/inventory.json`), when it has one.
+pub(crate) fn inventory_of(
+    source: &PackSource,
+) -> Result<Option<std::sync::Arc<Layout>>, ProjectError> {
+    let Some(text) = source.files.get(LAYOUT_FILE) else {
+        return Ok(None);
+    };
+    let layout = Layout::parse(text, &format!("{}/{LAYOUT_FILE}", source.location))?;
+    Ok(Some(std::sync::Arc::new(layout)))
+}
+
+/// The pack's state machines (`graphs/<id>.json`) by id, with the removals.
+pub(crate) fn graphs_of(
+    source: &PackSource,
+) -> Result<BTreeMap<String, crate::graphs::GraphEntry>, ProjectError> {
+    let mut out = BTreeMap::new();
+    let folder = format!("{}/", crate::graphs::GRAPHS_DIR);
+    for (path, text) in source.files.iter().filter(|(p, _)| p.starts_with(&folder)) {
+        let FileKind::Graph(id) = classify(path, &source.location)? else {
+            continue;
+        };
+        let file = format!("{}/{path}", source.location);
+        if out.len() >= crate::graphs::MAX_GRAPHS {
+            let most = crate::graphs::MAX_GRAPHS;
+            return Err(ProjectError::in_file(
+                &file,
+                format!("a pack gives at most {most} state machines"),
+            ));
+        }
+        let entry = crate::graphs::graph_entry(text, &file, &id)?;
+        out.insert(id, entry);
+    }
+    Ok(out)
 }
 
 /// The HUD profiles the manifest of a pack names (`hud.profiles`), parsed, in its order, each
@@ -263,16 +317,8 @@ pub(crate) fn parse_pack(
         prefabs: BTreeMap::new(),
         worlds: BTreeMap::new(),
         assets,
-        ammo: match source.files.get(AMMO_FILE) {
-            Some(text) => AmmoCatalog::parse(text, &format!("{}/{AMMO_FILE}", source.location))?,
-            None => AmmoCatalog::default(),
-        },
-        markings: match source.files.get(MARKINGS_FILE) {
-            Some(text) => {
-                MarkingCatalog::parse(text, &format!("{}/{MARKINGS_FILE}", source.location))?
-            }
-            None => MarkingCatalog::default(),
-        },
+        ammo: rounds_of(source)?,
+        markings: markings_of(source)?,
         presets: match source.files.get(EFFECTS_FILE) {
             Some(text) => {
                 EffectCatalog::parse(text, &format!("{}/{EFFECTS_FILE}", source.location))?
@@ -281,26 +327,15 @@ pub(crate) fn parse_pack(
         },
         hud: Vec::new(),
         hud_texts: Vec::new(),
-        inventory_ui: None,
+        inventory_ui: inventory_of(source)?,
+        inventory_text: source.files.get(LAYOUT_FILE).cloned(),
         locale: crate::locale::pack_tables(&source.files, &source.location)?,
-        graphs: BTreeMap::new(),
+        graphs: graphs_of(source)?,
         menus,
         menu_texts,
-        loading: source
-            .files
-            .iter()
-            .filter(|(path, _)| path.starts_with(&format!("{}/", crate::loading::LOADING_DIR)))
-            .filter(|(path, _)| path.ends_with(".json"))
-            .map(|(path, text)| (path.clone(), text.clone()))
-            .collect(),
+        loading: crate::bundle::loading_files(source),
         fonts,
     };
-    if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {
-        let file = pack.file(crate::inventory_ui::LAYOUT_FILE);
-        pack.inventory_ui = Some(std::sync::Arc::new(crate::inventory_ui::Layout::parse(
-            text, &file,
-        )?));
-    }
     for (profile, text) in hud_profiles(&pack.manifest, source)? {
         pack.hud.push(profile);
         pack.hud_texts.push(text);
@@ -314,20 +349,8 @@ pub(crate) fn parse_pack(
             FileKind::Manifest | FileKind::Other => {}
             // Read by `menus_of`, which refuses nothing.
             FileKind::Menu(_) => {}
-            FileKind::Graph(id) => {
-                if pack.graphs.len() >= crate::graphs::MAX_GRAPHS && !pack.graphs.contains_key(&id)
-                {
-                    return Err(ProjectError::in_file(
-                        &file,
-                        format!(
-                            "a pack gives at most {} state machines",
-                            crate::graphs::MAX_GRAPHS
-                        ),
-                    ));
-                }
-                let entry = crate::graphs::graph_entry(text, &file, &id)?;
-                pack.graphs.insert(id, entry);
-            }
+            // Read by `graphs_of`.
+            FileKind::Graph(_) => {}
             FileKind::Prefab(id) => {
                 let entry = prefab_entry(text, &file, &id)?;
                 if pack.prefabs.len() >= gamecraft_world::limits::MAX_PREFABS {

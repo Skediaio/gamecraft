@@ -444,7 +444,6 @@ impl GpuPictures {
                 })
                 .collect(),
             own_tracers: Vec::new(),
-            impacts: Vec::new(),
             marks: request
                 .marks
                 .iter()

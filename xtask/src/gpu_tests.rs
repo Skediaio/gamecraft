@@ -210,6 +210,9 @@ const GPU: &[Gpu] = &[
     // Two pictures of 320x180 and five whole builds of six trees, a shed and two boxes: 127 s
     // measured on a software adapter with two tests at a time (2026-12-22).
     gpu("gamecraft-render", "plant_cache", 127),
+    // Four renderers on two devices, no picture: three sets of pipelines compiled
+    // (2026-12-25, an estimate).
+    gpu("gamecraft-render", "pipeline_share_devices", 60),
     // Eight pictures of 320x180 and nine first builds of twelve plants of four recipes and a
     // shed, each on a renderer of its own: 951 s measured on a software adapter that other
     // work loaded heavily, with the far-level and plant tests beside it (2026-12-22).
@@ -226,6 +229,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "body_models", 600),
     // A measurement: its one test is ignored.
     gpu("gamecraft-render", "moving_models_bench", 0),
+    // An estimate until its first gate reports: three renderers made for stills, crowds of 1,
+    // 20 and 60 soldiers followed for 35 frames without a picture, and seven pictures of
+    // 640x360 of four soldiers.
+    gpu("gamecraft-render", "char_move", 400),
     // Two machines of Spoilbank on flat earth, 25 live frames of 320x180: moving, asleep and
     // woken (2026-12-22).
     gpu("gamecraft-render", "body_rest", 1046),
@@ -282,8 +289,12 @@ const GPU: &[Gpu] = &[
     // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
     // no picture (2026-12-22, an estimate).
     gpu("gamecraft", "loading_window", 90),
+    // The start of a game a slice at a time, two pictures of 640x360 of its loading screen
+    // (2026-12-24, an estimate).
+    gpu("gamecraft", "start_window", 120),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "sbframe_bench", 0),
+    gpu("gamecraft", "frameasks_bench", 0),
     // Three pictures of 960x540 of the game master's badges (near, far, and the same frame
     // without them) in one test, each drawn twice with 125 frames of the world between: 48 to
     // 90 s on the build server's software adapter. An estimate at that; its first gate in CI
@@ -430,12 +441,15 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "hearthward_pages"),
     ("gamecraft", "kindle_isle_peers"),
     ("gamecraft", "kindle_late"),
+    ("gamecraft", "late_model"),
     ("gamecraft", "held"),
     ("gamecraft", "held_view"),
     ("gamecraft", "net"),
     ("gamecraft", "obstruct"),
     ("gamecraft", "peer_warning"),
+    ("gamecraft", "play_again"),
     ("gamecraft", "relay_page"),
+    ("gamecraft", "start_order"),
     ("gamecraft", "stderr_pipe"),
     ("gamecraft-cli", "bake"),
     ("gamecraft-cli", "bake_terrain"),

@@ -236,8 +236,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      {screen?, stage?, done?, total?, fraction?, error?, title?, elapsed_s?}. \
                      `screen` is a loading screen's id (the project's `default` unless given: a \
                      pack's loading/default.json, else the engine's); `stage` one of connect, \
-                     snapshot, files, models, ground, plan, plants, scene, done (plants unless \
-                     given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
+                     snapshot, start, files, models, ground, plan, plants, scene, done (plants \
+                     unless given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
                      opening a world shows at that stage); `error` a sentence, drawn with the \
                      Back button; `title` the game's name (the world's unless given); \
                      `elapsed_s` picks the tip. Nothing of the world is drawn, and the \
@@ -775,10 +775,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "What the window is loading (docs/design/hud.md, Loading screens): while a world \
              opens, a session is joined or the scene is built whole again, the window draws \
              its loading screen and keeps pumping its events, and this says `loading` true \
-             with the `stage` (connect, snapshot, files, plan, plants, scene), `done` of \
-             `total` of the stage, `fraction` of the whole (0 to 1, never moving back), \
+             with the `stage` (connect, snapshot, start, files, models, ground, plan, \
+             plants, scene), `done` of `total` of the stage, `fraction` of the whole (0 to 1, \
+             never moving back), \
              `elapsed_ms`, `error` (a sentence when it failed; the screen then has a Back \
-             button), `cause` (open, rebuild or join), `shown` (whether the screen is drawn: a \
+             button), `cause` (open, start, rebuild or join), `shown` (whether the screen is drawn: a \
              rebuild keeps the old picture its first 250 ms), `slices` and `longest_slice_ms` \
              (the frames' work while it loaded), `screen` (the loading screen's id) and \
              `problems` (loading screen files that could not be read: the engine's is shown). \
@@ -2379,23 +2380,7 @@ impl Host {
     fn live_hands(&self) -> std::collections::BTreeMap<EntityId, crate::host::HandsState> {
         self.session
             .live()
-            .map(|sim| {
-                sim.carried_weapons()
-                    .map(|(id, carried)| {
-                        // Hands that are on the vehicle hold no weapon: every slot is stowed.
-                        if sim.seat_place(id).is_some_and(|place| place.holds()) {
-                            return (id, crate::host::HandsState::EMPTY);
-                        }
-                        (
-                            id,
-                            crate::host::HandsState {
-                                active: carried.active,
-                                switching: carried.switching.map(|s| (s.from, s.to, s.progress())),
-                            },
-                        )
-                    })
-                    .collect()
-            })
+            .map(crate::host::HandsState::all)
             .unwrap_or_default()
     }
 
@@ -2993,7 +2978,7 @@ impl Host {
             tracers,
             // Placed where what each mark stays on stands at the simulation's tick
             // (`Session::placed_marks`): a picture draws them as they are handed over.
-            marks: self.session.placed_marks(),
+            marks: self.session.placed_marks_without(hidden),
             // What the launchers did in the steps: the clips, the kicks and the flashes, as the
             // window hands them over from each step's answer.
             shots: self.live_shots(),
@@ -3001,7 +2986,7 @@ impl Host {
             // document's standing emitters warm at the clock of the picture, where the picture
             // shows what carries them.
             effects: match self.session.live() {
-                Some(_) => self.session.effect_runs(),
+                Some(_) => self.session.effect_runs_without(hidden),
                 None => gamecraft_engine::effects::document_effects(
                     &self.session.picture_world(),
                     time_s,
@@ -3589,6 +3574,7 @@ impl Host {
         self.pack = None;
         self.menu_files = None;
         self.clear_pack_controls();
+        self.set_catalogs(gamecraft_project::PackCatalogs::default(), Vec::new());
         self.session.set_ambience(Vec::new());
         self.session.set_locale_tables(&[]);
         self.session
@@ -3662,6 +3648,8 @@ impl Host {
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
         let mut watched = None;
+        let mut catalogs = gamecraft_project::PackCatalogs::default();
+        let mut effects = Vec::new();
         let (pack_json, assets, pack_dir, sounds, locale, hud, menus, loading) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
@@ -3678,7 +3666,7 @@ impl Host {
                     ids: packs,
                     controls,
                     warnings,
-                    ammo,
+                    catalogs: given,
                     sounds,
                     presets,
                     locale,
@@ -3697,8 +3685,8 @@ impl Host {
                     .collect();
                 languages.sort_unstable();
                 languages.dedup();
-                world.set_ammo_catalog(ammo);
-                world.set_effect_presets(presets);
+                given.give(&presets, &mut world);
+                (catalogs, effects) = (given, presets);
                 world.set_model_bounds(crate::assets::bounds(&catalog));
                 crate::assets::give_colliders(&mut world, &catalog);
                 world.set_model_sockets(crate::assets::sockets(&catalog));
@@ -3777,6 +3765,7 @@ impl Host {
             "pack": pack_json,
             "heightmap": heightmap,
         });
+        self.set_catalogs(catalogs, effects);
         self.session.replace_document(world);
         self.path = Some(path);
         self.project = None;

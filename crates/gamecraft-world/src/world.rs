@@ -1620,7 +1620,9 @@ impl World {
     }
 
     /// All entities, in id order. Every call counts as one walk of the world
-    /// ([`crate::entity_walks`]).
+    /// ([`crate::entity_walks`]), told by the place that called
+    /// ([`crate::entity_walk_places`]).
+    #[track_caller]
     pub fn entities(&self) -> impl Iterator<Item = &Entity> {
         self.entities.values()
     }
@@ -2509,6 +2511,7 @@ impl World {
     /// No match is [`WorldError::NotFound`], listing entities whose names contain the
     /// reference (or the first entities); several name matches are [`WorldError::Ambiguous`],
     /// listing them. At most 10 candidates are listed, as `id "name"`.
+    #[track_caller]
     pub fn find(&self, reference: &str) -> Result<EntityId, WorldError> {
         let wanted = reference.trim();
         if let Ok(n) = wanted.parse::<u64>()

@@ -519,7 +519,8 @@ fn a_hit_raises_what_its_material_says_or_its_hardness_does() {
     assert!(near(rotations[0], [0.0, 0.0, 1.0]), "{:?}", rotations[0]);
     assert!(near(rotations[1], [0.0, 0.0, -1.0]), "{:?}", rotations[1]);
 
-    // A hit on a character raises nothing.
+    // A hit on a character raises its own small burst (until 2026-12-25 the engine raised none
+    // and the window drew a glowing ball of its own there).
     run(
         &mut s,
         "entity.set",
@@ -536,8 +537,8 @@ fn a_hit_raises_what_its_material_says_or_its_hardness_does() {
             .any(|e| e["event"] == "hit" && e["zone"].is_string()),
         "the character was hit: {answer}"
     );
-    // (The bursts of the walls lived out by now; what remains is nothing new.)
-    assert!(impacts_of(&mut s).is_empty(), "no burst for a body");
+    // (The bursts of the walls lived out by now, and so did this short one.)
+    assert!(impacts_of(&mut s).is_empty(), "it lives half a second");
     // A hit on the ground: dust of the default, with the ground facing up.
     run(
         &mut s,
@@ -557,6 +558,75 @@ fn a_hit_raises_what_its_material_says_or_its_hardness_does() {
     assert_eq!(count(&after[0]), 36);
     let runs = s.effect_runs();
     assert!(near(runs[0].origins[0].rotation, [0.0, 1.0, 0.0]));
+}
+
+/// What a round raises on a character: one small dark burst where it went in, of the `dust`
+/// preset as the world has it; what the material the character is made of says over that,
+/// `none` included; sparks on a hard plate it wears. On a zone of a vehicle it raises what
+/// it raises on anything that is nobody's body.
+#[test]
+fn a_hit_on_a_body_raises_one_small_dark_burst_and_its_material_says_otherwise() {
+    let struck = |more: Vec<Value>, dust: Option<Effect>| -> Vec<Value> {
+        let mut w = range();
+        w.materials
+            .insert("quiet".into(), material(Some(Effect::new("none")), false));
+        if let Some(over) = dust {
+            w.set_effect_presets(vec![preset_of("dust", "my-pack", "dust", over)]);
+        }
+        let mut s = Session::new(w);
+        let gun = fire(&mut s);
+        let mut components = vec![
+            json!({"type": "character"}),
+            json!({"type": "health", "max": 1000000, "current": 1000000}),
+        ];
+        components.extend(more);
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": "Man", "position": [0, 0, -20], "components": components}),
+        );
+        run(&mut s, "sim.start", json!({}));
+        run(&mut s, "sim.fire", json!({"entity": gun}));
+        run(&mut s, "sim.step", json!({"ticks": 6}));
+        runs_of(&mut s)
+            .into_iter()
+            .filter(|r| r["source"] == "impact")
+            .collect()
+    };
+    let zones = json!({"type": "hit_zones"});
+    for (more, what) in [(vec![], "no zones"), (vec![zones.clone()], "zones")] {
+        let bursts = struck(more, None);
+        assert_eq!(bursts.len(), 1, "{what}: one round, one burst: {bursts:?}");
+        let e = &bursts[0]["emitter"];
+        assert!(
+            e["emission"]["params"]["count"].as_u64().unwrap() <= 16,
+            "{e}"
+        );
+        assert!(e["size_m"][1].as_f64().unwrap() <= 0.25, "small: {e}");
+        for key in e["color"].as_array().unwrap() {
+            assert!((0..3).all(|k| key[k].as_f64().unwrap() < 0.2), "dark: {e}");
+        }
+        // At the skin of the body, on the side of the gun.
+        assert!(
+            (bursts[0]["at"][2].as_f64().unwrap() + 19.7).abs() < 0.2,
+            "{bursts:?}"
+        );
+    }
+    // The character's own material.
+    let made_of = |m: &str| json!({"type": "material", "material": m});
+    assert!(struck(vec![made_of("quiet")], None).is_empty());
+    assert!(struck(vec![zones, made_of("quiet")], None).is_empty());
+    let bursts = struck(vec![made_of("tinder")], None);
+    assert_eq!(bursts[0]["emitter"]["emission"]["params"]["count"], 60);
+    // A pack's `dust` is what it is made of.
+    let bursts = struck(
+        vec![],
+        Some(Effect {
+            gravity: Some(-0.25),
+            ..Effect::default()
+        }),
+    );
+    assert_eq!(bursts[0]["emitter"]["gravity"], -0.25);
 }
 
 #[test]
@@ -1409,5 +1479,118 @@ fn a_glancing_round_raises_a_short_burst_at_the_glancing_point_along_its_new_way
     assert_eq!(
         glancing[0]["emitter"]["emission"]["params"]["count"], 20,
         "60 of the material's, a third"
+    );
+}
+
+/// The standing emitters that let particles out are those of the entities that have an
+/// `effect` now, whatever a command did to the running world: the session keeps their list
+/// level from what changed, and the list is the one a walk over the world gives. Checked
+/// after every command and a tick, by the runs and by the count of walks (none).
+#[test]
+fn the_standing_emitters_follow_every_change_of_the_running_world_without_a_walk() {
+    let mut w = range();
+    for i in 0..40 {
+        w.add_entity(gamecraft_world::EntityDraft {
+            name: format!("Post {i}"),
+            position: [f64::from(i), 0.0, 9.0],
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+    }
+    let mut s = Session::new(w);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 2}));
+    // The entities whose standing run lets particles out, against the entities with an
+    // effect in the running world, by a walk of the test's own.
+    let check = |s: &mut Session, what: &str| {
+        let mut emitting: Vec<u64> = runs_of(s)
+            .iter()
+            .filter(|r| r["source"] == "standing" && r["emitting"] == true)
+            .map(|r| r["entity"].as_u64().unwrap())
+            .collect();
+        emitting.sort_unstable();
+        let world = s.current_world();
+        let walked: Vec<u64> = world
+            .entities()
+            .filter(|e| {
+                e.effect()
+                    .is_some_and(|effect| matches!(world.resolve_effect(effect), Ok(Some(_))))
+            })
+            .map(|e| e.id.0)
+            .collect();
+        assert_eq!(emitting, walked, "after {what}");
+    };
+    // By id: a name is looked up by a walk of its own, which is not what this counts.
+    let post = s.current_world().find("Post 7").unwrap().0;
+    // The walks of the session and the simulation: the world's own looks for what refers to
+    // an entity that moves or goes are another matter (`tick_walks`).
+    let mut walks = std::collections::BTreeMap::new();
+    let mut step = |s: &mut Session, command: &str, params: Value| {
+        let before = gamecraft_world::entity_walk_places();
+        let answer = run(s, command, params.clone());
+        run(s, "sim.step", json!({"ticks": 1}));
+        walks.extend(
+            gamecraft_world::entity_walk_places_since(&before)
+                .into_iter()
+                .filter(|(place, _)| !place.starts_with("crates/gamecraft-world/src/world.rs")),
+        );
+        check(s, &format!("{command} {params}"));
+        answer
+    };
+    let smoke = json!([{"type": "effect", "preset": "smoke"}]);
+    let fire = step(
+        &mut s,
+        "entity.add",
+        json!({"name": "Fire", "position": [1, 0, 2], "components": smoke}),
+    );
+    let fire2 = step(
+        &mut s,
+        "entity.add",
+        json!({"name": "Fire2", "position": [3, 0, 2], "components": smoke}),
+    );
+    // One that has none, one that gets one, one whose effect changes, one that moves.
+    step(
+        &mut s,
+        "entity.add",
+        json!({"name": "Stone", "position": [4, 0, 2]}),
+    );
+    step(
+        &mut s,
+        "entity.set_component",
+        json!({"id": post, "component": {"type": "effect", "preset": "dust", "per_s": 4.0}}),
+    );
+    step(
+        &mut s,
+        "entity.set_component",
+        json!({"id": fire2["id"], "component": {"type": "effect", "preset": "smoke", "per_s": 3.0}}),
+    );
+    step(
+        &mut s,
+        "entity.set",
+        json!({"id": fire["id"], "position": [5.0, 0.0, 2.0]}),
+    );
+    step(&mut s, "var.set", json!({"name": "lit", "value": 2}));
+    // One loses its effect, one goes, every run is forgotten.
+    step(
+        &mut s,
+        "entity.remove_component",
+        json!({"id": fire2["id"], "type": "effect"}),
+    );
+    step(&mut s, "entity.remove", json!({"id": fire["id"]}));
+    step(&mut s, "effect.clear", json!({}));
+    step(
+        &mut s,
+        "entity.add",
+        json!({"name": "Fire3", "position": [6, 0, 2], "components": smoke}),
+    );
+    assert!(
+        walks.is_empty(),
+        "the commands and the ticks after them walked: {walks:#?}"
+    );
+    assert!(
+        runs_of(&mut s)
+            .iter()
+            .any(|r| r["source"] == "standing" && r["emitting"] == true),
+        "something still stands and smokes"
     );
 }

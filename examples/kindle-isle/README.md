@@ -242,8 +242,8 @@ committed in the same tick:
   the objective `match` done or failed, the fanfare or the low tone, and a message.
 - `judge-5-rematch`: after `phase` 3 has stood ten seconds (`result_ticks`), or as soon as
   a player asks for the next round (the pack's `rematch` action in a record: the result's
-  **Rematch** button presses it for the window's player, and so does Enter or the pad's east
-  button), the braziers go dark again (their lights, flames and embers off), the players are put back where they began,
+  **Rematch** button presses it for the window's player, and so does Enter or a press of
+  the pad's right stick), the braziers go dark again (their lights, flames and embers off), the players are put back where they began,
   the scores and the lit flags are cleared, `round` counts up, the objective is opened again,
   and `phase` 1 starts the next round.
 
@@ -264,8 +264,8 @@ pressed: `net.open` gets them as `relay` and `name`, `net.join` as `url` and `na
 peer's at the relay (`net.state` of every peer shows it); the characters stay Liese and Senne. The result does not pause: the
 next round starts by itself, or at once on **Rematch** (`press`, `design/ui.md`: the pack's
 `rematch` action in the player's record, which a session of peers carries as every record
-does, so two windows make the next round alike; `controls.json` binds it to Enter and to the
-pad's east button). **Menu** is the engine's `restart`, the document again; in a session of
+does, so two windows make the next round alike; `controls.json` binds it to Enter and to a
+press of the pad's right stick; the east button is the map's). **Menu** is the engine's `restart`, the document again; in a session of
 peers the window keeps the network's simulation (it says so, and `net.leave` gives it back). The HUD profile binds the variables
 with `var.time_left`, `var.time_text`, `var.score_w`, `var.score_e` and the six `var.lit_*`
 (icons by value), what is held with `held.body`, the charge with `throw.charge` and the arc

@@ -5,7 +5,7 @@
 use super::Game;
 use crate::input::InputRecord;
 use gamecraft_automation::Host;
-use gamecraft_engine::controls::Input;
+use gamecraft_engine::controls::{Input, Seen};
 use gamecraft_math::DVec3;
 use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::{Camera, Tracer};
@@ -41,6 +41,8 @@ impl Game {
     pub(super) fn gm_fired(&mut self) {}
 
     /// Nothing.
+    pub(super) fn gm_happened(&mut self, _seen: Seen) {}
+
     pub(super) fn gm_input(&mut self, _input: Input, _pressed: bool) {}
 
     /// Nothing.
@@ -97,6 +99,9 @@ impl Game {
 
     /// Nothing of the mode's: the map screen has the cursor while it is open.
     pub fn cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        if self.beginning() {
+            return;
+        }
         self.inventory_cursor(x, y, width, height);
         self.menu_cursor(x, y, width, height);
         self.map_cursor(x, y, width, height);
@@ -105,6 +110,9 @@ impl Game {
     /// Nothing of the mode's: a marker's text typed on the map is the map's, and a text
     /// field of the menu's the menu's.
     pub fn text(&mut self, text: &str) {
+        if self.beginning() {
+            return;
+        }
         if !self.menu_text(text) {
             self.map_text(text);
         }
@@ -185,6 +193,12 @@ impl Game {
     /// Nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gm_tile_failed(&mut self, _shot: &gamecraft_engine::PrefabShot) {}
+
+    /// No tile, so no pixels of one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_pixels(&self, _path: &str) -> Option<gamecraft_render::model::Rgba> {
+        None
+    }
 
     /// None.
     pub fn gm_tiles_drawn(&self) -> usize {

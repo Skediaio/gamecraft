@@ -20,7 +20,10 @@
     #gc-card small { display: block; margin-top: 10px; color: #8d99a8; word-break: break-word; font-family: ui-monospace, monospace; font-size: 12px; }
     #gc-card code { background: rgba(255,255,255,.1); padding: 1px 5px; border-radius: 4px; }
     #gc-keys { position: absolute; left: 12px; bottom: 10px; color: rgba(255,255,255,.75); font-size: 12px; text-shadow: 0 1px 2px #000; pointer-events: none; }
+    #gc-keys[hidden] { display: none; }
     #gc-hud { position: absolute; left: 12px; top: 10px; margin: 0; max-width: min(680px, 70vw); padding: 8px 12px; background: rgba(12, 17, 25, .72); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; color: #e8edf3; font: 13px/1.45 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none; z-index: 5; }
+    #gc-files { margin: 4px 0 8px; color: #b9c3d0; font-variant-numeric: tabular-nums; }
+    #gc-bar { display: block; width: 280px; max-width: 100%; height: 6px; accent-color: #ffb84a; }
     #gc-hud[hidden] { display: none; }
     #gc-note { position: absolute; right: 12px; bottom: 34px; margin: 0; max-width: min(520px, 60vw); padding: 8px 12px; background: rgba(12, 17, 25, .8); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; color: #e8edf3; font: 13px/1.45 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none; z-index: 5; transition: opacity 1s; }
     #gc-note[hidden] { display: none; }
@@ -62,8 +65,17 @@
       console.error(`${title}: ${detail}`);
     };
     window.gcHide = () => { status.hidden = true; document.getElementById('gamecraft_canvas').focus(); };
+    // Called by the wasm (src/web.rs): how many of the files of the game are in, in words, and the bar (0 to 1). Nothing once another card is there.
+    window.gcFiles = (text, fraction) => {
+      const words = document.getElementById('gc-files'), bar = document.getElementById('gc-bar');
+      if (!words || !bar) return;
+      words.textContent = text; bar.value = Number(fraction);
+      words.hidden = bar.hidden = false;
+    };
     // Called by the wasm (src/web.rs): the game master's panel in the corner of the page, a line each; empty hides it.
     window.gcHud = text => { const hud = document.getElementById('gc-hud'); hud.hidden = !text; hud.textContent = text; };
+    // Called by the wasm (src/web.rs): the line of keys at the foot of the page is shown ("on"), or gives way to a menu or a loading screen (empty).
+    window.gcKeys = on => { document.getElementById('gc-keys').hidden = !on; };
     // Called by the wasm (src/web.rs): what the game is in the network session (`?net=`), as JSON text.
     window.gcNet = text => { window.__gcNet = text; };
     // Called by the wasm (src/web.rs): what the network session said (a session of peers joined with `?relay=`), plain text; it fades out after twenty seconds.
@@ -96,7 +108,7 @@
         device.lost.then(info => { if (info.reason !== 'destroyed') window.gcFail(T.lostTitle, T.lostHelp + ' ' + (info.message || '')); });
         return device;
       };
-      card.innerHTML = `<h1>${esc(T.starting)}</h1>`;
+      card.innerHTML = `<h1>${esc(T.starting)}</h1><p id="gc-files" hidden></p><progress id="gc-bar" max="1" value="0" aria-labelledby="gc-files" hidden></progress>`;
       return true;
     })();
     window.__gcReady.catch(() => {});

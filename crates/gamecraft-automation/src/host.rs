@@ -1096,6 +1096,33 @@ impl HandsState {
         active: usize::MAX,
         switching: None,
     };
+
+    /// What the characters of the running world have in their hands, for a picture and for the
+    /// window alike: the slot of everyone who carries `weapons`, and [`Self::EMPTY`] for
+    /// everyone whose seat keeps the hands empty ([`empty_handed`]), however it carries its
+    /// weapon.
+    pub fn all(sim: &gamecraft_sim::Sim) -> std::collections::BTreeMap<EntityId, HandsState> {
+        let carried = sim.carried_weapons().map(|(id, carried)| {
+            let switching = carried.switching.map(|s| (s.from, s.to, s.progress()));
+            let active = carried.active;
+            (id, HandsState { active, switching })
+        });
+        let empty = sim
+            .bodies()
+            .map(|(id, _)| id)
+            .filter(|&id| empty_handed(sim, id))
+            .map(|id| (id, HandsState::EMPTY));
+        carried.chain(empty).collect()
+    }
+}
+
+/// Whether the character `id` sits with no weapon in its hands: a hand of it is on the vehicle
+/// (the seat's `hands`), or the seat keeps the weapon it carries of its own quiet (`weapons:
+/// false`). The weapon is where it is stowed, or not drawn where it has no such place; the
+/// simulation keeps it as it was.
+pub fn empty_handed(sim: &gamecraft_sim::Sim, id: EntityId) -> bool {
+    sim.seat_place(id).is_some_and(|place| place.holds())
+        || (!sim.may_use_own_weapon(id) && sim.weapon_down(id).is_some())
 }
 
 /// `view.render`'s `follow.map` (`docs/design/map.md`): a picture of the map screen over a
@@ -1620,6 +1647,8 @@ pub struct Host {
     /// either.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sounds: Option<gamecraft_project::SoundCatalog>,
+    /// The catalogs of the packs that are open, layered ([`Host::set_catalogs`]).
+    pub(crate) catalogs: gamecraft_project::PackCatalogs,
     /// The model assets whose files the renderer was given since the assets were set.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) provided: std::collections::BTreeSet<String>,
@@ -1708,6 +1737,7 @@ impl Host {
             assets: std::collections::BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             sounds: None,
+            catalogs: gamecraft_project::PackCatalogs::default(),
             #[cfg(not(target_arch = "wasm32"))]
             provided: std::collections::BTreeSet::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1890,6 +1920,29 @@ impl Host {
         }
         #[cfg(target_arch = "wasm32")]
         None
+    }
+
+    /// Keeps the catalogs of the packs that are open and hands the session those that are its
+    /// own, with their effect presets: the same for a project, a world file's pack and a
+    /// bundled game's page. The document is handed its part before it is the session's
+    /// ([`gamecraft_project::PackCatalogs::give`]).
+    pub fn set_catalogs(
+        &mut self,
+        catalogs: gamecraft_project::PackCatalogs,
+        presets: Vec<gamecraft_world::EffectPreset>,
+    ) {
+        self.session.set_graphs(catalogs.graphs.clone());
+        self.session.set_marking_catalog(catalogs.markings.clone());
+        self.session.set_effect_presets(presets);
+        self.session
+            .set_inventory_layout(catalogs.inventory.clone());
+        self.catalogs = catalogs;
+    }
+
+    /// The map sheets the open packs declare, by name (`docs/design/map.md`): those of the
+    /// open project, or of the pack the open world file found.
+    pub fn maps(&self) -> &std::collections::BTreeMap<String, gamecraft_project::MapSheet> {
+        &self.catalogs.maps
     }
 
     /// The same host, drawing pictures with `pictures`.

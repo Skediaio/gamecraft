@@ -23,7 +23,7 @@ use crate::pad::PadConfig;
 use crate::view::GameView;
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_automation::Rendered;
-use gamecraft_engine::controls::Input;
+use gamecraft_engine::controls::{Input, Seen};
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{Quality, ShadowFilter};
@@ -185,6 +185,8 @@ impl Gpu {
         .await?;
         // A GPU error is told, never a crash (wgpu's default handler panics).
         device.on_uncaptured_error(Arc::new(|e| tell(&format!("GPU error: {e}"))));
+        // The view and the picture renderer share their pipelines on this device.
+        gamecraft_render::adopt_device(&device);
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -235,6 +237,7 @@ impl Gpu {
         let joining = game.joining();
         let files = game.assets_progress();
         let step = self.view.load_step(game, joining, files);
+        game.hold_ticks(self.view.starting());
         let wait_clock = Instant::now();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -854,7 +857,7 @@ impl App {
         // Opened on the first frame: the browser reports pads only once the page is running.
         let pads = self.pads.get_or_insert_with(Pads::new);
         game.set_pad_config(self.pad_config);
-        game.pad(&pads.poll(), frame_s);
+        game.pad_steps(&pads.poll(), frame_s);
         let tick_clock = Instant::now();
         let stepped =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| game.frame(frame_s)));
@@ -897,6 +900,10 @@ impl App {
         // its picture yet: its title bar and its console carry the mode).
         #[cfg(target_arch = "wasm32")]
         crate::web::hud(&game.hud_text());
+        #[cfg(target_arch = "wasm32")]
+        crate::web::keys(
+            game.keys_line_shows() && self.screen.gpu().is_none_or(|gpu| !gpu.view.loading()),
+        );
         if let Some(window) = &self.window {
             confine_cursor(
                 window,
@@ -1032,6 +1039,20 @@ impl App {
         }
     }
 
+    /// Tells the game when the event being handled happened, since the last frame's start.
+    /// winit gives an event no time: the page's own event has one, and natively what came
+    /// during a frame is handed over at its end, so it happened between that frame's start
+    /// and now.
+    fn date_event(&mut self) {
+        let Some(game) = &mut self.game else { return };
+        let elapsed_ms = self.last_frame.map_or(0.0, ms_since);
+        #[cfg(target_arch = "wasm32")]
+        let age_ms = crate::web::event_age_ms();
+        #[cfg(not(target_arch = "wasm32"))]
+        let age_ms = None;
+        game.happened(Seen::handed_over(elapsed_ms, age_ms));
+    }
+
     /// The window's attributes on this platform.
     fn attributes() -> winit::window::WindowAttributes {
         let attributes = Window::default_attributes().with_title("GameCraft");
@@ -1091,6 +1112,14 @@ impl ApplicationHandler for App {
                 let started = async {
                     crate::web::wait_for_webgpu().await?;
                     let (mut world, game_name) = crate::web::load_world().await?;
+                    let named = crate::web::begin_files(&world);
+                    // The bundled game's catalogs before the files its world names: a round,
+                    // a kind of road marking and an effect are named by id.
+                    let catalogs = crate::web::load_bundle_catalogs().await;
+                    if let Some(catalogs) = &catalogs {
+                        catalogs.give(&mut world);
+                        crate::web::expect_named(&world, named);
+                    }
                     let (mut files, late) = crate::web::load_assets(&mut world).await;
                     // The bundled game's fonts, beside its models (`design/ui.md`, *Fonts*).
                     files.extend(crate::web::load_bundle_fonts().await);
@@ -1125,6 +1154,8 @@ impl ApplicationHandler for App {
                         menu: crate::web::query("play").is_none()
                             && crate::web::query("net").is_none()
                             && crate::web::query("relay").is_none(),
+                        slices: crate::web::query("net").is_none()
+                            && crate::web::query("relay").is_none(),
                         ..crate::game::Start::default()
                     };
                     let mut game = match game_name {
@@ -1132,6 +1163,13 @@ impl ApplicationHandler for App {
                         None => Game::open(world, &start)?,
                     };
                     game.set_bundle_fonts(crate::web::bundle_fonts());
+                    if let Some(catalogs) = catalogs {
+                        // The images first: the loading screen is the first picture.
+                        let images = catalogs.read.images();
+                        crate::files_bar::expect(images.len());
+                        game.provide_assets(crate::web::load_images(images).await);
+                        game.set_bundle_catalogs(catalogs);
+                    }
                     // The bundled game's languages, beside its world file (`design/locale.md`,
                     // *A bundle*): one layer over the engine's own, before the first frame, so
                     // the HUD and the messages by key speak them.
@@ -1144,9 +1182,12 @@ impl ApplicationHandler for App {
                     if let Some((hud, menus)) = crate::web::load_bundle_interface().await {
                         // Their images first, so that the start menu is drawn with its own.
                         let images = hud.images().into_iter().chain(menus.images().into_keys());
+                        let images: Vec<String> = images.collect();
+                        crate::files_bar::expect(images.len());
                         game.provide_assets(crate::web::load_images(images).await);
                         game.set_bundle_interface(hud, menus);
                     }
+                    crate::files_bar::over();
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.
@@ -1329,6 +1370,15 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::ModifiersChanged(_)
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        ) {
+            self.date_event();
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.screen.resized(size.width, size.height),

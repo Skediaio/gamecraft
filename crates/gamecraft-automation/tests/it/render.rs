@@ -1152,6 +1152,116 @@ fn a_picture_is_handed_the_marks_on_a_body_where_the_body_is_now() {
     }
 }
 
+/// A picture through the eyes of a character shows neither the holes in its own body nor the
+/// burst a hit on it raises: both would hang before the eye. Seen from elsewhere they are there.
+#[test]
+fn a_picture_through_the_eyes_of_one_who_is_struck_shows_no_hole_and_no_burst_of_it() {
+    use gamecraft_world::{Terrain, TerrainSource, World};
+    let mut world = World::new("Range", 12);
+    world.terrain = Some(Terrain {
+        size_m: 512.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let (mut h, seen) =
+        host_with_pictures(Host::new(world, gamecraft_automation::Access::default()));
+    for (name, z, more) in [
+        (
+            "Gun",
+            0,
+            json!({"type": "launcher", "muzzle_velocity_mps": 900, "dispersion_mrad": 0}),
+        ),
+        (
+            "Target",
+            -20,
+            json!({"type": "health", "max": 1000000, "current": 1000000}),
+        ),
+    ] {
+        ok(
+            &mut h,
+            "entity.add",
+            json!({"name": name, "position": [0, 0, z], "components": [{"type": "character"}, more]}),
+        );
+    }
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.fire", json!({"entity": "Gun"}));
+    ok(&mut h, "sim.step", json!({"ticks": 6}));
+    let shown = |h: &mut Host, view: &str| {
+        let follow = json!({"follow": {"entity": "Target", "view": view}});
+        ok(h, "view.render", follow);
+        let last = seen.borrow();
+        let request = &last.last().unwrap().request;
+        (request.marks.len(), request.effects.len())
+    };
+    assert_eq!(shown(&mut h, "third_person"), (1, 1));
+    assert_eq!(shown(&mut h, "first_person"), (0, 0));
+}
+
+/// A picture of one who sits where the seat keeps its own weapon quiet has no weapon in the
+/// hands, however it carries it; in a seat that lets it use its weapon, and out again, it has.
+#[test]
+fn a_picture_of_a_seat_without_weapons_has_empty_hands() {
+    let slots = json!({"type": "weapons", "slots": [{"name": "rifle", "launcher": {}}]});
+    for weapon in [slots, json!({"type": "launcher"})] {
+        let (mut h, seen) = host_with_pictures(host());
+        ok(
+            &mut h,
+            "entity.add",
+            json!({"name": "Car", "at": [0, 0], "offset_m": 0.65, "components": [
+                {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+                {"type": "body"},
+                {"type": "vehicle", "engine_force_n": 4000, "seats": [
+                    {"id": "quiet", "role": "driver", "position": [-0.4, 0.1, 0],
+                     "exit": [-1.6, 0, 0], "weapons": false},
+                    {"id": "free", "role": "passenger", "position": [0.4, 0.1, 0],
+                     "exit": [1.6, 0, 0]}],
+                 "wheels": [
+                    {"position": [-0.8, 0, -1.3]}, {"position": [0.8, 0, -1.3]},
+                    {"position": [-0.8, 0, 1.3], "drive": true},
+                    {"position": [0.8, 0, 1.3], "drive": true}]}]}),
+        );
+        let added = ok(
+            &mut h,
+            "entity.add",
+            json!({"name": "Man", "at": [-1.6, 0], "components": [{"type": "character"}, weapon]}),
+        );
+        let id = EntityId(added["id"].as_u64().unwrap());
+        ok(&mut h, "sim.start", json!({}));
+        for (seat, empty) in [("quiet", true), ("free", false)] {
+            let enter = json!({"entity": "Man", "vehicle": "Car", "seat": seat});
+            ok(&mut h, "vehicle.enter", enter);
+            ok(&mut h, "sim.step", json!({"ticks": 2}));
+            ok(&mut h, "view.render", json!({}));
+            let hands = seen
+                .borrow()
+                .last()
+                .unwrap()
+                .request
+                .hands
+                .get(&id)
+                .copied();
+            let is = hands.is_some_and(|hands| hands.active == usize::MAX);
+            assert_eq!(is, empty, "{seat}: {hands:?}");
+            ok(&mut h, "vehicle.exit", json!({"entity": "Man"}));
+            ok(&mut h, "sim.step", json!({"ticks": 2}));
+            ok(&mut h, "view.render", json!({}));
+            let hands = seen
+                .borrow()
+                .last()
+                .unwrap()
+                .request
+                .hands
+                .get(&id)
+                .copied();
+            assert!(
+                hands.is_none_or(|hands| hands.active == 0),
+                "out: {hands:?}"
+            );
+        }
+    }
+}
+
 /// The window and a picture take the same shots from one list, each once: what the window is
 /// handed (`gamecraft_engine::Session::take_shots`) is what `view.render` is handed, shot for
 /// shot, read by the same function. A shot `sim.fire` fired in the tick the world stands on

@@ -182,7 +182,20 @@ impl End {
 
 #[test]
 fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joiner() {
-    let world = walkers();
+    // The walkers wear a model: each is one the simulation keeps as armed (`Sim::armed`),
+    // which every peer's simulation must list as a walk over its world does, the late
+    // joiner's and those that rolled back too.
+    let mut world = walkers();
+    let ids: Vec<EntityId> = world.entities().map(|e| e.id).collect();
+    for id in ids {
+        world
+            .entity_mut(id)
+            .unwrap()
+            .set_component(Component::Model(gamecraft_world::Model::of(
+                "models/body.glb",
+            )));
+    }
+    world.validate().unwrap();
     let mut relay = Relay::bind("127.0.0.1:0", 3, &world).unwrap();
     relay.faults(Profile {
         latency_ticks: 2,
@@ -298,6 +311,16 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
     );
     for (who, end) in [("a", &a), ("b", &b), ("c", &c)] {
         assert_eq!(end.tick(), end_ticks(), "{who}");
+        let sim = end.session.live().unwrap();
+        let walked: Vec<EntityId> = sim
+            .world()
+            .entities()
+            .filter(|e| e.model().is_some() && e.character().is_some())
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(walked.len(), 3, "{who}");
+        assert_eq!(sim.armed(), walked.as_slice(), "{who}: the armed");
+        assert_eq!(sim.out_nodes(), sim.out_nodes_by_a_walk(), "{who}");
         let state = end.state();
         assert_eq!(state["mode"], "relay", "{who}: {state}");
         assert_eq!(state["phase"], "running", "{who}: {state}");

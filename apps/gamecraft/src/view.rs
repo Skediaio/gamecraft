@@ -193,11 +193,11 @@ impl GameView {
         }
     }
 
-    /// How many times the scene's pipelines were compiled since the view was made
-    /// (`WorldRenderer::pipeline_builds`): 1 for a view that kept its quality's shaders. A
+    /// How many families of scene pipelines the view holds
+    /// (`WorldRenderer::pipeline_families`): 1 for a view that kept its quality's shaders. A
     /// count for tests and measurements.
-    pub fn pipeline_builds(&self) -> u32 {
-        self.renderer.pipeline_builds()
+    pub fn pipeline_families(&self) -> usize {
+        self.renderer.pipeline_families()
     }
 
     /// The renderer, for what a frame of loading asks of it ([`crate::loading`]).
@@ -636,25 +636,14 @@ impl GameView {
         self.renderer.set_followed_character(game.camera_target());
         self.renderer
             .set_hands(game.session().live().map_or_else(Default::default, |sim| {
-                sim.carried_weapons()
-                    .map(|(id, carried)| {
-                        // Hands that are on the vehicle hold no weapon: every slot is stowed.
-                        if sim.seat_place(id).is_some_and(|place| place.holds()) {
-                            return (id, gamecraft_render::held::Hands::EMPTY);
-                        }
-                        (
-                            id,
-                            gamecraft_render::held::Hands {
-                                active: carried.active,
-                                switching: carried.switching.map(|s| {
-                                    gamecraft_render::held::Switch {
-                                        from: s.from,
-                                        to: s.to,
-                                        progress: s.progress(),
-                                    }
-                                }),
-                            },
-                        )
+                gamecraft_automation::HandsState::all(sim)
+                    .into_iter()
+                    .map(|(id, hands)| {
+                        let switching = hands.switching.map(|(from, to, progress)| {
+                            gamecraft_render::held::Switch { from, to, progress }
+                        });
+                        let active = hands.active;
+                        (id, gamecraft_render::held::Hands { active, switching })
                     })
                     .collect()
             }));
@@ -943,7 +932,12 @@ impl GameView {
         }
         let rest_ms = ms_since(clock);
         self.timings = (scene_ms, rest_ms);
-        self.profile.stages().frame = rest_ms;
+        // The stages are parts of the frame, one after the other. The rest ran on while the
+        // scene was posed and its commands recorded, which are stages of their own; and what
+        // the frame handed the renderer before the sync belongs with the world as shown.
+        let stages = self.profile.stages();
+        stages.frame = (rest_ms - stages.pose - stages.encode).max(0.0);
+        stages.world += (scene_ms - stages.sync).max(0.0);
         fresh
     }
 

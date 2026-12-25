@@ -206,6 +206,25 @@ command names (`entity.add {layer}`), or to the world's default layer.
 - `project.save` writes only what changed, each change to the file it belongs to, in the
   owning pack; changes to things that came from a dependency go into the project's own pack as
   overrides (so editing a game you depend on produces a mod, never edits the game).
+- **Named only in play** (2026-12-24). An export with its assets also carries the files that a
+  prefab, an item's icon, a menu, the parameters of a trigger's command or a text in a script
+  names, although no entity shows them at the start. A script can also make a name up
+  (``models/rocks/${n}.glb``), which no export can know: `project.export` says so in its
+  `warnings`, naming the script. The pack then lists what it may be in its `pack.json`, files or
+  whole folders (at most 256, a folder ends in `/`), and the warning goes:
+
+  ```json
+  "named_in_play": ["assets/models/rocks/", "assets/models/wreck.glb"]
+  ```
+
+  A name in the list that no pack has is a warning as well. What was measured of the models
+  that only play names (bounds, collision parts and meshes, sockets, holds, nodes, clips) goes
+  beside the world file as `measured.bin` (the answer's `measured`; binary, every number to the
+  bit). A page fetches such a model's file when the game names it, and collides with it from
+  the first tick it is there, as a native host does: they play in one session on one hash. The
+  models the world and its prefabs name are not in it: the page measures those before it
+  starts. A model that only a made-up name leads to, and that no pack lists, has no collision
+  on a page.
 - Files are pretty-printed with a stable order, one entity per line in layer files, so diffs show
   exactly what changed.
 - `project.export {path}` writes the resolved world as one `.gamecraft` file (M0's format), which
@@ -238,7 +257,16 @@ command names (`entity.add {layer}`), or to the world's default layer.
   (2026-12-16, `design/hud.md`, *A bundle*): `hud/<id>.json` and `menus/<id>.json`, layered by
   id, and the manifest beside the file names the profiles and the default, so it is written
   when the packs give a profile even if they name no sound; the answer's `interface` is
-  `{manifest, profiles, default, menus, written}` or null when the packs give neither. Opened as a world file
+  `{manifest, profiles, default, menus, written}` or null when the packs give neither.
+  What else the packs give goes beside the file as well (2026-12-24), layered, each at the path
+  a pack has it: the map sheets (in the manifest, a vector sheet's file at its path),
+  `ammo.json`, `markings.json`, `effects.json`, `controls.json`, `ui/inventory.json`,
+  `graphs/<id>.json` and `loading/<id>.json`, with the images they name in `assets/`; the
+  answer's `catalogs` is `{manifest, files, written}` or null when the packs give none of them.
+  So the file beside its manifest is the project's packs as the one pack `export`, and
+  `file.open` reads it with the reader of any pack. Models and other files that nothing in the
+  world names yet, but that the game names while it is played, are written too: *Named only in
+  play*, below. An export is the same bytes every time. Opened as a world file
   (`file.open`: the window, `run`, `render`, `play`) and by the window's page in the browser,
   the file takes its ground from them through the reader of a project (`read_tiles`), so an
   exported world has the same ground everywhere. A heightmap whose
@@ -310,7 +338,8 @@ What the files are, where it differs from the method above or adds to it:
   digits, `-_.`); `{"id", "removed": true}` removes the prefab of an earlier pack.
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",
   "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?, "icon"?,
-  "fonts"?}` (`sounds`: the samples a
+  "fonts"?, "named_in_play"?}` (`named_in_play`: the files a script names in a way no export can
+  read, *Named only in play* above, 2026-12-24; `sounds`: the samples a
   pack gives: one sample per blast band, crack miss distance, step and impact, its sound
   events as layers and its ambience layers, `design/sound.md`, *The samples a pack gives*,
   *Layers* and *Ambience*, 2026-11-30;

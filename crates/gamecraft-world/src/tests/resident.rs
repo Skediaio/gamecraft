@@ -208,3 +208,28 @@ fn a_view_of_a_world_with_nothing_left_out_is_the_world() {
     assert_eq!(touched, Some(vec![id(0)]));
     assert_eq!(view, w);
 }
+
+/// Every walk is told by the place that asked for it: two walks from one line count there,
+/// a walk from another line beside them, and nothing else is named in between.
+#[test]
+fn a_walk_is_told_by_the_place_that_asked_for_it() {
+    let w = world(10);
+    let before = crate::entity_walk_places();
+    for _ in 0..2 {
+        assert_eq!(w.entities().count(), 10);
+    }
+    assert_eq!(w.entities().count(), 10);
+    let since = crate::entity_walk_places_since(&before);
+    let here: Vec<(&str, u64)> = since
+        .iter()
+        .map(|(place, count)| (place.as_str(), *count))
+        .collect();
+    assert_eq!(here.len(), 2, "{since:?}");
+    assert!(
+        here.iter().all(|(place, _)| place.contains("resident.rs:")),
+        "{since:?}"
+    );
+    assert_eq!(here.iter().map(|(_, count)| *count).sum::<u64>(), 3);
+    assert!(here.iter().any(|(_, count)| *count == 2), "{since:?}");
+    assert!(crate::entity_walk_places_since(&crate::entity_walk_places()).is_empty());
+}

@@ -206,8 +206,13 @@ fn a_refused_command_of_the_start_menu_leaves_nothing_playing() {
 #[test]
 fn a_restart_goes_straight_into_play_when_the_start_menu_opens_by_no_condition() {
     let mut game = choosing();
+    assert!(
+        !game.keys_line_shows(),
+        "the keys' line is under the menu's foot"
+    );
     press(&mut game, "play");
     frames(&mut game, 10);
+    assert!(game.keys_line_shows());
     game.restart();
     frames(&mut game, 10);
     assert!(game.session().is_playing() && !game.menu_open());
@@ -274,4 +279,69 @@ fn a_restart_with_commands_goes_straight_into_play_and_a_plain_one_to_the_start_
     assert_eq!(menu(&game).as_deref(), Some("start"));
     let refusal = game.menu_state()["refusal"].to_string();
     assert!(refusal.contains("Nobody"), "{refusal}");
+}
+
+/// `ui.act` over the window's control channel: what it answered under `result`.
+fn told(game: &mut Game, params: Value) -> Value {
+    let line = json!({"id": 1, "method": "engine.execute",
+        "params": {"command": "ui.act", "params": params}});
+    let reply = game.control(&line.to_string()).unwrap();
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn an_agent_on_the_control_channel_plays_the_game_a_person_plays() {
+    let state = |game: &Game| {
+        let sim = game.session().live().unwrap();
+        (sim.tick(), sim.state_hash().to_string())
+    };
+    let mut person = example("spoilbank");
+    press(&mut person, "play");
+    let phase = json!({"op": "command", "command": "var.set",
+                       "params": {"name": "phase", "value": 1}});
+    for act in [json!({"op": "activate", "element": "play"}), phase] {
+        let mut agent = example("spoilbank");
+        agent.set_frame(Box::new(gamecraft::control::LatestFrame::new()));
+        let document = agent.session().document().clone();
+        let answer = told(&mut agent, act);
+        assert_eq!(answer["sent"][0]["command"], json!("sim.start"), "{answer}");
+        assert_eq!(answer["sent"][1]["command"], json!("var.set"), "{answer}");
+        assert!(agent.session().is_playing() && !agent.menu_open());
+        assert!(*agent.session().document() == document);
+        assert_eq!(state(&agent), state(&person));
+        frames(&mut agent, 10);
+        assert_eq!(var(&agent, "begun"), 1.0, "the rule `start` did not run");
+        assert_ne!(seated(&mut agent, "Player"), Value::Null);
+    }
+}
+
+#[test]
+fn the_control_channel_leaves_nothing_playing_after_a_refusal_and_resume_plays() {
+    let mut game = choosing();
+    game.set_frame(Box::new(gamecraft::control::LatestFrame::new()));
+    let document = game.session().document().clone();
+    let answer = told(&mut game, json!({"op": "activate", "element": "broken"}));
+    assert_eq!(answer["sent"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["sent"][0]["ok"], json!(false), "{answer}");
+    assert_eq!(answer["result"]["ok"], json!(false), "{answer}");
+    assert!(game.at_start_menu());
+    assert!(*game.session().document() == document);
+    // A choice on a menu behind it, then Play.
+    told(&mut game, json!({"op": "activate", "element": "levels"}));
+    told(&mut game, json!({"op": "activate", "element": "hard"}));
+    told(&mut game, json!({"op": "back"}));
+    told(&mut game, json!({"op": "activate", "element": "play"}));
+    frames(&mut game, 10);
+    assert!(game.session().is_playing() && !game.menu_open());
+    assert_eq!(var(&game, "level"), 3.0);
+    assert!(*game.session().document() == document);
+    // And from nothing playing, Play alone.
+    let mut game = choosing();
+    game.set_frame(Box::new(gamecraft::control::LatestFrame::new()));
+    let answer = told(&mut game, json!({"op": "resume"}));
+    assert_eq!(answer["sent"][0]["command"], json!("sim.start"), "{answer}");
+    frames(&mut game, 10);
+    assert!(game.session().live().unwrap().tick() > 0);
 }

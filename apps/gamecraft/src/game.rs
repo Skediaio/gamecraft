@@ -19,17 +19,16 @@ use crate::audio::{Audio, Bank, Hearing, Listener, OwnShot, Shooter, Zones};
 use crate::clock::FixedStep;
 use crate::input::{Action, Controls, InputRecord, Key};
 use crate::notices::Notices;
-use crate::pad::{PadConfig, PadMapper, PadState};
+use crate::pad::{PadConfig, PadMapper, PadState, PadStep};
 use crate::pose::{Pose, Poses};
 use crate::rig::{self, ViewMode};
 use gamecraft_automation::{Access, Host, ShotKind, ShotState, rpc};
 use gamecraft_engine::Session;
-use gamecraft_engine::controls::{Input, Layer, install_driving};
+use gamecraft_engine::controls::{Input, Layer, Seen, install_driving};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_project::menu::MenuCommand;
 use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
 use gamecraft_render::WorldRenderer;
-use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, fov_zoomed_deg,
@@ -39,8 +38,7 @@ use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
-    Camera, CameraView, Cycle, Effects, Impact, Launch, OwnTracer, Quality, Shot, Tracer,
-    TracerLook,
+    Camera, CameraView, Cycle, Effects, Launch, OwnTracer, Quality, Shot, Tracer, TracerLook,
 };
 use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
@@ -76,9 +74,11 @@ mod menu;
 mod net;
 // The window's saves by slot: the quick save (F5, F9) and a menu's.
 mod quick_save;
+mod starting;
 // The pictures of the game master's catalog: asked for by the game, drawn by the view (a
 // native window's: a page draws no still).
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "game-master"), allow(dead_code))] // no catalog, no pictures of it
 mod tiles;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
@@ -301,6 +301,10 @@ pub struct Start {
     /// Whether the window opens on the start menu, the simulation waiting for Play
     /// (`game/menu.rs`). Default true; `--play` and [`Game::new`] start at once.
     pub menu: bool,
+    /// Whether the simulation starts in slices, a few milliseconds of it at each frame, while
+    /// a loading screen shows (`game/starting.rs`): what a window asks. Default false: it has
+    /// started when Play, a restart or the constructor returns.
+    pub slices: bool,
 }
 
 impl Default for Start {
@@ -313,12 +317,17 @@ impl Default for Start {
             volume: None,
             muted: false,
             menu: true,
+            slices: false,
         }
     }
 }
 
 /// Most characters a refused `--follow` names.
 const MAX_LISTED_CHARACTERS: usize = 10;
+
+/// How long the window keeps what a hit struck, seconds: the sound of an impact reaches the ear
+/// up to this much later than the hit.
+const HIT_KEPT_S: f64 = 1.0;
 /// The player's own volumes of the mixer, in the config folder's `gamecraft` folder
 /// (beside `controls.json`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -451,7 +460,7 @@ pub(crate) fn ground_under(
         gamecraft_sim::STEP_HEIGHT_M,
         e.position[1],
         |origin, max_m| {
-            let found = ray::cast_in(
+            let (found, looked_at) = ray::cast_counted(
                 world,
                 heights,
                 index,
@@ -459,10 +468,32 @@ pub(crate) fn ground_under(
                 [0.0, -1.0, 0.0],
                 max_m,
                 |id| collisions_pass_over(world, layers, e.id, id),
-            )?;
+            );
+            FOOT_RAYS.with(|rays| {
+                let (cast, entities) = rays.get();
+                rays.set((
+                    cast.saturating_add(1),
+                    entities.saturating_add(looked_at as u64),
+                ));
+            });
+            let found = found?;
             Some((found.hit.distance_m, found.hit.normal))
         },
     )
+}
+
+thread_local! {
+    /// The rays cast for the ground under feet on this thread, and the entities they looked
+    /// at ([`foot_rays`]).
+    static FOOT_RAYS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// The rays this thread cast for the ground under characters' feet ([`Game::feet_ground`])
+/// and the entities those rays looked at, since the thread began: the work, counted
+/// (AGENTS.md rule 18). A ray through the index looks at the entities near the foot; one
+/// without it looks at every entity of the world.
+pub fn foot_rays() -> (u64, u64) {
+    FOOT_RAYS.with(Cell::get)
 }
 
 /// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m
@@ -594,8 +625,6 @@ pub struct Game {
     title: Option<String>,
     /// The last error told, so a failing command each frame is told once.
     last_error: Option<String>,
-    /// Where projectiles hit lately: (point, normal, simulation time of the hit).
-    hits: Vec<([f64; 3], [f64; 3], f64)>,
     /// What the hits struck, for the sound of an impact (`impact.<material>`): (point, the
     /// material, the time of the hit).
     hit_materials: Vec<([f64; 3], Option<String>, f64)>,
@@ -616,6 +645,11 @@ pub struct Game {
     /// How many frames read a file of the project themselves ([`Game::poll_assets`]): a count
     /// of work, zero while the reader's threads do the reading.
     frames_reading: u64,
+    /// Whether the simulation starts in slices ([`Start::slices`]), the start under way, and
+    /// whether the ticks wait for the scene ([`Game::hold_ticks`]).
+    slices: bool,
+    beginning: Option<starting::Beginning>,
+    held: bool,
     /// The threads that read the project's files for the view, joined when the game ends.
     #[cfg(not(target_arch = "wasm32"))]
     reader: crate::asset_reader::AssetReader<
@@ -648,6 +682,9 @@ pub struct Game {
     /// The audio zones of the world shown: the revision of the view they were built at, how
     /// many frames ago, the entity count then, and the zones.
     zones: (Option<u64>, u32, usize, Zones),
+    /// The world the zones were built from, or were found to stand for since
+    /// ([`Zones::stand`]): what the next look compares the world shown with.
+    zones_of: Option<World>,
     /// The world's id counter and entity count at the last search: either moving means an
     /// entity was added or removed, whatever ran the command (a key, a control line, a
     /// trigger between two ticks, the session's own user).
@@ -1104,16 +1141,19 @@ impl Game {
             clock_owed: 0.0,
             title: None,
             last_error: None,
-            hits: Vec::new(),
             hit_materials: Vec::new(),
             shots: Vec::new(),
             own_shots: Vec::new(),
+            slices: start.slices,
+            beginning: None,
+            held: false,
             zones: (
                 None,
                 0,
                 0,
                 Zones::none(gamecraft_world::ENVIRONMENT_DEFAULT),
             ),
+            zones_of: None,
             assets: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             late: None,
@@ -1187,7 +1227,7 @@ impl Game {
         if start.menu && game.show_start_menu() {
             game.starting_view();
         } else {
-            game.start();
+            game.begin_start_unseen();
         }
         game
     }
@@ -1242,6 +1282,19 @@ impl Game {
         None
     }
 
+    /// The catalogs of a bundled game, read from beside its world file: what the host and the
+    /// session have of an open pack. The world was handed its part before it was opened
+    /// ([`crate::bundled::Catalogs::give`]); the user's own controls go over these.
+    pub fn set_bundle_catalogs(&mut self, given: crate::bundled::Catalogs) {
+        let crate::bundled::Catalogs { read, controls } = given;
+        for problem in &read.loading.problems {
+            crate::say!("{problem}");
+        }
+        self.host.set_catalogs(read.catalogs, read.presets);
+        self.session_mut().set_loading_screens(read.loading);
+        self.host.controls_mut().set_pack(controls);
+    }
+
     /// The fonts of a bundled game's interface, as its marker names them: paths beside its
     /// world file (`assets/fonts/<file>`; `crate::bundled`), here without that folder
     /// (`fonts/<file>`, as [`Game::provide_assets`] hands files over).
@@ -1285,7 +1338,7 @@ impl Game {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut files = std::mem::take(&mut self.assets);
-            self.ask_reader();
+            self.ask_reader(&mut files);
             let read = self.reader.wait();
             self.keep_read(read, &mut files);
             files
@@ -1305,7 +1358,7 @@ impl Game {
         {
             let mut files = std::mem::take(&mut self.assets);
             let before = self.reader.done_here();
-            self.ask_reader();
+            self.ask_reader(&mut files);
             let read = self.reader.poll();
             self.keep_read(read, &mut files);
             if self.reader.done_here() > before {
@@ -1346,12 +1399,29 @@ impl Game {
     }
 
     /// Asks the reader for what the host wants handed over now, one batch of a job per asset.
+    ///
+    /// The images of the loading screens and the interface's fonts do not wait their turn:
+    /// they are read here, into `files`. The loading screen is what is drawn while the
+    /// reader is busy, and a batch is given out whole, so behind the world's models they
+    /// would come when the screen is over. They are a few files, read once.
     #[cfg(not(target_arch = "wasm32"))]
-    fn ask_reader(&mut self) {
+    fn ask_reader(&mut self, files: &mut Vec<(String, Vec<u8>)>) {
         let wants = self.host.wanted_assets();
         if wants.is_empty() {
             return;
         }
+        let mut first = self.host.session().loading_images();
+        if let Some((body, title)) = self.host.font_paths() {
+            first.push(body);
+            first.extend(title);
+        }
+        let (now, wants): (Vec<_>, Vec<_>) = wants
+            .into_iter()
+            .partition(|want| first.contains(&want.asset));
+        files.extend(
+            now.into_iter()
+                .filter_map(gamecraft_automation::AssetWant::read),
+        );
         // The graphs come as bytes the host holds: every model read from now on may name one.
         let new: Vec<(String, Vec<u8>)> = wants
             .iter()
@@ -1589,6 +1659,15 @@ impl Game {
         self.input(key.input(), pressed)
     }
 
+    /// The events that come next happened at `seen`, counted from the last frame's start
+    /// ([`Controls::happened`]): the window says it before it hands one over, so a tap, a
+    /// hold and a double click are told apart by the events' own time and not by the frames
+    /// between them.
+    pub fn happened(&mut self, seen: Seen) {
+        self.controls.happened(seen);
+        self.gm_happened(seen);
+    }
+
     /// A button went down or up: a key, a mouse button or a pad button, by the controls'
     /// input (`KeyR`, `MouseLeft`, `PadSouth`). What it does is the controls' map (the
     /// defaults, a pack's `controls.json`, the user's overrides). The window's actions act
@@ -1598,7 +1677,11 @@ impl Game {
     pub fn input(&mut self, input: Input, pressed: bool) -> Option<Action> {
         // A browser lets its audio sound from the user's first press on.
         self.audio.resume();
+        if self.beginning() {
+            return None;
+        }
         let was_free = self.pointer_is_free();
+        let was_over = self.screen_over();
         self.refresh_controls();
         // The key a rebind of the menu waits for is bound and read by nothing else.
         if self.menu_takes_key(input, pressed) {
@@ -1630,9 +1713,18 @@ impl Game {
         }
         let release = self.acted();
         self.gm_input(input, pressed);
+        if was_over || self.paused || self.screen_over() {
+            self.controls.forget_shot();
+        }
         (self.pointer_is_free() && !was_free)
             .then_some(Action::Release)
             .or(release)
+    }
+
+    /// Whether a screen over the game takes the clicks: a menu, the inventory, the map or the
+    /// game master's camera.
+    fn screen_over(&self) -> bool {
+        self.menu_open() || self.inventory_open() || self.map_open() || self.gm_camera().is_some()
     }
 
     /// Whether `input` is held: the window said it went down and not yet up. What tells a
@@ -1649,6 +1741,9 @@ impl Game {
     /// the pointer while that screen is open, and the open menu's bindings list and the
     /// columns of it that do not fit the window.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
+        if self.beginning() {
+            return None;
+        }
         self.refresh_controls();
         if self.inventory_open() {
             // The pane's list under the pointer scrolls; the pace's axis does not step.
@@ -2151,9 +2246,32 @@ impl Game {
     /// same controls as the keys, and the map says what each does (by default start pauses
     /// and select switches the view).
     pub fn pad(&mut self, state: &PadState, dt_s: f64) {
+        if self.beginning() {
+            return;
+        }
         self.sync_look();
         for action in self.pad.update(state, dt_s, &mut self.controls) {
             self.act(Some(action));
+        }
+    }
+
+    /// What a pad did since the last frame, `dt_s` seconds ago: a snapshot for each button
+    /// that went down or up, in order and at its own time, and the pad as it is now last
+    /// ([`Game::pad`]).
+    pub fn pad_steps(&mut self, steps: &[PadStep], dt_s: f64) {
+        let Some((last, before)) = steps.split_last() else {
+            return;
+        };
+        let elapsed_ms = frame_s_to_ms(dt_s);
+        for step in before {
+            self.happened(Seen::handed_over(elapsed_ms, step.age_ms));
+            // The sticks turn the view once, by the pad as it is now.
+            self.pad(&step.state, 0.0);
+        }
+        self.happened(Seen::handed_over(elapsed_ms, last.age_ms));
+        self.pad(&last.state, dt_s);
+        if self.paused || self.screen_over() {
+            self.controls.forget_shot();
         }
     }
 
@@ -2290,6 +2408,9 @@ impl Game {
     /// up looks up. With the game master's camera looking (its right button held) the camera
     /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
+        if self.beginning() {
+            return;
+        }
         self.sync_look();
         let (dx, dy) = self.mouse_way(dx, dy);
         if !self.gm_look(dx, dy) {
@@ -2467,15 +2588,15 @@ impl Game {
     fn carried(&self) -> Option<Carried> {
         let world = self.session().current_world();
         let entity = world.entity(self.player()?)?;
-        let slot = self
-            .session()
-            .live()
-            .and_then(|sim| sim.carried(entity.id))
-            .map(|carried| {
-                carried.switching.map_or(carried.active, |s| {
-                    if s.progress() < 0.5 { s.from } else { s.to }
-                })
-            });
+        let live = self.session().live();
+        if live.is_some_and(|sim| gamecraft_automation::empty_handed(sim, entity.id)) {
+            return None;
+        }
+        let slot = live.and_then(|sim| sim.carried(entity.id)).map(|carried| {
+            carried.switching.map_or(carried.active, |s| {
+                if s.progress() < 0.5 { s.from } else { s.to }
+            })
+        });
         gamecraft_render::held::carried_in(world, entity, slot)
     }
 
@@ -2612,29 +2733,48 @@ impl Game {
     /// left out. The renderer never queries the simulation itself: this is the host's half.
     pub fn feet_ground(&self, renderer: &WorldRenderer) -> BTreeMap<EntityId, FootGround> {
         let session = self.session();
-        let (world, heights) = (session.current_world(), session.current_heights());
+        let heights = session.current_heights();
         let sim = session.live();
-        let stopped;
-        let layers = match sim {
-            Some(sim) => sim.layers(),
-            None => {
-                stopped = LayerTable::of(world);
-                &stopped
-            }
-        };
-        let index = sim.map(Sim::index);
-        world
-            .entities()
-            .filter_map(|e| {
+        // The world the queries read and its index, whether a world plays or not
+        // ([`gamecraft_engine::Session::with_query_world`]): a ray looks at what is near the
+        // foot. Until 2026-12-25 a world that did not play (a menu over its scene) had no
+        // index here, and every ray looked at every entity.
+        session.with_query_world(|world, index| {
+            let stopped;
+            let layers = match sim {
+                Some(sim) => sim.layers(),
+                None => {
+                    stopped = LayerTable::of(world);
+                    &stopped
+                }
+            };
+            let under = |e: &Entity| {
                 e.character()?;
                 let feet = renderer.character_feet(e.id)?;
                 let ankles: Vec<[f32; 3]> = feet.iter().map(|at| at.to_array()).collect();
                 Some((
                     e.id,
-                    ground_under(world, heights, index, layers, e, &ankles),
+                    ground_under(world, heights, Some(index), layers, e, &ankles),
                 ))
-            })
-            .collect()
+            };
+            match sim {
+                // While the world plays the simulation names its characters: they are
+                // asked, and no other entity is looked at for a foot it has not.
+                Some(sim) => sim
+                    .bodies()
+                    .filter_map(|(id, _)| world.entity(id))
+                    .filter_map(under)
+                    .collect(),
+                // While none plays the renderer names those it drew: the world is not
+                // walked for them.
+                None => renderer
+                    .drawn_characters()
+                    .into_iter()
+                    .filter_map(|id| world.entity(id))
+                    .filter_map(under)
+                    .collect(),
+            }
+        })
     }
 
     /// What the simulation has of the launchers' separable parts for the picture
@@ -2880,8 +3020,17 @@ impl Game {
     /// stopped, or waiting on a menu that makes the game wait) and reads what the scenario
     /// tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
-        // A menu's row that waits runs once a frame drew it busy; the menus' sounds play.
-        self.menu_frame_begin();
+        // A start under way goes on; nothing else of the game runs meanwhile.
+        if self.beginning() {
+            self.starting_frame();
+        } else {
+            // A menu's row that waits runs once a frame drew it busy; the menus' sounds play.
+            self.menu_frame_begin();
+        }
+        if self.beginning() {
+            self.step.reset();
+            return 0;
+        }
         self.follow_asked_view();
         self.honour_the_view_rule();
         self.sync_look();
@@ -2932,7 +3081,7 @@ impl Game {
                 .hold
                 .is_some_and(|tick| self.session().live().is_some_and(|sim| sim.tick() >= tick));
         if !self.session().is_playing()
-            || (self.paused && !keeps_stepping)
+            || ((self.paused || self.held) && !keeps_stepping)
             || (self.menu_waits() && !keeps_stepping)
         {
             // A step another host ran meanwhile (the control socket's) is told here too.
@@ -3255,22 +3404,32 @@ impl Game {
         }
     }
 
-    /// The audio zones of the world shown: built again when the view changed and an entity
+    /// The audio zones of the world shown: looked at again when the view changed and an entity
     /// came or went, or every thirtieth frame a command may have moved one (the view's
-    /// revision moves with every step, and the world's entities are not walked per frame).
-    fn zones(&mut self) -> &Zones {
+    /// revision moves with every step), and built again when an entity that changed since is
+    /// a zone or was one ([`Zones::stand`]): the world's entities are walked for them only
+    /// then.
+    pub(crate) fn zones(&mut self) -> &Zones {
         let revision = self.session().view_revision();
         let count = self.session().current_world().entity_count();
         let (at, frames, built_count, _) = &mut self.zones;
         *frames = frames.saturating_add(1);
         let stale = *at != Some(revision);
         if stale && (*built_count != count || *frames >= 30) {
-            self.zones = (
-                Some(revision),
-                0,
-                count,
-                Zones::build(self.session().current_world()),
-            );
+            // Built again only when a zone may differ: the entities that changed since the
+            // zones were built say so, and the world is not walked for the zones it still has.
+            let world = self.session().current_world().clone();
+            let stand = self
+                .zones_of
+                .as_ref()
+                .is_some_and(|before| self.zones.3.stand(before, &world));
+            let zones = if stand {
+                std::mem::take(&mut self.zones.3)
+            } else {
+                Zones::build(&world)
+            };
+            self.zones_of = Some(world);
+            self.zones = (Some(revision), 0, count, zones);
             self.audio_from_world();
         }
         &self.zones.3
@@ -3379,6 +3538,8 @@ impl Game {
     /// Runs one line of the control protocol (`gamecraft-cli serve`'s JSON lines) on the
     /// session and returns the reply line; `None` for a blank line. Never panics.
     pub fn control(&mut self, line: &str) -> Option<String> {
+        // A command never meets half a start: the rest of it runs first.
+        self.end_starting();
         // The view's revision moves with every command that changes the world shown, and with
         // no query: so only a line that changed something searches for the player again.
         let before = self.session().view_revision();
@@ -3389,7 +3550,14 @@ impl Game {
         let was_peering = self.peering();
         #[cfg(target_arch = "wasm32")]
         let was_peering = false;
+        let waited =
+            !self.session().is_playing() && self.session().menu_open_or_behind(menu::START_ID);
         let reply = rpc::handle_line(&mut self.host, line);
+        // The game began while the start menu waited (a row of it, by `ui.act`): the window
+        // begins with it.
+        if waited && self.session().is_playing() && self.session().resume_revision() == resume {
+            self.started();
+        }
         if self.session().resume_revision() != resume {
             self.present_loaded_game();
         } else if self.session().view_revision() != before {
@@ -3435,9 +3603,12 @@ impl Game {
         {
             self.error(e.to_string());
         }
-        let failed = self.start().is_some();
-        self.told.push("Restarted".to_string());
-        if failed || then.is_empty() {
+        self.begin_restart(then);
+    }
+
+    /// Runs the commands a menu's `restart` brought on the world that has just started.
+    fn for_the_new_world(&mut self, then: &[MenuCommand]) {
+        if then.is_empty() || !self.session().is_playing() {
             return;
         }
         for next in then {
@@ -3625,8 +3796,9 @@ impl Game {
     /// (`docs/design/camera.md`, *A camera per seat*); `None` on foot or in a seat without a
     /// block, where the player's usual camera stands at the seat. A first- or third-person
     /// block keeps the player's rig where the seat is and gives it its field of view,
-    /// projection and clipping; a fixed block is as it stands; a following or top-down block
-    /// follows the entity it names, else the vehicle of the seat, at its interpolated pose.
+    /// projection and clipping; a fixed block's points are the vehicle's own; a following or
+    /// top-down block follows the entity it names, else the vehicle of the seat, at its
+    /// interpolated pose.
     fn seat_camera(&self, offset_deg: [f64; 2]) -> Option<Sight> {
         let session = self.session();
         let sim = session.live()?;
@@ -3648,7 +3820,6 @@ impl Game {
                     entity,
                     character,
                     seated.vehicle,
-                    seat,
                     session.current_heights(),
                     offset_deg,
                 );
@@ -3660,7 +3831,15 @@ impl Game {
                     settings,
                 )
             }
-            CameraMode::Fixed => CameraView::fixed(settings, fov_deg),
+            CameraMode::Fixed => CameraView::fixed(settings, fov_deg).map(|view| {
+                match world.entity(seated.vehicle) {
+                    Some(vehicle) => view.carried(
+                        self.in_vehicle(vehicle, [0.0; 3]),
+                        vehicle.orientation().quaternion(),
+                    ),
+                    None => view,
+                }
+            }),
             CameraMode::Follow | CameraMode::TopDown => {
                 let (position, yaw_deg) = self
                     .poses
@@ -3737,8 +3916,12 @@ impl Game {
             [eye_yaw + offset_yaw, eye_pitch + offset_pitch],
         );
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
-        // follows the mouse within a tick.
-        let eye = rig::eye(&pose, character, self.controls.yaw_deg());
+        // follows the mouse within a tick. In the first person of a seat that says where its
+        // occupant's eyes are, it is there.
+        let eye = Some(self.view)
+            .filter(|view| *view == ViewMode::FirstPerson)
+            .and_then(|_| self.seated_eye(entity.id, character))
+            .unwrap_or_else(|| rig::eye(&pose, character, self.controls.yaw_deg()));
         let camera = match self.view {
             ViewMode::FirstPerson => rig::first_person_at(eye, yaw, pitch),
             ViewMode::ThirdPerson => rig::third_person_at(eye, yaw, pitch, heights),
@@ -3751,18 +3934,39 @@ impl Game {
         }
     }
 
+    /// A point of the own frame of `vehicle` in the world: turned as the last tick left it, and
+    /// moved on to where the frame shows the vehicle.
+    fn in_vehicle(&self, vehicle: &Entity, local: [f64; 3]) -> DVec3 {
+        let turn: gamecraft_math::DQuat = vehicle.orientation().quaternion();
+        let shown = self
+            .poses
+            .at(vehicle.id, self.step.alpha())
+            .map_or(vehicle.position, |pose| pose.position);
+        DVec3::from_array(shown) + turn * DVec3::from_array(local)
+    }
+
+    /// Where the eyes of the character `id` are while its seat says so (the seat's `eye`, or
+    /// over its `cushion`: [`gamecraft_world::Seat::seated_eye`], as the simulation has them,
+    /// [`gamecraft_sim::Sim::eye`]), where the frame shows the vehicle; `None` on foot and in
+    /// any other seat, whose occupant's eyes are a standing body's over the seat.
+    fn seated_eye(&self, id: EntityId, character: &Character) -> Option<DVec3> {
+        let sim = self.session().live()?;
+        let (vehicle, seat) = sim.seat_of(sim.seated(id)?)?;
+        let eye = seat.seated_eye(character.height_m, character.eye_height_m)?;
+        Some(self.in_vehicle(vehicle, eye))
+    }
+
     /// The seated player's rig, where the seat looks from its own camera block
     /// (`docs/design/camera.md`, *A camera per seat*): in the first person the eye stands at
-    /// the seat's `eye` when it has one, the model's camera socket turned with the vehicle,
-    /// else where a character's would stand at the seat; in the third person the boom is an
-    /// orbit around the vehicle, its length by the vehicle's size, and the mouse turns it.
-    #[allow(clippy::too_many_arguments)]
+    /// the seat's `eye` when it has one, the model's camera socket turned with the vehicle, or
+    /// over its `cushion` ([`Self::seated_eye`]), else where a character's would stand at the
+    /// seat; in the third person the boom is an orbit around the vehicle, its length by the
+    /// vehicle's size, and the mouse turns it.
     fn seat_rig(
         &self,
         player: &Entity,
         character: &Character,
         vehicle: EntityId,
-        seat: &gamecraft_world::Seat,
         heights: Option<&HeightField>,
         offset_deg: [f64; 2],
     ) -> Camera {
@@ -3778,19 +3982,6 @@ impl Game {
             self.controls.view_pitch_deg() + offset_pitch + eye_pitch,
         );
         let vehicle_entity = self.session().current_world().entity(vehicle);
-        // A point of the vehicle's own frame in the world: turned as the last tick left it,
-        // and moved on to where the frame shows the vehicle.
-        let in_vehicle = |local: [f64; 3]| {
-            let Some(entity) = vehicle_entity else {
-                return DVec3::from_array(pose.position);
-            };
-            let turn: gamecraft_math::DQuat = entity.orientation().quaternion();
-            let shown = self
-                .poses
-                .at(vehicle, self.step.alpha())
-                .map_or(entity.position, |pose| pose.position);
-            DVec3::from_array(shown) + turn * DVec3::from_array(local)
-        };
         let camera = if self.view == ViewMode::ThirdPerson {
             let Some(vehicle_entity) = vehicle_entity else {
                 return rig::first_person_at(DVec3::from_array(pose.position), yaw, pitch);
@@ -3798,11 +3989,11 @@ impl Game {
             let extent = vehicle_entity
                 .shape()
                 .map_or([0.0; 3], |shape| shape.extent());
-            let centre = in_vehicle([0.0, extent[1] / 2.0, 0.0]);
+            let centre = self.in_vehicle(vehicle_entity, [0.0, extent[1] / 2.0, 0.0]);
             let ground = |x: f64, z: f64| heights.and_then(|h| h.height_at(x, z));
             rig::third_person_boom_at(centre, yaw, pitch, rig::vehicle_boom(extent), &ground)
-        } else if let Some(eye) = seat.eye {
-            rig::first_person_at(in_vehicle(eye), yaw, pitch)
+        } else if let Some(eye) = self.seated_eye(player.id, character) {
+            rig::first_person_at(eye, yaw, pitch)
         } else {
             rig::first_person_at(
                 rig::eye(&pose, character, self.controls.yaw_deg()),
@@ -3926,8 +4117,8 @@ impl Game {
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
     /// projectile (between its last two ticks, like the characters: a round's tracer in its
     /// colour from where it ignites to where it burnt out, nothing of a round without one, the
-    /// warm streak of every other shot) and a puff for each hit of the last second that no
-    /// burst draws ([`Game::note_hits`]).
+    /// warm streak of every other shot) and the marks on what was hit. The burst of a hit is the
+    /// engine's ([`Game::particle_runs`]).
     pub fn effects(&self) -> Effects {
         let Some(sim) = self.session().live() else {
             return Effects::default();
@@ -3969,16 +4160,9 @@ impl Game {
                 tracers.push(tracer);
             }
         }
-        let now = self.time_s();
-        let impacts = self
-            .hits
-            .iter()
-            .map(|&(point, normal, at)| Impact {
-                point,
-                normal,
-                age_s: (now - at).max(0.0),
-            })
-            .collect();
+        // Through the player's eyes its body is not drawn: neither are the marks on it, which
+        // would hang before the eye.
+        let unseen = self.hidden_character();
         // The marks where what they stay on is shown, between the two ticks as the bodies
         // are (`crate::pose::Poses`), so a hole rides a walking soldier as smoothly as the
         // soldier walks; a body no pose covers yet is where the world has it, as the
@@ -4007,6 +4191,7 @@ impl Game {
             .session()
             .impact_marks()
             .marks()
+            .filter(|m| !unseen.is_some_and(|id| m.stays_on(id)))
             .filter_map(|m| {
                 let placed = m.in_world_shown(|id| world.entity(id), shown)?;
                 Some(gamecraft_render::marks::Mark::placed(
@@ -4018,7 +4203,6 @@ impl Game {
             tracers,
             launches,
             own_tracers,
-            impacts,
             marks,
         }
     }
@@ -4083,12 +4267,14 @@ impl Game {
     }
 
     /// The runs of the effects for a frame and the clock to step them to: while the world
-    /// plays, what the engine lists on the clock drawn with ([`Self::time_s`]); a document
-    /// that is not played shows its standing emitters warm at time 0 (a steady plume in the
-    /// editor, the same in every frame).
+    /// plays, what the engine lists on the clock drawn with ([`Self::time_s`]), without what a
+    /// hit on the player raises while the view is through its eyes; a document that is not played
+    /// shows its standing emitters warm at time 0 (a steady plume in the editor, the same in
+    /// every frame).
     pub fn particle_runs(&self) -> (Vec<gamecraft_engine::effects::EffectRun>, f64) {
         if self.session().is_playing() {
-            (self.session().effect_runs(), self.time_s())
+            let unseen = self.hidden_character();
+            (self.session().effect_runs_without(unseen), self.time_s())
         } else {
             let world = self.session().current_world();
             (gamecraft_engine::effects::document_effects(world, 0.0), 0.0)
@@ -4103,7 +4289,7 @@ impl Game {
             .title
             .clone()
             .unwrap_or_else(|| format!("GameCraft: {}", self.session().current_world().name));
-        if !self.session().is_playing() && !self.at_start_menu() {
+        if !self.session().is_playing() && !self.at_start_menu() && !self.beginning() {
             title.push_str(" (stopped; F6 starts)");
         } else if self.paused {
             title.push_str(" (paused)");
@@ -4204,7 +4390,7 @@ impl Game {
     pub fn assets_progress(&self) -> (u64, u64) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            (self.reader.given(), self.reader.outstanding())
+            self.reader.progress()
         }
         #[cfg(target_arch = "wasm32")]
         (0, 0)
@@ -4319,14 +4505,10 @@ impl Game {
         self.told.push(line);
     }
 
-    /// Keeps the hits of a `sim.step` answer (its `hit` events) for the puffs, and forgets those
-    /// older than a puff lasts.
-    ///
-    /// A hit is drawn once. A projectile's hit on anything but a body is drawn by the burst
-    /// the engine raises there (`query.particles`: dust, sparks, or what the material's
-    /// `effect` says; `none` draws nothing), so the window's own puff is kept for the others
-    /// only: a hit on a character's body, which raises no burst, and the contact of a rigid
-    /// body (`impulse_ns`), which raises none either.
+    /// Keeps what the hits of a `sim.step` answer (its `hit` events) struck, for the sound of
+    /// their impacts ([`Game::struck_material`]), and forgets those older than
+    /// [`HIT_KEPT_S`]: those of a character's body, or a zone, and of the contacts of rigid
+    /// bodies (`impulse_ns`).
     fn note_hits(&mut self, answer: &Value) {
         let now = self
             .session()
@@ -4350,29 +4532,26 @@ impl Game {
                 .is_some_and(|hit| hit.character().is_some());
             zone || character
         };
-        let kept: Vec<([f64; 3], [f64; 3], Option<String>)> = events
+        let kept: Vec<([f64; 3], Option<String>)> = events
             .into_iter()
             .flatten()
             .filter(|e| e.get("event").and_then(Value::as_str) == Some("hit"))
             .filter(|e| e.get("impulse_ns").is_some() || on_a_body(e))
             .filter_map(|e| {
                 let point = vec3(e.get("point"))?;
-                let normal = vec3(e.get("normal"))?;
                 let material = e
                     .get("material")
                     .and_then(Value::as_str)
                     .filter(|m| !m.trim().is_empty())
                     .map(str::to_owned);
-                Some((point, normal, material))
+                Some((point, material))
             })
             .collect();
-        for (point, normal, material) in kept {
-            self.hits.push((point, normal, now));
+        for (point, material) in kept {
             self.hit_materials.push((point, material, now));
         }
-        self.hits.retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
         self.hit_materials
-            .retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
+            .retain(|&(_, _, at)| now - at < HIT_KEPT_S);
     }
 
     /// Hands out the shots of the ticks stepped since the last call, in order.
@@ -4477,6 +4656,13 @@ impl Game {
             self.error(why.clone());
         }
         self.start.sim_start_ms = clock.elapsed().as_secs_f64() * 1000.0;
+        self.started();
+        failed
+    }
+
+    /// The controls, the step and the poses at the start of the simulation, which was just
+    /// made.
+    fn started(&mut self) {
         self.reset_presentation();
         let yaw = self
             .player()
@@ -4503,7 +4689,6 @@ impl Game {
         self.paused = false;
         self.notices.clear();
         self.noticed = false;
-        self.hits.clear();
         self.hit_materials.clear();
         self.shots.clear();
         self.own_shots.clear();
@@ -4512,7 +4697,6 @@ impl Game {
         // what the controls ask for now, so nothing is sent until they change (and an agent's
         // input is not overwritten meanwhile).
         self.sent = self.player().map(|id| (id, self.controls.record()));
-        failed
     }
 
     /// Ends the simulation a button of the start menu started for its command, which was then

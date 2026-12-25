@@ -42,7 +42,7 @@
 
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{
-    ACTIONS, ActionMap, Input, Kind, Output, Resolver, Rule, RuleState, action_of,
+    ACTIONS, ActionMap, Input, Kind, Output, Resolver, Rule, RuleState, Seen, action_of,
 };
 use gamecraft_math::wrap_deg;
 use gamecraft_world::{CameraLook, EntityId};
@@ -573,6 +573,8 @@ pub struct Controls {
     map: Arc<ActionMap>,
     resolver: Resolver,
     now_ms: f64,
+    /// When the event being handled happened, since the last frame ([`Controls::seen`]).
+    seen: Seen,
     yaw_deg: f64,
     pitch_deg: f64,
     /// Where the head turns apart from the body while `free_look` is held
@@ -599,6 +601,8 @@ pub struct Controls {
     /// A press of jump stood the character up (crouch or prone was on): the record says no
     /// jump until the key is let go, so the hold never jumps.
     jump_muted: bool,
+    /// The trigger was pressed and let go of before a tick saw it: the next one fires.
+    shot_owed: bool,
     /// The character sits in a driver's seat ([`Controls::set_driving`]).
     driving: bool,
     /// The character sits in a seat, a driver's or not ([`Controls::set_seated`]).
@@ -685,6 +689,7 @@ impl Controls {
             resolver: Resolver::new(&map),
             map,
             now_ms: 0.0,
+            seen: Seen::default(),
             yaw_deg: if yaw_deg.is_finite() {
                 wrap_deg(yaw_deg)
             } else {
@@ -700,6 +705,7 @@ impl Controls {
             requested_stance: gamecraft_sim::stance::Stance::Stand,
             cycle_synced: false,
             jump_muted: false,
+            shot_owed: false,
             driving: false,
             seated: false,
             actions: VecDeque::new(),
@@ -783,31 +789,56 @@ impl Controls {
         self.look
     }
 
+    /// The events that come next happened at `seen`, counted from the last frame
+    /// ([`Controls::advance_ms`]); it stands until the next frame or the next call. Without
+    /// one they count as made at that frame.
+    pub fn happened(&mut self, seen: Seen) {
+        self.seen = Seen::between(seen.from_ms, seen.to_ms);
+    }
+
+    /// When the event being handled happened, since the last frame ([`Controls::happened`]).
+    pub fn seen(&self) -> Seen {
+        self.seen
+    }
+
     /// `ms` milliseconds passed: the holds and the long presses that are due turn on, and
     /// the window actions that fired are queued ([`Controls::take_actions`]).
     pub fn advance_ms(&mut self, ms: f64) {
         if ms.is_finite() && ms > 0.0 {
             self.now_ms += ms;
         }
+        self.seen = Seen::default();
         self.resolver.advance(self.now_ms);
+        // Pressed and let go of between two frames, which a slow frame makes of any click: the
+        // next tick fires it all the same.
+        self.shot_owed = self.resolver.pressed_since_tick("fire") && !self.resolver.level("fire");
         self.collect();
     }
 
     /// A button went down or up: a key, a mouse button or a pad button. The actions that
     /// fired are taken by [`Controls::take_actions`].
     pub fn input(&mut self, input: Input, pressed: bool) {
-        self.resolver.button(input, pressed, self.now_ms);
+        let seen = self.seen_on_clock();
+        self.resolver.button_seen(input, pressed, seen);
         self.collect();
+    }
+
+    /// When the event being handled happened, on the controls' own clock.
+    fn seen_on_clock(&self) -> Seen {
+        Seen::between(
+            self.now_ms + self.seen.from_ms,
+            self.now_ms + self.seen.to_ms,
+        )
     }
 
     /// One notch of the wheel, up or down: a step of the pace by default (faster up, slower
     /// down); with Ctrl held it adjusts the stance where something binds that, and a pack or
     /// the user may bind either to something else.
     pub fn wheel(&mut self, up: bool) {
-        self.resolver.wheel(
-            if up { Input::WheelUp } else { Input::WheelDown },
-            self.now_ms,
-        );
+        let input = if up { Input::WheelUp } else { Input::WheelDown };
+        let seen = self.seen_on_clock();
+        self.resolver.button_seen(input, true, seen);
+        self.resolver.button_seen(input, false, seen);
         self.collect();
     }
 
@@ -1102,6 +1133,14 @@ impl Controls {
         self.resolver.level("focus")
     }
 
+    /// Forgets a click of the trigger that no tick has seen ([`Resolver::forget_press`]): it
+    /// was a screen's over the game, or made while the game is paused, and fires nothing
+    /// once the game goes on.
+    pub fn forget_shot(&mut self) {
+        self.resolver.forget_press("fire");
+        self.shot_owed = false;
+    }
+
     /// Puts button `action` off when it is latched on by a `click`, a `toggle` or a
     /// `double_tap` binding, whatever its key ([`Resolver::unlatch`]): the next press of
     /// such a binding turns it on again.
@@ -1181,7 +1220,7 @@ impl Controls {
             jump: now.jump && !stands_up && !self.jump_muted,
             interact: self.resolver.level("interact"),
             pitch_deg: self.pitch_deg,
-            fire: self.resolver.level("fire"),
+            fire: self.resolver.level("fire") || self.shot_owed,
             aiming: self.resolver.level("aim"),
             stance: if stands_up {
                 Some("stand")
@@ -1307,6 +1346,7 @@ impl Controls {
             self.head_pitch_deg = 0.0;
         }
         self.resolver.ticked();
+        self.shot_owed = false;
         self.cycle_synced = false;
         // The stance's buttons as the tick has left them: a tap or a long press that was this
         // tick's is over now, so what it asked stands until the buttons say otherwise (the
@@ -1318,6 +1358,7 @@ impl Controls {
     /// Lets go of every input (the window lost the focus and will not hear them come up).
     pub fn release_all(&mut self) {
         self.resolver.release_all();
+        self.shot_owed = false;
         self.actions.clear();
         self.mode_fired.clear();
     }

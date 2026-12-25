@@ -34,10 +34,6 @@ pub struct Game {
     pub name: String,
     /// The pack's version (`0.1.0` when it gives none).
     pub version: String,
-    /// The fonts of the game's interface, as its manifest names them (`fonts`: the body's
-    /// and the titles', paths inside `assets/`), for the marker of a web export: the page
-    /// fetches them beside the world file (`docs/design/ui.md`, *Fonts*).
-    pub fonts: Option<(String, Option<String>)>,
 }
 
 impl Game {
@@ -67,26 +63,7 @@ impl Game {
         let version = field("version")?
             .filter(|version| !version.trim().is_empty())
             .unwrap_or_else(|| "0.1.0".to_string());
-        // The engine checked `fonts` when the project opened; an export only passes them on.
-        let fonts = match manifest.get("fonts").and_then(|fonts| fonts.get("body")) {
-            None | Some(Value::Null) => None,
-            Some(Value::String(body)) => Some((
-                body.clone(),
-                manifest
-                    .get("fonts")
-                    .and_then(|fonts| fonts.get("title"))
-                    .and_then(Value::as_str)
-                    .filter(|title| !title.is_empty())
-                    .map(str::to_string),
-            )),
-            Some(_) => None,
-        };
-        Ok(Game {
-            id,
-            name,
-            version,
-            fonts,
-        })
+        Ok(Game { id, name, version })
     }
 
     /// `<id>-<version>`, the stem of an export's file names, kept to what a file name holds
@@ -142,7 +119,7 @@ pub fn marker_of_project(game: &Game, project: &str, world: &str) -> String {
 }
 
 /// The marker of a bundle that opens a world file (a web export). The fonts of the game's
-/// interface are named too ([`Game::fonts`]): the page fetches them beside the file; `sounds`,
+/// interface are named too ([`Interface::fonts`]): the page fetches them beside the file; `sounds`,
 /// the manifest the export wrote beside the file when the project's packs name any sound
 /// (`project.export`'s `sounds.manifest`: the `sounds` of every pack, layered), which the page
 /// reads the world's sounds from as from a pack; and `languages`, the tags of the language
@@ -150,8 +127,9 @@ pub fn marker_of_project(game: &Game, project: &str, world: &str) -> String {
 /// `lang/<tag>.json`: the project's languages, every pack's texts layered), which the page
 /// reads into the session (`docs/design/locale.md`, *A bundle*); and `hud` and `menus`, the
 /// HUD profiles with the one a window starts with and the ids of the menus the export wrote
-/// beside the file ([`Interface`]; `docs/design/hud.md`, *A bundle*). Left out when there are
-/// none.
+/// beside the file ([`Interface`]; `docs/design/hud.md`, *A bundle*); and `catalogs`, the manifest and the
+/// catalogs of the packs it wrote there (`docs/design/projects.md`, *An export*). Left out
+/// when there are none.
 pub fn marker_of_file(
     game: &Game,
     file: &str,
@@ -159,7 +137,7 @@ pub fn marker_of_file(
     languages: &[String],
     interface: &Interface,
 ) -> String {
-    let fonts = match &game.fonts {
+    let fonts = match &interface.fonts {
         Some((body, Some(title))) => format!(
             ",\n  \"fonts\": {{\n    \"body\": {},\n    \"title\": {}\n  }}",
             quoted(body),
@@ -206,8 +184,18 @@ pub fn marker_of_file(
     } else {
         format!(",\n  \"menus\": {}", list(&interface.menus, "  "))
     };
+    let catalogs = if interface.catalogs.is_empty() {
+        String::new()
+    } else {
+        format!(",\n  \"catalogs\": {}", list(&interface.catalogs, "  "))
+    };
+    let measured = interface
+        .measured
+        .as_ref()
+        .map(|path| format!(",\n  \"measured\": {}", quoted(path)))
+        .unwrap_or_default();
     format!(
-        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}{sounds}{languages}{hud}{menus}\n}}\n",
+        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}{sounds}{languages}{hud}{menus}{catalogs}{measured}\n}}\n",
         quoted(&game.name),
         quoted(file),
         quoted(env!("CARGO_PKG_VERSION"))
@@ -223,6 +211,13 @@ pub struct Interface {
     pub profiles: Vec<String>,
     pub default: Option<String>,
     pub menus: Vec<String>,
+    /// The fonts of the interface, the body's and the titles' when it has one of its own: paths
+    /// inside `assets/`, as `project.export` answers them (`fonts`).
+    pub fonts: Option<(String, Option<String>)>,
+    /// The manifest and the catalogs of the packs beside the world file (`catalogs`), sorted.
+    pub catalogs: Vec<String>,
+    /// The file with what was measured of the models named only in play (`measured`).
+    pub measured: Option<String>,
 }
 
 impl Interface {
@@ -232,21 +227,21 @@ impl Interface {
             .iter()
             .cloned()
             .chain(self.menus.iter().map(|id| format!("menus/{id}.json")))
+            .chain(self.catalogs.iter().cloned())
+            .chain(self.measured.clone())
             .collect()
     }
 }
 
-/// The interface of `project.export`'s answer ([`Interface`]); none when its `interface` is
-/// null. A file that is not `hud/<name>.json` or `menus/<id>.json` is an error naming it: the
+/// The interface, the fonts and the catalogs of `project.export`'s answer ([`Interface`]); none
+/// of those that are null. A file that is not `hud/<name>.json` or `menus/<id>.json` is an error naming it: the
 /// answer and this code disagree on where a bundle keeps its interface
 /// (`docs/design/hud.md`, *A bundle*).
 pub fn interface_of(exported: &Value) -> Result<Interface, String> {
-    let Some(answer) = exported.get("interface").filter(|value| !value.is_null()) else {
-        return Ok(Interface::default());
-    };
-    let texts = |key: &str| -> Vec<String> {
-        answer
-            .get(key)
+    let texts = |part: &str, key: &str| -> Vec<String> {
+        exported
+            .get(part)
+            .and_then(|answer| answer.get(key))
             .and_then(Value::as_array)
             .map(|items| {
                 items
@@ -270,23 +265,35 @@ pub fn interface_of(exported: &Value) -> Result<Interface, String> {
                 )
             })
     };
-    let mut profiles = texts("profiles");
+    let mut profiles = texts("interface", "profiles");
     for file in &profiles {
         inside(file, "hud/")?;
     }
     profiles.sort();
     let mut menus = Vec::new();
-    for file in texts("menus") {
+    for file in texts("interface", "menus") {
         menus.push(inside(&file, "menus/")?);
     }
     menus.sort();
+    let text = |part: &str, key: &str| -> Option<String> {
+        let text = exported.get(part)?.get(key)?.as_str()?;
+        Some(text.to_string())
+    };
+    // The answer names a font by its file beside the world file, the marker inside `assets/`.
+    let font = |key: &str| text("fonts", key).map(|path| path.replacen("assets/", "", 1));
+    let mut catalogs = texts("catalogs", "files");
+    catalogs.extend(text("catalogs", "manifest"));
+    catalogs.sort();
     Ok(Interface {
         profiles,
-        default: answer
-            .get("default")
+        default: text("interface", "default"),
+        menus,
+        fonts: font("body").map(|body| (body, font("title"))),
+        catalogs,
+        measured: exported
+            .get("measured")
             .and_then(Value::as_str)
             .map(str::to_string),
-        menus,
     })
 }
 
@@ -492,7 +499,6 @@ mod tests {
                 id: "skirmish".into(),
                 name: "Skirmish".into(),
                 version: "0.2.0".into(),
-                fonts: None,
             }
         );
         assert_eq!(game.stem(), "skirmish-0.2.0");
@@ -525,7 +531,6 @@ mod tests {
             id: "skirmish".into(),
             name: "The \"Skirmish\"".into(),
             version: "0.1.0".into(),
-            fonts: None,
         };
         let marker = marker_of_project(&game, "game/skirmish-night", "village");
         assert_eq!(
@@ -603,39 +608,47 @@ mod tests {
         }
     }
 
+    /// The answer names the fonts by their files, whatever the manifest calls them; the marker
+    /// by their paths inside `assets/`, which is what the page reads.
     #[test]
-    fn the_marker_names_the_fonts_of_the_game_s_interface() {
+    fn the_marker_names_the_fonts_and_the_catalogs_the_export_answers() {
         let manifest: Value = serde_json::from_str(
-            r#"{"id": "g", "name": "Game", "fonts": {"body": "fonts/round.ttf",
-                "title": "fonts/round-bold.ttf"}}"#,
+            r#"{"id": "g", "name": "Game", "fonts": {"body": "round", "title": "round-bold"}}"#,
         )
         .unwrap();
         let game = Game::of(&manifest, Path::new("/p/g")).unwrap();
+        let mut exported = serde_json::json!({
+            "fonts": {"body": "assets/fonts/round.ttf", "title": "assets/fonts/round-bold.ttf"},
+            "catalogs": {"manifest": "pack.json", "files": ["graphs/limp.json", "ammo.json"],
+                "written": []},
+            "measured": "measured.bin",
+        });
+        let marker = |exported: &Value| -> Value {
+            let beside = interface_of(exported).unwrap();
+            let marker = marker_of_file(&game, "village.gamecraft", None, &[], &beside);
+            serde_json::from_str(&marker).unwrap()
+        };
+        let value = marker(&exported);
         assert_eq!(
-            game.fonts,
-            Some((
-                "fonts/round.ttf".to_string(),
-                Some("fonts/round-bold.ttf".to_string())
-            ))
+            value["fonts"],
+            serde_json::json!({"body": "fonts/round.ttf", "title": "fonts/round-bold.ttf"})
         );
-        let marker = marker_of_file(&game, "village.gamecraft", None, &[], &Interface::default());
-        let value: Value = serde_json::from_str(&marker).unwrap();
-        assert_eq!(value["fonts"]["body"], "fonts/round.ttf");
-        assert_eq!(value["fonts"]["title"], "fonts/round-bold.ttf");
-        // One font only: the titles' are the body's.
-        let manifest: Value =
-            serde_json::from_str(r#"{"id": "g", "fonts": {"body": "fonts/round.ttf"}}"#).unwrap();
-        let game = Game::of(&manifest, Path::new("/p/g")).unwrap();
-        assert_eq!(game.fonts, Some(("fonts/round.ttf".to_string(), None)));
-        let marker = marker_of_file(&game, "village.gamecraft", None, &[], &Interface::default());
-        assert!(
-            marker.contains("\"body\": \"fonts/round.ttf\"\n  }"),
-            "{marker}"
+        let catalogs = ["ammo.json", "graphs/limp.json", "pack.json"];
+        assert_eq!(value["catalogs"], serde_json::json!(catalogs));
+        assert_eq!(value["measured"], "measured.bin");
+        // Each is a file the export is checked to have written.
+        let files = interface_of(&exported).unwrap().files();
+        assert_eq!(files[..3], catalogs);
+        assert_eq!(files[3..], ["measured.bin"]);
+        // One font only: the titles' are the body's. No catalogs: not named.
+        exported["fonts"]["title"] = Value::Null;
+        exported["catalogs"] = Value::Null;
+        let value = marker(&exported);
+        assert_eq!(
+            value["fonts"],
+            serde_json::json!({"body": "fonts/round.ttf"})
         );
-        assert!(!marker.contains("title"), "{marker}");
-        // None named, or not text: the engine's fonts.
-        let manifest: Value = serde_json::from_str(r#"{"id": "g", "fonts": {"body": 3}}"#).unwrap();
-        assert_eq!(Game::of(&manifest, Path::new("/p/g")).unwrap().fonts, None);
+        assert!(value.get("catalogs").is_none(), "{value}");
     }
 
     #[test]
@@ -644,7 +657,6 @@ mod tests {
             id: "g".into(),
             name: "Game".into(),
             version: "0.3.0".into(),
-            fonts: None,
         };
         let packs = [PackCredit {
             id: "g",

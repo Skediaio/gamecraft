@@ -20,10 +20,10 @@
 //! [`ImpactMark::in_world`] where each mark is now, every frame, with the entity as the world
 //! has it and the body as it stands.
 //!
-//! Left out: dust on a character (a wound is another topic: a mark on a body raises no dust,
-//! as the engine's bursts raise none) and a skip off water (its surface keeps no mark; the
-//! `splash` is what shows). A mark whose point or normal is not finite, or whose normal has no
-//! direction, is dropped, and so is a scuff whose path has no direction along its surface.
+//! Left out: dust on a character (the engine's burst there shows the hit, [`crate::effects`])
+//! and a skip off water (its surface keeps no mark; the `splash` is what shows). A mark whose
+//! point or normal is not finite, or whose normal has no direction, is dropped, and so is a
+//! scuff whose path has no direction along its surface.
 
 use std::collections::VecDeque;
 
@@ -165,6 +165,14 @@ impl ImpactMark {
     /// topic).
     pub fn on_body(&self) -> bool {
         matches!(self.on, Some(Anchor::Body { .. }))
+    }
+
+    /// Whether the mark stays on the entity `id`, on its body or on something it wears.
+    pub fn stays_on(&self, id: EntityId) -> bool {
+        match &self.on {
+            Some(Anchor::Entity { entity, .. } | Anchor::Body { entity, .. }) => *entity == id,
+            None => false,
+        }
     }
 
     /// Seconds since the hit at simulation tick `now`; 0 for a mark of a later tick.
@@ -376,15 +384,18 @@ pub struct MarkRing {
 impl MarkRing {
     /// The marks as a picture has them at simulation tick `now`, placed as [`ImpactMark::in_world`]
     /// places them with `entity` and `posture` as the world that is drawn has them; a mark
-    /// that is nowhere (what it stayed on is gone) is left out.
+    /// that is nowhere (what it stayed on is gone) is left out, and so are those that stay on
+    /// `unseen`, the character the picture looks out of ([`ImpactMark::stays_on`]).
     pub fn pictures<'a>(
         &self,
+        unseen: Option<EntityId>,
         entity: impl Fn(EntityId) -> Option<&'a Entity>,
         posture: impl Fn(EntityId) -> Option<&'a Posture>,
         now: u64,
     ) -> Vec<PlacedMark> {
         self.marks
             .iter()
+            .filter(|m| !unseen.is_some_and(|id| m.stays_on(id)))
             .filter_map(|m| {
                 m.in_world(&entity, &posture)
                     .map(|placed| m.picture(placed, now))
