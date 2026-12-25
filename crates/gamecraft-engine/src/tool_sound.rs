@@ -240,7 +240,7 @@ impl Spot {
         aside: &[EntityId],
     ) -> Option<usize> {
         let ear = listener.at?;
-        Some(ways.solids(sim, self.point, ear, aside))
+        ways.told_solids(sim, self.point, ear, aside)
     }
 
     /// The level at the ear of a sound of `level_db` at 1 m from this spot, and the solids
@@ -746,6 +746,7 @@ impl ToolSounds {
         listener: VehicleListener,
         only: Option<EntityId>,
         now: f64,
+        tells_solids: bool,
     ) -> Value {
         let Some(sim) = sim else {
             return json!({
@@ -755,7 +756,7 @@ impl ToolSounds {
                 "why": "no simulation is running; start one with sim.start",
             });
         };
-        ways.follow(sim);
+        ways.follow(sim, tells_solids);
         let settings = sim.world().sound.clone().unwrap_or_default();
         let mut tools = Vec::new();
         for read in sim.tools() {
@@ -807,6 +808,7 @@ impl ToolSounds {
         listener: VehicleListener,
         only: Option<EntityId>,
         now: f64,
+        tells_solids: bool,
     ) -> Value {
         let Some(sim) = sim else {
             return json!({
@@ -816,7 +818,7 @@ impl ToolSounds {
                 "why": "no simulation is running; start one with sim.start",
             });
         };
-        ways.follow(sim);
+        ways.follow(sim, tells_solids);
         let settings = sim.world().sound.clone().unwrap_or_default();
         let mut actuators = Vec::new();
         for read in sim.actuators() {

@@ -39,6 +39,9 @@ pub(crate) struct Ways {
     as_of: Option<(World, Option<Arc<HeightField>>)>,
     ear: [u64; 3],
     kept: Vec<Way>,
+    /// Whether the answer under way tells the solids of every way, heard or not
+    /// ([`Ways::follow`]).
+    tells_solids: bool,
 }
 
 /// What is kept is no state: two mixers that sound the same are the same.
@@ -61,7 +64,12 @@ impl Ways {
 
     /// Before the ways are asked of `sim`: what was kept is dropped unless every entity, what
     /// was measured of the models and the ground are those it was counted in.
-    pub(crate) fn follow(&mut self, sim: &Sim) {
+    ///
+    /// `tells_solids` says whether the answer tells the solids of every way, heard or not
+    /// ([`Ways::told_solids`]): a command's does; what a window mixes by every frame does
+    /// not, so that a machine out of earshot costs it no line.
+    pub(crate) fn follow(&mut self, sim: &Sim, tells_solids: bool) {
+        self.tells_solids = tells_solids;
         let world = sim.world();
         let ground = sim.ground().map(|ground| ground.field);
         let same = self.as_of.as_ref().is_some_and(|(as_of, field)| {
@@ -96,17 +104,24 @@ impl Ways {
         sim.sound_level_through(point, ear, level_db, || self.solids(sim, point, ear, aside))
     }
 
-    /// How many solids the way from `point` to `ear` crosses, the bodies of `aside` not in
-    /// the way, whether a sound is heard at its end or not ([`Sim::sound_way`]): counted
-    /// once and kept. A way between points that are no numbers crosses nothing.
-    /// [`Ways::follow`] comes first.
-    pub(crate) fn solids(
+    /// The solids of a way as the answer under way tells them ([`Ways::solids`]): `None` for
+    /// an answer that does not tell them.
+    pub(crate) fn told_solids(
         &mut self,
         sim: &Sim,
         point: [f64; 3],
         ear: [f64; 3],
         aside: &[EntityId],
-    ) -> usize {
+    ) -> Option<usize> {
+        self.tells_solids
+            .then(|| self.solids(sim, point, ear, aside))
+    }
+
+    /// How many solids the way from `point` to `ear` crosses, the bodies of `aside` not in
+    /// the way, whether a sound is heard at its end or not ([`Sim::sound_way`]): counted
+    /// once and kept. A way between points that are no numbers crosses nothing.
+    /// [`Ways::follow`] comes first.
+    fn solids(&mut self, sim: &Sim, point: [f64; 3], ear: [f64; 3], aside: &[EntityId]) -> usize {
         if !point.iter().chain(ear.iter()).all(|c| c.is_finite()) {
             return 0;
         }

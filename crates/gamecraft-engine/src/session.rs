@@ -2077,9 +2077,14 @@ impl Session {
         let now = self.mixer.borrow().now();
         let mut mixer = self.mixer.borrow_mut();
         let mixer = &mut *mixer;
-        mixer
-            .tools
-            .tool_state(self.live.as_ref(), &mut mixer.ways, listener, only, now)
+        mixer.tools.tool_state(
+            self.live.as_ref(),
+            &mut mixer.ways,
+            listener,
+            only,
+            now,
+            true,
+        )
     }
 
     /// `audio.actuator.state` for the `listener`: the loops of the actuators' sounds (the
@@ -2094,9 +2099,14 @@ impl Session {
         let now = self.mixer.borrow().now();
         let mut mixer = self.mixer.borrow_mut();
         let mixer = &mut *mixer;
-        mixer
-            .tools
-            .actuator_state(self.live.as_ref(), &mut mixer.ways, listener, only, now)
+        mixer.tools.actuator_state(
+            self.live.as_ref(),
+            &mut mixer.ways,
+            listener,
+            only,
+            now,
+            true,
+        )
     }
 
     /// `audio.vehicle.state` for the `listener`: the loops of the vehicles' `sound` blocks
@@ -2112,9 +2122,35 @@ impl Session {
         let now = self.mixer.borrow().now();
         let mut mixer = self.mixer.borrow_mut();
         let mixer = &mut *mixer;
-        mixer
-            .engines
-            .state(self.live.as_ref(), &mut mixer.ways, listener, only, now)
+        mixer.engines.state(
+            self.live.as_ref(),
+            &mut mixer.ways,
+            listener,
+            only,
+            now,
+            true,
+        )
+    }
+
+    /// What a window mixes by every frame: `audio.vehicle.state`, `audio.tool.state` and
+    /// `audio.actuator.state` of everything for the `listener`, in that order, with `solids`
+    /// null. The count of the solids of a way is what a command tells; a mix has no use for
+    /// it, and counting it would cast a line each frame to every machine out of earshot in a
+    /// world that moves. Everything else is the commands' answer.
+    pub fn sounds_to_mix(&self, listener: crate::engine_sound::VehicleListener) -> [Value; 3] {
+        let now = self.mixer.borrow().now();
+        let mut mixer = self.mixer.borrow_mut();
+        let mixer = &mut *mixer;
+        let (sim, ways) = (self.live.as_ref(), &mut mixer.ways);
+        [
+            mixer.engines.state(sim, ways, listener, None, now, false),
+            mixer
+                .tools
+                .tool_state(sim, ways, listener, None, now, false),
+            mixer
+                .tools
+                .actuator_state(sim, ways, listener, None, now, false),
+        ]
     }
 
     /// Forgets the ways of the lasting sounds to the ear that were kept while the world stayed

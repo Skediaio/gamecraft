@@ -2004,7 +2004,7 @@ impl Game {
         // The vehicles' engines and tyres, and the tools and the actuators of machines, for
         // the listener: where it is, where it looks, and the vehicle it sits in
         // (`audio.vehicle.state`, `audio.tool.state`, `audio.actuator.state`).
-        let sounds = {
+        let [vehicles, tools, actuators] = {
             let session = self.host.session();
             let seated_in = self
                 .player()
@@ -2016,20 +2016,16 @@ impl Game {
                 facing_deg: listener.map_or(0.0, |l| l.yaw_deg),
                 seated_in,
             };
-            (
-                session.vehicle_sound(listener, None),
-                session.tool_sound(listener, None),
-                session.actuator_sound(listener, None),
-            )
+            session.sounds_to_mix(listener)
         };
         self.audio.set_buses(&buses);
         self.audio
             .music_follow(&music, self.host.session().current_world());
         self.audio.ambience_follow(&ambience);
         self.audio.engines_follow(&[
-            ("vehicles", &sounds.0),
-            ("tools", &sounds.1),
-            ("actuators", &sounds.2),
+            ("vehicles", &vehicles),
+            ("tools", &tools),
+            ("actuators", &actuators),
         ]);
         for (bus, volume) in player {
             self.audio.set_player_volume(&bus, volume);

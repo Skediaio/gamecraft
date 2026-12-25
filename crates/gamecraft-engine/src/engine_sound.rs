@@ -458,7 +458,7 @@ impl Place {
             return Some(0);
         }
         let ear = listener.at?;
-        Some(ways.solids(sim, self.point, ear, &aside(listener, vehicle)))
+        ways.told_solids(sim, self.point, ear, &aside(listener, vehicle))
     }
 
     /// The level at the ear of a sound of `level_db` at 1 m from this place, and the solids
@@ -608,6 +608,7 @@ impl Engines {
         listener: VehicleListener,
         only: Option<EntityId>,
         now: f64,
+        tells_solids: bool,
     ) -> Value {
         let Some(sim) = sim else {
             return json!({
@@ -617,7 +618,7 @@ impl Engines {
                 "why": "no simulation is running; start one with sim.start",
             });
         };
-        ways.follow(sim);
+        ways.follow(sim, tells_solids);
         let mut vehicles = Vec::new();
         for id in sim.vehicles() {
             if only.is_some_and(|only| only != id) {

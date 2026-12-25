@@ -1101,3 +1101,67 @@ fn the_solids_of_a_vehicle_s_way_are_counted_wall_by_wall_and_cost_no_line_at_re
     }
     assert_eq!(gamecraft_sim::sound::ways_measured(), before);
 }
+
+#[test]
+fn a_window_s_mix_casts_no_line_to_a_car_out_of_earshot_in_a_world_that_moves() {
+    // The window asks what to mix every frame, and in a world that moves every frame is a
+    // change: the count of the solids, which only a command tells, would cast a line to
+    // every machine however far. The mix does not ask it.
+    let mut s = car_world(Some(sound("run")));
+    for (name, x) in [("Wall", 2.5), ("Second wall", 3.5)] {
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": name, "position": [x, 0.0, 20.0], "components": [
+                {"type": "shape", "kind": "box", "size": [0.3, 4.0, 8.0]}]}),
+        );
+    }
+    // Something that moves: a crate that falls from high up.
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Falling", "position": [40.0, 300.0, 40.0], "components": [
+            {"type": "shape", "kind": "box", "size": [1.0, 1.0, 1.0]},
+            {"type": "body", "mass_kg": 50}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    ticks(&mut s, 30);
+    let far = gamecraft_engine::VehicleListener {
+        at: Some([900.0, 1.65, 20.0]),
+        facing_deg: 0.0,
+        seated_in: None,
+    };
+    let before = gamecraft_sim::sound::ways_measured();
+    let mut height = f64::INFINITY;
+    for _ in 0..10 {
+        ticks(&mut s, 1);
+        let [vehicles, _, _] = s.sounds_to_mix(far);
+        let read = car(vehicles);
+        assert_eq!(read["solids"], Value::Null, "{read}");
+        assert!(loudest(&read) <= 40.0, "out of earshot: {read}");
+        let now = run(&mut s, "entity.get", json!({"id": "Falling"}))["position"][1]
+            .as_f64()
+            .unwrap();
+        assert!(now < height, "the crate falls: the world moves");
+        height = now;
+    }
+    assert_eq!(
+        gamecraft_sim::sound::ways_measured() - before,
+        0,
+        "ten frames of the window's question cast no line to what is not heard"
+    );
+    // The command still tells what stands in the way, and the mix of a near ear is the
+    // command's answer but for that count.
+    let told = car(state(&mut s, json!({"at": [900.0, 1.65, 20.0]})));
+    assert_eq!(told["solids"], 2, "{told}");
+    let near = gamecraft_engine::VehicleListener {
+        at: Some([5.0, 1.65, 20.0]),
+        facing_deg: 0.0,
+        seated_in: None,
+    };
+    let mut command = car(state(&mut s, json!({})));
+    assert_eq!(command["solids"], 2, "{command}");
+    command["solids"] = Value::Null;
+    let [vehicles, _, _] = s.sounds_to_mix(near);
+    assert_eq!(car(vehicles), command);
+}

@@ -132,8 +132,9 @@ large on the CPU side of an idle frame was not the picture:
   heard nowhere, so they said 0 behind any wall. They are now the count of the way
   itself, heard or not, from the ways that are kept: one wall 1, two walls 2, for
   vehicles, tools and actuators; what is heard is as it was, and the town's frame
-  measures the 8 lines it did. A machine too far to be heard now has its line measured,
-  where it had none. No hash moved: the pins natively and as wasm, and the replays.
+  measures the 8 lines it did. The count is a command's: what the window mixes by every
+  frame (`Session::sounds_to_mix`) leaves `solids` null, so a machine out of earshot costs
+  it no line in a world that moves (ten frames with a car 900 m off: 0 lines). No hash moved: the pins natively and as wasm, and the replays.
 - **The question before the frame and the menu over its scene (2026-12-25).** Two more
   of the same kind, found by stack samples of a play test. (1) The window asks before
   every frame whether a scene is due (`GameView::load_step`, the renderer's `foretell`),
