@@ -272,6 +272,7 @@ mod bleed;
 pub mod breaking;
 pub mod carry;
 pub mod cells;
+mod chain;
 pub mod climb;
 pub mod clips;
 mod clock;

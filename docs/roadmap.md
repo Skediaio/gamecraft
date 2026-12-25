@@ -226,7 +226,10 @@ found these gaps, now part of the milestones named:
   (`design/vehicle-dynamics.md`, *The slide of a parked vehicle*). **A braked tyre holds its
   place (2026-12-23)**: a vehicle on its brakes stands on its tyres alone, whatever it weighs,
   gives under a swing over it and comes back, and the parking brake no longer puts it back at
-  every tick (`design/vehicle-dynamics.md`, *A braked tyre holds its place*).
+  every tick (`design/vehicle-dynamics.md`, *A braked tyre holds its place*). **A machine
+  swings a full bucket and stands (2026-12-24)**: the ground no longer throws a machine that
+  tips onto its bucket, and a slewing ring stops at its order on tyres that reckon with what
+  they move (`design/vehicle-dynamics.md`, *What a push moves*).
   **A wet surface that dries is done (2026-12-09)**: the `wetness` of the ground, one number
   of the world's environment that every wheel's grip reads in place of the rain, stepped on
   the fixed tick towards the rain at a wetting and a drying rate (the world's data; a minute

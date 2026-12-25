@@ -13,9 +13,9 @@
 //!   ([`Sim::set_actuator_axes`], and what the seats that control it ask through their
 //!   occupants' actions), brought within the joint's limits, and the joint is commanded the
 //!   speed that closes on it in [`APPROACH_TICKS`], at most the actuator's speed, and at most
-//!   what it can stop from within the lesser of its acceleration and what it showed of its
-//!   own braking (`brake`); and the speed asked moves from the last one asked by at most the
-//!   actuator's acceleration over a tick, up and down alike, so an actuator starts and stops
+//!   what it can stop from within the least of its acceleration, what its limit gives the
+//!   inertia it drives, and what it showed of its own braking (`brake`); and the speed asked
+//!   moves from the last one asked by at most the actuator's acceleration over a tick, up and down alike, so an actuator starts and stops
 //!   on a ramp (half a second to its speed unless the joint gives `accel_dps2` or
 //!   `accel_mps2`) and nothing lying loose on what it drives is thrown
 //!   ([`physics::Physics::drive_joint`]). The library's motor reaches that speed with at most
@@ -88,7 +88,7 @@ pub const APPROACH_TICKS: f64 = 6.0;
 pub const BRAKE_FLOOR_S: f64 = 2.0;
 
 /// How much of the acceleration an actuator is taken to be able to slow down with when it
-/// nears its target, the ramp's or what it showed at its limit, whichever is less: four
+/// nears its target, the ramp's, its limit's or what it showed, whichever is least: four
 /// fifths, so that it stops short of a swing past when its braking is a little under what
 /// its coming up to speed was (measured 2026-12-20: a ring of 1000 N·m under a boom braked
 /// with 0.70 rad/s² after it came up with 0.75).
@@ -379,10 +379,21 @@ impl Sim {
             let curve = (error / (APPROACH_TICKS * DT)).clamp(-speed, speed);
             // And no more than it can stop from in the way left: from speed `v` it needs
             // `v^2 / (2 a)` of the way for an acceleration `a` it can hold, a fifth held in
-            // reserve. What it can hold is its ramp's, or less once it showed less at its
-            // limit (a joint too weak to follow its ramp, coming up or slowing down).
-            let capable = kept.brake.min(accel);
-            let braking = (2.0 * BRAKE_MARGIN * capable * error.abs()).sqrt();
+            // reserve. What it can hold is its ramp's, or what its limit gives the inertia it
+            // drives, or less once it showed less at its limit (a joint under a load).
+            let able = self
+                .physics
+                .driven_inertia(id)
+                .map_or(f64::INFINITY, |inertia| actuator.limit() / inertia);
+            let holds = BRAKE_MARGIN * able.min(kept.brake).min(accel);
+            // The two meet where both ask the same braking: `error` over the approach's time
+            // from the speed that braking takes off in that time.
+            let close = APPROACH_TICKS * DT;
+            let braking = if error.abs() > holds * close * close {
+                (2.0 * holds * (error.abs() - 0.5 * holds * close * close)).sqrt()
+            } else {
+                error.abs() / close
+            };
             let wanted = curve.clamp(-braking, braking) + kept.lag;
             // The ramp: the speed asked moves from the last one asked by at most the
             // acceleration over a tick, up and down alike.

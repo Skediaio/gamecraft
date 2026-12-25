@@ -8,6 +8,45 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: Tyres reckon with what a push moves, and a drive plans its stop from its limit
+
+- **The rule.** A vehicle's tyres carry everything its joints hold and move what the chassis
+  feels of it, its articulated inertia (`docs/design/vehicle-dynamics.md`, *What a push
+  moves*). An actuator plans its stop from its limit over the inertia that hangs from it.
+- **How far past its order a ring may go.** Within 0.1 degrees where the machine stands still
+  under it. With the arm out a full bucket rocks the machine, and the drive already gives all
+  it has: up to 5 degrees, then at rest within 0.1.
+- **Not chosen.** A wider reserve than a fifth: it makes every swing slower to hide what such a
+  machine does. A servo that learns its load or sums its error: neither is needed, and one that
+  counts on the parking brake is wrong once it is let go.
+- **What hashes otherwise.** Every world with a vehicle that has a body on a joint that gives,
+  and every world with an actuator.
+
+Why: rule 3 (the new state is hashed), rule 11 (`tests/it/ring.rs`), rule 16 (any joints on any
+vehicle), rule 18 (one pass over the bodies a tick, nothing for a vehicle without joints).
+
+### 2026-12-24: What a tool meets in the ground is resistance the solver works out, not a force
+
+An excavator with a full bucket that tipped over its front wheels was thrown metres high
+(`docs/design/physics.md`, *Tools on bodies*, with the trace: energy of the whole machine per
+tick, one variable changed at a time).
+
+- **The rule.** The ground holds an edge back against the way it really moves, with the soil's
+  resistance or what stops the edge, whichever is less. It is a motor to rest in the library's
+  solver, for one step, so the joints of the chain decide what stops the edge.
+- **A held tool is held.** One that is stalled or full, and whose machine moves it on, now
+  stands on the ground; it went through it as through air.
+- **Not chosen.** A cap by the mass of the bucket alone: a blade on a driving machine would no
+  longer load the machine. A cap by the mass the edge feels through the chain: the same answer
+  as the solver's, worked out twice, and wrong as soon as an actuator reaches its limit. A
+  limit on the force or the speed: it hides the fault.
+- **What hashes otherwise.** A world where a tool is stalled or full in the ground, or carried
+  into it. One pinned scene moves, `dump-body`, from the one tick (3718) its bucket,
+  full in its second curl, still has its edge in the ground; its loads, volumes and heap still pass their own checks.
+
+Why: rule 3 (one more joint in the order the tools step, gone after it), rule 11 (red before),
+rule 16 (any tool on any chain), rule 18 (a joint only on a tick a tool is held back).
+
 ### 2026-12-24: The viewer's own body goes with the eye while its stance changes; nobody else's does
 
 In the first person the eye was inside the own body for up to half a second of a change of
