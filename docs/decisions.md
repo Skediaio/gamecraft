@@ -100,6 +100,34 @@ large on the CPU side of an idle frame was not the picture:
   start of the command; with the soldiers 36 % comes after the last mark, 17 % is the
   answer of `sim.step` (every character, body and projectile as JSON at every step), 13 %
   the characters' movement and 10 % the start of the command.
+- **The tick of a world in which nothing happens (2026-12-25).** Split by stack samples
+  in a town of 14 000 entities with five machines and one character, nobody at the
+  controls. (1) Nearly half of the window's frame was a second command: the notices read
+  their messages out of a whole `sim.state` every frame (every character, body and
+  projectile as JSON, and the state hash). They now read the messages alone
+  (`Session::messages_showing`, the list `sim.state` gives, held to it by tests after a
+  start, two in one tick, one for a character, an expiry, a stop, a new start and a
+  load); a frame of play runs one command, `sim.step` (`Session::commands_run` counts).
+  Nothing else in the window or the control channel asks `sim.state` per frame. (2) The
+  mixer asked the same line through the world for every loop, every tyre and every
+  one-shot of a machine, every frame. The solids in the way are now counted once per line
+  and kept while what the line reads is the same (`sound_ways`: no entity changed, came
+  or went, what a host measured of the models is the same, the ground is the same field)
+  and the ear is the same; `gamecraft_sim::sound::ways_measured` counts the lines. A first
+  ask of a car measured 4 lines and measures 1 or 2; an ask again of a world that did not
+  change measured as many again and measures none. The answers are those of
+  `Sim::sound_level_at` with every way measured anew, held to it through a start, a stop,
+  a wall placed, moved and removed, another ear, a seat inside, a save and its load, a
+  new run, the machine removed, and a whole dig. In the town the frame still measures 8
+  lines (12 before), because that world is not at rest: (3) each tick rewrites 41
+  entities, the parts of the machines, which never come to rest on their wheels (they
+  move some hundredths of a millimetre a tick). Everything that follows what changes (the
+  scene, the index, these ways) follows them every tick. That is the physics' to settle
+  and moves hashes; it is open, as is the look-up of an entity by name in the scripts
+  (a walk over the entities for each, with the index of what refers to what). (4) The
+  quarter of the tick under the physics library's islands is, by the library's source,
+  its own checks of a build with debug assertions, which a release build has not: a test
+  build's time, not a player's (read, not yet measured in a release build). No hash moved: the pins natively and as wasm, and the replays.
 - **The question before the frame and the menu over its scene (2026-12-25).** Two more
   of the same kind, found by stack samples of a play test. (1) The window asks before
   every frame whether a scene is due (`GameView::load_step`, the renderer's `foretell`),
