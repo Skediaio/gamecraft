@@ -1795,9 +1795,11 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   its input's `fire` fires nothing (`Sim::may_use_own_weapon`, read where a shot would leave),
   `aiming` is no aim (nothing is steadied for a shot that cannot leave, and no breath is held),
   a `zero_adjust` moves no zero, and `sim.fire` is refused naming the seat. The weapon stays
-  held as it was, and where the character has a pose the picture draws it lowered
-  (`weapon_down` with `by` `seat`: the toggle's pose, up the moment it stands;
-  `held-weapon.md`); a reload, a switch of slot and a fire mode were never a seated character's
+  held as it was in the simulation (`weapon_down` with `by` `seat`, up the moment it stands),
+  and since 2026-12-25 a picture and the window draw **nothing in the hands**: a slot's model is
+  where it is stowed, a weapon mounted on the hand is left out
+  (`gamecraft_automation::empty_handed`, as for hands on the vehicle; until then it was drawn
+  lowered, upright before the eyes of a driver); a reload, a switch of slot and a fire mode were never a seated character's
   to begin with. Nothing of it is simulation state or an event, and nothing new is hashed:
   who sits where is hashed as before, and a seat that says nothing of `weapons` is the text it
   always was, so every hash of every world written before the field exists is as it was (the

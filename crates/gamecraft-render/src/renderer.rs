@@ -1844,8 +1844,14 @@ impl CharacterGroup {
                 left_out.push(at);
                 continue;
             }
-            let first_person_slot =
-                Some(*id) == hidden && mount.slot() == Some(hands_of(hands, e).held());
+            let in_hands = hands_of(hands, e);
+            // A weapon mounted on the body's own hand is out of hands that are empty, as a
+            // slot's is (it is stowed: [`mount_pose`]).
+            if in_hands.is_empty() && held::is_mounted_weapon(e, mount) {
+                left_out.push(at);
+                continue;
+            }
+            let first_person_slot = Some(*id) == hidden && mount.slot() == Some(in_hands.held());
             let pose = if self.on_skeleton || first_person_slot {
                 // Gear on the skeleton stands in the wearer's frame, whatever it is mounted on.
                 Some(character_pose(e, self.body))

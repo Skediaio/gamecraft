@@ -1689,3 +1689,121 @@ fn a_hit_on_a_man_is_a_dark_burst_and_no_ball() {
     assert!(is <= was + 20, "no ball: {is} orange pixels");
     assert!(differ > 30, "the hit shows: {differ}");
 }
+
+/// The view of a driver whose seat names its eye and keeps its weapon quiet: from the seat, as
+/// `entity.get` says, with nothing in the hands. The same frame with and without the weapon in
+/// the document is the same picture. Writes `out/window-driver.png`.
+#[test]
+fn a_driver_sees_from_the_seat_with_empty_hands() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let weapon = std::fs::read(root.join("examples/models/example-weapon.glb")).unwrap();
+    let summary = gamecraft_project::inspect(&weapon, &|_: &str| None).unwrap();
+    let body = gamecraft_project::inspect(BODY, &|_: &str| None).unwrap();
+    let assets = vec![
+        (BODY_ASSET.to_string(), BODY.to_vec()),
+        ("weapon.glb".to_string(), weapon),
+    ];
+    // The weapon in a slot of its own, or mounted on the body beside a plain launcher.
+    let armed = [
+        vec![
+            json!({"type": "model", "asset": BODY_ASSET}),
+            json!({"type": "weapons", "slots": [
+                {"name": "rifle", "launcher": {}, "model": "weapon.glb"}]}),
+        ],
+        vec![
+            json!({"type": "model", "asset": BODY_ASSET,
+                   "attachments": [{"socket": "hand_r", "asset": "weapon.glb"}]}),
+            json!({"type": "launcher"}),
+        ],
+        vec![json!({"type": "model", "asset": BODY_ASSET})],
+    ];
+    let mut pictures = Vec::new();
+    for (index, components) in armed.into_iter().enumerate() {
+        let mut world = World::new("cab", 9);
+        world.set_model_sockets(BTreeMap::from([
+            ("weapon.glb".into(), summary.sockets.clone()),
+            (BODY_ASSET.into(), body.sockets.clone()),
+        ]));
+        world.set_model_holds(BTreeMap::from([(
+            "weapon.glb".into(),
+            summary.held.clone(),
+        )]));
+        let mut session = gamecraft_engine::Session::new(world);
+        let mut run = |command: &str, params: Value| {
+            session
+                .run(command, &params)
+                .unwrap_or_else(|e| panic!("{command} {params}: {e}"))
+        };
+        run(
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 128, "cell_m": 4}),
+        );
+        run(
+            "entity.add",
+            json!({"name": "Car", "at": [0, 0], "offset_m": 0.65, "components": [
+                {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0], "color": [0.35, 0.4, 0.25]},
+                {"type": "body"},
+                {"type": "vehicle", "engine_force_n": 4000, "drag": 40,
+                 "seats": [{"id": "driver", "role": "driver", "position": [-0.4, 0.1, 0.2],
+                            "exit": [-1.6, 0.0, 0.2], "eye": [-0.4, 1.3, 0.2],
+                            "weapons": false}],
+                 "wheels": [
+                    {"position": [-0.8, 0.0, -1.3], "steer": true},
+                    {"position": [0.8, 0.0, -1.3], "steer": true},
+                    {"position": [-0.8, 0.0, 1.3], "drive": true},
+                    {"position": [0.8, 0.0, 1.3], "drive": true}]}]}),
+        );
+        let mut all = vec![json!({"type": "character"})];
+        all.extend(components);
+        run(
+            "entity.add",
+            json!({"name": "Driver", "at": [-1.6, 0.2], "components": all}),
+        );
+        let start = gamecraft::game::Start {
+            menu: false,
+            view: Some(ViewMode::FirstPerson),
+            ..Default::default()
+        };
+        let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+        for _ in 0..30 {
+            game.frame(DT);
+        }
+        let enter = json!({"entity": "Driver", "vehicle": "Car"});
+        game.session_mut().run("vehicle.enter", &enter).unwrap();
+        // The title of the start is gone by then, and the weapon at rest.
+        let picture = last_of_with(
+            &mut game,
+            &device,
+            &queue,
+            40,
+            [
+                "window-driver.png",
+                "window-driver-mounted.png",
+                "window-driver-bare.png",
+            ][index],
+            &assets,
+        );
+        let driver = game
+            .session_mut()
+            .run("entity.get", &json!({"id": "Driver"}))
+            .unwrap();
+        let eye = &driver["seated"]["eye_m"];
+        let at = game.camera(16.0 / 9.0).position;
+        println!("eye_m {eye}, the camera {at:?}");
+        for (k, at) in at.iter().enumerate() {
+            assert!(
+                (at - eye[k].as_f64().unwrap()).abs() < 2e-3,
+                "{at:?}: {eye}"
+            );
+        }
+        pictures.push(picture);
+    }
+    for (name, picture) in ["a slot", "a mount"].into_iter().zip(&pictures) {
+        let differ = changed(picture, &pictures[2]);
+        println!("with the weapon in {name}: {differ} pixels differ from empty hands");
+        assert!(differ < 40, "{name}: {differ}");
+    }
+}

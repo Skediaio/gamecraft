@@ -2466,15 +2466,15 @@ impl Game {
     fn carried(&self) -> Option<Carried> {
         let world = self.session().current_world();
         let entity = world.entity(self.player()?)?;
-        let slot = self
-            .session()
-            .live()
-            .and_then(|sim| sim.carried(entity.id))
-            .map(|carried| {
-                carried.switching.map_or(carried.active, |s| {
-                    if s.progress() < 0.5 { s.from } else { s.to }
-                })
-            });
+        let live = self.session().live();
+        if live.is_some_and(|sim| gamecraft_automation::empty_handed(sim, entity.id)) {
+            return None;
+        }
+        let slot = live.and_then(|sim| sim.carried(entity.id)).map(|carried| {
+            carried.switching.map_or(carried.active, |s| {
+                if s.progress() < 0.5 { s.from } else { s.to }
+            })
+        });
         gamecraft_render::held::carried_in(world, entity, slot)
     }
 
@@ -3624,8 +3624,9 @@ impl Game {
     /// (`docs/design/camera.md`, *A camera per seat*); `None` on foot or in a seat without a
     /// block, where the player's usual camera stands at the seat. A first- or third-person
     /// block keeps the player's rig where the seat is and gives it its field of view,
-    /// projection and clipping; a fixed block is as it stands; a following or top-down block
-    /// follows the entity it names, else the vehicle of the seat, at its interpolated pose.
+    /// projection and clipping; a fixed block's points are the vehicle's own; a following or
+    /// top-down block follows the entity it names, else the vehicle of the seat, at its
+    /// interpolated pose.
     fn seat_camera(&self, offset_deg: [f64; 2]) -> Option<Sight> {
         let session = self.session();
         let sim = session.live()?;
@@ -3647,7 +3648,6 @@ impl Game {
                     entity,
                     character,
                     seated.vehicle,
-                    seat,
                     session.current_heights(),
                     offset_deg,
                 );
@@ -3659,7 +3659,15 @@ impl Game {
                     settings,
                 )
             }
-            CameraMode::Fixed => CameraView::fixed(settings, fov_deg),
+            CameraMode::Fixed => CameraView::fixed(settings, fov_deg).map(|view| {
+                match world.entity(seated.vehicle) {
+                    Some(vehicle) => view.carried(
+                        self.in_vehicle(vehicle, [0.0; 3]),
+                        vehicle.orientation().quaternion(),
+                    ),
+                    None => view,
+                }
+            }),
             CameraMode::Follow | CameraMode::TopDown => {
                 let (position, yaw_deg) = self
                     .poses
@@ -3736,8 +3744,12 @@ impl Game {
             [eye_yaw + offset_yaw, eye_pitch + offset_pitch],
         );
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
-        // follows the mouse within a tick.
-        let eye = rig::eye(&pose, character, self.controls.yaw_deg());
+        // follows the mouse within a tick. In the first person of a seat that says where its
+        // occupant's eyes are, it is there.
+        let eye = Some(self.view)
+            .filter(|view| *view == ViewMode::FirstPerson)
+            .and_then(|_| self.seated_eye(entity.id, character))
+            .unwrap_or_else(|| rig::eye(&pose, character, self.controls.yaw_deg()));
         let camera = match self.view {
             ViewMode::FirstPerson => rig::first_person_at(eye, yaw, pitch),
             ViewMode::ThirdPerson => rig::third_person_at(eye, yaw, pitch, heights),
@@ -3750,18 +3762,39 @@ impl Game {
         }
     }
 
+    /// A point of the own frame of `vehicle` in the world: turned as the last tick left it, and
+    /// moved on to where the frame shows the vehicle.
+    fn in_vehicle(&self, vehicle: &Entity, local: [f64; 3]) -> DVec3 {
+        let turn: gamecraft_math::DQuat = vehicle.orientation().quaternion();
+        let shown = self
+            .poses
+            .at(vehicle.id, self.step.alpha())
+            .map_or(vehicle.position, |pose| pose.position);
+        DVec3::from_array(shown) + turn * DVec3::from_array(local)
+    }
+
+    /// Where the eyes of the character `id` are while its seat says so (the seat's `eye`, or
+    /// over its `cushion`: [`gamecraft_world::Seat::seated_eye`], as the simulation has them,
+    /// [`gamecraft_sim::Sim::eye`]), where the frame shows the vehicle; `None` on foot and in
+    /// any other seat, whose occupant's eyes are a standing body's over the seat.
+    fn seated_eye(&self, id: EntityId, character: &Character) -> Option<DVec3> {
+        let sim = self.session().live()?;
+        let (vehicle, seat) = sim.seat_of(sim.seated(id)?)?;
+        let eye = seat.seated_eye(character.height_m, character.eye_height_m)?;
+        Some(self.in_vehicle(vehicle, eye))
+    }
+
     /// The seated player's rig, where the seat looks from its own camera block
     /// (`docs/design/camera.md`, *A camera per seat*): in the first person the eye stands at
-    /// the seat's `eye` when it has one, the model's camera socket turned with the vehicle,
-    /// else where a character's would stand at the seat; in the third person the boom is an
-    /// orbit around the vehicle, its length by the vehicle's size, and the mouse turns it.
-    #[allow(clippy::too_many_arguments)]
+    /// the seat's `eye` when it has one, the model's camera socket turned with the vehicle, or
+    /// over its `cushion` ([`Self::seated_eye`]), else where a character's would stand at the
+    /// seat; in the third person the boom is an orbit around the vehicle, its length by the
+    /// vehicle's size, and the mouse turns it.
     fn seat_rig(
         &self,
         player: &Entity,
         character: &Character,
         vehicle: EntityId,
-        seat: &gamecraft_world::Seat,
         heights: Option<&HeightField>,
         offset_deg: [f64; 2],
     ) -> Camera {
@@ -3777,19 +3810,6 @@ impl Game {
             self.controls.view_pitch_deg() + offset_pitch + eye_pitch,
         );
         let vehicle_entity = self.session().current_world().entity(vehicle);
-        // A point of the vehicle's own frame in the world: turned as the last tick left it,
-        // and moved on to where the frame shows the vehicle.
-        let in_vehicle = |local: [f64; 3]| {
-            let Some(entity) = vehicle_entity else {
-                return DVec3::from_array(pose.position);
-            };
-            let turn: gamecraft_math::DQuat = entity.orientation().quaternion();
-            let shown = self
-                .poses
-                .at(vehicle, self.step.alpha())
-                .map_or(entity.position, |pose| pose.position);
-            DVec3::from_array(shown) + turn * DVec3::from_array(local)
-        };
         let camera = if self.view == ViewMode::ThirdPerson {
             let Some(vehicle_entity) = vehicle_entity else {
                 return rig::first_person_at(DVec3::from_array(pose.position), yaw, pitch);
@@ -3797,11 +3817,11 @@ impl Game {
             let extent = vehicle_entity
                 .shape()
                 .map_or([0.0; 3], |shape| shape.extent());
-            let centre = in_vehicle([0.0, extent[1] / 2.0, 0.0]);
+            let centre = self.in_vehicle(vehicle_entity, [0.0, extent[1] / 2.0, 0.0]);
             let ground = |x: f64, z: f64| heights.and_then(|h| h.height_at(x, z));
             rig::third_person_boom_at(centre, yaw, pitch, rig::vehicle_boom(extent), &ground)
-        } else if let Some(eye) = seat.eye {
-            rig::first_person_at(in_vehicle(eye), yaw, pitch)
+        } else if let Some(eye) = self.seated_eye(player.id, character) {
+            rig::first_person_at(eye, yaw, pitch)
         } else {
             rig::first_person_at(
                 rig::eye(&pose, character, self.controls.yaw_deg()),

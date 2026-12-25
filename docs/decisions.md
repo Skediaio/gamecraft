@@ -22,6 +22,15 @@ was the one hit, and nothing in a pack could change it.
 - **Rejected: keeping the ball for bodies in another colour.** Only the window draws it, so a
   picture would show another hit than the window does, and no pack could change it.
 
+### 2026-12-25: The seat's eye is the player's without a camera block, and a seat without weapons empties the hands
+
+The seat's `eye` was read only beside a `camera` block, so a driver looked from a standing
+body's eyes over the roof. The rule is now the simulation's own (`Seat::seated_eye`: the `eye`,
+else over the `cushion`), with the player's own field of view. A seat's `fixed` block is in the
+vehicle's frame, as the format said and the window did not. `weapons: false` drew the weapon
+lowered, which from a seated eye is a rifle upright in the picture: the hands are empty
+instead, as they are for hands on the vehicle; the simulation keeps the weapon as it was.
+
 ### 2026-12-24: The viewer's own body goes with the eye while its stance changes; nobody else's does
 
 In the first person the eye was inside the own body for up to half a second of a change of

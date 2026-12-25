@@ -1059,6 +1059,33 @@ impl HandsState {
         active: usize::MAX,
         switching: None,
     };
+
+    /// What the characters of the running world have in their hands, for a picture and for the
+    /// window alike: the slot of everyone who carries `weapons`, and [`Self::EMPTY`] for
+    /// everyone whose seat keeps the hands empty ([`empty_handed`]), however it carries its
+    /// weapon.
+    pub fn all(sim: &gamecraft_sim::Sim) -> std::collections::BTreeMap<EntityId, HandsState> {
+        let carried = sim.carried_weapons().map(|(id, carried)| {
+            let switching = carried.switching.map(|s| (s.from, s.to, s.progress()));
+            let active = carried.active;
+            (id, HandsState { active, switching })
+        });
+        let empty = sim
+            .bodies()
+            .map(|(id, _)| id)
+            .filter(|&id| empty_handed(sim, id))
+            .map(|id| (id, HandsState::EMPTY));
+        carried.chain(empty).collect()
+    }
+}
+
+/// Whether the character `id` sits with no weapon in its hands: a hand of it is on the vehicle
+/// (the seat's `hands`), or the seat keeps the weapon it carries of its own quiet (`weapons:
+/// false`). The weapon is where it is stowed, or not drawn where it has no such place; the
+/// simulation keeps it as it was.
+pub fn empty_handed(sim: &gamecraft_sim::Sim, id: EntityId) -> bool {
+    sim.seat_place(id).is_some_and(|place| place.holds())
+        || (!sim.may_use_own_weapon(id) && sim.weapon_down(id).is_some())
 }
 
 /// `view.render`'s `follow.map` (`docs/design/map.md`): a picture of the map screen over a

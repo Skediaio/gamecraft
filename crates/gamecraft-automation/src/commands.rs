@@ -2383,23 +2383,7 @@ impl Host {
     fn live_hands(&self) -> std::collections::BTreeMap<EntityId, crate::host::HandsState> {
         self.session
             .live()
-            .map(|sim| {
-                sim.carried_weapons()
-                    .map(|(id, carried)| {
-                        // Hands that are on the vehicle hold no weapon: every slot is stowed.
-                        if sim.seat_place(id).is_some_and(|place| place.holds()) {
-                            return (id, crate::host::HandsState::EMPTY);
-                        }
-                        (
-                            id,
-                            crate::host::HandsState {
-                                active: carried.active,
-                                switching: carried.switching.map(|s| (s.from, s.to, s.progress())),
-                            },
-                        )
-                    })
-                    .collect()
-            })
+            .map(crate::host::HandsState::all)
             .unwrap_or_default()
     }
 
