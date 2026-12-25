@@ -487,6 +487,27 @@ impl CameraView {
         )
     }
 
+    /// This view, whose points are those of a frame that stands at `position` in the world,
+    /// turned by `turn`: a mirror on a vehicle.
+    pub fn carried(self, position: DVec3, turn: glam::DQuat) -> Self {
+        let place = |point: [f64; 3]| (position + turn * DVec3::from_array(point)).to_array();
+        let from = DVec3::from_array(self.camera.position);
+        let ahead = DVec3::from_array(self.camera.target) - from;
+        Self {
+            camera: Camera {
+                position: place(self.camera.position),
+                target: place(self.camera.target),
+                ..self.camera
+            },
+            up: Some(
+                turn * self
+                    .up
+                    .unwrap_or_else(|| view_up(ahead.normalize_or(DVec3::NEG_Z))),
+            ),
+            ..self
+        }
+    }
+
     /// Resolves a follow or top-down rig from a target pose, including an interpolated live
     /// pose. With target-relative heading, yaw rotates the displacement and the top-down
     /// view's screen up together.

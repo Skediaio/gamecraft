@@ -844,11 +844,12 @@ it was.
   body's own centre of mass, are moved to the copy's by `Chassis::offset`. What the wheels
   give is held on the chassis body as a force at the body's own centre and the torque about
   it, the push of that force at the end of the arm included. The landing (`landing`) is lent
-  with the mass of all it carries and turns with its inertia. The rolling resistance, the drag
-  of a flat tyre and the compaction of a rut are a share of that mass and take at most what
-  stops it; the way the body travelled is read from the body's own centre, whatever a body
-  jointed to it does. The mass the brakes stop (`braking_mps2`) already counted every body
-  jointed to the chassis.
+  to every body it carries, as one body, so that no joint feels it (since 2026-12-24; before,
+  to the chassis body alone with the mass of all). The rolling resistance, the drag of a flat
+  tyre and the compaction of a rut are a share of that mass and take at most what stops what a
+  push on the chassis moves (*What a push moves*, below); the way the body travelled is read
+  from the body's own centre, whatever a body jointed to it does. The mass the brakes stop
+  (`braking_mps2`) already counted every body jointed to the chassis.
 - **What stays the chassis body's own.** A spring and a damper given for each kilogram are
   scaled with the mass of the chassis body (`VehicleModel::resolve`, `check`), never with
   what is jointed to it. Their rate is the vehicle's, the one its builder gave the vehicle as
@@ -968,7 +969,7 @@ does. Where it says that the step holds, read that the vehicle may rest.)
 **The rule.** The brake holds a vehicle only while its locked tyres can: what pulls it along
 the ground is no more than what they give (Coulomb's). The pull is what the step knows works on
 the vehicle besides the ground and its own wheels: gravity on it and on all that is jointed to
-it, what rests on it, and a tool's push held for the step (`Physics::push_at`), less what
+it, what rests on it, and a tool's resistance over the step (`Physics::resist_at`), less what
 presses into the ground; the ground is the plane each wheel stands on, by the load its wheel
 carries. What the tyres give is that load times the friction
 of its tyre on the ground under it, as the wheel model's curves have it
@@ -1085,12 +1086,63 @@ under a mass of 5 t on a ring driven with 150 kN m turns by 0.011 degrees and co
 within 0.001, on the flat and across five degrees, and is never held for one tick and let go
 at the next.
 
-**Not here.** The copy still reckons with everything a joint holds as one rigid body
-(*A vehicle's jointed bodies*): a turn of the undercarriage alone is stopped as if the house
-turned with it. A machine of 26 t with an arm that swings out and 1.5 t in its bucket, its belly
-clear of the ground, lifts off its tyres within two seconds, braked or not. It did so before
-this change too, but on the parking brake the put-back kept it down in three of the four cases
-tried, and nothing does now. Its cause is not traced.
+**What it left open.** The copy reckoned with everything a joint holds as one rigid body
+(*A vehicle's jointed bodies*): a turn of the undercarriage alone was stopped as if the house
+turned with it. That is mended (*What a push moves*, next). It was also held to be why a
+machine of 25 t with a full bucket was thrown off its tyres; it is not. With 2.25 t in the
+bucket (1.5 m³ of spoil) and the arm stretched out the rear axle carries a tenth of the
+machine, so let down onto its tyres it tips over its front axle, as it should; what threw it
+was the ground under its bucket (`design/physics.md`, *Tools on bodies*, what the ground gives
+back). Stepped without all that is jointed to it the copy is far worse: the same machine,
+standing on its tyres, is thrown 5 to 157 m.
+
+## What a push moves (2026-12-24)
+
+**The problem.** A parked machine that swung a full bucket shook under it. An undercarriage of
+12 t under a house, an arm and a bucket of 15.5 t turned one way and the other at every tick,
+by up to 0.79 rad/s, and the slewing ring's push went from one end of its limit to the other
+with it: 219 to 299 times in 300 ticks.
+
+**The cause.** The copy was the chassis and all its joints hold as one rigid body, so its held
+tyres were given the push that stops all of it. A ring lets the house turn by itself: the push
+met the undercarriage alone, which weighs a small part of the whole about the upright, and
+threw it the other way.
+
+**The rule.** The tyres *carry* everything the joints hold. What their forces *move* is what
+the chassis feels of it: its own inertia, and of every body behind a joint only what the joint
+holds. That is the articulated-body inertia of the tree of bodies (Featherstone, 2008), worked
+out at every tick from the poses (`chain.rs`), about the common centre of mass.
+
+**As built** (`physics.rs`: `felt_of`, `gives_of`; `vehicle_dynamics.rs`: `Gives`):
+
+- **The answer.** Every freedom gives way, driven or not: a drive gives no more than its limit,
+  and only as it is told. Of joints that close a loop the first way to a body counts. A chassis
+  whose joints all hold fast, and one with nothing jointed to it, steps by the same
+  expressions as before; the latter to the bit.
+- **How it goes without its wheels.** That is what it did in the last step less what its wheels
+  gave it then, by the same answer (`Went`). The weight behind the joints, what the drives push
+  with, the ends of the limits and the bodies' own touch are all in it, one tick behind. A
+  machine at rest stays at rest, on a slope too.
+- **The state.** `Went` is state: four vectors for a chassis that feels something give way,
+  in the state hash under a mark of their own, in every copy of a simulation (a snapshot, a
+  turn taken back) and rebuilt by the replay that loads a save. It is forgotten where the
+  chassis is put at rest somewhere else.
+- **The held tyres** (`hold_back`) and the substeps of the copy use that answer, and so do the
+  pushes that may take no more than what stops the chassis (rolling, a flat, a rut).
+
+**Oracles.** `chain.rs`: a disc on a free ring adds nothing to the turn of what carries it and
+all its mass to its rise; locked, both. `tests/it/ring.rs`: the excavator of 25 t, its belly
+clear in every swing, parked, a swing of 88 degrees there and back with 2.25 t in the bucket.
+Its push never goes from one end of its limit to the other after the swing, and every joint
+rests within 0.03 degrees of its order (before: 5.3). How the ring stops is the actuators' part
+(`design/physics.md`, *Actuators*).
+
+**What is honest and stays.** With the arm held out a wheel lifts in the swing, and as the ring
+stops the machine rocks back under its arm. The ring then goes 2.8 to 3.9 degrees past its
+order while its drive gives all it has. On a machine nothing brakes the undercarriage rocks
+slowly on its free tyres after the swing, a second and a half to and fro, and the ring holds
+against it within 0.11 degrees, for some of the time with most of its limit. Neither is hidden
+by a margin: a wider one would make every swing slower.
 
 ## A resting load
 

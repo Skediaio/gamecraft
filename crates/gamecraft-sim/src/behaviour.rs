@@ -129,7 +129,7 @@ use crate::combat::cone_offset;
 use crate::cover::{self, CoverAsk, Threat};
 use crate::index::SpatialIndex;
 use crate::patrol;
-use crate::perception::{self, effective_range_m, sees, sight_of};
+use crate::perception::{self, Looker, sees};
 use crate::solid::Solids;
 use crate::steer::Steer;
 use crate::teams::{self, Overwatch, TeamMind, TeamView};
@@ -873,6 +873,14 @@ pub(crate) struct Mind<'a> {
     /// What the cover queries of this decision did ([`cover::CoverWork`]): counted where the
     /// query casts and weighs, read by the simulation when the decision is made.
     pub(crate) work: core::cell::Cell<cover::CoverWork>,
+    /// The lines the searches for cover may still begin on in this tick, of all behaviours
+    /// together ([`ai::COVER_RAYS_PER_TICK`]).
+    pub(crate) cover_rays_left: &'a core::cell::Cell<u64>,
+    /// Since when it waits its turn to search ([`ai::Ai::cover_waits_since`]), as the tick
+    /// before left it.
+    pub(crate) waits_since: Option<u64>,
+    /// What the looks of this tick's decisions share.
+    pub(crate) moment: &'a perception::Moment<'a>,
 }
 
 /// The team `me` is a member of this tick: the team as the simulation sees it, its overwatch,
@@ -897,6 +905,7 @@ impl Mind<'_> {
             waters: self.water,
             revealed: self.revealed,
             tick: self.tick,
+            moment: Some(self.moment),
         }
     }
 
@@ -996,6 +1005,10 @@ impl Mind<'_> {
         let Some(mine) = team_of(self.me) else {
             return Vec::new();
         };
+        let sight = self.sight();
+        let Some(looker) = Looker::of(&sight, self.me) else {
+            return Vec::new();
+        };
         // The characters, few and known: not every entity of the world.
         self.characters
             .iter()
@@ -1007,7 +1020,9 @@ impl Mind<'_> {
                 if !enemy_of(self.world, mine, other) {
                     return None;
                 }
-                sight_of(&self.sight(), self.me, other).map(|visibility| (other, visibility))
+                looker
+                    .sight_of(&sight, other)
+                    .map(|visibility| (other, visibility))
             })
             .collect()
     }
@@ -1033,7 +1048,7 @@ impl Mind<'_> {
     /// time of 0), and by a tick's share of `calm_s` out of sight.
     fn learn(&self, ai: &mut Ai, seen: &[(&Entity, f64)], time_factor: f64) {
         let b = self.behaviour;
-        let range = effective_range_m(&self.world.environment, b.view_range_m);
+        let range = self.sight().effective_range_m(b.view_range_m);
         let spot_s = b.spot_time_s * time_factor;
         for k in ai.knowledge.values_mut() {
             k.seen = false;
@@ -1183,6 +1198,16 @@ impl Mind<'_> {
             .count()
     }
 
+    /// Whether it may search for cover in this tick: while any of the tick's lines are left
+    /// ([`ai::COVER_RAYS_PER_TICK`]). If not it waits its turn, which its next ask keeps.
+    fn may_search(&self, ai: &mut Ai) -> bool {
+        if self.cover_rays_left.get() > 0 {
+            return true;
+        }
+        ai.cover_waits_since = Some(self.waits_since.unwrap_or(self.tick));
+        false
+    }
+
     /// The best cover in reach that hides it from more of `threats` than `c` does where it was
     /// seen, away from that place; `None` without one.
     fn a_better_cover(&self, threats: &[Threat], c: &InCover) -> Option<InCover> {
@@ -1268,14 +1293,22 @@ impl Mind<'_> {
                 c.open = false;
                 ai.cover_tries = 0;
             } else {
-                if !c.open
-                    && moves
-                    && ai.cover_tries < ai::MAX_COVER_TRIES
-                    && let Some(better) = self.a_better_cover(threats, c)
-                {
-                    ai.cover_tries = ai.cover_tries.saturating_add(1);
-                    *c = better;
-                    return (self.stand_at(face, hide), false);
+                if !c.open && moves && ai.cover_tries < ai::MAX_COVER_TRIES {
+                    if !self.may_search(ai) {
+                        // It fights from where it is until its turn comes.
+                        return (
+                            enemy.map_or_else(
+                                || self.stand_at(face, hide),
+                                |t| in_stance(fight(t), hide),
+                            ),
+                            false,
+                        );
+                    }
+                    if let Some(better) = self.a_better_cover(threats, c) {
+                        ai.cover_tries = ai.cover_tries.saturating_add(1);
+                        *c = better;
+                        return (self.stand_at(face, hide), false);
+                    }
                 }
                 c.open = true;
             }
@@ -1373,7 +1406,7 @@ impl Mind<'_> {
             && ai
                 .cover
                 .is_some_and(|c| matches!(c.phase, CoverPhase::Hide { .. }) && !c.concealed());
-        if ai.cover_eval_in == 0 && !peeking && !close {
+        if ai.cover_eval_in == 0 && !peeking && !close && self.may_search(ai) {
             let ticks = f64::from(ai::COVER_EVAL_TICKS) * time_factor;
             ai.cover_eval_in = if ticks.is_finite() && ticks >= 1.0 {
                 (ticks.round().min(f64::from(u32::MAX)) as u32).max(1)
@@ -1386,6 +1419,13 @@ impl Mind<'_> {
         }
         let stress = ai.stress;
         let concealed = ai.cover.is_some_and(|c| c.concealed());
+        if ai.cover.is_none() && ai.cover_waits_since.is_some() {
+            let engaging = matches!(brain.state, BrainState::Engage { .. });
+            return Some((
+                self.until_its_turn(enemy, &first, engaging, error_mrad),
+                false,
+            ));
+        }
         let mut c = ai.cover?;
         // Down at its cover in the stance that cover needs: a fallen trunk's (it rises to fire).
         let hide = self.hide_stance(&c.at);
@@ -1452,6 +1492,11 @@ impl Mind<'_> {
                     self.pause(ai, &mut c, &threats, enemy, left, down, !close, &fight);
                 let phase = if matches!(c.phase, CoverPhase::Move { .. }) {
                     c.phase
+                } else if ai.cover_waits_since.is_some() {
+                    // Seen there and waiting its turn to search: it asks again next tick.
+                    CoverPhase::Hide {
+                        left_s: left.max(DT),
+                    }
                 } else if left > 0.0 {
                     CoverPhase::Hide { left_s: left }
                 } else if stays_down || c.at.peek.is_none() || self.fights_on(&c, enemy) {
@@ -1535,6 +1580,32 @@ impl Mind<'_> {
         Some((input, steering))
     }
 
+    /// What it does in the open without a cover while it waits its turn to search for one: it
+    /// fires back at an enemy it sees in range, and else it goes down on a knee and looks to
+    /// where the first threat is. It neither walks on in the threat's sight nor stands in it.
+    fn until_its_turn(
+        &self,
+        enemy: Option<&Entity>,
+        first: &Threat,
+        engaging: bool,
+        error_mrad: f64,
+    ) -> Input {
+        let in_range =
+            |t: &&Entity| horizontal(self.me.position, t.position) <= self.behaviour.engage_range_m;
+        match enemy.filter(in_range) {
+            Some(t) if engaging => self.aim(t, true, error_mrad),
+            _ => {
+                let face =
+                    yaw_towards(self.me.position, first.point).unwrap_or(self.me.rotation_y_deg);
+                let low = match self.stance() {
+                    Stance::Prone => Stance::Prone,
+                    _ => Stance::Crouch,
+                };
+                self.stand_at(face, low)
+            }
+        }
+    }
+
     /// How long the peek it begins now lasts ([`ai::peek_s`]): the step from where it stands
     /// to its peek point, counted at its walking speed; the time to spot the first threat
     /// from what it knows of it, where the peek point looks at it, within the range the light,
@@ -1553,7 +1624,7 @@ impl Mind<'_> {
         ai::peek_s(
             self.behaviour,
             knowledge,
-            effective_range_m(&self.world.environment, self.behaviour.view_range_m),
+            self.sight().effective_range_m(self.behaviour.view_range_m),
             horizontal(peek, first.point),
             horizontal(self.me.position, peek),
             self.me.character().map_or(0.0, |c| c.walk_speed_mps),
@@ -1612,6 +1683,8 @@ impl Mind<'_> {
             &mut work,
         );
         self.work.set(self.work.get().plus(work));
+        self.cover_rays_left
+            .set(self.cover_rays_left.get().saturating_sub(work.rays));
         found
     }
 
@@ -1938,7 +2011,8 @@ impl Mind<'_> {
         // in the shade of the row ahead (2026-12-07). While the team takes cover, a cover
         // that is not one of the team's is left for one as soon as there is one in reach.
         // Without a cover, when it is its half's turn, the next cover towards the threat.
-        if ai.cover_eval_in == 0 && !down && (!holding || ai.cover.is_none()) {
+        if ai.cover_eval_in == 0 && !down && (!holding || ai.cover.is_none()) && self.may_search(ai)
+        {
             let ticks = f64::from(ai::COVER_EVAL_TICKS) * time_factor;
             ai.cover_eval_in = if ticks.is_finite() && ticks >= 1.0 {
                 (ticks.round().min(f64::from(u32::MAX)) as u32).max(1)
@@ -1964,6 +2038,14 @@ impl Mind<'_> {
             ai.cover_eval_in = ai.cover_eval_in.saturating_sub(1);
         }
         let Some(mut c) = ai.cover else {
+            if ai.cover_waits_since.is_some()
+                && let Some(first) = threats.first()
+            {
+                return (
+                    self.until_its_turn(enemy, first, engaging, error_mrad),
+                    false,
+                );
+            }
             return hold(enemy, ordered);
         };
         // Down at its cover in the stance that cover needs: a fallen trunk's.
@@ -2571,7 +2653,9 @@ impl Mind<'_> {
         let (enemy, spotted, reaction_s, error_mrad) = match brain.ai.as_mut() {
             None => (self.enemy(), true, b.reaction_s, b.aim_error_mrad),
             Some(ai) => {
+                crate::profile::mark("think: ready to decide");
                 let seen = self.perceived();
+                crate::profile::mark("think: whom it sees");
                 self.learn(ai, &seen, time_factor);
                 let enemy = self.noticed(ai, &seen);
                 let spotted = enemy.is_some_and(|t| ai.knows(t.id) >= ai::SPOTTED);
@@ -2579,6 +2663,7 @@ impl Mind<'_> {
                 (enemy, spotted, b.reaction_s * time_factor, error_mrad)
             }
         };
+        crate::profile::mark("think: what it knows");
         let (stress, knows) = brain
             .ai
             .as_ref()
@@ -2685,6 +2770,7 @@ impl Mind<'_> {
                 .and_then(Doing::parse)
         }
         .unwrap_or(before.doing());
+        crate::profile::mark("think: state machine");
         brain.graph.problems = found;
         let mut problems = brain.graph.problems.clone();
         problems.extend(said);

@@ -46,7 +46,7 @@ fn same_cluster(before: &Mat4, now: &Mat4) -> bool {
 
 /// Whether every instance of `held` that differs in `now` may be written where it is: the
 /// lists are as long, and each that moved is finite and stays in its cluster.
-fn stays(held: &[Mat4], now: &[Mat4]) -> bool {
+pub(super) fn stays(held: &[Mat4], now: &[Mat4]) -> bool {
     held.len() == now.len()
         && held
             .iter()

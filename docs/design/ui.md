@@ -362,7 +362,7 @@ these in `names`, and an axis's sides in `axis` `{plus, minus, whole}`.
 | `command` | `command`, `params?`, `move?` | Sends it as an agent would; a refusal is the menu's. With `move: true` the host sends `sim.step {ticks: 1, move: true}` once the command went through (2026-12-07): the button's command is a move of a world played in turns (`turns.md`, *A move that is no player's control*), so the rules of the command run on that step (one may end the screen the button is on) and the tick comes with the click, under a menu that makes the game wait too |
 | `setting` | `setting`, `value` | Changes one of the player's settings (`ui.setting`); null is the default, a number is put on its slider's steps |
 | `hud`, `language`, `text_size`, `palette`, `reduce_motion` | `profile`, `lang`, `ui_scale`, `palette`, `on` | Chooses it (`hud.set`, `ui.setting`) |
-| `rebind`, `cancel_rebind` | `action`, `key?` | Makes the menu wait for the key of `action`, or calls it off |
+| `rebind`, `cancel_rebind` | `action`, `key?`, `take?` | Makes the menu wait for the key of `action`, or calls it off; with a `key` another action has too, `take` says whether it goes off the other |
 | `volume` | `bus`, `volume` | `audio.player.set` |
 | `scroll` | `by` | Moves the bindings list by so many rows, and with the same counter the blocks of a column that does not fit (since 2026-12-06; see *One layout*) |
 | `quit` | | Asks the window to close |
@@ -603,7 +603,7 @@ inventory screen replace each other.
 | `ui.open {menu: "pause", screen?}`, or `{screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
 | `ui.close {}` | Closes it |
 | `ui.state {}` | What it shows, the oracle: `{open, menu: "pause", screen: "pause", screens, title, columns, foot, foot_refusal, profiles, current, default, mixer, actions, rebinding, refusal, scroll, quit, settings, texts, lang, source}`; `mixer` is `[{bus, label, volume}]` with the label in the language in use, `actions` the rows of the bindings list with their `label_key` |
-| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?, move?, element?, row?, defer?, dir?, yes?}` | `activate` (`element?`, `row?`, `defer?`), `nav` (`dir`), `hover` (`element?`, `row?`), `confirm` (`yes`, `defer?`), `settle` (*Feedback*), `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`, `move?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
+| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?, move?, element?, row?, defer?, dir?, yes?, take?}` | `activate` (`element?`, `row?`, `defer?`), `nav` (`dir`), `hover` (`element?`, `row?`), `confirm` (`yes`, `defer?`, `take?`), `settle` (*Feedback*), `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`, `move?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`, `take?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
 | `view.render {ui: "pause", screen?, menu_state?}` | A picture with that menu over it, open or not (`menu_state`: *A menu's style*, Previews) (`ui` is any menu's id; `screen` one of its screens by id, else its first: since 2026-12-20, for a menu of several screens); the answer's `ui` says `{screen, drawn}` |
 
 ## Every operation is a command
@@ -624,14 +624,25 @@ Each is run through the host's own `execute`, as an agent would send it, and ans
 `back` the menu it came from; `open` and `scroll` send nothing; `quit` sets `ui.state`'s
 `quit`, which the window takes once and closes.
 
-**A conflict is refused.** A key another action has (the same input and modifiers, a press
-both would take) is not bound in the menu: `input.bind` is not sent, the entry under `sent`
-says `ok: false` with the sentence, the menu shows it in its refusal line, and the wait goes
-on for another key (Escape calls it off). The sentence names the key, the other action and the
-way out: `` `KeyW` is bound to `move_forward`; both would act when it is pressed. Press
-another key, or unbind it there first (input.unbind {action: "move_forward", binding: "KeyW"})
-``. `input.bind` sent by an agent keeps the engine's rule (`design/controls.md`): two actions
-may share a key, and `input.conflicts` reports it.
+**A key another action has is asked about** (2026-12-24; before, it was refused). A pair can be
+meant, so it is not forbidden, and it is never made unseen. When a press of the chosen key would
+act on another action too (`design/controls.md`: a tap beside a hold is no such pair), nothing is
+bound yet: the confirm dialog names the key and the other actions, "C is also the key of:
+Crouch. One press then does both.", under the name of the action the key was chosen for, with
+three answers. **Keep both** binds it.
+**Only** with the action's name binds it and takes the key off the others (`input.unbind` after the
+`input.bind`; their other keys stay). **Another key**, and Escape, binds nothing and waits again.
+`ui.state` has the question as `confirm`, with `only`, the words of the second answer, and `clash:
+{action, key, name, with: [id]}`. An agent answers with `ui.act {op: "confirm", yes, take?}`, or says
+it at once: `{op: "rebind", action, key, take}`, `take` true for only, false for both.
+
+**The list names every clash there is**, whoever made it: a pack's file, the player's own, or
+`input.bind`. The key's text says so on both rows, `C (also: Crouch)`, in the colour of an error
+(a name over 44 characters is cut at a word there, the question gives it whole), and the row has `clash: true` in `ui.state`; a row of `actions` there has `clashes: [{key, with}]`.
+These are the pairs `input.conflicts` lists, without those a mode of the engine makes on purpose
+(in a driver's seat W is the engine and walks nowhere): only a pack's or the player's own key on
+one of a mode's is marked.
+
 From the engine alone (`gamecraft_engine`) the menu's `ui.act` is an error that says the
 operations are a host's, and `ui.state` lists no controls.
 
@@ -715,8 +726,8 @@ browser has no files to read again.
   camera or placing, the map, the inventory screen, then the menu; with none open it opens the
   menu. The inventory key closes the menu (the screen replaces it) and vice versa.
 - While a rebind waits, the next key or button pressed is bound to its action (`MouseRight` is
-  a key too), unless another action has it: then the menu says which one and waits for
-  another. Escape calls the rebind off and keeps the menu open; the same row again too.
+  a key too); when another action has it the menu asks first (*A key another action has is asked
+  about*). Escape calls the rebind off and keeps the menu open; the same row again too.
 - While a text field is focused (a click on its row) the keys are the field's (*A text field*,
   2026-12-20): what they type goes into it, Backspace erases, Enter and Escape leave it and
   keep the menu open, the window's own keys wait, and the mouse stays the menu's.
@@ -745,7 +756,7 @@ agent sees and does what a player does; the window draws the same view.
 | Busy | the row's label followed by dots, drawn for a frame before its operation runs | `busy: {element, row}` | `activate {defer: true}`, then `settle` |
 | Disabled | the row's words dim; a press says why under it | `columns[..][..].disabled` | |
 | Result | a line under the row that failed, in the style's `error` colour | `result: {element, ok, text}` | |
-| Confirm | a card over the menu with the question and two buttons, the safe one selected | `confirm: {element, row, text, yes, no}` | `confirm {yes}` |
+| Confirm | a card over the menu with the question and two buttons, the safe one selected | `confirm: {element, row, title?, text, yes, no}` | `confirm {yes}` |
 | Notice | a toast at the top of the picture, over no button, ("Saved in slot 2") for the style's `notice_s` | `notice: {text, ok, seq}` | |
 | Cues | the sounds the window plays | `cues: [cue]`, taken once by the window | |
 
@@ -807,7 +818,7 @@ Every field is optional:
 | `panel`, `panel_edge`, `backdrop` | colours of the panel, its edge and what lies over the world behind it |
 | `panel_rect` | `[x, y, w, h]` of the panel, shares of the picture (0 to 1) |
 | `panel_radius` | the panel's corner, a share of a line's height |
-| `confirm_panel`, `notice_panel` | the fill of the confirm dialog's card and of a notice; left out, the panel's colour made opaque |
+| `confirm_panel`, `notice_panel` | the fill of the confirm dialog's card (always opaque) and of a notice; left out, the panel's colour made opaque |
 | `value_rows` | `true`: a slider and a one-row choice are one row, name left, value right (*A row with its value*) |
 | `panel_image`, `backdrop_image` | a pack's PNG drawn over the panel, and over the whole picture (a path inside `assets/`, handed to the renderer when the project opens; one no pack has is a problem of `project.open` and `menu.check`) |
 | `title_align` | `left` or `center` |
@@ -824,8 +835,9 @@ and `selected_fill` the fill within it. Each is left as at rest when a look does
 
 **A dialog and a notice are opaque** (since 2026-12-23): they lie over a menu's words, so where a
 `panel` lets the world through, their fill is the same colour without its alpha. This changed the
-pictures of a dialog and a notice in a style with such a panel, on purpose; `confirm_panel` and
-`notice_panel` with an alpha of their own bring it back. A dialog's card draws neither
+pictures of a dialog and a notice in a style with such a panel, on purpose; a `notice_panel` with
+an alpha of its own brings it back. A dialog's card is opaque always (since 2026-12-24), over the
+engine's own panel too, and the alpha of a `confirm_panel` is ignored. A dialog's card draws neither
 `backdrop_image` nor `panel_image` again.
 
 **A title that is cut is said** (since 2026-12-23): one wider than its panel is a problem of

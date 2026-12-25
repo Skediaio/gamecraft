@@ -19,6 +19,15 @@ pub fn set_title(title: &str) {
     }
 }
 
+/// How long ago the page's event that is being handled happened, milliseconds, by the event's
+/// own time: a page that draws a slow frame hears of a key only after it. `None` outside an
+/// event's handling.
+pub fn event_age_ms() -> Option<f64> {
+    let window = web_sys::window()?;
+    let event = window.event().dyn_into::<web_sys::Event>().ok()?;
+    Some(window.performance()?.now() - event.time_stamp())
+}
+
 /// Where the page keeps the user's own controls overrides (`docs/design/controls.md`).
 pub const CONTROLS_KEY: &str = "gamecraft.controls";
 /// The local storage's key of the player's settings (`docs/design/locale.md`).

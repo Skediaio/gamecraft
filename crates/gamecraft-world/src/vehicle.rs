@@ -1470,7 +1470,7 @@ pub struct Seat {
     /// Whether the one seated here may use the weapon it carries of its own (since
     /// 2026-12-09; `docs/design/physics.md`, *Seats*): `false` keeps that weapon quiet while
     /// the character sits there, whatever its input's `fire`, `aiming` and `reload` say, and
-    /// the picture draws it lowered. It says nothing of a `mount`: a gunner serves it as ever.
+    /// the picture draws nothing in its hands. It says nothing of a `mount`: a gunner serves it as ever.
     /// Left out: true, the weapon is used as it is on foot. Written only when false.
     #[serde(default = "is_true")]
     #[serde(skip_serializing_if = "is_true")]

@@ -1607,10 +1607,7 @@ fn quality_names_parse_and_a_wrong_one_names_the_choices() {
 
 mod combat {
     use crate::Camera;
-    use crate::effects::{
-        self, CROSSHAIR_INNER_PX, CROSSHAIR_OUTER_PX, IMPACT_LIFE_S, IMPACT_RADIUS_M, Impact,
-        Tracer, TracerLook,
-    };
+    use crate::effects::{self, CROSSHAIR_INNER_PX, CROSSHAIR_OUTER_PX, Tracer, TracerLook};
 
     fn tracer(age_s: f64) -> Tracer {
         Tracer {
@@ -1712,35 +1709,6 @@ mod combat {
             TracerLook::of_color([2.0, -1.0, f64::NAN]).glow_rgb,
             [255, 0, 0]
         );
-    }
-
-    fn impact(age_s: f64) -> Impact {
-        Impact {
-            point: [1.0, 2.0, 3.0],
-            normal: [0.0, 1.0, 0.0],
-            age_s,
-        }
-    }
-
-    #[test]
-    fn a_puff_swells_then_shrinks_and_is_gone_after_a_second() {
-        let radius = |age| effects::impact_puff(&impact(age)).map(|(_, r)| r);
-        assert_eq!(radius(0.0), Some(0.0));
-        let swelling = radius(0.06).unwrap();
-        let full = radius(0.12).unwrap();
-        let fading = radius(0.6).unwrap();
-        assert!(swelling < full && fading < full && fading > 0.0);
-        assert!((full - IMPACT_RADIUS_M).abs() < 1e-9);
-        assert_eq!(radius(IMPACT_LIFE_S), None);
-        assert_eq!(radius(-0.1), None);
-        assert_eq!(radius(f64::NAN), None);
-    }
-
-    #[test]
-    fn a_puff_rises_off_the_surface_along_its_normal() {
-        let (centre, radius) = effects::impact_puff(&impact(0.12)).unwrap();
-        assert_eq!((centre[0], centre[2]), (1.0, 3.0));
-        assert!((centre[1] - (2.0 + radius * 0.5)).abs() < 1e-9);
     }
 
     #[test]

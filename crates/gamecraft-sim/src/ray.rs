@@ -20,7 +20,7 @@
 //! functions also say where the ray leaves it ([`Cut`]), and [`strike_in`] says what the
 //! surface it met is made of ([`Strike`]).
 
-use crate::index::SpatialIndex;
+use crate::index::{Reach, SpatialIndex};
 use gamecraft_math::Orientation;
 use gamecraft_world::{
     Entity, EntityId, HeightField, ModelPart, Road, Shape, ShapeKind, TriMesh, World,
@@ -1432,6 +1432,127 @@ pub fn line_of_sight_in(
     skip: impl Fn(EntityId) -> bool,
 ) -> Option<Sight> {
     line_of_sight_counted(world, heights, index, from, to, skip).0
+}
+
+/// What stands between two points that stays the same for every line of one moment, and what
+/// stopped a line before: what [`is_blocked`] is told.
+pub(crate) struct Between<'a> {
+    /// The two that look at each other: no line between them stops at either.
+    pub(crate) skip: [EntityId; 2],
+    /// The members the index finds everywhere, each with its box now
+    /// ([`SpatialIndex::standing_everywhere`]).
+    pub(crate) everywhere: &'a [(EntityId, Reach)],
+    /// What the same line stopped at the last time, tested first: it only says where to begin.
+    pub(crate) last: Option<EntityId>,
+}
+
+/// Whether something stands on the line from `from` to `to`: `true` exactly where
+/// [`line_of_sight_in`] names something in the way or cannot measure the line. It asks no more
+/// than that: it is done at the first thing it finds, near or far, and looks at the ground last.
+/// With the entity it stopped at, when it was one, and how many it was tested against.
+pub(crate) fn is_blocked(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: &SpatialIndex,
+    from: [f64; 3],
+    to: [f64; 3],
+    between: &Between<'_>,
+) -> (bool, Option<EntityId>, usize) {
+    let whole_question = || {
+        let (sight, looked) = line_of_sight_counted(world, heights, Some(index), from, to, |id| {
+            between.skip.contains(&id)
+        });
+        let blocked = sight.is_none_or(|s| s.blocked_by.is_some());
+        (blocked, None, looked)
+    };
+    let delta = sub(to, from);
+    let Some(dir) = normalize(delta).filter(|_| delta.iter().all(|c| c.is_finite())) else {
+        return whole_question();
+    };
+    let reach = dot(dir, delta) - LINE_OF_SIGHT_END_TOLERANCE_M;
+    if !(reach.is_finite() && reach > 0.0) {
+        return whole_question();
+    }
+    let mut looked = 0;
+    // The roads lie on the ground together: cast against at the end, as one.
+    let mut roads: Vec<(&Entity, &Road)> = Vec::new();
+    let mut stops = |id: EntityId| {
+        if between.skip.contains(&id) || world.is_stowed(id) {
+            return false;
+        }
+        let Some(e) = world.entity(id) else {
+            return false;
+        };
+        looked += 1;
+        if let Some(road) = e.road() {
+            roads.push((e, road));
+        }
+        stands_in(world, heights, e, from, dir, reach)
+    };
+    if let Some(last) = between.last
+        && stops(last)
+    {
+        return (true, Some(last), looked);
+    }
+    let mut by = None;
+    let walked = index.along(from, dir, reach, |id| {
+        if stops(id) {
+            by = Some(id);
+        }
+        by.is_none()
+    });
+    if walked.is_none() && by.is_none() {
+        return whole_question();
+    }
+    let by = by.or_else(|| {
+        between
+            .everywhere
+            .iter()
+            .filter(|(_, reach_of)| reach_of.met_by(from, dir, reach))
+            .map(|(id, _)| *id)
+            .find(|id| stops(*id))
+    });
+    if by.is_some() {
+        return (true, by, looked);
+    }
+    roads.sort_unstable_by_key(|(e, _)| e.id);
+    roads.dedup_by_key(|(e, _)| e.id);
+    let blocked = heights.is_some_and(|field| {
+        field.raycast(from, dir, reach).is_some()
+            || (!roads.is_empty() && raycast_roads(field, &roads, from, dir, reach).is_some())
+    });
+    (blocked, None, looked)
+}
+
+/// Whether a ray meets the shape or the model's collider of `e` within `max_m`, as
+/// [`cast_among`] meets them: solid or not.
+fn stands_in(
+    world: &World,
+    heights: Option<&HeightField>,
+    e: &Entity,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    max_m: f64,
+) -> bool {
+    let met = |cut: Option<Cut>| cut.is_some_and(|cut| cut.hit.distance_m <= max_m);
+    if met(e
+        .shape()
+        .and_then(|shape| cut_shape_on(origin, dir, e, shape, heights)))
+    {
+        return true;
+    }
+    let mut stands = false;
+    world.model_parts_placed(e, &mut |part, _| {
+        stands = stands
+            || met(match part {
+                ModelPart::Box(b) => {
+                    cut_box_oriented(origin, dir, b.center, b.half, b.orientation())
+                }
+                ModelPart::Hull(hull) => cut_convex(origin, dir, hull.points(), hull.faces()),
+                ModelPart::Mesh(mesh) => cut_mesh(origin, dir, &mesh),
+            });
+    });
+    stands
 }
 
 /// [`line_of_sight_in`], and how many entities were looked at in all.

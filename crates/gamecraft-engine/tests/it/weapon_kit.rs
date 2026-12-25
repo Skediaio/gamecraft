@@ -1254,3 +1254,181 @@ fn an_empty_rifle_s_reload_takes_its_empty_time_and_is_empty() {
     assert_eq!(reload["empty"], json!(true));
     assert_eq!(reload["done"], json!(0.0));
 }
+
+/// The simulation keeps the entities a launcher can act for and that wear a model
+/// (`Sim::armed`), and a picture asks the nodes out of the models of those. The kept list is
+/// the one a fresh walk over the world gives after every way it can change: a model given and
+/// taken, a weapon given, moved to the vest, dropped, another drawn, an entity removed, the
+/// world taken over for something else, a save loaded, a start anew, an undo.
+#[test]
+fn the_armed_the_simulation_keeps_are_a_fresh_walk_s_after_every_change() {
+    use crate::common::armed_as_a_walk;
+    use gamecraft_world::{NodeBounds, NodePart};
+    const RIFLE: &str = "models/rifle_a.glb";
+    const BODY: &str = "models/body_a.glb";
+    let mut s = rifleman();
+    let node = NodePart {
+        position: [0.0, 1.0, -0.1],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        bounds: Some(NodeBounds {
+            min: [-0.005, 0.99, -0.11],
+            max: [0.005, 1.01, -0.09],
+        }),
+    };
+    s.set_model_nodes(
+        [(
+            RIFLE.to_string(),
+            [
+                ("round_top".to_string(), node),
+                ("round_top.ball_a".to_string(), node),
+                ("round_top.tracer_a".to_string(), node),
+            ]
+            .into(),
+        )]
+        .into(),
+    );
+    let model = |asset: &str| json!({"type": "model", "asset": asset});
+    let rifleman = s.current_world().find("Rifleman").unwrap().0;
+    let rifle = crate::transfer::item_of(&mut s, "Rifleman", "rifle_a");
+    let pistol = crate::transfer::item_of(&mut s, "Rifleman", "pistol_a");
+    let vest = crate::transfer::item_of(&mut s, "Rifleman", "vest_a");
+    // Things that wear a model and are not armed, and one that is armed without a model.
+    for i in 0..30 {
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": format!("Crate {i}"), "at": [10 + i, 4], "components": [model(RIFLE)]}),
+        );
+    }
+    run(
+        &mut s,
+        "entity.set_component",
+        json!({"id": rifle, "component": model(RIFLE)}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    assert_eq!(armed_as_a_walk(&s, "the start"), 1, "the rifle");
+    assert!(
+        !s.live().unwrap().out_nodes().is_empty(),
+        "the rifle's top round shows one of its variants"
+    );
+    let after = |s: &mut Session, command: &str, params: Value, ticks: u32| -> Value {
+        let answer = run(s, command, params.clone());
+        armed_as_a_walk(s, &format!("{command} {params}"));
+        if ticks > 0 {
+            run(s, "sim.step", json!({"ticks": ticks}));
+            armed_as_a_walk(s, &format!("{command} {params} and {ticks} ticks"));
+        }
+        answer
+    };
+    // A model given to the character and to the pistol, and taken off the pistol again.
+    after(
+        &mut s,
+        "entity.set_component",
+        json!({"id": rifleman, "component": model(BODY)}),
+        1,
+    );
+    after(
+        &mut s,
+        "entity.set_component",
+        json!({"id": pistol, "component": model(RIFLE)}),
+        1,
+    );
+    assert_eq!(armed_as_a_walk(&s, "three models"), 3);
+    after(
+        &mut s,
+        "entity.remove_component",
+        json!({"id": pistol, "type": "model"}),
+        1,
+    );
+    assert_eq!(armed_as_a_walk(&s, "the pistol's model taken"), 2);
+    // A weapon given: another rifle, with a model, on the ground and into the world.
+    let second = after(
+        &mut s,
+        "entity.add",
+        json!({"name": "Second", "at": [2, 2], "components": [
+            model(RIFLE), {"type": "launcher"}]}),
+        1,
+    )["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(armed_as_a_walk(&s, "a second weapon"), 3);
+    // The world taken over for something else: a crate moves, a variable is set.
+    after(
+        &mut s,
+        "entity.set",
+        json!({"id": "Crate 3", "position": [40.0, 0.0, 9.0]}),
+        1,
+    );
+    after(&mut s, "var.set", json!({"name": "kitted", "value": 3}), 1);
+    // Fired: the top round changes as the magazine empties, the list does not.
+    after(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true}),
+        10,
+    );
+    after(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": false}),
+        2,
+    );
+    // Another weapon drawn: the pistol on key 3.
+    after(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+        120,
+    );
+    // A save of this, to come back to.
+    let save = run(&mut s, "sim.save", json!({}));
+    // The rifle taken out of the hands into the world: dropped on the ground.
+    after(
+        &mut s,
+        "inventory.drop",
+        json!({"who": "Rifleman", "item": rifle, "at": [1.0, 0]}),
+        30,
+    );
+    assert_eq!(armed_as_a_walk(&s, "the rifle dropped"), 3);
+    // A magazine moved within the vest, which takes its seconds.
+    let spare = crate::transfer::item_of(&mut s, "Rifleman", "mag_a_20");
+    after(
+        &mut s,
+        "inventory.move",
+        json!({"who": "Rifleman", "item": spare, "to": {"container": vest, "slot": "mag_1"}}),
+        120,
+    );
+    // Entities removed: the second weapon, the dropped rifle, a crate.
+    after(&mut s, "entity.remove", json!({"id": second}), 1);
+    after(&mut s, "entity.remove", json!({"id": rifle}), 1);
+    after(&mut s, "entity.remove", json!({"id": "Crate 5"}), 1);
+    assert_eq!(
+        armed_as_a_walk(&s, "the weapons removed"),
+        1,
+        "the character"
+    );
+    // The save loaded: the rifle, the second weapon and the crate are back.
+    after(&mut s, "sim.load", json!({"save": save}), 3);
+    assert_eq!(armed_as_a_walk(&s, "the save loaded"), 3);
+    // Stopped and started anew, from the document.
+    run(&mut s, "sim.stop", json!({}));
+    run(&mut s, "sim.start", json!({}));
+    assert_eq!(
+        armed_as_a_walk(&s, "a new start"),
+        1,
+        "as the document has it"
+    );
+    // An undo of an edit made while nothing played, and the start after it.
+    run(&mut s, "sim.stop", json!({}));
+    run(
+        &mut s,
+        "entity.set_component",
+        json!({"id": rifleman, "component": model(BODY)}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    assert_eq!(armed_as_a_walk(&s, "the character's model"), 2);
+    run(&mut s, "sim.stop", json!({}));
+    run(&mut s, "edit.undo", Value::Null);
+    run(&mut s, "sim.start", json!({}));
+    assert_eq!(armed_as_a_walk(&s, "the undo"), 1);
+}

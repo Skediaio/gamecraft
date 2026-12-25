@@ -160,8 +160,6 @@ const SHADOW_MAX_M: f64 = 3000.0;
 /// The share of the sun's glow in the haze by day (VisionCraft's `studio.rs`).
 const SUN_GLOW: f64 = 0.5;
 
-/// How bright an impact puff glows, cd/m2 per unit of its emissive colour.
-const PUFF_EMISSIVE_STRENGTH: f32 = 6_000.0;
 /// A glTF emissive colour of 1 glows with this luminance, cd/m2 (glTF gives no unit; this is a
 /// lit panel's, bright at dusk and readable by day).
 pub(crate) const GLTF_EMISSIVE_CD_M2: f32 = 1_000.0;
@@ -197,7 +195,10 @@ const POSE_DT_MAX_S: f64 = 0.25;
 #[cfg(not(target_arch = "wasm32"))]
 pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let _timer = picture_log::scope("adapter", None);
-    pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
+    let gpu = pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)?;
+    // The renderers made on this device share their pipelines (`pipeline_share`).
+    crate::pipeline_share::adopt_device(&gpu.0);
+    Ok(gpu)
 }
 
 /// The items impact marks are drawn with: the holes' disc, the scuffs' lighter one (the same
@@ -553,6 +554,26 @@ pub(crate) fn moved_by_the_simulation(world: &World) -> BTreeSet<EntityId> {
     moved
 }
 
+/// Whether `e` of `world` is one the simulation moves ([`moved_by_the_simulation`]), asked of
+/// this entity alone: it has a `body`, or what it hangs on has, up the same number of links.
+/// Work in proportion to the chain, not to the world.
+pub(crate) fn moved_one(world: &World, e: &Entity) -> bool {
+    if e.body().is_some() {
+        return true;
+    }
+    let mut at = e.parent;
+    for _ in 0..=gamecraft_world::limits::MAX_HIERARCHY_DEPTH {
+        let Some(parent) = at.and_then(|id| world.entity(id)) else {
+            return false;
+        };
+        if parent.body().is_some() {
+            return true;
+        }
+        at = parent.parent;
+    }
+    false
+}
+
 /// Whether what `e` draws in its own place follows it between builds: it is moved by the
 /// simulation ([`moved_by_the_simulation`]) and draws a shape with a unit mesh (a box, a sphere
 /// or a cylinder: [`WorldRenderer::move_shapes`]), a model with what is mounted on it
@@ -565,8 +586,13 @@ pub(crate) fn moved_by_the_simulation(world: &World) -> BTreeSet<EntityId> {
 /// its own way ([`walks`]); a prism, a plant, a road, a water, a cable and a tile map are built
 /// where the entity stood, so an entity with one of them is built again when it moves.
 pub(crate) fn rolls(e: &Entity, moved: &BTreeSet<EntityId>) -> bool {
-    moved.contains(&e.id)
-        && draws(e)
+    moved.contains(&e.id) && rolls_when_moved(e)
+}
+
+/// [`rolls`] for an entity the simulation moves: what it draws is nothing that is built where
+/// it stands.
+fn rolls_when_moved(e: &Entity) -> bool {
+    draws(e)
         && e.character().is_none()
         && e.visible_shape().is_none_or(|s| s.kind != ShapeKind::Prism)
         && e.standing_plant().is_none()
@@ -1811,6 +1837,41 @@ impl CharacterGroup {
 }
 
 impl CharacterGroup {
+    /// Where the renderer keeps each instance of the list that differs in `now`, in every item
+    /// that has it, with what to write there: for a list as long as the one held whose moved
+    /// instances all stay in their ground cells ([`move_models::stays`]), so that each can be
+    /// written in its place and no list is given. A plain item has the whole list; a skinned
+    /// one has the instances of its level, in the list's order ([`send_at_level`]). `None`
+    /// when a list must be given instead: an instance left its cell or is not finite, the
+    /// skinned items still wait for their list (`resend`), or an item does not hold what the
+    /// levels say (a wearer that was not posed, a group not posed yet).
+    fn places_of_moved(&self, now: &[Mat4]) -> Option<Vec<(vc::ItemId, u32, Mat4)>> {
+        if self.resend || !move_models::stays(&self.instances, now) {
+            return None;
+        }
+        let n = now.len();
+        let mut places = Vec::new();
+        for item in &self.items {
+            // The instances of the list the item has, in its order: all of them, or those of
+            // its level as the levels were when its list was given.
+            let listed = match item.skin {
+                None => (0..n).collect(),
+                Some(_) if self.skin_levels.len() != n => return None,
+                Some(s) => skinned_lod::at_level(&self.skin_levels, s.level),
+            };
+            if item.order.len() != listed.len() {
+                return None;
+            }
+            for (index, at) in item.order.iter().zip(listed) {
+                let (before, to) = (self.instances.get(at)?, now.get(at)?);
+                if before != to {
+                    places.push((item.item, *index, *to));
+                }
+            }
+        }
+        Some(places)
+    }
+
     /// The group's instance list for `world`: every entry the list keeps, each where it
     /// stands now ([`mount_pose`]); told apart are the entries it leaves out, by their place
     /// among the ids. Left out is a hidden character's own model (which would fill a view
@@ -1846,8 +1907,14 @@ impl CharacterGroup {
                 left_out.push(at);
                 continue;
             }
-            let first_person_slot =
-                Some(*id) == hidden && mount.slot() == Some(hands_of(hands, e).held());
+            let in_hands = hands_of(hands, e);
+            // A weapon mounted on the body's own hand is out of hands that are empty, as a
+            // slot's is (it is stowed: [`mount_pose`]).
+            if in_hands.is_empty() && held::is_mounted_weapon(e, mount) {
+                left_out.push(at);
+                continue;
+            }
+            let first_person_slot = Some(*id) == hidden && mount.slot() == Some(in_hands.held());
             let pose = if self.on_skeleton || first_person_slot {
                 // Gear on the skeleton stands in the wearer's frame, whatever it is mounted on.
                 Some(character_pose(e, self.body))
@@ -3041,12 +3108,36 @@ impl GeometryKey {
         self.same_inputs(world, heights, assets)
             && changed.iter().all(|&id| {
                 let kept = self.entities.binary_search_by_key(&id, |k| k.id).ok();
-                match (kept.and_then(|i| self.entities.get(i)), world.entity(id)) {
-                    (Some(k), Some(e)) => draws(e) && k.is(e),
-                    (None, Some(e)) => !draws(e),
-                    (Some(_), None) => false,
-                    (None, None) => true,
-                }
+                same_drawn(kept.and_then(|i| self.entities.get(i)), world.entity(id))
+            })
+    }
+
+    /// What [`Self::matches_changed`] says of `world` for a key made of `before` with the
+    /// height field's grid `shape` and the same assets, without making the key: the inputs
+    /// are compared world with world, and of `before` only the `changed` entities are looked
+    /// at, each as the key would have kept it ([`Self::of_shape`]). Work in proportion to
+    /// `changed`, where the key costs a walk over the world and a copy of all it draws.
+    fn same_but_for(
+        before: &World,
+        shape: Option<FieldShape>,
+        world: &World,
+        heights: Option<&HeightField>,
+        changed: &[EntityId],
+    ) -> bool {
+        before.terrain == world.terrain
+            && shape == heights.map(FieldShape::of)
+            && before.sheets == world.sheets
+            && before.soil == world.soil
+            && before.soils == world.soils
+            && changed.iter().all(|&id| {
+                let kept = before.entity(id).and_then(|e| {
+                    let mut drawn = DrawnEntity::of(e)?;
+                    if rolls_when_moved(e) && moved_one(before, e) {
+                        drawn.pose = None;
+                    }
+                    Some(drawn)
+                });
+                same_drawn(kept.as_ref(), world.entity(id))
             })
     }
 
@@ -3060,6 +3151,17 @@ impl GeometryKey {
             .iter()
             .all(|k| drawn.next().is_some_and(|e| k.is(e)))
             && drawn.next().is_none()
+    }
+}
+
+/// Whether the entity a key kept as `kept` (`None`: it drew nothing, or was not there) and
+/// the entity `now` of another world (`None`: it is gone) draw the same.
+fn same_drawn(kept: Option<&DrawnEntity>, now: Option<&Entity>) -> bool {
+    match (kept, now) {
+        (Some(k), Some(e)) => draws(e) && k.is(e),
+        (None, Some(e)) => !draws(e),
+        (Some(_), None) => false,
+        (None, None) => true,
     }
 }
 
@@ -3408,11 +3510,6 @@ pub struct WorldRenderer {
     /// be made yet may now be able to.
     layers_stale: bool,
     built: Built,
-    /// The item of impact puffs and its material (kept for the renderer's life), when the
-    /// sphere mesh could be uploaded.
-    puffs: Option<vc::ItemId>,
-    /// The puffs' instances now, so an unchanged frame uploads nothing.
-    puff_instances: Vec<Mat4>,
     /// The items of the holes and the dust of impact marks ([`crate::marks`]), kept for the
     /// renderer's life, when the shape meshes could be uploaded.
     mark_items: Option<MarkItems>,
@@ -4163,7 +4260,7 @@ impl WorldRenderer {
     /// full shaders at every quality (`live_quality`) and `new` makes the pipelines of the
     /// fast ones, so a renderer made with `new` and then told its quality compiled every
     /// pipeline of the scene a second time and kept both sets
-    /// ([`WorldRenderer::pipeline_builds`] says 2 there and 1 here).
+    /// ([`WorldRenderer::pipeline_families`] says 2 there and 1 here).
     pub fn new_live(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -4199,7 +4296,13 @@ impl WorldRenderer {
         // another one, a change of quality makes that set beside it and keeps this one for a
         // change back: every pipeline twice, for as long as the renderer lives (close to
         // 700 MB a set on the software adapter; `docs/decisions.md`, 2026-12-03).
-        let mut renderer = vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start);
+        // The pipelines come from the device's handle: compiled by the first renderer that
+        // needs them, found by every one after it. A device with no handle (`pipeline_share`
+        // says which) has a renderer that compiles for itself.
+        let mut renderer = match crate::pipeline_share::of(&device) {
+            Some(share) => vc::Renderer::with_shared(&device, &queue, OUTPUT_FORMAT, start, &share),
+            None => vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start),
+        };
         renderer.resize(LIVE_SIZE.0, LIVE_SIZE.1);
         let blit = Blit::new(&device);
         renderer.set_quality(start);
@@ -4248,16 +4351,6 @@ impl WorldRenderer {
         };
         let terrain_material = renderer.add_material(&vc::Material::default());
         let pond_material = renderer.add_material(&crate::water::pond_material());
-        let puffs = units.map(|u| {
-            let material = renderer.add_material(&vc::Material {
-                base_color: [0.9, 0.4, 0.1, 1.0],
-                roughness: 1.0,
-                emissive: effects::IMPACT_EMISSIVE,
-                emissive_strength: PUFF_EMISSIVE_STRENGTH,
-                ..Default::default()
-            });
-            renderer.add_lod_item(&[(u.sphere, material, f32::INFINITY)], &[])
-        });
         let mark_items = units.map(|u| {
             let matte = |rgb: [f32; 3]| vc::Material {
                 base_color: [rgb[0], rgb[1], rgb[2], 1.0],
@@ -4411,8 +4504,6 @@ impl WorldRenderer {
             layer_details: LayerDetails::new(),
             layers_stale: false,
             built: Built::default(),
-            puffs,
-            puff_instances: Vec::new(),
             mark_items,
             hole_instances: Vec::new(),
             scuff_instances: Vec::new(),
@@ -4603,13 +4694,21 @@ impl WorldRenderer {
         let build = match self.foretold.as_ref() {
             None => Build::Scene,
             Some(before) => {
-                let key = GeometryKey::of_shape(before, self.foretold_shape, self.assets_revision);
                 let changed = mounted.changed_entities_since(before);
+                // The key of the world before is made only when every entity has to be
+                // looked at; a frame of play looks at the entities that changed.
                 let unchanged = match changed.as_deref() {
-                    Some(list) => {
-                        key.matches_changed(&mounted, heights, self.assets_revision, list)
+                    Some(list) => GeometryKey::same_but_for(
+                        before,
+                        self.foretold_shape,
+                        &mounted,
+                        heights,
+                        list,
+                    ),
+                    None => {
+                        GeometryKey::of_shape(before, self.foretold_shape, self.assets_revision)
+                            .matches(&mounted, heights, self.assets_revision)
                     }
-                    None => key.matches(&mounted, heights, self.assets_revision),
                 };
                 if unchanged {
                     Build::Nothing
@@ -4807,6 +4906,10 @@ impl WorldRenderer {
             Some(changed) => key.matches_changed(world, heights, self.assets_revision, changed),
             None => key.matches(world, heights, self.assets_revision),
         });
+        // What this sync builds: nothing yet, and nothing in a sync that finds no change (the
+        // last build's time stood here until the next build, in every frame between).
+        self.timings.build_ms = 0.0;
+        self.timings.plants_ms = 0.0;
         if unchanged {
             self.move_characters(world);
             self.move_cables(world);
@@ -4843,8 +4946,6 @@ impl WorldRenderer {
                     .is_none_or(|list| Self::standing_changed(source, before, list));
             // What the build took, apart from the looking over that found it due.
             let build_clock = Instant::now();
-            self.timings.build_ms = 0.0;
-            self.timings.plants_ms = 0.0;
             // A change of the moved ground alone redraws the chunks it touched, where they
             // stand (`renderer/ground.rs`); any other change builds the scene as before.
             let ground = scene_inputs
@@ -6369,23 +6470,12 @@ impl WorldRenderer {
 
     /// Hands the renderer what is in flight and what just hit: tracers become thin bright
     /// streaks (overlay lines, hidden behind terrain and shapes, as the reticles' dots are)
-    /// and impacts small glowing puffs that swell and shrink away. Replaces the last effects;
-    /// empty ones clear them. Cheap enough for every frame; no rebuild.
+    /// and impacts marks on what they hit ([`crate::marks`]); the burst of a hit is a run of
+    /// particles ([`Self::set_particles`]). Replaces the last effects; empty ones clear them.
+    /// Cheap enough for every frame; no rebuild.
     pub fn set_effects(&mut self, effects: &Effects) {
         self.effects = effects.clone();
         self.place_tracers();
-        let instances: Vec<Mat4> = effects
-            .impacts
-            .iter()
-            .filter_map(effects::impact_puff)
-            .map(|(centre, radius)| effects::puff_matrix(centre, radius))
-            .collect();
-        if let Some(item) = self.puffs
-            && instances != self.puff_instances
-        {
-            give_instances(&self.instance_lists, &mut self.renderer, item, &instances);
-            self.puff_instances = instances;
-        }
     }
 
     /// The dust of the marks of the last effects: every puff a quad facing the camera (`view`
@@ -7465,7 +7555,25 @@ impl WorldRenderer {
         } = &mut self.built;
         for group in characters {
             let (instances, left_out) = group.placed_in(world, hidden, &self.hands, &hidden_joints);
-            if instances != group.instances || left_out != group.left_out {
+            // The list is the one the items hold but for instances that moved within their
+            // ground cells: each is written where every item has it, and no list is given
+            // (`renderer/move_models.rs`; `docs/decisions.md`, 2026-12-24).
+            if left_out == group.left_out
+                && instances != group.instances
+                && let Some(places) = group.places_of_moved(&instances)
+            {
+                for (item, index, now) in places {
+                    self.renderer.set_instance(item, index as usize, now);
+                    self.instance_lists.writes.fetch_add(1, Ordering::Relaxed);
+                    // What a play moved of it is put back from where it is now.
+                    self.posed
+                        .retain(|(moved, at, _)| !(*moved == item && *at == index));
+                }
+                if let Some(row) = group.model.and_then(|i| models.get_mut(i)) {
+                    row.instances.clone_from(&instances);
+                }
+                group.instances = instances;
+            } else if instances != group.instances || left_out != group.left_out {
                 // Every item of the row at rest again, each instance where the list has it
                 // now; what a play moved is put back from there.
                 let order = vc::Renderer::instance_order(&instances);
@@ -7722,6 +7830,21 @@ impl WorldRenderer {
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.restore_bone_frames(bone_frames);
         Ok(())
+    }
+
+    /// The entities the scene draws as characters, in id order, each once: those
+    /// [`Self::character_feet`] may know the feet of. For a host that asks for each one's
+    /// feet without walking over the world.
+    pub fn drawn_characters(&self) -> Vec<EntityId> {
+        let mut ids: Vec<EntityId> = self
+            .built
+            .characters
+            .iter()
+            .flat_map(|group| group.ids.iter().copied())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 
     /// Where the feet of the character `entity` stood in the last frame or picture, in world
@@ -10809,11 +10932,20 @@ impl WorldRenderer {
         self.renderer.stats().texture_breakdown
     }
 
-    /// How many times the scene's pipelines were compiled since the renderer was made: once
-    /// for a new renderer, once more for each other shading a change of the live quality
-    /// asked for. A count for tests and measurements.
+    /// How many times this renderer compiled the scene's pipelines: once for the first
+    /// renderer of a device, once more for each other shading a change of the live quality
+    /// asked for, and 0 for a renderer that found them compiled by an earlier one of its
+    /// device (`pipeline_share`). A count for tests and measurements.
     pub fn pipeline_builds(&self) -> u32 {
         self.renderer.pipeline_builds()
+    }
+
+    /// How many families of scene pipelines this renderer holds, compiled by it or found: 1
+    /// for a renderer that kept the shaders it was made for, one more for each other shading
+    /// a change of the live quality left beside them (close to 700 MB a family on a software
+    /// adapter). What [`WorldRenderer::pipeline_builds`] said before pipelines were shared.
+    pub fn pipeline_families(&self) -> usize {
+        self.renderer.pipeline_sets()
     }
 
     /// What the far levels drew through the view projection. For a perspective view a cell
@@ -11014,11 +11146,10 @@ impl WorldRenderer {
     }
 
     /// How many draw items the renderer holds (terrain chunks, shape groups, characters,
-    /// plants, not the impact puffs' own): for tests that a sync leaves nothing behind.
+    /// plants, not the marks' own): for tests that a sync leaves nothing behind.
     pub fn item_count(&self) -> usize {
         self.renderer.item_count().saturating_sub(
-            usize::from(self.puffs.is_some())
-                + usize::from(self.flash_quad.is_some())
+            usize::from(self.flash_quad.is_some())
                 + self
                     .mark_items
                     .as_ref()
@@ -17274,6 +17405,126 @@ mod tests {
         assert!(agrees(&key, &world, &more));
         // Other terrain or other assets are other geometry whatever changed.
         assert!(!key.matches_changed(&world, None, 1, &[]));
+    }
+
+    /// A foretelling looks at the entities that changed and makes no key of the world before
+    /// ([`GeometryKey::same_but_for`]): it says what that key says, for a walker, a body that
+    /// rolls, what hangs on a body, a box that moves, comes, goes dark or changes, another
+    /// terrain and another field, and it walks over the entities of neither world.
+    #[test]
+    fn a_foretelling_by_the_change_list_says_what_the_key_of_the_world_before_says() {
+        use gamecraft_world::entity_walk_places;
+        let (mut before, walker) = town(40);
+        let boxes: Vec<EntityId> = before.entities().map(|e| e.id).take(4).collect();
+        let (still, rolling, carrier, dark) = (boxes[0], boxes[1], boxes[2], boxes[3]);
+        for id in [rolling, carrier] {
+            before
+                .entity_mut(id)
+                .unwrap()
+                .set_component(Component::Body(gamecraft_world::Body::of_mass(10.0)));
+        }
+        let hung = before
+            .add_entity_under(
+                EntityDraft {
+                    name: "Hung".into(),
+                    // Below a body a child holds no collider.
+                    components: vec![Component::Shape(Shape {
+                        solid: false,
+                        ..Shape::default()
+                    })],
+                    ..EntityDraft::default()
+                },
+                carrier,
+            )
+            .unwrap();
+        // What the key of the world before says of `world`, and whether the foretelling's
+        // comparison says the same without a walk.
+        let check = |world: &World, what: &str| -> bool {
+            let changed = world.changed_entities_since(&before).unwrap();
+            let by_key =
+                GeometryKey::of_shape(&before, None, 0).matches_changed(world, None, 0, &changed);
+            let walks = entity_walk_places();
+            let by_list = GeometryKey::same_but_for(&before, None, world, None, &changed);
+            let walked = gamecraft_world::entity_walk_places_since(&walks);
+            assert!(walked.is_empty(), "{what}: walked {walked:#?}");
+            assert_eq!(by_list, by_key, "{what}");
+            by_list
+        };
+        let edited = |edit: &dyn Fn(&mut World)| {
+            let mut world = before.clone();
+            edit(&mut world);
+            world
+        };
+        let step = |id: EntityId| {
+            edited(&|w: &mut World| w.entity_mut(id).unwrap().position = [3.0, 2.0, 1.0])
+        };
+        assert!(check(&before.clone(), "nothing changed"));
+        assert!(check(&step(walker), "a walker walks"));
+        assert!(check(&step(rolling), "a body rolls"));
+        assert!(check(&step(hung), "what hangs on a body goes with it"));
+        assert!(!check(&step(still), "a box that stands is built again"));
+        assert!(!check(
+            &edited(&|w: &mut World| {
+                w.entity_mut(dark)
+                    .unwrap()
+                    .set_component(Component::Shape(Shape {
+                        visible: false,
+                        ..Shape::default()
+                    }));
+            }),
+            "a box hidden"
+        ));
+        assert!(!check(
+            &edited(&|w: &mut World| {
+                w.entity_mut(rolling)
+                    .unwrap()
+                    .set_component(Component::Shape(Shape {
+                        color: [1.0, 0.0, 0.0],
+                        ..Shape::default()
+                    }));
+            }),
+            "a body recoloured"
+        ));
+        assert!(check(
+            &edited(&|w: &mut World| {
+                w.add_entity(EntityDraft::default()).unwrap();
+            }),
+            "an entity that draws nothing comes"
+        ));
+        assert!(!check(
+            &edited(&|w: &mut World| {
+                w.add_entity(EntityDraft {
+                    components: vec![Component::Shape(Shape::default())],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            }),
+            "a box comes"
+        ));
+        assert!(!check(
+            &edited(&|w: &mut World| w.terrain = Some(Terrain::default())),
+            "another terrain"
+        ));
+        // Another grid of the height field is other geometry, as the key says it.
+        let field = Terrain::default().build().unwrap();
+        assert!(!GeometryKey::same_but_for(
+            &before,
+            None,
+            &before,
+            Some(&field),
+            &[]
+        ));
+        assert!(!GeometryKey::of_shape(&before, None, 0).matches_changed(
+            &before,
+            Some(&field),
+            0,
+            &[]
+        ));
+        // One entity asked alone is moved when the walk over all says so.
+        let moved = moved_by_the_simulation(&before);
+        for e in before.entities() {
+            assert_eq!(moved_one(&before, e), moved.contains(&e.id), "{}", e.name);
+        }
     }
 
     #[test]

@@ -18,6 +18,7 @@ use gamecraft_world::{
 
 use crate::STEP_HEIGHT_M;
 use crate::derived::Derived;
+use crate::index::SpatialIndex;
 
 /// Below this horizontal distance, metres, two centres count as one point and a push takes the
 /// fixed +X axis instead of the (undefined) direction between them.
@@ -195,6 +196,9 @@ pub(crate) struct Fixed {
     solids: Vec<Solid>,
     /// The entity of each solid, in the same order: sorted.
     owners: Vec<EntityId>,
+    /// The entities with a solid whose ring of places can lie far from it
+    /// ([`Solid::rings_wide`]), sorted: few, and found without the index ([`Solids::ringed`]).
+    wide: Vec<EntityId>,
     /// The ground the solids of the prisms on it were made from ([`Solids::add`],
     /// [`Solids::set_ground`]).
     ground: Option<Arc<HeightField>>,
@@ -260,6 +264,9 @@ impl Solids {
         // Only now are the solids made this simulation's own: an entity without solids copies
         // nothing.
         let fixed = self.fixed.own();
+        if now.solids.iter().any(Solid::rings_wide) {
+            fixed.wide.push(e.id);
+        }
         fixed.solids.extend(now.solids);
         fixed.owners.extend(now.owners);
     }
@@ -318,6 +325,13 @@ impl Solids {
             return;
         }
         let fixed = self.fixed.own();
+        fixed.wide.retain(|id| ids.binary_search(id).is_err());
+        fixed.wide.extend(
+            now.iter()
+                .filter(|(_, solids)| solids.iter().any(Solid::rings_wide))
+                .map(|(id, _)| *id),
+        );
+        fixed.wide.sort_unstable();
         let mut solids = Vec::with_capacity(fixed.solids.len());
         let mut owners = Vec::with_capacity(fixed.owners.len());
         // The solids as they stand, taken out whole: each that stays is moved, not copied
@@ -480,7 +494,54 @@ impl Solids {
     pub(crate) fn with_owners(&self) -> impl Iterator<Item = (EntityId, &Solid)> {
         self.fixed.owners.iter().copied().zip(&self.fixed.solids)
     }
+
+    /// Those of [`Solids::with_owners`] on the entity `id`, in the same order.
+    pub(crate) fn of_owner(&self, id: EntityId) -> impl Iterator<Item = &Solid> {
+        let from = self.fixed.owners.partition_point(|&o| o < id);
+        let to = self.fixed.owners.partition_point(|&o| o <= id);
+        self.fixed.solids.get(from..to).into_iter().flatten()
+    }
+
+    /// Those of [`Solids::with_owners`] whose footprint can come within `reach` metres of `p`
+    /// (x, z), in the same order: through `index`, without a walk over every solid.
+    pub(crate) fn around_point<'a>(
+        &'a self,
+        index: &SpatialIndex,
+        p: [f64; 2],
+        reach: f64,
+    ) -> impl Iterator<Item = (EntityId, &'a Solid)> {
+        index
+            .near(p, reach)
+            .into_iter()
+            .flat_map(|id| self.of_owner(id).map(move |solid| (id, solid)))
+    }
+
+    /// Those of [`Solids::with_owners`] whose ring of places `clearance` metres outside them
+    /// ([`Solid::around`]) can come within `reach` metres of `p` (x, z), in the same order:
+    /// through `index`, without a walk over every solid. A box's ring hugs it; the ring of any
+    /// other solid lies around its centre at its reach, so a long thin one's lies far from its
+    /// footprint: up to [`RING_NARROW_M`] the search is that much wider, and the few wider
+    /// ones are always among the answer.
+    pub(crate) fn ringed(
+        &self,
+        index: &SpatialIndex,
+        p: [f64; 2],
+        reach: f64,
+        clearance: f64,
+    ) -> Vec<(EntityId, &Solid)> {
+        let mut ids = index.near(p, reach + 2.0 * (RING_NARROW_M + clearance));
+        ids.extend(&self.fixed.wide);
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+            .flat_map(|id| self.of_owner(id).map(move |solid| (id, solid)))
+            .collect()
+    }
 }
+
+/// A solid that is no upright box and reaches farther than this from its centre, metres, is
+/// one of the wide ones ([`Solids::ringed`]).
+const RING_NARROW_M: f64 = 4.0;
 
 impl Solid {
     /// The solids of an entity's body where it stands: one for a box, a ball, a cylinder or
@@ -859,6 +920,12 @@ impl Solid {
         } else {
             0.0
         }
+    }
+
+    /// Whether the ring of places around it ([`Solid::around`]) can lie more than
+    /// [`RING_NARROW_M`] outside its footprint.
+    fn rings_wide(&self) -> bool {
+        !matches!(self.footprint, Footprint::Rect { .. }) && self.reach() > RING_NARROW_M
     }
 
     /// Eight points `clearance` metres outside the footprint, world x and z: for a box the

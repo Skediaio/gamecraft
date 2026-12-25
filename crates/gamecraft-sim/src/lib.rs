@@ -272,6 +272,7 @@ mod bleed;
 pub mod breaking;
 pub mod carry;
 pub mod cells;
+mod chain;
 pub mod climb;
 pub mod clips;
 mod clock;
@@ -1590,6 +1591,12 @@ pub struct Sim {
     /// slot in the hands acts ([`weapons`] docs), listed when the world is taken over as
     /// [`Sim::bodies`] names the characters.
     slotted: Derived<Vec<EntityId>>,
+    /// The entities of the running world a launcher can act for and that wear a model, in id
+    /// order: a launcher, a carrier of `weapons` or a character (who may hold a weapon item or
+    /// sit at a mount), each with a `model`. The only ones whose magazine can show a top round
+    /// ([`Sim::out_nodes`]), listed when the world is taken over as [`Sim::bodies`] names the
+    /// characters, so that a picture asks them and not every entity.
+    armed: Derived<Vec<EntityId>>,
     /// The characters of the running world whose `character` has a `swim` block, on or off,
     /// in id order: the ones [`Sim::state_hash`] writes the swimming of, so it never walks the
     /// world ([`water`], *Swimming*). Listed when the world is taken over, as [`Sim::bodies`]
@@ -1626,6 +1633,11 @@ pub struct Sim {
     cover_rays: u64,
     /// The places those queries have weighed so far: the work ([`Sim::cover_weighs`]).
     cover_weighs: u64,
+    /// The solids those queries have looked at so far: the work ([`Sim::cover_solids`]).
+    cover_solids: u64,
+    /// What the lines of sight stopped at in the ticks before: where the next look first. No
+    /// state ([`perception::Stopped`]).
+    stopped: perception::Stopped,
     /// How many characters the held check has looked at so far: the work
     /// ([`Sim::held_looks`]).
     held_looks: u64,
@@ -2197,6 +2209,8 @@ impl Sim {
             actuator_commands: 0,
             cover_rays: 0,
             cover_weighs: 0,
+            cover_solids: 0,
+            stopped: perception::Stopped::default(),
             held_looks: 0,
             held_solid_tests: 0,
             tick_work: TickWork::ZERO,
@@ -2244,6 +2258,7 @@ impl Sim {
             dropped: Vec::new(),
             kit_events: Vec::new(),
             slotted: Derived::default(),
+            armed: Derived::default(),
             swimmers: Derived::default(),
             brains: BTreeMap::new(),
             graphs: behaviour::Graphs::default(),
@@ -2664,6 +2679,29 @@ impl Sim {
     /// round ([`Self::top_round`]; with the top round itself while the magazine is empty). A
     /// world without loose parts or top rounds has none.
     pub fn out_nodes(&self) -> BTreeMap<EntityId, Vec<String>> {
+        self.out_nodes_among(self.armed.iter().filter_map(|id| self.world.entity(*id)))
+    }
+
+    /// [`Sim::out_nodes`] asked of every entity of the world by a walk over it, as it was
+    /// asked before the simulation kept [`Sim::armed`]: the answer the kept list must give,
+    /// for the tests that hold the two equal after every way the world changes.
+    pub fn out_nodes_by_a_walk(&self) -> BTreeMap<EntityId, Vec<String>> {
+        self.out_nodes_among(self.world.entities())
+    }
+
+    /// The entities of the running world a launcher can act for and that wear a model, in id
+    /// order: a launcher, a carrier of `weapons` or a character, each with a `model`. Kept
+    /// level with the world at every take-over; the same entities in the same order as a
+    /// walk over the world for those components gives (AGENTS.md rule 18).
+    pub fn armed(&self) -> &[EntityId] {
+        &self.armed
+    }
+
+    /// [`Sim::out_nodes`] with the top rounds asked of `entities`.
+    fn out_nodes_among<'a>(
+        &'a self,
+        entities: impl Iterator<Item = &'a Entity>,
+    ) -> BTreeMap<EntityId, Vec<String>> {
         let mut out: BTreeMap<EntityId, Vec<String>> = BTreeMap::new();
         for part in self.loose.parts() {
             let ejects = self
@@ -2711,7 +2749,9 @@ impl Sim {
         // The magazine's visible top round shows the next round (*The round in the shot*):
         // of a model's `round_top.<ammo id>` variants the one of the next round stays and the
         // others go out; an empty magazine takes every variant and the top round itself out.
-        for entity in self.world.entities() {
+        // Asked of the entities a launcher can act for and that wear a model (`Sim::armed`
+        // lists them): no other has a magazine, or a model to show its top round on.
+        for entity in entities {
             let Some(magazine) = self.magazine_of(entity.id) else {
                 continue;
             };
@@ -3893,6 +3933,7 @@ impl Sim {
             waters: &self.water,
             revealed: &self.revealed,
             tick: self.tick,
+            moment: None,
         }
     }
 
@@ -4351,6 +4392,12 @@ impl Sim {
     /// [`TickWork::cover_weighs`] added up.
     pub fn cover_weighs(&self) -> u64 {
         self.cover_weighs
+    }
+
+    /// The solids the behaviours' cover queries have looked at since the start
+    /// ([`cover::CoverWork::solids`]): the work of a run, in no hash.
+    pub fn cover_solids(&self) -> u64 {
+        self.cover_solids
     }
 
     /// How many characters the held check has looked at in the ticks since the start
@@ -5163,6 +5210,7 @@ impl Sim {
             &self.taken_over,
             self.tick,
         ));
+        profile::mark("think: teams");
         // How many workers hold each task, as the tick began: kept as they take and let go.
         let mut claims: BTreeMap<EntityId, u32> = BTreeMap::new();
         for held in self.task_minds.values() {
@@ -5180,6 +5228,17 @@ impl Sim {
             .collect();
         ids.sort_unstable();
         ids.dedup();
+        // The searches for cover share the lines of a tick ([`ai::COVER_RAYS_PER_TICK`]): who
+        // waits its turn decides first, the longest waiting first. A decision reads what the
+        // tick before left, so the order says who searches and nothing else.
+        let waits = |id: &EntityId| {
+            let ai = self.brains.get(id)?.ai.as_ref()?;
+            ai.cover_waits_since
+        };
+        ids.sort_by_key(|id| waits(id).unwrap_or(u64::MAX));
+        let cover_rays_left = core::cell::Cell::new(ai::COVER_RAYS_PER_TICK);
+        let stopped = core::cell::RefCell::new(std::mem::take(&mut self.stopped));
+        let moment = perception::Moment::new(&stopped);
         for id in ids {
             if self.taken_over.contains(&id) {
                 continue;
@@ -5247,8 +5306,15 @@ impl Sim {
                 teams: &teams,
                 minds: &self.teams,
                 work: core::cell::Cell::new(cover::CoverWork::ZERO),
+                cover_rays_left: &cover_rays_left,
+                waits_since: brain.and_then(|b| b.ai.as_ref()?.cover_waits_since),
+                moment: &moment,
             };
             let mut next = brain.cloned();
+            // It keeps its turn by asking again.
+            if let Some(ai) = next.as_mut().and_then(|b| b.ai.as_mut()) {
+                ai.cover_waits_since = None;
+            }
             let walk = self.walks.get_mut(&id);
             // Its way, out of the map for the decision and back in after it: the decision
             // walks it on.
@@ -5269,12 +5335,16 @@ impl Sim {
             } else {
                 continue;
             };
+            profile::mark("think: what it does");
             cover_work = cover_work.plus(mind.work.get());
             decided.push((id, next, decision, steer));
         }
+        self.stopped = stopped.into_inner();
+        decided.sort_unstable_by_key(|(id, ..)| *id);
         // The cover queries of the tick's decisions are the run's sums' ([`Sim::cover_rays`]).
         self.cover_rays = self.cover_rays.saturating_add(cover_work.rays);
         self.cover_weighs = self.cover_weighs.saturating_add(cover_work.weighs);
+        self.cover_solids = self.cover_solids.saturating_add(cover_work.solids);
         // Asked for, giving way and climbing again from this tick on: what the last tick
         // asked is gone.
         self.wanted.clear();
@@ -6228,7 +6298,7 @@ impl Sim {
             for kind in self.think() {
                 self.push_event(stepping, kind);
             }
-            profile::mark("behaviours");
+            profile::mark("think: applied");
             self.drive_all();
             self.swing_doors();
             self.turn_all();
@@ -8193,6 +8263,7 @@ impl Sim {
                 self.characters = Derived::default();
                 self.things = Derived::default();
                 self.slotted = Derived::default();
+                self.armed = Derived::default();
                 self.swimmers = Derived::default();
                 self.rigids = Derived::default();
                 self.joints = Derived::default();
@@ -8220,6 +8291,7 @@ impl Sim {
                         &mut self.characters,
                         &mut self.things,
                         &mut self.slotted,
+                        &mut self.armed,
                         &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
@@ -8272,6 +8344,7 @@ impl Sim {
                         &mut self.characters,
                         &mut self.things,
                         &mut self.slotted,
+                        &mut self.armed,
                         &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
@@ -8310,6 +8383,7 @@ impl Sim {
                             &mut self.characters,
                             &mut self.things,
                             &mut self.slotted,
+                            &mut self.armed,
                             &mut self.swimmers,
                             &mut self.rigids,
                             &mut self.healths,
@@ -11644,6 +11718,7 @@ fn gather(
     characters: &mut Derived<Vec<EntityId>>,
     things: &mut Derived<Vec<EntityId>>,
     slotted: &mut Derived<Vec<EntityId>>,
+    armed: &mut Derived<Vec<EntityId>>,
     swimmers: &mut Derived<Vec<EntityId>>,
     rigids: &mut Derived<Vec<EntityId>>,
     healths: &mut Derived<Vec<EntityId>>,
@@ -11672,6 +11747,13 @@ fn gather(
     }
     if perception::thing_kind(entity).is_some() {
         insert_sorted(things.own(), entity.id);
+    }
+    if entity.model().is_some()
+        && (entity.launcher().is_some()
+            || entity.weapons().is_some()
+            || entity.character().is_some())
+    {
+        insert_sorted(armed.own(), entity.id);
     }
     if entity.body().is_some() {
         insert_sorted(rigids.own(), entity.id);

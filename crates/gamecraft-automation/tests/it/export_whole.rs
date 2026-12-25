@@ -166,6 +166,13 @@ fn project(dir: &TempDir) {
         &json!({"gamecraft_effects": 1, "presets": [
             {"id": "embers", "preset": "smoke", "per_s": 8, "gravity": 0.2}]}),
     );
+    // On the key the project gives its bell: the two are a clash, in the export too.
+    write_json(
+        &base.join("controls.json"),
+        &json!({"gamecraft_controls": 1, "actions": [
+            {"name": "knock", "kind": "button", "label": "Knock", "group": "base",
+             "bindings": [{"input": "KeyB"}]}]}),
+    );
     write_json(
         &base.join("graphs/limp.json"),
         &json!({"gamecraft_graph": 1, "id": "limp", "name": "Limp", "summary": "A limp.",
@@ -359,6 +366,7 @@ const CONTENT: &[(&str, &str)] = &[
     ("locale.get", r#"{"lang": "nl-BE"}"#),
     ("locale.check", "{}"),
     ("input.actions", "{}"),
+    ("input.conflicts", "{}"),
     ("prefab.list", "{}"),
     ("marking.list", "{}"),
     ("effect.presets", "{}"),
@@ -376,6 +384,12 @@ fn an_agent_gets_of_an_export_what_it_gets_of_the_project() {
         let params = serde_json::from_str(params).unwrap();
         ask(&mut game, &mut export, command, params, &mut lost);
     }
+    // The two actions on one key, one of each pack, are the clash both name.
+    let clashes = ok(&mut game, "input.conflicts", json!({}))["conflicts"].to_string();
+    assert!(
+        clashes.contains("ring") && clashes.contains("knock"),
+        "{clashes}"
+    );
     // What no command lists: the rounds, the fonts and the inventory's layout.
     let of = |h: &Host| {
         json!({

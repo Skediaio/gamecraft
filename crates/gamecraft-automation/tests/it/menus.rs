@@ -904,60 +904,232 @@ fn bound(listed: &Value, id: &str) -> Value {
         .unwrap_or_else(|| panic!("{id} is an action: {listed}"))
 }
 
-/// A key another action has is refused in the menu with a sentence that names the action and
-/// the way out: nothing is bound, `input.conflicts` stays empty, the menu shows why and the
-/// wait goes on; once the key is freed there, the same press binds it.
+/// The names of the actions that share an input, as `input.conflicts` lists them.
+fn conflicts(h: &mut Host) -> Vec<(String, Vec<String>)> {
+    let listed = ok(h, "input.conflicts", json!({}));
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    listed["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let actions = c["actions"].as_array().unwrap();
+            let ids = actions.iter().map(|a| text(&a["action"])).collect();
+            (text(&c["input"]), ids)
+        })
+        .collect()
+}
+
+/// The row of `id` in the controls list the menu shows.
+fn listed_row(shown: &Value, id: &str) -> Value {
+    shown["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|column| column.as_array().unwrap())
+        .filter(|e| e["kind"] == "bindings")
+        .flat_map(|e| e["rows"].as_array().unwrap())
+        .find(|row| row["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("{id} is a row: {shown}"))
+}
+
+/// A key another action has is no refusal: the menu names the other action and asks. Nothing
+/// is bound until it is answered; another key, both, or the key off the other action.
 #[test]
-fn a_key_another_action_has_is_refused_in_the_menu_with_a_sentence() {
+fn a_key_another_action_has_is_asked_about_in_the_menu() {
     let mut h = host();
     ok(&mut h, "ui.open", json!({"menu": "pause"}));
     act(&mut h, json!({"op": "rebind", "action": "jump"}));
-    assert_eq!(state(&mut h)["rebinding"], json!("jump"));
+    let asked = h.press_for_rebind("KeyW").unwrap();
+    assert_eq!(
+        asked["asked"],
+        json!({"action": "jump", "key": "KeyW", "name": "W", "with": ["move_forward"]})
+    );
+    let shown = state(&mut h);
+    let dialog = &shown["confirm"];
+    assert_eq!(
+        dialog["text"],
+        json!("W is also the key of: Walk forward. One press then does both.")
+    );
+    assert_eq!(
+        [&dialog["yes"], &dialog["only"], &dialog["no"]],
+        [
+            &json!("Keep both"),
+            &json!("Only Jump"),
+            &json!("Another key")
+        ]
+    );
+    assert_eq!(dialog["clash"], asked["asked"]);
+    assert_eq!(dialog["title"], json!("Jump"), "the action, not the menu");
+    assert_eq!(shown["refusal"], json!(null), "asked, not refused");
+    assert!(conflicts(&mut h).is_empty(), "nothing is bound yet");
+    // Another key: the menu waits for it.
+    let answer = act(&mut h, json!({"op": "confirm", "yes": false}));
+    assert_eq!(answer["sent"], json!([]));
+    assert_eq!(answer["rebinding"], json!("jump"));
+    assert_eq!(answer["confirm"], json!(null));
+    // Both: the pair is made, and the list and `input.conflicts` name it.
+    h.press_for_rebind("KeyW").unwrap();
+    let answer = act(&mut h, json!({"op": "confirm", "yes": true}));
+    assert_eq!(
+        answer["sent"][0]["command"],
+        json!("input.bind"),
+        "{answer}"
+    );
+    assert_eq!(answer["sent"][0]["ok"], json!(true), "{answer}");
+    assert_eq!(answer["rebinding"], json!(null));
+    assert_eq!(
+        conflicts(&mut h),
+        [(
+            "KeyW".to_string(),
+            vec!["move_forward".to_string(), "jump".to_string()]
+        )]
+    );
+    let shown = state(&mut h);
+    let jump = listed_row(&shown, "jump");
+    assert_eq!(jump["keys"], json!(["W (also: Walk forward)"]));
+    assert_eq!(jump["clash"], json!(true));
+    let forward = listed_row(&shown, "move_forward");
+    assert_eq!(forward["keys"][0], json!("W (also: Jump)"));
+    assert_eq!(listed_row(&shown, "fire").get("clash"), None);
+    // Only here: the other action loses that key and keeps its others.
     let answer = act(
         &mut h,
         json!({"op": "rebind", "action": "jump", "key": "KeyW"}),
     );
-    assert_eq!(answer["sent"][0]["command"], json!("input.bind"));
-    assert_eq!(answer["sent"][0]["ok"], json!(false), "{answer}");
-    let error = answer["sent"][0]["error"].as_str().unwrap().to_string();
-    assert!(
-        error.contains("`KeyW` is bound to `move_forward`"),
-        "names the key and the action: {error}"
+    assert_eq!(answer["sent"], json!([]), "asked again: {answer}");
+    let answer = act(&mut h, json!({"op": "confirm", "yes": true, "take": true}));
+    assert_eq!(
+        answer["sent"][1]["command"],
+        json!("input.unbind"),
+        "{answer}"
     );
-    assert!(
-        error.contains("input.unbind {action: \"move_forward\", binding: \"KeyW\"}"),
-        "names the way out: {error}"
-    );
-    assert_eq!(answer["refusal"], json!(error), "the menu shows it");
-    assert_eq!(answer["rebinding"], json!("jump"), "the wait goes on");
+    assert!(conflicts(&mut h).is_empty());
     let listed = ok(&mut h, "input.actions", json!({}));
     assert_eq!(
-        bound(&listed, "move_forward")["bindings"][0]["input"],
-        json!("KeyW")
-    );
-    assert_ne!(
         bound(&listed, "jump")["bindings"][0]["input"],
         json!("KeyW")
     );
-    assert_eq!(
-        ok(&mut h, "input.conflicts", json!({}))["conflicts"],
-        json!([]),
-        "nothing was made"
+    let left = bound(&listed, "move_forward")["bindings"].clone();
+    let left: Vec<&str> = left
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["input"].as_str().unwrap())
+        .collect();
+    assert!(
+        !left.contains(&"KeyW") && left.contains(&"KeyS"),
+        "{left:?}"
     );
-    // Freed there, the same press binds it and the wait is over.
+    // `take` answers no other question, and a wrong value names the parameter.
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "confirm", "yes": true, "take": true}),
+    );
+    assert!(e.contains("no confirm dialog is open"), "{e}");
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "rebind", "action": "jump", "key": "KeyW", "take": "yes"}),
+    );
+    assert!(e.contains("take"), "{e}");
+}
+
+/// The case of the play test: a stance key on the key that cycles the stance. Every press of
+/// it does both. An agent decides in one call, and reads the pair as a person does.
+#[test]
+fn a_stance_key_on_the_key_that_cycles_the_stance_is_named_and_a_tap_beside_a_hold_is_not() {
+    let mut h = host();
     ok(
         &mut h,
-        "input.unbind",
-        json!({"action": "move_forward", "binding": "KeyW"}),
+        "input.bind",
+        json!({"action": "stance_cycle", "binding": "KeyC"}),
     );
-    let pressed = h.press_for_rebind("KeyW").unwrap();
-    assert_eq!(pressed["ok"], json!(true), "{pressed}");
-    assert_eq!(state(&mut h)["rebinding"], json!(null));
-    assert_eq!(state(&mut h)["refusal"], json!(null));
-    assert_eq!(
-        bound(&ok(&mut h, "input.actions", json!({})), "jump")["bindings"][0]["input"],
-        json!("KeyW")
+    ok(&mut h, "ui.open", json!({"menu": "pause"}));
+    let answer = act(
+        &mut h,
+        json!({"op": "rebind", "action": "crouch", "key": "KeyC", "take": false}),
     );
+    assert_eq!(answer["sent"][0]["ok"], json!(true), "{answer}");
+    let pair = conflicts(&mut h);
+    assert_eq!(pair.len(), 1, "{pair:?}");
+    assert_eq!(pair[0].0, "KeyC");
+    let with = |id: &str| pair[0].1.contains(&id.to_string());
+    assert!(with("crouch") && with("stance_cycle"), "{pair:?}");
+    let shown = state(&mut h);
+    for id in ["crouch", "stance_cycle"] {
+        let keys = listed_row(&shown, id)["keys"][0].clone();
+        let keys = keys.as_str().unwrap();
+        assert!(keys.starts_with("C (also: "), "{id}: {keys}");
+    }
+    // Taken off the other, in one call.
+    let answer = act(
+        &mut h,
+        json!({"op": "rebind", "action": "crouch", "key": "KeyC", "take": true}),
+    );
+    assert_eq!(answer["sent"].as_array().unwrap().len(), 2, "{answer}");
+    assert!(conflicts(&mut h).is_empty());
+    // A tap and a hold on one key are one press or the other: no clash, no mark.
+    for (action, trigger) in [("reload", "tap"), ("hold_breath", "hold")] {
+        ok(
+            &mut h,
+            "input.bind",
+            json!({"action": action, "replace": true,
+                   "binding": {"input": "KeyJ", "trigger": trigger}}),
+        );
+    }
+    assert!(conflicts(&mut h).is_empty());
+    assert_eq!(listed_row(&state(&mut h), "reload").get("clash"), None);
+}
+
+/// No two actions share an input in the controls the examples ship; in a game with keys of its
+/// own for a car, none of the game's is on one of the driver's seat either.
+#[test]
+fn the_examples_controls_have_no_clash() {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut found = Vec::new();
+    let mut folders: Vec<_> = std::fs::read_dir(&examples)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .flat_map(|p| [p.join("project"), p])
+        .filter(|p| p.join("controls.json").is_file())
+        .collect();
+    folders.sort();
+    assert!(folders.len() >= 10, "{folders:?}");
+    for folder in folders {
+        let text = std::fs::read_to_string(folder.join("controls.json")).unwrap();
+        let mut map = gamecraft_engine::controls::ActionMap::defaults();
+        map.set_pack(gamecraft_engine::controls::Layer::parse(&text).unwrap());
+        if text.contains("\"throttle\"") {
+            let mut seated = map.clone();
+            gamecraft_engine::controls::install_driving(&mut seated, true);
+            let shared = seated.clashes();
+            assert!(
+                shared.is_empty(),
+                "{} driving: {shared:?}",
+                folder.display()
+            );
+        }
+        for conflict in map.conflicts() {
+            let name = folder
+                .strip_prefix(&examples)
+                .unwrap()
+                .display()
+                .to_string();
+            let conflict = conflict.to_json();
+            let actions: Vec<_> = conflict["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["action"].as_str().unwrap())
+                .collect();
+            let input = conflict["input"].as_str().unwrap();
+            found.push(format!("{name}: {input} is {}", actions.join(" and ")));
+        }
+    }
+    assert_eq!(found, Vec::<String>::new());
 }
 
 /// A game-over screen a condition opens: on a host no window draws, `restart` plays again at

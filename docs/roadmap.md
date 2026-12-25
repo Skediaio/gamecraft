@@ -39,8 +39,8 @@ milestone below has a *Done when*. The order:
    its wheels, its mount and what is mounted on it): a driving frame builds nothing
    (`decisions.md`, 2026-12-23; `crates/gamecraft-render/tests/moving_models_bench.rs`).
    Since 2026-12-24 what moves is written where it is in its item's list, and a frame no
-   longer walks the world for its vehicles (`decisions.md`, 2026-12-24); open: a character
-   that moves still gives its lists whole.
+   longer walks the world for its vehicles, and a character that walks within its ground
+   cell is written in place too (`decisions.md`, 2026-12-24, both entries).
    Its machines never rested, so every frame gave nine instance lists again and drew every
    shadow map again; since 2026-12-22 a vehicle that rests may sleep and an actuator that
    holds wakes nothing. Idle, a tick wrote 11 poses, cast 16 wheels and told 2.8 actuators;
@@ -226,7 +226,10 @@ found these gaps, now part of the milestones named:
   (`design/vehicle-dynamics.md`, *The slide of a parked vehicle*). **A braked tyre holds its
   place (2026-12-23)**: a vehicle on its brakes stands on its tyres alone, whatever it weighs,
   gives under a swing over it and comes back, and the parking brake no longer puts it back at
-  every tick (`design/vehicle-dynamics.md`, *A braked tyre holds its place*).
+  every tick (`design/vehicle-dynamics.md`, *A braked tyre holds its place*). **A machine
+  swings a full bucket and stands (2026-12-24)**: the ground no longer throws a machine that
+  tips onto its bucket, and a slewing ring stops at its order on tyres that reckon with what
+  they move (`design/vehicle-dynamics.md`, *What a push moves*).
   **A wet surface that dries is done (2026-12-09)**: the `wetness` of the ground, one number
   of the world's environment that every wheel's grip reads in place of the rain, stepped on
   the fixed tick towards the rain at a wetting and a drying rate (the world's data; a minute
@@ -609,7 +612,8 @@ two pictures of one tick are the same picture. The caps are VisionCraft's (4096 
 run, 16 384 over all, 64 runs), and a run that finds no room says so. Since 2026-12-07 a pack
 names its own presets in `effects.json`, layered by id over the engine's four; a `splash` event
 of a round or a landing in a water area and a `ricochet` raise a burst where they happen; the
-window's own puff draws a hit only where the engine raises none. Geodata (2026-12-05): `geodata.import` and
+window's own puff draws a hit only where the engine raises none (gone since 2026-12-25: the
+engine raises one for every hit). Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
 (a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as prisms
 over their own outline since 2026-12-06 (boxes before, and where an outline is refused),
@@ -978,10 +982,20 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    a variable set, a trigger switched and an entity moved walk no entity and read no text
    for the hash, where each walked four times and read all of it. In a release build on the
    town: a take-over of one variable set 37.6 ms to 0.75 ms, a start with 60 trigger
-   commands 2.7 s to 0.41 s. A window reads the prefabs for their assets when a prefab or a
-   sheet changed, not with every frame. Open: the hash itself, when asked (a journal that
-   hashes every entry asks with every command); instances with children; the session's
-   look for the characters told to walk.
+   commands 2.7 s to 0.41 s. A window reads the prefabs for their assets when a prefab, a
+   sheet, a round or a marking kind changed, not with every frame. Open: the hash itself, when
+   asked (a journal that hashes every entry asks with every command); instances with children;
+   the session's look for the characters told to walk.
+   **A frame in which nothing changed asks the world for nothing** (done 2026-12-25,
+   `decisions.md`): measured on the window's frame over the town and over the town with 60
+   armed soldiers. The stages of a frame are parts of it (they added up to 130 %). The
+   nodes out of the weapons' models are asked of the armed the simulation keeps, the ground
+   under the feet of its characters, the audio zones are built again when a zone changed,
+   the built-in HUD profile's text is read once, and the session's look for the characters
+   told to walk and for the standing emitters asks those it concerns. Counted: an idle
+   frame walked the entities 2.2 times and walks them never; a variable set on a running
+   world walked them twice and walks them never. Open: the world's own looks for what
+   refers to an entity that moves (1 walk) or goes (14), which want an index.
    **A tick with bodies that move does not walk the bodies** (done 2026-12-22,
    `decisions.md`): the town itself has no body that moves, and there a tick was cheap
    already; with four cars in it every tick went through the body of every house three
@@ -998,7 +1012,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    the cars nothing changed: idle 1502 and 1496 ticks per second, twenty walking 1399 and
    1423. No hash moved. Open: the answer of `sim.step` is now the largest part of every
    tick (0.44 ms of 0.67 idle: some thirty fields per character, each tick), and four
-   cars' wheels cost 0.4 ms.
+   cars' wheels cost 0.4 ms. Since 2026-12-25 also the
+   question before the frame (the foretelling looks at the entities that changed: 3
+   walks a frame, now none) and a menu over its scene (the rays under the feet go through
+   the index of the document's queries: 108 360 entities looked at in 30 frames, now 30).
 
    **A picture of a document shows a door where it stands** (done 2026-12-22,
    `decisions.md`): since the paragraph above the queries met a door that stands open where
@@ -2746,6 +2763,11 @@ Pulled forward in part (2026-11-28, play tests):
   still in one of its stances, with `rested` in `sim.state` (`design/ballistics.md`);
   `component.list` names every field of a launcher and a character, held to the parser by a
   test. Open: a deliberate deployment of a bipod (`rest.deploy`), with an input and an arc.
+- ~~**The eye was inside the own body while the stance changed**~~: done 2026-12-24
+  (`design/held-weapon.md`, *The body in the first person*): the viewer's own body goes with the
+  eye until the new stance is reached, in a window and in a still. Open: a still through a
+  character's eyes never pitches, a look down shows no legs, and one foot leaves the ground for a
+  few ticks on the way up from a crouch.
 - ~~**A model, an image or a sound a game names while it plays is there**~~: done 2026-12-23
   (`design/streaming.md`; `decisions.md` of that date). What an entity names of a pack is said
   in one place, component by component, for the renderer, the browser's page, the export and the
@@ -2994,6 +3016,10 @@ the eye kept out of walls, falls and the reload's simulation (its picture is bei
   player and outside the hash; `bindings` shows a named set of actions, keys by their names in the
   player's language, an axis as its keys. Open: `plants` waits for a detail of its own in
   VisionCraft; no window mode was tried on a real display yet.
+- ~~**A start menu's row changes the game it begins**~~: done 2026-12-24 (`decisions.md`;
+  `docs/menus.md`). The simulation starts first and the row's command changes the running world,
+  so the document stays as it was; `restart` takes `then`, and Play again of the examples goes
+  straight into play. Open: the same row over a window's control socket.
 - ~~**Menus that explain themselves, with tabs and pictures**~~: done 2026-12-23
   (`design/ui.md`, *Tabs*, *What a row means*, *A row with its value*, *Pictures in a menu*,
   *See what you write*): a `help` on every row and where a screen shows it, a setting as one row

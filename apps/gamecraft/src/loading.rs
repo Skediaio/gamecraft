@@ -324,7 +324,6 @@ impl GameView {
         // The kept plants are in the folder of the project's far levels: the preparation
         // reads them.
         self.take_far_cache(game);
-        let world = game.display_world();
         let preparing = self.loader.as_ref().is_some_and(|l| l.preparing);
         if !preparing {
             // Streamed, a loading is for the cells round where the player is to be; without one
@@ -342,7 +341,8 @@ impl GameView {
             if streamed && !first && self.loader.is_none() {
                 return LoadStep::Idle;
             }
-            let begun = self.renderer_mut().begin_preparation(&world);
+            // Only a scene that is due is prepared: a frame of play shows no world for it.
+            let begun = self.renderer_mut().begin_preparation(&game.display_world());
             // Without a plant to make, the cells that come in are a build long enough to show
             // the screen for.
             if begun.stage == PrepareStage::Ready && !placed {

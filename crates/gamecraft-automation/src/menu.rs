@@ -50,12 +50,15 @@ impl Host {
     }
 
     /// The key `key` (`KeyG`, `MouseLeft`) pressed while the menu waits for one: `input.bind`
-    /// of it to the action, replace on, and the wait is over; `None` when no rebind waits. A
-    /// key that another action has is refused with a sentence (the menu shows it) and the
-    /// wait goes on for another key. The answer is the entry `ui.act` gives.
+    /// of it to the action, replace on, and the wait is over; `None` when no rebind waits. For a
+    /// key that another action has too the menu asks what to do ([`Host::rebind`]), and the
+    /// answer is that question, `{asked: {action, key, name, with}}`; else it is the entry
+    /// `ui.act` gives.
     pub fn press_for_rebind(&mut self, key: &str) -> Option<Value> {
         let action = self.session().menu_rebinding()?.to_string();
-        Some(self.rebind(&action, key))
+        let sent = self.rebind(&action, key, None);
+        let asked = || json!({"asked": self.session().menu_clash()});
+        Some(sent.into_iter().next().unwrap_or_else(asked))
     }
 
     /// Plays again from the document (`ui.act` with `restart`): the simulation stops and
@@ -157,52 +160,78 @@ impl Host {
         self.frame.is_some()
     }
 
-    /// Rebinds `action` to `key` through `input.bind` (replace on): the entry of the answer
-    /// and, on the menu, the refusal or its end. A conflict is refused before it is made
-    /// ([`Host::conflict_of`]): nothing is bound, the menu shows why, and the wait goes on.
-    fn rebind(&mut self, action: &str, key: &str) -> Value {
+    /// Rebinds `action` to `key` through `input.bind` (replace on): what was sent and, on the
+    /// menu, the refusal or its end. A key other actions have too, a press of which would act
+    /// on both, is a pair a person may mean or not: `take` says whether it goes off the others
+    /// (`input.unbind`, sent after the bind) or stays with both, and `None` binds nothing yet
+    /// and asks ([`gamecraft_project::menu::ConfirmView::clash`]).
+    fn rebind(&mut self, action: &str, key: &str, take: Option<bool>) -> Vec<Value> {
         let params = json!({"action": action, "binding": key, "replace": true});
-        if let Some(error) = self.conflict_of(action, key) {
-            self.session_mut().menu_refusal(Some(error.clone()));
-            return json!({"command": "input.bind", "params": params, "ok": false, "error": error});
+        let ask = self.clash_of(action, key);
+        if let (Some(ask), None) = (&ask, take) {
+            self.ask_clash(ask.clone());
+            return Vec::new();
         }
-        let (entry, error) = sent(self, "input.bind", params);
+        let (entry, mut error) = sent(self, "input.bind", params);
+        let mut out = vec![entry];
+        if error.is_none() && take == Some(true) {
+            for other in ask.into_iter().flat_map(|ask| ask.with) {
+                let params = json!({"action": other, "binding": key});
+                let (entry, refused) = sent(self, "input.unbind", params);
+                out.push(entry);
+                error = error.or(refused);
+            }
+        }
         self.session_mut().menu_arm(None);
         self.session_mut().menu_refusal(error);
-        entry
+        out
     }
 
-    /// Why `key` cannot go to `action` in the menu: another action has it (the same input
-    /// and modifiers, a press both would take), as `input.conflicts` would report it once
-    /// bound. `None` when the key is free, and when `key` is no binding the action takes
-    /// (`input.bind` then says what is wrong with it).
-    fn conflict_of(&self, action: &str, key: &str) -> Option<String> {
+    /// Opens the question of a key other actions have too, on the row of the action it was
+    /// chosen for; who moves by the keys stands on the answer that changes nothing.
+    fn ask_clash(&mut self, ask: gamecraft_project::menu::ClashAsk) {
+        let target = self.menu_view().and_then(|view| {
+            let lists = view.columns.iter().flatten().chain(&view.foot);
+            let mut lists = lists.filter(|e| e.kind == ElementKind::Bindings);
+            lists.find_map(|e| {
+                Some(Target {
+                    element: e.id.clone(),
+                    row: e.rows.iter().position(|row| row.id == ask.action)?,
+                })
+            })
+        });
+        let act = MenuOp::Rebind {
+            action: ask.action.clone(),
+            key: Some(ask.key.clone()),
+            take: Some(false),
+        };
+        let session = self.session_mut();
+        session.menu_ask_clash(target.unwrap_or_default(), act.to_value(), ask);
+        if session.menu_selected().is_some() {
+            session.menu_select(Some(Target {
+                element: "confirm_no".into(),
+                row: 0,
+            }));
+        }
+        session.menu_cue("open");
+    }
+
+    /// The other actions a press of `key` would act on once it is `action`'s, as
+    /// `input.conflicts` would report them then. `None` when there is none, and when `key` is
+    /// no binding the action takes (`input.bind` then says what is wrong with it).
+    fn clash_of(&self, action: &str, key: &str) -> Option<gamecraft_project::menu::ClashAsk> {
         let map = self.controls();
         let own = map.action(action)?;
         let binding = Binding::parse(&own.id, own.kind, &Value::String(key.to_string())).ok()?;
         let mut after = map.clone();
         after.bind(action, binding, true).ok()?;
-        let mut others: Vec<String> = after
-            .conflicts_of(action)
-            .iter()
-            .flat_map(|c| c.actions.iter())
-            .map(|(id, _)| id.clone())
-            .filter(|id| id != action)
-            .collect();
-        others.sort();
-        others.dedup();
-        let named: Vec<String> = others.iter().map(|id| format!("`{id}`")).collect();
-        let (last, head) = named.split_last()?;
-        let names = if head.is_empty() {
-            last.clone()
-        } else {
-            format!("{} and {last}", head.join(", "))
-        };
-        let other = others.first()?.clone();
-        Some(format!(
-            "`{key}` is bound to {names}; both would act when it is pressed. Press another \
-             key, or unbind it there first (input.unbind {{action: \"{other}\", binding: \"{key}\"}})"
-        ))
+        let at = (own.id.to_string(), binding.input, binding.modifiers);
+        Some(gamecraft_project::menu::ClashAsk {
+            action: own.id.to_string(),
+            key: key.to_string(),
+            name: gamecraft_engine::menu::shown_key(&binding, &self.session().texts()),
+            with: after.clashes().get(&at)?.clone(),
+        })
     }
 }
 
@@ -430,7 +459,7 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             let target = element.map(|element| Target { element, row });
             host.session_mut().menu_hover(target);
         }
-        MenuOp::Confirm { yes, defer } => return answer_confirm(host, yes, defer),
+        MenuOp::Confirm { yes, defer, take } => return answer_confirm(host, yes, defer, take),
         MenuOp::Tab { to } => {
             // A tab: another screen of the same menu, no step of `back`. Who moves by the keys
             // stands on its first row.
@@ -504,7 +533,9 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             sent_out.push(entry);
             host.session_mut().menu_refusal(error);
         }
-        MenuOp::Rebind { action, key: None } => {
+        MenuOp::Rebind {
+            action, key: None, ..
+        } => {
             if host.controls().action(&action).is_none() {
                 return Err(format!("`action`: {}", unknown_action(&action)));
             }
@@ -515,7 +546,8 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         MenuOp::Rebind {
             action,
             key: Some(key),
-        } => sent_out.push(host.rebind(&action, &key)),
+            take,
+        } => sent_out.extend(host.rebind(&action, &key, take)),
         MenuOp::CancelRebind => host.session_mut().menu_arm(None),
         // The scroll moves the bindings list, and since 2026-12-06 the rest of a menu that
         // does not fit (a column's blocks) with the same counter: it goes no further than the
@@ -705,8 +737,9 @@ fn activate(
     // The buttons of an open confirm dialog, by the keys: its answer.
     if host.session().menu_confirming().is_some() {
         return match target.element.as_str() {
-            "confirm_yes" => answer_confirm(host, true, defer),
-            "confirm_no" => answer_confirm(host, false, defer),
+            "confirm_yes" => answer_confirm(host, true, defer, false),
+            "confirm_only" => answer_confirm(host, true, defer, true),
+            "confirm_no" => answer_confirm(host, false, defer, false),
             _ => Err(ANSWER_FIRST.to_string()),
         };
     }
@@ -796,12 +829,28 @@ fn activate(
 
 /// The answer to the open confirm dialog: yes runs what asked (with `defer` it waits, drawn
 /// busy, as a press does), no closes the dialog. An error when none is open.
-fn answer_confirm(host: &mut Host, yes: bool, defer: bool) -> Result<Value, String> {
-    let Some((target, act)) = host.session_mut().menu_set_confirm(None) else {
+///
+/// On the question of a key another action has too, yes keeps it with both, or with `take`
+/// takes it off the other, and no waits for another key.
+fn answer_confirm(host: &mut Host, yes: bool, defer: bool, take: bool) -> Result<Value, String> {
+    let clash = host.session().menu_clash().cloned();
+    if take && host.session().menu_confirming().is_some() && (clash.is_none() || !yes) {
+        return Err(
+            "`take` goes with `yes`, on the question of a key another action has too".to_string(),
+        );
+    }
+    let Some((target, mut act)) = host.session_mut().menu_set_confirm(None) else {
         return Err("no confirm dialog is open; a row with a `confirm` opens one".to_string());
     };
+    if take && let Value::Object(map) = &mut act {
+        map.insert("take".into(), json!(true));
+    }
+    if !yes && let Some(clash) = clash {
+        host.session_mut().menu_arm(Some(clash.action));
+    }
     if host.session().menu_selected().is_some() {
-        host.session_mut().menu_select(Some(target.clone()));
+        let on = (!target.element.is_empty()).then(|| target.clone());
+        host.session_mut().menu_select(on);
     }
     if !yes {
         host.session_mut().menu_cue("back");

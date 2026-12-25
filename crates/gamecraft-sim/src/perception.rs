@@ -89,12 +89,13 @@
 //! question is put. The question looks at the things around the eye, not at the list: the
 //! simulation keeps them by cell ([`crate::thing_cells`], [`crate::Sim::things_near`]).
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use gamecraft_math::{Portable, yaw_forward};
 use gamecraft_world::{Entity, EntityId, Environment, HeightField, World};
 
-use crate::index::SpatialIndex;
+use crate::index::{Reach, SpatialIndex};
 use crate::ray;
 use crate::stance::look_yaw_deg;
 use crate::vegetation::{self, PlantSpecies};
@@ -193,6 +194,47 @@ fn eye_and_chest(s: &Sight, e: &Entity) -> Option<([f64; 3], [f64; 3])> {
     ))
 }
 
+/// What every look of one moment shares, while nothing in the world moves: one for all the
+/// decisions of a tick, so that a man who looks at sixty others does not work it out sixty
+/// times.
+pub(crate) struct Moment<'a> {
+    /// What a line meets wherever it runs, each with its box now
+    /// ([`SpatialIndex::standing_everywhere`]): made at the first line.
+    everywhere: OnceCell<Vec<(EntityId, Reach)>>,
+    /// What the light leaves of a view range and how far the air lets one see
+    /// ([`light_factor`], [`visibility_m`]): worked out at the first look.
+    air: OnceCell<(f64, f64)>,
+    /// What the lines of the ticks before stopped at.
+    stopped: &'a RefCell<Stopped>,
+}
+
+impl<'a> Moment<'a> {
+    /// A moment that remembers what lines stopped at in `stopped`.
+    pub(crate) fn new(stopped: &'a RefCell<Stopped>) -> Moment<'a> {
+        Moment {
+            everywhere: OnceCell::new(),
+            air: OnceCell::new(),
+            stopped,
+        }
+    }
+}
+
+/// Most lines [`Stopped`] remembers: beyond it starts again from nothing.
+const MAX_STOPPED: usize = 1 << 17;
+
+/// What the last line from one character to another stopped at, to its eyes and to its chest:
+/// where the next one looks first, as a wall that hid a man a tick ago mostly still does. It
+/// changes how much is looked at and never an answer, so it is no state: in no hash, and a copy
+/// of a simulation starts without it.
+#[derive(Debug, Default)]
+pub(crate) struct Stopped(BTreeMap<(EntityId, EntityId), [Option<EntityId>; 2]>);
+
+impl Clone for Stopped {
+    fn clone(&self) -> Stopped {
+        Stopped::default()
+    }
+}
+
 /// Everything a sight test reads of a running world: the world, its ground, what a ray can
 /// meet and from where, the characters' bodies (postures and speeds), the plant species the
 /// engine handed over, and who a shot has revealed until when. Built by [`crate::Sim`] and by
@@ -208,6 +250,9 @@ pub(crate) struct Sight<'a> {
     /// The shooters a shot has revealed, each with the first tick it no longer does.
     pub(crate) revealed: &'a BTreeMap<EntityId, u64>,
     pub(crate) tick: u64,
+    /// What the looks of this moment share, where many are made; without it each asks the
+    /// whole question ([`ray::line_of_sight_in`]), with the same answer.
+    pub(crate) moment: Option<&'a Moment<'a>>,
 }
 
 /// The posture of the character `id`: its body's, the default without one.
@@ -245,6 +290,19 @@ fn revealed(s: &Sight, b: &Entity) -> bool {
 }
 
 impl Sight<'_> {
+    /// What the light leaves of a view range, and how far the air lets one see, metres.
+    fn air(&self) -> (f64, f64) {
+        let around = &self.world.environment;
+        let ask = || (light_factor(around), visibility_m(around));
+        self.moment.map_or_else(ask, |m| *m.air.get_or_init(ask))
+    }
+
+    /// [`effective_range_m`] here and now.
+    pub(crate) fn effective_range_m(&self, view_range_m: f64) -> f64 {
+        let (light, visibility_m) = self.air();
+        (view_range_m * light).min(visibility_m)
+    }
+
     /// The eyes of `a` and the eyes and chest of `b`; `None` when either is not a character.
     fn points(&self, a: &Entity, b: &Entity) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
         let (Some((eye, _)), Some((their_eye, chest))) =
@@ -256,12 +314,62 @@ impl Sight<'_> {
     }
 
     /// Whether the line from `eye` to `to` is clear of the terrain and every shape but those
-    /// of `a` and `b`.
-    fn clear(&self, a: &Entity, b: &Entity, eye: [f64; 3], to: [f64; 3]) -> bool {
-        ray::line_of_sight_in(self.world, self.heights, Some(self.index), eye, to, |id| {
-            id == a.id || id == b.id
-        })
-        .is_some_and(|s| s.blocked_by.is_none())
+    /// of `a` and `b`: the line to `b`'s eyes, or with `chest` to its chest.
+    fn clear(&self, a: &Entity, b: &Entity, eye: [f64; 3], to: [f64; 3], chest: bool) -> bool {
+        let (blocked, looked) = match self.moment {
+            Some(moment) => self.blocked_at(moment, [a.id, b.id], eye, to, chest),
+            None => {
+                let skip = |id| id == a.id || id == b.id;
+                let (sight, looked) = ray::line_of_sight_counted(
+                    self.world,
+                    self.heights,
+                    Some(self.index),
+                    eye,
+                    to,
+                    skip,
+                );
+                (sight.is_none_or(|s| s.blocked_by.is_some()), looked)
+            }
+        };
+        count(SightWork {
+            lines: 1,
+            looked: looked as u64,
+            ..SightWork::default()
+        });
+        !blocked
+    }
+
+    /// [`Sight::clear`] the other way round, among the looks of `moment`, and how many entities
+    /// it was tested against: first what the same line stopped at the last time.
+    fn blocked_at(
+        &self,
+        moment: &Moment<'_>,
+        [a, b]: [EntityId; 2],
+        eye: [f64; 3],
+        to: [f64; 3],
+        chest: bool,
+    ) -> (bool, usize) {
+        let line = usize::from(chest);
+        let mut stopped = moment.stopped.borrow_mut();
+        let last = stopped.0.get(&(a, b)).and_then(|at| *at.get(line)?);
+        let between = ray::Between {
+            skip: [a, b],
+            everywhere: moment
+                .everywhere
+                .get_or_init(|| self.index.standing_everywhere(self.world)),
+            last,
+        };
+        let (blocked, by, looked) =
+            ray::is_blocked(self.world, self.heights, self.index, eye, to, &between);
+        if by.is_some() && by != last {
+            if stopped.0.len() >= MAX_STOPPED {
+                stopped.0.clear();
+            }
+            if let Some(kept) = stopped.0.entry((a, b)).or_default().get_mut(line) {
+                *kept = by;
+            }
+        }
+        (blocked, looked)
     }
 }
 
@@ -294,58 +402,99 @@ pub(crate) fn sees(s: &Sight, a: &Entity, b: &Entity) -> bool {
     sight_of(s, a, b).is_some()
 }
 
-/// Whether `a` sees `b`, and with how much visibility: `Some(visibility)` where it does, the
-/// share the leaves leave of the line it is seen by (the eye line, else the chest line: the
-/// first clear one that reaches, 1 with no leaf in the way), `None` where it does not. The
-/// same test as [`sees`], once: what a behaviour's knowledge ([`crate::ai`]) rises by.
+/// Whether `a` sees `b`, and with how much visibility ([`Looker::sight_of`]).
 pub(crate) fn sight_of(s: &Sight, a: &Entity, b: &Entity) -> Option<f64> {
-    if a.id == b.id {
-        return None;
-    }
-    let (eye, their_eye, chest) = s.points(a, b)?;
-    let (view, fov) = a
-        .behaviour()
-        .map_or((DEFAULT_VIEW_RANGE_M, DEFAULT_FOV_DEG), |bh| {
-            (bh.view_range_m, bh.fov_deg)
+    Looker::of(s, a)?.sight_of(s, b)
+}
+
+/// One that looks: what is the same whomever it looks at.
+pub(crate) struct Looker<'a> {
+    who: &'a Entity,
+    eye: [f64; 3],
+    /// Its effective range ([`effective_range_m`]), and how far the air lets one see.
+    range: f64,
+    visibility_m: f64,
+    /// Where its head looks on the ground plane (x, z), and the cosine of half its field of
+    /// view; `None` for one that sees all around.
+    cone: Option<([f64; 2], f64)>,
+}
+
+impl<'a> Looker<'a> {
+    /// The character `a` as it looks now; `None` when it is not a character.
+    pub(crate) fn of(s: &Sight, a: &'a Entity) -> Option<Looker<'a>> {
+        let (eye, _) = eye_and_chest(s, a)?;
+        let (view, fov) = a
+            .behaviour()
+            .map_or((DEFAULT_VIEW_RANGE_M, DEFAULT_FOV_DEG), |bh| {
+                (bh.view_range_m, bh.fov_deg)
+            });
+        let cone = (fov < 360.0).then(|| {
+            let f = yaw_forward(look_yaw_deg(a.rotation_y_deg, &posture(s, a.id)));
+            ([f.x, f.z], (fov / 2.0).to_radians().pcos())
         });
-    let env = &s.world.environment;
-    let range = effective_range_m(env, view);
-    let (dx, dy, dz) = (
-        their_eye[0] - eye[0],
-        their_eye[1] - eye[1],
-        their_eye[2] - eye[2],
-    );
-    let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-    let by_flash =
-        distance.is_finite() && distance <= REVEAL_RANGE_M.min(visibility_m(env)) && revealed(s, b);
-    let walk = b.character().map_or(0.0, |c| c.walk_speed_mps);
-    let seen_range = range * motion_factor(speed(s, b.id), walk);
-    if !(distance.is_finite() && (distance <= seen_range || by_flash)) {
-        return None;
-    }
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    if horizontal > MIN_FACING_DISTANCE_M && fov < 360.0 {
-        let f = yaw_forward(look_yaw_deg(a.rotation_y_deg, &posture(s, a.id)));
-        let cos = (f.x * dx + f.z * dz) / horizontal;
-        let half = (fov / 2.0).to_radians().pcos();
-        if cos < half {
-            return None;
-        }
-    }
-    [their_eye, chest].into_iter().find_map(|to| {
-        if !s.clear(a, b, eye, to) {
-            return None;
-        }
-        // A shot shows through the leaves and the murk alike, as long as the water leaves
-        // something of the line.
-        let (visibility, water) = along(s, eye, to);
-        (if by_flash {
-            water > 0.0
-        } else {
-            distance <= seen_range * visibility
+        Some(Looker {
+            who: a,
+            eye,
+            range: s.effective_range_m(view),
+            visibility_m: s.air().1,
+            cone,
         })
-        .then_some(visibility)
-    })
+    }
+
+    /// Whether it sees `b`, and with how much visibility: `Some(visibility)` where it does, the
+    /// share the leaves leave of the line it is seen by (the eye line, else the chest line: the
+    /// first clear one that reaches, 1 with no leaf in the way), `None` where it does not. The
+    /// same test as [`sees`], once: what a behaviour's knowledge ([`crate::ai`]) rises by.
+    pub(crate) fn sight_of(&self, s: &Sight, b: &Entity) -> Option<f64> {
+        let (a, eye) = (self.who, self.eye);
+        if a.id == b.id {
+            return None;
+        }
+        count(SightWork {
+            asked: 1,
+            ..SightWork::default()
+        });
+        let (their_eye, chest) = eye_and_chest(s, b)?;
+        let (dx, dy, dz) = (
+            their_eye[0] - eye[0],
+            their_eye[1] - eye[1],
+            their_eye[2] - eye[2],
+        );
+        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+        let by_flash = distance.is_finite()
+            && distance <= REVEAL_RANGE_M.min(self.visibility_m)
+            && revealed(s, b);
+        let walk = b.character().map_or(0.0, |c| c.walk_speed_mps);
+        let seen_range = self.range * motion_factor(speed(s, b.id), walk);
+        if !(distance.is_finite() && (distance <= seen_range || by_flash)) {
+            return None;
+        }
+        let horizontal = (dx * dx + dz * dz).sqrt();
+        if horizontal > MIN_FACING_DISTANCE_M
+            && let Some(([fx, fz], half)) = self.cone
+        {
+            let cos = (fx * dx + fz * dz) / horizontal;
+            if cos < half {
+                return None;
+            }
+        }
+        [(their_eye, false), (chest, true)]
+            .into_iter()
+            .find_map(|(to, low)| {
+                if !s.clear(a, b, eye, to, low) {
+                    return None;
+                }
+                // A shot shows through the leaves and the murk alike, as long as the water
+                // leaves something of the line.
+                let (visibility, water) = along(s, eye, to);
+                (if by_flash {
+                    water > 0.0
+                } else {
+                    distance <= seen_range * visibility
+                })
+                .then_some(visibility)
+            })
+    }
 }
 
 /// What the plants and the water leave on the best of the two lines from `a`'s eyes to `b`
@@ -370,6 +519,42 @@ pub(crate) fn best_line(s: &Sight, a: &Entity, b: &Entity) -> Option<SightLine> 
         visibility,
         under_water_m: best.under_water_m,
     })
+}
+
+/// What the questions of who sees whom did on a thread ([`sight_work`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SightWork {
+    /// Pairs asked: whether one character sees another.
+    pub asked: u64,
+    /// Lines cast for them, to the eyes and to the chest.
+    pub lines: u64,
+    /// Entities those lines were tested against.
+    pub looked: u64,
+}
+
+thread_local! {
+    static SIGHT_WORK: std::cell::Cell<SightWork> = const {
+        std::cell::Cell::new(SightWork { asked: 0, lines: 0, looked: 0 })
+    };
+}
+
+/// What the simulations of this thread did since it started to say which character sees which:
+/// a measure for tests, as [`things_visited`] is. It never affects a world and is not part of
+/// any state.
+pub fn sight_work() -> SightWork {
+    SIGHT_WORK.with(std::cell::Cell::get)
+}
+
+/// Adds `done` to [`sight_work`].
+fn count(done: SightWork) {
+    SIGHT_WORK.with(|kept| {
+        let so_far = kept.get();
+        kept.set(SightWork {
+            asked: so_far.asked.wrapping_add(done.asked),
+            lines: so_far.lines.wrapping_add(done.lines),
+            looked: so_far.looked.wrapping_add(done.looked),
+        });
+    });
 }
 
 thread_local! {

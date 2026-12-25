@@ -61,7 +61,7 @@
 //!   environment's `exposure` in stops on top; a picture may carry an exposure of its own
 //!   ([`PictureRequest::exposure`]).
 //!
-//! - **Combat**: tracers (overlay streaks), impact puffs (small emissive spheres), downed
+//! - **Combat**: tracers (overlay streaks), downed
 //!   characters lying on their side and a first-person crosshair; the caller hands over plain
 //!   data ([`Effects`]), never the simulation.
 //! - **Poses** ([`pose`]): the maths of a skinned character's pose, pure on the CPU: a
@@ -125,6 +125,7 @@ pub mod panel;
 pub mod particles;
 pub mod parts;
 mod picture_log;
+mod pipeline_share;
 mod plants;
 pub mod playback;
 pub mod plays;
@@ -162,7 +163,7 @@ use std::fmt;
 use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
 pub use camera::{Camera, CameraView, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
-pub use effects::{Effects, Impact, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge};
+pub use effects::{Effects, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge};
 pub use held::{
     AIM_EYE_FOLLOW, AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, bob_m, carried,
     eye_follow, fov_deg, root_frame, view_frame,
@@ -186,6 +187,7 @@ pub use parts::{
     DrawnPart, HANDOVER_MAX_M, HANDOVER_S, Handover, HeldPart, LOOSE_DRAWN_MAX, LoosePart, Thrown,
     handover,
 };
+pub use pipeline_share::{PipelineShareStats, adopt_device, pipeline_share_stats};
 pub use playback::{
     Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot,
     ShotsDrawn, fit, recoil_offset, recoil_share,

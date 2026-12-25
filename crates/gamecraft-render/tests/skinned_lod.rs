@@ -503,3 +503,98 @@ fn the_before_body_has_one_level_everywhere() {
         assert_eq!(r.skin_level(ids[0]), Some(0), "one level at {d} m");
     }
 }
+
+/// Bodies at two levels that move within their ground cells are written in place in the item
+/// of their level (`tests/char_move.rs` for one level, gear and weapons): no list is given,
+/// and the picture is the one of a whole build where they stand.
+#[test]
+fn bodies_at_two_levels_moved_in_place_draw_as_a_whole_build() {
+    let Some((_gpu, mut r)) = gpu() else {
+        return;
+    };
+    let (mut world, hf, ids) = squad(AFTER, 50);
+    quiet(&r.sync(&world, Some(&hf)));
+    let looking = Camera {
+        position: [0.0, 1.0, -5.0],
+        target: [0.0, 1.0, 0.0],
+        fov_y_deg: 60.0,
+    };
+    let switch = r
+        .count_models(&looking, 16.0 / 9.0)
+        .into_iter()
+        .find(|m| m.asset == AFTER)
+        .unwrap()
+        .until_m[0];
+    // The squad's rows stand from z = 0 to 6: the level changes about its middle row.
+    let view = Camera {
+        position: [0.0, 1.7, 3.0 - switch],
+        target: [0.0, 0.9, 3.0],
+        fov_y_deg: 60.0,
+    };
+    let levels = |r: &WorldRenderer| -> Vec<usize> {
+        ids.iter().map(|id| r.skin_level(*id).unwrap()).collect()
+    };
+    picture(&mut r, view);
+    let at_start = levels(&r);
+    let coarse = at_start.iter().filter(|&&l| l > 0).count();
+    println!("switch {switch:.3} m: {coarse} of 50 bodies at the coarse level");
+    assert!(
+        coarse > 0 && coarse < 50,
+        "the squad draws at two levels: {at_start:?}"
+    );
+
+    // Each 10 cm to its left, and the camera with them: none leaves its ground cell, and
+    // each is as far from the camera as before, so that its level is the one a whole build
+    // chooses (a level is held half a metre past its end: a body that crossed an end by
+    // moving would keep its level here and not there).
+    for (k, id) in ids.iter().enumerate() {
+        let x = (k % 10) as f64 - 4.5;
+        let z = (k / 10) as f64 * 1.5;
+        world.place_entity(*id, [x + 0.1, 0.0, z], 0.0).unwrap();
+    }
+    let (builds, lists, writes) = (r.rebuild_count(), r.instance_lists(), r.instance_writes());
+    quiet(&r.sync(&world, Some(&hf)));
+    let view = Camera {
+        position: [view.position[0] + 0.1, view.position[1], view.position[2]],
+        target: [view.target[0] + 0.1, view.target[1], view.target[2]],
+        ..view
+    };
+    let moved = picture(&mut r, view);
+    assert_eq!(r.rebuild_count(), builds, "nothing is built");
+    assert_eq!(r.instance_lists(), lists, "no list is given whole");
+    assert!(
+        r.instance_writes() >= writes + 50,
+        "each body is written in place: {}",
+        r.instance_writes() - writes
+    );
+    let followed = levels(&r);
+    let differing = |a: &Picture, b: &Picture| {
+        a.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.rgba.as_chunks::<4>().0)
+            .filter(|(a, b)| a[..3] != b[..3])
+            .count()
+    };
+    assert_eq!(followed, at_start, "each body keeps its level");
+
+    r.release_world();
+    quiet(&r.sync(&world, Some(&hf)));
+    assert_eq!(
+        r.rebuild_count(),
+        builds + 1,
+        "the other picture is a whole build's"
+    );
+    let whole = picture(&mut r, view);
+    assert_eq!(levels(&r), followed, "the levels are the same either way");
+    save("skinned-lod-moved-in-place.png", &moved);
+    if differing(&moved, &whole) != 0 {
+        save("skinned-lod-moved-whole.png", &whole);
+    }
+    assert_eq!(
+        differing(&moved, &whole),
+        0,
+        "the bodies written in place draw as the whole build draws"
+    );
+}
