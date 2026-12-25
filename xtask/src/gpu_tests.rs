@@ -184,6 +184,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "particles", 145),
     // An estimate until its first gate reports.
     gpu("gamecraft-render", "prism_slope", 40),
+    gpu("gamecraft-render", "weapon_looks", 200),
     gpu("gamecraft-render", "weapon_pose", 65),
     gpu("gamecraft-render", "weapon_pose_switch", 290),
     gpu("gamecraft-render", "picture_state_hash", 55),
