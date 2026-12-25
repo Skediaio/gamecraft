@@ -69,6 +69,8 @@ HILLS = [((-150.0, -150.0), 10.0), ((160.0, -170.0), 12.0), ((150.0, 170.0), 9.0
 MATERIALS = ["grass", "gravel", "dirt"]
 GROUND_RESISTANCE_MPA = 100.0
 TREES = [("quercus-robur", 220), ("fagus-sylvatica", 200), ("betula-pendula", 140)]
+# How many different trees a species has: each is generated once at the first open.
+VARIANTS = 16
 WOODS = [((-120.0, 110.0), 70.0), ((120.0, -120.0), 60.0), ((150.0, 120.0), 60.0),
          ((-140.0, -110.0), 50.0)]
 
@@ -411,7 +413,7 @@ def scatter_commands():
                 "count": share, "components": template, "seed": 5 + len(commands),
                 "name": "Tree", "center": [center[0], center[1]], "radius_m": radius,
                 "exclude": exclude, "min_distance_m": 5.0, "max_slope_deg": 30.0,
-                "scale_range": [0.8, 1.3]}))
+                "scale_range": [0.8, 1.3], "variants": VARIANTS}))
     rock = [{"type": "shape", "kind": "box", "size": [1.1, 0.6, 0.9], "color": [0.47, 0.46, 0.44],
              "solid": False}]
     commands.append(("entity.scatter", {
