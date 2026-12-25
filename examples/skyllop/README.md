@@ -55,8 +55,8 @@ The start screen (`project/menus/start.json`) shows the rules and the keys and o
 (`project/menus/won.json`) opens at `phase` 3 with the score. Two game-over screens open at
 `phase` 2: one for three lives lost (`project/menus/gameover.json`, `over_reason` 1), one for
 the clock (`project/menus/gameover-time.json`, `over_reason` 2); both show the score and offer
-*Play again* (`restart`: the simulation starts again from the document, which puts `phase`
-back to 0 and the start screen back up). Each menu says with `opens` which condition brings
+*Play again* (`restart`: the simulation starts again from the document, and its `then` sets
+`phase` to 1, so the climb begins at once). Each menu says with `opens` which condition brings
 it up and with `pause` whether the game waits behind it (`docs/design/ui.md`). Their words
 are in `project/lang/`, English and Flemish Dutch.
 

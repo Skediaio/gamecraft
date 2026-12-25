@@ -26,6 +26,7 @@ use gamecraft_automation::{Access, Host, ShotKind, ShotState, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer, install_driving};
 use gamecraft_math::{DVec3, yaw_of};
+use gamecraft_project::menu::MenuCommand;
 use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
 use gamecraft_render::WorldRenderer;
 use gamecraft_render::effects::IMPACT_LIFE_S;
@@ -3406,6 +3407,14 @@ impl Game {
     /// Stops the simulation if it runs and starts it again from the document (F6). A menu
     /// that is open closes first: the start menu too, so F6 plays.
     pub fn restart(&mut self) {
+        self.restart_then(&[]);
+    }
+
+    /// [`Game::restart`], then the commands of `then` on the new world, before a frame shows
+    /// it: what a menu's `restart` brought. A start menu that opens on a variable they change
+    /// is never seen. The first one refused ends it: the window says why, and so does the menu
+    /// that is open then.
+    pub fn restart_then(&mut self, then: &[MenuCommand]) {
         // The simulation of a window in a network session is not its own to start again
         // (`net.leave` gives it back): a server's is every seat's, a client's shows the
         // server's.
@@ -3425,8 +3434,22 @@ impl Game {
         {
             self.error(e.to_string());
         }
-        self.start();
+        let failed = self.start().is_some();
         self.told.push("Restarted".to_string());
+        if failed || then.is_empty() {
+            return;
+        }
+        for next in then {
+            if let Err(why) = self.host.execute(&next.command, &next.params) {
+                self.told.push(format!("The menu: {why}"));
+                // The menu the new world opens is there to say it before the next frame.
+                self.session_mut().sync_menus();
+                self.session_mut().menu_refusal(Some(why));
+                break;
+            }
+        }
+        self.refresh_controls();
+        self.player_stale = true;
     }
 
     /// The camera of the view, for a picture of width / height `aspect`: the player's eyes or
@@ -4431,11 +4454,17 @@ impl Game {
         self.camera_on_player();
     }
 
-    /// Starts the simulation and puts the controls, the step and the poses at its start.
-    fn start(&mut self) {
+    /// Starts the simulation and puts the controls, the step and the poses at its start; why
+    /// it did not start, which is told as well.
+    fn start(&mut self) -> Option<String> {
         let clock = Instant::now();
-        if let Err(e) = self.session_mut().run("sim.start", &json!({})) {
-            self.error(e.to_string());
+        let failed = self
+            .session_mut()
+            .run("sim.start", &json!({}))
+            .err()
+            .map(|e| e.to_string());
+        if let Some(why) = &failed {
+            self.error(why.clone());
         }
         self.start.sim_start_ms = clock.elapsed().as_secs_f64() * 1000.0;
         self.reset_presentation();
@@ -4473,10 +4502,11 @@ impl Game {
         // what the controls ask for now, so nothing is sent until they change (and an agent's
         // input is not overwritten meanwhile).
         self.sent = self.player().map(|id| (id, self.controls.record()));
+        failed
     }
 
-    /// Ends the simulation a button of the start menu started for a session of peers whose
-    /// command was then refused (`game/menu.rs`, `menu_act`; 2026-12-20): no tick was stepped,
+    /// Ends the simulation a button of the start menu started for its command, which was then
+    /// refused (`game/menu.rs`, `menu_act`; 2026-12-20): no tick was stepped,
     /// so the window is as it was before the press, the start menu over a world that waits.
     /// Before, the world played on behind the screen, and the round began alone two seconds
     /// later, when the start menu's condition ended.

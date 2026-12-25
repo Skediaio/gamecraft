@@ -59,16 +59,29 @@ impl Host {
     }
 
     /// Plays again from the document (`ui.act` with `restart`): the simulation stops and
-    /// starts again, each as an agent would send it; the entries of the answer. A host a
-    /// window draws leaves the request for the window, which restarts with all it keeps of
-    /// a game ([`Host::leaves_restart`]).
+    /// starts again, then the commands the request brought run on the new world, each as an
+    /// agent would send it; the entries of the answer. The first one refused ends it, and is
+    /// the refusal of the menu open then. A host a window draws leaves the request for the
+    /// window, which restarts with all it keeps of a game ([`Host::leaves_restart`]).
     pub fn restart(&mut self) -> Vec<Value> {
-        self.session_mut().take_restart();
+        let then = self.session_mut().take_restart().unwrap_or_default();
         let mut out = Vec::new();
         if self.session().is_playing() {
             out.push(sent(self, "sim.stop", json!({})).0);
         }
-        out.push(sent(self, "sim.start", json!({})).0);
+        let (entry, mut error) = sent(self, "sim.start", json!({}));
+        out.push(entry);
+        for next in then {
+            if error.is_some() {
+                break;
+            }
+            let (entry, refused) = sent(self, &next.command, next.params);
+            out.push(entry);
+            error = refused;
+        }
+        if error.is_some() {
+            self.session_mut().menu_refusal(error);
+        }
         out
     }
 
@@ -486,9 +499,24 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         }
         MenuOp::Quit => host.session_mut().menu_ask_quit(),
         // Play again: a window takes the request at its next frame (it restarts with all it
-        // keeps of a game); a host no window draws does it at once.
-        MenuOp::Restart => {
-            host.session_mut().menu_ask_restart();
+        // keeps of a game); a host no window draws does it at once. The commands for the new
+        // world read the screen's text fields now: the menu is gone when they run.
+        MenuOp::Restart { mut then } => {
+            for (i, next) in then.iter_mut().enumerate() {
+                let changes = host
+                    .session()
+                    .spec(&next.command)
+                    .is_some_and(|spec| spec.scope == gamecraft_engine::Scope::World);
+                if !changes {
+                    return Err(format!(
+                        "`then[{i}].command` is {:?}, which is no command that changes the world; \
+                         a restart runs those on the new world, like \"var.set\"",
+                        next.command
+                    ));
+                }
+                next.params = field_binds(host, &next.command, &next.params)?;
+            }
+            host.session_mut().menu_ask_restart(then);
             if !host.leaves_restart() {
                 sent_out.extend(host.restart());
             }

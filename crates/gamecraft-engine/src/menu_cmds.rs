@@ -5,7 +5,7 @@
 use crate::error::{CommandError, bad};
 use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
-use crate::spec::{CommandSpec, ParamType as T, param, spec};
+use crate::spec::{CommandSpec, ParamType as T, Scope, param, spec};
 use gamecraft_project::locale::REFERENCE;
 use gamecraft_project::menu::{Catalog, Menu};
 use serde_json::{Value, json};
@@ -187,7 +187,13 @@ fn check(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     problems.extend(menu.link_problems(&catalog, &file));
     let alone = Catalog::alone(&menu);
     let commands = session.specs();
+    let changing = commands
+        .iter()
+        .filter(|spec| spec.scope == Scope::World)
+        .map(|spec| spec.name.as_str())
+        .collect();
     let commands = commands.iter().map(|spec| spec.name.as_str()).collect();
+    problems.extend(alone.restart_problems(&changing, &commands));
     for problem in alone.command_problems(&commands) {
         problems.push(format!(
             "{problem}; only the engine's commands are known here (a host checks its own when \

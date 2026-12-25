@@ -24,8 +24,11 @@ mod common;
 use common::first_person::*;
 use common::glb::box_mesh;
 
+use gamecraft_engine::{GaitRun, GaitTick, GaitTrack};
 use gamecraft_project::textures::pack_glb;
+use gamecraft_render::Picture;
 use gamecraft_render::held::{AIM_FOV_SHARE, Held, fov_lens_deg, lens_magnifies};
+use gamecraft_render::rig::BodyMotion;
 use gamecraft_world::Component;
 use gamecraft_world::attachments::Attachment;
 use gamecraft_world::gear::{FirstPerson, Worn};
@@ -401,4 +404,119 @@ fn a_squad_mate_of_the_viewer_s_model_keeps_its_head_in_the_first_person() {
             "{still}: {head} of {total} pixels over the mate's head are its head"
         );
     }
+}
+
+/// Twelve ticks into going down from standing to a crouch, half of the way and with the clips
+/// just at their crossfade, the middle of the picture has no more of the own body than the
+/// hand on the weapon it has standing, and nothing of what it wears; and the window, frame by
+/// frame, and a still, from the ticks alone, draw the same. (What every tick of every change
+/// has is `tests/weapon_hold.rs`, on the CPU.)
+#[test]
+fn going_down_the_picture_is_free_of_the_own_body_in_a_window_and_in_a_still() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    const TICKS: usize = 12;
+    let dt = gamecraft_sim::DT;
+    let (world, hf, id) = soldier(vec![worn(VEST, "vest", "armour", 40, FirstPerson::Both)]);
+    // The simulation's own way down.
+    let mut posture = gamecraft_sim::stance::Posture::default();
+    let down: Vec<f64> = (1..=TICKS)
+        .map(|_| {
+            let rate = if posture.upright > 0.65 {
+                gamecraft_sim::stance::RISE_FAST_PER_S
+            } else {
+                gamecraft_sim::stance::RISE_SLOW_PER_S
+            };
+            posture.upright -= rate * dt;
+            posture.upright
+        })
+        .collect();
+    let last = down[TICKS - 1];
+    let camera = eyes_at([0.0; 3], last * eyes(0.0, 0.0).position[1], 0.0);
+    let at = |upright: f64| BodyMotion {
+        upright: upright as f32,
+        ..body(false, 0.0)
+    };
+
+    let mut window = adapter.renderer_ids();
+    let standing = first_person(
+        &mut window,
+        &world,
+        &hf,
+        id,
+        Held::HIP,
+        at(1.0),
+        eyes(0.0, 0.0),
+    );
+    let mut t = 1.2;
+    for upright in &down[..TICKS - 1] {
+        t += dt;
+        window.set_bodies(BTreeMap::from([(id, at(*upright))]));
+        window.advance(camera, t).unwrap();
+    }
+    t += dt;
+    window.set_bodies(BTreeMap::from([(id, at(last))]));
+    let live = picture(&mut window, camera, t);
+    save("fp-going-down.png", &live);
+    check_hands(&window, id, "going down", false);
+
+    // The still: a renderer that drew nothing before, given the ticks.
+    let mut still = adapter.renderer_ids();
+    let run = |upright: f64, ticks: u32| GaitRun {
+        tick: GaitTick {
+            velocity: [0.0; 3],
+            yaw_deg: 0.0,
+            upright: upright as f32,
+            lean: 0.0,
+            grounded: true,
+            run: false,
+            aiming: false,
+            seated: false,
+            swimming: false,
+            under_water: false,
+            carrying: false,
+            down: false,
+            dead: false,
+        },
+        ticks,
+    };
+    let mut runs = vec![run(1.0, (1.2 / dt).round() as u32)];
+    runs.extend(down.iter().map(|upright| run(*upright, 1)));
+    still.set_followed_character(Some(id));
+    still.set_hidden_character(Some(id));
+    still.set_held(Some(Held::HIP));
+    still.set_bodies(BTreeMap::from([(id, at(last))]));
+    still.set_gaits(Some((
+        t,
+        BTreeMap::from([(
+            id,
+            GaitTrack {
+                runs: runs.into(),
+                ..GaitTrack::default()
+            },
+        )]),
+    )));
+    still.sync(&world, Some(&hf));
+    let taken = picture(&mut still, camera, t);
+
+    // The hand on the handguard is in the middle, standing too: the body keeps its place under
+    // the eye, so as much of it is there and no more.
+    let middle = |p: &Picture| ids_in(p, W as usize / 2, H as usize / 2, 120.0);
+    let [hand, ..] = middle(&standing);
+    for (what, p) in [("window", &live), ("still", &taken)] {
+        let [skin, gear, _, _, all] = middle(p);
+        println!("{what}: {skin} of the body ({hand} standing) and {gear} of the gear in {all}");
+        assert_eq!(gear, 0, "{what}: the vest, of {all} pixels in the middle");
+        assert!(
+            skin <= hand + all / 100,
+            "{what}: {skin} of the body, {hand} standing, of {all} pixels in the middle"
+        );
+    }
+    let differing = differing_pixels(&live, &taken);
+    println!("window and still: {differing} pixels differ");
+    assert!(
+        differing < (W * H) as usize / 1000,
+        "the window and the still differ in {differing} pixels"
+    );
 }

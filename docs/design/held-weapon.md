@@ -150,6 +150,21 @@ then the body was left out and the weapon floated on its own.
   body was welded around an eye of its own, 0.20 m from the camera (inside the head), and
   looking down aimed showed its own shoulder from inside. The view has to be through the
   character's eyes: a camera further than 1 m away (a picture of somebody else) moves nothing.
+- **On its way between two stances the body goes with the eye** (2026-12-24). The eye follows
+  the simulation's posture tick by tick; a locomotion clip stands at the height of the stance it
+  is made for and changes when the posture passes the middle between two, over a crossfade. So
+  the eye went down through the chest of a body that still stood: on the mannequin the skin came
+  to 4 mm from the eye and filled the middle of the picture for 18 ticks from standing to a
+  crouch, 48 to prone. The viewer's own body, and only that one, is now moved by what the
+  posture is off the one its clips were made for (`LocomotionPose::made_for`,
+  `Skeleton::follow_eye`), up or down and along the reach, with its legs solved back to the
+  feet the clip put down. It keeps the eye where the stances themselves have it: at least 7 cm
+  from the skin at every tick of every change (4 cm with the head turned aside or bowed), the
+  middle of a level picture free (CPU tests, `weapon_hold.rs`). The move follows from the
+  posture and the clips alone, so a window, a still and a change broken off are one case, and in
+  the stance a clip is made for nothing moves. At the other notches of the ladder the body now
+  stands as high as the eye too. Everybody else's view of a body is its clips', as before; the
+  own body's shadow goes with the body.
 - **Wherever the character stands** (2026-12-06, the sandbox game's request 85: a
   `view.render` through a character beside a bridge drew the weapon back across the view or
   left of it, the eye inside the receiver). The weapon is handed to the pose in the body's own

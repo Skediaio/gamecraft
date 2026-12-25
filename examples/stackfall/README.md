@@ -64,8 +64,8 @@ The start screen (`project/menus/start.json`) shows the rules and opens while `p
 its Play sends `var.set {name: "phase", value: 1}`. Escape opens the pause menu
 (`project/menus/pause.json`), which makes the game wait. When the stack reaches the top the
 game-over screen (`project/menus/gameover.json`) shows the score and the lines and offers
-*Play again* (`restart`: the simulation stops and starts from the document, which puts
-`phase` back to 0 and the start screen back up). The won screen (`project/menus/won.json`)
+*Play again* (`restart`: the simulation stops and starts from the document, and its `then`
+sets `phase` to 1, so a new stack begins at once). The won screen (`project/menus/won.json`)
 does the same after five lines. Each says with `opens` which value of `phase` brings it up,
 and with `pause` whether the game waits behind it; the engine opens and closes them as the
 variable changes (`docs/design/ui.md`). Their words are in `project/lang/`, English and

@@ -1490,7 +1490,8 @@ fn act_spec() -> CommandSpec {
          `scroll` moves the controls list `by` rows; `volume` sets the player's own volume of a \
          `bus` (0 to 1, as the sliders do); `quit` asks the window to close; `restart` asks \
          the game to play again from the document (the simulation stops and starts again; a \
-         window does so at its next frame, a host without one at once); `open` with `menu` \
+         window does so at its next frame, a host without one at once), and with `then` runs \
+         those commands on the new world before anything of it is shown; `open` with `menu` \
          (a menu's id) and `screen` (one of its screens) opens it in place of this one, as its \
          button does; `command` with `command` and `params` sends a command as an agent would \
          (what a button of a pack's menu does), and with `move` true sends `sim.step {ticks: 1, \
@@ -1691,6 +1692,15 @@ fn act_spec() -> CommandSpec {
                 T::String,
                 "For scroll: a slot of the pane's top container that the layout draws in a box \
                  (ui.state marks it with `window`); its box scrolls, not the pane's list.",
+            ),
+            param(
+                "then",
+                T::Array,
+                "For restart: the commands to run on the new world, in their order, each \
+                 {\"command\": id, \"params\": {...}}, at most 8, each one that changes the world \
+                 (`var.set`). They run before anything of the new world is shown, so a start \
+                 menu that opens on a variable they set is not seen. The first one refused ends \
+                 it.",
             ),
             param(
                 "count",

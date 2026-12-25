@@ -8,6 +8,15 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: The viewer's own body goes with the eye while its stance changes; nobody else's does
+
+In the first person the eye was inside the own body for up to half a second of a change of
+stance: the eye follows the posture, a clip stands at its own stance's height until the
+posture is half way. The body is moved, not hidden: a player who looks down keeps his legs.
+Only the viewer's own is, since for everybody else the clips' own feet and height are what looks
+right, and no picture of another body changes (`docs/design/held-weapon.md`, *The body in the
+first person*).
+
 ### 2026-12-24: A moved instance costs one instance
 
 *The models of bodies follow them* (2026-12-23, below) left a driving frame without a build but
@@ -13643,9 +13652,10 @@ a game).
   for contact events are looked for only while something is remembered to touch (there is
   nothing to forget otherwise). The check of a change does not read the prefabs again when
   they are the list the world before had.
-- **A window reads the prefabs for their assets when a prefab or a sheet changed**
-  (`Host::wanted_assets`), not with every frame: with both as at the last hand-over every
-  asset they name was looked at then.
+- **A window reads the prefabs for their assets when a prefab, a sheet, a round or a marking
+  kind changed** (`gamecraft_world::named::Look::prefabs`), not with every frame: with all as at
+  the last hand-over every asset they name was looked at then. A round names its case's model
+  and a marking kind its image, so a catalog that changes has them read again too.
 - **Equal to the whole take-over, to the bit** (`take_over.rs`,
   `a_run_of_commands_of_every_kind_is_taken_over_as_the_whole_one`): a variable, a trigger
   added, switched and removed, an entity added, moved, set and removed, a model that
@@ -13953,3 +13963,26 @@ it stood nose down with its rear wheels off the ground. Both, and its balance, w
   loads); the stockpile is a soil of its own; the dumper's body lies between its axles.
 
 Why: rule 14 (facts of public pages; no maker is named in the game), rule 16.
+
+### 2026-12-24: The start menu's command changes the running world, in a window too
+
+A window ran the command of a row of the start menu on the document and started the simulation
+after it; a host without a window started first. So in a window no rule heard the choice (the
+player of Spoilbank was not seated, the clock of Ridgeback Run never started, its race in the
+rain never left the start menu), the choice stayed in the document as a step to undo, and
+`restart` skipped the start menu.
+
+- **Chosen.** The window starts first and then runs the command, as the other hosts do: a command
+  that changes the world, on the start menu or on a menu opened from it. A refused one ends the
+  simulation again. Rows that load a world or a session keep their order.
+- **Play again.** A plain `restart` asks once more where the start menu opens by a condition: that
+  is "Quit to main menu". A menu's `restart` takes commands for the new world (`then`), run before
+  anything of it is shown, so "Play again" goes straight into play (`docs/menus.md`, *A start menu,
+  and Play again*). They are commands that change the world and no other.
+- **Ridgeback Run.** Its race in the rain is begun by a rule, and no rule runs while the menu makes
+  the game wait: the row says `move: true`, the one tick a button's move already has.
+- **Not chosen.** Raising `var` events for a change of the document at the start: rules would run
+  on what an editor wrote as well. Writing the difference down and keeping it: every example's
+  rules would need a second way to begin.
+
+Why: rule 2 (the document is the author's), rule 6 (a running world takes the same commands).

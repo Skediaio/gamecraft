@@ -74,7 +74,7 @@ game wait. The won screen (`project/menus/won.json`) opens at `phase` 3 with the
 penalties. Two game-over screens open at `phase` 4, by `lost_reason`:
 `project/menus/lost-rolled.json` for a rolled car (1) and `project/menus/lost-time.json` for
 the clock (2); both offer *Drive again* (`restart`: the simulation starts again from the
-document, which puts `phase` back to 0 and the start screen back up). Their words are in
+document, which puts `phase` back to 0 and the start screen back up, where the weather is chosen). Their words are in
 `project/lang/`, English and Flemish Dutch.
 
 The HUD (`project/hud/ridgeback.json`) binds text widgets to the world variables `time_text`,
