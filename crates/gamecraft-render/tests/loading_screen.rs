@@ -267,6 +267,66 @@ fn a_build_prepared_in_slices_draws_what_a_whole_build_draws() {
     assert_eq!(again.stage, PrepareStage::Ready);
 }
 
+/// A world without a plant: its models and images are uploaded one a step, with a count, and the
+/// build uploads none of them and draws what a build at once draws.
+#[test]
+fn the_models_and_images_of_a_world_without_plants_are_uploaded_before_its_build() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let assets = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/assets-demo/assets/"
+    );
+    let mut world = grove();
+    let plants: Vec<_> = world.entities().map(|e| e.id).collect();
+    for id in plants {
+        world.remove_entity(id);
+    }
+    for (i, asset) in ["models/crate.glb", "models/fence.glb"].iter().enumerate() {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Model {i}"),
+                position: [12.0 + 5.0 * i as f64, 0.0, 20.0],
+                components: vec![Component::Model(gamecraft_world::Model::of(*asset))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let renderer = || {
+        let mut r = WorldRenderer::new(device.clone(), queue.clone());
+        for asset in ["models/crate.glb", "models/fence.glb"] {
+            r.provide_asset(asset, std::fs::read(format!("{assets}{asset}")).unwrap());
+        }
+        r
+    };
+    let mut whole = renderer();
+    let problems = whole.sync(&world, None);
+    let mut sliced = renderer();
+    let mut p = sliced.begin_preparation(&world);
+    assert_eq!((p.stage, p.total), (PrepareStage::Uploads, 0));
+    let mut done = Vec::new();
+    while p.stage != PrepareStage::Ready {
+        p = sliced.prepare_some(&mut || false);
+        done.push((p.done, p.total));
+    }
+    // Two models, read and then uploaded, one thing a call.
+    assert!(
+        done.starts_with(&[(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]),
+        "{done:?}"
+    );
+    let made = (sliced.model_uploads(), sliced.model_reads());
+    assert_eq!(made.0, 2);
+    assert_eq!(sliced.sync(&world, None), problems);
+    assert_eq!((sliced.model_uploads(), sliced.model_reads()), made);
+    assert!(picture(&mut sliced).rgba == picture(&mut whole).rgba);
+    // Nothing is left to upload, and in play nothing would have been waited for.
+    assert_eq!(sliced.begin_preparation(&world).stage, PrepareStage::Ready);
+    let mut played = renderer();
+    let begun = played.begin_preparation_in_play(&world);
+    assert_eq!(begun.stage, PrepareStage::Ready);
+}
+
 /// While cells are streamed the preparation is for the cells round the view: their plants are
 /// made, those that stand far away are not, and the build generates none.
 #[test]

@@ -48,19 +48,21 @@ pub enum PrepareStage {
     Plan,
     /// The plants whose own meshes are to be made, their farthest level with them.
     Plants,
-    /// The far levels of the cells are merged and uploaded.
-    FarLevels,
+    /// The models and the images are uploaded, and the far levels of the cells merged and
+    /// uploaded.
+    Uploads,
     /// Everything is made: the next sync builds the scene.
     Ready,
 }
 
 /// How far a preparation is: its stage, and how much of it is done out of how much. The count
-/// of the far levels is known once they are planned; until then it is nought of nought.
+/// of the uploads is known once they are listed, that of the far levels among them once they
+/// are planned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preparing {
     /// The stage.
     pub stage: PrepareStage,
-    /// How many plants or far levels of the stage are made.
+    /// How many plants or uploads of the stage are made.
     pub done: u64,
     /// Out of how many.
     pub total: u64,
@@ -100,7 +102,7 @@ pub(crate) struct Preparation {
     plants_total: u64,
     plan_done: u64,
     plants_done: u64,
-    /// The far levels, after the plants; `None` when they are made.
+    /// The uploads and the far levels, after the plants; `None` when they are made.
     far: Option<FarAhead>,
     /// The threads that generate; `None` where there are none.
     #[cfg(not(target_arch = "wasm32"))]
@@ -121,7 +123,7 @@ impl Preparation {
             (PrepareStage::Plants, self.plants_done, self.plants_total)
         } else if let Some(far) = &self.far {
             let (done, total) = far.progress();
-            (PrepareStage::FarLevels, done, total)
+            (PrepareStage::Uploads, done, total)
         } else {
             (PrepareStage::Ready, 0, 0)
         };
@@ -139,7 +141,7 @@ impl Preparation {
         match stage {
             PrepareStage::Plan => self.plan_done += 1,
             PrepareStage::Plants => self.plants_done += 1,
-            PrepareStage::FarLevels | PrepareStage::Ready => {}
+            PrepareStage::Uploads | PrepareStage::Ready => {}
         }
     }
 
@@ -154,8 +156,20 @@ impl WorldRenderer {
     /// Begins to prepare a whole build of `world` (any preparation before is dropped): lists
     /// the plants a level of which the build would make because the caches do not hold it.
     /// Nothing is made yet ([`Self::prepare_some`] makes them). While cells are streamed the
-    /// build is the resident cells'. When the caches hold every plant, it is ready at once.
+    /// build is the resident cells'. When the caches hold every plant, and every model and
+    /// image is uploaded, it is ready at once.
     pub fn begin_preparation(&mut self, world: &World) -> Preparing {
+        let uploads = self.uploads_due(world);
+        self.begin(world, uploads)
+    }
+
+    /// [`Self::begin_preparation`] for a world that is played: only plants to make are worth a
+    /// loading screen, and what is to be uploaded besides is left to the build without them.
+    pub fn begin_preparation_in_play(&mut self, world: &World) -> Preparing {
+        self.begin(world, false)
+    }
+
+    fn begin(&mut self, world: &World, uploads: bool) -> Preparing {
         self.preparation = None;
         let streamer = self.streaming.as_ref();
         let built = |e: &Entity| {
@@ -164,7 +178,7 @@ impl WorldRenderer {
         let wanted = plant_files::wanted(world, built, true, &self.coarsest, &self.plant_meshes);
         let first = self.rebuilds == 0;
         let textures = self.species_without_textures(world, |e| first || built(e));
-        if wanted.is_empty() && textures.is_empty() {
+        if wanted.is_empty() && textures.is_empty() && !uploads {
             return Preparing::ready();
         }
         let (near, plan): (Vec<_>, Vec<_>) = wanted.into_iter().partition(|(_, want)| want.middle);
@@ -197,8 +211,9 @@ impl WorldRenderer {
     /// Goes on with the preparation while `keep_going` says so, one step at least: each reads
     /// the kept files of one recipe and hands what they lack to the threads, or takes what a
     /// thread made (waited for no longer than [`PATIENCE`]). Without threads a step generates
-    /// one recipe itself. When the plants are there a step merges and uploads one far level
-    /// (`renderer/far_ahead.rs`). Ready when nothing was begun or everything is made.
+    /// one recipe itself. When the plants are there a step uploads one model or image, or merges
+    /// and uploads one far level (`renderer/far_ahead.rs`). Ready when nothing was begun or
+    /// everything is made.
     pub fn prepare_some(&mut self, keep_going: &mut dyn FnMut() -> bool) -> Preparing {
         let Some(mut preparation) = self.preparation.take() else {
             return Preparing::ready();
@@ -210,7 +225,7 @@ impl WorldRenderer {
                         preparation.leave_the_rest();
                     }
                 }
-                PrepareStage::FarLevels => {
+                PrepareStage::Uploads => {
                     preparation.far = preparation
                         .far
                         .take()

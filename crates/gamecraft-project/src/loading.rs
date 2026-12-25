@@ -188,7 +188,7 @@ impl Stage {
             Stage::Ground => 0.05,
             Stage::Plan => 0.3,
             Stage::Plants => 0.3,
-            Stage::Scene => 0.05,
+            Stage::Scene => 0.3,
             Stage::Pipelines => 0.3,
             Stage::Done => 0.0,
         }

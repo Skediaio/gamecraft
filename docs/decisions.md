@@ -19,6 +19,21 @@ then built: over a second on a page with the loading screen standing still.
   levels by from one build to the next). What does not match is freed and made as before, so what
   is made ahead changes when the work is done and never what is drawn.
 - **Items are made by the build**, in its own order: ahead only the meshes are on the GPU.
+- **So are the models, the terrain layers, the road materials and the images**, one a step
+  (`renderer/uploads_ahead.rs`), also for a world without a plant: such a world skipped the
+  preparation, and one of 13 742 entities stood for 5.8 s in the frame that built it. That frame
+  takes 0.19 s now, 0.10 s with the files and the shaders kept (was 3.4 s). A step cannot be
+  split further than one thing: the longest are a road material (three large images, 0.25 to
+  0.43 s), what a dressed body is drawn without (0.1 to 0.2 s) and the largest models (0.14 to
+  0.2 s).
+- **A model with parts of its own is read once**, for the room it takes and for its upload: the
+  read a thread made ahead knows no parts.
+- **A world that is played is not put behind a loading screen for a new model**: only plants to
+  make are worth it, as before.
+- **A scene that is built gets one more frame under the screen**, and the menu that comes from
+  under it is whole at once: the first picture is the one that stays.
+- **A start in a world that is built is its own whole bar**, so bar and count say the same. A
+  build that follows all the same has a bar of its own.
 - **A build in parts says where its time went**, as a whole build does (`BuildTimings`).
 
 ### 2026-12-25: The first start of a game compiles its shaders under the loading screen

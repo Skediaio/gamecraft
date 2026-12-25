@@ -87,6 +87,10 @@ pub struct Loader {
     ready: bool,
     /// Whether the scene is built and its pipelines are waited for.
     compiling: bool,
+    /// Whether a frame was made ready with the scene built, under the loading screen: what a
+    /// character holds and how it stands is told after a scene is built and in its place a
+    /// frame later.
+    settled: bool,
     /// The most milliseconds one frame's slice took, and how many slices there were.
     longest_slice_ms: f64,
     slices: u64,
@@ -97,6 +101,8 @@ pub struct Loader {
     files_came: Option<(u64, f64)>,
     /// Whether the files that are still out are not waited for any more.
     files_given_up: bool,
+    /// The stages of a build that was not foreseen ([`Loader::start_alone`]).
+    unforeseen: Vec<Stage>,
 }
 
 impl Loader {
@@ -135,11 +141,30 @@ impl Loader {
             preparing: false,
             ready: false,
             compiling: false,
+            settled: false,
             longest_slice_ms: 0.0,
             slices: 0,
             files_before: None,
             files_came: None,
             files_given_up: false,
+            unforeseen: Vec::new(),
+        }
+    }
+
+    /// A game starts in a world that is built: nothing is known to come after its commands, so
+    /// they are the whole bar and it says what their count says. A build that follows all the
+    /// same has a bar of its own, from its first stage on ([`Loader::report`]).
+    pub fn start_alone(&mut self) {
+        let after = |stage: &Stage| *stage > Stage::Start;
+        self.unforeseen = self
+            .tracker
+            .stages()
+            .iter()
+            .copied()
+            .filter(after)
+            .collect();
+        for stage in &self.unforeseen {
+            self.tracker.leave_out(*stage);
         }
     }
 
@@ -168,6 +193,11 @@ impl Loader {
     /// Loading is at `stage`, `done` of `total`.
     pub fn report(&mut self, stage: Stage, done: u64, total: u64) {
         let elapsed = self.elapsed_ms();
+        if self.unforeseen.contains(&stage) {
+            let mut stages = std::mem::take(&mut self.unforeseen);
+            stages.retain(|s| *s >= stage);
+            self.tracker = Tracker::new(&stages);
+        }
         self.tracker.report(stage, done, total, elapsed);
     }
 
@@ -203,7 +233,7 @@ impl Loader {
         match p.stage {
             PrepareStage::Plan => self.report(Stage::Plan, p.done, p.total),
             PrepareStage::Plants => self.report(Stage::Plants, p.done, p.total),
-            PrepareStage::FarLevels => self.report(Stage::Scene, p.done, p.total),
+            PrepareStage::Uploads => self.report(Stage::Scene, p.done, p.total),
             PrepareStage::Ready => {
                 self.report(Stage::Scene, 0, 0);
                 self.ready = true;
@@ -314,7 +344,11 @@ impl GameView {
         if let Some((done, total)) = game.start_progress() {
             if !self.starting() {
                 self.renderer_mut().cancel_preparation();
-                self.loader = Some(self.new_loader(Cause::Start));
+                let mut loader = self.new_loader(Cause::Start);
+                if self.rebuild_count() > 0 && files.1 == 0 {
+                    loader.start_alone();
+                }
+                self.loader = Some(loader);
             }
             if let Some(loader) = self.loader.as_mut() {
                 loader.report(Stage::Start, done, total);
@@ -372,7 +406,15 @@ impl GameView {
                 return LoadStep::Idle;
             }
             // Only a scene that is due is prepared: a frame of play shows no world for it.
-            let begun = self.renderer_mut().begin_preparation(&game.display_world());
+            // What a played world uploads for a thing that came into it is no loading.
+            let world = game.display_world();
+            let loads = first || self.loader.is_some();
+            let renderer = self.renderer_mut();
+            let begun = if loads {
+                renderer.begin_preparation(&world)
+            } else {
+                renderer.begin_preparation_in_play(&world)
+            };
             // Without a plant to make, the cells that come in are a build long enough to show
             // the screen for.
             if begun.stage == PrepareStage::Ready && !placed {
@@ -487,7 +529,9 @@ impl GameView {
     /// Whether the frame shows the loading screen for want of a pipeline, asked once the scene
     /// is level with the world: a world that is shown for the first time or was loaded waits
     /// for all it can come to need, and so does one whose quality changed, which draws with
-    /// other pipelines. What else a played world lacks is compiled behind it.
+    /// other pipelines. What else a played world lacks is compiled behind it. A scene that was
+    /// built under the loading screen gets a frame there besides, to settle in
+    /// ([`Loader::settled`]).
     pub(crate) fn waits_for_pipelines(&mut self, game: &Game) -> bool {
         if self.compiler.is_none() {
             return false;
@@ -498,7 +542,11 @@ impl GameView {
             return !self.world_shown;
         }
         let whole = loading || !self.world_shown || self.quality_changed;
-        if self.pipelines_missing(game, whole).is_empty() {
+        let settles = self
+            .loader
+            .as_ref()
+            .is_some_and(|l| l.shows() && !l.settled);
+        if !settles && self.pipelines_missing(game, whole).is_empty() {
             let late = self.renderer_mut().take_pipelines_waited_for();
             if let Some(compiler) = self.compiler.as_mut() {
                 compiler.ask_late(late);
@@ -527,6 +575,7 @@ impl GameView {
         }
         loader.ready = true;
         loader.compiling = true;
+        loader.settled = true;
         if let Some(compiler) = self.compiler.as_mut() {
             compiler.ask(jobs);
             let (done, total) = compiler.progress();
@@ -654,7 +703,7 @@ impl GameView {
     /// which comes after a frame that says so.
     pub fn has_loading_work(&self) -> bool {
         self.loader.as_ref().is_some_and(|l| {
-            let stages = [Stage::Start, Stage::Plan, Stage::Plants];
+            let stages = [Stage::Start, Stage::Plan, Stage::Plants, Stage::Scene];
             !l.ready && !l.failed() && stages.contains(&l.tracker.progress().stage)
         })
     }
@@ -712,6 +761,7 @@ impl GameView {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), RenderError> {
         let frame = self.loading_frame(game);
+        game.menu_under_screen();
         let renderer = self.renderer_mut();
         game.apply_ui(renderer);
         game.apply_fonts(renderer);
@@ -812,6 +862,46 @@ mod tests {
             counts.push(l.progress().count().unwrap_or_default());
         }
         assert_eq!(counts, ["0 / 3", "1 / 3", "3 / 3"]);
+    }
+
+    /// Seen in a game: "Starting the game 265 / 265" beside a bar at 28 %, for the bar kept
+    /// room for a build that did not come.
+    #[test]
+    fn the_bar_of_a_start_in_a_built_world_says_what_its_count_says() {
+        let mut l = Loader::new(Cause::Start);
+        l.start_alone();
+        for done in [0, 1, 132, 265] {
+            l.report(Stage::Start, done, 265);
+            let p = l.progress();
+            assert_eq!(p.count(), Some(format!("{done} / 265")));
+            assert!((p.fraction - done as f64 / 265.0).abs() < 1e-9, "{p:?}");
+        }
+        // A build that was not foreseen has its own bar, from its first stage on.
+        l.report(Stage::Plants, 0, 8);
+        assert_eq!(l.progress().fraction, 0.0);
+        let mut last = 0.0;
+        for (stage, done, total) in [
+            (Stage::Plants, 8, 8),
+            (Stage::Scene, 2, 2),
+            (Stage::Pipelines, 3, 6),
+            (Stage::Pipelines, 6, 6),
+        ] {
+            l.report(stage, done, total);
+            let fraction = l.progress().fraction;
+            assert!(fraction > last, "{fraction} after {last} at {stage:?}");
+            last = fraction;
+        }
+        assert_eq!(last, 1.0);
+    }
+
+    #[test]
+    fn the_bar_is_full_when_the_last_stage_is() {
+        for cause in [Cause::Open, Cause::Rebuild, Cause::Join, Cause::Start] {
+            let mut l = Loader::new(cause);
+            let stage = l.tracker.stages().last().copied().unwrap();
+            l.report(stage, 7, 7);
+            assert_eq!(l.progress().fraction, 1.0, "{cause:?}");
+        }
     }
 
     #[test]

@@ -1,23 +1,31 @@
-//! The far levels of a whole build, merged and uploaded between the frames of a loading screen
-//! ([`super::prepare`]): the plan of the build that comes is made here first, then a level a
-//! step, for as long as the caller's budget lasts. The build makes its own plan, takes every
+//! What a whole build uploads, made between the frames of a loading screen
+//! ([`super::prepare`]), a thing a step, for as long as the caller's budget lasts: the models and
+//! the images ([`super::uploads_ahead`]), then the far levels, merged here by the plan the build
+//! that comes makes too. The build makes its own plan, takes every
 //! level that is of its content ([`HlodBuilt::key`]) and only stands its item up, in its own
 //! order; a level that is of another content, or that could not be made here, it makes itself
 //! and says why. So what is made here changes when the work is done and never what is drawn.
 
+use super::uploads_ahead::Uploads;
 use super::{
     Cell, HlodBuilt, HlodPlan, KeptMaterials, WorldRenderer, free_hlod, separable_of, upload_level,
-    upload_missing,
 };
 use crate::streaming_view::StreamView;
 use gamecraft_world::World;
 use std::collections::BTreeMap;
 
-/// The far levels a preparation still has to make.
+/// The uploads and the far levels a preparation still has to make.
 pub(super) enum FarAhead {
-    /// Not planned yet: the plan asks for the plants the preparation makes first.
+    /// Nothing is listed yet: the plan asks for the plants the preparation makes first.
     Unplanned(World),
-    /// Planned: the cells still to make, and how many of how many are.
+    /// The models and the images, which the plan asks for as well.
+    Uploads {
+        /// The mounted world the build will draw, in the cells that are resident.
+        view: World,
+        uploads: Box<Uploads>,
+    },
+    /// Planned: the cells still to make, and how many of how many are, the uploads before them
+    /// with them.
     Planned {
         /// The mounted world the build will draw, in the cells that are resident.
         view: World,
@@ -29,20 +37,30 @@ pub(super) enum FarAhead {
 }
 
 impl FarAhead {
-    /// How many levels are made of how many; none are known of before the plan.
+    /// How many things are made of how many; none are known of at first, and the far levels
+    /// only when they are planned.
     pub(super) fn progress(&self) -> (u64, u64) {
         match self {
             FarAhead::Unplanned(_) => (0, 0),
+            FarAhead::Uploads { uploads, .. } => uploads.progress(),
             FarAhead::Planned { done, total, .. } => (*done, *total),
         }
     }
 }
 
 impl WorldRenderer {
-    /// One step: the plan, or the merged meshes of one cell. `None` when nothing is left.
+    /// One step: the list of the uploads, one of them, the plan, or the merged meshes of one
+    /// cell. `None` when nothing is left.
     pub(super) fn far_ahead_step(&mut self, far: FarAhead) -> Option<FarAhead> {
         match far {
-            FarAhead::Unplanned(world) => self.plan_far_ahead(&world),
+            FarAhead::Unplanned(world) => self.list_ahead(&world),
+            FarAhead::Uploads { view, mut uploads } => {
+                if self.upload_step(&mut uploads, &view) {
+                    Some(FarAhead::Uploads { view, uploads })
+                } else {
+                    self.plan_far_ahead(view, uploads.progress().1)
+                }
+            }
             FarAhead::Planned {
                 view,
                 plan,
@@ -63,9 +81,8 @@ impl WorldRenderer {
         }
     }
 
-    /// Uploads the models the levels show and plans them as the next sync of `world` will.
-    /// `None` when there is no level to make.
-    fn plan_far_ahead(&mut self, world: &World) -> Option<FarAhead> {
+    /// Lists what the next sync of `world` uploads. `None` when it lets go of models first.
+    fn list_ahead(&mut self, world: &World) -> Option<FarAhead> {
         self.held_separable = crate::held_item::separable(world);
         self.held_separable
             .extend(self.loose_separable.iter().cloned());
@@ -80,19 +97,13 @@ impl WorldRenderer {
         if !self.models_to_read_again(&view).is_empty() {
             return None;
         }
-        let problems = upload_missing(
-            &mut self.renderer,
-            &view,
-            &self.held_separable,
-            &mut self.models,
-            &self.asset_files,
-            &mut self.model_uploads,
-            &mut self.model_textures,
-            &mut self.reserved_meshes,
-            &mut 0,
-            &mut self.models_ahead,
-        );
-        self.problems_ahead.extend(problems);
+        let uploads = Box::new(self.list_uploads(&view));
+        Some(FarAhead::Uploads { view, uploads })
+    }
+
+    /// Plans the far levels as the next sync of `view` will, `uploaded` things being made before
+    /// them. `None` when there is no level to make.
+    fn plan_far_ahead(&mut self, view: World, uploaded: u64) -> Option<FarAhead> {
         // What the plan has to say the build's own says.
         let plan = HlodPlan::of(
             &view,
@@ -116,8 +127,8 @@ impl WorldRenderer {
         (!todo.is_empty()).then(|| FarAhead::Planned {
             view,
             plan: Box::new(plan),
-            done: 0,
-            total: todo.len() as u64,
+            done: uploaded,
+            total: uploaded.saturating_add(todo.len() as u64),
             todo: todo.into_iter(),
         })
     }

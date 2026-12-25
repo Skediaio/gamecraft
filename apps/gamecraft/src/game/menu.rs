@@ -95,6 +95,8 @@ pub(super) struct Menu {
     /// The menu and screen shown, and the window's clock when it was first shown: the fade.
     shown: Option<(String, String)>,
     shown_at: f64,
+    /// The loading screen was drawn over it ([`Game::menu_under_screen`]).
+    under_screen: bool,
     /// The number of the notice shown, and the clock when it was first shown.
     notice: (u64, f64),
     /// The clock when the menu files were last looked at ([`Host::poll_menu_files`]).
@@ -819,6 +821,12 @@ impl Game {
         ))
     }
 
+    /// The frame shows the loading screen: the menu that comes from under it is whole at once.
+    /// Its fade would show the world without it.
+    pub(crate) fn menu_under_screen(&mut self) {
+        self.menu.under_screen = true;
+    }
+
     /// What the renderer draws of the menu on a picture of `width` x `height` pixels, with the
     /// pointer; `None` while it is closed.
     pub fn menu_frame(&mut self, width: u32, height: u32) -> Option<MenuFrame> {
@@ -837,6 +845,9 @@ impl Game {
             self.menu.shown_at = now;
         }
         let fade = view.style.fade();
+        if std::mem::take(&mut self.menu.under_screen) {
+            self.menu.shown_at = self.menu.shown_at.min(now - fade);
+        }
         let opacity = if self.session().settings().reduce_motion || fade <= 0.0 {
             1.0
         } else {

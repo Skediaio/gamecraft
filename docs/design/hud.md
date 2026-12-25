@@ -332,6 +332,8 @@ stages, on every thread of the machine but one; in a browser one at a time, the 
 when the browser's graphics process is through with the one before. The list is what the world can
 **come to need**, not what its first scene shows: what stands in it, and what its model files (those
 of prefabs that are not placed too), its water, the weather, effects and blended marks can bring.
+The scene that is built gets one more frame under the screen, for what characters hold and how
+they stand, and a menu that comes from under it is whole at once, without its fade.
 When the scene is built the stage `pipelines` counts how many of the list are compiled, and the
 world is drawn when the last one is there. A change of quality shows the same stage: the scene
 draws with other pipelines then. What a played world turns out to lack all
@@ -344,10 +346,13 @@ thread to do it. A picture (`view.render`) is always whole.
 the server's first state), `start` (what waits for the start of a game runs), `files` (the world's files read), `plan` (the plants of which
 only the farthest level is wanted: those that do not stand; left out of the bar where there are
 none), `plants` (those that stand, at both levels, and the textures of
-every species), `scene` (the far levels merged and uploaded, one after another and counted, then
-the build), `pipelines` (below), `done`. Each weighs a share of the
+every species), `scene` (the models, the terrain layers, the road materials and the images uploaded and
+the far levels merged and uploaded, one after another and counted, then the build), `pipelines` (below), `done`. Each weighs a share of the
 bar (`Stage::weight`; the plan and the plants are the dear ones) and the bar never moves back
-(`Tracker`). A first open or a join shows the screen at once; a whole rebuild of a world that is
+(`Tracker`). A game that starts in a world that is built has the start's commands alone for its
+bar (`Loader::start_alone`), which says what the count says; when a build follows all the same, it
+has a bar of its own from zero. A first open or a join shows the screen at once; a whole rebuild
+of a world that is
 shown keeps the old picture for `SHOW_AFTER_MS` (250 ms) and shows the screen only when it takes
 longer. A failure (a join refused, a bug while the plants are made) shows its sentence on the
 screen with a **Back** button: a click on it, Escape or Enter, or `view.loading {back: true}`.
