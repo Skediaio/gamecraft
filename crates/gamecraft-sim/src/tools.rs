@@ -50,7 +50,11 @@
 //!   ground ahead of it is cut, and every tool hangs from its machine through joints.
 //! - **Cut or hold.** Resistance within the capacity: the way is cut. Above it: nothing is
 //!   cut, the actuators of the chain are commanded to hold where they are, and the tool is
-//!   **stalled** ([`ToolRead::stalled`]): rock stalls a bucket that sand lets pass. The
+//!   **stalled** ([`ToolRead::stalled`]): rock stalls a bucket that sand lets pass. A way
+//!   that comes out of the ground is never held: steeper than the plane the ground breaks
+//!   along up to its surface (45 degrees less half its angle of repose), it lifts what lies
+//!   on the tool; pressed down against its drives, the ground still carries it. Held by the depth it stood at (until 2026-12-24), a bucket sunk in firm
+//!   ground stayed there for good, whatever its boom was asked. The
 //!   ground holds the edge back in two cases: a tool that is held (stalled, or full), and one
 //!   that something else than its own drives carries in (a blade on a body that falls or is
 //!   driven, a bucket whose machine tips over). It is dry resistance, against the way the
@@ -169,6 +173,14 @@ pub const TOOL_DRIVE_ARRIVED_DEG: f64 = 0.5;
 
 /// [`TOOL_DRIVE_ARRIVED_DEG`] for a slider, metres.
 pub const TOOL_DRIVE_ARRIVED_M: f64 = 0.005;
+
+/// How far from its target an actuator of a hinge is at least, degrees, for a tool in the
+/// ground to count as ordered out of it: a held arm gives about one under a machine that
+/// leans on it.
+pub const TOOL_ORDER_DEG: f64 = 2.0;
+
+/// [`TOOL_ORDER_DEG`] for a slider, metres.
+pub const TOOL_ORDER_M: f64 = 0.02;
 
 /// How much lower than the edge a moving tool cuts the ground before it, metres: soil fails
 /// a little under a cutting edge, and an edge that scrapes the very floor it cut drags on
@@ -1279,18 +1291,17 @@ impl Sim {
             }
 
             let depth_m = deepest.max(0.0);
-            let resistance = if depth_m > 0.0 {
-                let soil = deepest_soil.as_deref().unwrap_or("earth");
-                let pressure = self
-                    .world
-                    .soil(soil)
-                    .unwrap_or(Soil::EARTH)
-                    .cut_resistance_mpa
-                    * 1.0e6;
-                pressure * length * depth_m
-            } else {
-                0.0
-            };
+            let met = self
+                .world
+                .soil(deepest_soil.as_deref().unwrap_or("earth"))
+                .unwrap_or(Soil::EARTH);
+            let resistance = met.cut_resistance_mpa * 1.0e6 * length * depth_m;
+            // Whether its drives bring the tool out of the ground: up a way steeper than the
+            // plane ground breaks along to its surface when it is pushed (45 degrees less half
+            // its angle of repose), it lifts what lies on it and cuts nothing on its way.
+            let breaks_at = deg_to_rad(45.0 - 0.5 * met.repose_deg).max(0.0).psin();
+            let comes_out = way_push.is_some_and(|u| u[1] > breaks_at)
+                && links.iter().any(|link| ordered_up(self, link, middle));
 
             // What the chain can push with along the way, and whether it is the chain's
             // actuators that move the edge along it: the head of the chain (the body no
@@ -1308,13 +1319,18 @@ impl Sim {
                 && resistance > 0.0
                 && let Some(u) = way_push
             {
-                if by_actuators && resistance > capacity {
+                let past_its_drives = by_actuators && resistance > capacity;
+                if past_its_drives && !comes_out {
                     // Held: the actuators are told to hold where they are, and nothing is
                     // cut.
                     held = true;
                     for link in &links {
                         hold_link(self, link, middle, u);
                     }
+                } else if past_its_drives && measured[1] < -TOOL_STILL_MPS {
+                    // Asked up and pressed down all the same (a machine that tips onto its
+                    // bucket): the ground carries it, and its drives go on lifting.
+                    held = true;
                 } else if !ways.is_empty() {
                     let layer_was = self.world.soil.clone();
                     let moved_before = ground_moved;
@@ -2027,6 +2043,24 @@ fn driving(sim: &Sim, link: &Link, rotary: bool) -> bool {
     } else {
         (kept.target - now.offset_m).abs() > TOOL_DRIVE_ARRIVED_M
     }
+}
+
+/// Whether the actuator of `link` has an order that lifts the point `middle`: its target
+/// lies further than [`TOOL_ORDER_DEG`] ([`TOOL_ORDER_M`] for a slider) the way that moves
+/// `middle` up. Nearer than that is what a drive gives under a load, not an order.
+fn ordered_up(sim: &Sim, link: &Link, middle: [f64; 3]) -> bool {
+    let (Some(pose), Some(kept), Ok(now)) = (
+        link.pose,
+        sim.actuators.get(&link.entity),
+        sim.physics.joint(link.entity),
+    ) else {
+        return false;
+    };
+    let (way, least) = match &link.joint.kind {
+        JointKind::Revolute(_) => (wrap_deg_signed(kept.target - now.angle_deg), TOOL_ORDER_DEG),
+        _ => (kept.target - now.offset_m, TOOL_ORDER_M),
+    };
+    way.abs() > least && way * motion_of(&link.joint, &pose, middle)[1] > 0.0
 }
 
 /// The speed a link's drive is asked to go at this tick, in the joint's own units (radians

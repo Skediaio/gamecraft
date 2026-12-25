@@ -13941,3 +13941,33 @@ it stood nose down with its rear wheels off the ground. Both, and its balance, w
   loads); the stockpile is a soil of its own; the dumper's body lies between its axles.
 
 Why: rule 14 (facts of public pages; no maker is named in the game), rule 16.
+
+### 2026-12-24: A tool's way out of the ground is not held
+
+A tool is held where the ground's resistance is more than its drives can push with, and the
+resistance was the soil's over the edge's length by the depth the edge stood at, whichever way
+it went. A bucket half a metre deep in firm earth met 2 MN on its way *up* with 80 kN of boom:
+held, told to hold again every tick, it never came out, and settled deeper meanwhile. (Seen
+before: the pit's own gravel, 2026-12-21, for which Spoilbank's stockpile was given a softer
+soil.)
+
+- **Steeper than the plane the ground breaks along, it comes out.** Ground pushed along breaks
+  up to its surface along a plane of 45 degrees less half its angle of repose. A way steeper
+  than that lifts what lies on the tool and is not held; along the ground and less steep than
+  that nothing changed, and rock still stalls a bucket.
+- **What presses it down is still carried.** A machine that tips onto its bucket while its boom
+  is asked up stands on the ground through it, as before; only the drives are left to lift.
+- **Not chosen.** The level share of the way as the depth's share: a boom lifts its bucket a
+  little forward too, and a third of 2 MN holds it as well.
+- **What hashes otherwise.** A world where a tool that its drives could not push on was asked up.
+
+- **An order, not a droop.** Some joint of the arm has 2 degrees or more to go the way that
+  lifts the tool; a held arm gives about one under a machine that leans on it.
+- **A test disagrees, and is left for the orchestrator.** `thrown`'s machine that tips onto its
+  full bucket with its arm ordered in came back on its wheels before: its arm, held, gave way
+  from 30 and -60 degrees to -11 and -43 while the bucket sank 1.4 m into firm ground. That was
+  this fault. The arm now stays where it is ordered, the machine wins no energy, and it stays
+  lying on its nose and its bucket.
+
+Why: rule 11 (red before: 40, 60 and 90 degrees up out of rock), rule 16 (any tool, any soil).
+
