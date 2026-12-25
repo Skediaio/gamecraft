@@ -424,8 +424,8 @@ the mud's.
 
 ## The picture
 
-Two things over the ground, as the ruts are drawn (`WorldRenderer::set_runoff`), made again
-when the layer's revision moves and after a rebuild (`crates/gamecraft-render/src/runoff.rs`).
+Two things over the ground, as the ruts are drawn (`WorldRenderer::set_runoff`,
+`crates/gamecraft-render/src/runoff.rs`), in square tiles of 16 cells (*Tile by tile*, below).
 Both end where what they draw meets the ground or crosses a bound, so a pond has a shoreline
 and a soaked rim a curved edge, not the squares of the layer's cells:
 
@@ -451,7 +451,7 @@ and a soaked rim a curved edge, not the squares of the layer's cells:
   does not invent water. The sheet lies [`LIFT_M`] over whichever is higher, the surface or
   the ground, so it clears the terrain's triangles; where the ground pokes through a quad the
   terrain hides the sheet. The pond's water material: translucent, smooth, the sky in it, the
-  ground seen through it. One mesh.
+  ground seen through it. One mesh a tile.
 - **Damp ground:** every cell whose ground is soaked from a tenth (a cell with water included)
   darkens the ground, in two bands: from a tenth light, from half dark. The soak is read over
   a cell as the water's level is (the mean of the soak of the cells the layer holds around
@@ -459,7 +459,8 @@ and a soaked rim a curved edge, not the squares of the layer's cells:
   bound; the bands are read over every held cell, so a band runs a little into the cells
   beside the soaked ones. The bands lie one over the other, so the ground under both is as
   dark as [`DAMP_ALPHAS`] says and each band is drawn with the share that the stack lacks
-  ([`damp_material`]). One mesh per band, on the ground's surface at the cell's corners.
+  ([`damp_material`]). One mesh per band and tile, on the ground's surface at the cell's
+  corners.
 
 A cell under 5 mm of water is damp ground in the picture and water to a tyre. A cell whose
 centre lies off the terrain is not drawn; one at the edge is drawn whole, its corners off the
@@ -479,6 +480,39 @@ to the depth buffer to clip would need no crossing, but a film on a slope has to
 ground (a flat sheet over convex ground is hidden in patches) and a low corner of a dry cell
 would fill although no water joins it. Finding the crossing costs work only where the shore
 runs: a cell wholly under the surface is still one quad.
+
+### Tile by tile
+
+Under rain the simulation hands another layer at every step, twenty times a second, and for
+minutes nearly all of what it holds are films too thin to draw; after a long shower every one
+of its 32,768 cells holds a puddle that rises a micrometre a step. Made whole at each step
+(until 2026-12-25) that was every cell read, with the ground under it, to draw the few that
+show, and then half a second of meshes a step. So the layer is drawn in square tiles of
+[`TILE_CELLS`] cells, centred on the origin, each one item
+(`crates/gamecraft-render/src/renderer/water_layer.rs`):
+
+- **A cell draws from itself and the eight beside it** (the surface and the soak at its
+  corners are means with them, and its shore is joined through its sides), so a tile is made
+  from its own cells and the ring of cells around it, and the tiles together are the layer's
+  meshes triangle for triangle.
+- **A tile is listed when something is drawn in it or beside it**: a cell with 5 mm of water
+  or soaked to a tenth. The films of a shower on a road list no tile and are looked at once.
+- **A tile is signed by the cells it reads**; one whose signature is that of what stands is
+  left alone, whatever the layer's revision.
+- **A bounded part at a sync.** A renderer that draws live frames makes the tiles that are
+  out of date again in the order they went out of date, until [`REDRAW_CELLS_PER_SYNC`]
+  cells were read (always one tile); what waits keeps the meshes it has, and a layer handed
+  meanwhile is looked at once they are made. A puddle that runs is a tile or two and is level
+  at every sync; a full layer is level within about a second. A renderer that only makes
+  pictures makes every tile at once: a picture is always of the whole layer.
+- **The water is drawn over the soaked ground**: a tile's item has the bands as its first
+  parts and the water as its last, and the renderer draws the blended parts of one item in
+  their order.
+- **A build of the scene and a change of the ruts** leave the tiles drawn and put them all
+  out of date: they are made again on the new ground, after the ruts, by the same rule.
+
+`WorldRenderer::runoff_tiles_made`, `runoff_cells_read`, `runoff_triangles_uploaded` and
+`runoff_tiles_waiting` count the work.
 
 ## Tests
 
@@ -522,6 +556,12 @@ runs: a cell wholly under the surface is still one quad.
 - **The picture** (`gamecraft-render`, GPU): a puddle with a soaked rim and a film is drawn,
   stays through a rebuild, is made again on another revision and goes when the layer is
   emptied; the document's cells are drawn where no running world is handed.
+- **Tile by tile** (`gamecraft-render`, unit and GPU, `tests/rain_cost.rs`): the tiles'
+  meshes are the layer's, triangle for triangle; a tile is listed for what is drawn in it and
+  signed by the cells it reads; a shower on asphalt reads the puddle's tiles and not the ten
+  thousand films around it; a flood of every cell that rises at every step is made again a
+  bounded part at a sync and is whole once it rests; a renderer that works a part at a sync
+  ends on the picture of the layer made at once, to the pixel.
 - **The shoreline** (`gamecraft-render`, unit and GPU): a pond in a bowl filled to a known
   level is one disc: its sheet covers everything a metre inside the waterline, nothing beyond
   it, every vertex at the level, and the same reach in every direction; drawn from above, the
