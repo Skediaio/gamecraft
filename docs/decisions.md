@@ -276,7 +276,7 @@ than the list of the look over the world. It was the second time (attachments we
 
 ### 2026-12-23: How bodies sit, stand and run is said by the seat and the graph; a picture's gait follows the tick
 
-Decided by the orchestrator's brief for Salvo's requests 114 and 119 and its animation findings:
+Decided by the orchestrator's brief for what a game asked of its seats and its animations:
 
 - **A still replays the gait from the ticks.** The alternative, keeping each picture's gait
   apart per camera, still makes the pose depend on which pictures were asked for. The track is
@@ -295,7 +295,7 @@ Decided by the orchestrator's brief for Salvo's requests 114 and 119 and its ani
 
 ### 2026-12-23: A wheel is moved in its vehicle's own row, with everything under it
 
-Salvo's request 120 (the M1114's rims were not drawn) and what was left of its request 113.
+A pack's vehicle whose rims were not drawn, and what was left of the mounts in a vehicle's row.
 Decided by the orchestrator's agent (2026-12-23):
 
 - **One way to move a node.** A wheel, a hub and a mount's ring and cradle had items of their
