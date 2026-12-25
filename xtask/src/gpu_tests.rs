@@ -666,6 +666,28 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts the built program `from` at `to` without a second copy of it on the disk: a hard link,
+/// or a copy where there can be none (another file system). The programs of the GPU list are
+/// some 47 GB with their debug sections; copied beside the target directory they filled a
+/// hosted runner's disk (the release of showcase.47 failed here, 2026-12-25). Cargo's linker
+/// makes a new file where it builds a program again, so a link keeps the one it was made of.
+fn link_or_copy(from: &Path, to: &Path) -> Result<(), String> {
+    let parent = to
+        .parent()
+        .ok_or_else(|| format!("Invalid path `{}`.", to.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Cannot create `{}`: {e}", parent.display()))?;
+    // A link is not made over a file, as a copy is: cargo names a program again when the next
+    // package needs it too.
+    if to.exists() {
+        std::fs::remove_file(to).map_err(|e| format!("Cannot replace `{}`: {e}", to.display()))?;
+    }
+    if std::fs::hard_link(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_file(from, to)
+}
+
 /// Compile the GPU list once. Cargo's JSON identifies the exact hashed executables.
 pub fn build(args: impl Iterator<Item = String>) -> Result<(), String> {
     let args: Vec<_> = args.collect();
@@ -734,7 +756,7 @@ pub fn build(args: impl Iterator<Item = String>) -> Result<(), String> {
                     .iter()
                     .find(|g| g.package == package.name && g.file == name)
                 {
-                    copy_file(Path::new(exe), &binary_path(dir, g))?;
+                    link_or_copy(Path::new(exe), &binary_path(dir, g))?;
                 }
             } else if kinds.is_some_and(|k| k.iter().any(|v| v == "bin"))
                 && value
@@ -745,7 +767,7 @@ pub fn build(args: impl Iterator<Item = String>) -> Result<(), String> {
             {
                 let path = Path::new(exe);
                 let relative = path.strip_prefix(&root).map_err(|_| format!("Executable `{exe}` is outside the workspace; use a target directory within it."))?;
-                copy_file(path, &dir.join("support").join(relative))?;
+                link_or_copy(path, &dir.join("support").join(relative))?;
             }
         }
         let status = child
@@ -909,6 +931,32 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    /// A program is linked, not copied, also over the one a package before it left there, and
+    /// it stays what it was when the build puts a new file in its first place.
+    #[test]
+    fn a_built_program_is_linked_and_not_copied() {
+        let dir = std::env::temp_dir().join(format!("gamecraft-xtask-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("built"), dir.join("kept/tests/program"));
+        for text in ["first", "second"] {
+            let _ = std::fs::remove_file(&from);
+            std::fs::write(&from, text).unwrap();
+            link_or_copy(&from, &to).unwrap();
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), text);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&to).unwrap().nlink(), 2, "one file");
+        }
+        std::fs::remove_file(&from).unwrap();
+        std::fs::write(&from, "third").unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "second");
+        assert!(link_or_copy(&dir.join("none"), &to).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn nextest_gpu_filter_matches_list() {
