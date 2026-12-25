@@ -8,6 +8,19 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: The workflows name their Rust version
+
+Rust 1.101 came out while a pull request was being tested on 1.100: its clippy reads a lint
+more strictly, and the pull request failed on code that nobody had changed since it passed.
+
+- **Every workflow asks for one version by number** (`toolchain:` in `ci.yml` and
+  `release.yml`), the one the work was tested with, so a release is built by the compiler its
+  tests ran on. This closes the open decision *Toolchain pin*.
+- **Going up is a change of its own**: the number in both files, the new lints and the whole
+  gate, state hashes included.
+- **Rejected: a `rust-toolchain.toml`.** It would bind everyone who builds the engine to one
+  version; a recent stable Rust stays enough for them (`development.md`).
+
 ### 2026-12-25: The key to get in reaches a seat, not the middle of the vehicle
 
 `interact` measured reach and facing to the vehicle's middle and `vehicle.enter` to the seat, so
@@ -11696,11 +11709,6 @@ CC-BY (rule 15). A real game lives in a repository of its own, with its own art.
   parts of this decision stay open.
 - Terrains of several kilometres a side need streaming of terrain, vegetation and entities; no
   milestone plans it yet.
-
-### Toolchain pin
-
-VisionCraft follows stable Rust without a pin; 3DCraft pins a version. A pin keeps new clippy
-lints from breaking CI at random; no pin keeps the setup simple.
 
 ### A shared automation crate
 
