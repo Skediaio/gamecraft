@@ -79,6 +79,8 @@ const finish = async code => {
   fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   process.exit(code);
 };
+// Stopped from outside (a time limit): the browser goes too.
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { log(`stopped (${signal})`); finish(1); });
 let tabs;
 for (let i = 0; i < 80 && !tabs; i++) {
   try { tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); } catch { await sleep(250); }
@@ -174,6 +176,10 @@ const visit = async mode => {
     if (state?.world || state?.failed) break;
   }
   const ms = Date.now() - began;
+  // The plants are handed to the storage with the first frame of the world, which a software
+  // adapter draws in seconds.
+  const drawn = await evaluate('window.__gcFrames');
+  for (let i = 0; i < 240 && (await evaluate('window.__gcFrames')) < drawn + 3; i++) await sleep(250);
   await sleep(3000);
   const puts = await evaluate('window.__puts');
   const lines = consoleLines.slice(from);

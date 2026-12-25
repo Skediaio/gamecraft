@@ -290,7 +290,8 @@ jobs:
       - run: cargo xtask wasm-hash
 
   # The window in a browser (docs/roadmap.md, M1): Trunk builds it for wasm32, the smoke test
-  # walks it in headless Chrome on WebGPU over SwiftShader, and its two pictures are kept.
+  # walks it in headless Chrome on WebGPU over SwiftShader, and its pictures are kept, and
+  # plants-smoke.mjs checks what the browser keeps of the world's plants.
   browser-smoke:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -347,6 +348,12 @@ jobs:
           --dist apps/gamecraft/dist --chrome "${{ steps.chrome.outputs.chrome-path }}"
           --out browser-smoke-out --size 640x360 --query "quality=low&play=1&memory=64" --software-gpu
           --frames 20 --walk 60000 --timeout 900
+      # What the browser keeps of a world's plants, over seven visits of the same page.
+      - name: The kept plants
+        run: >
+          node apps/gamecraft/browser-smoke/plants-smoke.mjs
+          --dist apps/gamecraft/dist --chrome "${{ steps.chrome.outputs.chrome-path }}"
+          --size 640x360 --query "quality=low&play=1&memory=64" --software-gpu --timeout 300
       # Also after a failed run: the pictures show what was drawn.
       - name: The two pictures
         if: always()
