@@ -3707,6 +3707,9 @@ pub struct WorldRenderer {
     /// What the last sync and the last live frame took, in parts
     /// ([`WorldRenderer::last_timings`]).
     timings: FrameTimings,
+    /// The last picture's pose and its drawing with the read of its pixels, milliseconds
+    /// ([`Self::last_picture_ms`]).
+    picture_ms: (f64, f64),
     /// Where the time of the last whole build went ([`Self::last_build_timings`]).
     build_timings: BuildTimings,
     /// Where the time of the last live frame's pose went ([`Self::last_pose_timings`]).
@@ -4565,6 +4568,7 @@ impl WorldRenderer {
             moon: None,
             adapted: None,
             timings: FrameTimings::default(),
+            picture_ms: (0.0, 0.0),
             build_timings: BuildTimings::default(),
             pose_timings: PoseTimings::default(),
             preparation: None,
@@ -10745,6 +10749,7 @@ impl WorldRenderer {
         let _timer = picture_log::scope("picture", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
+        let pose_clock = Instant::now();
         let (width, height) = (request.width, request.height);
         let look = camera.look(f64::from(width) / f64::from(height));
         if !self.stream_at(camera.camera.position, look, true, heights) && self.stream_outdated() {
@@ -10796,11 +10801,14 @@ impl WorldRenderer {
         self.renderer.set_exposure(own);
         // A still or a photo with a skinned item draws with skinned pipelines of the picture's
         // own quality (VisionCraft v0.2.4): the live quality is not swapped around a picture.
+        let pose_ms = elapsed_ms(pose_clock);
+        let draw_clock = Instant::now();
         let rgba = self.still(width, height, view, proj, eye, request.shadow_filter);
         self.renderer.set_exposure(live);
         let mut rgba = rgba?;
         // The held view over the world, as a live frame draws it.
         self.composite_sprites(width, height, &mut rgba);
+        self.picture_ms = (pose_ms, elapsed_ms(draw_clock));
 
         let expected = (width as usize) * (height as usize) * 4;
         if rgba.len() != expected {
@@ -11111,6 +11119,15 @@ impl WorldRenderer {
     /// for a window's frame line and `view.stats`. Zeros before any.
     pub fn last_timings(&self) -> FrameTimings {
         self.timings
+    }
+
+    /// What the last picture ([`Self::render_view_over`]) took, in milliseconds: its scene
+    /// posed for the view (the same work as [`FrameTimings::pose_ms`] of a live frame), and
+    /// its drawing: the commands recorded, the GPU's work on them and the read of its
+    /// pixels, which a picture waits for and a live frame does not. Zeros before any. For a
+    /// host without a window that says what its pictures cost (`view.stats`).
+    pub fn last_picture_ms(&self) -> (f64, f64) {
+        self.picture_ms
     }
 
     /// How many instances that follow the simulation were written in their place since the

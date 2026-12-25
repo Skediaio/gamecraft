@@ -4096,6 +4096,45 @@ fn town(statics: usize) -> World {
     world
 }
 
+/// A frame of play asks the session for its step and for nothing else: the messages the
+/// scenario shows are read without a command ([`gamecraft_engine::Session::messages_showing`]).
+/// Until 2026-12-25 every frame ran `sim.state` too, every character, vehicle and body of the
+/// world as JSON, to read its messages. And what the window tells its player is the same:
+/// a message shown is told once, in the frame after.
+#[test]
+fn a_frame_of_play_runs_the_step_and_no_other_command() {
+    let mut game = Game::new(example_world());
+    for _ in 0..5 {
+        game.frame(DT);
+    }
+    let _ = game.take_notices();
+    const FRAMES: u64 = 30;
+    let ran = game.session().commands_run();
+    let mut ticks = 0_u64;
+    for _ in 0..FRAMES {
+        ticks += u64::from(game.frame(DT));
+    }
+    assert_eq!(ticks, FRAMES, "a tick a frame");
+    assert_eq!(
+        game.session().commands_run() - ran,
+        FRAMES,
+        "{FRAMES} frames of play ran more than their steps"
+    );
+    assert!(game.take_notices().is_empty(), "nothing to tell");
+    game.session_mut()
+        .run(
+            "message.show",
+            &json!({"text": "Find the oak", "seconds": 60}),
+        )
+        .unwrap();
+    game.frame(DT);
+    let told = game.take_notices();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Find the oak"), "{told:?}");
+    game.frame(DT);
+    assert!(game.take_notices().is_empty(), "told once");
+}
+
 #[test]
 fn a_window_frame_walks_no_entity_however_big_the_world() {
     for statics in [40, 4_000] {

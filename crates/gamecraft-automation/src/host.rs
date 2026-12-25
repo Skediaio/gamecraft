@@ -1318,6 +1318,19 @@ pub trait Pictures {
         )
     }
 
+    /// What the pictures this host drew cost and did, for `view.stats` of a host without a
+    /// window: each picture of a world ([`Self::render`]) is a frame, and the answer is the
+    /// window's ([`Frame::stats`]) under the same names with the same meaning, without what
+    /// a picture does not have, which `left_out` names (left out, never 0), over the last
+    /// pictures kept; with `reset` true they are forgotten after answering. A renderer
+    /// answers it from `gamecraft_render::frame_profile::FrameProfile::picture_summary`. The
+    /// error says why there is nothing to tell (no picture drawn yet). The default is
+    /// pictures that keep no statistics.
+    fn stats(&mut self, reset: bool) -> Result<Value, String> {
+        let _ = reset;
+        Err("this host's pictures keep no statistics".to_string())
+    }
+
     /// Where the next picture is looked from, world metres: with cells streamed, every cell
     /// within the radius of it is resident from the next picture on. A renderer applies it
     /// as `gamecraft_render::WorldRenderer::set_view_point` before it syncs. The default
@@ -1618,7 +1631,7 @@ pub struct Host {
     pub(crate) access: Access,
     pub(crate) pictures: Option<Box<dyn Pictures>>,
     /// The frame of the window this host is in, for `view.screenshot`, `graph.state` and
-    /// `view.stats`; `None` without a window.
+    /// `view.stats`; `None` without a window (`view.stats` then tells of the pictures).
     pub(crate) frame: Option<Box<dyn Frame>>,
     /// The network session this host takes part in; without one the `net.*` commands say
     /// that none runs.

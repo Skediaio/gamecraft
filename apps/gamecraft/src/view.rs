@@ -267,19 +267,7 @@ impl GameView {
         let (width, height) = self.renderer.size();
         fields.insert("size".into(), serde_json::json!([width, height]));
         fields.insert("scene".into(), self.totals().to_json());
-        let passes: Vec<Value> = self
-            .renderer
-            .frame_pass_calls()
-            .into_iter()
-            .map(|(pass, calls)| {
-                serde_json::json!({
-                    "pass": pass,
-                    "calls": calls,
-                    "draws": self.pass_draws(pass),
-                })
-            })
-            .collect();
-        fields.insert("passes".into(), Value::Array(passes));
+        fields.insert("passes".into(), crate::profile::passes(&self.renderer));
         let gpu: Vec<Value> = self
             .renderer
             .frame_gpu_passes()
@@ -340,36 +328,14 @@ impl GameView {
         Drawn {
             instances: frame.instances,
             triangles: frame.triangles,
-            shadow_draws: self.pass_draws(SHADOW_PASS),
-            calls: u64::from(
-                self.renderer
-                    .frame_pass_calls()
-                    .iter()
-                    .map(|(_, calls)| calls)
-                    .sum::<u32>(),
-            ),
+            shadow_draws: crate::profile::pass_draws(&self.renderer, SHADOW_PASS),
+            calls: crate::profile::calls(&self.renderer),
         }
-    }
-
-    /// The draw calls of the last frame's passes named `pass`.
-    fn pass_draws(&self, pass: &str) -> u64 {
-        self.renderer
-            .frame_pass_draws()
-            .into_iter()
-            .find(|(name, _)| *name == pass)
-            .map_or(0, |(_, draws)| u64::from(draws))
     }
 
     /// The renderer's counters since it was made.
     fn totals(&self) -> Totals {
-        Totals {
-            rebuilds: self.renderer.rebuild_count(),
-            ground_rebuilds: self.renderer.ground_rebuild_count(),
-            chunks: self.renderer.terrain_chunk_uploads(),
-            triangles_uploaded: self.renderer.scene_triangles_uploaded(),
-            instance_lists: self.renderer.instance_lists(),
-            plants_generated: self.renderer.plants_generated(),
-        }
+        Totals::of(&self.renderer)
     }
 
     /// Streams the cells of the world within a memory budget of `memory_bytes`

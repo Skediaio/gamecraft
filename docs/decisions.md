@@ -8,6 +8,21 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A host without a window measures its pictures under the window's names
+
+`view.stats` was the window's alone, so a headless host (`gamecraft-cli serve`, `mcp`) could
+not say what a scene costs. Such a host has no frames of its own; what it draws are pictures
+(`view.render`), so **each picture of the world is a frame of its profile**, the same
+profile the window keeps (it moved to the render crate, `frame_profile`). The answer uses
+the window's names with the window's meaning. What a picture does not have is left out and
+named in `left_out`, never answered as 0: a 0 would read as a measurement. `encode` is among
+them: a picture's commands are not recorded apart from the GPU's work and the read of its
+pixels, so that whole is a stage of its own, `draw`, which only a picture has, and with a
+slow or a software GPU it is mostly the wait for the pixels. The stages a headless host
+measures as a window does are `sync`, `build`, `plants` and `pose`; the simulation's own
+time is `sim.step`'s to say. Not done: a frame drawn without the read (a live frame on a
+headless device), which would give `encode` and a frame time free of the wait.
+
 ### 2026-12-25: A hit on a body raises a small dark puff of the engine's, and the window's ball is gone
 
 The emissive ball was a stand-in kept for "what raises no burst": bodies, zones and contacts.
@@ -258,6 +273,59 @@ large on the CPU side of an idle frame was not the picture:
   start of the command; with the soldiers 36 % comes after the last mark, 17 % is the
   answer of `sim.step` (every character, body and projectile as JSON at every step), 13 %
   the characters' movement and 10 % the start of the command.
+- **A name is looked up without a walk (2026-12-25).** `World::find` compared the name of
+  every entity, for every command that names one and every script that does, each tick.
+  The entity store now keeps who bears which name (`names.rs`: per named entity the hash
+  of its name as names are compared and its id, in 256 shared buckets; the names stay in
+  the entities, which decide) together with the root it was read from. A look-up brings it
+  up to date from what differs between that root and the store as it is, node by node as
+  `changes_since` does, so it costs what changed since the last look-up. Nothing tells
+  the names of a change, so no door can forget to: `World::entity_mut` hands out the
+  entity itself, and an entity changed through it is one whose node is no longer the
+  root's. The copies of a world share the names (a world is copied for every command and
+  every tick's scripts), each look-up starting where the last of any copy ended. The
+  first look-up walks once; a refusal still walks, to list what comes close; a blank
+  reference walks as before. Held to the walk it replaces by 1500 random changes of two
+  worlds copied from each other, with names that differ in case and spaces, blank names,
+  names several bear and ids that make one store the taller. Counted: 120 asks by name
+  in 60 ticks of a world of 400 walked 120 times, now once at most; in the town of
+  14 000 the scripts walked 100 times in 600 ticks, now never, and their stage of the
+  tick went from 0.59 to 0.21 ms. No answer changes, so no hash does.
+- **The tick of a world in which nothing happens (2026-12-25).** Split by stack samples
+  in a town of 14 000 entities with five machines and one character, nobody at the
+  controls. (1) Nearly half of the window's frame was a second command: the notices read
+  their messages out of a whole `sim.state` every frame (every character, body and
+  projectile as JSON, and the state hash). They now read the messages alone
+  (`Session::messages_showing`, the list `sim.state` gives, held to it by tests after a
+  start, two in one tick, one for a character, an expiry, a stop, a new start and a
+  load); a frame of play runs one command, `sim.step` (`Session::commands_run` counts).
+  Nothing else in the window or the control channel asks `sim.state` per frame. (2) The
+  mixer asked the same line through the world for every loop, every tyre and every
+  one-shot of a machine, every frame. The solids in the way are now counted once per line
+  and kept while what the line reads is the same (`sound_ways`: no entity changed, came
+  or went, what a host measured of the models is the same, the ground is the same field)
+  and the ear is the same; `gamecraft_sim::sound::ways_measured` counts the lines. A first
+  ask of a car measured 4 lines and measures 1 or 2; an ask again of a world that did not
+  change measured as many again and measures none. The answers are those of
+  `Sim::sound_level_at` with every way measured anew, held to it through a start, a stop,
+  a wall placed, moved and removed, another ear, a seat inside, a save and its load, a
+  new run, the machine removed, and a whole dig. In the town the frame still measures 8
+  lines (12 before), because that world is not at rest: (3) each tick rewrites 41
+  entities, the parts of the machines, which never come to rest on their wheels (they
+  move some hundredths of a millimetre a tick). Everything that follows what changes (the
+  scene, the index, these ways) follows them every tick. That is the physics' to settle
+  and moves hashes; it is open, as is the look-up of an entity by name in the scripts
+  (a walk over the entities for each, with the index of what refers to what). (4) The
+  quarter of the tick under the physics library's islands is, by the library's source,
+  its own checks of a build with debug assertions, which a release build has not: a test
+  build's time, not a player's (read, not yet measured in a release build). (5) The
+  `solids` an answer tells of a way were asked as the level of a sound of 0 dB, which is
+  heard nowhere, so they said 0 behind any wall. They are now the count of the way
+  itself, heard or not, from the ways that are kept: one wall 1, two walls 2, for
+  vehicles, tools and actuators; what is heard is as it was, and the town's frame
+  measures the 8 lines it did. The count is a command's: what the window mixes by every
+  frame (`Session::sounds_to_mix`) leaves `solids` null, so a machine out of earshot costs
+  it no line in a world that moves (ten frames with a car 900 m off: 0 lines). No hash moved: the pins natively and as wasm, and the replays.
 - **The question before the frame and the menu over its scene (2026-12-25).** Two more
   of the same kind, found by stack samples of a play test. (1) The window asks before
   every frame whether a scene is due (`GameView::load_step`, the renderer's `foretell`),

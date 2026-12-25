@@ -717,8 +717,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         host_spec(
             "view.stats",
             "Frame Stats",
-            "What the window's last frames cost and did, measured and not guessed (AGENTS.md \
-             rule 18): the last 240 frames before this line ran, each a stage at a time. \
+            "What the host's last frames cost and did, measured and not guessed (AGENTS.md \
+             rule 18). In a window: the last 240 frames before this line ran, each a stage at \
+             a time. \
              `frame_ms` is the whole of a frame (last, average, worst) and `fps` the frames a \
              second over those kept (0 before two); `stages_ms` the average and worst of each \
              stage: `tick` (the simulation's steps of the frame), `world` (the game's frame \
@@ -735,21 +736,38 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              renderer's counters since it was made, `passes` the last frame's draw calls by \
              pass group with their draws, and `gpu_ms` the GPU's own time by pass when the \
              device can time it (empty otherwise). With `reset` true the window forgets its \
-             frames after answering, so the next view.stats tells of the frames since. Only a \
-             window has frames (`gamecraft --stdin` or `--control`, and the MCP bridge to it); \
-             the window's F3 says the same in its title bar. The document does not change.",
+             frames after answering, so the next view.stats tells of the frames since. The \
+             window's F3 says the same in its title bar. A host without a window that draws \
+             pictures (`gamecraft-cli serve` and `mcp`) has no frames of its own: there each \
+             picture of the world it drew (view.render) is a frame, the last 240 of them, \
+             under the same names with the same meaning, so a headless host measures what a \
+             scene costs: draw a picture twice and ask (the first builds the scene, the \
+             second is a frame of a scene that stands). `frames_are` is then \"pictures\"; \
+             `frame_ms` is the processor's time of a picture from its first stage to its \
+             last, `stages_ms` has `sync`, `build`, `plants` and `pose` as in a window and \
+             `draw`, which only a picture has: its commands recorded, the GPU's work on them \
+             and the read of its pixels, which a picture waits for; `work`, `work_max`, \
+             `size` (the last picture's), `scene` and `passes` are the window's. What a \
+             picture does not have is left out, never 0, and `left_out` names it: `fps` (no \
+             display paces pictures), the stages `tick`, `world`, `frame`, `encode`, `wait` \
+             and `present`, the `ticks` of the work, and `gpu_ms`. Before the first picture, \
+             and after a reset until the next one, it is an error that says so. A host \
+             with neither a window nor a renderer has the command disabled. The document \
+             does not change.",
             vec![
                 param(
                     "reset",
                     T::Boolean,
                     "Forget the frames kept after answering: the next view.stats averages the \
-                 frames since.",
+                 frames (or the pictures) since.",
                 )
                 .default(json!(false)),
             ],
             "{frames, since_reset, fps, frame_ms: {last, avg, max}, stages_ms: {tick, world, sync, \
              build, frame, pose, encode, wait, present}, work, work_max, size, scene, passes: \
-             [{pass, calls, draws}], gpu_ms: [{pass, ms}]}",
+             [{pass, calls, draws}], gpu_ms: [{pass, ms}]}; without a window {frames, \
+             since_reset, frame_ms, stages_ms: {sync, build, plants, pose, draw}, work, \
+             work_max, size, scene, passes, frames_are: \"pictures\", left_out: [names]}",
             json!({}),
         ),
         host_spec(
@@ -1360,10 +1378,11 @@ impl Host {
                  window (gamecraft-cli mcp --bridge) it is the window's"
                     .into(),
             ),
-            "view.stats" if self.frame.is_none() => Err(
-                "this host has no window, so there are no frames to measure; view.render's \
-                 stats count a picture's work, and over the bridge to a window \
-                 (gamecraft-cli mcp --bridge) it is the window's frames"
+            "view.stats" if self.frame.is_none() && !self.pictures_stream() => Err(
+                "this host has no window and no renderer, so there are no frames to measure; \
+                 a host that draws pictures (gamecraft-cli serve or mcp) measures those, and \
+                 over the bridge to a window (gamecraft-cli mcp --bridge) it is the window's \
+                 frames"
                     .into(),
             ),
             "view.streaming" if !self.pictures_stream() && self.frame.is_none() => Err(
@@ -3214,13 +3233,20 @@ impl Host {
     }
 
     /// `view.stats`: what the window's last frames cost and did, as the window said right
-    /// before this line ran ([`Frame::stats`]) and after it forgot them for a `reset` true.
+    /// before this line ran ([`Frame::stats`]) and after it forgot them for a `reset` true;
+    /// without a window, what the pictures the host drew of a world cost and did
+    /// ([`Pictures::stats`]), under the same names.
     fn view_stats(&mut self, p: &Fields) -> Result<Value, String> {
         let reset = p.bool("reset")?.unwrap_or(false);
-        self.frame
+        if let Some(frame) = self.frame.as_mut() {
+            return frame.stats(reset);
+        }
+        self.pictures
             .as_mut()
+            .filter(|pictures| pictures.draws_worlds())
             .ok_or_else(|| {
-                "this host has no window, so there are no frames to measure".to_string()
+                "this host has no window and no renderer, so there are no frames to measure"
+                    .to_string()
             })?
             .stats(reset)
     }

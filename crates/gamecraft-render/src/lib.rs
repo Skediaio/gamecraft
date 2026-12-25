@@ -96,6 +96,7 @@ pub mod downpose;
 pub mod effects;
 pub mod eye_follow;
 pub mod foot_ik;
+pub mod frame_profile;
 pub mod gait;
 pub mod getup;
 pub mod glow;

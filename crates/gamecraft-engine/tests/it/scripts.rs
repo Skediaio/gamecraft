@@ -317,3 +317,67 @@ emit("var.set", #{name: "wz", value: w[2]});"#
     assert_eq!(air(&session).0.to_bits(), w[0].to_bits());
     assert!(air(&session).0 < -3.9, "{:?}", air(&session));
 }
+
+#[test]
+fn a_script_that_names_its_entities_every_tick_walks_over_the_world_once() {
+    // A script asks for an entity by its name; with 400 others in the world each ask was a
+    // walk over all of them. The world keeps who bears which name and follows what changes,
+    // so the asks of sixty ticks, in a world where a crate falls meanwhile, walk once at
+    // most (AGENTS.md rule 18: the walks are counted, by the place that asked).
+    let mut session = flat_session(11);
+    for i in 0..400 {
+        run(
+            &mut session,
+            "entity.add",
+            json!({"name": format!("Box {i}"), "position": [(i % 20) * 3, 0, (i / 20) * 3],
+                "components": [{"type": "shape", "kind": "box", "size": [1, 1, 1]}]}),
+        );
+    }
+    for (name, x) in [("Beacon", -10), ("Mast", -30)] {
+        run(
+            &mut session,
+            "entity.add",
+            json!({"name": name, "position": [x, 0, -10],
+                "components": [{"type": "shape", "kind": "box", "size": [1, 4, 1]}]}),
+        );
+    }
+    run(
+        &mut session,
+        "entity.add",
+        json!({"name": "Falling", "position": [-20, 400, -40], "components": [
+            {"type": "shape", "kind": "box", "size": [1, 1, 1]},
+            {"type": "body", "mass_kg": 50}]}),
+    );
+    run(
+        &mut session,
+        "script.add",
+        json!({
+            "id": "apart",
+            "when": {"event": "tick", "period_ticks": 1},
+            "source": r#"emit("var.set", #{name: "apart", value: distance("beacon", " MAST ")});"#
+        }),
+    );
+    run(&mut session, "sim.start", json!({}));
+    let places = gamecraft_world::entity_walk_places();
+    run(&mut session, "sim.step", json!({"ticks": 60}));
+    let by_scripts: u64 = gamecraft_world::entity_walk_places_since(&places)
+        .iter()
+        .filter(|(place, _)| place.contains("expr.rs"))
+        .map(|(_, walks)| *walks)
+        .sum();
+    assert!(
+        by_scripts <= 1,
+        "120 asks by name walked over the world {by_scripts} times"
+    );
+    let world = session.current_world();
+    assert_eq!(
+        world.vars.get("apart"),
+        Some(&VarValue::Number(20.0)),
+        "the script found both and measured between them"
+    );
+    let falling = world.find("Falling").unwrap();
+    assert!(
+        world.entity(falling).unwrap().position[1] < 399.0,
+        "the world changed meanwhile"
+    );
+}

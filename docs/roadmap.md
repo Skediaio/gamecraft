@@ -1015,7 +1015,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    cars' wheels cost 0.4 ms. Since 2026-12-25 also the
    question before the frame (the foretelling looks at the entities that changed: 3
    walks a frame, now none) and a menu over its scene (the rays under the feet go through
-   the index of the document's queries: 108 360 entities looked at in 30 frames, now 30).
+   the index of the document's queries: 108 360 entities looked at in 30 frames, now 30). And
+   the tick of a world in which nothing happens: the notices read their messages without
+   a `sim.state` each frame (two commands a frame, now one), and the mixer keeps the line
+   of a machine's sound to the ear while what it reads is the same (asked again of an
+   unchanged world: as many lines again, now none). Open: machines on their wheels never
+   come to rest, so each tick rewrites their parts (41 entities in the bench's town). And a
+   look-up by name (`World::find`, every command and script that names an entity) reads
+   the names the store keeps and follows what changed, where it walked over every entity:
+   in the town's 600 ticks the scripts walked 100 times, now never.
 
    **A picture of a document shows a door where it stands** (done 2026-12-22,
    `decisions.md`): since the paragraph above the queries met a door that stands open where
