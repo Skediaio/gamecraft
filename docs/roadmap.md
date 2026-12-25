@@ -3373,6 +3373,9 @@ Later examples, each for what the first five do not test (the order follows the 
        served world reaches every client as the strokes that changed, never samples, a late
        joiner too, and the strokes a rule makes inside a tick are one hash across rollbacks. Open: steps 1 to 4 in the game, the
        co-op in the game itself, two to four players.
+       *The machines stand (2026-12-24)*: the excavator is a real one's by its maker's page, all
+       four stand on their wheels from the first second, and a crane sets up one that lies over
+       (`vehicle.right`); the playthrough is still to be recorded again on them.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and

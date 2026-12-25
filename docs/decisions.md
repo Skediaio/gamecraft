@@ -13877,3 +13877,67 @@ tick, one variable changed at a time).
 
 Why: rule 3 (one more joint in the order the tools step, gone after it), rule 11 (red before),
 rule 16 (any tool on any chain), rule 18 (a joint only on a tick a tool is held back).
+
+### 2026-12-24: An engine's limiter eases the clutch and never drives the wheels
+
+The clutch slips at its capacity from the faster side to the slower, bounded so that it never
+takes the engine over its limiter. Where a shift ended with the engine already past the limiter
+(a machine that ran down a slope in the gear before), that bound asked for a torque the other
+way: 6.5 kN·m from an *open* clutch, all of it onto the wheels. An excavator of 25 t on a slope
+of 20 degrees had its rims at 212 m/s a moment later and left at 16.7 m/s.
+
+- **The bound may only take away.** Between nothing and what the clutch gives of itself; an
+  engine past its limiter comes back by its own braking and its cut fuel. The machine now runs
+  down the same slope at 1.5 m/s.
+- **What hashes otherwise.** A world in which a vehicle's engine is carried past its limiter.
+
+Why: rule 11 (the unit test was red: torque through a clutch with no capacity), rule 16 (every
+vehicle with a `drivetrain`).
+
+### 2026-12-24: `vehicle.right` sets a vehicle back on its wheels, with what is jointed to it
+
+`body.teleport` moves one body: an excavator of five, set upright by it, left its arm behind.
+
+- **One command of the engine.** `vehicle.right {entity, yaw_deg?}` stands the vehicle on the
+  ground where it lies, or up to a few metres beside it where it would meet something, level
+  with the ground there, at rest, its actuators back at the pose the document gives them. It is
+  one of the commands a rule may send and a play records (`vehicle.park` was missing from that
+  list and is on it now). `docs/design/vehicle-dynamics.md`, *Righting*, has the rest.
+- **A game sets the price.** The engine asks nothing for it and does not say when it may be
+  used: Spoilbank's crane is a rule of the pack.
+
+Why: rules 1 and 5 (a way back an agent has too), rule 16 (a capability; the crane is a thing).
+
+### 2026-12-24: Spoilbank's machines are a real machine's by its maker's page; a crane sets one up
+
+The excavator started with its hull on the ground and its arm up to 0.7 m off its pins. Changed
+one at a time: with only the arm on its pins it still lay on its hull; with only the hull clear
+it stood nose down with its rear wheels off the ground. Both, and its balance, were wrong.
+
+- **The excavator** has the undercarriage, the clearance (47 cm), the masses, the arm (5.7 and
+  2.9 m), the bucket (1.3 m³), the travel speed and the swing torque (82 kN·m) of one real
+  machine of 24.6 t; `examples/spoilbank/README.md` names the page of every number. It tips
+  where the maker says it does. `mount()` counts the tyres' squash, and a test holds every
+  machine to it a second after the start: on all its wheels, nothing else touching, no joint a
+  centimetre off its pin.
+- **The boom starts and stops softly** (15 degrees a second squared). Stopped within half a
+  second, a full bucket on its way down over the side asked for 200 kN·m more than the machine
+  has there and threw it over on level ground.
+- **The two wheels of a side turn as one** (`axles` paired by side, locked), as the ends of a
+  track do. Paired by axle, a full bucket out to the side on 20 degrees took the weight off a
+  wheel: it spun backwards and let the other three run, brakes on, to 4.7 m/s.
+- **It is still four hidden wheels, not tracks.** The engine's `tracks` feel an arm's swing a
+  tick late and walk, and cannot pivot in place with a `drivetrain`: a later step.
+- **The crane.** By a machine that lies over (30 degrees) a key calls the crane; six seconds
+  later the machine stands, empty, and the crane has its €150 or what there is in cash: a
+  player with no money is not left with a machine on its side. It takes nothing where it
+  finds no room.
+- **Open, in the engine:** in that runaway the brakes did not win. The clutch stayed locked at
+  twice the limiter's speed and gave the braked wheels 750 N·m that the engine did not lose:
+  the lock counts a brake's whole torque on a wheel the brake already holds. Seen only with an
+  engine carried far past its limiter; no machine of the pack gets there now.
+- **From the pack's earlier rounds** (2026-12-21 to 23): a rule may park a vehicle, and parks
+  the excavator as the player sits down in it; there is no loader (the excavator digs and
+  loads); the stockpile is a soil of its own; the dumper's body lies between its axles.
+
+Why: rule 14 (facts of public pages; no maker is named in the game), rule 16.
