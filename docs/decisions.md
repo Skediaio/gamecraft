@@ -8,6 +8,59 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A cell left is a move
+
+The two entries below wrote an instance in its place while it stayed in its ground cell and
+gave the list whole when it left it, which is a change of the scene to the renderer: bounds
+of everything made again, every shadow cache dropped. A walker crosses a cell every few
+seconds, a wheel at 15 m/s twice a second, so a crowd or a convoy still changed the scene in
+most frames.
+
+- **A list one of whose instances left its cell is given as a move**
+  (`move_models::give_list`, `only_moved`): VisionCraft's `move_instances` and, for a skinned
+  item with its palettes, `move_skinned_instances` sort and cluster that item again and tell
+  the scene of a move only, so the other lists keep their bounds and no shadow cache is
+  dropped. For the rows of models (vehicles, their parts, what is mounted on them,
+  `place_list`), for the plain items of a character's group (gear, the weapon in a hand) and
+  for its skinned items (`Give::Move`, through `send_at_level`).
+- **A list is given whole** only when it is another list: longer or shorter (a character
+  comes, goes, is hidden or shown), other instances at a level of detail, a matrix that is
+  not finite, or a list that already waits as a change of the scene.
+- **The list of what a play moved is gone through once a sync** (`move_models::AtRest`). An
+  instance written in its place leaves the list of what a frame puts back; that was a pass
+  over the list for every place written. Sixty soldiers who shot have 660 entries in it
+  and 660 places written a sync, so 435,600 entries looked at a sync by that rule (worked
+  out, not counted before the change) and 660 now (`WorldRenderer::put_back_checks`,
+  `tests/char_move.rs`: 11 for one soldier, 660 for sixty).
+- **Counts.** A walker that leaves its cell, among 1, 20 or 60: 12 lists whole before, none
+  now and 12 as a move. The vehicle with its driver round its ring for 300 frames
+  (`tests/body_models.rs`): 600 lists whole on 2026-12-23, 309 on 2026-12-24, none now and
+  309 as a move.
+- **Pictures.** Four soldiers followed through five steps, one of them over the edge of his
+  cell on the way and back into it after, draw as a renderer that built the world whole where
+  they stand, to the pixel (`tests/char_move.rs`); so does the vehicle after its ring
+  (`tests/body_models.rs`). In VisionCraft a box that walks over a cell's edge in the cached
+  far cascade draws every frame as a full redraw does, byte for byte, which closes point (1)
+  of the entry below.
+- **The bench found a cost** (`tests/walkers_bench.rs`: 60 soldiers walking, whole live
+  frames, this change against the renderer of 2026-12-23 on the same VisionCraft, in turn,
+  five rounds). Written in place, the 660 instances of a frame were 660 writes to the
+  instance buffer, each a staging buffer of the queue's: the sync took 10.4 ms where giving
+  11 lists whole took 1.5 ms (medians of the rounds' medians). VisionCraft now writes what
+  moved in a frame once an item, as one range, when the frame is drawn; with that the sync
+  is 2.4 ms against 3.7 ms, which is no difference on a machine as loaded as the test's (its
+  load was 50 to 100, the rounds' medians ran from 1.2 to 5.3 ms). The whole frame there is
+  the software driver drawing, 5 to 10 s, and shows nothing either way; the shadow draws
+  are 66 a frame before and after, since nothing stands still in that world. What the change
+  saves shows where things stand round the walkers: their lists keep their bounds and the
+  shadow caches stay (`tests/body_rest.rs`, `tests/body_models.rs`, by count).
+- **Open.** (1) What a fight adds at every frame is still given whole (dust, flashes, holes,
+  loose parts): those lists grow and shrink. (2) A move sorts and clusters the whole item
+  again: for an item of thousands of instances of which one left its cell that is the work
+  of the list, not of the one. (3) Posing is about 0.5 ms a soldier a frame on the test's
+  machine whether he moves or not. (4) No time of a whole frame on a graphics card was
+  taken: the bench's machine has none.
+
 ### 2026-12-24: A walking character is no scene change
 
 *A moved instance costs one instance* (below) left the characters out: a character whose
@@ -42,8 +95,8 @@ an occupied moving vehicle, was a scene change to the renderer.
 - **Open.** (1) The pictures are stills, whose shadow maps are drawn for each picture: that
   a walker's shadow moves in a *cached* cascade of a live frame rests on the renderer's own
   rule for an instance written in place (the maps its old or new shadow reaches are made
-  stale), tested in VisionCraft, not on a picture here. (2) Cells left: as below, until
-  `move_instances`. (3) What a fight adds at every frame is still given whole: the lists of
+  stale), tested in VisionCraft, not on a picture here (*closed 2026-12-25, above*). (2)
+  Cells left: as below, until `move_instances` (*closed 2026-12-25, above*). (3) What a fight adds at every frame is still given whole: the lists of
   dust, flashes, holes and loose parts grow and shrink (`place_dust`, `show_flashes`,
   `place_holes`, `place_loose`). (4) Posing costs about 0.5 ms a soldier a frame on the
   test's machine whether he moves or not; that is the animation, not the lists.
@@ -91,7 +144,7 @@ software driver: that draws, after these.
   list. VisionCraft's `move_instances` (branch `perf/move-instances`, tested there: the item
   sorted and clustered again, the scene told of a move only) makes that the cost of a move
   too; `place_list` calls it in place of the whole list once the engine is on that
-  revision. (3) The wheels' part is 0.3 to 0.5 ms a vehicle on the bench's machine: names
+  revision (*closed 2026-12-25, above*). (3) The wheels' part is 0.3 to 0.5 ms a vehicle on the bench's machine: names
   compared and lists made per wheel at every frame.
 
 ### 2026-12-23: The models of bodies follow them between builds
