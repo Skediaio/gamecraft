@@ -8,6 +8,32 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A wood is of a few different trees, as many as the game says
+
+A page that opens Spoilbank spent nearly all its wait on growing trees: `entity.scatter` gave
+every copy a seed of its own, so 560 trees were 560 recipes, 426 MB of meshes. A renderer that
+shares a recipe's meshes among its plants had nothing to share.
+
+- **`entity.scatter {variants: n}`** (1 to 256) gives each copy one of `n` seeds, counted from
+  the template's own, so several calls with one template share them. The copy still takes its one
+  number from the generator, so every place, turn and size is what it was. Left out, every copy
+  has a seed of its own, as before: no world and no hash moves by itself.
+- **Spoilbank and Ridgeback Run take 16 a species**: 48 recipes each instead of 560 and 660.
+  Their hashes moved because a plant's seed is in the state; the ends of every pinned script are
+  the same but for the hash, since a trunk follows the species, the growth and the size, never
+  the seed.
+- **Measured** in Chromium on a quiet desktop with an integrated Intel GPU (a load of 1.3 to 3),
+  old and new in turns, four rounds, from the address to the first picture of the world: 25.6 to
+  28.5 s before; 6.5 to 10.9 s now on a first visit, and 4.7 to 5.6 s on the next (*A page keeps
+  its grown plants in the browser*). Grown, the 48 are 36 MB.
+- **Twins** can stand near each other: of Spoilbank's 560 trees 8 have a twin as their nearest
+  neighbour, and three pairs within 10 m also stand within 30 degrees and a tenth of a size of
+  each other. None is seen as one in the stills made of the wood's edge, inside it and at the
+  closest pairs.
+- **How many is the game's to say**, not the engine's: the engine does not quietly share seeds.
+
+Why: rule 2 (the document says which trees stand), rule 3, rule 18 (counted before and after).
+
 ### 2026-12-24: The viewer's own body goes with the eye while its stance changes; nobody else's does
 
 In the first person the eye was inside the own body for up to half a second of a change of
