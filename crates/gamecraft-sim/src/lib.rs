@@ -434,8 +434,8 @@ pub use throw::{
     charge_ticks, direction, hand_point,
 };
 pub use tools::{
-    SIDES, TOOL_BODY_DUMP_TICKS, TOOL_CUT_CLEARANCE_M, TOOL_DUMP_GAP_M, TOOL_DUMP_STRIP_M,
-    TOOL_DUMP_TICKS, TOOL_HEAP_SKIRT_M, TOOL_SPILL_TICKS, ToolRead,
+    FallKind, SIDES, SoilFall, TOOL_BODY_DUMP_TICKS, TOOL_CUT_CLEARANCE_M, TOOL_DUMP_GAP_M,
+    TOOL_DUMP_STRIP_M, TOOL_DUMP_TICKS, TOOL_HEAP_SKIRT_M, TOOL_SPILL_TICKS, ToolRead,
 };
 pub use treat::{
     DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatPhase, TreatSite, Treating,
@@ -1957,6 +1957,8 @@ pub struct Sim {
     /// ground held it, its way and what it lets go, by entity, kept from one take-over to
     /// the next while the entity still has its tool.
     tools: BTreeMap<EntityId, tools::Kept>,
+    /// The soil that left the tools in the last tick ([`Sim::soil_falls`]). Not hashed.
+    soil_falls: Vec<SoilFall>,
     /// The presses of the three driver's buttons made between two ticks, by sender (a
     /// vehicle or a seated driver): a button that turned on as its stored input was replaced
     /// reaches the next tick whole, even when the input is replaced again, off, before a tick
@@ -2305,6 +2307,7 @@ impl Sim {
             actuator_axes: BTreeMap::new(),
             tool_ids: Derived::default(),
             tools: BTreeMap::new(),
+            soil_falls: Vec::new(),
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),

@@ -102,6 +102,10 @@ pub enum Source {
     Ricochet,
     /// The wheel `wheel` of `vehicle` rolling on the ground.
     Wheels(EntityId, usize),
+    /// Soil that falls from the tool of this entity.
+    Soil(EntityId),
+    /// The dust that soil raises where it lands.
+    SoilDust(EntityId),
 }
 
 impl Source {
@@ -114,6 +118,8 @@ impl Source {
             Self::Splash(_) => "splash",
             Self::Ricochet => "ricochet",
             Self::Wheels(..) => "wheels",
+            Self::Soil(_) => "soil",
+            Self::SoilDust(_) => "soil_dust",
         }
     }
 }
@@ -182,7 +188,7 @@ impl Run {
     }
 
     /// Cuts its emission to `room` particles, with the note that says so.
-    fn cut_to(&mut self, room: usize) {
+    pub(crate) fn cut_to(&mut self, room: usize) {
         let room = room.clamp(1, PARTICLES_PER_RUN);
         let note = match self.emitter.emission {
             Emission::Burst { count } => {
@@ -225,6 +231,7 @@ struct WheelDust {
 pub struct EffectRing {
     runs: Vec<Run>,
     wheels: BTreeMap<(EntityId, usize), WheelDust>,
+    pub(crate) pours: crate::soil_falls::Pours,
     next_id: u64,
     /// The runs a cap refused (nothing could be cut).
     dropped: u64,
@@ -235,6 +242,7 @@ impl Default for EffectRing {
         Self {
             runs: Vec::new(),
             wheels: BTreeMap::new(),
+            pours: Default::default(),
             // Ids start at 1, as entity ids do.
             next_id: 1,
             dropped: 0,
@@ -245,6 +253,10 @@ impl Default for EffectRing {
 impl EffectRing {
     pub fn runs(&self) -> &[Run] {
         &self.runs
+    }
+
+    pub(crate) fn get_mut(&mut self, id: u64) -> Option<&mut Run> {
+        self.runs.iter_mut().find(|r| r.id == id)
     }
 
     pub fn get(&self, id: u64) -> Option<&Run> {
@@ -341,6 +353,9 @@ impl EffectRing {
         let kept: Vec<u64> = self.runs.iter().map(|r| r.id).collect();
         self.wheels
             .retain(|_, w| w.run.is_some_and(|id| kept.contains(&id)));
+        if id.is_none() {
+            self.pours.clear();
+        }
         before - self.runs.len()
     }
 
@@ -492,7 +507,7 @@ fn spray(direction: [f64; 3], normal: [f64; 3], spread_deg: f64) -> [f64; 3] {
 }
 
 /// Notes where a run is at `now`, when it moved.
-fn push_origin(run: &mut Run, now: u64, position: [f64; 3], rotation: [f64; 4]) {
+pub(crate) fn push_origin(run: &mut Run, now: u64, position: [f64; 3], rotation: [f64; 4]) {
     let moved = run
         .origins
         .last()
@@ -671,7 +686,7 @@ pub fn ricochet(world: &World, material: Option<&str>) -> Option<Emitter> {
 
 /// The emitter of an effect that is known to resolve (a preset with fields in range), over
 /// the presets the world has.
-fn resolved(world: &World, effect: Effect) -> Emitter {
+pub(crate) fn resolved(world: &World, effect: Effect) -> Emitter {
     world
         .resolve_effect(&effect)
         .ok()
@@ -1037,8 +1052,10 @@ pub(crate) fn tick(session: &mut Session, tick: u64) {
             poses.push((id, found));
         }
     }
+    let falling = crate::soil_falls::falling(sim, &session.play().effects, tick);
     let ring = &mut session.play_mut().effects;
     ring.update_wheels(tick, &rolling, dust.as_ref());
+    ring.update_soil(tick, falling);
     for (id, (position, rotation)) in poses {
         if let Some(run) = ring.runs.iter_mut().find(|r| r.id == id) {
             push_origin(run, tick, position, rotation);

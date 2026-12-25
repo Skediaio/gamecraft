@@ -22,6 +22,7 @@
 //! [`SOIL_PACKED_VOLUME_SHARE`], and a world's soil says its own).
 
 use crate::World;
+use crate::effect::{Effect, Place};
 use crate::error::{Ctx, Field, WorldError};
 use crate::limits::{
     MAX_MATERIAL_NAME_CHARS, MAX_SOILS, SOIL_CUT_MAX_M, SOIL_CUT_RESISTANCE_MAX_MPA,
@@ -254,7 +255,18 @@ pub struct SoilEntry {
     /// the engine does not know.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub packed_volume_share: Option<f64>,
+    /// How this soil looks as it falls from a tool, and the dust it raises where it lands
+    /// (`docs/design/effects.md`, *Falling soil*): an effect as a material's, `"none"` for
+    /// nothing. Left out: the engine's, in the colour of the ground the soil is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub falls: Option<Effect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dust: Option<Effect>,
 }
+
+/// The linear albedo of bare earth: what a soil looks like in a world whose ground is not
+/// painted.
+pub const EARTH_COLOR: [f64; 3] = [0.20, 0.15, 0.095];
 
 impl SoilEntry {
     /// The entry that says every number of `soil`, and the layer the engine's soil wears.
@@ -266,6 +278,8 @@ impl SoilEntry {
             layer: None,
             soft: SoftGroundEntry::of(soil.soft),
             packed_volume_share: Some(soil.packed_volume_share),
+            falls: None,
+            dust: None,
         }
     }
 
@@ -1340,6 +1354,19 @@ impl World {
         }
     }
 
+    /// The painted layer a heap of the soil `name` looks like: the one the soil wears
+    /// ([`World::soil_wearing`]), the first for a soil that names none (`earth`: the ground
+    /// wherever nothing else is painted); `None` where no layer is painted, and it is
+    /// [`EARTH_COLOR`].
+    pub fn soil_look(&self, name: &str) -> Option<&TerrainLayer> {
+        let terrain = self.terrain.as_ref()?;
+        let worn = self
+            .soil_wearing(name)
+            .and_then(|layer| terrain.layer_index(layer))
+            .unwrap_or(0);
+        terrain.layers.get(worn)
+    }
+
     /// The soil of the ground where `layer` of the terrain is painted: the first by name
     /// among the world's own entries, then the engine's in their order; `None` where no soil
     /// names the layer (the ground is `earth` there).
@@ -1822,6 +1849,12 @@ impl World {
                 ));
             }
             entry.validate(ctx, &format!("soils.{name}"), name, self.terrain.as_ref())?;
+            for (field, effect) in [("falls", &entry.falls), ("dust", &entry.dust)] {
+                if let Some(effect) = effect {
+                    let at = format!("soils.{name}.{field}");
+                    self.check_effect_as(ctx, &at, Place::Material, effect)?;
+                }
+            }
         }
         Ok(())
     }

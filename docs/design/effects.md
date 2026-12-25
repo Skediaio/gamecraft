@@ -105,6 +105,23 @@ whole.
   first and hits after, and a landing is said with its `fall`. A surface below the ground is
   no water and nothing is said. Since 2026-12-08 the event is a trigger event too and, in a
   world with `sound` settings, a sound (`sound.md`, *The splash*).
+- **Falling soil** (since 2026-12-25). Soil that leaves a tool (`design/soil.md`): a bucket
+  let go, a body tipped through its tail, a heap over a wall, the ridge before a blade. The
+  simulation says what left in the tick (`Sim::soil_falls`: how much, over which line, where
+  it lands and how wide, which soil, into which body; `tool.inspect` lists it as `falls`), and
+  the host shows it, for any tool of any world. A run of **clods** (`soil`) leaves the line, as
+  wide as it, out toward where they land, under gravity, and lives as long as the fall takes;
+  a fall later a run of **dust** (`soil_dust`) rises where they land, and goes on until the
+  last has landed. How many clods and how big follows from the volume a second. Both wear the
+  colour of the terrain layer the soil is, or bare earth's (`World::soil_look`, the colour the
+  heap is drawn in). A soil says otherwise with its `falls` and `dust` (`soil.define`): an
+  effect whose preset gives the look and whose fields go over what follows from the fall, or
+  `"none"`. A fall has at most 640 clods in the air (`FALL_PARTICLES_MAX`; past it a clod
+  stands for more soil) and 160 puffs of dust; all falling soil together has 4096 particles and
+  16 runs (`SOIL_PARTICLES_MAX`, `SOIL_RUNS_MAX`), so that a site full of machines never
+  pushes out a world's own fires. What is counted stays the simulation's: the soil is in the
+  ground or in the body the tick it leaves, and the heap grows under the clods. Nothing of it
+  is stored or hashed.
 - **Wheels on soft ground.** A wheel of a vehicle (`design/physics.md`, *Vehicles*) that
   stands on the terrain while the vehicle goes faster than 1.5 m/s raises a rate emitter of
   **dust** at the wheel's contact point, along the ground's normal, when the terrain's material

@@ -122,6 +122,7 @@ mod seat_cmds;
 mod session;
 mod side_cmds;
 mod soil_cmds;
+pub mod soil_falls;
 mod sound_cmds;
 mod span;
 pub mod spec;

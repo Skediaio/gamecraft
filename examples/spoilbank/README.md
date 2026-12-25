@@ -191,8 +191,9 @@ three speeds on and off load, the starter, a shift and the tyres on gravel and o
 
 The player sees a machine from behind and above, by its seat's camera. A first-person picture
 (`view.render`, `follow` with `view: "first_person"`) stands before the glass of its cab; the
-excavator's seat is on its undercarriage, so that view does not turn with the house. No soil
-is seen falling: what a bucket or a body lets go is gone from it and lies on the ground.
+excavator's seat is on its undercarriage, so that view does not turn with the house. What
+a bucket, a body or the blade lets go is seen falling in the ground's colour, with dust where
+it lands: the engine's own (`docs/design/effects.md`, *Falling soil*).
 
 ## How it is made
 

@@ -1236,6 +1236,8 @@ fn a_soil_says_how_much_of_its_volume_it_keeps_and_the_document_checks_it() {
         "sand".to_owned(),
         SoilEntry {
             packed_volume_share: Some(0.6),
+            falls: None,
+            dust: None,
             ..SoilEntry::default()
         },
     );

@@ -10950,6 +10950,31 @@ project was open.
   local storage, as before: it has no files. The command line's own file arguments (`--file`,
   `--from`, a journal's path) stay relative to the folder it runs in.
 
+### 2026-12-25: soil is seen falling, and the ground does not wait for it
+
+What left a bucket or a body was in the ground the same tick, and nothing was seen of its way.
+Now `Sim::soil_falls` says what left each tick and the host shows it as two runs of the effect
+ring, clods and dust (`docs/design/effects.md`, *Falling soil*).
+
+- **A reading, not an event.** Soil leaves a tool on many ticks in a row: an event a tick would
+  fill the scripts' queue and a journal's reader with what nobody asked for. A list that the
+  next step clears costs what was already computed, is in no hash, and `tool.inspect` shows it.
+- **The heap grows under the clods.** Volume that is in the air for half a second would be state:
+  hashed, saved, and to be kept by the conservation checks. The heap is about half a second
+  early, and the clods and the dust hide that.
+- **Runs of the ring, not bodies.** Rigid clods would be soil counted twice, and at a cubic
+  metre a second there are hundreds. The ring reaches the window, `view.render` and the page
+  already.
+- **By the soil, not by the tool.** A soil's `falls` and `dust` hold for every machine that
+  moves it; the default follows from the volume, the line, the height and the ground's colour,
+  so a world that says nothing gets it too.
+- **A share of the caps** (a quarter of the particles and of the runs): the ring lets go
+  of its oldest run when it is full, and that may be a world's own camp fire.
+- **Left out: its sound where it lands.** A tool's `sound` has a one-shot as it dumps and as it
+  spills; the soil's own, at the place it lands and as long as it falls, is a card.
+
+Why: rule 16 (any tool, any soil), rule 2 and 3 (nothing derived is stored, no hash moves).
+
 ## Open
 
 ### An exported game's languages (closed 2026-12-11)

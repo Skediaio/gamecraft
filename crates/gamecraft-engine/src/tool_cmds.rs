@@ -120,6 +120,25 @@ pub(crate) fn tool_json(read: &ToolRead) -> Value {
     json
 }
 
+/// The soil that left the tool of `entity` in the last tick, as `tool.inspect` shows it.
+fn falls_json(sim: &Sim, entity: EntityId) -> Vec<Value> {
+    sim.soil_falls()
+        .iter()
+        .filter(|fall| fall.entity == entity)
+        .map(|fall| {
+            json!({
+                "how": fall.how.name(),
+                "line": fall.line,
+                "lands": fall.lands,
+                "foot_m": fall.foot_m,
+                "volume_m3": fall.volume_m3,
+                "soil": fall.soil,
+                "onto": fall.onto.map(|id| id.0),
+            })
+        })
+        .collect()
+}
+
 /// Every tool of the running world as the last step left it, in id order
 /// ([`Sim::tools`]).
 pub(crate) fn tools_json(sim: &Sim) -> Vec<Value> {
@@ -537,7 +556,9 @@ fn inspect_spec() -> CommandSpec {
          (`presses_on`: tail, front, left or right) and what went over a wall that tick \
          (`spilled_m3`). A body cuts nothing: its depth, resistance and cuts are 0. Before \
          the first step it has cut nothing and holds what the \
-         document gives it. `sim.state` lists every tool the same way.",
+         document gives it. `sim.state` lists every tool the same way. While soil leaves it, \
+         `falls` says how much, over which line, where it lands and which soil: [{how: dump, \
+         beside, spill or push, line, lands, foot_m, volume_m3, soil, onto}].",
         vec![
             param(
                 "entity",
@@ -560,5 +581,13 @@ fn inspect(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
     let read = sim
         .tool(id)
         .ok_or_else(|| failed(format!("entity {id} has no tool")))?;
-    Ok(tool_json(&read))
+    let mut json = tool_json(&read);
+    // What left it this tick, listed only while something does.
+    let falls = falls_json(sim, id);
+    if !falls.is_empty()
+        && let Some(map) = json.as_object_mut()
+    {
+        map.insert("falls".into(), json!(falls));
+    }
+    Ok(json)
 }

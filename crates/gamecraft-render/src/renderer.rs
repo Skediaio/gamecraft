@@ -61,9 +61,9 @@ use gamecraft_project::streaming::{StreamCost, Streamer, StreamingReport, Stream
 use gamecraft_world::attachments::{DrawDistance, Sockets, chain_scale, hidden_nodes, shown};
 use gamecraft_world::gear::Regions;
 use gamecraft_world::{
-    Cable, Character, Decal, DecalBlend, Emissive, Entity, EntityId, Environment, Glow,
-    HeightField, Model, Plant, Road, Scale, Shape, ShapeKind, Sheet, Sprite, Terrain, TerrainLayer,
-    TileMap, Vehicle, Water, WeaponSlot, World,
+    Cable, Character, Decal, DecalBlend, EARTH_COLOR, Emissive, Entity, EntityId, Environment,
+    Glow, HeightField, Model, Plant, Road, Scale, Shape, ShapeKind, Sheet, Sprite, Terrain,
+    TerrainLayer, TileMap, Vehicle, Water, WeaponSlot, World,
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
@@ -106,7 +106,12 @@ const VISOR_COLOR: [f32; 3] = [0.02, 0.02, 0.025];
 /// The terrain layers' linear albedo: grass, bare earth, rock (`mesh::LAYER_*` order).
 const LAYER_COLORS: [[f32; 4]; mesh::TERRAIN_LAYERS] = [
     [0.075, 0.13, 0.035, 1.0],
-    [0.20, 0.15, 0.095, 1.0],
+    [
+        EARTH_COLOR[0] as f32,
+        EARTH_COLOR[1] as f32,
+        EARTH_COLOR[2] as f32,
+        1.0,
+    ],
     [0.28, 0.27, 0.25, 1.0],
 ];
 /// The endless ground plane's linear albedo: the grass layer, a shade darker (far land).
@@ -131,18 +136,11 @@ fn ground_color(layers: &[TerrainLayer]) -> [f32; 3] {
 /// Flat: a layer's images are not shown on it, as a layer whose images could not be read is
 /// drawn in its colour.
 pub(crate) fn soil_material(world: &World, soil: &str) -> vc::Material {
-    let layers: Option<&Terrain> = world.terrain.as_ref();
-    let worn = layers
-        .and_then(|t| t.layer_index(world.soil_wearing(soil)?))
-        .or(layers.map(|_| 0));
-    let earth = LAYER_COLORS
-        .get(mesh::LAYER_EARTH)
-        .map_or([0.20, 0.15, 0.095], |&[r, g, b, _]| [r, g, b]);
-    let (color, roughness) = match layers.and_then(|t| worn.and_then(|i| t.layers.get(i))) {
-        Some(layer) => (layer.color.map(|c| c as f32), layer.roughness as f32),
-        None => (earth, 0.9),
+    let (color, roughness) = match world.soil_look(soil) {
+        Some(layer) => (layer.color, layer.roughness as f32),
+        None => (EARTH_COLOR, 0.9),
     };
-    let [r, g, b] = color;
+    let [r, g, b] = color.map(|c| c as f32);
     vc::Material {
         base_color: [r, g, b, 1.0],
         roughness,

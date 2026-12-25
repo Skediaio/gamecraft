@@ -3387,7 +3387,8 @@ Later examples, each for what the first five do not test (the order follows the 
        (`vehicle.right`). *The site is won with them (2026-12-25)*: the recorded play does all
        three jobs, the dozer's pass over the pad included; a bucket ordered up comes out of
        ground it cannot cut; the HUD warns while the excavator drives with its arm out to the
-       side. Open: no soil is seen falling from a bucket or a body; the excavator's seat is on
+       side. *Soil is seen falling (2026-12-25)*: off a bucket, a body, a wall and a blade's
+       ridge, with dust where it lands, by the engine. Open: the excavator's seat is on
        its undercarriage, so its driver's eyes do not turn with the house; and a dumper set up
        against a person who stands there does not come to rest: the wheel on their side loses
        the ground now and then until they step away.
