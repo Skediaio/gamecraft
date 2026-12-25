@@ -1784,6 +1784,10 @@ struct CharacterGroup {
     /// The skinned items' instance list changed since the frame before posed them: matrices
     /// and palettes go together then ([`vc::Renderer::set_skinned_instances`]).
     resend: bool,
+    /// The list that waits (`resend`) differs from the one the items hold only by where its
+    /// instances are, one of them in another ground cell: the skinned items take it as a
+    /// move ([`vc::Renderer::move_skinned_instances`]), not as a change of the scene.
+    as_move: bool,
     /// The palette each character was last given, by its place among the ids and in the order
     /// of its skeleton's joints: what the renderer handed VisionCraft ([`Self::last_of`]),
     /// kept for a character the list leaves out too (what it carries is posed with it).
@@ -2464,6 +2468,31 @@ fn ends_of(row: &ModelItem) -> Vec<f32> {
     row.until_m.iter().map(|&end| end as f32).collect()
 }
 
+/// How a skinned item is given what a frame posed ([`send_at_level`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Give {
+    /// The palettes alone, each in its place: the list is the one the item holds.
+    Palettes,
+    /// The list with its palettes, a change of the scene: other instances, or other levels.
+    Whole,
+    /// The list with its palettes as a move: the same instances, one in another ground cell.
+    Move,
+}
+
+impl Give {
+    /// How a group's skinned items are given this frame: its list waits (`resend`), as a
+    /// move or not, and `levels_changed` says the instances of each level are others.
+    fn of(group: &CharacterGroup, levels_changed: bool) -> Give {
+        if !group.resend && !levels_changed {
+            Give::Palettes
+        } else if group.as_move && !levels_changed {
+            Give::Move
+        } else {
+            Give::Whole
+        }
+    }
+}
+
 /// The palettes `given` (one per listed instance, `instances` in the same order) to the
 /// skinned item `item` of the level `level`, of the instances whose level `levels` says is
 /// that one: with their matrices when `resend` (the list or the levels changed since the
@@ -2480,7 +2509,7 @@ fn send_at_level(
     instances: &[Mat4],
     order: &[u32],
     given: &[Cow<'_, [Mat4]>],
-    resend: bool,
+    give: Give,
 ) -> Result<(usize, Option<Vec<u32>>), String> {
     let places = skinned_lod::at_level(levels, level);
     let whole = places.len() == instances.len() && places.len() == given.len();
@@ -2489,9 +2518,9 @@ fn send_at_level(
         if !whole && level != 0 {
             return Ok((0, None));
         }
-        if resend {
+        if give != Give::Palettes {
             return lists
-                .set_skinned_instances(item, instances, &as_slices(given))
+                .set_skinned_instances(item, instances, &as_slices(given), give)
                 .map(|_| (given.len(), Some(vc::Renderer::instance_order(instances))));
         }
         return send_palettes(lists.renderer, item, order, &as_slices(given)).map(|n| (n, None));
@@ -2500,13 +2529,13 @@ fn send_at_level(
         .iter()
         .filter_map(|&i| given.get(i).map(|c| &**c))
         .collect();
-    if resend {
+    if give != Give::Palettes {
         let at: Vec<Mat4> = places
             .iter()
             .filter_map(|&i| instances.get(i).copied())
             .collect();
         lists
-            .set_skinned_instances(item, &at, &mine)
+            .set_skinned_instances(item, &at, &mine, give)
             .map(|_| (mine.len(), Some(vc::Renderer::instance_order(&at))))
     } else {
         send_palettes(lists.renderer, item, order, &mine).map(|n| (n, None))
@@ -7160,6 +7189,9 @@ impl WorldRenderer {
         let Built {
             characters, models, ..
         } = &mut self.built;
+        // What is at rest again where it is now, of every group: it leaves the list of what
+        // a play moved (and a frame puts back) in one pass over it after the groups.
+        let mut at_rest = move_models::AtRest::default();
         for group in characters {
             let (instances, left_out) = group.placed_in(world, hidden, &self.hands, &hidden_joints);
             // The list is the one the items hold but for instances that moved within their
@@ -7172,9 +7204,7 @@ impl WorldRenderer {
                 for (item, index, now) in places {
                     self.renderer.set_instance(item, index as usize, now);
                     self.instance_lists.writes.fetch_add(1, Ordering::Relaxed);
-                    // What a play moved of it is put back from where it is now.
-                    self.posed
-                        .retain(|(moved, at, _)| !(*moved == item && *at == index));
+                    at_rest.place(item, index);
                 }
                 if let Some(row) = group.model.and_then(|i| models.get_mut(i)) {
                     row.instances.clone_from(&instances);
@@ -7184,20 +7214,28 @@ impl WorldRenderer {
                 // Every item of the row at rest again, each instance where the list has it
                 // now; what a play moved is put back from there.
                 let order = vc::Renderer::instance_order(&instances);
+                // The same instances, one of them in another ground cell: the list as a
+                // move, which keeps the other lists' bounds and the shadow caches. A list
+                // that already waits as a change of the scene stays one.
+                let as_move = left_out == group.left_out
+                    && (!group.resend || group.as_move)
+                    && move_models::only_moved(&group.instances, &instances);
                 for item in &group.items {
                     // A skinned item's instances go with their palettes, when the frame poses
                     // it ([`WorldRenderer::skin`]).
                     if item.skin.is_none() {
-                        give_instances(
+                        move_models::give_list(
                             &self.instance_lists,
                             &mut self.renderer,
                             item.item,
                             &instances,
+                            as_move,
                         );
                     }
-                    self.posed.retain(|(moved, _, _)| *moved != item.item);
+                    at_rest.item(item.item);
                 }
                 group.resend = true;
+                group.as_move = as_move;
                 for item in &mut group.items {
                     item.order.clone_from(&order);
                 }
@@ -7216,6 +7254,7 @@ impl WorldRenderer {
             }
             group.left_out = left_out;
         }
+        at_rest.leave(&mut self.posed, &self.instance_lists);
     }
 
     /// How many items the last build made skinned ([`vc::Renderer::add_skinned_item`]): one
@@ -8085,6 +8124,7 @@ impl WorldRenderer {
                     listed.push(palette.as_slice());
                 }
             }
+            let give = Give::of(group, moved);
             for item in group.items.iter_mut().filter(|item| item.skin.is_some()) {
                 let Some(skin) = item.skin else {
                     continue;
@@ -8105,7 +8145,7 @@ impl WorldRenderer {
                     &group.instances,
                     &item.order,
                     &given,
-                    group.resend || moved,
+                    give,
                 ) {
                     Ok((_, Some(order))) => item.order = order,
                     Ok(_) => {}
@@ -8270,9 +8310,12 @@ impl WorldRenderer {
                             &group.instances,
                             &item.order,
                             given,
-                            group.resend || moved,
+                            Give::of(group, moved),
                         ),
-                        (None, _) if group.resend => {
+                        // A plain item of the group took the list where the group was moved
+                        // ([`WorldRenderer::move_characters`]): a list given as a move there
+                        // is not given whole here.
+                        (None, _) if group.resend && !group.as_move => {
                             Lists {
                                 count: &count,
                                 renderer: &mut *renderer,
@@ -8466,6 +8509,7 @@ impl WorldRenderer {
         }
         for group in &mut characters {
             group.resend = false;
+            group.as_move = false;
         }
         built.characters = characters;
         raised.retain(|id, _| held_now.contains_key(id));
@@ -10441,6 +10485,23 @@ impl WorldRenderer {
     /// the lists given whole).
     pub fn instance_writes(&self) -> u64 {
         self.instance_lists.writes.load(Ordering::Relaxed)
+    }
+
+    /// How many instance lists were given as a move since the renderer was made: the same
+    /// instances, one of them in another ground cell, so the item is sorted and clustered
+    /// again while every other list keeps its bounds and no shadow cache is dropped (where
+    /// [`Self::instance_lists`] counts the lists given whole, each a change of the scene). A
+    /// count for tests and measurements.
+    pub fn instance_list_moves(&self) -> u64 {
+        self.instance_lists.moves.load(Ordering::Relaxed)
+    }
+
+    /// How many entries of the list of what a play moved (put back at the next frame) were
+    /// looked at since the renderer was made, to drop those of instances written in their
+    /// place: the list is gone through once a sync, however many instances were written. A
+    /// count of work for tests and measurements.
+    pub fn put_back_checks(&self) -> u64 {
+        self.instance_lists.checks.load(Ordering::Relaxed)
     }
 
     /// Where the time of the last live frame's pose went ([`PoseTimings`]). Zeros before any.
@@ -12522,6 +12583,11 @@ const FLASH_SPRITE_EMISSIVE_STRENGTH: f32 = 1_000_000.0;
 struct ListCounts {
     lists: AtomicU64,
     writes: AtomicU64,
+    /// Lists given as a move ([`WorldRenderer::instance_list_moves`]).
+    moves: AtomicU64,
+    /// Entries of the list of what to put back that were looked at for instances written in
+    /// place ([`WorldRenderer::put_back_checks`]).
+    checks: AtomicU64,
 }
 
 /// An item's instance list whole ([`vc::Renderer::set_instances`]), counted in `lists`: a
@@ -12557,13 +12623,21 @@ impl Lists<'_> {
     }
 
     /// The same for a skinned item's instances with their palettes
-    /// ([`vc::Renderer::set_skinned_instances`]).
+    /// ([`vc::Renderer::set_skinned_instances`]), or as a move
+    /// ([`vc::Renderer::move_skinned_instances`], [`Give::Move`]).
     fn set_skinned_instances(
         &mut self,
         item: vc::ItemId,
         instances: &[Mat4],
         palettes: &[&[Mat4]],
+        give: Give,
     ) -> Result<(), String> {
+        if give == Give::Move {
+            self.count.moves.fetch_add(1, Ordering::Relaxed);
+            return self
+                .renderer
+                .move_skinned_instances(item, instances, palettes);
+        }
         self.count.lists.fetch_add(1, Ordering::Relaxed);
         self.renderer
             .set_skinned_instances(item, instances, palettes)
@@ -15100,6 +15174,7 @@ impl Scene<'_> {
                         model: Some(self.built.models.len().saturating_sub(1)),
                         locomotion: vec![LocomotionState::default(); count],
                         resend: false,
+                        as_move: false,
                         last: Vec::new(),
                         on_skeleton,
                         posed: vec![None; count],
@@ -15147,6 +15222,7 @@ impl Scene<'_> {
                 model: None,
                 locomotion: Vec::new(),
                 resend: false,
+                as_move: false,
                 last: Vec::new(),
                 on_skeleton: false,
                 posed: Vec::new(),
@@ -15445,6 +15521,7 @@ impl Scene<'_> {
                     model: None,
                     locomotion: Vec::new(),
                     resend: false,
+                    as_move: false,
                     last: Vec::new(),
                     on_skeleton: false,
                     posed: Vec::new(),
@@ -16906,6 +16983,7 @@ mod tests {
             model: None,
             locomotion: Vec::new(),
             resend: false,
+            as_move: false,
             last: Vec::new(),
             on_skeleton: false,
             posed: Vec::new(),
