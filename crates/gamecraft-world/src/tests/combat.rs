@@ -1107,6 +1107,9 @@ fn skill_numbers_round_trip_and_the_defaults_are_not_written() {
         "alertness",
         "concealment_weight",
         "concealed_fire_range_m",
+        "wounded_below",
+        "close_fight_m",
+        "cover_tries",
         "wary_at",
         "alert_at",
         "wary_pace",
@@ -1297,6 +1300,18 @@ fn concealment_and_patrol_numbers_round_trip_and_refuse_what_is_out_of_range() {
             ..had.clone()
         },
         Behaviour {
+            wounded_below: 0.5,
+            ..had.clone()
+        },
+        Behaviour {
+            close_fight_m: 8.0,
+            ..had.clone()
+        },
+        Behaviour {
+            cover_tries: 0,
+            ..had.clone()
+        },
+        Behaviour {
             wary_at: Alertness::Safe,
             ..had.clone()
         },
@@ -1324,6 +1339,9 @@ fn concealment_and_patrol_numbers_round_trip_and_refuse_what_is_out_of_range() {
     let all = Behaviour {
         concealment_weight: 0.25,
         concealed_fire_range_m: 35.0,
+        wounded_below: 0.0,
+        close_fight_m: 12.5,
+        cover_tries: 4,
         wary_at: Alertness::Combat,
         alert_at: Alertness::Combat,
         wary_pace: 0.3,
@@ -1337,6 +1355,9 @@ fn concealment_and_patrol_numbers_round_trip_and_refuse_what_is_out_of_range() {
     for (key, value) in [
         ("concealment_weight", Some("0.25")),
         ("concealed_fire_range_m", Some("35.0")),
+        ("wounded_below", Some("0.0")),
+        ("close_fight_m", Some("12.5")),
+        ("cover_tries", Some("4")),
         ("wary_at", Some("\"combat\"")),
         ("alertness", None),
         ("wary_pace", Some("0.3")),
@@ -1396,6 +1417,9 @@ fn concealment_and_patrol_numbers_round_trip_and_refuse_what_is_out_of_range() {
     for (field, value, shown) in [
         ("behaviour.concealment_weight", 1.5, "1.5"),
         ("behaviour.concealed_fire_range_m", -1.0, "-1"),
+        ("behaviour.wounded_below", 1.25, "1.25"),
+        ("behaviour.close_fight_m", f64::INFINITY, "inf"),
+        ("behaviour.cover_tries", 11.0, "11"),
         ("behaviour.wary_pace", 0.1, "0.1"),
         ("behaviour.wary_pause_s", 3601.0, "3601"),
         ("behaviour.wary_s", f64::NAN, "NaN"),
@@ -1404,6 +1428,9 @@ fn concealment_and_patrol_numbers_round_trip_and_refuse_what_is_out_of_range() {
         match field {
             "behaviour.concealment_weight" => b.concealment_weight = value,
             "behaviour.concealed_fire_range_m" => b.concealed_fire_range_m = value,
+            "behaviour.wounded_below" => b.wounded_below = value,
+            "behaviour.close_fight_m" => b.close_fight_m = value,
+            "behaviour.cover_tries" => b.cover_tries = value as u8,
             "behaviour.wary_pace" => b.wary_pace = value,
             "behaviour.wary_pause_s" => b.wary_pause_s = value,
             "behaviour.wary_s" => b.wary_s = value,

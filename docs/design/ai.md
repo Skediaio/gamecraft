@@ -85,6 +85,9 @@ file only when it is not the default:
 | `alertness` | – | `safe`, `aware`, `combat` | `safe` | The alertness it is put in and never reports below |
 | `concealment_weight` | – | 0 to 1 | 0.5 | How much the leaves of the plants count against a wall in its choice of a cover (*Concealment*); 0: it never hides in vegetation |
 | `concealed_fire_range_m` | m | 0 to 10000 | 20 | From how close to an enemy it fires out of concealment, or once the enemy engages it |
+| `wounded_below` | – | 0 to 1 | 0.3 | The share of its health below which it stays down behind its cover (*It stays down*); 0: never, 1: from the first wound |
+| `close_fight_m` | m | 0 to 10000 | 20 | How close an enemy it sees from behind its cover is for it to stay and fight there (*Seen at its cover*) |
+| `cover_tries` | – | 0 to 10, whole | 2 | How many times in a row it leaves a cover where it is seen for a better one |
 | `wary_at` | – | `safe`, `aware`, `combat` | `aware` | The alertness from which a patrol is wary (*A patrol and its alertness*) |
 | `alert_at` | – | `wary_at` to `combat` | `combat` | The alertness from which a patrol leaves its route to search |
 | `wary_pace` | – | 0.25 to 1 | 0.5 | The pace of a wary patrol, a share of its walking speed |
@@ -474,7 +477,7 @@ behaviour that finds no cover for any of them in reach holds and fires where it 
 **It stays down** (2026-12-23) from a stress of 0.6: while the rounds keep coming, until they
 stop and its stress has fallen back below (at 0.1 a second: a few seconds after the last near
 miss). So does one whose launcher is empty, until the reload is done or for good when it has
-nothing to reload from, and one with less than 0.3 of its health (`ai::WOUNDED_BELOW`). One
+nothing to reload from, and one with less than 0.3 of its health (`wounded_below`, 2026-12-25). One
 that stays down keeps its cover for as long as it knows an enemy at all (`calm_s`), also when its
 search is over: it does not walk back to its post through the enemy's sight.
 
@@ -484,8 +487,8 @@ query casts for a place. It looks when it is down at the point (at once when it 
 from there, else every 30 ticks) and when its pause ends; on its way back nothing is cast. The
 cover's `protection` becomes the share of the threats that the look found not to see it. When
 one does see it, it goes to the best reachable cover that hides it from more of them, at most twice in a row
-(`ai::MAX_COVER_TRIES`, counted anew once a cover hid it); not when an enemy it sees is within
-20 m (`ai::CLOSE_FIGHT_M`), one that walked round the wall: it would have that one at its back.
+(`cover_tries`, counted anew once a cover hid it); not when an enemy it sees is within
+20 m (`close_fight_m`), one that walked round the wall: it would have that one at its back.
 Without a better cover, and always as a member
 of a team in contact, which keeps the cover its bound gave it, it fights the enemy it sees from
 where it is, as anyone without cover does, and never walks to and fro between two places that

@@ -4016,9 +4016,12 @@ impl Sim {
             let (dx, dz) = (to[0] - me.position[0], to[2] - me.position[2]);
             (dx * dx + dz * dz).sqrt()
         };
+        let wounded_below = me
+            .behaviour()
+            .map_or(gamecraft_world::DEFAULT_WOUNDED_BELOW, |b| b.wounded_below);
         let wounded = me
             .health()
-            .is_some_and(|h| h.max > 0.0 && h.current / h.max < ai::WOUNDED_BELOW);
+            .is_some_and(|h| h.max > 0.0 && h.current / h.max < wounded_below);
         let why = match c.phase {
             CoverPhase::Move { .. } => CoverWhy::ToCover,
             CoverPhase::Peek { .. } => {

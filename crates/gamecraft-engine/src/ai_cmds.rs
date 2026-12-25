@@ -23,7 +23,7 @@ use gamecraft_sim::cover::{
 use gamecraft_sim::drive::{DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS};
 use gamecraft_world::limits::{
     AIM_ERROR_MAX_MRAD, BEHAVIOUR_PACE_MIN, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
-    COVER_SEARCH_MAX_M,
+    COVER_SEARCH_MAX_M, COVER_TRIES_MAX,
 };
 use gamecraft_world::{
     Alertness, Behaviour, BehaviourMode, Component, Entity, EntityId, Relation, World,
@@ -54,7 +54,7 @@ pub(crate) const SPECS: &[Registration] = &[
 const DEFAULT_COVER_LIMIT: u64 = 20;
 
 /// The numbers `ai.set` takes: name, smallest, largest, unit (for the sentences).
-const NUMBERS: [(&str, f64, f64, &str); 15] = [
+const NUMBERS: [(&str, f64, f64, &str); 18] = [
     ("skill", 0.0, 1.0, ""),
     ("precision", 0.0, 1.0, ""),
     ("courage", 0.0, 1.0, ""),
@@ -77,6 +77,9 @@ const NUMBERS: [(&str, f64, f64, &str); 15] = [
         BEHAVIOUR_RANGE_MAX_M,
         " metres",
     ),
+    ("wounded_below", 0.0, 1.0, ""),
+    ("close_fight_m", 0.0, BEHAVIOUR_RANGE_MAX_M, " metres"),
+    ("cover_tries", 0.0, COVER_TRIES_MAX as f64, ""),
     ("wary_pace", BEHAVIOUR_PACE_MIN, 1.0, ""),
     ("wary_pause_s", 0.0, BEHAVIOUR_TIME_MAX_S, " seconds"),
     ("wary_s", 0.0, BEHAVIOUR_TIME_MAX_S, " seconds"),
@@ -128,6 +131,9 @@ fn set_spec() -> CommandSpec {
          the leaves of the plants count against a wall in its choice (0.5: a bush that hides \
          it all is worth half a wall; 0: it never hides in vegetation); a behaviour hidden in \
          vegetation fires only within `concealed_fire_range_m` or once the enemy engages it; \
+         behind its cover it stays down below `wounded_below` of its health, fights an enemy it \
+         sees within `close_fight_m` from where it is, and leaves a cover where it is seen for a \
+         better one `cover_tries` times in a row; \
          `calm_s` is how long what it knows of an enemy out of sight takes to fade; `state` \
          puts it in an alertness and keeps it at least that alert; `graph` is the state \
          machine it decides with (`behaviour`: the engine's own). A patrol with the numbers \
@@ -214,6 +220,25 @@ fn set_spec() -> CommandSpec {
             )
             .unit("m"),
             param(
+                "wounded_below",
+                T::Number,
+                "The share of its health below which it stays down behind its cover, 0 (never) \
+                 to 1 (from the first wound). Default 0.3.",
+            ),
+            param(
+                "close_fight_m",
+                T::Number,
+                "How close an enemy it sees from behind its cover is for it to stay and fight \
+                 there instead of leaving for a better cover, 0 to 10000. Default 20.",
+            )
+            .unit("m"),
+            param(
+                "cover_tries",
+                T::Number,
+                "How many times in a row it leaves a cover where an enemy sees it for a better \
+                 one before it fights from where it is, a whole number 0 to 10. Default 2.",
+            ),
+            param(
                 "wary_at",
                 T::String,
                 "The alertness from which a patrol is wary (it walks at `wary_pace`, pauses at \
@@ -287,7 +312,8 @@ fn set_spec() -> CommandSpec {
         ],
         "{set: [{id, name, behaviour: {graph, skill, precision, spot_time_s, aim_settle_s, \
          aim_error_mrad, aim_error_floor_mrad, reaction_s, courage, cover_search_m, \
-         concealment_weight, concealed_fire_range_m, calm_s, alertness, wary_at, alert_at, \
+         concealment_weight, concealed_fire_range_m, wounded_below, close_fight_m, \
+         cover_tries, calm_s, alertness, wary_at, alert_at, \
          wary_pace, wary_pause_s, wary_s, crouch_when_wary, held?}}]}",
         json!({"entity": "Scout", "skill": 0.8, "precision": 0.4, "spot_time_s": 2, "courage": 0.5,
                "held_after_s": 0.5, "held_tries": 1, "crouch_when_wary": true}),
@@ -309,6 +335,9 @@ fn numbers_json(b: &Behaviour) -> Value {
         "cover_search_m": b.cover_search_m,
         "concealment_weight": b.concealment_weight,
         "concealed_fire_range_m": b.concealed_fire_range_m,
+        "wounded_below": b.wounded_below,
+        "close_fight_m": b.close_fight_m,
+        "cover_tries": b.cover_tries,
         "calm_s": b.calm_s,
         "alertness": b.alertness.name(),
         "wary_at": b.wary_at.name(),
@@ -325,6 +354,17 @@ fn numbers_json(b: &Behaviour) -> Value {
         fields.insert("held".into(), json!(held));
     }
     v
+}
+
+/// Refuses a count with a fraction, naming it.
+fn whole(name: &str, v: f64, min: f64, max: f64) -> Result<(), CommandError> {
+    if v.fract() == 0.0 {
+        Ok(())
+    } else {
+        Err(bad(format!(
+            "`{name}` is {v}; it must be a whole number from {min} to {max}"
+        )))
+    }
 }
 
 /// The number `name` within its range, or an error that names it.
@@ -362,6 +402,10 @@ fn put(b: &mut Behaviour, name: &str, v: f64) {
         "cover_search_m" => b.cover_search_m = v,
         "concealment_weight" => b.concealment_weight = v,
         "concealed_fire_range_m" => b.concealed_fire_range_m = v,
+        "wounded_below" => b.wounded_below = v,
+        "close_fight_m" => b.close_fight_m = v,
+        // Whole and within its range: `whole` and `number` saw to it.
+        "cover_tries" => b.cover_tries = v as u8,
         "wary_pace" => b.wary_pace = v,
         "wary_pause_s" => b.wary_pause_s = v,
         "wary_s" => b.wary_s = v,
@@ -373,6 +417,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let mut given = Vec::new();
     for (name, min, max, unit) in NUMBERS {
         if let Some(v) = number(&p, name, min, max, unit)? {
+            if name == "cover_tries" {
+                whole(name, v, min, max)?;
+            }
             given.push((name, v));
         }
     }
@@ -410,11 +457,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             continue;
         };
         if name == "held_tries" {
-            if v.fract() != 0.0 {
-                return Err(bad(format!(
-                    "`held_tries` is {v}; it must be a whole number from {min} to {max}"
-                )));
-            }
+            whole(name, v, min, max)?;
             held.tries = v as u8;
         } else {
             held.after_s = v;

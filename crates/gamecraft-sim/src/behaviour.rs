@@ -62,10 +62,10 @@
 //! for as long as it takes to spot its enemy, to react and to fire ([`ai::peek_s`]: a peek
 //! was a fixed 2.5 s until 2026-12-06, too short to spot and react, so a soldier in cover
 //! never fired), and goes back to the point itself; from a stress of [`ai::SUPPRESSED_AT`],
-//! with an empty launcher or a wound ([`ai::WOUNDED_BELOW`]) it stays down. Down at the point
-//! it does not fire. Seen there it looks for a better cover, [`ai::MAX_COVER_TRIES`] times at
+//! with an empty launcher or a wound (below its `wounded_below`) it stays down. Down at the point
+//! it does not fire. Seen there it looks for a better cover, `cover_tries` times at
 //! most, and then fights from where it is, as it does when its enemy is in view within
-//! [`ai::CLOSE_FIGHT_M`]. It gives a cover up that it cannot reach in
+//! `close_fight_m`. It gives a cover up that it cannot reach in
 //! [`ai::COVER_MOVE_MAX_S`]. Hidden in vegetation (concealment, no cover) it does not step out to peek, holds its fire until the
 //! enemy is within `concealed_fire_range_m` or engages it, and is not drawn out by a shot it
 //! hears or by an enemy it still knows but cannot see; once what it knew of it has faded it
@@ -1163,12 +1163,16 @@ impl Mind<'_> {
     /// Whether it stays down behind its cover instead of stepping out: rounds pass close
     /// (`stress`), its launcher has nothing to fire, or it is wounded.
     fn stays_down(&self, stress: f64) -> bool {
-        stress >= ai::SUPPRESSED_AT || self.out_of_rounds || self.health_share() < ai::WOUNDED_BELOW
+        stress >= ai::SUPPRESSED_AT
+            || self.out_of_rounds
+            || self.health_share() < self.behaviour.wounded_below
     }
 
-    /// Whether the enemy it sees is within [`ai::CLOSE_FIGHT_M`].
+    /// Whether the enemy it sees is within its `close_fight_m`.
     fn close_by(&self, enemy: Option<&Entity>) -> bool {
-        enemy.is_some_and(|t| horizontal(self.me.position, t.position) <= ai::CLOSE_FIGHT_M)
+        enemy.is_some_and(|t| {
+            horizontal(self.me.position, t.position) <= self.behaviour.close_fight_m
+        })
     }
 
     /// Whether it goes on fighting `enemy` from its cover point when its pause is over: nothing
@@ -1259,7 +1263,7 @@ impl Mind<'_> {
     /// there, else every [`ai::COVER_EVAL_TICKS`]) and when the pause ends, so a man on his way
     /// back or out of everybody's view casts next to nothing. `c.at.protection`
     /// becomes what the look found. Seen there, with `moves` it goes to a better cover when one is in reach, at most
-    /// [`ai::MAX_COVER_TRIES`] in a row, and else it is in the open (`c.open`): it fights the
+    /// `cover_tries` in a row, and else it is in the open (`c.open`): it fights the
     /// enemy it sees (`fight`) from where it is. `c` comes back in its `Move` phase when it
     /// leaves for another cover.
     #[allow(clippy::too_many_arguments)]
@@ -1294,7 +1298,7 @@ impl Mind<'_> {
                 c.open = false;
                 ai.cover_tries = 0;
             } else {
-                if !c.open && moves && ai.cover_tries < ai::MAX_COVER_TRIES {
+                if !c.open && moves && ai.cover_tries < self.behaviour.cover_tries {
                     if !self.may_search(ai) {
                         // It fights from where it is until its turn comes.
                         return (

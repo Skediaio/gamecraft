@@ -1851,6 +1851,30 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
          the enemy fires or a round misses it close. Default 20.",
     ),
     field(
+        "wounded_below",
+        "number",
+        None,
+        "The share of its health below which it stays down behind the cover it reached instead \
+         of stepping out to fire, 0 (never) to 1 (from the first wound). With cover_search_m. \
+         Default 0.3. Written only when set.",
+    ),
+    field(
+        "close_fight_m",
+        "number",
+        Some("m"),
+        "How close an enemy it sees from behind its cover is for it to stay and fight there \
+         instead of leaving for a better cover, 0 to 10000. With cover_search_m. Default 20. \
+         Written only when set.",
+    ),
+    field(
+        "cover_tries",
+        "number",
+        None,
+        "How many times in a row it leaves a cover where an enemy sees it for a better one \
+         before it fights from where it is, a whole number 0 to 10; counted anew once a cover \
+         hid it. With cover_search_m. Default 2. Written only when set.",
+    ),
+    field(
         "wary_at",
         "\"safe\"|\"aware\"|\"combat\"",
         None,

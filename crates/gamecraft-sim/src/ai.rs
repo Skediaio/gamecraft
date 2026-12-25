@@ -50,7 +50,8 @@
 //!   it runs there (round the corners of the solid in the way), stays down [`HIDE_S`], steps
 //!   to its peek point and fires there for as long as it takes to spot its enemy, to react and
 //!   to fire ([`peek_s`]: at least [`PEEK_FIRE_S`]), and goes back down; from a stress of
-//!   [`SUPPRESSED_AT`], with an empty launcher or a wound ([`WOUNDED_BELOW`]) it stays down.
+//!   [`SUPPRESSED_AT`], with an empty launcher or a wound (below its
+//!   `wounded_below`) it stays down.
 
 use std::collections::BTreeMap;
 
@@ -121,14 +122,6 @@ pub const COVER_SIDESTEP_M: f64 = 3.0;
 /// Within this horizontal distance of its cover point it goes no further back, metres: the
 /// step back ends on the point itself, and sight says whether that hides it.
 pub const COVER_SETTLE_M: f64 = 0.05;
-/// Below this share of its health a behaviour is wounded and stays down behind its cover.
-pub const WOUNDED_BELOW: f64 = 0.3;
-/// How often in a row a behaviour that is seen at its cover goes to look for a better one; seen
-/// at the last of them too, it fights from there. Counted anew once a cover hid it.
-pub const MAX_COVER_TRIES: u8 = 2;
-/// An enemy it sees this near, metres, is fought from where it is: it does not leave the cover
-/// it reached for another one with that enemy at its back.
-pub const CLOSE_FIGHT_M: f64 = 20.0;
 /// Seconds it may take to reach a cover before it gives the cover up.
 pub const COVER_MOVE_MAX_S: f64 = 15.0;
 /// How much better another cover must score before it changes cover.
@@ -645,7 +638,7 @@ pub enum CoverWhy {
     Suppressed,
     /// Down: its launcher has no round to fire, a reload under way included.
     NoRounds,
-    /// Down: it has little health left ([`WOUNDED_BELOW`]).
+    /// Down: it has little health left (below its `wounded_below`).
     Wounded,
     /// Down: there is no place to step out to from this cover.
     NoPeek,
@@ -728,7 +721,7 @@ pub struct Ai {
     /// Ticks until it asks for cover again.
     pub cover_eval_in: u32,
     /// How many covers in a row it left because it was seen at rest there
-    /// ([`MAX_COVER_TRIES`]).
+    /// (at most its `cover_tries`).
     pub cover_tries: u8,
     /// The tick since which it waits for its turn to search for cover: the lines of
     /// [`COVER_RAYS_PER_TICK`] were spent when it asked. Those who wait go before those who ask
