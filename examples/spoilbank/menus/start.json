@@ -30,13 +30,6 @@
             },
             {
               "kind": "text",
-              "id": "rules3",
-              "text": {
-                "key": "sb.rules3"
-              }
-            },
-            {
-              "kind": "text",
               "id": "drive",
               "text": {
                 "key": "sb.drive"
