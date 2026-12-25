@@ -194,7 +194,7 @@ fn code(chars: &mut Chars<'_>, nesting: usize, out: &mut Vec<Literal>) {
 fn comment(chars: &mut Chars<'_>) {
     let mut depth = 0_usize;
     let mut before = '/';
-    while let Some(c) = chars.next() {
+    for c in chars.by_ref() {
         match (before, c) {
             ('/', '*') => {
                 depth += 1;
