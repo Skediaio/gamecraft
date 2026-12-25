@@ -4557,6 +4557,10 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
 /// `packed_volume_share` (`docs/design/soil.md`, *The share is the soil's own*): every soil
 /// of `soils` says the share it keeps. The other pins, the state hashes among them, are what
 /// they were: every soil keeps the engine's 0.8 unless a world says another.
+/// The tenth, `soil.settle`'s answer, was re-pinned 2026-12-24 for the ground under the soil
+/// kept apart from it when a ground is rebuilt in place (`World::rebuild_ground`): the heaps
+/// that settle there stood on firm ground that still held soil of a change before. The ground
+/// after it, the document and the state hashes are what they were.
 const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "b0a232df6e302635",
     "ca6a8b16c4f699df",
@@ -4567,7 +4571,7 @@ const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "6f27820e11ee90a8",
     "3902dcc78b220656",
     "bf516c58357766fa",
-    "f885dc6454841b94",
+    "e9574c108e483fd4",
     "4781d95430bf5e65",
     "4781d95430bf5e65",
     "b0a232df6e302635",
