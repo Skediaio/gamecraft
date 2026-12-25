@@ -85,6 +85,23 @@ large on the CPU side of an idle frame was not the picture:
   start of the command; with the soldiers 36 % comes after the last mark, 17 % is the
   answer of `sim.step` (every character, body and projectile as JSON at every step), 13 %
   the characters' movement and 10 % the start of the command.
+- **The question before the frame and the menu over its scene (2026-12-25).** Two more
+  of the same kind, found by stack samples of a play test. (1) The window asks before
+  every frame whether a scene is due (`GameView::load_step`, the renderer's `foretell`),
+  and the foretelling made the key of the world before each time: three walks over the
+  entities and a copy of all that is drawn. With a change list it now compares the inputs
+  world with world and the changed entities one by one, each as the key would have kept
+  it (`GeometryKey::same_but_for`; a unit test holds it to the key's own answer); the key
+  is made only when every entity must be looked at (an entity removed, another parent).
+  Walks in an idle frame with the question asked: 3, now 0. (2) While nothing plays the
+  window had no index for the ground under the characters' feet, so each ray looked at
+  every entity. It now reads the world the document's queries read and that world's index
+  (`Session::with_query_world`, public since), and takes the characters from those the
+  renderer drew. Counted over 30 frames of a menu with 300 boxes and 6 soldiers (360
+  rays): 108 360 entities looked at, now 30; 390 walks, now none. The ground found is the
+  same both ways (the window's test asks both). Where a door of the document stands open
+  the feet now meet its panel where the picture draws it. Open: the session's look for
+  the standing emitters still walks once a frame while nothing plays (`effects.rs`).
 
 ### 2026-12-24: A moved instance costs one instance
 

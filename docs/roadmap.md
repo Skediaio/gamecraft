@@ -1008,7 +1008,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    the cars nothing changed: idle 1502 and 1496 ticks per second, twenty walking 1399 and
    1423. No hash moved. Open: the answer of `sim.step` is now the largest part of every
    tick (0.44 ms of 0.67 idle: some thirty fields per character, each tick), and four
-   cars' wheels cost 0.4 ms.
+   cars' wheels cost 0.4 ms. Since 2026-12-25 also the
+   question before the frame (the foretelling looks at the entities that changed: 3
+   walks a frame, now none) and a menu over its scene (the rays under the feet go through
+   the index of the document's queries: 108 360 entities looked at in 30 frames, now 30).
 
    **A picture of a document shows a door where it stands** (done 2026-12-22,
    `decisions.md`): since the paragraph above the queries met a door that stands open where
