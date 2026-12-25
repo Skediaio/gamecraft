@@ -30,6 +30,7 @@
 use gamecraft::control::{Control, LatestFrame, Window};
 use gamecraft::game::Game;
 use gamecraft::input::Key;
+use gamecraft::loading::LoadStep;
 use gamecraft::rig::ViewMode;
 use gamecraft::view::GameView;
 use gamecraft_automation::{Pictures, RenderRequest, Rendered};
@@ -387,20 +388,28 @@ fn a_frame_in_which_nothing_changed_walks_no_entity() {
         let ticks = game.frame(DT);
         view.provide_assets(game.take_assets());
         view.ticked(ticks, 0.0);
+        // The window's frame asks first whether a scene is due (`GameView::load_step`).
+        let step = view.load_step(game, None, (0, 0));
         let mut encoder = device.create_command_encoder(&Default::default());
         let problems = view.draw(game, &surface, &mut encoder).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
         queue.submit([encoder.finish()]);
         view.frame_over(0.0, 0.0);
+        step
     };
-    // The first frames build the scene and settle the hand-over of assets.
+    // The world is loaded, then the first frames build the scene and settle the hand-over
+    // of assets.
+    let began = std::time::Instant::now();
+    while view.load_step(&game, None, (0, 0)) != LoadStep::Idle {
+        assert!(began.elapsed().as_secs() < 600, "loading does not end");
+    }
     for _ in 0..4 {
         frame(&mut game, &mut view);
     }
     let before = gamecraft_world::entity_walk_places();
     const FRAMES: u64 = 60;
     for _ in 0..FRAMES {
-        frame(&mut game, &mut view);
+        assert_eq!(frame(&mut game, &mut view), LoadStep::Idle);
     }
     let walked = gamecraft_world::entity_walk_places_since(&before);
     assert!(
