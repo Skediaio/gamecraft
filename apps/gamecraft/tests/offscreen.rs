@@ -418,6 +418,107 @@ fn a_frame_in_which_nothing_changed_walks_no_entity() {
     );
 }
 
+/// A menu over its scene, with nothing running, finds the ground under its characters' feet
+/// through the index of the document's queries: a ray looks at what stands near the foot,
+/// not at every entity of the world, and the world is not walked for those that have feet.
+/// Until 2026-12-25 the window had an index only while a world played.
+#[test]
+fn a_menu_over_its_scene_casts_the_rays_of_the_feet_through_the_index() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    const BOXES: u32 = 300;
+    const SOLDIERS: u32 = 6;
+    let mut world = example_world();
+    for i in 0..BOXES {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Box {i}"),
+                position: [40.0 + f64::from(i % 20) * 3.0, 0.0, f64::from(i / 20) * 3.0],
+                components: vec![Component::Shape(gamecraft_world::Shape {
+                    solid: true,
+                    ..gamecraft_world::Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    for i in 0..SOLDIERS {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Soldier {i}"),
+                position: [f64::from(i) * 2.0, 0.0, 12.0],
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Model(Model::of(BODY_ASSET)),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let mut game = Game::open(world, &gamecraft::game::Start::default()).unwrap();
+    assert!(game.at_start_menu(), "the start menu is shown");
+    assert!(!game.session().is_playing(), "nothing runs under it");
+    game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
+    view.provide_assets(game.take_assets());
+    let frame = |game: &mut Game, view: &mut GameView| {
+        let ticks = game.frame(DT);
+        view.provide_assets(game.take_assets());
+        view.ticked(ticks, 0.0);
+        let _ = view.load_step(game, None, (0, 0));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        view.draw(game, &surface, &mut encoder).unwrap();
+        queue.submit([encoder.finish()]);
+        view.frame_over(0.0, 0.0);
+    };
+    let began = std::time::Instant::now();
+    while view.load_step(&game, None, (0, 0)) != LoadStep::Idle {
+        assert!(began.elapsed().as_secs() < 600, "loading does not end");
+    }
+    for _ in 0..4 {
+        frame(&mut game, &mut view);
+    }
+    const FRAMES: u64 = 30;
+    let walks = gamecraft_world::entity_walk_places();
+    let (rays, looked_at) = gamecraft::game::foot_rays();
+    for _ in 0..FRAMES {
+        frame(&mut game, &mut view);
+    }
+    let (rays, looked_at) = {
+        let (r, l) = gamecraft::game::foot_rays();
+        (r - rays, l - looked_at)
+    };
+    let walked = gamecraft_world::entity_walk_places_since(&walks);
+    println!(
+        "{FRAMES} frames of a menu over {BOXES} boxes and {SOLDIERS} soldiers: {rays} rays \
+         under feet looked at {looked_at} entities; walks by place: {walked:#?}"
+    );
+    assert!(
+        rays >= FRAMES * u64::from(SOLDIERS),
+        "the feet of the soldiers are asked for: {rays} rays"
+    );
+    // A ray looks at the characters (found everywhere) and at what stands in the cells
+    // under the foot: far fewer than the boxes.
+    assert!(
+        looked_at <= rays * u64::from(SOLDIERS + 16),
+        "{rays} rays looked at {looked_at} entities: more than those near a foot"
+    );
+    let feet: Vec<_> = walked
+        .iter()
+        .filter(|(place, _)| place.contains("apps/gamecraft/src/game.rs"))
+        .collect();
+    assert!(feet.is_empty(), "the game walked the world: {feet:#?}");
+}
+
 #[test]
 fn frames_run_without_drawing_leave_the_next_frame_as_drawn_ones_would() {
     let Some((_one_at_a_time, device, queue)) = gpu() else {

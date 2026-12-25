@@ -8329,17 +8329,14 @@ fn the_window_finds_the_ground_under_a_foot() {
         z: f64,
     ) -> Option<GroundUnderFoot> {
         let layers = LayerTable::of(world);
-        ground_under(
-            world,
-            heights,
-            None,
-            &layers,
-            world.entity(stander).unwrap(),
-            &[[x as f32, y as f32, z as f32]],
-        )
-        .feet
-        .into_iter()
-        .next()?
+        let ankles = [[x as f32, y as f32, z as f32]];
+        let e = world.entity(stander).unwrap();
+        let by_walk = ground_under(world, heights, None, &layers, e, &ankles);
+        // Through the index, as the window asks (`Game::feet_ground`): the same ground.
+        let index = gamecraft_sim::SpatialIndex::build(world);
+        let by_index = ground_under(world, heights, Some(&index), &layers, e, &ankles);
+        assert_eq!(by_index, by_walk, "the foot at {x}, {y}, {z}");
+        by_walk.feet.into_iter().next()?
     }
 
     let slope = 20.0_f64.to_radians();
