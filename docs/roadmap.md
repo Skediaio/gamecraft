@@ -982,6 +982,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    sheet changed, not with every frame. Open: the hash itself, when asked (a journal that
    hashes every entry asks with every command); instances with children; the session's
    look for the characters told to walk.
+   **A frame in which nothing changed asks the world for nothing** (done 2026-12-25,
+   `decisions.md`): measured on the window's frame over the town and over the town with 60
+   armed soldiers. The stages of a frame are parts of it (they added up to 130 %). The
+   nodes out of the weapons' models are asked of the armed the simulation keeps, the ground
+   under the feet of its characters, the audio zones are built again when a zone changed,
+   the built-in HUD profile's text is read once, and the session's look for the characters
+   told to walk and for the standing emitters asks those it concerns. Counted: an idle
+   frame walked the entities 2.2 times and walks them never; a variable set on a running
+   world walked them twice and walks them never. Open: the world's own looks for what
+   refers to an entity that moves (1 walk) or goes (14), which want an index.
    **A tick with bodies that move does not walk the bodies** (done 2026-12-22,
    `decisions.md`): the town itself has no body that moves, and there a tick was cheap
    already; with four cars in it every tick went through the body of every house three

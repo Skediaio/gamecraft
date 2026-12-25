@@ -36,19 +36,55 @@ large on the CPU side of an idle frame was not the picture:
 - **The sync without a change** costs 0.5 to 0.8 ms on this base and walks nothing: it
   compares the vehicles, the light spots, the environment's and the scene's keys and the
   water, and moves the characters and the cables. Nothing to take out.
-- **Counts.** Walks over the entities in an idle frame: 2.2 before, 0.2 after. The stages
-  together: 130 % and 138 % of the frame before, 100 % after.
-- **Open.** (1) Two places still walk now and then while nothing changes: the audio zones
-  are built again every thirtieth frame (`Game::zones`), and a name is looked up by a walk
-  (`World::find`) about every sixth. (2) The HUD's frame is made again at every frame
-  (1.1 to 2.7 ms). (3) A world command on a running world walks the entities once for the
-  standing effects and once for the walks of characters. (4) The tick with nobody doing anything, split by the simulation's and the
-  session's marks (the window's `profile` feature), is only reported: in the bare town 40 %
-  of it comes after the last mark (what the window does with a step once `sim.step` has
-  answered), 20 % is the vehicles' stage and 18 % the start of the command; with the
-  soldiers 36 % comes after the last mark, 17 % is the answer of `sim.step` (every
-  character, body and projectile as JSON at every step), 13 % the characters' movement and
-  10 % the start of the command.
+- **The armed are a fresh walk's** (`Sim::armed`, `Sim::out_nodes_by_a_walk`): the kept
+  list and the walk it replaced can both be asked, and tests hold them equal after a model
+  given and taken, a weapon added, fired, switched, dropped, an item moved, entities
+  removed, a save loaded, a new start, an undo, a seat taken and left, and on every peer of
+  a session with rollbacks and a late joiner. The list follows the entity's own components
+  and nothing a tick writes, which is why the take-over is the one place that keeps it.
+- **The audio zones are built again when a zone changed** (`Zones::stand`): the window
+  looked again every thirtieth frame and built them by a walk each time. It now asks which
+  entities changed since they were built (`World::changes_since`) and builds only when
+  one of them is a zone or was one, or the environment outside them changed.
+- **The built-in HUD profile's text is read once** (`gamecraft_project::hud::builtin`): a
+  frame asked for it three times, once for the actions its prompts name and twice for what
+  the HUD shows, and each time its JSON text was parsed again. Counted
+  (`hud::profiles_parsed`): 30 texts read in ten frames, now none. `Game::hud_frame`, the two
+  builds by turns in one job, six rounds each, medians: 3.5 ms and 0.14 ms a call on the
+  town, 3.6 ms and 0.17 ms with the soldiers. What is left is the evaluation itself, made
+  at every frame: it is small now, and keeping it would need a check of everything it
+  shows, the clock's among it.
+- **A World command walks for the session nothing** (`walk::sync_the_walks`,
+  `effects::Standing`): after every World command on a running world the session walked
+  the world for the characters told to walk the mesh, and the tick after it walked it for
+  the standing emitters. The first are asked of the characters with a behaviour, which the
+  simulation names; the second of a list of the entities with an `effect`, kept level from
+  the entities that changed.
+- **Counts.** Walks over the entities in an idle frame: 2.2 before, none after (sixty
+  frames, `offscreen.rs`); on the bench's project 0.2 a frame are left, the name lookup's
+  below. The stages together: 130 % and 138 % of the frame before, 100 %
+  after. A World command and the tick after it: `var.set` and `entity.add` 2 walks before,
+  none after; `entity.set` 3 and 1; `entity.remove` 16 and 14.
+- **The whole frame, the two builds by turns in one job** (a file passes the turn, six
+  rounds of sixty idle frames each, a software driver on a shared machine whose load fell
+  from 77 to 29 meanwhile): the town 45.0 ms before and 18.0 ms after by the medians, the
+  later build the faster in six pairs of six; with the soldiers 98 ms and 91 ms, the faster
+  in four of six. The rounds of one build differ by a factor of three, so the direction
+  is shown and no more; the counts are the proof.
+- **Open.** (1) *The world looks for what refers to an entity by walking*: a move asks once
+  for what hangs below it (`World::descendants`), a removal asks for that and for what is
+  keyed, jointed, seated, felled or otherwise referring to it, 14 walks
+  (`tick_walks.rs` pins both counts). It wants an index of the references kept with the
+  entities, as the inventory's is (`placement.rs`): a card of its own. (2) *A name is
+  looked up by a walk* (`World::find`): on the bench's project a script's expression
+  names an entity by its name every sixth tick (`expr.rs`, an entity given as a text), a
+  walk each time; the lookup now tells who asked. It wants the same index, by name. (3) The tick with nobody doing anything,
+  split by the simulation's and the session's marks (the window's `profile` feature), is
+  only reported: in the bare town 40 % of it comes after the last mark (what the window
+  does with a step once `sim.step` has answered), 20 % is the vehicles' stage and 18 % the
+  start of the command; with the soldiers 36 % comes after the last mark, 17 % is the
+  answer of `sim.step` (every character, body and projectile as JSON at every step), 13 %
+  the characters' movement and 10 % the start of the command.
 
 ### 2026-12-24: A moved instance costs one instance
 
