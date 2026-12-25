@@ -20,7 +20,7 @@
 //! functions also say where the ray leaves it ([`Cut`]), and [`strike_in`] says what the
 //! surface it met is made of ([`Strike`]).
 
-use crate::index::{Reach, SpatialIndex};
+use crate::index::{Reach, SpatialIndex, Standing};
 use gamecraft_math::Orientation;
 use gamecraft_world::{
     Entity, EntityId, HeightField, ModelPart, Road, Shape, ShapeKind, TriMesh, World,
@@ -1013,6 +1013,9 @@ pub type PlantCylinder = (f64, f64);
 struct Rules<'a> {
     skip: &'a dyn Fn(EntityId) -> bool,
     plants: &'a dyn Fn(&Entity) -> Option<PlantCylinder>,
+    /// The index as it is asked in this moment, where many rays are cast in it; it changes
+    /// what is looked at and never what is met.
+    standing: Option<Standing<'a>>,
 }
 
 /// No plant is hit: what the simulation's own rays pass.
@@ -1251,6 +1254,7 @@ pub fn cast(
         &Rules {
             skip: &skip,
             plants: &no_plants,
+            standing: None,
         },
     );
     found.map(Strike::into_found)
@@ -1291,6 +1295,7 @@ pub fn cast_counted(
         &Rules {
             skip: &skip,
             plants: &no_plants,
+            standing: None,
         },
     );
     (found.map(Strike::into_found), tested)
@@ -1338,6 +1343,7 @@ pub fn strike_in_with_plants<'w>(
         &Rules {
             skip: &skip,
             plants,
+            standing: None,
         },
     )
     .0
@@ -1354,7 +1360,11 @@ fn cast_among_indexed<'w>(
     max_m: f64,
     rules: &Rules<'_>,
 ) -> (Option<Strike<'w>>, usize) {
-    match index.and_then(|i| i.ray_candidates(origin, dir, max_m)) {
+    let candidates = match &rules.standing {
+        Some(standing) => standing.ray_candidates(origin, dir, max_m),
+        None => index.and_then(|i| i.ray_candidates(origin, dir, max_m)),
+    };
+    match candidates {
         Some(ids) => cast_among(
             world,
             heights,
@@ -1389,6 +1399,7 @@ pub fn cast_counted_with_plants(
         &Rules {
             skip: &nobody,
             plants,
+            standing: None,
         },
     );
     (found.map(Strike::into_found), tested)
@@ -1555,6 +1566,31 @@ fn stands_in(
     stands
 }
 
+/// [`line_of_sight_in`] among many lines of one moment: the same answer, without a look at
+/// every character ([`Standing`]).
+pub(crate) fn line_of_sight_standing(
+    world: &World,
+    heights: Option<&HeightField>,
+    standing: Option<Standing<'_>>,
+    from: [f64; 3],
+    to: [f64; 3],
+    skip: impl Fn(EntityId) -> bool,
+) -> Option<Sight> {
+    line_of_sight_in_rule(
+        world,
+        heights,
+        standing.map(|s| s.index),
+        from,
+        to,
+        &Rules {
+            skip: &skip,
+            plants: &no_plants,
+            standing,
+        },
+    )
+    .0
+}
+
 /// [`line_of_sight_in`], and how many entities were looked at in all.
 pub fn line_of_sight_counted(
     world: &World,
@@ -1573,6 +1609,7 @@ pub fn line_of_sight_counted(
         &Rules {
             skip: &skip,
             plants: &no_plants,
+            standing: None,
         },
     )
 }
@@ -1596,6 +1633,7 @@ pub fn line_of_sight_counted_with_plants(
         &Rules {
             skip: &nobody,
             plants,
+            standing: None,
         },
     )
 }

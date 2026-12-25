@@ -472,6 +472,15 @@ fn height_span(world: &World, e: &Entity) -> Option<(f64, f64)> {
     (bottom <= top).then_some((bottom, top))
 }
 
+/// The index as it is asked in one moment, in which nothing moves: with the boxes of what it
+/// finds everywhere ([`SpatialIndex::standing_everywhere`]), so that a ray does not look at
+/// every character.
+#[derive(Clone, Copy)]
+pub(crate) struct Standing<'a> {
+    pub(crate) index: &'a SpatialIndex,
+    pub(crate) everywhere: &'a [(EntityId, Reach)],
+}
+
 /// One indexed entity.
 #[derive(Clone, Debug)]
 struct Member {
@@ -750,6 +759,17 @@ impl SpatialIndex {
         dir: [f64; 3],
         max_m: f64,
     ) -> Option<Vec<EntityId>> {
+        self.candidates_with(self.everywhere(), origin, dir, max_m)
+    }
+
+    /// [`SpatialIndex::ray_candidates`] with `everywhere` for what is found everywhere.
+    fn candidates_with(
+        &self,
+        everywhere: impl Iterator<Item = EntityId>,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_m: f64,
+    ) -> Option<Vec<EntityId>> {
         let mut out = Vec::new();
         self.walk(origin, dir, max_m, |slots| {
             out.extend(
@@ -759,7 +779,7 @@ impl SpatialIndex {
             );
             true
         })?;
-        out.extend(self.everywhere());
+        out.extend(everywhere);
         out.sort_unstable();
         out.dedup();
         Some(out)
@@ -932,6 +952,24 @@ impl SpatialIndex {
     }
 }
 
+impl Standing<'_> {
+    /// [`SpatialIndex::ray_candidates`], and of those found everywhere only the ones whose box
+    /// the ray passes through.
+    pub(crate) fn ray_candidates(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_m: f64,
+    ) -> Option<Vec<EntityId>> {
+        let near = self
+            .everywhere
+            .iter()
+            .filter(|(_, reach)| reach.met_by(origin, dir, max_m))
+            .map(|(id, _)| *id);
+        self.index.candidates_with(near, origin, dir, max_m)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1023,6 +1061,76 @@ mod tests {
         }
         assert!(hits > 500, "{hits} hits");
         assert!(looked * 20 < walked, "{looked} looked at, {walked} walked");
+    }
+
+    /// Among men who walked since the index was built, a line asked with the boxes of its
+    /// moment names what a walk over every entity names, and looks at few of them.
+    #[test]
+    fn a_line_among_walking_men_names_what_a_walk_names() {
+        let mut rng = gamecraft_math::Rng::new(11);
+        let mut place = || [rng.range(-60.0, 60.0), 0.0, rng.range(-60.0, 60.0)];
+        let mut world = World::new("men", 1);
+        for i in 0..120 {
+            let man = i % 2 == 0;
+            let mut components = vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: if man {
+                    [0.5, 1.8, 0.3]
+                } else {
+                    [3.0, 2.0, 0.4]
+                },
+                ..Shape::default()
+            })];
+            if man {
+                components.push(Component::Character(gamecraft_world::Character::default()));
+            }
+            world
+                .add_entity(EntityDraft {
+                    position: place(),
+                    components,
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let index = SpatialIndex::build(&world);
+        let men: Vec<EntityId> = index.everywhere().collect();
+        assert_eq!(men.len(), 60);
+        let (mut by_a_man, mut looked, mut without) = (0, 0, 0);
+        for _ in 0..20 {
+            for id in &men {
+                world.entity_mut(*id).unwrap().position = place();
+            }
+            let everywhere = &index.standing_everywhere(&world);
+            let standing = Standing {
+                index: &index,
+                everywhere,
+            };
+            for _ in 0..200 {
+                let (mut from, mut to) = (place(), place());
+                (from[1], to[1]) = (1.6, 1.2);
+                let me = men[0];
+                let skip = |id| id == me;
+                let all = crate::ray::line_of_sight(&world, None, from, to, skip);
+                let quick = crate::ray::line_of_sight_standing(
+                    &world,
+                    None,
+                    Some(standing),
+                    from,
+                    to,
+                    skip,
+                );
+                assert_eq!(quick, all, "{from:?} to {to:?}");
+                let hit = all.and_then(|s| s.blocked_by).and_then(|f| f.entity);
+                by_a_man += usize::from(hit.is_some_and(|id| men.contains(&id)));
+                let dir = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+                let max_m = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let dir = dir.map(|v| v / max_m);
+                looked += standing.ray_candidates(from, dir, max_m).unwrap().len();
+                without += index.ray_candidates(from, dir, max_m).unwrap().len();
+            }
+        }
+        assert!(by_a_man > 100, "{by_a_man} lines stop at a man");
+        assert!(looked * 10 < without, "{looked} of {without}");
     }
 
     fn close(a: f64, b: f64) -> bool {

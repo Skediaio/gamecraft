@@ -1187,11 +1187,12 @@ impl Mind<'_> {
     /// weighs a place ([`cover::sees_body`]); the rays are counted with the query's.
     fn seen_by(&self, threats: &[Threat]) -> usize {
         let body = [self.eye(), chest(self.me, self.posture(self.me.id))];
+        let standing = self.moment.standing(self.world, self.index);
         threats
             .iter()
             .filter(|t| {
                 let (seen, work) =
-                    cover::sees_body(self.world, self.heights, self.index, self.me.id, t, body);
+                    cover::sees_body(self.world, self.heights, standing, self.me.id, t, body);
                 self.work.set(self.work.get().plus(work));
                 seen
             })
@@ -1676,7 +1677,7 @@ impl Mind<'_> {
         let found = cover::evaluate(
             self.world,
             self.heights,
-            Some(self.index),
+            Some(self.moment.standing(self.world, self.index)),
             self.solids,
             self.plants,
             &ask,
