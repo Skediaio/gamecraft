@@ -403,6 +403,16 @@ impl Reach {
         }
     }
 
+    /// Whether the upright box from the corner `lo` to the corner `hi` may meet it.
+    fn meets(&self, lo: [f64; 3], hi: [f64; 3]) -> bool {
+        let Reach::Within(low, high) = self else {
+            return true;
+        };
+        // Apart on one axis; a corner that is no number is apart from nothing.
+        !(lo.iter().zip(high).any(|(lo, high)| lo > high)
+            || hi.iter().zip(low).any(|(hi, low)| hi < low))
+    }
+
     /// Whether the segment from `origin` along `dir` up to `max_m` may meet it.
     pub(crate) fn met_by(&self, origin: [f64; 3], dir: [f64; 3], max_m: f64) -> bool {
         let Reach::Within(lo, hi) = self else {
@@ -470,6 +480,15 @@ fn height_span(world: &World, e: &Entity) -> Option<(f64, f64)> {
         }
     });
     (bottom <= top).then_some((bottom, top))
+}
+
+/// The index as it is asked in one moment, in which nothing moves: with the boxes of what it
+/// finds everywhere ([`SpatialIndex::standing_everywhere`]), so that a ray does not look at
+/// every character.
+#[derive(Clone, Copy)]
+pub(crate) struct Standing<'a> {
+    pub(crate) index: &'a SpatialIndex,
+    pub(crate) everywhere: &'a [(EntityId, Reach)],
 }
 
 /// One indexed entity.
@@ -722,21 +741,38 @@ impl SpatialIndex {
     /// looked at to find them. `None` when the box touches more cells than there are
     /// members to look at, four times over.
     fn members_in_box(&self, lo: [f64; 2], hi: [f64; 2]) -> Option<(Vec<EntityId>, usize)> {
+        let mut out = Vec::new();
+        let mut looked = 0usize;
+        self.walk_box(lo, hi, |list| {
+            looked = looked.saturating_add(list.len());
+            out.extend(list.iter().map(|&s| self.entity_of(s)));
+            true
+        })?;
+        Some((out, looked))
+    }
+
+    /// The slots of each cell the box `(lo, hi)` touches, to `visit`, which says whether to go
+    /// on. `None` when the box touches more cells than walking them is worth.
+    fn walk_box(
+        &self,
+        lo: [f64; 2],
+        hi: [f64; 2],
+        mut visit: impl FnMut(&[u32]) -> bool,
+    ) -> Option<()> {
         let (from, to) = cells_of((lo, hi))?;
         if cell_count(from, to) > self.len().saturating_mul(4).max(64) {
             return None;
         }
-        let mut out = Vec::new();
-        let mut looked = 0usize;
         for cx in from[0]..=to[0] {
             for cz in from[1]..=to[1] {
-                if let Some(list) = self.cells.get(&[cx, cz]) {
-                    looked = looked.saturating_add(list.len());
-                    out.extend(list.iter().map(|&s| self.entity_of(s)));
+                if let Some(slots) = self.cells.get(&[cx, cz])
+                    && !visit(slots)
+                {
+                    return Some(());
                 }
             }
         }
-        Some((out, looked))
+        Some(())
     }
 
     /// The entity of a member.
@@ -757,6 +793,17 @@ impl SpatialIndex {
         dir: [f64; 3],
         max_m: f64,
     ) -> Option<Vec<EntityId>> {
+        self.candidates_with(self.everywhere(), origin, dir, max_m)
+    }
+
+    /// [`SpatialIndex::ray_candidates`] with `everywhere` for what is found everywhere.
+    fn candidates_with(
+        &self,
+        everywhere: impl Iterator<Item = EntityId>,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_m: f64,
+    ) -> Option<Vec<EntityId>> {
         let mut out = Vec::new();
         self.walk(origin, dir, max_m, |slots| {
             out.extend(
@@ -766,7 +813,7 @@ impl SpatialIndex {
             );
             true
         })?;
-        out.extend(self.everywhere());
+        out.extend(everywhere);
         out.sort_unstable();
         out.dedup();
         Some(out)
@@ -939,17 +986,60 @@ impl SpatialIndex {
     }
 }
 
+impl Standing<'_> {
+    /// Whether `test` says yes to a member that may meet the upright box from the corner `lo` to
+    /// the corner `hi`: asked only of those whose box it meets ([`Reach`]), in no order, until
+    /// the first yes; one in two cells may be asked twice.
+    pub(crate) fn any_in(
+        &self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        mut test: impl FnMut(EntityId) -> bool,
+    ) -> bool {
+        let mut asked = |id: EntityId, reach: &Reach| reach.meets(lo, hi) && test(id);
+        let mut found = false;
+        let walked = self
+            .index
+            .walk_box([lo[0], lo[2]], [hi[0], hi[2]], |slots| {
+                found = self.index.members_of(slots).any(|m| asked(m.id, &m.reach));
+                !found
+            });
+        // More cells than members: every member.
+        found
+            || (walked.is_none()
+                && self
+                    .index
+                    .members
+                    .iter()
+                    .flatten()
+                    .any(|m| asked(m.id, &m.reach)))
+            || self.everywhere.iter().any(|(id, reach)| asked(*id, reach))
+    }
+
+    /// [`SpatialIndex::ray_candidates`], and of those found everywhere only the ones whose box
+    /// the ray passes through.
+    pub(crate) fn ray_candidates(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_m: f64,
+    ) -> Option<Vec<EntityId>> {
+        let near = self
+            .everywhere
+            .iter()
+            .filter(|(_, reach)| reach.met_by(origin, dir, max_m))
+            .map(|(id, _)| *id);
+        self.index.candidates_with(near, origin, dir, max_m)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gamecraft_world::{Component, EntityDraft, Plant, Scale, Shape, ShapeKind};
 
-    /// A box that a ray misses only leaves out what the ray misses: every hit through the index
-    /// is the one a walk over every entity finds, among solids of every kind, turned, tipped,
-    /// scaled and raised, near and far, level, steep and straight up and down.
-    #[test]
-    fn a_ray_through_the_boxes_hits_what_a_walk_hits() {
-        let mut rng = gamecraft_math::Rng::new(7);
+    /// 300 solids of every kind over 180 m: turned, tipped, scaled and raised.
+    fn strewn(rng: &mut gamecraft_math::Rng) -> World {
         let mut world = World::new("boxes", 1);
         for i in 0..300 {
             let (wide, tall) = (rng.range(0.2, 8.0), rng.range(0.2, 9.0));
@@ -972,12 +1062,23 @@ mod tests {
                     components: vec![Component::Shape(Shape {
                         kind,
                         size,
+                        solid: true,
                         ..Shape::default()
                     })],
                     ..EntityDraft::default()
                 })
                 .unwrap();
         }
+        world
+    }
+
+    /// A box that a ray misses only leaves out what the ray misses: every hit through the index
+    /// is the one a walk over every entity finds, among solids of every kind, turned, tipped,
+    /// scaled and raised, near and far, level, steep and straight up and down.
+    #[test]
+    fn a_ray_through_the_boxes_hits_what_a_walk_hits() {
+        let mut rng = gamecraft_math::Rng::new(7);
+        let world = strewn(&mut rng);
         let index = SpatialIndex::build(&world);
         let (mut hits, mut looked, mut walked) = (0, 0, 0);
         for i in 0..3000 {
@@ -1012,7 +1113,7 @@ mod tests {
                 Some(EntityId(9)),
             ] {
                 let between = crate::ray::Between {
-                    skip: [EntityId(u64::MAX); 2],
+                    skip: &|_| false,
                     everywhere: &index.standing_everywhere(&world),
                     last,
                 };
@@ -1030,6 +1131,76 @@ mod tests {
         }
         assert!(hits > 500, "{hits} hits");
         assert!(looked * 20 < walked, "{looked} looked at, {walked} walked");
+    }
+
+    /// Among men who walked since the index was built, a line asked with the boxes of its
+    /// moment names what a walk over every entity names, and looks at few of them.
+    #[test]
+    fn a_line_among_walking_men_names_what_a_walk_names() {
+        let mut rng = gamecraft_math::Rng::new(11);
+        let mut place = || [rng.range(-60.0, 60.0), 0.0, rng.range(-60.0, 60.0)];
+        let mut world = World::new("men", 1);
+        for i in 0..120 {
+            let man = i % 2 == 0;
+            let mut components = vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: if man {
+                    [0.5, 1.8, 0.3]
+                } else {
+                    [3.0, 2.0, 0.4]
+                },
+                ..Shape::default()
+            })];
+            if man {
+                components.push(Component::Character(gamecraft_world::Character::default()));
+            }
+            world
+                .add_entity(EntityDraft {
+                    position: place(),
+                    components,
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let index = SpatialIndex::build(&world);
+        let men: Vec<EntityId> = index.everywhere().collect();
+        assert_eq!(men.len(), 60);
+        let (mut by_a_man, mut looked, mut without) = (0, 0, 0);
+        for _ in 0..20 {
+            for id in &men {
+                world.entity_mut(*id).unwrap().position = place();
+            }
+            let everywhere = &index.standing_everywhere(&world);
+            let standing = Standing {
+                index: &index,
+                everywhere,
+            };
+            for _ in 0..200 {
+                let (mut from, mut to) = (place(), place());
+                (from[1], to[1]) = (1.6, 1.2);
+                let me = men[0];
+                let skip = |id| id == me;
+                let all = crate::ray::line_of_sight(&world, None, from, to, skip);
+                let quick = crate::ray::line_of_sight_standing(
+                    &world,
+                    None,
+                    Some(standing),
+                    from,
+                    to,
+                    skip,
+                );
+                assert_eq!(quick, all, "{from:?} to {to:?}");
+                let hit = all.and_then(|s| s.blocked_by).and_then(|f| f.entity);
+                by_a_man += usize::from(hit.is_some_and(|id| men.contains(&id)));
+                let dir = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+                let max_m = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let dir = dir.map(|v| v / max_m);
+                looked += standing.ray_candidates(from, dir, max_m).unwrap().len();
+                without += index.ray_candidates(from, dir, max_m).unwrap().len();
+            }
+        }
+        assert!(by_a_man > 100, "{by_a_man} lines stop at a man");
+        assert!(looked * 10 < without, "{looked} of {without}");
     }
 
     fn close(a: f64, b: f64) -> bool {
@@ -1245,5 +1416,50 @@ mod tests {
             c.is_empty(),
             "nothing stands at z = 0 on that column: {c:?}"
         );
+    }
+
+    /// Whether a character may stand somewhere is what every solid of the world says, and it is
+    /// asked of the few whose box it stands in, on the ground, on them, in them and under them.
+    #[test]
+    fn a_place_is_free_through_the_boxes_where_a_walk_finds_it_free() {
+        let mut rng = gamecraft_math::Rng::new(11);
+        let world = strewn(&mut rng);
+        let mut solids = crate::solid::Solids::default();
+        for e in world.entities() {
+            solids.add(&world, e);
+        }
+        let index = SpatialIndex::build(&world);
+        let everywhere = index.standing_everywhere(&world);
+        let standing = Standing {
+            index: &index,
+            everywhere: &everywhere,
+        };
+        let (mut taken, mut asked) = (0, 0);
+        for i in 0..6000 {
+            let [x, y, z] = [
+                rng.range(-95.0, 95.0),
+                rng.range(-4.0, 10.0),
+                rng.range(-95.0, 95.0),
+            ];
+            let (radius, tall) = (0.3, rng.range(0.4, 1.9));
+            let meets = |id: EntityId| {
+                solids
+                    .of_owner(id)
+                    .any(|s| s.push([x, z], radius, y, tall).is_some())
+            };
+            let walked = world.entities().any(|e| meets(e.id));
+            let through = standing.any_in(
+                [x - radius, y, z - radius],
+                [x + radius, y + tall, z + radius],
+                |id| {
+                    asked += 1;
+                    meets(id)
+                },
+            );
+            assert_eq!(through, walked, "place {i}: {x} {y} {z}, {tall} tall");
+            taken += usize::from(walked);
+        }
+        assert!(taken > 300, "{taken} places taken");
+        assert!(asked < 6000 * 6, "{asked} asked");
     }
 }

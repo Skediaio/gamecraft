@@ -502,20 +502,6 @@ impl Solids {
         self.fixed.solids.get(from..to).into_iter().flatten()
     }
 
-    /// Those of [`Solids::with_owners`] whose footprint can come within `reach` metres of `p`
-    /// (x, z), in the same order: through `index`, without a walk over every solid.
-    pub(crate) fn around_point<'a>(
-        &'a self,
-        index: &SpatialIndex,
-        p: [f64; 2],
-        reach: f64,
-    ) -> impl Iterator<Item = (EntityId, &'a Solid)> {
-        index
-            .near(p, reach)
-            .into_iter()
-            .flat_map(|id| self.of_owner(id).map(move |solid| (id, solid)))
-    }
-
     /// Those of [`Solids::with_owners`] whose ring of places `clearance` metres outside them
     /// ([`Solid::around`]) can come within `reach` metres of `p` (x, z), in the same order:
     /// through `index`, without a walk over every solid. A box's ring hugs it; the ring of any

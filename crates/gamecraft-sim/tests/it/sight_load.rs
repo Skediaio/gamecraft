@@ -128,6 +128,27 @@ fn where_a_quiet_tick_goes() {
 /// How often each fight of [`what_a_tick_costs_on_a_busy_machine`] is run.
 const ROUNDS: usize = 7;
 
+/// A tick at the shortest time it took in any run: that time, what its searches for cover did,
+/// and where the time went.
+#[derive(Clone)]
+struct Tick {
+    ms: f64,
+    lines: u64,
+    places: u64,
+    parts: BTreeMap<&'static str, f64>,
+}
+
+impl Default for Tick {
+    fn default() -> Self {
+        Tick {
+            ms: f64::INFINITY,
+            lines: 0,
+            places: 0,
+            parts: BTreeMap::new(),
+        }
+    }
+}
+
 /// The ticks of the first 10 s under fire, each at the shortest time of [`ROUNDS`] runs. A
 /// fight is the same in every run, so what a tick took longer was the machine's other work.
 #[test]
@@ -144,8 +165,9 @@ fn what_a_tick_costs_on_a_busy_machine() {
             if scene.ends_with("shape") {
                 embodied(&mut w);
             }
-            // Of each tick: the shortest time, and whether somebody searched for cover.
-            let mut ticks = vec![(f64::INFINITY, false); 10 * 60];
+            let mut ticks = vec![Tick::default(); 10 * 60];
+            #[cfg(feature = "profile")]
+            let stages = crate::cover_load::stages::start();
             for _ in 0..ROUNDS {
                 let mut sim = Sim::new(w.clone()).unwrap();
                 for tick in &mut ticks {
@@ -154,20 +176,62 @@ fn what_a_tick_costs_on_a_busy_machine() {
                     let ms = from.elapsed().as_secs_f64() * 1000.0;
                     sim.take_events();
                     sim.take_fired();
-                    *tick = (tick.0.min(ms), sim.tick_work().cover_weighs > 0);
+                    #[cfg(feature = "profile")]
+                    let parts = crate::cover_load::stages::take(&stages);
+                    #[cfg(not(feature = "profile"))]
+                    let parts = BTreeMap::new();
+                    if ms < tick.ms {
+                        let work = sim.tick_work();
+                        *tick = Tick {
+                            ms,
+                            lines: work.cover_rays,
+                            places: work.cover_weighs,
+                            parts,
+                        };
+                    }
                 }
             }
-            let of = |some: &dyn Fn(bool) -> bool| {
-                let ms: Vec<f64> = ticks.iter().filter(|t| some(t.1)).map(|t| t.0).collect();
-                let late = ms.iter().filter(|ms| **ms > 16.0).count();
-                let (middle, worst) = middle_and_worst(ms.clone());
-                format!(
-                    "{} ticks, median {middle:.2} ms, worst {worst:.2}, {late} over 16 ms",
-                    ms.len()
-                )
-            };
-            println!("TICK {scene}, {men} men, quiet: {}", of(&|busy| !busy));
-            println!("TICK {scene}, {men} men, searching: {}", of(&|busy| busy));
+            #[cfg(feature = "profile")]
+            gamecraft_sim::profile::set_hook(None);
+            for (what, of) in [
+                ("quiet", (|t| t.places == 0) as fn(&Tick) -> bool),
+                ("searching", |t| t.places > 0),
+                ("over 16 ms", |t| t.ms > 16.0),
+            ] {
+                let some: Vec<&Tick> = ticks.iter().filter(|t| of(t)).collect();
+                if some.is_empty() {
+                    continue;
+                }
+                let late = some.iter().filter(|t| t.ms > 16.0).count();
+                let of = |value: fn(&Tick) -> f64| {
+                    middle_and_worst(some.iter().map(|t| value(t)).collect())
+                };
+                let (ms, lines, places) = (
+                    of(|t| t.ms),
+                    of(|t| t.lines as f64),
+                    of(|t| t.places as f64),
+                );
+                println!(
+                    "TICK {scene}, {men} men, {what}: {} ticks, median {:.2} ms, worst {:.2}, \
+                     {late} over 16 ms; lines for cover {} (most {}), places {} (most {})",
+                    some.len(),
+                    ms.0,
+                    ms.1,
+                    lines.0,
+                    lines.1,
+                    places.0,
+                    places.1
+                );
+                let mut parts: BTreeMap<&'static str, f64> = BTreeMap::new();
+                for (stage, ms) in some.iter().flat_map(|t| &t.parts) {
+                    *parts.entry(stage).or_default() += ms / some.len() as f64;
+                }
+                let mut parts: Vec<_> = parts.into_iter().collect();
+                parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+                for (stage, ms) in parts.iter().take(6) {
+                    println!("PART   {what}, {stage}: {ms:.2} ms");
+                }
+            }
         }
     }
 }

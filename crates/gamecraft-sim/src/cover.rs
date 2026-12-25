@@ -127,7 +127,7 @@ use gamecraft_world::{Character, Entity, EntityId, HeightField, ShapeKind, World
 use serde::Serialize;
 
 use crate::SeatedBody;
-use crate::index::SpatialIndex;
+use crate::index::{SpatialIndex, Standing};
 use crate::ray;
 use crate::solid::{Solid, Solids};
 use crate::stance::Stance;
@@ -567,7 +567,10 @@ pub fn evaluate_kept(
     evaluate(
         world,
         heights,
-        Some(index),
+        Some(Standing {
+            index,
+            everywhere: &index.standing_everywhere(world),
+        }),
         &kept.solids,
         plants,
         ask,
@@ -582,7 +585,7 @@ pub fn evaluate_kept(
 pub(crate) fn evaluate(
     world: &World,
     heights: Option<&HeightField>,
-    index: Option<&SpatialIndex>,
+    standing: Option<Standing<'_>>,
     solids: &Solids,
     plants: &BTreeMap<String, PlantSpecies>,
     ask: &CoverAsk<'_>,
@@ -617,12 +620,14 @@ pub(crate) fn evaluate(
     let picker = Picker {
         world,
         heights,
-        index,
+        index: standing.map(|s| s.index),
+        standing,
         solids,
         plants,
         ask,
         threats: &threats,
         seated,
+        stopped: Cell::new(None),
         work: Cell::new(CoverWork::ZERO),
     };
     let found = picker.run();
@@ -635,12 +640,17 @@ struct Picker<'a> {
     world: &'a World,
     heights: Option<&'a HeightField>,
     index: Option<&'a SpatialIndex>,
+    /// The index as the lines of this query ask it.
+    standing: Option<Standing<'a>>,
     solids: &'a Solids,
     plants: &'a BTreeMap<String, PlantSpecies>,
     ask: &'a CoverAsk<'a>,
     threats: &'a [Threat],
     /// The character's body where it sits, for the candidate where it is ([`CoverAsk::seated`]).
     seated: Option<SeatedBody>,
+    /// What the last line of [`Picker::sees`] that was blocked stopped at: the next one, a step
+    /// aside, often stops there too.
+    stopped: Cell<Option<EntityId>>,
     /// What the query did so far ([`CoverWork`]); the picker only reads its world, so the
     /// counts are kept apart from it.
     work: Cell<CoverWork>,
@@ -1255,17 +1265,21 @@ impl Picker<'_> {
 
     /// Whether a character `height_m` tall standing at `feet` overlaps a solid.
     fn blocked(&self, feet: [f64; 3], height_m: f64) -> bool {
-        let at = [feet[0], feet[2]];
+        let [x, y, z] = feet;
         let mut looked = 0;
         let mut meets = |s: &Solid| {
             looked += 1;
-            s.push(at, self.ask.radius_m, feet[1], height_m).is_some()
+            s.push([x, z], self.ask.radius_m, y, height_m).is_some()
         };
-        let blocked = match self.index {
-            Some(index) => self
-                .solids
-                .around_point(index, at, self.ask.radius_m + TOUCH_MARGIN_M)
-                .any(|(_, s)| meets(s)),
+        let blocked = match self.standing {
+            Some(standing) => {
+                let wide = self.ask.radius_m + TOUCH_MARGIN_M;
+                standing.any_in(
+                    [x - wide, y, z - wide],
+                    [x + wide, y + height_m, z + wide],
+                    |id| self.solids.of_owner(id).any(&mut meets),
+                )
+            }
             None => self.solids.with_owners().any(|(_, s)| meets(s)),
         };
         self.count(CoverWork::solids(looked));
@@ -1474,10 +1488,14 @@ impl Picker<'_> {
     fn sight(&self, t: &Threat, to: [f64; 3]) -> Option<ray::Sight> {
         self.count(CoverWork::RAY);
         let me = self.ask.me;
-        let sight =
-            ray::line_of_sight_in(self.world, self.heights, self.index, t.point, to, |id| {
-                Some(id) == me || Some(id) == t.entity
-            });
+        let sight = ray::line_of_sight_standing(
+            self.world,
+            self.heights,
+            self.standing,
+            t.point,
+            to,
+            |id| Some(id) == me || Some(id) == t.entity,
+        );
         crate::profile::mark("cover: rays of sight");
         sight
     }
@@ -1485,7 +1503,24 @@ impl Picker<'_> {
     /// Whether the threat sees `to`: a clear line of sight, the threat and the character
     /// itself blocking nothing.
     fn sees(&self, t: &Threat, to: [f64; 3]) -> bool {
-        self.sight(t, to).is_some_and(|s| s.blocked_by.is_none())
+        let Some(standing) = self.standing else {
+            return self.sight(t, to).is_some_and(|s| s.blocked_by.is_none());
+        };
+        self.count(CoverWork::RAY);
+        let me = self.ask.me;
+        let skip = |id| Some(id) == me || Some(id) == t.entity;
+        let mut stopped = self.stopped.get();
+        let open = is_open(
+            self.world,
+            self.heights,
+            standing,
+            [t.point, to],
+            &skip,
+            &mut stopped,
+        );
+        self.stopped.set(stopped);
+        crate::profile::mark("cover: rays of sight");
+        open
     }
 
     /// What the plants take away from the threats' sight of a character with its chest at
@@ -1532,7 +1567,7 @@ impl Picker<'_> {
         let from = [a[0], a[1] + KNEE_HEIGHT_M, a[2]];
         let to = [b[0], b[1] + KNEE_HEIGHT_M, b[2]];
         self.count(CoverWork::RAY);
-        match ray::line_of_sight_in(self.world, None, self.index, from, to, |id| {
+        match ray::line_of_sight_standing(self.world, None, self.standing, from, to, |id| {
             Some(id) == me || self.solids.of_owner(id).next().is_none()
         }) {
             Some(s) => match s.blocked_by {
@@ -1541,6 +1576,19 @@ impl Picker<'_> {
             },
             None => Err(None),
         }
+    }
+
+    /// Whether [`Picker::clear`] finds the way clear, without what is in it: done at the first
+    /// solid. `stopped` is as [`is_open`] has it.
+    fn is_clear(&self, a: [f64; 3], b: [f64; 3], stopped: &mut Option<EntityId>) -> bool {
+        let Some(standing) = self.standing else {
+            return self.clear(a, b).is_ok();
+        };
+        self.count(CoverWork::RAY);
+        let me = self.ask.me;
+        let skip = |id| Some(id) == me || self.solids.of_owner(id).next().is_none();
+        let line = [a, b].map(|p| [p[0], p[1] + KNEE_HEIGHT_M, p[2]]);
+        is_open(self.world, None, standing, line, &skip, stopped)
     }
 
     /// Whether it can walk to `to`, round which corners (one or two of the solid in the way),
@@ -1568,11 +1616,11 @@ impl Picker<'_> {
                 *best = Some((via, length));
             }
         };
-        let from_ok: Vec<bool> = corners
-            .iter()
-            .map(|c| self.clear(from, *c).is_ok())
-            .collect();
-        let to_ok: Vec<bool> = corners.iter().map(|c| self.clear(*c, to).is_ok()).collect();
+        // What stood in the way of the whole way stands in that of most to its corners.
+        let mut stopped = Some(in_the_way);
+        let mut open = |a: [f64; 3], b: [f64; 3]| self.is_clear(a, b, &mut stopped);
+        let from_ok: Vec<bool> = corners.iter().map(|c| open(from, *c)).collect();
+        let to_ok: Vec<bool> = corners.iter().map(|c| open(*c, to)).collect();
         for (i, c) in corners.iter().enumerate() {
             if from_ok.get(i) == Some(&true) && to_ok.get(i) == Some(&true) {
                 consider(
@@ -1588,7 +1636,7 @@ impl Picker<'_> {
                     continue;
                 }
                 for (j, b) in corners.iter().enumerate() {
-                    if i == j || to_ok.get(j) != Some(&true) || self.clear(*a, *b).is_err() {
+                    if i == j || to_ok.get(j) != Some(&true) || !open(*a, *b) {
                         continue;
                     }
                     consider(
@@ -1630,7 +1678,7 @@ impl Picker<'_> {
                     || !r.iter().all(|v| v.is_finite())
                     || self.blocked(q, self.ask.height_m)
                     || self.blocked(r, self.ask.height_m)
-                    || self.clear(p, q).is_err()
+                    || !self.is_clear(p, q, &mut None)
                 {
                     continue;
                 }
@@ -1643,23 +1691,43 @@ impl Picker<'_> {
     }
 }
 
+/// Whether nothing stands on the line `[from, to]` but those `skip` names: yes or no, done at the
+/// first thing it stops at ([`ray::is_blocked`]). `stopped` is what a line like it stopped at,
+/// asked first, and is left as what this one stopped at.
+fn is_open(
+    world: &World,
+    heights: Option<&HeightField>,
+    standing: Standing<'_>,
+    [from, to]: [[f64; 3]; 2],
+    skip: &dyn Fn(EntityId) -> bool,
+    stopped: &mut Option<EntityId>,
+) -> bool {
+    let between = ray::Between {
+        skip,
+        everywhere: standing.everywhere,
+        last: *stopped,
+    };
+    let (blocked, by, _) = ray::is_blocked(world, heights, standing.index, from, to, &between);
+    if by.is_some() {
+        *stopped = by;
+    }
+    !blocked
+}
+
 /// Whether the threat `t` sees a body with its eyes and its chest where they are given, as the
 /// query weighs a place: a clear line to either, the threat and `me` itself blocking nothing;
 /// and the rays it cast to say so (one when it sees the eyes, else two).
 pub(crate) fn sees_body(
     world: &World,
     heights: Option<&HeightField>,
-    index: &SpatialIndex,
+    standing: Standing<'_>,
     me: EntityId,
     t: &Threat,
     [eyes, chest]: [[f64; 3]; 2],
 ) -> (bool, CoverWork) {
-    let sees = |to: [f64; 3]| {
-        ray::line_of_sight_in(world, heights, Some(index), t.point, to, |id| {
-            id == me || Some(id) == t.entity
-        })
-        .is_some_and(|s| s.blocked_by.is_none())
-    };
+    let skip = |id| id == me || Some(id) == t.entity;
+    let mut stopped = None;
+    let mut sees = |to| is_open(world, heights, standing, [t.point, to], &skip, &mut stopped);
     if sees(eyes) {
         return (true, CoverWork::RAY);
     }
@@ -1755,6 +1823,9 @@ mod tests {
                 let asked = |index: Option<&SpatialIndex>| {
                     let mut work = CoverWork::ZERO;
                     let none = BTreeMap::new();
+                    let everywhere = index.map(|i| i.standing_everywhere(&world));
+                    let index = index.zip(everywhere.as_deref());
+                    let index = index.map(|(index, everywhere)| Standing { index, everywhere });
                     let found = evaluate(&world, None, index, &kept.solids, &none, &ask, &mut work);
                     (found, work)
                 };

@@ -3956,7 +3956,10 @@ impl Sim {
         let found = cover::evaluate(
             &self.world,
             self.heights.as_deref(),
-            Some(&self.index),
+            Some(index::Standing {
+                index: &self.index,
+                everywhere: &self.index.standing_everywhere(&self.world),
+            }),
             &self.solids,
             &self.plants,
             ask,
@@ -3998,11 +4001,15 @@ impl Sim {
         let chest = self
             .posture_or_default(id)
             .chest(me.position, me.rotation_y_deg, character);
+        let standing = index::Standing {
+            index: &self.index,
+            everywhere: &self.index.standing_everywhere(&self.world),
+        };
         let seen: Vec<&cover::Threat> = threats
             .iter()
             .filter(|t| {
                 let heights = self.heights.as_deref();
-                cover::sees_body(&self.world, heights, &self.index, id, t, [eye, chest]).0
+                cover::sees_body(&self.world, heights, standing, id, t, [eye, chest]).0
             })
             .collect();
         let off = |to: [f64; 3]| {
