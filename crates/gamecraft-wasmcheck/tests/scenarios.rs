@@ -1269,7 +1269,7 @@ const AI_LOW_WALL_HASHES: [&str; 51] = [
     "9bbd38d3281f42b5",
     "529a1cdc8ff5187c",
     "9bbd32d3281f3883",
-    "fa01880236b096ef",
+    "8c6a5a0b162ee1f2",
     "bc4b28d40225e1a2",
 ];
 
@@ -1280,8 +1280,8 @@ const AI_LOW_WALL_HASHES: [&str; 51] = [
 const AI_RELIEF_BOUND_HASHES: [&str; 314] = [
     "61b9c7c304a03df9",
     "f8920ed63cdcf1b9",
-    "068983c0eb5869ae",
-    "925c5bb2d17996ef",
+    "0cedb9dba36b0056",
+    "ef7c93db3c6e4693",
     "961cc07e947b329d",
     "13d546349ed578aa",
     "ade71f006c5e6ca5",
@@ -1590,7 +1590,7 @@ const AI_RELIEF_BOUND_HASHES: [&str; 314] = [
     "529a24dc8ff52614",
     "529a1cdc8ff5187c",
     "ca0251c1ce08e1f7",
-    "ea984835cf6fa7bf",
+    "0cdcc289ae2be31c",
     "e06e8d0228524c79",
 ];
 

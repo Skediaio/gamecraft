@@ -351,6 +351,30 @@ and the peeks (`cover_work.rs`). Over a run: a guard behind a low wall for 20 s 
 43 137 and 4 835, where it was 30 657 and 3 253 before the low wall and the relief bound, for
 the same run.
 
+**What a query costs is what lies around it** (2026-12-24). Which solids lie near and whether a
+place is free of them it asks the spatial index (`Solids::ringed`, `Solids::around_point`); the
+solids it looks at are counted too (`CoverWork::solids`, `Sim::cover_solids`). Until then it
+walked over every solid of the world for every place it weighed, which no count showed: in a
+town of 13 300 solids one question looked at 1 755 406 and now at 4 508, the same as in a
+tenth of that town, with the same answer to the bit (`cover_load.rs`, and a test of `cover.rs`
+that compares the two ways over strewn solids of every kind). And a place whose eyes a threat
+sees is no cover, whatever hides the chest: the line to the chest is cast only where the eyes
+are hidden (214 lines became 181 for that question, the answer the same). The counts of runs
+above are from before that.
+
+**The searches of a tick share its lines** (2026-12-24, `ai::COVER_RAYS_PER_TICK`, 1200). Many
+men who come under fire at once would all search in one tick. A search begins while any of the
+tick's lines are left and is then done whole, so a tick casts at most those and one decision's
+more (the looks of *Seen at its cover*, one or two lines a threat, are not held back). It is a
+count and never a time: the same world gives the same state on every machine. Who finds none
+left **waits its turn** (`Ai::cover_waits_since`, the tick it asked in): those who wait decide
+before those who ask anew, the longest waiting first and the lowest id among equals, and every
+tick lets at least one search, so nobody waits for ever. With a cover it goes on with that one
+meanwhile; without one it fires back at an enemy it sees in range, and else goes down on a knee
+and faces the first threat, where it is. The turn is state of the simulation: copied, undone
+and rolled back with the rest, and in the hash while somebody waits. `ai.inspect` says it
+(`waits_for_cover_since`). One man on his own never waits.
+
 ### A hedge is a wall
 
 Plants of a species the library grows as a hedge (`species.list` says the category `hedge`;

@@ -8,6 +8,96 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: To see an enemy a man asks whether the line is blocked, not what it meets first
+
+With sixty men in a town a tick in which nobody searched for cover cost over 100 ms, 97 % of it
+the question of each man whom he sees. Not the number of lines was wrong (range, light, side and
+the cone of view already come before any line) but the price of one: each looked at every entity
+in the cells it crossed, about 160 in a town, and worked out the nearest hit on all of them.
+
+- **Every member of the spatial index keeps its box**, and a ray looks only at those whose box it
+  passes through. Doors, items, rigid bodies and characters move without the index being told, so
+  they keep none and are always looked at. This serves every ray through the index.
+- **A line of sight stops at the first thing in its way**, near or far, and looks at the ground
+  last. What stopped the same line the last time is tested first: the wall that hid a man a tick
+  ago mostly still does. That memory only says where to begin, so it is no state: in no hash, and
+  a copy of a simulation starts without it.
+- **Light, range and cone of view once a look**, not once a pair of men.
+- **The terrain is asked by blocks first.** A height field keeps, for every 16 by 16 cells, a
+  height no sample is above; a ray that stays over all the blocks below it is done, any other
+  walks the cells as before. A written sample raises its blocks and never lowers them, so digging
+  costs nothing and only makes the short cut rarer. Every ray at the ground gains by it.
+- **No budget of lines and no turns.** The goal, 60 men under 16 ms, was met without in the ticks
+  in which nobody searches, and a budget would change when a man notices what. Nor one line for two men who look at each other: the line
+  back is not the same to the bit, and one's chest is not the other's eyes.
+
+Every answer is the one it was: no state hash moves. The ticks in which nobody searches, median
+in ms, before and after:
+
+| Scene | 20 men | 60 men | 120 men |
+|---|---|---|---|
+| town | 10.6 to 0.7 | 107 to 4.3 | 545 to 15.9 |
+| town, men with a solid shape | 13.8 to 1.0 | 154 to 5.7 | 1090 to 23.3 |
+| open field | 1.2 to 0.6 | 8.8 to 5.6 | 37 to 13.0 |
+
+(The old figures are one run of 5 s on a server with little else to do, the new ones the shortest
+of seven runs of each tick of 10 s on a busy one.) In the town a line looks at one entity instead of 160.
+Two fights of 24 men over 192 seeds each end as they did, man for man.
+
+What is left still grows with the square of the men. Of the ticks in which men do search, 16 of
+206 take longer than 16 ms with sixty men in the town, and half of them when every man has a
+shape of his own: the search looks for the nearest hit and tests every character on each of its
+lines. Hilly ground, where the short cut helps less, and forests, where a clear line also asks
+the leaves, are not in the measurement.
+
+Why: work that is not needed goes before work is put off (rules 3 and 18).
+
+### 2026-12-24: The search for cover asks the index, and the searches of a tick share a fixed number of lines
+
+A game built on the engine saw frames of 44 to 75 ms in a fight, with the search for cover on
+the stack (`design/ai.md`, *Cover*). Measured in a town of 13 300 solids, release build: one
+search took 50 ms, of which 40 were a walk over every solid of the world for each of the 75
+places it weighed, to ask whether a man can stand there. The counters named rays and places
+and did not show it. Decisions:
+
+- **The walk goes, not only its peak.** The same questions are asked of the spatial index: 10 ms,
+  the same answers to the bit, so no state hash moves for it. Spreading the old search would have
+  spread a cost that grows with the size of the world. `CoverWork::solids` counts what is
+  looked at, so that it cannot come back unseen.
+- **A budget of lines for the whole world, and a search is done whole.** Chosen over stopping a
+  search half way and going on with it next tick: the world it had weighed would have moved
+  under it, and its half-made list would be state to hash, copy and send. What is kept is one
+  number, the tick since which a man waits. The price is that a tick can go over its lines by
+  one decision.
+- **The longest waiting first, then the lowest id.** By id alone, as the planner of ways does,
+  the high ids of a hundred men would never have their turn.
+- **1200 lines a tick.** A search casts about 180. Fights of 24 men who come under fire at
+  once, 192 seeds for each number, mean and standard error of the men who fell:
+
+  | Lines a tick | against 9 shooters | against 16 | shooters down of the 16 | most lines in a tick |
+  |---|---|---|---|---|
+  | no budget | 3.70 ± 0.08 | 16.67 ± 0.15 | 6.45 ± 0.17 | 2609 |
+  | 1200 | 3.64 ± 0.08 | 16.73 ± 0.14 | 6.76 ± 0.17 | 1538 |
+  | 600 | 3.65 ± 0.14 | 17.33 ± 0.17 | 5.67 ± 0.15 | 965 |
+
+  1200 is within the noise of no budget; 600 is worse by 2.9 standard errors, and 300 was worse
+  still over other seeds. These seeds were chosen after the candidates and before the results.
+- **The line to the chest only where the eyes are hidden**, since a place whose eyes are seen is
+  refused anyway: 15 % fewer lines, the same answers.
+- **Who waits in the open fires back or goes down on a knee.** He does what a man without cover
+  can do; walking on to his enemy, as the state machine would have him, is worse than waiting.
+
+What moved: in `ai-relief-bound` four soldiers search in one tick and one of them waits, so the
+hashes of ticks 60 and 90 are others; from tick 120 on they are the old ones. A fight in which a
+tick's searches stay within the lines hashes as it did.
+
+Not solved by this: with many men the ordinary tick, in which nobody searches, costs more than
+the searches. Every man casts lines to every enemy in every tick to see him
+(`design/ai.md`, *Perception*), so it grows with the square of the men. (Its price fell the same
+day: the entry above.)
+
+Why: work is counted, not timed (rules 3 and 18), and what costs must be seen (rule 4).
+
 ### 2026-12-24: A frame in which nothing changed asks the world for nothing
 
 Measured first, on the window's frame over a town of 13,900 entities and over the same town

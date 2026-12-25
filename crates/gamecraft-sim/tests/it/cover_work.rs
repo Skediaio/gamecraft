@@ -177,7 +177,8 @@ fn a_query_says_how_many_places_it_weighed_and_how_many_rays_it_cast() {
     // A low wall 3 m north of the character and a threat 30 m north of it, as `low_wall.rs`:
     // every place is weighed as the character is, and the eight places around the wall, where
     // a standing body is seen, once more crouched (a low wall). On flat ground without plants
-    // every weigh casts two rays, to the eyes and to the chest of the one threat.
+    // every weigh casts a ray from the one threat to the eyes, and where they are hidden one to
+    // the chest (since 2026-12-24; before, one to the chest of a body whose eyes were seen too).
     let mut w = field();
     let wall = add_shape(
         &mut w,
@@ -217,15 +218,17 @@ fn a_query_says_how_many_places_it_weighed_and_how_many_rays_it_cast() {
         checked.iter().all(|c| c.reachable == Some(true)),
         "{checked:?}"
     );
-    // The rays: two a weigh; then the way to each of the eight, one ray a clear straight way
+    // The rays: one a weigh, and a second where the eyes are hidden; then the way to each of the eight, one ray a clear straight way
     // and at most one and four and four and twelve round the wall's corners; then one a peek,
     // and at most twelve more for one that steps sideways.
+    let seen = found.iter().filter(|c| c.protection == 0.0).count() as u64;
+    assert!(seen > 20, "in the open the eyes are seen");
     assert!(
-        work.rays >= 2 * work.weighs + MAX_PATH_CHECKS as u64,
-        "{work:?}: two a weigh, and a way a checked place"
+        work.rays >= work.weighs + MAX_PATH_CHECKS as u64,
+        "{work:?}: one a weigh, and a way a checked place"
     );
     assert!(
-        work.rays <= 2 * work.weighs + 34 * MAX_PATH_CHECKS as u64,
+        work.rays <= 2 * work.weighs - seen + 34 * MAX_PATH_CHECKS as u64,
         "{work:?}: the most a way and a peek cast"
     );
 }
@@ -241,8 +244,8 @@ fn a_tick_s_work_counts_the_cover_queries_of_its_behaviours() {
         sim.step(1);
         sim.take_events();
         let work = sim.tick_work();
-        // Two rays a weigh at least: the eyes and the chest of a threat.
-        assert!(work.cover_rays >= 2 * work.cover_weighs, "{work:?}");
+        // A ray a weigh at least: to the eyes.
+        assert!(work.cover_rays >= work.cover_weighs, "{work:?}");
         weighed_ticks += usize::from(work.cover_weighs > 0);
         // The sums of the run are the ticks added up.
         rays = rays.saturating_add(work.cover_rays);
