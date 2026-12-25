@@ -81,8 +81,10 @@ mod move_models;
 pub(crate) mod plant_files;
 pub(crate) mod prepare;
 mod stream_parts;
+mod water_layer;
 use ground::GroundDrawn;
 use stream_parts::{RoadKey, StreamParts, cell_cost_of};
+use water_layer::RunoffDrawn;
 
 use crate::downpose;
 use crate::picture_log;
@@ -252,27 +254,6 @@ impl UnitMeshes {
             ShapeKind::Prism => self.cube,
         }
     }
-}
-
-/// The water on the ground as the renderer has it ([`WorldRenderer::set_runoff`]).
-#[derive(Default)]
-struct RunoffDrawn {
-    /// The layer as the host last handed it: it is made again only when the host hands one of
-    /// another revision (the simulation's moves whenever water is given, flows, soaks or
-    /// dries).
-    seen: Option<Arc<gamecraft_sim::RunoffView>>,
-    /// The document's cells (`runoff.cells`: a pour where nobody played, a run a session
-    /// kept), drawn where the host hands no layer of a running world; made again when they
-    /// change ([`crate::runoff::document_view`]).
-    document: Option<Arc<gamecraft_sim::RunoffView>>,
-    /// The items that draw the water and the bands of damp ground, with their mesh and
-    /// material; made again when the layer changes and after every rebuild.
-    items: Vec<(vc::ItemId, vc::MeshId, vc::MaterialId)>,
-    /// How many cells the items draw as water, and how many as damp ground.
-    water_cells: usize,
-    damp_cells: usize,
-    /// Whether the items are out of date: the layer changed, or a rebuild freed the scene.
-    dirty: bool,
 }
 
 /// The ruts of the run as the renderer has them ([`WorldRenderer::set_ruts`]).
@@ -5007,19 +4988,13 @@ impl WorldRenderer {
                 self.runoff.dirty = true;
             }
         }
-        if self.ruts.dirty || self.runoff.dirty {
+        if self.ruts.dirty || self.runoff.wants_work() {
             let mut problems = std::mem::take(&mut self.problems);
             let own = self.own_field.clone();
-            self.place_ruts(heights.or(own.as_deref()), &mut problems);
-            let roads: Vec<(&Entity, &Road)> = if self.runoff.dirty {
-                source
-                    .entities()
-                    .filter_map(|e| Some((e, e.road()?)))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            self.place_runoff(heights.or(own.as_deref()), &roads, &mut problems);
+            let field = heights.or(own.as_deref());
+            self.place_ruts(field, &mut problems);
+            // The water after the ruts: a tile made again is drawn over them.
+            self.place_runoff(source, field, &mut problems);
             self.problems = problems;
         }
         self.problems()
@@ -6140,112 +6115,6 @@ impl WorldRenderer {
         self.ruts.dirty = true;
     }
 
-    /// Says what water stands on the ground and where it is soaked, for the next frame or
-    /// picture: the simulation's layer as it stands ([`gamecraft_sim::Sim::runoff_view`]), or
-    /// `None` when nothing stands. The layer is read again only when the host hands another
-    /// than it did (the simulation gives the same one until water is given, flows, soaks or
-    /// dries); then the water is made again as a translucent sheet over the height field and
-    /// the soaked ground as a darkening under it, at the next sync ([`crate::runoff`]). A
-    /// rebuild makes them again too, and frees the ones before.
-    pub fn set_runoff(&mut self, runoff: Option<Arc<gamecraft_sim::RunoffView>>) {
-        let same = match (&self.runoff.seen, &runoff) {
-            (Some(a), Some(b)) => a.revision == b.revision,
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return;
-        }
-        self.runoff.seen = runoff;
-        self.runoff.dirty = true;
-    }
-
-    /// How many cells the items of the last sync draw as water, and how many as damp ground.
-    pub fn runoff_cells_drawn(&self) -> (usize, usize) {
-        (self.runoff.water_cells, self.runoff.damp_cells)
-    }
-
-    /// How many items draw the water layer: one for the water, one per band of damp ground
-    /// that has a cell.
-    pub fn runoff_items(&self) -> usize {
-        self.runoff.items.len()
-    }
-
-    /// Removes the items of the water layer, their meshes and their materials: before a
-    /// rebuild frees the scene, and before the layer is made again.
-    fn clear_runoff(&mut self) {
-        for (item, mesh, material) in self.runoff.items.drain(..) {
-            self.renderer.remove_item(item);
-            self.renderer.remove_mesh(mesh);
-            self.renderer.remove_material(material);
-        }
-        self.runoff.water_cells = 0;
-        self.runoff.damp_cells = 0;
-        self.runoff.dirty = self.runoff.seen.is_some() || self.runoff.document.is_some();
-    }
-
-    /// Makes the items of the water layer when they are out of date and `field` is a height
-    /// field to lay them on; else they stay out of date until a sync brings one. An empty
-    /// layer draws nothing and is not out of date.
-    fn place_runoff(
-        &mut self,
-        field: Option<&HeightField>,
-        roads: &[(&Entity, &Road)],
-        problems: &mut Vec<String>,
-    ) {
-        if !self.runoff.dirty {
-            return;
-        }
-        self.clear_runoff();
-        self.runoff.dirty = false;
-        let Some(view) = self
-            .runoff
-            .seen
-            .as_deref()
-            .or(self.runoff.document.as_deref())
-            .filter(|v| !v.is_empty())
-        else {
-            return;
-        };
-        let Some(field) = field else {
-            self.runoff.dirty = true;
-            return;
-        };
-        let meshes = crate::runoff::meshes_over(view, field, roads);
-        self.runoff.water_cells = meshes.water_cells;
-        self.runoff.damp_cells = meshes.damp_cells;
-        let mut place = |mesh: &MeshData, material: vc::Material, what: String| {
-            if mesh.indices.is_empty() {
-                return;
-            }
-            match upload_mesh(&mut self.renderer, mesh) {
-                Ok(id) => {
-                    let material = self.renderer.add_material(&material);
-                    let item = self
-                        .renderer
-                        .add_lod_item(&[(id, material, f32::INFINITY)], &[Mat4::IDENTITY]);
-                    self.runoff.items.push((item, id, material));
-                }
-                Err(e) => problems.push(format!(
-                    "The {what} could not be uploaded, so it is not drawn: {e}."
-                )),
-            }
-        };
-        // The soaked ground first, the water over it.
-        for (band, mesh) in meshes.damp.iter().enumerate() {
-            place(
-                mesh,
-                crate::runoff::damp_material(band),
-                format!("band {band} of the soaked ground"),
-            );
-        }
-        place(
-            &meshes.water,
-            crate::runoff::water_material(),
-            "water on the ground".to_owned(),
-        );
-    }
-
     /// How many rut cells the items of the last sync draw.
     pub fn rut_cells_drawn(&self) -> usize {
         self.ruts.drawn
@@ -6332,7 +6201,8 @@ impl WorldRenderer {
             return;
         }
         self.clear_ruts();
-        self.clear_runoff();
+        // The water is drawn after the ruts: its tiles are made again, after these.
+        self.unsettle_runoff();
         let Some(field) = field else {
             return;
         };
@@ -7139,6 +7009,9 @@ impl WorldRenderer {
         time_s: f64,
     ) -> Result<(Mat4, Mat4, Vec3), RenderError> {
         check_frame(camera_view, time_s)?;
+        // A renderer that draws live frames brings the water on the ground level a part at
+        // a sync (`renderer/water_layer.rs`).
+        self.runoff.live = true;
         let camera = &camera_view.camera;
         // The cells round the eye, a frame's budget of them ([`Self::stream_at`]).
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
@@ -11372,10 +11245,12 @@ impl WorldRenderer {
         // The tile maps of the build before: kept where all but the tiles is the same.
         let old_maps = std::mem::take(&mut self.built.tile_maps);
         // The ruts and the tracks are not of the scene's build, so the build does not free
-        // them: they go here and are made again below, on the new ground.
+        // them: they go here and are made again below, on the new ground. The water on the
+        // ground stays as it is drawn and is made again tile by tile by the sync
+        // (`renderer/water_layer.rs`).
         self.clear_ruts();
         self.clear_tracks();
-        self.clear_runoff();
+        self.unsettle_runoff();
         // The scene in parts, if cells were streamed: gone, as the world is drawn from one
         // build again. The generated plants and their meshes stay for this build
         // ([`PlantMeshes::settle`]): a build after a change of what stands generates and
@@ -11610,11 +11485,6 @@ impl WorldRenderer {
         let field = heights.or(own.as_deref());
         self.place_ruts(field, &mut problems);
         self.place_tracks(world, field, &mut problems);
-        let roads: Vec<(&Entity, &Road)> = world
-            .entities()
-            .filter_map(|e| Some((e, e.road()?)))
-            .collect();
-        self.place_runoff(field, &roads, &mut problems);
         // A species nothing shows any more goes with this build too: its materials and its
         // textures. A plant the world no longer has is not kept for the next build either.
         let stale: Vec<String> = self

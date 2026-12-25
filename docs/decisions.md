@@ -8,6 +8,99 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: The water on the ground is drawn tile by tile, a bounded part at a sync
+
+A play test of a pack on the release before *The models of bodies follow them* (2026-12-23)
+ran at 14 to 18 frames a second in rain, and for the ten minutes the ground dried after it,
+with one build of the scene a frame. Counted first, on a yard of two machines at rest and 24
+houses through 600 ticks of rain from dry and 600 of drying, a sync at every tick
+(`crates/gamecraft-render/tests/rain_cost.rs`; the software adapter of a shared machine, so
+the counts prove and the times illustrate):
+
+- **The build of the scene was the woken vehicle, and is gone.** The simulation steps a
+  resting vehicle again while the ground wets or dries or water runs under it (its tyres read
+  both), so its pose is written at 598 of 600 ticks of rain. Before 2026-12-23 a body that
+  draws a model was built where it stood, so each of those ticks built the scene: that is the
+  play test's count, and why a ground that wets and dries in a second made it go away. The
+  same yard counted on that release: 598 builds in 600 ticks of rain and 600 in 600 of
+  drying, 17 chunks and 89,600 triangles uploaded at each, and none when no body at rest
+  draws a model. Since
+  then the model follows its body: 0 builds of the scene and of the ground, 0 chunks and 0
+  triangles uploaded over the shower and the drying, with and without streamed cells; 22
+  instances written in their place a tick. The test keeps it at 0.
+- **What was left was the water layer, made whole at every step.** Under rain the simulation
+  hands another layer every third tick. It was one mesh for the water and one a band of
+  soaked ground, made again whole each time: every held cell read, with the ground under it.
+  A shower on asphalt holds 10,000 films too thin to draw after ten seconds, and a poured
+  puddle of 13 cells: 1,809,905 cells read in 600 ticks to draw the 13, 34 ms at each step.
+  And after a long shower every cell of the layer holds a puddle: 32,761 puddles took 460 ms
+  to make whole, at each step.
+
+So the layer is drawn in tiles (`renderer/water_layer.rs`, `design/run-water.md`, *Tile by
+tile*):
+
+- **Tiles of 16 cells, each one item,** made from its cells and the ring of cells around it:
+  a cell draws from itself and the eight beside it, so the tiles are the layer's meshes
+  triangle for triangle (a unit test compares them).
+- **Listed for what is drawn, signed by what is read.** A tile with no cell of 5 mm of water
+  or soaked to a tenth in it or beside it is not listed; a tile whose cells are those it was
+  made from is left alone, whatever the revision.
+- **A renderer of live frames makes at most 512 cells of out-of-date tiles a sync**
+  (`REDRAW_CELLS_PER_SYNC`), the longest out of date first, and looks at a layer handed
+  meanwhile once they are made. A running puddle is level at every sync, as it was; a full
+  layer is level within about a second, in which a puddle under rain rises a fiftieth of a
+  millimetre. A renderer that only makes pictures makes every tile at once. Chosen over a
+  step in time for the whole layer: that bounds how often the work is done and not how much,
+  and the full layer is one hitch of half a second however rarely it comes.
+- **The water over the soaked ground, by construction.** The renderer draws blended parts far
+  to near by the middle of their bounds, and the parts of one item in their order. Three
+  items of the whole layer put the water over the damp ground only because the middles of
+  their meshes lay that way; tiles as three items each did not (45,000 pixels of a picture of
+  drying ground differed). A tile is one item, the bands its first parts and the water its
+  last.
+- **A build of the scene and a change of the ruts leave the water drawn** and put its tiles
+  out of date, where they removed it and made it whole.
+- **The window hands the simulation's layer, and its view is asked for only when it moved
+  or is another layer** (`follow_runoff`). The view is a copy of every cell and was made at
+  every frame. The revision alone does not say it: a game begun again, another world, a save
+  loaded or a simulation put back is another layer that may stand at the very number with
+  other water. So a layer carries an origin beside its revision (`RunoffOrigin`): its own
+  when it is made and when it is copied, shared only with its views; no state, equal in every
+  comparison, in no hash. A test hands a second simulation at the first's revision and gets
+  the second's water.
+
+Measured, the old way timed in turns with the new in one run (its meshes alone, without
+their upload):
+
+| | made whole | tile by tile |
+|---|---|---|
+| Shower on asphalt, cells read in 600 ticks of rain | 1,809,905 | 58,915 |
+| the same, most cells read by one sync | 10,000 | 324 |
+| the same, time over 600 ticks, longest | 5.6 s, 34 ms | 0.69 s (the whole sync), 3.6 ms |
+| 600 ticks of drying after it, cells read | 802,424 | 30,236 |
+| Flood of 32,761 puddles that rises, cells read a sync | 32,761 | 540 at most |
+| the same, time a sync, longest | 460 ms, 490 ms | 6 ms, 18.5 ms |
+
+**The picture is the same to the pixel:** wet, soaked and drying ground from two cameras,
+seven pictures of 640 by 360 taken before and after, differ in no pixel, and a renderer that
+works a part at a sync ends on the picture of one that makes the layer at once. A frame's
+draws per pass, the items held and the time to encode a frame are the same after 41 builds
+of the scene as before them (the pinned VisionCraft).
+
+**Open.** The simulation keeps resting vehicles awake while the ground wets or dries, for ten
+minutes after a shower by default: their tick, and 22 instances a tick here. Whether a tyre
+at rest must follow the wetness is the simulation's to answer (it would move hashes).
+Looking at a full layer costs 16 ms on this machine (once a second under a flood; 2.3 ms for
+32,761 films with a puddle among them, at each step). `view.stats` does not say the water's
+work yet; the renderer counts it (`runoff_tiles_made`, `runoff_cells_read`,
+`runoff_triangles_uploaded`, `runoff_tiles_waiting`). The wet look of the ground itself is
+the rain's (`set_wet` from `environment.rain`), not the ground's wetness: it comes and goes
+with the shower at once, as before.
+
+Why: rule 18 (the work is counted, and in proportion to what is drawn), rule 17 (the
+pictures were looked at), rule 2 (the tiles are derived from the layer and made again at
+will).
+
 ### 2026-12-25: A map opens without its sheet, and keeps its features' quads for a zoom
 
 A sheet of 8192 × 8192 pixels was read, halved into its mips and uploaded in the frame that

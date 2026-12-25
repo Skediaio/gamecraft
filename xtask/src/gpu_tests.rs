@@ -200,6 +200,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "reticle", 106),
     gpu("gamecraft-render", "rig_check", 17),
     gpu("gamecraft-render", "ruts", 55),
+    // Three renderers of live frames through 1800 ticks each without a frame drawn, two
+    // of stills with 14 pictures, eight live frames: 295 s on the build server's software
+    // adapter (2026-12-25), where `runoff` takes 80 against its 60.
+    gpu("gamecraft-render", "rain_cost", 240),
     gpu("gamecraft-render", "runoff", 60),
     // A bowl of 400 x 400 twice, from above: about 20 s on a software adapter (2026-12-20).
     gpu("gamecraft-render", "shoreline", 20),
