@@ -128,9 +128,14 @@ pub struct GameView {
     /// What the page was last told of the streamer (`window.__gcStream`).
     #[cfg(target_arch = "wasm32")]
     stream_told: Option<StreamKey>,
+    /// The plants the browser keeps, until the world is built ([`Self::keep_plants`]).
+    #[cfg(target_arch = "wasm32")]
+    kept_plants: Option<crate::plant_shelf::KeptPlants<crate::web_plants::Browser>>,
     /// The loading going on ([`crate::loading`]): while it is, the frame does not bring the
     /// scene level with the world.
     pub(crate) loader: Option<crate::loading::Loader>,
+    /// Where the first loading's bar begins ([`Self::loading_goes_on_from`]).
+    pub(crate) bar_so_far: Option<f64>,
     /// The last loading, as it ended: what `view.loading` says after it.
     pub(crate) last_loading: Option<crate::loading::Loader>,
     /// The loads the game's menus had begun when a frame last looked ([`Game::menu_loads`]).
@@ -186,7 +191,10 @@ impl GameView {
             waited_ms: 0.0,
             #[cfg(target_arch = "wasm32")]
             stream_told: None,
+            #[cfg(target_arch = "wasm32")]
+            kept_plants: None,
             loader: None,
+            bar_so_far: None,
             last_loading: None,
             menu_loads: 0,
             given_up: None,
@@ -203,6 +211,17 @@ impl GameView {
     /// The renderer, for what a frame of loading asks of it ([`crate::loading`]).
     pub(crate) fn renderer_mut(&mut self) -> &mut WorldRenderer {
         &mut self.renderer
+    }
+
+    /// The world is built from the plants the browser kept, and what is generated is handed
+    /// back to it once it stands ([`crate::plant_shelf`]).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn keep_plants(
+        &mut self,
+        plants: crate::plant_shelf::KeptPlants<crate::web_plants::Browser>,
+    ) {
+        self.renderer.set_plant_files(Some(plants.files()));
+        self.kept_plants = Some(plants);
     }
 
     /// The size the frames are drawn at, pixels.
@@ -531,6 +550,13 @@ impl GameView {
             let stages = self.profile.stages();
             stages.pose = timings.pose_ms;
             stages.encode = timings.encode_ms;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.loader.is_none()
+            && self.renderer.rebuild_count() > 0
+            && let Some(plants) = self.kept_plants.take()
+        {
+            crate::web_plants::settle(plants);
         }
         Ok(self.told(fresh, scene_ms, clock))
     }

@@ -85,7 +85,9 @@ fn status(state: &Value, id: &str) -> String {
 /// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
 /// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
 /// speed is as before, to the bit.
-const SPOILBANK_HASH: &str = "1c027561362c26c4";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const SPOILBANK_HASH: &str = "ebab1eaaeca9b044";
 
 fn played(world: &str) -> Value {
     json_of(&[

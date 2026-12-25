@@ -2058,10 +2058,14 @@ fn the_lamplighter_crash_script_loses() {
 /// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
 /// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
 /// speed is as before, to the bit.
-const RIDGEBACK_END_HASH: &str = "9bd83b97df30055c";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const RIDGEBACK_END_HASH: &str = "020705993ae48b08";
 /// After the script that puts the car on its roof, which runs to 14 s (the CLI test plays it
 /// to 13 s and the script's own steps go on to tick 840).
-const RIDGEBACK_ROOFED_HASH: &str = "5652571a49437cd9";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const RIDGEBACK_ROOFED_HASH: &str = "c593c760918cfbdc";
 
 #[test]
 fn the_ridgeback_run_playthrough_is_won() {
@@ -2093,7 +2097,9 @@ fn the_ridgeback_run_roofed_script_loses() {
 /// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
 /// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
 /// speed is as before, to the bit.
-const SPOILBANK_HAUL_HASH: &str = "f60a93d421e89a55";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const SPOILBANK_HAUL_HASH: &str = "4d3a0c0770bc99b1";
 
 #[test]
 fn the_spoilbank_haul_is_paid() {

@@ -86,6 +86,16 @@ web-sys = { workspace = true, features = [
     "Storage",
     "UrlSearchParams",
     "Window",
+    # The plants kept from one visit to the next (`src/web_plants.rs`).
+    "Blob",
+    "DomException",
+    "IdbDatabase",
+    "IdbFactory",
+    "IdbObjectStore",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbTransaction",
+    "IdbTransactionMode",
     # The page's connection to a server of the network session (`WebLink`, `?net=`).
     "BinaryType",
     "CloseEvent",

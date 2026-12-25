@@ -3669,6 +3669,9 @@ pub struct WorldRenderer {
     far_cache: far_cache::FarCache,
     /// The plants made ahead of a build, and what became of their files ([`plant_files`]).
     plant_files: plant_files::PlantFiles,
+    /// Where the host keeps the plants when that is not with the far levels
+    /// ([`WorldRenderer::set_plant_files`]).
+    plant_host: Option<Box<dyn far_cache::FarLevelFiles>>,
     /// [`WorldRenderer::provide_asset`] calls so far.
     assets_revision: u64,
     /// The models uploaded, by asset path, kept from one rebuild to the next; or why one
@@ -4580,6 +4583,7 @@ impl WorldRenderer {
             font_notes: Vec::new(),
             far_cache: far_cache::FarCache::new(),
             plant_files: plant_files::PlantFiles::default(),
+            plant_host: None,
             assets_revision: 0,
             models: BTreeMap::new(),
             surfaces: BTreeMap::new(),
@@ -5163,6 +5167,25 @@ impl WorldRenderer {
         {
             self.stream_budgeted = false;
         }
+    }
+
+    /// Whether cells are streamed: [`Self::streaming`] says how, and costs a look at each.
+    pub fn is_streaming(&self) -> bool {
+        self.streaming.is_some()
+    }
+
+    /// The view stands at `eye` and the cells within `near_m` of it that are not resident come
+    /// in at the next sync, whatever a live frame's budget; the others as frames bring them
+    /// ([`Streamer::update_near`]). Says whether any came in.
+    pub fn bring_near(&mut self, eye: [f64; 3], near_m: f64) -> bool {
+        let brought = self
+            .streaming
+            .as_mut()
+            .is_some_and(|streamer| streamer.update_near(eye, near_m));
+        if brought {
+            self.stream_budgeted = false;
+        }
+        brought
     }
 
     /// What the streamer keeps and waits for, and what the last build kept of the world and
@@ -6853,6 +6876,15 @@ impl WorldRenderer {
     /// [`WorldRenderer::plant_cache_stats`] start again too.
     pub fn set_far_level_cache(&mut self, files: Option<Box<dyn far_cache::FarLevelFiles>>) {
         self.far_cache.attach(files, &self.asset_files);
+        self.plant_files.reset();
+    }
+
+    /// Names where the host keeps the world's plants alone, over the folder of the far levels
+    /// ([`WorldRenderer::set_far_level_cache`]): the same files, asked for and handed over the
+    /// same way. A page keeps its plants in the browser and merges its far levels. The counts
+    /// of [`WorldRenderer::plant_cache_stats`] start again.
+    pub fn set_plant_files(&mut self, files: Option<Box<dyn far_cache::FarLevelFiles>>) {
+        self.plant_host = files;
         self.plant_files.reset();
     }
 
@@ -11366,7 +11398,7 @@ impl WorldRenderer {
             true,
             &mut self.coarsest,
             &mut self.plant_meshes,
-            self.far_cache.folder(),
+            plant_files::folder(&mut self.plant_host, &mut self.far_cache),
         );
         let plants_ahead_ms = lap.take();
         let plan = HlodPlan::of(

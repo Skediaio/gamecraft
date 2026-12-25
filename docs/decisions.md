@@ -8,6 +8,63 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A wood is of a few different trees, as many as the game says
+
+A page that opens Spoilbank spent nearly all its wait on growing trees: `entity.scatter` gave
+every copy a seed of its own, so 560 trees were 560 recipes, 426 MB of meshes. A renderer that
+shares a recipe's meshes among its plants had nothing to share.
+
+- **`entity.scatter {variants: n}`** (1 to 256) gives each copy one of `n` seeds, counted from
+  the template's own, so several calls with one template share them. The copy still takes its one
+  number from the generator, so every place, turn and size is what it was. Left out, every copy
+  has a seed of its own, as before: no world and no hash moves by itself.
+- **Spoilbank and Ridgeback Run take 16 a species**: 48 recipes each instead of 560 and 660.
+  Their hashes moved because a plant's seed is in the state; the ends of every pinned script are
+  the same but for the hash, since a trunk follows the species, the growth and the size, never
+  the seed.
+- **Measured** in Chromium on a quiet desktop with an integrated Intel GPU (a load of 1.3 to 3),
+  old and new in turns, four rounds, from the address to the first picture of the world: 25.6 to
+  28.5 s before; 6.5 to 10.9 s now on a first visit, and 4.7 to 5.6 s on the next (*A page keeps
+  its grown plants in the browser*). Grown, the 48 are 36 MB.
+- **Twins** can stand near each other: of Spoilbank's 560 trees 8 have a twin as their nearest
+  neighbour, and three pairs within 10 m also stand within 30 degrees and a tenth of a size of
+  each other. None is seen as one in the stills made of the wood's edge, inside it and at the
+  closest pairs.
+- **How many is the game's to say**, not the engine's: the engine does not quietly share seeds.
+
+Why: rule 2 (the document says which trees stand), rule 3, rule 18 (counted before and after).
+
+### 2026-12-25: A page keeps its grown plants in the browser
+
+A project's folder keeps them natively (*The plants of a world are made ahead of a build*,
+below); a page has no folder and grew them at every visit.
+
+- **The same files, one blob** (`apps/gamecraft/src/plant_shelf.rs`): the files the folder would
+  hold behind a head that names them, uncompressed, one record of IndexedDB. Measured on
+  Spoilbank's 426 MB: a record per file is written in 2.5 s and read in 2.9 s, one blob in 0.9
+  and 0.7 s; gzip makes it 0.59 of the size and costs 17.6 s to write.
+- **The record's name** is the generator's version, the page's path and the world's name; which
+  recipes are in it, its head says (a file's name is the hash of its recipe and level). So a
+  world whose trees changed reads those it still has and grows only the others.
+- **At most 64 MB** (`MAX_KEPT_BYTES`). A world with more keeps nothing, and the console says so
+  once, with what helps (`variants`).
+- **Never a reason not to open**: no storage, a full one, a private window that refuses it, one
+  silent for five seconds, a damaged record or file: the plants are generated. Records of older
+  generators are removed after the build; those of newer ones stay, for another page of the same
+  address may run a newer engine.
+- **Read before the build, written after it.** The renderer asks for its files at once and a
+  browser answers later, so the record is read whole before the world is built, held outside the
+  module's memory (which never shrinks), and let go when the scene stands. What cells streamed in
+  later need is generated and not kept, as in a folder.
+- **The renderer takes a place for plants alone** (`WorldRenderer::set_plant_files`): the merged
+  far levels of a page are not kept, and with the folder's own door it would have hashed every
+  asset and encoded every level for nothing.
+- **An export carries no plants.** Spoilbank's 560 were a download of 243 MB; its 48 are 21 MB
+  that a page grows in a few seconds.
+
+Why: rule 2 (derived data, thrown away at will), *Never crash* (a record is input: checked,
+never trusted), rule 13 (the format stays the renderer's, the page only holds the bytes).
+
 ### 2026-12-25: A host without a window measures its pictures under the window's names
 
 `view.stats` was the window's alone, so a headless host (`gamecraft-cli serve`, `mcp`) could

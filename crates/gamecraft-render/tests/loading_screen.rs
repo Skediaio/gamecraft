@@ -24,6 +24,7 @@
 
 use gamecraft_project::loading::{Stage, Tracker, builtin};
 use gamecraft_project::locale::Catalog as Langs;
+use gamecraft_project::streaming::StreamingSettings;
 use gamecraft_render::loading::{LoadingFrame, back_button};
 use gamecraft_render::theme::Theme;
 use gamecraft_render::{
@@ -245,6 +246,61 @@ fn a_build_prepared_in_slices_draws_what_a_whole_build_draws() {
     // A preparation of a world whose plants are all held is ready at once.
     let again = sliced.begin_preparation(&world);
     assert_eq!(again.stage, PrepareStage::Ready);
+}
+
+/// While cells are streamed the preparation is for the cells round the view: their plants are
+/// made, those that stand far away are not, and the build generates none.
+#[test]
+fn a_streamed_preparation_makes_the_plants_of_the_cells_round_the_view() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut world = grove();
+    for i in 0..4 {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Far plant {i}"),
+                position: [900.0 + 6.0 * f64::from(i), 0.0, 900.0],
+                components: vec![Component::Plant(Plant {
+                    species: "quercus-robur".into(),
+                    seed: 500 + i as u64,
+                    growth: 0.5,
+                    leaf_density_per_m: None,
+                    felled: None,
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let streamed = || {
+        let mut r = WorldRenderer::new(device.clone(), queue.clone());
+        r.set_streaming(StreamingSettings {
+            radius_m: 200.0,
+            band_m: 20.0,
+            cell_m: 100.0,
+            ..StreamingSettings::default()
+        })
+        .unwrap();
+        r.set_view_point([15.0, 8.0, 40.0]);
+        r
+    };
+    let mut whole = streamed();
+    let problems = whole.sync(&world, None);
+    let mut sliced = streamed();
+    let begun = sliced.begin_preparation(&world);
+    assert_eq!((begun.plan_total, begun.plants_total), (0, PLANTS as u64));
+    prepared(&mut sliced, begun);
+    let generated = (sliced.plants_generated(), sliced.far_plants_generated());
+    assert_eq!(sliced.sync(&world, None), problems);
+    assert_eq!(
+        (sliced.plants_generated(), sliced.far_plants_generated()),
+        generated,
+        "the build after the preparation generated plants"
+    );
+    assert!(
+        picture(&mut sliced).rgba == picture(&mut whole).rgba,
+        "the sliced build draws another picture"
+    );
 }
 
 /// The pixel at `x`, `y`.

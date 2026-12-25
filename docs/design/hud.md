@@ -282,19 +282,34 @@ made, the next frame's sync builds the scene from the caches: it generates no pl
 draws is a whole build's to the pixel, because the caches hold the same plants from the same
 recipes and the build asks for each again in its own order (`tests/loading_screen.rs` compares
 the counts and the bytes of the picture). Models, the ground and the rest of the build stay in
-the build itself: they are a small part of it. While cells are streamed nothing is prepared: a
-live frame brings cells in by its own budgets (`design/streaming.md`). On the first open the
-window does not wait for the world's model files either: the `files` stage counts them in, and
-the scene is built when they are all there, so a window still opens on the whole picture.
+the build itself: they are a small part of it. On the first open the `files` stage counts the
+world's model files in, and the scene is built when they are all there, so a window opens on the
+whole picture.
 The count moves with each file that was read, though the view is given a batch whole, and a later
 loading counts its own files alone (2026-12-25; it stood at 0 until the last file was in).
+
+**While cells are streamed** (2026-12-25; `design/streaming.md`; a page always does), the screen
+stays until what the player sees at the start is there: the ground and what stands in the cells
+round the camera. The view is placed there first and the preparation makes the plants of those
+cells alone. When a world opens they are every cell of the round, as the first picture always had
+them; before, that build held the page in one frame, with no screen. When a game starts, and the
+player may be far from where its menu looked, they are the cells within `START_NEAR_M` (500 m on
+the ground, `apps/gamecraft/src/loading.rs`; a smaller radius or a memory budget holds); what is
+farther comes in while the game is played, by the frames' budgets. A loading waits for the files
+the world names, on a page also those a start came to name, but not for ever: when none came in for
+`FILES_PATIENCE_MS` (20 s) the game goes on without the missing ones, says so, and shows them when
+they come. A page counts a file as missing when the server has not begun to answer after 30 s.
+A page also loads between its frames: after the first one the browser gives none for seconds, while
+its graphics process compiles the pipelines, and the plants are made meanwhile.
 
 A page has fetched most of its files before there is a window to draw a loading screen in. Its
 card shows them meanwhile (2026-12-25; `apps/gamecraft/src/files_bar.rs`): the words of the `files`
 stage in the player's language, the count and a bar, a step for each file, had or not. The world
 and the game's marker name most files at once; a model names its textures when it is there, which
 makes the total grow. So a step moves the bar by an even share of what it has left: more files make
-it slower, and never move it back.
+it slower, and never move it back. The card's title is the game's name, as the loading screen's is.
+Until the files are counted its bar has no end and there are no words. The files fill the bar to
+`files_bar::SHARE` (a half), and the loading screen's bar goes on from there.
 
 **Start** (2026-12-24; `apps/gamecraft/src/game/starting.rs`). Play on the start menu, `--play` and
 a restart show the same screen. `sim.start` runs every trigger that waits for the start, and in a

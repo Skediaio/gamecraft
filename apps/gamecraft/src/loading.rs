@@ -20,6 +20,11 @@
 //! it takes longer. What loading is, is the window's: `view.loading` reads it
 //! ([`GameView::loading_state`]), never the world's.
 //!
+//! While cells are streamed (the page's default) the preparation makes the plants of the cells
+//! round the start alone, and the screen goes when they and the ground there are drawn: the
+//! whole round at a first open, at a start later on what lies within [`START_NEAR_M`]. Files
+//! that do not come hold it no longer than [`FILES_PATIENCE_MS`].
+//!
 //! A failure shows its sentence on the screen with a Back button (a click on it, Escape or
 //! Enter, or `view.loading {back: true}`): a join that failed is left, a build that failed is
 //! built whole at once as before.
@@ -38,6 +43,13 @@ pub const SLICE_MS: f64 = 12.0;
 /// A whole rebuild of a world that is shown already keeps the old picture this long before
 /// the loading screen comes.
 pub const SHOW_AFTER_MS: f64 = 250.0;
+
+/// How near the player everything must be there before the loading screen goes, metres on the
+/// ground, while cells are streamed: what is farther comes in while the game is played.
+pub const START_NEAR_M: f64 = 500.0;
+/// How long a loading waits for the world's files without one coming in: then the game goes on
+/// without them, and they are shown when they come.
+pub const FILES_PATIENCE_MS: f64 = 20_000.0;
 
 /// Why the window loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +90,11 @@ pub struct Loader {
     slices: u64,
     /// How many files the window had read before those of this loading.
     files_before: Option<u64>,
+    /// How many files were in, and since when ([`Loader::elapsed_ms`]); `None` before they were
+    /// waited for.
+    files_came: Option<(u64, f64)>,
+    /// Whether the files that are still out are not waited for any more.
+    files_given_up: bool,
 }
 
 impl Loader {
@@ -110,6 +127,8 @@ impl Loader {
             longest_slice_ms: 0.0,
             slices: 0,
             files_before: None,
+            files_came: None,
+            files_given_up: false,
         }
     }
 
@@ -141,6 +160,25 @@ impl Loader {
         let before = *self.files_before.get_or_insert(before);
         let done = files_in.saturating_sub(before);
         self.report(Stage::Files, done, done.saturating_add(files_out));
+    }
+
+    /// Whether the files that are still out are waited for at `elapsed_ms`: until none came for
+    /// [`FILES_PATIENCE_MS`]. Given up once, they are for good.
+    fn waits_for_files(&mut self, files_in: u64, elapsed_ms: f64) -> bool {
+        let since = match self.files_came {
+            Some((came, since)) if came == files_in => since,
+            _ => elapsed_ms,
+        };
+        self.files_came = Some((files_in, since));
+        if !self.files_given_up && elapsed_ms - since >= FILES_PATIENCE_MS {
+            self.files_given_up = true;
+            crate::app::tell(&format!(
+                "No file of the world came in for {} seconds: the game goes on without those \
+                 that are missing, and shows them when they come",
+                FILES_PATIENCE_MS / 1000.0
+            ));
+        }
+        !self.files_given_up
     }
 
     /// The renderer's preparation is where `p` says.
@@ -219,12 +257,12 @@ impl GameView {
         // A join: its stages until the world is received, then the build as for an open.
         match joining {
             Some(Joining::Connecting) => {
-                let loader = self.loader.get_or_insert_with(|| Loader::new(Cause::Join));
+                let loader = self.loader_for(Cause::Join);
                 loader.report(Stage::Connect, 0, 0);
                 return LoadStep::Screen;
             }
             Some(Joining::Receiving) => {
-                let loader = self.loader.get_or_insert_with(|| Loader::new(Cause::Join));
+                let loader = self.loader_for(Cause::Join);
                 loader.report(Stage::Snapshot, 0, 0);
                 return LoadStep::Screen;
             }
@@ -250,14 +288,14 @@ impl GameView {
                 .as_ref()
                 .is_none_or(|l| l.cause() != Cause::Join)
             {
-                self.loader = Some(Loader::new(Cause::Open));
+                self.loader = Some(self.new_loader(Cause::Open));
             }
         }
         // A game starts: its commands run a slice at a frame, in the game's own part of it.
         if let Some((done, total)) = game.start_progress() {
             if !self.starting() {
                 self.renderer_mut().cancel_preparation();
-                self.loader = Some(Loader::new(Cause::Start));
+                self.loader = Some(self.new_loader(Cause::Start));
             }
             if let Some(loader) = self.loader.as_mut() {
                 loader.report(Stage::Start, done, total);
@@ -268,13 +306,15 @@ impl GameView {
         // so it opens on the whole picture.
         let first = self.rebuild_count() == 0;
         if files.1 > 0 && (first || self.loader.is_some()) {
-            let loader = self.loader.get_or_insert_with(|| Loader::new(Cause::Open));
-            loader.read_files(files, if first { 0 } else { files.0 });
-            return if loader.shows() {
-                LoadStep::Screen
-            } else {
-                LoadStep::Hold
-            };
+            let loader = self.loader_for(Cause::Open);
+            if loader.waits_for_files(files.0, loader.elapsed_ms()) {
+                loader.read_files(files, if first { 0 } else { files.0 });
+                return if loader.shows() {
+                    LoadStep::Screen
+                } else {
+                    LoadStep::Hold
+                };
+            }
         }
         // The preparation is over: this frame's sync builds the scene from what it made.
         if self.loader.as_ref().is_some_and(|l| l.ready) {
@@ -286,17 +326,26 @@ impl GameView {
         self.take_far_cache(game);
         let preparing = self.loader.as_ref().is_some_and(|l| l.preparing);
         if !preparing {
+            // Streamed, a loading is for the cells round where the player is to be; without one
+            // the frames bring cells in by their own budgets.
+            let streamed = self.renderer_mut().is_streaming();
+            let placed = streamed && self.place_start(game, first);
             let (build, _) = self.foretell(game);
-            if build != Build::Scene || self.given_up_on(game) {
+            if (build != Build::Scene && !placed) || self.given_up_on(game) {
                 // A loader that waited for files or a join and finds nothing dear to build.
                 if self.loader.is_some() {
                     self.finish_loading();
                 }
                 return LoadStep::Idle;
             }
+            if streamed && !first && self.loader.is_none() {
+                return LoadStep::Idle;
+            }
             // Only a scene that is due is prepared: a frame of play shows no world for it.
             let begun = self.renderer_mut().begin_preparation(&game.display_world());
-            if begun.stage == PrepareStage::Ready {
+            // Without a plant to make, the cells that come in are a build long enough to show
+            // the screen for.
+            if begun.stage == PrepareStage::Ready && !placed {
                 if self.loader.is_some() {
                     self.finish_loading();
                 }
@@ -307,7 +356,7 @@ impl GameView {
             } else {
                 Cause::Rebuild
             };
-            let loader = self.loader.get_or_insert_with(|| Loader::new(cause));
+            let loader = self.loader_for(cause);
             loader.preparing = true;
             // A stage with no plant to make is not gone through.
             for (stage, plants) in [
@@ -344,6 +393,54 @@ impl GameView {
         } else {
             LoadStep::Hold
         }
+    }
+
+    /// The next loading's bar goes on from `fraction`: what the page's card showed of its files
+    /// before there was a window ([`crate::files_bar`]).
+    pub fn loading_goes_on_from(&mut self, fraction: f64) {
+        self.bar_so_far = Some(fraction);
+    }
+
+    /// A loading for `cause`, on from the page's bar when it is the first
+    /// ([`Self::loading_goes_on_from`]).
+    fn new_loader(&mut self, cause: Cause) -> Loader {
+        let mut loader = Loader::new(cause);
+        if let Some(fraction) = self.bar_so_far.take() {
+            loader.tracker = loader.tracker.beginning_at(fraction);
+            // Its files are in: a share for them would be a jump.
+            loader.tracker.leave_out(Stage::Files);
+        }
+        loader
+    }
+
+    /// The loading going on, or one for `cause` begun now.
+    fn loader_for(&mut self, cause: Cause) -> &mut Loader {
+        let loader = match self.loader.take() {
+            Some(loader) => loader,
+            None => self.new_loader(cause),
+        };
+        self.loader.insert(loader)
+    }
+
+    /// Streamed, stands the view where the player is to be and says whether the next sync
+    /// builds cells for it: every one of the round when a world opens, and when a game starts
+    /// those within [`START_NEAR_M`] that are missing.
+    fn place_start(&mut self, game: &Game, first: bool) -> bool {
+        let Some(cause) = self
+            .loader
+            .as_ref()
+            .map(Loader::cause)
+            .or(first.then_some(Cause::Open))
+        else {
+            return false;
+        };
+        let (width, height) = self.renderer_mut().size();
+        let eye = game.camera(f64::from(width) / f64::from(height)).position;
+        if cause == Cause::Start && !first {
+            return self.renderer_mut().bring_near(eye, START_NEAR_M);
+        }
+        self.renderer_mut().set_view_point(eye);
+        true
     }
 
     /// Loading is over: what it was is kept for `view.loading` ([`Self::loading_state`]).
@@ -396,6 +493,16 @@ impl GameView {
     /// Whether the window is loading.
     pub fn loading(&self) -> bool {
         self.loader.is_some()
+    }
+
+    /// Whether the loading has work of its own to go on with before its next frame: a start's
+    /// commands or the preparation, and not a wait for files or a session, nor the build,
+    /// which comes after a frame that says so.
+    pub fn has_loading_work(&self) -> bool {
+        self.loader.as_ref().is_some_and(|l| {
+            let stages = [Stage::Start, Stage::Plan, Stage::Plants];
+            !l.ready && !l.failed() && stages.contains(&l.tracker.progress().stage)
+        })
     }
 
     /// What `view.loading` answers: `{loading, stage, done, total, fraction, elapsed_ms,
@@ -525,6 +632,21 @@ mod tests {
         assert_eq!(counts[6..], ["7 / 8", "8 / 8"]);
         assert!(steps[..6].is_sorted_by(|a, b| a.1 < b.1), "{steps:?}");
         assert!(steps.is_sorted_by(|a, b| a.1 <= b.1), "{steps:?}");
+    }
+
+    #[test]
+    fn files_that_stop_coming_are_not_waited_for() {
+        let mut l = Loader::new(Cause::Open);
+        // The stages before may have taken long.
+        let began = 3.0 * FILES_PATIENCE_MS;
+        assert!(l.waits_for_files(0, began));
+        assert!(l.waits_for_files(0, began + FILES_PATIENCE_MS - 1.0));
+        // One came: the patience begins again.
+        let came = began + FILES_PATIENCE_MS;
+        assert!(l.waits_for_files(1, came));
+        assert!(l.waits_for_files(1, came + FILES_PATIENCE_MS - 1.0));
+        assert!(!l.waits_for_files(1, came + FILES_PATIENCE_MS));
+        assert!(!l.waits_for_files(2, came + FILES_PATIENCE_MS + 1.0));
     }
 
     #[test]
