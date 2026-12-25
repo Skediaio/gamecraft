@@ -71,7 +71,7 @@ jobs:
           git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}" "+refs/heads/main:refs/remotes/origin/main"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: "1.100.0"
       - name: The tag against the manifest, and the notes
         # A tag without a hyphen is a release: its commit must be on main. A pre-release may be
         # on any branch.
@@ -108,7 +108,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: "1.100.0"
       # No build cache here: a release is built from a clean checkout of the tagged commit.
       # libasound2-dev: the window's sound output (cpal, the feature `native-audio`, which the shipped window is built with).
       - name: ALSA (the window's sound output)
@@ -169,7 +169,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: "1.100.0"
       # No build cache here either. The runner's toolchain is x86_64-pc-windows-msvc, with the
       # linker of Visual Studio's build tools and rc.exe of the Windows SDK (the build script
       # of a dependency runs it): a Windows build where a linker is (docs/roadmap.md, M11).
@@ -220,7 +220,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: "1.100.0"
           # The window for the Web. Windows is built on a Windows runner (build-windows).
           targets: wasm32-unknown-unknown
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
