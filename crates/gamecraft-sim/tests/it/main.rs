@@ -20,6 +20,7 @@ mod carry;
 mod centre_of_mass;
 mod character_state;
 mod clock;
+mod collapse_cost;
 mod colliders;
 mod combat;
 #[path = "../common/mod.rs"]
