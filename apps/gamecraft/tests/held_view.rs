@@ -700,3 +700,50 @@ fn with_a_weapon_in_the_hands_the_key_lowers_it_and_says_nothing() {
         "the weapon stays up"
     );
 }
+
+/// Degrees the view turns for 100 pixels of the mouse now: 12 with nothing raised.
+fn turned(game: &mut Game) -> f64 {
+    let before = game.controls().yaw_deg();
+    game.look(100.0, 0.0);
+    let by = (before - game.controls().yaw_deg() + 180.0).rem_euclid(360.0) - 180.0;
+    game.look(-100.0, 0.0);
+    by
+}
+
+fn set(game: &mut Game, settings: Value) {
+    game.session_mut().run("ui.setting", &settings).unwrap();
+}
+
+/// Raised, the mouse turns by what the picture shows, as through a sight on a weapon: the
+/// share of the plain aimed view's turn (`docs/design/locale.md`, *Through a sight that
+/// magnifies*), with the player's factor over it.
+#[test]
+fn a_raised_view_that_magnifies_slows_the_mouse_as_a_sight_does() {
+    let mut game = playing(world_with(binoculars()));
+    assert!(close(turned(&mut game), 12.0, 1e-9));
+    set(&mut game, json!({"aim_sensitivity": 0.5}));
+    assert!(close(turned(&mut game), 12.0, 1e-9), "nothing is raised");
+    game.key(Key::RaiseHeld, true);
+    let mut last = 12.0;
+    for _ in 0..40 {
+        game.frame(DT);
+        let now = turned(&mut game);
+        assert!(now <= last + 1e-9 && last - now < 3.0, "{last} to {now}");
+        last = now;
+    }
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 8.0);
+    // tan(4) over tan(30.8), of 12 degrees: 8 degrees against the plain aimed 61.6.
+    assert!(close(last, 1.40764, 1e-4), "{last}");
+    set(&mut game, json!({"optic_sensitivity": 0.5}));
+    assert!(close(turned(&mut game), last / 2.0, 1e-9));
+    game.key(Key::RaiseHeld, false);
+    frames(&mut game, 0.6);
+    assert!(close(turned(&mut game), 12.0, 1e-9), "lowered");
+    // A view that magnifies nothing (a compass) slows nothing, whatever the factor.
+    let mut game = playing(world_with(compass()));
+    set(&mut game, json!({"optic_sensitivity": 0.5}));
+    game.key(Key::RaiseHeld, true);
+    frames(&mut game, 0.6);
+    assert_eq!(game.held_view_raised(), 1.0);
+    assert!(close(turned(&mut game), 12.0, 1e-9));
+}

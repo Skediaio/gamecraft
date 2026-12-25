@@ -4066,7 +4066,8 @@ impl Game {
     /// the sensitivity, as far as the weapon has moved to the eye times the factor of the aim,
     /// or of the optic that magnifies; upside down when the look is inverted. Through an optic
     /// that magnifies the view turns by what its picture shows first
-    /// ([`Game::optic_turn_share`]; `docs/design/locale.md`, *Through a sight that magnifies*).
+    /// ([`Game::optic_turn_share`]; `docs/design/locale.md`, *Through a sight that magnifies*),
+    /// and so it does through a held view that is raised and a seat's own narrow camera.
     /// The input record is made of what comes out, so the simulation knows nothing of a
     /// setting.
     fn mouse_way(&self, dx: f64, dy: f64) -> (f64, f64) {
@@ -4077,15 +4078,21 @@ impl Game {
                 .and_then(|v| v.number())
                 .unwrap_or(1.0)
         };
+        let optic = |amount: f64| 1.0 + (number(PlayerSetting::OpticSensitivity) - 1.0) * amount;
         let aimed = self.aim.amount().clamp(0.0, 1.0);
-        let over = if aimed == 0.0 {
+        let over = if let Some(share) = self.seat_turn_share() {
+            share * optic(1.0)
+        } else if aimed == 0.0 {
             1.0
+        } else if let Some(share) = self.optic_turn_share(aimed) {
+            share * optic(aimed)
         } else {
-            let (share, factor) = match self.optic_turn_share(aimed) {
-                Some(share) => (share, PlayerSetting::OpticSensitivity),
-                None => (1.0, PlayerSetting::AimSensitivity),
-            };
-            share * (1.0 + (number(factor) - 1.0) * aimed)
+            1.0 + (number(PlayerSetting::AimSensitivity) - 1.0) * aimed
+        };
+        // An aim that goes down while the view is raised: each is slowed as far as it is there.
+        let over = match self.raised_turn_share() {
+            Some((share, raised)) => over * share * optic(raised),
+            None => over,
         };
         let by = number(PlayerSetting::MouseSensitivity) * over;
         let down = if self.inverts_look() { -by } else { by };
@@ -4105,7 +4112,7 @@ impl Game {
     /// quarter through 4x. The focus narrows it further. `None`: nothing the player looks
     /// through magnifies (no lens and no mount does, or the picture is not the first person's).
     fn optic_turn_share(&self, aimed: f64) -> Option<f64> {
-        if !self.first_person_view() || self.sits_at_a_camera() {
+        if !self.first_person_view() || self.seat_camera_block().is_some() {
             return None;
         }
         let base = self.fov_y_deg();
@@ -4122,11 +4129,45 @@ impl Game {
         Some(turn_share(through, fov_deg(base, aimed)) * (1.0 + (focused - 1.0) * aimed))
     }
 
-    /// Whether the seat the player sits in has a camera of its own, which no aim narrows.
-    fn sits_at_a_camera(&self) -> bool {
-        let seat = self.session().live().zip(self.player());
-        seat.and_then(|(sim, player)| Some(sim.seat_of(sim.seated(player)?)?.1.camera.is_some()))
-            .unwrap_or(false)
+    /// The same share through the view of what the player carries (binoculars), and how far it
+    /// is raised, 0 to 1. `None`: nothing is raised, or it magnifies nothing (a compass).
+    fn raised_turn_share(&self) -> Option<(f64, f64)> {
+        let raised = self.raised.amount().clamp(0.0, 1.0);
+        let shown = self.first_person_view()
+            && self.gm_camera().is_none()
+            && self.seat_camera_block().is_none();
+        let base = self.fov_y_deg();
+        if raised == 0.0 || !shown || !self.raised.magnifies(base) {
+            return None;
+        }
+        let share = turn_share(self.held_view_fov_deg(base), fov_deg(base, raised));
+        Some((share, raised))
+    }
+
+    /// The same share at a seat whose own camera is the player's eyes and sees less than the
+    /// plain aimed view (a gunner's sight). `None` anywhere else: a camera that looks on from
+    /// behind or stands fixed is no picture the mouse aims in.
+    fn seat_turn_share(&self) -> Option<f64> {
+        if !self.first_person_view() || self.gm_camera().is_some() {
+            return None;
+        }
+        // Either block keeps the player's rig: which of the two is drawn is the window's view.
+        let block = self.seat_camera_block().filter(|block| {
+            matches!(
+                block.mode,
+                CameraMode::FirstPerson | CameraMode::ThirdPerson
+            )
+        })?;
+        let field = block.fov_deg(self.session().current_world().view.fov_y_deg, None);
+        let plain = fov_deg(self.fov_y_deg(), 1.0);
+        (field < plain).then(|| turn_share(field, plain))
+    }
+
+    /// The camera block of the seat the player sits in, which no aim and no raised view
+    /// narrows.
+    fn seat_camera_block(&self) -> Option<&WorldCamera> {
+        let sim = self.session().live()?;
+        sim.seat_of(sim.seated(self.player()?)?)?.1.camera.as_ref()
     }
 
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each

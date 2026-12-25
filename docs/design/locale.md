@@ -160,6 +160,13 @@ comes in as the weapon comes to the eye, and the focus held through the sight na
 and slows the mouse with it. The hip, plain sights and the third person magnify nothing and are as
 they were.
 
+What the player carries and raises to look through (`held-weapon.md`, *Held view*) and the
+first-person camera of a seat (`camera.md`, *A camera per seat*) count as a sight too when their
+field is narrower than the plain aimed view: the same share, `optic_sensitivity` over it, coming
+in as the view is raised, and all of it at the seat. Binoculars of 8 degrees over a view of 70
+turn 0.014 degrees a pixel. A compass held up, a seat's wide view, and a seat's camera that looks
+on from behind or stands fixed slow nothing.
+
 ### A game's own defaults
 
 A pack may say what a setting is in its game until the player chooses (2026-12-26), in its

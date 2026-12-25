@@ -14716,6 +14716,9 @@ rule 16 (any pack).
   four times as fast across the picture. `optic_sensitivity` stays, as the player's factor over it.
 - **The measure is the plain aimed view,** not the hip's: a sight of 1x then turns exactly as plain
   sights do, and a sight of 1.5x is not a step slower than its magnification says.
+- **Every view the player looks through is measured so:** a held item's raised view and a seat's own
+  first-person camera too, when they see less than the plain aimed view. A camera that only looks
+  on (the third person, a fixed or a following one) is left alone: the mouse aims nothing in it.
 - **Not chosen.** The degrees of the fields instead of their tangents: the picture is magnified
   through the tangent, and the two would part at wide fields.
 - **A pack gives the defaults of the player's settings** (`settings` in `pack.json`). They stand
