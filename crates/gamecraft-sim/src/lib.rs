@@ -254,6 +254,20 @@ use gamecraft_world::{
     WalkStyle, World,
 };
 pub use index::SpatialIndex;
+
+thread_local! {
+    /// How many times [`Sim::sees`] was asked on this thread ([`sees_asked`]).
+    static SEES_ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times a host asked whether one character sees another ([`Sim::sees`]) on this
+/// thread since it started: a measure for tests that assert an answer costs in proportion to
+/// what was asked for and not to the square of the characters (AGENTS.md rule 18). The
+/// simulation's own perception in a tick is not counted. It never affects a world and is not
+/// part of any state.
+pub fn sees_asked() -> u64 {
+    SEES_ASKED.with(std::cell::Cell::get)
+}
 use serde::{Deserialize, Serialize};
 
 use crate::bleed::Bleeding;
@@ -4050,6 +4064,7 @@ impl Sim {
     /// Whether character `a` sees character `b` now ([`perception`]). False when either is not
     /// a character of the running world.
     pub fn sees(&self, a: EntityId, b: EntityId) -> bool {
+        SEES_ASKED.with(|asked| asked.set(asked.get().saturating_add(1)));
         match (self.world.entity(a), self.world.entity(b)) {
             (Some(a), Some(b)) => perception::sees(&self.sight(), a, b),
             _ => false,

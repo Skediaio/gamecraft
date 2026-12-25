@@ -8,6 +8,54 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: The game master's badges read their rows a part at a frame, without who sees whom
+
+The window's game master asked `gm.overview` once a second for every character in view, to
+draw the badges. Each row of that answer lists the characters it sees, which asks the
+simulation's perception of every other character: the cost grew with the square of the
+characters, in one frame. No badge and no panel of the mode shows those lists. And twice a
+second the mode walked every entity of the world to find the characters (the scan of what is
+in view, the groups of the world panel).
+
+- **`gm.characters {ids, sees?}`** answers the overview's rows for the characters named and
+  nothing else of the overview, without `sees` unless asked. `gm.overview` answers as it did.
+  An id that is no character has no row and the answer does not say which it left out: a
+  list of what is missing would tell a seat what it may not know.
+- **The badges ask for the rows of the badges laid out** (at most 200), 16 at a frame
+  (`BADGE_ROWS_A_FRAME`), a round a second; before the first layout and after the picture
+  changed its size, for the characters in view. A row is at most as old as before: a second
+  and the frames its round takes.
+- **The selection's panel asks once** for its characters, where it asked the whole overview
+  once for each.
+- **The characters are the simulation's bodies while it plays,** each looked up, as the
+  engine's own game master commands find them: no walk over the entities.
+
+Counted by the mode's own frames over a crowd, 120 of them (two seconds), in
+`badges.rs` (*the frames over a crowd cost what is shown*), red before:
+
+| | 60 characters, before | after | 300 characters, before | after |
+|---|---|---|---|---|
+| Times perception was asked | 7,080 | 0 | 119,600 | 0 |
+| Walks over the entities | 4 | 0 | not run | 0 |
+| Rows read in one frame, at most | 60 | 16 | 200 | 16 |
+| Asks, rows | 2, 120 | 8, 120 | 2, 400 | 26, 400 |
+
+(The run before stopped at its first refusal, with 60. For 300 the column before is from one
+ask of the old kind counted in the same test, 200 rows and 59,800 questions to perception as
+the overview lists at most 200 characters, taken twice for the two seconds.)
+
+`view.stats` already says how many ticks a frame ran (`work.ticks`); the protocol now says
+that `tick` is the time of a frame and not of one tick.
+
+**Open.** The mode still lays the badges out at every frame for every character in view, and
+reads the world panel's overview (without rows) and the state hash once a second; none was
+counted as a cost that grows. Whether the game master's view is slow in a town for the
+picture's sake waits for figures from a played world.
+
+Why: rule 18 (work counted, in proportion to what is shown), rule 1 (the rows are a command,
+and the mode asks it as anyone would), rule 4 (nothing the mode reads is hidden from another
+host).
+
 ### 2026-12-25: What a scene's build uploads is uploaded before it
 
 The frame that builds a scene drew the plants' textures, merged and uploaded the far levels, and
