@@ -12,6 +12,7 @@
     "loading.stage.plan": "Planning the far levels",
     "loading.stage.plants": "Generating plants",
     "loading.stage.scene": "Building the scene",
+    "loading.stage.pipelines": "Preparing the graphics",
     "loading.stage.done": "Ready",
     "loading.tip.escape": "Escape opens the pause menu.",
     "loading.tip.f3": "F3 shows what each frame costs in the title bar.",

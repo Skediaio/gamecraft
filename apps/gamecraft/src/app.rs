@@ -209,13 +209,14 @@ impl Gpu {
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
-        let view = GameView::new(
+        let mut view = GameView::new(
             device.clone(),
             queue.clone(),
             quality,
             shadow_filter,
             (config.width, config.height),
         );
+        view.compile_beside(crate::pipelines::threads(), queue.clone());
         Ok(Gpu {
             surface,
             device,

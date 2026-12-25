@@ -235,8 +235,10 @@ fn state(game: &Game) -> (String, u64, String) {
 }
 
 /// Frames of a start until the scene is built, from a first one that must show the screen: the
-/// loading's fraction only goes forward, and no tick runs before the player sees the world.
+/// loading's fraction only goes forward, and no tick runs before the player sees the world. In
+/// a world that is built the bar is the start's own and says what its count says.
 fn watch(game: &mut Game, view: &mut GameView) -> u64 {
+    let built = view.rebuild_count() > 0;
     let (mut last, mut screens) = (0.0, 0);
     loop {
         let f = frame(game, view);
@@ -251,6 +253,10 @@ fn watch(game: &mut Game, view: &mut GameView) -> u64 {
         last = fraction;
         if screens == 0 {
             assert_eq!(said["stage"], "start", "{said}");
+        }
+        if built && said["stage"] == "start" && said["total"] != 0 {
+            let share = said["done"].as_f64().unwrap() / said["total"].as_f64().unwrap();
+            assert!((fraction - share).abs() < 1e-9, "{said}");
         }
         // Keys and the pointer are nobody's while it starts.
         game.input(Input::Escape, true);
@@ -295,6 +301,28 @@ fn play_shows_the_screen_at_once_and_starts_what_a_start_in_one_go_does() {
         frame(&mut game, &mut view);
     }
     assert!(game.session().live().unwrap().tick() > 0);
+}
+
+/// Seen in a game: for a tenth of a second the world without its menu, between the loading
+/// screen and the menu's fade.
+#[test]
+fn the_first_frame_after_the_loading_screen_has_the_whole_menu() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let folder = project("menu-first", SMALL);
+    let mut game = Game::from_project(&folder.dir(), &sliced(true)).unwrap();
+    let size = (WIDTH, HEIGHT);
+    let mut view = GameView::new(device.clone(), queue.clone(), Quality::Low, None, size);
+    let mut screens = 0;
+    while frame(&mut game, &mut view).step == LoadStep::Screen {
+        draw_screen("menu-first", &device, &queue, &mut game, &mut view);
+        screens += 1;
+        assert!(screens < 10_000, "the loading does not end");
+    }
+    assert!(screens > 0 && game.at_start_menu());
+    let menu = game.menu_frame(WIDTH, HEIGHT).unwrap();
+    assert_eq!(menu.look.opacity, 1.0);
 }
 
 #[test]

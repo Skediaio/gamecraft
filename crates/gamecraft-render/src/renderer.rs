@@ -74,13 +74,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use visioncraft_render as vc;
 use web_time::Instant;
 
+mod far_ahead;
 pub(crate) mod far_cache;
 mod ground;
 mod map_screen;
 mod move_models;
+pub(crate) mod pipelines;
 pub(crate) mod plant_files;
 pub(crate) mod prepare;
 mod stream_parts;
+mod uploads_ahead;
 mod water_layer;
 use ground::GroundDrawn;
 use stream_parts::{RoadKey, StreamParts, cell_cost_of};
@@ -290,6 +293,8 @@ struct TrackDrawn {
 #[derive(Default)]
 struct Built {
     items: Vec<vc::ItemId>,
+    /// How long its plants took, milliseconds, for a measurement ([`BuildTimings`]).
+    plants_ms: f64,
     meshes: Vec<vc::MeshId>,
     materials: Vec<vc::MaterialId>,
     textures: Vec<vc::TextureId>,
@@ -650,6 +655,11 @@ struct HlodBuilt {
     /// until then its item has no part, and its cells' merged meshes draw on. `None` for a
     /// cell, for a block that is made, and for one that cannot be (a problem says why).
     pending: Option<Pending>,
+    /// The parts of the item to be made of the meshes, until the build that stands it up
+    /// ([`Scene::far_levels`]).
+    parts: Vec<(vc::MeshId, vc::MaterialId, f32)>,
+    /// The bytes the meshes uploaded as.
+    bytes: u64,
 }
 
 impl HlodBuilt {
@@ -671,6 +681,8 @@ impl HlodBuilt {
             level: None,
             shown: false,
             pending: None,
+            parts: Vec::new(),
+            bytes: 0,
         }
     }
 }
@@ -716,6 +728,17 @@ struct PlantMaterials {
     /// The material of each (kind, foliage tint) asked for, made by [`plant_material`].
     materials: BTreeMap<(PartKind, [u32; 3]), vc::MaterialId>,
     build: u64,
+}
+
+impl PlantMaterials {
+    /// A species with these textures and no material yet, asked for by `build`.
+    fn of(textures: Option<PlantTextures>, build: u64) -> PlantMaterials {
+        PlantMaterials {
+            textures,
+            materials: BTreeMap::new(),
+            build,
+        }
+    }
 }
 
 /// What names such a variant: the asset, the place of the material among the asset's (what a
@@ -1110,30 +1133,6 @@ fn cell_meshes(
     merge(&sources, resident, coarsest)
 }
 
-/// A far level's merged meshes on the GPU.
-struct Uploaded {
-    /// The one item of the merged meshes, every mesh a part; `None` when none could be
-    /// uploaded.
-    item: Option<vc::ItemId>,
-    /// The meshes to free with it.
-    meshes: Vec<vc::MeshId>,
-    /// The colours of the shapes' parts: what asks for their materials at every build.
-    colours: Vec<[u32; 3]>,
-    /// The glowing variants its model parts draw with: what asks for them at every build.
-    glows: Vec<GlowKey>,
-    /// The materials of its plant parts: what asks for them at every build.
-    plants: Vec<PlantPart>,
-    /// Triangles, all materials together; the plants' among them.
-    triangles: u64,
-    /// How many plant entities the meshes hold.
-    plant_count: usize,
-    plant_triangles: u64,
-    /// The box of every merged mesh, in world coordinates.
-    bounds: (Vec3, Vec3),
-    /// The bytes the merged meshes uploaded as.
-    bytes: u64,
-}
-
 /// The materials the far levels draw with that outlive a build, and the build that asks for
 /// them: the world's colours, the glowing variants of models' materials ([`GlowKey`]), the
 /// revision of the assets a variant is keyed by, and the species' textures and the materials
@@ -1192,20 +1191,21 @@ fn glow_material(
     Some(id)
 }
 
-/// Uploads the merged meshes of the far level at `at` and makes its one item of them, a part
-/// per mesh with triangles: the shapes' by colour, then the models' by material, then the
-/// plants' by species and material. The item is made without an instance: a frame gives it
-/// one where the level takes over ([`WorldRenderer::place_far_cells`]). A mesh that cannot be
-/// uploaded is missing, with a problem line; so is a model's part whose asset is not resident
-/// any more, and a plant's whose species the library does not know.
+/// Uploads the merged meshes of the far level at `at` into `made`, which has nothing yet, with
+/// the parts of its one item, a part per mesh with triangles: the shapes' by colour, then the
+/// models' by material, then the plants' by species and material. The caller makes the item
+/// ([`stand_up`]). A mesh that cannot be uploaded is missing, with a problem line; so is a
+/// model's part whose asset is not resident any more, and a plant's whose species the library
+/// does not know.
 fn upload_level(
     r: &mut vc::Renderer,
     kept: &mut KeptMaterials<'_>,
     problems: &mut Vec<String>,
     at: Cell,
+    mut made: HlodBuilt,
     meshes: CellMeshes,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-) -> Uploaded {
+) -> HlodBuilt {
     let KeptMaterials {
         colors,
         glows,
@@ -1221,20 +1221,8 @@ fn upload_level(
         plant_triangles,
         over: _,
     } = meshes;
-    let mut made = Uploaded {
-        item: None,
-        meshes: Vec::new(),
-        colours: Vec::new(),
-        glows: Vec::new(),
-        plants: Vec::new(),
-        triangles: 0,
-        plant_count,
-        plant_triangles,
-        bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-        bytes: 0,
-    };
-    // One level, the merged meshes: every part ends at the same distance.
-    let mut parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
+    made.plant_count = plant_count;
+    made.plant_triangles = plant_triangles;
     let meshes = colours
         .into_iter()
         .map(|(color, mesh)| (PartMaterial::Colour(color), mesh))
@@ -1317,7 +1305,8 @@ fn upload_level(
                 }
                 made.triangles += mesh.triangles();
                 made.meshes.push(id);
-                parts.push((id, material, FAR_M as f32));
+                // One level: every part ends at the same distance.
+                made.parts.push((id, material, FAR_M as f32));
             }
             Err(e) => problems.push(format!(
                 "A merged mesh of the far level of ({}, {}) could not be uploaded and is \
@@ -1326,11 +1315,31 @@ fn upload_level(
             )),
         }
     }
-    if !parts.is_empty() {
-        // Without an instance until a frame places it ([`WorldRenderer::place_far_cells`]).
-        made.item = Some(r.add_lod_item(&parts, &[]));
-    }
     made
+}
+
+/// Makes the one item of a far level's uploaded meshes, once: false when it stands already or
+/// no mesh could be uploaded. It has no instance: a frame gives it one where the level takes
+/// over ([`WorldRenderer::place_far_cells`]).
+fn stand_up(
+    r: &mut vc::Renderer,
+    cascades: Option<&shadows::Cascades>,
+    level: &mut HlodBuilt,
+) -> bool {
+    if level.parts.is_empty() {
+        return false;
+    }
+    let item = r.add_lod_item(&std::mem::take(&mut level.parts), &[]);
+    // Out of the cascades that end before the level takes over: before the item's first frame
+    // (VisionCraft keeps a cascade it has already drawn). Before any frame was drawn there are
+    // no splits yet; the next frame tells every far item. For a block the item is made in a
+    // frame, and the far items are told again only when the splits move
+    // ([`WorldRenderer::aim`]).
+    if let Some(cascades) = cascades {
+        r.set_item_shadow_cascades(item, cascades.first_for(level.near_m));
+    }
+    level.item = Some(item);
+    true
 }
 
 /// The material of a plain linear colour: the world's, made the first time a build asks for
@@ -3626,6 +3635,9 @@ pub struct WorldRenderer {
     adapted: Option<(f64, f64)>,
     /// Asset files the host handed over, by path inside a pack's `assets/` folder.
     asset_files: BTreeMap<String, Vec<u8>>,
+    /// What the model files handed over can make the scene draw, all of them together
+    /// ([`WorldRenderer::pipelines_ahead`]).
+    file_needs: pipelines::FileNeeds,
     /// The fonts of the interface the host named ([`WorldRenderer::set_fonts`]): the body's
     /// and the titles', by path inside a pack's `assets/` folder.
     fonts: Option<(String, Option<String>)>,
@@ -3694,6 +3706,10 @@ pub struct WorldRenderer {
     pose_timings: PoseTimings,
     /// A whole build being prepared in slices ([`prepare`]): the plants still to make.
     preparation: Option<prepare::Preparation>,
+    /// The far levels made ahead of the next build, without their items, and what the uploads
+    /// of their models had to say (`renderer/far_ahead.rs`).
+    levels_ahead: BTreeMap<Cell, HlodBuilt>,
+    problems_ahead: Vec<String>,
     /// The materials of plain colours (a shape's, near or far; a character's body; the
     /// stand-in of a model that cannot be drawn), by the colour's bits: one per colour for
     /// the whole world, made the first time a build asks for it and kept while anything shows
@@ -4224,8 +4240,8 @@ fn check_frame(camera_view: &CameraView, time_s: f64) -> Result<(), RenderError>
 
 impl WorldRenderer {
     /// A renderer on `device`, with the physical sky, the three terrain layers and the unit
-    /// shapes uploaded, and the default environment. Pipelines are compiled here, so this
-    /// takes a moment.
+    /// shapes uploaded, and the default environment. No pipeline is compiled here: each is when
+    /// a frame first uses it, or ahead ([`WorldRenderer::pipelines_ahead`]).
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
         Self::start(device, queue, vc::Quality::LOW)
     }
@@ -4548,7 +4564,10 @@ impl WorldRenderer {
             build_timings: BuildTimings::default(),
             pose_timings: PoseTimings::default(),
             preparation: None,
+            levels_ahead: BTreeMap::new(),
+            problems_ahead: Vec::new(),
             asset_files: BTreeMap::new(),
+            file_needs: pipelines::FileNeeds::default(),
             fonts: None,
             fonts_installed: None,
             fonts_at: 0,
@@ -6721,6 +6740,7 @@ impl WorldRenderer {
         if self.asset_files.get(path) == Some(&bytes) {
             return;
         }
+        self.file_needs.add(pipelines::FileNeeds::of(path, &bytes));
         self.asset_files.insert(path.to_string(), bytes);
         if let Some(bytes) = self.asset_files.get(path) {
             self.far_cache.file(path, bytes);
@@ -11175,18 +11195,7 @@ impl WorldRenderer {
         // model in the world.
         let mut lap = Lap::start();
         self.build_timings = BuildTimings::default();
-        let separable = separable_of(world, &self.held_separable);
-        let stale: Vec<String> = self
-            .models
-            .iter()
-            .filter(|(asset, m)| {
-                let Ok(m) = m else { return false };
-                separable
-                    .get(*asset)
-                    .is_some_and(|nodes| nodes.iter().any(|n| !m.separable.contains(n)))
-            })
-            .map(|(asset, _)| asset.clone())
-            .collect();
+        let stale = self.models_to_read_again(world);
         for asset in stale {
             if let Some(Ok(m)) = self.models.remove(&asset) {
                 m.free(&mut self.renderer, &mut self.model_textures);
@@ -11194,7 +11203,8 @@ impl WorldRenderer {
         }
         // The models are uploaded before the far levels are planned: a cell's plan needs each
         // model's levels and coarsest geometry.
-        let hidden_problems = upload_missing(
+        let mut hidden_problems = std::mem::take(&mut self.problems_ahead);
+        hidden_problems.extend(upload_missing(
             &mut self.renderer,
             world,
             &self.held_separable,
@@ -11205,7 +11215,7 @@ impl WorldRenderer {
             &mut self.reserved_meshes,
             &mut 0,
             &mut self.models_ahead,
-        );
+        ));
         self.build_timings.models_ms = lap.take();
         // The number of this build: what says which colours are still shown at its end.
         let build = self.rebuilds.saturating_add(1);
@@ -11327,6 +11337,7 @@ impl WorldRenderer {
         );
         self.build_timings.prepare_ms = lap.take();
         let mut cells = std::mem::take(&mut self.built.hlod);
+        self.take_levels_ahead(&mut cells);
         let mut blocks = std::mem::take(&mut self.built.horizon);
         let mut scene = Scene {
             r: &mut self.renderer,
@@ -11607,7 +11618,6 @@ impl WorldRenderer {
         let Some(block) = built.horizon.get_mut(&cell) else {
             return;
         };
-        let near_m = block.near_m;
         let Some(pending) = block.pending.take() else {
             return;
         };
@@ -11636,18 +11646,7 @@ impl WorldRenderer {
             block.level = None;
             return;
         }
-        let Uploaded {
-            item,
-            meshes,
-            colours,
-            glows,
-            plants,
-            triangles,
-            plant_count,
-            plant_triangles,
-            bounds,
-            ..
-        } = upload_level(
+        let mut level = upload_level(
             renderer,
             &mut KeptMaterials {
                 colors: colour_materials,
@@ -11658,31 +11657,18 @@ impl WorldRenderer {
             },
             problems,
             cell,
+            HlodBuilt::empty(block.key, block.near_m, block.cells),
             meshes,
             models,
         );
-        // Out of the cascades that end before the block takes over, as a cell's level is told
-        // where it is made ([`Scene::far_levels`]): the far items are told again only when the
-        // splits move ([`WorldRenderer::aim`]), and this item is made in a frame in between.
-        if let Some(item) = item
-            && let Some(cascades) = cascades
-        {
-            renderer.set_item_shadow_cascades(item, cascades.first_for(near_m));
-        }
+        stand_up(renderer, cascades.as_ref(), &mut level);
         if let Some(old) = old {
             renderer.remove_item(old);
         }
         // Its level stays: the block takes over in this frame. Its item has no instance yet
         // and the block was never shown, so `shown` stays `false` until a frame places it.
-        block.item = item;
-        block.meshes = meshes;
-        block.colours = colours;
-        block.glows = glows;
-        block.plants = plants;
-        block.triangles = triangles;
-        block.plant_count = plant_count;
-        block.plant_triangles = plant_triangles;
-        block.bounds = bounds;
+        level.level = block.level;
+        *block = level;
     }
 }
 
@@ -12071,30 +12057,45 @@ fn missing_room(
 ) -> MeshRoom {
     let mut room = MeshRoom::default();
     for (asset, sets) in wanted {
-        let parts = separable.get(asset).map_or(&[][..], Vec::as_slice);
+        room.add(asset_room(asset, sets, resident, files, separable, ahead));
+    }
+    room
+}
+
+/// The room of one asset of [`missing_room`], with the sets of nodes to leave out of it.
+fn asset_room(
+    asset: &str,
+    sets: &BTreeSet<Vec<String>>,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    files: &BTreeMap<String, Vec<u8>>,
+    separable: &BTreeMap<String, Vec<String>>,
+    ahead: &ModelsAhead,
+) -> MeshRoom {
+    let mut room = MeshRoom::default();
+    let parts = separable.get(asset).map_or(&[][..], Vec::as_slice);
+    let model = match resident.get(asset) {
         // A model that could not be read or uploaded is not tried again: nothing is uploaded.
-        if resident.get(asset).is_some_and(Result::is_err) {
+        Some(Err(_)) => return room,
+        Some(Ok(model)) => Some(model),
+        None => None,
+    };
+    // What a variant of the model draws with: the keys of its prims' materials.
+    let keys: BTreeSet<(usize, u8)> = match model {
+        Some(model) => model.prim_materials.keys().copied().collect(),
+        None => match ahead.read(asset, files, &[], parts) {
+            Ok((data, _)) => {
+                room.add(model_room(&data));
+                model_keys(&data)
+            }
+            Err(_) => return room,
+        },
+    };
+    for hidden in sets.iter().filter(|hidden| !hidden.is_empty()) {
+        if model.is_some_and(|model| model.variants.contains_key(hidden)) {
             continue;
         }
-        let model = resident.get(asset).and_then(|m| m.as_ref().ok());
-        // What a variant of the model draws with: the keys of its prims' materials.
-        let keys: BTreeSet<(usize, u8)> = match model {
-            Some(model) => model.prim_materials.keys().copied().collect(),
-            None => match ahead.read(asset, files, &[], parts) {
-                Ok((data, _)) => {
-                    room.add(model_room(&data));
-                    model_keys(&data)
-                }
-                Err(_) => continue,
-            },
-        };
-        for hidden in sets.iter().filter(|hidden| !hidden.is_empty()) {
-            if model.is_some_and(|model| model.variants.contains_key(hidden)) {
-                continue;
-            }
-            if let Ok((data, _)) = read_model(asset, files, hidden, parts) {
-                room.add(variant_room(&data, &keys));
-            }
+        if let Ok((data, _)) = read_model(asset, files, hidden, parts) {
+            room.add(variant_room(&data, &keys));
         }
     }
     room
@@ -12137,6 +12138,36 @@ fn upload_missing(
     bytes: &mut u64,
     ahead: &mut ModelsAhead,
 ) -> Vec<String> {
+    let wanted = wanted_models(world);
+    let sockets = world.all_model_sockets();
+    let separable = separable_of(world, held);
+    let mut problems = Vec::new();
+    // A model with parts of its own is read here once, for its room and for its upload.
+    for asset in wanted.keys().filter(|asset| !resident.contains_key(*asset)) {
+        if let Some(parts) = separable.get(asset) {
+            ahead.keep(asset, files, parts);
+        }
+    }
+    // Room for every mesh the uploads below take, asked for once before the first of them.
+    *reserved = None;
+    let room = missing_room(&wanted, resident, files, &separable, ahead);
+    if !room.is_empty() {
+        r.reserve_meshes(room.vertices, room.indices);
+        *reserved = Some(room);
+    }
+    for (asset, sets) in wanted {
+        problems.extend(upload_asset(
+            r, &asset, sets, &separable, resident, files, uploads, textures, bytes, ahead,
+        ));
+    }
+    for e in world.entities() {
+        upload_worn(r, e, sockets, resident, files, &mut problems, bytes);
+    }
+    problems
+}
+
+/// The models `world` shows: per asset, the sets of nodes to leave out of it.
+fn wanted_models(world: &World) -> BTreeMap<String, BTreeSet<Vec<String>>> {
     // Per asset, the sets of nodes to leave out: the empty set is the model as it is.
     let mut wanted: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
     let sockets = world.all_model_sockets();
@@ -12176,113 +12207,112 @@ fn upload_missing(
     for asset in round_cases(world).into_keys() {
         wanted.entry(asset).or_default().insert(Vec::new());
     }
-    let separable = separable_of(world, held);
+    wanted
+}
+
+/// Uploads the model `asset` where it is not resident, and builds how it is drawn without each
+/// of `sets`: the part of [`upload_missing`] that is one model's.
+#[allow(clippy::too_many_arguments)]
+fn upload_asset(
+    r: &mut vc::Renderer,
+    asset: &str,
+    sets: BTreeSet<Vec<String>>,
+    separable: &BTreeMap<String, Vec<String>>,
+    resident: &mut BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    files: &BTreeMap<String, Vec<u8>>,
+    uploads: &mut u64,
+    textures: &mut TextureCache,
+    bytes: &mut u64,
+    ahead: &mut ModelsAhead,
+) -> Vec<String> {
     let mut problems = Vec::new();
-    // Room for every mesh the uploads below take, asked for once before the first of them.
-    *reserved = None;
-    let room = missing_room(&wanted, resident, files, &separable, ahead);
-    if !room.is_empty() {
-        r.reserve_meshes(room.vertices, room.indices);
-        *reserved = Some(room);
+    if !resident.contains_key(asset) {
+        let parts = separable.get(asset).map_or(&[][..], Vec::as_slice);
+        let made = upload_model(r, asset, files, textures, parts, ahead);
+        // The read made ahead is spent: the model is on the GPU, or said why not.
+        ahead.models.remove(asset);
+        if let Ok(model) = &made {
+            *uploads += 1;
+            *bytes = bytes.saturating_add(model.bytes);
+        }
+        resident.insert(asset.to_string(), made);
     }
-    for (asset, sets) in wanted {
-        if !resident.contains_key(&asset) {
-            let parts = separable.get(&asset).map_or(&[][..], Vec::as_slice);
-            let made = upload_model(r, &asset, files, textures, parts, ahead);
-            // The read made ahead is spent: the model is on the GPU, or said why not.
-            ahead.models.remove(&asset);
-            if let Ok(model) = &made {
-                *uploads += 1;
-                *bytes = bytes.saturating_add(model.bytes);
-            }
-            resident.insert(asset.clone(), made);
-        }
-        let Some(Ok(model)) = resident.get_mut(&asset) else {
-            continue;
-        };
-        for hidden in sets {
-            if hidden.is_empty() || model.variants.contains_key(&hidden) {
-                continue;
-            }
-            let made = build_variant(model, r, &asset, files, &hidden, Regions::NONE);
-            if let Ok(variant) = &made {
-                *bytes = bytes.saturating_add(variant.bytes);
-            }
-            if let Err(why) = &made {
-                let names: Vec<String> = hidden.iter().map(|h| format!("`{h}`")).collect();
-                problems.push(format!(
-                    "Model `{asset}`: its nodes {} could not be left out ({why}); they are \
-                     drawn",
-                    names.join(", ")
-                ));
-            }
-            model.variants.insert(hidden, made);
-        }
-    }
-    // The body of a character that wears gear with `hides` is drawn without those nodes: the
-    // gear's own files are resident now, and name theirs. And since 2026-12-08, without the
-    // triangles of the regions its gear covers ([`own_regions`]), as each worn item is
-    // without those a layer over it covers ([`hidden_in`]): the variants of both are built
-    // here, where the files are.
-    for e in world.entities() {
-        let Some(m) = e.visible_model() else { continue };
-        if e.character().is_none() || m.wears.is_empty() {
+    let Some(Ok(model)) = resident.get_mut(asset) else {
+        return problems;
+    };
+    for hidden in sets {
+        if hidden.is_empty() || model.variants.contains_key(&hidden) {
             continue;
         }
-        let hidden = own_hidden(m, sockets, resident);
-        let regions = own_regions(m, resident);
-        if hidden.is_empty() && regions.is_empty() {
-            continue;
+        let made = build_variant(model, r, asset, files, &hidden, Regions::NONE);
+        if let Ok(variant) = &made {
+            *bytes = bytes.saturating_add(variant.bytes);
         }
-        let Some(Ok(model)) = resident.get_mut(&m.asset) else {
-            continue;
-        };
-        if !hidden.is_empty() && !model.variants.contains_key(&hidden) {
-            let made = build_variant(model, r, &m.asset, files, &hidden, Regions::NONE);
-            if let Ok(variant) = &made {
-                *bytes = bytes.saturating_add(variant.bytes);
-            }
-            if let Err(why) = &made {
-                problems.push(format!(
-                    "Model `{}`: its nodes could not be left out ({why}); they are drawn",
-                    m.asset
-                ));
-            }
-            model.variants.insert(hidden.clone(), made);
+        if let Err(why) = &made {
+            let names: Vec<String> = hidden.iter().map(|h| format!("`{h}`")).collect();
+            problems.push(format!(
+                "Model `{asset}`: its nodes {} could not be left out ({why}); they are \
+                 drawn",
+                names.join(", ")
+            ));
         }
-        if !regions.is_empty() {
-            build_covered(
-                model,
-                r,
-                &m.asset,
-                files,
-                &hidden,
-                regions,
-                &mut problems,
-                bytes,
-            );
-        }
-        for item in gamecraft_world::gear::resolve(&m.wears).items {
-            let regions = hidden_in(m, resident, item.index);
-            if regions.is_empty() {
-                continue;
-            }
-            let Some(Ok(model)) = resident.get_mut(item.mesh) else {
-                continue;
-            };
-            build_covered(
-                model,
-                r,
-                item.mesh,
-                files,
-                &[],
-                regions,
-                &mut problems,
-                bytes,
-            );
-        }
+        model.variants.insert(hidden, made);
     }
     problems
+}
+
+/// The body of a character that wears gear with `hides` is drawn without those nodes: the
+/// gear's own files are resident now, and name theirs. And since 2026-12-08, without the
+/// triangles of the regions its gear covers ([`own_regions`]), as each worn item is
+/// without those a layer over it covers ([`hidden_in`]): the variants of both are built
+/// here, where the files are.
+fn upload_worn(
+    r: &mut vc::Renderer,
+    e: &Entity,
+    sockets: &Sockets,
+    resident: &mut BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    files: &BTreeMap<String, Vec<u8>>,
+    problems: &mut Vec<String>,
+    bytes: &mut u64,
+) {
+    let Some(m) = e.visible_model() else { return };
+    if e.character().is_none() || m.wears.is_empty() {
+        return;
+    }
+    let hidden = own_hidden(m, sockets, resident);
+    let regions = own_regions(m, resident);
+    if hidden.is_empty() && regions.is_empty() {
+        return;
+    }
+    let Some(Ok(model)) = resident.get_mut(&m.asset) else {
+        return;
+    };
+    if !hidden.is_empty() && !model.variants.contains_key(&hidden) {
+        let made = build_variant(model, r, &m.asset, files, &hidden, Regions::NONE);
+        if let Ok(variant) = &made {
+            *bytes = bytes.saturating_add(variant.bytes);
+        }
+        if let Err(why) = &made {
+            problems.push(format!(
+                "Model `{}`: its nodes could not be left out ({why}); they are drawn",
+                m.asset
+            ));
+        }
+        model.variants.insert(hidden.clone(), made);
+    }
+    if !regions.is_empty() {
+        build_covered(model, r, &m.asset, files, &hidden, regions, problems, bytes);
+    }
+    for item in gamecraft_world::gear::resolve(&m.wears).items {
+        let regions = hidden_in(m, resident, item.index);
+        if regions.is_empty() {
+            continue;
+        }
+        let Some(Ok(model)) = resident.get_mut(item.mesh) else {
+            continue;
+        };
+        build_covered(model, r, item.mesh, files, &[], regions, problems, bytes);
+    }
 }
 
 /// Builds how `model` is drawn with the nodes `hidden` and the regions `regions` left out
@@ -12366,6 +12396,17 @@ fn upload_surfaces(
     resident: &mut BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
     files: &BTreeMap<String, Vec<u8>>,
 ) {
+    for surface in wanted_surfaces(world) {
+        if resident.contains_key(&surface) {
+            continue;
+        }
+        let made = road_surface::upload(r, &surface, files);
+        resident.insert(surface, made);
+    }
+}
+
+/// The road materials `world` shows, one per look.
+fn wanted_surfaces(world: &World) -> BTreeSet<crate::roads::RoadSurface> {
     let mut wanted: BTreeSet<crate::roads::RoadSurface> = BTreeSet::new();
     for e in world.entities() {
         if let Some(road) = e.road() {
@@ -12379,13 +12420,7 @@ fn upload_surfaces(
             }
         }
     }
-    for surface in wanted {
-        if resident.contains_key(&surface) {
-            continue;
-        }
-        let made = road_surface::upload(r, &surface, files);
-        resident.insert(surface, made);
-    }
+    wanted
 }
 
 /// Uploads every image the world's decals and road markings show that is not resident yet
@@ -12398,35 +12433,40 @@ fn upload_decals(
     images: &mut BTreeMap<String, Result<ResidentImage, FailedImage>>,
     files: &BTreeMap<String, Vec<u8>>,
 ) {
-    // The images decals show, and whether one of them is tiled (the first tiled decal's
-    // repeat count stands for the image: the texture only needs to wrap or not).
-    let mut wanted: BTreeMap<&str, bool> = BTreeMap::new();
-    for e in world.entities() {
-        if let Some(d) = e.decal() {
-            let tiles = wanted.entry(d.image.as_str()).or_default();
-            *tiles |= DecalKey::of(d).repeats_image();
-        }
-    }
-    let markings: Vec<String> = crate::roads::marking_images(world).into_iter().collect();
-    for image in &markings {
-        wanted.entry(image.as_str()).or_insert(false);
-    }
-    for (image, repeat) in wanted {
-        match images.get(image) {
+    for (image, repeat) in wanted_decals(world) {
+        match images.get(&image) {
             // Resident as it must be: kept.
             Some(Ok(resident)) if resident.repeat == repeat => continue,
             // Resident another way: freed, and uploaded again below.
             Some(Ok(resident)) => {
                 let texture = resident.texture;
-                images.remove(image);
+                images.remove(&image);
                 r.remove_texture(texture);
             }
             // A failed upload is tried again only when its file changes (`forget_asset`).
             Some(Err(_)) => continue,
             None => {}
         }
-        images.insert(image.to_string(), upload_image(r, image, files, repeat));
+        let made = upload_image(r, &image, files, repeat);
+        images.insert(image, made);
     }
+}
+
+/// The images `world`'s decals and road markings show, and whether one of them is tiled (the
+/// first tiled decal's repeat count stands for the image: the texture only needs to wrap or
+/// not).
+fn wanted_decals(world: &World) -> BTreeMap<String, bool> {
+    let mut wanted: BTreeMap<String, bool> = BTreeMap::new();
+    for e in world.entities() {
+        if let Some(d) = e.decal() {
+            let tiles = wanted.entry(d.image.clone()).or_default();
+            *tiles |= DecalKey::of(d).repeats_image();
+        }
+    }
+    for image in crate::roads::marking_images(world) {
+        wanted.entry(image).or_insert(false);
+    }
+    wanted
 }
 
 /// Reads the image `path` from the handed-over `files` and uploads it as an sRGB texture
@@ -13622,6 +13662,8 @@ pub struct ModelAhead {
     /// Every file the read asked for, by its path: its bytes as they were, `None` for one
     /// that was not there.
     seen: BTreeMap<String, Option<Vec<u8>>>,
+    /// The nodes it was read with apart ([`separable_of`]).
+    parts: Vec<String>,
     read: Result<(model::ModelData, Vec<String>), FailedModel>,
 }
 
@@ -13645,6 +13687,11 @@ impl ModelAhead {
 /// GPU and no renderer, so a host may call it on a thread of its own while frames are drawn
 /// (`docs/design/streaming.md`, *Reading off the frame*).
 pub fn read_model_ahead(path: &str, files: &BTreeMap<String, Vec<u8>>) -> ModelAhead {
+    read_ahead_with(path, files, &[])
+}
+
+/// [`read_model_ahead`] with the nodes `parts` apart.
+fn read_ahead_with(path: &str, files: &BTreeMap<String, Vec<u8>>, parts: &[String]) -> ModelAhead {
     let seen = std::cell::RefCell::new(BTreeMap::new());
     let read = read_model_from(
         path,
@@ -13656,11 +13703,12 @@ pub fn read_model_ahead(path: &str, files: &BTreeMap<String, Vec<u8>>) -> ModelA
             found
         },
         &[],
-        &[],
+        parts,
     );
     ModelAhead {
         path: path.to_string(),
         seen: seen.into_inner(),
+        parts: parts.to_vec(),
         read,
     }
 }
@@ -13682,7 +13730,7 @@ struct ModelsAhead {
 
 impl ModelsAhead {
     /// [`read_model`], from the read made ahead when there is one that saw `files` as they
-    /// are and read the model whole and with no node apart.
+    /// are and read the model whole and with the same nodes apart.
     fn read(
         &self,
         path: &str,
@@ -13691,8 +13739,8 @@ impl ModelsAhead {
         parts: &[String],
     ) -> Result<(model::ModelData, Vec<String>), FailedModel> {
         if hidden.is_empty()
-            && parts.is_empty()
             && let Some(ahead) = self.models.get(path)
+            && ahead.parts == parts
             && ahead.holds(files)
         {
             self.taken.set(self.taken.get().saturating_add(1));
@@ -13703,6 +13751,21 @@ impl ModelsAhead {
             self.made.set(self.made.get().saturating_add(1));
         }
         read_model(path, files, hidden, parts)
+    }
+
+    /// Reads the model `path` with the nodes `parts` apart and keeps the read, for the room it
+    /// takes and for its upload: a reader's threads know nothing of a world's parts. Nothing
+    /// where the read there is does.
+    fn keep(&mut self, path: &str, files: &BTreeMap<String, Vec<u8>>, parts: &[String]) {
+        let held = self.models.get(path);
+        if !files.contains_key(path)
+            || held.is_some_and(|ahead| ahead.parts == parts && ahead.holds(files))
+        {
+            return;
+        }
+        self.made.set(self.made.get().saturating_add(1));
+        self.models
+            .insert(path.to_string(), read_ahead_with(path, files, parts));
     }
 }
 
@@ -15053,26 +15116,20 @@ impl Scene<'_> {
         for (cell, (cell_plan, members)) in planned {
             let key = cell_plan.key();
             // One kept as it was asks for its colours and its glowing variants again, so
-            // their materials stay.
-            let asked = kept
-                .get(cell)
-                .filter(|built| built.key == key)
-                .map(|built| {
-                    (
-                        built.colours.clone(),
-                        built.glows.clone(),
-                        built.plants.clone(),
-                    )
-                });
-            if let Some((colours, glows, plants)) = asked {
-                for color in colours {
+            // their materials stay. One made ahead has yet to stand up.
+            if let Some(level) = kept.get_mut(cell).filter(|level| level.key == key) {
+                for color in &level.colours {
                     self.color(color.map(f32::from_bits));
                 }
-                for glow in &glows {
+                for glow in &level.glows {
                     self.glow(resident, glow);
                 }
-                for part in &plants {
+                for part in &level.plants {
                     self.plant(part);
+                }
+                if stand_up(self.r, self.cascades.as_ref(), level) {
+                    *built += 1;
+                    *bytes = bytes.saturating_add(level.bytes);
                 }
                 continue;
             }
@@ -15102,18 +15159,7 @@ impl Scene<'_> {
                 ));
                 continue;
             }
-            let Uploaded {
-                item,
-                meshes,
-                colours,
-                glows,
-                plants,
-                triangles,
-                plant_count,
-                plant_triangles,
-                bounds,
-                bytes: uploaded_bytes,
-            } = upload_level(
+            let mut level = upload_level(
                 self.r,
                 &mut KeptMaterials {
                     colors: self.colors,
@@ -15124,42 +15170,15 @@ impl Scene<'_> {
                 },
                 self.problems,
                 *cell,
+                HlodBuilt::empty(key, cell_plan.near_m, cell_plan.cells),
                 meshes,
                 resident,
             );
-            // Out of the cascades that end before the level takes over: before the item's
-            // first frame (VisionCraft keeps a cascade it has already drawn). Before any
-            // frame was drawn there are no splits yet; the next frame tells every far item.
-            if let Some(item) = item
-                && let Some(cascades) = self.cascades
-            {
-                self.r
-                    .set_item_shadow_cascades(item, cascades.first_for(cell_plan.near_m));
-            }
-            if item.is_some() {
+            if stand_up(self.r, self.cascades.as_ref(), &mut level) {
                 *built += 1;
             }
-            *bytes = bytes.saturating_add(uploaded_bytes);
-            kept.insert(
-                *cell,
-                HlodBuilt {
-                    key,
-                    item,
-                    meshes,
-                    colours,
-                    glows,
-                    plants,
-                    triangles,
-                    plant_count,
-                    plant_triangles,
-                    bounds,
-                    near_m: cell_plan.near_m,
-                    cells: cell_plan.cells,
-                    level: None,
-                    shown: false,
-                    pending: None,
-                },
-            );
+            *bytes = bytes.saturating_add(level.bytes);
+            kept.insert(*cell, level);
         }
     }
 
@@ -16478,13 +16497,30 @@ fn upload_plant_textures(
     problems: &mut Vec<String>,
     species: &str,
 ) -> Option<PlantTextures> {
-    let Some(t) = plants::textures(species) else {
+    let Some(textures) = plants::textures(species) else {
         problems.push(format!(
             "The textures of plant species \"{species}\" could not be made, so it is not \
              drawn: the plant library does not know it."
         ));
         return None;
     };
+    match upload_textures(r, &textures) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            problems.push(format!(
+                "The textures of plant species \"{species}\" could not be uploaded, so it \
+                 is not drawn: {e}."
+            ));
+            None
+        }
+    }
+}
+
+/// Uploads the textures of a species.
+fn upload_textures(
+    r: &mut vc::Renderer,
+    t: &plants::SpeciesTextures,
+) -> Result<PlantTextures, String> {
     let mut upload = |image: &PlantImage, srgb: bool, repeat: bool| {
         r.add_texture(&vc::TextureDesc {
             width: image.width,
@@ -16498,27 +16534,15 @@ fn upload_plant_textures(
             repeat,
         })
     };
-    let made = (|| {
-        Ok::<_, String>(PlantTextures {
-            atlas: upload(&t.atlas, true, false)?,
-            atlas_normal: match &t.atlas_normal {
-                Some(n) => Some(upload(n, false, false)?),
-                None => None,
-            },
-            bark: upload(&t.bark, true, true)?,
-            bark_normal: upload(&t.bark_normal, false, true)?,
-        })
-    })();
-    match made {
-        Ok(t) => Some(t),
-        Err(e) => {
-            problems.push(format!(
-                "The textures of plant species \"{species}\" could not be uploaded, so it \
-                 is not drawn: {e}."
-            ));
-            None
-        }
-    }
+    Ok(PlantTextures {
+        atlas: upload(&t.atlas, true, false)?,
+        atlas_normal: match &t.atlas_normal {
+            Some(n) => Some(upload(n, false, false)?),
+            None => None,
+        },
+        bark: upload(&t.bark, true, true)?,
+        bark_normal: upload(&t.bark_normal, false, true)?,
+    })
 }
 
 /// The material of a plant's part: the species' textures and the materials of its parts are
@@ -16536,14 +16560,7 @@ fn plant_part_material(
 ) -> Option<vc::MaterialId> {
     if !species.contains_key(name) {
         let textures = upload_plant_textures(r, problems, name);
-        species.insert(
-            name.to_string(),
-            PlantMaterials {
-                textures,
-                materials: BTreeMap::new(),
-                build,
-            },
-        );
+        species.insert(name.to_string(), PlantMaterials::of(textures, build));
     }
     // Just inserted, so there.
     let kept = species.get_mut(name)?;

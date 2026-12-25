@@ -564,6 +564,10 @@ renderer.
   finite, an index past its vertices) is generated again and said of. A large tree is about
   0.8 MB in its two files. `view.render`'s `stats.plants` says `{loaded, generated, written,
   damaged}`. `docs/decisions.md` has the format and the numbers.
+  The textures of a species (its leaf atlas and its bark) are kept beside them since 2026-12-25,
+  `plant_<hash>_textures.plant`, some 4.5 MB each: read or drawn with the plants under the
+  loading screen, not in the frame that builds the scene. On a page they are the first to go
+  when a world's plants need the place.
 - **A page keeps its plants in the browser** (2026-12-25): the same files in one uncompressed
   blob, a record of IndexedDB per page address, world and version of the plant generator,
   read before the world is built and written after it. At most 64 MB: a world with more keeps

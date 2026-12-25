@@ -324,12 +324,35 @@ meanwhile; a start has no Back, as an opening has none. The window that hosts or
 starts in one go. The screen's own picture and the pack's fonts are read ahead of every other file,
 so its first frame has them.
 
+**The pipelines** (2026-12-25; `apps/gamecraft/src/pipelines.rs`). A graphics driver that has not
+seen the scene's shaders compiles them, a minute of one core on a small machine at the first start
+of a game. The window makes none of them before its first picture: the screen itself needs one
+small pipeline of the interface. The others are compiled from the first frame on, beside the other
+stages, on every thread of the machine but one; in a browser one at a time, the next
+when the browser's graphics process is through with the one before. The list is what the world can
+**come to need**, not what its first scene shows: what stands in it, and what its model files (those
+of prefabs that are not placed too), its water, the weather, effects and blended marks can bring.
+The scene that is built gets one more frame under the screen, for what characters hold and how
+they stand, and a menu that comes from under it is whole at once, without its fade.
+When the scene is built the stage `pipelines` counts how many of the list are compiled, and the
+world is drawn when the last one is there. A change of quality shows the same stage: the scene
+draws with other pipelines then. What a played world turns out to lack all
+the same (a model file, or the first water, that nothing named at the start) is counted in
+`view.stats` (`pipelines.late`): what stands in the world is never left out of the picture, so its
+frame compiles what it needs and comes late, and only smoke, rain and other particles wait for a
+thread to do it. A picture (`view.render`) is always whole.
+
 **The stages**, in order: `connect` and `snapshot` (a session is joined: the connection, then
 the server's first state), `start` (what waits for the start of a game runs), `files` (the world's files read), `plan` (the plants of which
 only the farthest level is wanted: those that do not stand; left out of the bar where there are
-none), `plants` (those that stand, at both levels), `scene` (the build), `done`. Each weighs a share of the
+none), `plants` (those that stand, at both levels, and the textures of
+every species), `scene` (the models, the terrain layers, the road materials and the images uploaded and
+the far levels merged and uploaded, one after another and counted, then the build), `pipelines` (below), `done`. Each weighs a share of the
 bar (`Stage::weight`; the plan and the plants are the dear ones) and the bar never moves back
-(`Tracker`). A first open or a join shows the screen at once; a whole rebuild of a world that is
+(`Tracker`). A game that starts in a world that is built has the start's commands alone for its
+bar (`Loader::start_alone`), which says what the count says; when a build follows all the same, it
+has a bar of its own from zero. A first open or a join shows the screen at once; a whole rebuild
+of a world that is
 shown keeps the old picture for `SHOW_AFTER_MS` (250 ms) and shows the screen only when it takes
 longer. A failure (a join refused, a bug while the plants are made) shows its sentence on the
 screen with a **Back** button: a click on it, Escape or Enter, or `view.loading {back: true}`.

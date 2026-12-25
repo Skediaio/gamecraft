@@ -177,6 +177,8 @@ struct Prepared<'a> {
     field: Option<Cow<'a, HeightField>>,
     /// The bytes the change uploaded for the models and images the entering cells show.
     assets: u64,
+    /// What the preparations took.
+    timings: BuildTimings,
 }
 
 /// What an entity adds to the bytes of its cell as the cell comes in.
@@ -394,7 +396,9 @@ fn standing_looks(
     scene.prisms(world, field, plan);
     models(scene);
     scene.ponds(world, pond_material);
+    let clock = Instant::now();
     scene.plants(world, plan);
+    scene.built.plants_ms += elapsed_ms(clock);
     scene.decals(world, decal_images);
     scene.glows(world, rooms);
 }
@@ -652,7 +656,7 @@ impl WorldRenderer {
         // The cells came in by a live frame's budgets when the frame moved the streamer
         // ([`WorldRenderer::stream_at`]); a picture's and a view point's come in at once.
         let budgeted = self.stream_budgeted;
-        self.build_parts(source, view, heights, &cells, 0, budgeted);
+        self.build_timings = self.build_parts(source, view, heights, &cells, 0, budgeted);
     }
 
     /// A change of the resident cells with the world as it was: the cells that left drop their
@@ -704,7 +708,7 @@ impl WorldRenderer {
 
     /// Builds the parts of `entering` and what is whole over the view, and ends the change:
     /// the cells that stand ask for what they show again, what nothing shows goes, and the
-    /// cost of the change is kept for the report.
+    /// cost of the change is kept for the report. Says where its time went.
     fn build_parts(
         &mut self,
         source: &World,
@@ -713,10 +717,11 @@ impl WorldRenderer {
         entering: &[StreamCell],
         dropped: usize,
         budgeted: bool,
-    ) {
+    ) -> BuildTimings {
         let _timer = picture_log::scope("stream-parts", None);
+        let mut lap = Lap::start();
         let Some(streamer) = self.streaming.as_ref() else {
-            return;
+            return BuildTimings::default();
         };
         let cell_m = streamer.settings().cell_m;
         let resident: BTreeSet<StreamCell> = streamer.resident().clone();
@@ -731,7 +736,11 @@ impl WorldRenderer {
         });
         self.plant_meshes.begin();
         let mut problems = self.setup_problems.clone();
+        let listed_ms = lap.take();
         let prepared = self.prepare_parts(source, view, &uploads, heights, &mut problems);
+        let mut timings = prepared.timings;
+        timings.prepare_ms += listed_ms;
+        lap.take();
         // The endless ground under the cells' terrain, as a whole build sets it.
         match prepared.field.as_deref() {
             Some(h) => {
@@ -751,6 +760,8 @@ impl WorldRenderer {
         // The chunks the entering cells touch, and what each of them brought.
         let (chunks_bytes, brought) =
             self.stream_chunks(&prepared, &resident, &entering, &mut problems);
+        timings.ground_ms = lap.take();
+        let mut plants_ms = 0.0;
         let mut cells_bytes = chunks_bytes.saturating_add(prepared.assets);
         // The parts of the entering cells, in cell order.
         let added = entering.len();
@@ -808,6 +819,7 @@ impl WorldRenderer {
                 );
             }
             cells_bytes = cells_bytes.saturating_add(built.uploaded);
+            plants_ms += built.plants_ms;
             // What the cell holds on the GPU: its part, and the chunks it brought. Told to a
             // memory budget, which takes a cell never told of to hold the largest told of.
             let holds = built
@@ -827,8 +839,14 @@ impl WorldRenderer {
         if let Some(parts) = self.stream_parts.as_mut() {
             parts.cells.extend(made);
         }
-        // What is whole over the view.
-        let scene_bytes = self.rebuild_whole(&prepared, &common, view, &mut problems);
+        // What is whole over the view, the far levels among it.
+        timings.entities_ms = lap.take() - plants_ms;
+        let (scene_bytes, far_ms) = self.rebuild_whole(&prepared, &common, view, &mut problems);
+        plants_ms += self.built.plants_ms;
+        timings.far_ms = far_ms;
+        timings.entities_ms += lap.take() - far_ms - self.built.plants_ms;
+        timings.plants_ms += plants_ms;
+        self.timings.plants_ms = timings.plants_ms;
         self.place_tracks(view, heights, &mut problems);
         self.end_of_change(heights, prepared.build, &mut problems);
         self.stream_cost = Some(StreamCost {
@@ -838,6 +856,8 @@ impl WorldRenderer {
             scene_bytes,
             budgeted,
         });
+        timings.other_ms = lap.take();
+        timings
     }
 
     /// The world-level preparations of a build in parts, over `view` and for the entities of
@@ -857,7 +877,10 @@ impl WorldRenderer {
         let surfaces_before: BTreeSet<crate::roads::RoadSurface> =
             self.surfaces.keys().cloned().collect();
         let mut assets = 0_u64;
-        let hidden_problems = upload_missing(
+        let mut lap = Lap::start();
+        let mut timings = BuildTimings::default();
+        let mut hidden_problems = std::mem::take(&mut self.problems_ahead);
+        hidden_problems.extend(upload_missing(
             &mut self.renderer,
             uploads,
             &self.held_separable,
@@ -868,7 +891,8 @@ impl WorldRenderer {
             &mut self.reserved_meshes,
             &mut assets,
             &mut self.models_ahead,
-        );
+        ));
+        timings.models_ms = lap.take();
         let build = self.rebuilds.saturating_add(1);
         let mut notes = Vec::new();
         self.coarsest.begin_build();
@@ -881,6 +905,7 @@ impl WorldRenderer {
             &mut self.plant_meshes,
             self.far_cache.folder(),
         );
+        timings.plants_ms = lap.take();
         let plan = HlodPlan::of(
             view,
             &self.models,
@@ -901,6 +926,7 @@ impl WorldRenderer {
             &mut self.sheet_images,
             &self.asset_files,
         );
+        timings.plan_ms = lap.take();
         let field: Option<Cow<'a, HeightField>> = match (heights, &source.terrain) {
             (Some(h), _) => Some(Cow::Borrowed(h)),
             (None, Some(_)) => match source.build_ground().map(|g| g.map(|g| (*g.field).clone())) {
@@ -993,11 +1019,13 @@ impl WorldRenderer {
             (Some(Cow::Owned(built)), None) => Some(std::sync::Arc::new(built.clone())),
             _ => None,
         };
+        timings.prepare_ms = lap.take();
         Prepared {
             build,
             plan,
             field,
             assets,
+            timings,
         }
     }
 
@@ -1111,17 +1139,18 @@ impl WorldRenderer {
     /// Builds again what is whole over the view: the entities that walk and what hangs on
     /// them, a vehicle that has wheels and whatever has a cable, with every look of theirs
     /// ([`standing_looks`]), the cables, the pictures, the roads and the far levels. Says how
-    /// many bytes they uploaded.
+    /// many bytes they uploaded, and how many milliseconds the far levels took.
     fn rebuild_whole(
         &mut self,
         prepared: &Prepared<'_>,
         common: &World,
         view: &World,
         problems: &mut Vec<String>,
-    ) -> u64 {
+    ) -> (u64, f64) {
         // The far levels' maps are kept (their cells are freed and made by the plan); the
         // tile maps of the build before are kept where all but the tiles is the same.
         let mut cells = std::mem::take(&mut self.built.hlod);
+        self.take_levels_ahead(&mut cells);
         let mut blocks = std::mem::take(&mut self.built.horizon);
         let old_maps = std::mem::take(&mut self.built.tile_maps);
         self.clear_ruts();
@@ -1129,8 +1158,10 @@ impl WorldRenderer {
         free(&mut self.renderer, &mut self.built, &mut self.plant_meshes);
         self.posed.clear();
         self.loose_items.clear();
+        self.built.plants_ms = 0.0;
         let mut built = 0_usize;
         let mut far_bytes = 0_u64;
+        let mut lap = Lap::start();
         let natural = self.natural.clone();
         let (units, pond_material) = (self.units, self.pond_material);
         {
@@ -1185,6 +1216,7 @@ impl WorldRenderer {
                     &mut parts.roads,
                 );
             }
+            lap.take();
             scene.far_levels(
                 &prepared.plan.cells,
                 &mut cells,
@@ -1208,11 +1240,12 @@ impl WorldRenderer {
         }
         self.hlod_builds += built as u64;
         settle_blocks(&mut self.renderer, &mut cells, &mut blocks);
+        let far_ms = lap.take();
         self.built.hlod = cells;
         self.built.horizon = blocks;
         self.find_carriers(common);
         // The meshes the roads uploaded are counted by the scene's own build, as any mesh's.
-        self.built.uploaded.saturating_add(far_bytes)
+        (self.built.uploaded.saturating_add(far_bytes), far_ms)
     }
 
     /// The end of a change in parts: the cells that stand ask for what they show again, a

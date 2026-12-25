@@ -127,13 +127,15 @@ pub enum Stage {
     Plants,
     /// The scene being built from what the stages before made.
     Scene,
+    /// The graphics driver compiling the pipelines the world is drawn with.
+    Pipelines,
     /// Loading is over.
     Done,
 }
 
 impl Stage {
     /// Every stage, in the order loading goes through them.
-    pub const ALL: [Stage; 10] = [
+    pub const ALL: [Stage; 11] = [
         Stage::Connect,
         Stage::Snapshot,
         Stage::Start,
@@ -143,6 +145,7 @@ impl Stage {
         Stage::Plan,
         Stage::Plants,
         Stage::Scene,
+        Stage::Pipelines,
         Stage::Done,
     ];
 
@@ -158,6 +161,7 @@ impl Stage {
             Stage::Plan => "plan",
             Stage::Plants => "plants",
             Stage::Scene => "scene",
+            Stage::Pipelines => "pipelines",
             Stage::Done => "done",
         }
     }
@@ -184,7 +188,8 @@ impl Stage {
             Stage::Ground => 0.05,
             Stage::Plan => 0.3,
             Stage::Plants => 0.3,
-            Stage::Scene => 0.05,
+            Stage::Scene => 0.3,
+            Stage::Pipelines => 0.3,
             Stage::Done => 0.0,
         }
     }
