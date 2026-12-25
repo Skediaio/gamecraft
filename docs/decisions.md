@@ -14707,3 +14707,23 @@ inventory's layout, the images of reticles, and each model that only a command o
 
 Why: rule 2 (one reader, derived data checked), rule 4 (what an export cannot know is said),
 rule 16 (any pack).
+
+### 2026-12-26: The mouse follows the picture through a sight that magnifies
+
+- **Chosen.** Through a sight that magnifies, a pixel of the mouse moves the middle of the picture
+  by the same share of the screen as over plain sights: the turn is multiplied by the ratio of the
+  tangents of half the two fields. Before, a 4x sight turned as many degrees a pixel as the hip,
+  four times as fast across the picture. `optic_sensitivity` stays, as the player's factor over it.
+- **The measure is the plain aimed view,** not the hip's: a sight of 1x then turns exactly as plain
+  sights do, and a sight of 1.5x is not a step slower than its magnification says.
+- **Not chosen.** The degrees of the fields instead of their tangents: the picture is magnified
+  through the tangent, and the two would part at wide fields.
+- **A pack gives the defaults of the player's settings** (`settings` in `pack.json`). They stand
+  under the player's choice and over the host's and the engine's. They are read from the open
+  packs each time and never written into the player's file, so a game cannot leave its taste
+  behind in another. `fov` and `view` are left out: a world gives them already.
+- **Not chosen.** A game that writes the player's settings from a script: it cannot tell a value
+  of its own from one the player chose.
+
+Why: rule 4 (a menu and `ui.state` say whose a value is), rule 5 (the scaling is before the input
+record, so a replay knows nothing of it).

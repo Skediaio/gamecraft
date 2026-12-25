@@ -338,7 +338,8 @@ What the files are, where it differs from the method above or adds to it:
   digits, `-_.`); `{"id", "removed": true}` removes the prefab of an earlier pack.
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",
   "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?, "icon"?,
-  "fonts"?, "named_in_play"?}` (`named_in_play`: the files a script names in a way no export can
+  "fonts"?, "named_in_play"?, "settings"?}` (`settings`: what the player's settings are in this
+  game until the player chooses, `locale.md`, *A game's own defaults*, 2026-12-26; `named_in_play`: the files a script names in a way no export can
   read, *Named only in play* above, 2026-12-24; `sounds`: the samples a
   pack gives: one sample per blast band, crack miss distance, step and impact, its sound
   events as layers and its ambience layers, `design/sound.md`, *The samples a pack gives*,
