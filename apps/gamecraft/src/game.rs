@@ -4271,7 +4271,7 @@ impl Game {
     pub fn assets_progress(&self) -> (u64, u64) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            (self.reader.given(), self.reader.outstanding())
+            self.reader.progress()
         }
         #[cfg(target_arch = "wasm32")]
         (0, 0)
