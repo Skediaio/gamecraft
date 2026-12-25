@@ -337,6 +337,8 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "geodata_picture", 115),
     gpu("gamecraft-cli", "gpu", 810),
     gpu("gamecraft-cli", "guide", 90),
+    // Counted (2026-12-25): a renderer and a handful of pictures.
+    gpu("gamecraft-cli", "head_stats", 55),
     gpu("gamecraft-cli", "mirror_garden_pictures", 60),
     gpu("gamecraft-cli", "lamplighter_pictures", 55),
     // One still of 960x540 of a client's world: an estimate.
@@ -445,6 +447,8 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "late_model"),
     ("gamecraft", "held"),
     ("gamecraft", "held_view"),
+    // A measurement without a GPU, ignored unless it is asked for.
+    ("gamecraft", "idletick_bench"),
     ("gamecraft", "net"),
     ("gamecraft", "obstruct"),
     ("gamecraft", "peer_warning"),
@@ -472,6 +476,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "net_relay"),
     ("gamecraft-cli", "projects"),
     ("gamecraft-cli", "spoilbank"),
+    ("gamecraft-cli", "spoilbank_machines"),
     ("gamecraft-cli", "prototypes"),
     ("gamecraft-cli", "terrain"),
     ("gamecraft-cli", "tumble"),

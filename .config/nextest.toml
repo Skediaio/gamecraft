@@ -133,6 +133,7 @@ binary_id(=gamecraft-cli::door_pictures) |
 binary_id(=gamecraft-cli::geodata_picture) |
 binary_id(=gamecraft-cli::gpu) |
 binary_id(=gamecraft-cli::guide) |
+binary_id(=gamecraft-cli::head_stats) |
 binary_id(=gamecraft-cli::mirror_garden_pictures) |
 binary_id(=gamecraft-cli::lamplighter_pictures) |
 binary_id(=gamecraft-cli::net_view) |
