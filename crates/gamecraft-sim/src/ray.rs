@@ -1448,8 +1448,8 @@ pub fn line_of_sight_in(
 /// What stands between two points that stays the same for every line of one moment, and what
 /// stopped a line before: what [`is_blocked`] is told.
 pub(crate) struct Between<'a> {
-    /// The two that look at each other: no line between them stops at either.
-    pub(crate) skip: [EntityId; 2],
+    /// What the line does not stop at: the two that look at each other, first of all.
+    pub(crate) skip: &'a dyn Fn(EntityId) -> bool,
     /// The members the index finds everywhere, each with its box now
     /// ([`SpatialIndex::standing_everywhere`]).
     pub(crate) everywhere: &'a [(EntityId, Reach)],
@@ -1470,9 +1470,8 @@ pub(crate) fn is_blocked(
     between: &Between<'_>,
 ) -> (bool, Option<EntityId>, usize) {
     let whole_question = || {
-        let (sight, looked) = line_of_sight_counted(world, heights, Some(index), from, to, |id| {
-            between.skip.contains(&id)
-        });
+        let (sight, looked) =
+            line_of_sight_counted(world, heights, Some(index), from, to, between.skip);
         let blocked = sight.is_none_or(|s| s.blocked_by.is_some());
         (blocked, None, looked)
     };
@@ -1488,7 +1487,7 @@ pub(crate) fn is_blocked(
     // The roads lie on the ground together: cast against at the end, as one.
     let mut roads: Vec<(&Entity, &Road)> = Vec::new();
     let mut stops = |id: EntityId| {
-        if between.skip.contains(&id) || world.is_stowed(id) {
+        if (between.skip)(id) || world.is_stowed(id) {
             return false;
         }
         let Some(e) = world.entity(id) else {
