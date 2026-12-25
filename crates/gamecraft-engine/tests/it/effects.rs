@@ -519,7 +519,8 @@ fn a_hit_raises_what_its_material_says_or_its_hardness_does() {
     assert!(near(rotations[0], [0.0, 0.0, 1.0]), "{:?}", rotations[0]);
     assert!(near(rotations[1], [0.0, 0.0, -1.0]), "{:?}", rotations[1]);
 
-    // A hit on a character raises nothing.
+    // A hit on a character raises its own small burst (until 2026-12-25 the engine raised none
+    // and the window drew a glowing ball of its own there).
     run(
         &mut s,
         "entity.set",
@@ -536,8 +537,8 @@ fn a_hit_raises_what_its_material_says_or_its_hardness_does() {
             .any(|e| e["event"] == "hit" && e["zone"].is_string()),
         "the character was hit: {answer}"
     );
-    // (The bursts of the walls lived out by now; what remains is nothing new.)
-    assert!(impacts_of(&mut s).is_empty(), "no burst for a body");
+    // (The bursts of the walls lived out by now, and so did this short one.)
+    assert!(impacts_of(&mut s).is_empty(), "it lives half a second");
     // A hit on the ground: dust of the default, with the ground facing up.
     run(
         &mut s,
@@ -557,6 +558,75 @@ fn a_hit_raises_what_its_material_says_or_its_hardness_does() {
     assert_eq!(count(&after[0]), 36);
     let runs = s.effect_runs();
     assert!(near(runs[0].origins[0].rotation, [0.0, 1.0, 0.0]));
+}
+
+/// What a round raises on a character: one small dark burst where it went in, of the `dust`
+/// preset as the world has it; what the material the character is made of says over that,
+/// `none` included; sparks on a hard plate it wears. On a zone of a vehicle it raises what
+/// it raises on anything that is nobody's body.
+#[test]
+fn a_hit_on_a_body_raises_one_small_dark_burst_and_its_material_says_otherwise() {
+    let struck = |more: Vec<Value>, dust: Option<Effect>| -> Vec<Value> {
+        let mut w = range();
+        w.materials
+            .insert("quiet".into(), material(Some(Effect::new("none")), false));
+        if let Some(over) = dust {
+            w.set_effect_presets(vec![preset_of("dust", "my-pack", "dust", over)]);
+        }
+        let mut s = Session::new(w);
+        let gun = fire(&mut s);
+        let mut components = vec![
+            json!({"type": "character"}),
+            json!({"type": "health", "max": 1000000, "current": 1000000}),
+        ];
+        components.extend(more);
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": "Man", "position": [0, 0, -20], "components": components}),
+        );
+        run(&mut s, "sim.start", json!({}));
+        run(&mut s, "sim.fire", json!({"entity": gun}));
+        run(&mut s, "sim.step", json!({"ticks": 6}));
+        runs_of(&mut s)
+            .into_iter()
+            .filter(|r| r["source"] == "impact")
+            .collect()
+    };
+    let zones = json!({"type": "hit_zones"});
+    for (more, what) in [(vec![], "no zones"), (vec![zones.clone()], "zones")] {
+        let bursts = struck(more, None);
+        assert_eq!(bursts.len(), 1, "{what}: one round, one burst: {bursts:?}");
+        let e = &bursts[0]["emitter"];
+        assert!(
+            e["emission"]["params"]["count"].as_u64().unwrap() <= 16,
+            "{e}"
+        );
+        assert!(e["size_m"][1].as_f64().unwrap() <= 0.25, "small: {e}");
+        for key in e["color"].as_array().unwrap() {
+            assert!((0..3).all(|k| key[k].as_f64().unwrap() < 0.2), "dark: {e}");
+        }
+        // At the skin of the body, on the side of the gun.
+        assert!(
+            (bursts[0]["at"][2].as_f64().unwrap() + 19.7).abs() < 0.2,
+            "{bursts:?}"
+        );
+    }
+    // The character's own material.
+    let made_of = |m: &str| json!({"type": "material", "material": m});
+    assert!(struck(vec![made_of("quiet")], None).is_empty());
+    assert!(struck(vec![zones, made_of("quiet")], None).is_empty());
+    let bursts = struck(vec![made_of("tinder")], None);
+    assert_eq!(bursts[0]["emitter"]["emission"]["params"]["count"], 60);
+    // A pack's `dust` is what it is made of.
+    let bursts = struck(
+        vec![],
+        Some(Effect {
+            gravity: Some(-0.25),
+            ..Effect::default()
+        }),
+    );
+    assert_eq!(bursts[0]["emitter"]["gravity"], -0.25);
 }
 
 #[test]

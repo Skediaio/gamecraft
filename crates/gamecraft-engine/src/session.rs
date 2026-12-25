@@ -2205,10 +2205,18 @@ impl Session {
     /// stands at its tick ([`MarkRing::pictures`]): each where what it stays on is now. Empty
     /// when nothing plays.
     pub fn placed_marks(&self) -> Vec<crate::marks::PlacedMark> {
+        self.placed_marks_without(None)
+    }
+
+    /// [`Session::placed_marks`] as a picture through the eyes of `unseen` shows them: the marks
+    /// that stay on it are left out, for its body is not drawn and they would hang before the
+    /// eye ([`crate::marks::ImpactMark::stays_on`]).
+    pub fn placed_marks_without(&self, unseen: Option<EntityId>) -> Vec<crate::marks::PlacedMark> {
         let Some(sim) = self.live() else {
             return Vec::new();
         };
         self.play.marks.pictures(
+            unseen,
             |id| sim.world().entity(id),
             |id| sim.posture(id),
             sim.tick(),
@@ -2270,7 +2278,13 @@ impl Session {
     /// ([`crate::effects::EffectRun`]), in seconds on the simulation's clock: what the
     /// running world shows at this tick. Empty while nothing plays.
     pub fn effect_runs(&self) -> Vec<crate::effects::EffectRun> {
-        self.play.effects.view()
+        self.play.effects.view(None)
+    }
+
+    /// [`Session::effect_runs`] as a picture through the eyes of `unseen` shows them: what a hit
+    /// on its own body raises is left out, for it would stand before the eye.
+    pub fn effect_runs_without(&self, unseen: Option<EntityId>) -> Vec<crate::effects::EffectRun> {
+        self.play.effects.view(unseen)
     }
 
     pub(crate) fn play(&self) -> &PlayLog {

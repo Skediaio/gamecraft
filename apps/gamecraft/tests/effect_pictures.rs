@@ -9,8 +9,7 @@
 //! The pictures are checked by numbers: more pixels changed round the point where the run
 //! stands (known from `query.particles`, projected with the free camera) than in a patch of the
 //! same size elsewhere (on the water, on the ground before the sheet), and at least a handful
-//! at all. The window's own emissive puff draws none of these hits any more: the engine's
-//! burst does.
+//! at all.
 //!
 //! Skips with one printed line when no GPU adapter exists, and fails instead when
 //! `GAMECRAFT_REQUIRE_GPU=1`. Only with the cargo feature `game-master`.
@@ -322,12 +321,6 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
         near >= MIN_CHANGED && near >= MIN_RATIO * far.max(1),
         "the splash draws where the round met the surface: near {near}, far {far}"
     );
-    // The window's own puff stays out of it.
-    assert!(
-        game.effects().impacts.is_empty(),
-        "{:?}",
-        game.effects().impacts
-    );
 
     // A sheet of hard steel that bounces a round below 20 degrees, and the shooter a metre in
     // front of it, firing east and a little into it: the round glances off.
@@ -410,10 +403,5 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     assert!(
         near >= MIN_CHANGED && near >= MIN_RATIO * far.max(1),
         "the glancing burst draws where the round glanced off: near {near}, far {far}"
-    );
-    assert!(
-        game.effects().impacts.is_empty(),
-        "{:?}",
-        game.effects().impacts
     );
 }

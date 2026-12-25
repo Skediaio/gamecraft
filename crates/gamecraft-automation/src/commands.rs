@@ -2994,7 +2994,7 @@ impl Host {
             tracers,
             // Placed where what each mark stays on stands at the simulation's tick
             // (`Session::placed_marks`): a picture draws them as they are handed over.
-            marks: self.session.placed_marks(),
+            marks: self.session.placed_marks_without(hidden),
             // What the launchers did in the steps: the clips, the kicks and the flashes, as the
             // window hands them over from each step's answer.
             shots: self.live_shots(),
@@ -3002,7 +3002,7 @@ impl Host {
             // document's standing emitters warm at the clock of the picture, where the picture
             // shows what carries them.
             effects: match self.session.live() {
-                Some(_) => self.session.effect_runs(),
+                Some(_) => self.session.effect_runs_without(hidden),
                 None => gamecraft_engine::effects::document_effects(
                     &self.session.picture_world(),
                     time_s,

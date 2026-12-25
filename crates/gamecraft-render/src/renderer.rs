@@ -160,8 +160,6 @@ const SHADOW_MAX_M: f64 = 3000.0;
 /// The share of the sun's glow in the haze by day (VisionCraft's `studio.rs`).
 const SUN_GLOW: f64 = 0.5;
 
-/// How bright an impact puff glows, cd/m2 per unit of its emissive colour.
-const PUFF_EMISSIVE_STRENGTH: f32 = 6_000.0;
 /// A glTF emissive colour of 1 glows with this luminance, cd/m2 (glTF gives no unit; this is a
 /// lit panel's, bright at dusk and readable by day).
 pub(crate) const GLTF_EMISSIVE_CD_M2: f32 = 1_000.0;
@@ -3408,11 +3406,6 @@ pub struct WorldRenderer {
     /// be made yet may now be able to.
     layers_stale: bool,
     built: Built,
-    /// The item of impact puffs and its material (kept for the renderer's life), when the
-    /// sphere mesh could be uploaded.
-    puffs: Option<vc::ItemId>,
-    /// The puffs' instances now, so an unchanged frame uploads nothing.
-    puff_instances: Vec<Mat4>,
     /// The items of the holes and the dust of impact marks ([`crate::marks`]), kept for the
     /// renderer's life, when the shape meshes could be uploaded.
     mark_items: Option<MarkItems>,
@@ -4245,16 +4238,6 @@ impl WorldRenderer {
         };
         let terrain_material = renderer.add_material(&vc::Material::default());
         let pond_material = renderer.add_material(&crate::water::pond_material());
-        let puffs = units.map(|u| {
-            let material = renderer.add_material(&vc::Material {
-                base_color: [0.9, 0.4, 0.1, 1.0],
-                roughness: 1.0,
-                emissive: effects::IMPACT_EMISSIVE,
-                emissive_strength: PUFF_EMISSIVE_STRENGTH,
-                ..Default::default()
-            });
-            renderer.add_lod_item(&[(u.sphere, material, f32::INFINITY)], &[])
-        });
         let mark_items = units.map(|u| {
             let matte = |rgb: [f32; 3]| vc::Material {
                 base_color: [rgb[0], rgb[1], rgb[2], 1.0],
@@ -4408,8 +4391,6 @@ impl WorldRenderer {
             layer_details: LayerDetails::new(),
             layers_stale: false,
             built: Built::default(),
-            puffs,
-            puff_instances: Vec::new(),
             mark_items,
             hole_instances: Vec::new(),
             scuff_instances: Vec::new(),
@@ -6340,23 +6321,12 @@ impl WorldRenderer {
 
     /// Hands the renderer what is in flight and what just hit: tracers become thin bright
     /// streaks (overlay lines, hidden behind terrain and shapes, as the reticles' dots are)
-    /// and impacts small glowing puffs that swell and shrink away. Replaces the last effects;
-    /// empty ones clear them. Cheap enough for every frame; no rebuild.
+    /// and impacts marks on what they hit ([`crate::marks`]); the burst of a hit is a run of
+    /// particles ([`Self::set_particles`]). Replaces the last effects; empty ones clear them.
+    /// Cheap enough for every frame; no rebuild.
     pub fn set_effects(&mut self, effects: &Effects) {
         self.effects = effects.clone();
         self.place_tracers();
-        let instances: Vec<Mat4> = effects
-            .impacts
-            .iter()
-            .filter_map(effects::impact_puff)
-            .map(|(centre, radius)| effects::puff_matrix(centre, radius))
-            .collect();
-        if let Some(item) = self.puffs
-            && instances != self.puff_instances
-        {
-            give_instances(&self.instance_lists, &mut self.renderer, item, &instances);
-            self.puff_instances = instances;
-        }
     }
 
     /// The dust of the marks of the last effects: every puff a quad facing the camera (`view`
@@ -10976,11 +10946,10 @@ impl WorldRenderer {
     }
 
     /// How many draw items the renderer holds (terrain chunks, shape groups, characters,
-    /// plants, not the impact puffs' own): for tests that a sync leaves nothing behind.
+    /// plants, not the marks' own): for tests that a sync leaves nothing behind.
     pub fn item_count(&self) -> usize {
         self.renderer.item_count().saturating_sub(
-            usize::from(self.puffs.is_some())
-                + usize::from(self.flash_quad.is_some())
+            usize::from(self.flash_quad.is_some())
                 + self
                     .mark_items
                     .as_ref()

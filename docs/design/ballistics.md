@@ -2624,7 +2624,9 @@ picture's (rule 2), and nothing of it is in the world document.
   calibre, the age, `on_body`, `follows`): all a picture needs and nothing of the simulation.
   `view.render` hands them over (`RenderRequest::marks`, no longer the ring's own marks), and
   the CLI and the window draw them through one door, `gamecraft_render::marks::Mark::placed`.
-- **No dust on a body** (`on_body`): a wound is another topic. A scuff raises none, as before;
+- **No dust on a body** (`on_body`): the burst the engine raises shows the hit (`effects.md`).
+  A picture through the eyes of a character leaves out the marks on that character (since
+  2026-12-25): its body is not drawn, and its holes hung before the eye as black dots. A scuff raises none, as before;
   a hole in a rigid body raises its dust as a wall's does.
 - **Pictures say what they drew.** `stats.marks.followed` (`WorldRenderer::followed_drawn`):
   the marks drawn that stay on what they hit and move or turn with it. `holes`, `scuffs` and

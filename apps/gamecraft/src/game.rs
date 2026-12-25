@@ -29,7 +29,6 @@ use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_project::menu::MenuCommand;
 use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
 use gamecraft_render::WorldRenderer;
-use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, fov_zoomed_deg,
@@ -39,7 +38,7 @@ use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
-    Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Quality, Shot, Tracer, TracerLook,
+    Camera, CameraView, Cycle, Effects, OwnTracer, Quality, Shot, Tracer, TracerLook,
 };
 use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
@@ -318,6 +317,10 @@ impl Default for Start {
 
 /// Most characters a refused `--follow` names.
 const MAX_LISTED_CHARACTERS: usize = 10;
+
+/// How long the window keeps what a hit struck, seconds: the sound of an impact reaches the ear
+/// up to this much later than the hit.
+const HIT_KEPT_S: f64 = 1.0;
 /// The player's own volumes of the mixer, in the config folder's `gamecraft` folder
 /// (beside `controls.json`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -593,8 +596,6 @@ pub struct Game {
     title: Option<String>,
     /// The last error told, so a failing command each frame is told once.
     last_error: Option<String>,
-    /// Where projectiles hit lately: (point, normal, simulation time of the hit).
-    hits: Vec<([f64; 3], [f64; 3], f64)>,
     /// What the hits struck, for the sound of an impact (`impact.<material>`): (point, the
     /// material, the time of the hit).
     hit_materials: Vec<([f64; 3], Option<String>, f64)>,
@@ -1103,7 +1104,6 @@ impl Game {
             clock_owed: 0.0,
             title: None,
             last_error: None,
-            hits: Vec::new(),
             hit_materials: Vec::new(),
             shots: Vec::new(),
             own_shots: Vec::new(),
@@ -3925,8 +3925,8 @@ impl Game {
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
     /// projectile (between its last two ticks, like the characters: a round's tracer in its
     /// colour from where it ignites to where it burnt out, nothing of a round without one, the
-    /// warm streak of every other shot) and a puff for each hit of the last second that no
-    /// burst draws ([`Game::note_hits`]).
+    /// warm streak of every other shot) and the marks on what was hit. The burst of a hit is the
+    /// engine's ([`Game::particle_runs`]).
     pub fn effects(&self) -> Effects {
         let Some(sim) = self.session().live() else {
             return Effects::default();
@@ -3960,16 +3960,9 @@ impl Game {
                 tracers.push(tracer);
             }
         }
-        let now = self.time_s();
-        let impacts = self
-            .hits
-            .iter()
-            .map(|&(point, normal, at)| Impact {
-                point,
-                normal,
-                age_s: (now - at).max(0.0),
-            })
-            .collect();
+        // Through the player's eyes its body is not drawn: neither are the marks on it, which
+        // would hang before the eye.
+        let unseen = self.hidden_character();
         // The marks where what they stay on is shown, between the two ticks as the bodies
         // are (`crate::pose::Poses`), so a hole rides a walking soldier as smoothly as the
         // soldier walks; a body no pose covers yet is where the world has it, as the
@@ -3998,6 +3991,7 @@ impl Game {
             .session()
             .impact_marks()
             .marks()
+            .filter(|m| !unseen.is_some_and(|id| m.stays_on(id)))
             .filter_map(|m| {
                 let placed = m.in_world_shown(|id| world.entity(id), shown)?;
                 Some(gamecraft_render::marks::Mark::placed(
@@ -4008,7 +4002,6 @@ impl Game {
         Effects {
             tracers,
             own_tracers,
-            impacts,
             marks,
         }
     }
@@ -4073,12 +4066,14 @@ impl Game {
     }
 
     /// The runs of the effects for a frame and the clock to step them to: while the world
-    /// plays, what the engine lists on the clock drawn with ([`Self::time_s`]); a document
-    /// that is not played shows its standing emitters warm at time 0 (a steady plume in the
-    /// editor, the same in every frame).
+    /// plays, what the engine lists on the clock drawn with ([`Self::time_s`]), without what a
+    /// hit on the player raises while the view is through its eyes; a document that is not played
+    /// shows its standing emitters warm at time 0 (a steady plume in the editor, the same in
+    /// every frame).
     pub fn particle_runs(&self) -> (Vec<gamecraft_engine::effects::EffectRun>, f64) {
         if self.session().is_playing() {
-            (self.session().effect_runs(), self.time_s())
+            let unseen = self.hidden_character();
+            (self.session().effect_runs_without(unseen), self.time_s())
         } else {
             let world = self.session().current_world();
             (gamecraft_engine::effects::document_effects(world, 0.0), 0.0)
@@ -4309,14 +4304,10 @@ impl Game {
         self.told.push(line);
     }
 
-    /// Keeps the hits of a `sim.step` answer (its `hit` events) for the puffs, and forgets those
-    /// older than a puff lasts.
-    ///
-    /// A hit is drawn once. A projectile's hit on anything but a body is drawn by the burst
-    /// the engine raises there (`query.particles`: dust, sparks, or what the material's
-    /// `effect` says; `none` draws nothing), so the window's own puff is kept for the others
-    /// only: a hit on a character's body, which raises no burst, and the contact of a rigid
-    /// body (`impulse_ns`), which raises none either.
+    /// Keeps what the hits of a `sim.step` answer (its `hit` events) struck, for the sound of
+    /// their impacts ([`Game::struck_material`]), and forgets those older than
+    /// [`HIT_KEPT_S`]: those of a character's body, or a zone, and of the contacts of rigid
+    /// bodies (`impulse_ns`).
     fn note_hits(&mut self, answer: &Value) {
         let now = self
             .session()
@@ -4340,29 +4331,26 @@ impl Game {
                 .is_some_and(|hit| hit.character().is_some());
             zone || character
         };
-        let kept: Vec<([f64; 3], [f64; 3], Option<String>)> = events
+        let kept: Vec<([f64; 3], Option<String>)> = events
             .into_iter()
             .flatten()
             .filter(|e| e.get("event").and_then(Value::as_str) == Some("hit"))
             .filter(|e| e.get("impulse_ns").is_some() || on_a_body(e))
             .filter_map(|e| {
                 let point = vec3(e.get("point"))?;
-                let normal = vec3(e.get("normal"))?;
                 let material = e
                     .get("material")
                     .and_then(Value::as_str)
                     .filter(|m| !m.trim().is_empty())
                     .map(str::to_owned);
-                Some((point, normal, material))
+                Some((point, material))
             })
             .collect();
-        for (point, normal, material) in kept {
-            self.hits.push((point, normal, now));
+        for (point, material) in kept {
             self.hit_materials.push((point, material, now));
         }
-        self.hits.retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
         self.hit_materials
-            .retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
+            .retain(|&(_, _, at)| now - at < HIT_KEPT_S);
     }
 
     /// Hands out the shots of the ticks stepped since the last call, in order.
@@ -4493,7 +4481,6 @@ impl Game {
         self.paused = false;
         self.notices.clear();
         self.noticed = false;
-        self.hits.clear();
         self.hit_materials.clear();
         self.shots.clear();
         self.own_shots.clear();

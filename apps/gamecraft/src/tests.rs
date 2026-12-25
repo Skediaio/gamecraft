@@ -3019,12 +3019,11 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
     game.fire(true);
     // Level, due north: the wall line 60 m ahead stops the shot.
-    let (mut tracers, mut impacts, mut bursts) = (0, 0, 0);
+    let (mut tracers, mut bursts) = (0, 0);
     for _ in 0..240 {
         game.frame(DT);
         let effects = game.effects();
         tracers = tracers.max(effects.tracers.len() + effects.own_tracers.len());
-        impacts = impacts.max(effects.impacts.len());
         // What the engine raises where the round hit: the burst of the hit, drawn once.
         let particles = game
             .session_mut()
@@ -3058,12 +3057,9 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     let state = game.session_mut().run("sim.state", &json!({})).unwrap();
     assert_eq!(state["inputs"][0]["fire"], json!(false));
     assert!(tracers >= 1, "a tracer was in the air");
-    // The wall is nobody's body: the engine's burst draws the hit and the window's own puff
-    // stays out of it (before the engine raised bursts there, the window drew every hit as a
-    // puff of its own).
+    // The engine's burst draws the hit; the window has no puff of its own.
     assert!(bursts >= 1, "the engine raised a burst where the shot hit");
-    assert_eq!(impacts, 0, "the same hit is not drawn twice");
-    // A second after the last hit the puffs are gone; a restart clears at once.
+    // A restart clears at once.
     game.restart();
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
 }
@@ -9549,6 +9545,71 @@ fn a_seats_eye_is_the_first_person_camera_and_the_third_person_orbits_the_vehicl
         "the boom swung round: {:?}",
         camera.position
     );
+}
+
+/// A world where a shooter 100 m to the north fires at the player, who has the health to stay
+/// up, playing in `view`.
+fn under_fire(view: ViewMode) -> Game {
+    let mut session = gamecraft_engine::Session::new(World::new("fire", 9));
+    let mut run = |command: &str, params: Value| session.run(command, &params).unwrap();
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Player", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Shooter", "at": [0, -100], "components": [
+            {"type": "character"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "dispersion_mrad": 0}]}),
+    );
+    let start = Start {
+        view: Some(view),
+        ..play()
+    };
+    let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+    game.frame(DT);
+    game.session_mut()
+        .run(
+            "sim.input",
+            &json!({"entity": "Shooter", "face": [0, 0], "pitch_deg": -0.1, "fire": true}),
+        )
+        .unwrap();
+    game
+}
+
+/// What strikes the player shows nothing before its own eyes: neither the burst the engine
+/// raises on a body nor the hole, which stays on that body and hung in the view as a black dot
+/// from the first hit on. From outside both are shown as anybody's.
+#[test]
+fn what_strikes_the_player_shows_nothing_before_its_own_eyes() {
+    for view in [ViewMode::FirstPerson, ViewMode::ThirdPerson] {
+        let mut game = under_fire(view);
+        let (mut raised, mut shown, mut marks) = (0, 0, 0);
+        for _ in 0..60 {
+            game.frame(DT);
+            raised = raised.max(game.session().effect_runs().len());
+            shown = shown.max(game.particle_runs().0.len());
+            marks = marks.max(game.effects().marks.len());
+        }
+        let player = game.player().unwrap();
+        let left = game
+            .session()
+            .current_world()
+            .entity(player)
+            .and_then(|e| e.health())
+            .unwrap()
+            .current;
+        println!("{view:?}: {raised} raised, {shown} shown, {marks} marks; health {left}");
+        assert!(left < 1_000_000.0, "the player is struck");
+        assert!(raised > 0, "a hit on a body raises its burst");
+        let outside = view == ViewMode::ThirdPerson;
+        assert_eq!((shown > 0, marks > 0), (outside, outside), "{view:?}");
+    }
 }
 
 // ---- worlds played in turns: the window's frame loop (docs/design/turns.md) ----

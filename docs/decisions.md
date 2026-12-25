@@ -8,6 +8,20 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A hit on a body raises a small dark puff of the engine's, and the window's ball is gone
+
+The emissive ball was a stand-in kept for "what raises no burst": bodies, zones and contacts.
+A play test found it at every hit, 30 cm of flat orange, before the player's own eyes when he
+was the one hit, and nothing in a pack could change it.
+
+- **One rule for every hit, in the engine**: a burst by the material, and for a character
+  without one the `dust` preset made small and dark. Data changes it (the character's
+  `material`, a pack's `dust`), `"none"` turns it off. No new preset and no new field.
+- **Nothing of a hit on the viewer is drawn in his own view**, burst or hole: his body is not
+  drawn there, so what lies on its skin would hang before the eye.
+- **Rejected: keeping the ball for bodies in another colour.** Only the window draws it, so a
+  picture would show another hit than the window does, and no pack could change it.
+
 ### 2026-12-24: The viewer's own body goes with the eye while its stance changes; nobody else's does
 
 In the first person the eye was inside the own body for up to half a second of a change of
