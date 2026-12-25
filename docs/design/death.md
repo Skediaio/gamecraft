@@ -197,6 +197,20 @@ wall keeps the eye on the free side of it.
 Getting up starts from the pose last drawn, as now. The simulation stands the revived character
 on the nearest free ground to its sole, by the search a seat's exit uses.
 
+**Every fall ends in its own pose.** The last key of the fall that was chosen is the pose of the
+corpse: held, never followed by another, and what getting up starts from. So a pack may let each
+of its falls end differently, and nothing asks for one lying pose they share.
+
+- **The `down` clip does nothing while the character has a fall** (a record, from the tick it went
+  down until it is up again), with a clip or with the engine's own. Today that clip loops over the
+  whole body of a character that is down and alive, so after a fall it would swap the pose for its
+  own, and the body would jump. A character that is down and alive breathes over its fall's last
+  key, by the engine's own breath; a dead one lies still. The clip keeps its work for a character
+  without `collapse`.
+- **`anim.play` on a character that is down is refused**, as it is now, with `collapse` or without,
+  and a play that runs when it goes down ends in that tick. The simulation chooses the fall, times
+  it and lays the box by it; a second clip over it would draw a body where no round meets it.
+
 ### State and picture
 
 | What | Where | Why |
@@ -252,7 +266,10 @@ Oracles in the simulation, on a flat floor unless said:
    mirrored fall.
 2. **Never beyond a wall:** 0.4 m from a wall, hit from each of 16 directions, no corner of the
    box is ever more than 0.05 m past its face, in any tick. The same for a railing of thin boxes
-   on a bridge, a closed door, a mesh wall and a corner.
+   on a bridge, a closed door, a mesh wall and a corner. Two of them in the layout a game met them
+   in: a railing 6 cm thick 0.6 m from the feet on a deck above water, where the head ended 1.2 m
+   outside it; and a shop front 0.75 m from the feet with its door closed, where only the feet
+   showed.
 3. **Never through the ground:** over 200 seeded places on rough terrain, no corner of the box is
    more than 0.05 m under the ground.
 4. **At rest:** on slopes up to 20 degrees, resting within 300 ticks of the hit; the box's normal
