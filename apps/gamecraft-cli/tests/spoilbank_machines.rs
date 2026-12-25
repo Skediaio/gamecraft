@@ -142,7 +142,10 @@ fn spoilbank_the_crane_sets_a_machine_up_that_lies_over() {
     s.ok("sim.step", json!({"ticks": 300}));
     let leans = lean(&mut s, "Dumper");
     assert!(leans > 45.0, "the dumper lies over: {leans}");
-    let beside = json!([x + 5.0, 0.0, z]);
+    // Beside where it came to lie, clear of its wheels: righted against a person, its wheel
+    // would not stand still on the ground (2026-12-25).
+    let ([lies_x, _, lies_z], _) = read(&mut s, "Dumper");
+    let beside = json!([lies_x + 5.0, 0.0, lies_z]);
     s.ok("entity.set", json!({"id": "Player", "position": beside}));
     s.ok("sim.step", json!({"ticks": 12}));
     assert_eq!(var(&mut s, "over"), json!("Dumper"));
