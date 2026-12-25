@@ -411,3 +411,38 @@ fn a_repair_by_hand_is_recorded_and_replays() {
     assert_eq!(replay.divergence, None);
     assert_eq!(replay.hash, journal.end.clone().unwrap().hash);
 }
+
+/// A round that strikes a zone of a vehicle raises a burst there, as one that strikes anything
+/// else that is nobody's body: until 2026-12-25 a hit with a zone raised none, whatever had it.
+#[test]
+fn a_hit_on_a_zone_of_a_vehicle_raises_a_burst() {
+    let mut s = world();
+    run(&mut s, "sim.start", json!({}));
+    step(&mut s, 30);
+    run(
+        &mut s,
+        "sim.fire",
+        json!({"entity": "Gun", "yaw_deg": 180, "pitch_deg": 0}),
+    );
+    let events = step(&mut s, 20);
+    let hit = of(&events, "hit")
+        .first()
+        .copied()
+        .cloned()
+        .unwrap_or_else(|| panic!("the vehicle is struck: {events:?}"));
+    assert_eq!(hit["zone"], "engine", "{hit}");
+    let runs = run(&mut s, "query.particles", json!({}));
+    let burst = runs["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["source"] == "impact")
+        .unwrap_or_else(|| panic!("no burst of {hit}: {runs}"));
+    for k in 0..3 {
+        let (at, point) = (&burst["at"][k], &hit["point"][k]);
+        assert!(
+            (at.as_f64().unwrap() - point.as_f64().unwrap()).abs() < 1e-6,
+            "{burst} for {hit}"
+        );
+    }
+}

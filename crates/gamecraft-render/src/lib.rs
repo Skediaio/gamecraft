@@ -61,7 +61,7 @@
 //!   environment's `exposure` in stops on top; a picture may carry an exposure of its own
 //!   ([`PictureRequest::exposure`]).
 //!
-//! - **Combat**: tracers (overlay streaks), impact puffs (small emissive spheres), downed
+//! - **Combat**: tracers (overlay streaks), downed
 //!   characters lying on their side and a first-person crosshair; the caller hands over plain
 //!   data ([`Effects`]), never the simulation.
 //! - **Poses** ([`pose`]): the maths of a skinned character's pose, pure on the CPU: a
@@ -163,7 +163,7 @@ use std::fmt;
 use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
 pub use camera::{Camera, CameraView, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
-pub use effects::{Effects, Impact, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge};
+pub use effects::{Effects, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge};
 pub use held::{
     AIM_EYE_FOLLOW, AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, bob_m, carried,
     eye_follow, fov_deg, root_frame, view_frame,

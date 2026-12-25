@@ -636,25 +636,14 @@ impl GameView {
         self.renderer.set_followed_character(game.camera_target());
         self.renderer
             .set_hands(game.session().live().map_or_else(Default::default, |sim| {
-                sim.carried_weapons()
-                    .map(|(id, carried)| {
-                        // Hands that are on the vehicle hold no weapon: every slot is stowed.
-                        if sim.seat_place(id).is_some_and(|place| place.holds()) {
-                            return (id, gamecraft_render::held::Hands::EMPTY);
-                        }
-                        (
-                            id,
-                            gamecraft_render::held::Hands {
-                                active: carried.active,
-                                switching: carried.switching.map(|s| {
-                                    gamecraft_render::held::Switch {
-                                        from: s.from,
-                                        to: s.to,
-                                        progress: s.progress(),
-                                    }
-                                }),
-                            },
-                        )
+                gamecraft_automation::HandsState::all(sim)
+                    .into_iter()
+                    .map(|(id, hands)| {
+                        let switching = hands.switching.map(|(from, to, progress)| {
+                            gamecraft_render::held::Switch { from, to, progress }
+                        });
+                        let active = hands.active;
+                        (id, gamecraft_render::held::Hands { active, switching })
                     })
                     .collect()
             }));

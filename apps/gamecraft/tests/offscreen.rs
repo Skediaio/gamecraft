@@ -1730,3 +1730,313 @@ fn frames_that_take_what_the_reader_read_draw_as_frames_that_read_themselves() {
     assert_eq!(reads_threaded.0, reads_waited.1);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Runs `game` for `count` frames and gives the last one drawn.
+fn last_of(
+    game: &mut Game,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    count: usize,
+    name: &str,
+) -> Vec<u8> {
+    last_of_with(game, device, queue, count, name, &[])
+}
+
+/// [`last_of`] with the files `assets` handed to the view first.
+fn last_of_with(
+    game: &mut Game,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    count: usize,
+    name: &str,
+    assets: &[(String, Vec<u8>)],
+) -> Vec<u8> {
+    let texture = target(device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    view.provide_assets(assets.to_vec());
+    for _ in 1..count {
+        game.frame(DT);
+        view.advance(game).unwrap();
+    }
+    game.frame(DT);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    view.draw(game, &surface, &mut encoder).unwrap();
+    queue.submit([encoder.finish()]);
+    let picture = read_back(device, queue, &texture);
+    save(name, &picture);
+    picture
+}
+
+/// What the window draws while a round strikes its player from 100 m: the land and the sky, and
+/// no ball of the hit before the eye.
+#[test]
+fn the_view_is_free_while_the_player_is_struck() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let mut session = gamecraft_engine::Session::new(World::new("fire", 9));
+    let mut run = |command: &str, params: Value| session.run(command, &params).unwrap();
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Player", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Shooter", "at": [0, -100], "components": [
+            {"type": "character"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "dispersion_mrad": 0}]}),
+    );
+    let start = gamecraft::game::Start {
+        menu: false,
+        view: Some(ViewMode::FirstPerson),
+        ..Default::default()
+    };
+    let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+    game.frame(DT);
+    let calm = last_of(&mut game, &device, &queue, 2, "window-struck-before.png");
+    let fire = json!({"entity": "Shooter", "face": [0, 0], "pitch_deg": -0.1, "fire": true});
+    game.session_mut().run("sim.input", &fire).unwrap();
+    let health = |game: &Game| {
+        let world = game.session().current_world();
+        world
+            .entities()
+            .find_map(|e| e.health())
+            .map_or(0.0, |h| h.current)
+    };
+    let mut frames = 0;
+    while health(&game) >= 1_000_000.0 && frames < 60 {
+        game.frame(DT);
+        frames += 1;
+    }
+    println!("struck after {frames} frames");
+    assert!(frames < 60, "the player is struck");
+    let struck = last_of(&mut game, &device, &queue, 4, "window-struck.png");
+    // The middle of the picture, without the crosshair: an orange ball differs from the land
+    // and the sky by far more than a red edge does.
+    let (w, h) = (WIDTH as usize, HEIGHT as usize);
+    let (mut other, mut all) = (0, 0);
+    for y in h / 4..3 * h / 4 {
+        for x in w / 4..3 * w / 4 {
+            let i = (y * w + x) * 4;
+            all += 1;
+            other += usize::from((0..3).any(|k| struck[i + k].abs_diff(calm[i + k]) > 60));
+        }
+    }
+    println!("{other} of {all} pixels of the middle differ from the calm picture");
+    assert!(other * 50 < all, "{other} of {all}");
+}
+
+/// How many pixels are the orange of the ball a hit used to be drawn as.
+fn ball(picture: &[u8]) -> usize {
+    picture
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| {
+            p[0] > 150
+                && p[1] > p[2]
+                && p[0].saturating_sub(p[1]) > 35
+                && p[0].saturating_sub(p[2]) > 70
+        })
+        .count()
+}
+
+/// A round that strikes a man 4 m ahead shows the engine's small dark burst at the hit, and no
+/// glowing ball. Writes `out/window-man-before.png` and `out/window-man-hit.png`.
+#[test]
+fn a_hit_on_a_man_is_a_dark_burst_and_no_ball() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let mut session = gamecraft_engine::Session::new(World::new("range", 9));
+    let mut run = |command: &str, params: Value| session.run(command, &params).unwrap();
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Player", "at": [0, 0], "components": [{"type": "character"}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Man", "at": [0, -4], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "model", "asset": BODY_ASSET},
+            {"type": "health", "max": 1000000, "current": 1000000}]}),
+    );
+    // From behind the player and to its right, past its shoulder.
+    run(
+        "entity.add",
+        json!({"name": "Shooter", "at": [30, 40], "components": [
+            {"type": "character"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "dispersion_mrad": 0}]}),
+    );
+    let start = gamecraft::game::Start {
+        menu: false,
+        view: Some(ViewMode::FirstPerson),
+        ..Default::default()
+    };
+    let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+    game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
+    let assets = game.take_assets();
+    game.frame(DT);
+    let before = last_of_with(
+        &mut game,
+        &device,
+        &queue,
+        3,
+        "window-man-before.png",
+        &assets,
+    );
+    let fire = json!({"entity": "Shooter", "face_entity": "Man", "pitch_deg": -0.35, "fire": true});
+    game.session_mut().run("sim.input", &fire).unwrap();
+    let struck = |game: &Game| {
+        let world = game.session().current_world();
+        world
+            .entities()
+            .find(|e| e.name == "Man")
+            .and_then(|e| e.health())
+            .is_some_and(|h| h.current < 1_000_000.0)
+    };
+    let mut waited = 0;
+    while !struck(&game) && waited < 60 {
+        game.frame(DT);
+        waited += 1;
+    }
+    assert!(waited < 60, "the man is struck");
+    let after = last_of_with(&mut game, &device, &queue, 8, "window-man-hit.png", &assets);
+    let (was, is, differ) = (ball(&before), ball(&after), changed(&before, &after));
+    println!("struck after {waited} frames: orange {was} then {is}; {differ} pixels differ");
+    assert!(is <= was + 20, "no ball: {is} orange pixels");
+    assert!(differ > 30, "the hit shows: {differ}");
+}
+
+/// The view of a driver whose seat names its eye and keeps its weapon quiet: from the seat, as
+/// `entity.get` says, with nothing in the hands. The same frame with and without the weapon in
+/// the document is the same picture. Writes `out/window-driver.png`.
+#[test]
+fn a_driver_sees_from_the_seat_with_empty_hands() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let weapon = std::fs::read(root.join("examples/models/example-weapon.glb")).unwrap();
+    let summary = gamecraft_project::inspect(&weapon, &|_: &str| None).unwrap();
+    let body = gamecraft_project::inspect(BODY, &|_: &str| None).unwrap();
+    let assets = vec![
+        (BODY_ASSET.to_string(), BODY.to_vec()),
+        ("weapon.glb".to_string(), weapon),
+    ];
+    // The weapon in a slot of its own, or mounted on the body beside a plain launcher.
+    let armed = [
+        vec![
+            json!({"type": "model", "asset": BODY_ASSET}),
+            json!({"type": "weapons", "slots": [
+                {"name": "rifle", "launcher": {}, "model": "weapon.glb"}]}),
+        ],
+        vec![
+            json!({"type": "model", "asset": BODY_ASSET,
+                   "attachments": [{"socket": "hand_r", "asset": "weapon.glb"}]}),
+            json!({"type": "launcher"}),
+        ],
+        vec![json!({"type": "model", "asset": BODY_ASSET})],
+    ];
+    let mut pictures = Vec::new();
+    for (index, components) in armed.into_iter().enumerate() {
+        let mut world = World::new("cab", 9);
+        world.set_model_sockets(BTreeMap::from([
+            ("weapon.glb".into(), summary.sockets.clone()),
+            (BODY_ASSET.into(), body.sockets.clone()),
+        ]));
+        world.set_model_holds(BTreeMap::from([(
+            "weapon.glb".into(),
+            summary.held.clone(),
+        )]));
+        let mut session = gamecraft_engine::Session::new(world);
+        let mut run = |command: &str, params: Value| {
+            session
+                .run(command, &params)
+                .unwrap_or_else(|e| panic!("{command} {params}: {e}"))
+        };
+        run(
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 128, "cell_m": 4}),
+        );
+        run(
+            "entity.add",
+            json!({"name": "Car", "at": [0, 0], "offset_m": 0.65, "components": [
+                {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0], "color": [0.35, 0.4, 0.25]},
+                {"type": "body"},
+                {"type": "vehicle", "engine_force_n": 4000, "drag": 40,
+                 "seats": [{"id": "driver", "role": "driver", "position": [-0.4, 0.1, 0.2],
+                            "exit": [-1.6, 0.0, 0.2], "eye": [-0.4, 1.3, 0.2],
+                            "weapons": false}],
+                 "wheels": [
+                    {"position": [-0.8, 0.0, -1.3], "steer": true},
+                    {"position": [0.8, 0.0, -1.3], "steer": true},
+                    {"position": [-0.8, 0.0, 1.3], "drive": true},
+                    {"position": [0.8, 0.0, 1.3], "drive": true}]}]}),
+        );
+        let mut all = vec![json!({"type": "character"})];
+        all.extend(components);
+        run(
+            "entity.add",
+            json!({"name": "Driver", "at": [-1.6, 0.2], "components": all}),
+        );
+        let start = gamecraft::game::Start {
+            menu: false,
+            view: Some(ViewMode::FirstPerson),
+            ..Default::default()
+        };
+        let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+        for _ in 0..30 {
+            game.frame(DT);
+        }
+        let enter = json!({"entity": "Driver", "vehicle": "Car"});
+        game.session_mut().run("vehicle.enter", &enter).unwrap();
+        // The title of the start is gone by then, and the weapon at rest.
+        let picture = last_of_with(
+            &mut game,
+            &device,
+            &queue,
+            40,
+            [
+                "window-driver.png",
+                "window-driver-mounted.png",
+                "window-driver-bare.png",
+            ][index],
+            &assets,
+        );
+        let driver = game
+            .session_mut()
+            .run("entity.get", &json!({"id": "Driver"}))
+            .unwrap();
+        let eye = &driver["seated"]["eye_m"];
+        let at = game.camera(16.0 / 9.0).position;
+        println!("eye_m {eye}, the camera {at:?}");
+        for (k, at) in at.iter().enumerate() {
+            assert!(
+                (at - eye[k].as_f64().unwrap()).abs() < 2e-3,
+                "{at:?}: {eye}"
+            );
+        }
+        pictures.push(picture);
+    }
+    for (name, picture) in ["a slot", "a mount"].into_iter().zip(&pictures) {
+        let differ = changed(picture, &pictures[2]);
+        println!("with the weapon in {name}: {differ} pixels differ from empty hands");
+        assert!(differ < 40, "{name}: {differ}");
+    }
+}

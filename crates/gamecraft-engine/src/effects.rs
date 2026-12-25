@@ -40,6 +40,11 @@ pub const EFFECT_DEFAULT_BURST: u32 = 64;
 pub const IMPACT_DUST_COUNT: u32 = 36;
 /// Particles in the burst a hit on a hard material raises where the material names none.
 pub const IMPACT_SPARKS_COUNT: u32 = 24;
+/// Particles in the burst a hit on a character's body raises where its material names none: a
+/// small dark puff.
+pub const IMPACT_BODY_COUNT: u32 = 12;
+/// The colours of that puff over a particle's life: a dark red-brown that fades out.
+const IMPACT_BODY_COLOR: [[f32; 4]; 2] = [[0.13, 0.045, 0.035, 0.6], [0.09, 0.05, 0.04, 0.0]];
 /// Particles in the splash a round raises where it meets the surface of a water area whose
 /// material names none (`splash`, a crown of droplets).
 pub const IMPACT_SPLASH_COUNT: u32 = 48;
@@ -95,6 +100,8 @@ pub enum Source {
     Standing(EntityId),
     /// A projectile's hit.
     Impact,
+    /// A projectile's hit on the body of this character.
+    BodyImpact(EntityId),
     /// A round met the surface of a water area, or a character landed in one: the water
     /// area's entity.
     Splash(EntityId),
@@ -110,7 +117,7 @@ impl Source {
         match self {
             Self::Command => "command",
             Self::Standing(_) => "standing",
-            Self::Impact => "impact",
+            Self::Impact | Self::BodyImpact(_) => "impact",
             Self::Splash(_) => "splash",
             Self::Ricochet => "ricochet",
             Self::Wheels(..) => "wheels",
@@ -554,6 +561,17 @@ impl Raised {
         Raised { hit, wheels }
     }
 
+    /// What a hit raises on the body of a character struck in something made of `material` (a
+    /// plate it wears, else its own `material`): what a hit on that material raises when its
+    /// `effect` says so (`none`: nothing) or it is hard, else the small dark puff of a body
+    /// ([`impact_body`]).
+    pub fn of_body(world: &World, material: Option<&str>) -> Option<Emitter> {
+        match material.and_then(|m| world.materials.get(m)) {
+            Some(entry) if entry.hard || entry.effect.is_some() => Self::of(world, material).hit,
+            _ => Some(impact_body(world)),
+        }
+    }
+
     /// What a surface of the water area `entity` raises when something meets its surface
     /// going down: the burst its material's `effect` says of a hit (as [`Self::of`] reads
     /// it, with `count` for a material whose emitter is a rate or names no count), else the
@@ -628,6 +646,23 @@ pub fn impact_sparks(world: &World) -> Emitter {
         Effect::new("sparks").with(&Effect {
             count: Some(IMPACT_SPARKS_COUNT),
             speed_mps: Some([2.0, 6.0]),
+            ..Effect::default()
+        }),
+    )
+}
+
+/// The burst a hit on a character's body raises where its material names none: a small dark
+/// puff that is gone in half a second, over the `dust` preset as the world has it.
+pub fn impact_body(world: &World) -> Emitter {
+    resolved(
+        world,
+        Effect::new("dust").with(&Effect {
+            radius_m: Some(0.02),
+            count: Some(IMPACT_BODY_COUNT),
+            lifetime_s: Some([0.2, 0.5]),
+            speed_mps: Some([0.4, 1.4]),
+            size_m: Some([0.03, 0.16]),
+            color: Some(IMPACT_BODY_COLOR.to_vec()),
             ..Effect::default()
         }),
     )
@@ -720,10 +755,12 @@ fn seconds(tick: u64) -> f64 {
 }
 
 impl EffectRing {
-    /// The runs for a host to step ([`Session::effect_runs`]).
-    pub fn view(&self) -> Vec<EffectRun> {
+    /// The runs for a host to step ([`Session::effect_runs`]), without those of the hits on
+    /// the body of `unseen`, the character the picture looks out of.
+    pub fn view(&self, unseen: Option<EntityId>) -> Vec<EffectRun> {
         self.runs
             .iter()
+            .filter(|r| !matches!(r.source, Source::BodyImpact(id) if Some(id) == unseen))
             .map(|r| EffectRun {
                 id: r.id,
                 emitter: r.emitter.clone(),
@@ -914,10 +951,11 @@ pub(crate) fn sync_standing(session: &mut Session, tick: u64) {
 }
 
 /// What the hits of a tick raise ([`crate::effects::note`]): a burst where each projectile
-/// struck something that is not a body, of what the material says or its hardness does; a
-/// round that went through a wall raises one where it went in and one where it came out; a
-/// round that glanced off a surface raises a short one along its new way; and what meets the
-/// surface of a water area, a round or a landing, raises the water's splash there.
+/// struck something, of what the material says or its hardness does; one on a character's body
+/// for each round, where it first met it ([`Raised::of_body`]); a round that went through a wall
+/// raises one where it went in and one where it came out; a round that glanced off a surface
+/// raises a short one along its new way; and what meets the surface of a water area, a round or
+/// a landing, raises the water's splash there.
 fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
     let Some(world) = session.live().map(Sim::world) else {
         return;
@@ -926,10 +964,28 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
     /// it (the water area's entity for a splash).
     type Burst = (Emitter, [f64; 3], [f64; 4], Source);
     let mut bursts: Vec<Burst> = Vec::new();
-    let is_body = |target: EntityId| {
-        world
-            .entity(target)
-            .is_some_and(|e| e.character().is_some())
+    // What an entity is made of, for a hit on a part of it that names no material.
+    let made_of = |id: EntityId| {
+        let made_of = world.entity(id)?.made_of()?;
+        Some(made_of.material.as_str())
+    };
+    let is_body = |id: &EntityId| world.entity(*id).is_some_and(|e| e.character().is_some());
+    // The bodies struck this tick, by round: a round that goes through the zones of a body, or
+    // through a plate into it, raises one burst, where it first met it.
+    let mut bodies: Vec<(u64, EntityId)> = Vec::new();
+    let mut raise_on_body = |bursts: &mut Vec<Burst>,
+                             projectile: u64,
+                             body: EntityId,
+                             material: Option<&str>,
+                             point: [f64; 3],
+                             normal: [f64; 3]| {
+        if bodies.contains(&(projectile, body)) {
+            return;
+        }
+        bodies.push((projectile, body));
+        if let Some(emitter) = Raised::of_body(world, material.or_else(|| made_of(body))) {
+            bursts.push((emitter, point, frame_up(normal), Source::BodyImpact(body)));
+        }
     };
     fn raise(
         world: &World,
@@ -946,21 +1002,28 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
         match &event.kind {
             // A round that stopped in something: where it struck.
             EventKind::Hit {
+                projectile,
                 target,
                 point,
                 normal,
                 material,
                 zone,
+                plate,
                 ..
             } => {
-                if zone.is_some() || target.is_some_and(is_body) {
+                let struck = plate.as_deref().or(material.as_deref());
+                if let Some(body) = target.filter(is_body) {
+                    raise_on_body(&mut bursts, *projectile, body, struck, *point, *normal);
                     continue;
                 }
-                raise(world, &mut bursts, material.as_deref(), *point, *normal);
+                // A zone of a vehicle names no material: the vehicle's own.
+                let struck = struck.or_else(|| target.filter(|_| zone.is_some()).and_then(made_of));
+                raise(world, &mut bursts, struck, *point, *normal);
             }
             // A round that went through: where it went in, and where it came out with the
             // far side facing away.
             EventKind::Penetrate {
+                projectile,
                 target,
                 point,
                 exit,
@@ -969,14 +1032,17 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
                 zone,
                 ..
             } => {
-                if zone.is_some() || is_body(*target) {
+                let struck = material.as_deref();
+                if is_body(target) {
+                    raise_on_body(&mut bursts, *projectile, *target, struck, *point, *normal);
                     continue;
                 }
-                raise(world, &mut bursts, material.as_deref(), *point, *normal);
+                let struck = struck.or_else(|| zone.as_ref().and_then(|_| made_of(*target)));
+                raise(world, &mut bursts, struck, *point, *normal);
                 raise(
                     world,
                     &mut bursts,
-                    material.as_deref(),
+                    struck,
                     *exit,
                     [-normal[0], -normal[1], -normal[2]],
                 );

@@ -8,6 +8,29 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A hit on a body raises a small dark puff of the engine's, and the window's ball is gone
+
+The emissive ball was a stand-in kept for "what raises no burst": bodies, zones and contacts.
+A play test found it at every hit, 30 cm of flat orange, before the player's own eyes when he
+was the one hit, and nothing in a pack could change it.
+
+- **One rule for every hit, in the engine**: a burst by the material, and for a character
+  without one the `dust` preset made small and dark. Data changes it (the character's
+  `material`, a pack's `dust`), `"none"` turns it off. No new preset and no new field.
+- **Nothing of a hit on the viewer is drawn in his own view**, burst or hole: his body is not
+  drawn there, so what lies on its skin would hang before the eye.
+- **Rejected: keeping the ball for bodies in another colour.** Only the window draws it, so a
+  picture would show another hit than the window does, and no pack could change it.
+
+### 2026-12-25: The seat's eye is the player's without a camera block, and a seat without weapons empties the hands
+
+The seat's `eye` was read only beside a `camera` block, so a driver looked from a standing
+body's eyes over the roof. The rule is now the simulation's own (`Seat::seated_eye`: the `eye`,
+else over the `cushion`), with the player's own field of view. A seat's `fixed` block is in the
+vehicle's frame, as the format said and the window did not. `weapons: false` drew the weapon
+lowered, which from a seated eye is a rifle upright in the picture: the hands are empty
+instead, as they are for hands on the vehicle; the simulation keeps the weapon as it was.
+
 ### 2026-12-23: The pipelines of a device are shared by every renderer made on it
 
 After the entry above a renderer compiles its pipelines once, but every renderer still compiles

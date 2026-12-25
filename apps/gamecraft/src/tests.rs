@@ -3237,12 +3237,11 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
     game.fire(true);
     // Level, due north: the wall line 60 m ahead stops the shot.
-    let (mut tracers, mut impacts, mut bursts) = (0, 0, 0);
+    let (mut tracers, mut bursts) = (0, 0);
     for _ in 0..240 {
         game.frame(DT);
         let effects = game.effects();
         tracers = tracers.max(effects.tracers.len() + effects.own_tracers.len());
-        impacts = impacts.max(effects.impacts.len());
         // What the engine raises where the round hit: the burst of the hit, drawn once.
         let particles = game
             .session_mut()
@@ -3276,12 +3275,9 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     let state = game.session_mut().run("sim.state", &json!({})).unwrap();
     assert_eq!(state["inputs"][0]["fire"], json!(false));
     assert!(tracers >= 1, "a tracer was in the air");
-    // The wall is nobody's body: the engine's burst draws the hit and the window's own puff
-    // stays out of it (before the engine raised bursts there, the window drew every hit as a
-    // puff of its own).
+    // The engine's burst draws the hit; the window has no puff of its own.
     assert!(bursts >= 1, "the engine raised a burst where the shot hit");
-    assert_eq!(impacts, 0, "the same hit is not drawn twice");
-    // A second after the last hit the puffs are gone; a restart clears at once.
+    // A restart clears at once.
     game.restart();
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
 }
@@ -9934,6 +9930,230 @@ fn a_seats_eye_is_the_first_person_camera_and_the_third_person_orbits_the_vehicl
         "the boom swung round: {:?}",
         camera.position
     );
+}
+
+/// The first person of a seated player is where the simulation has its eyes, whatever the seat:
+/// one that names them, one with a cushion, one served standing, with a mount or without, with a
+/// camera block or without; while the vehicle stands and while it moves; after a change of seats; and standing again once out.
+#[test]
+fn a_seated_player_sees_from_its_seat_in_every_seat_of_a_vehicle_with_a_mount() {
+    let block = json!({"mode": "first_person", "fov_deg": 80});
+    let mount = json!({"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.8, 0.2],
+                       "muzzle": [0.0, 1.8, -0.9], "launcher": {}});
+    let mut world = car_world_seats(
+        None,
+        vec![
+            json!({"id": "eyed", "role": "passenger", "position": [0.4, 0.1, -0.5], "exit": [2.0, 0.0, 0.0],
+                   "eye": [0.4, 0.9, -0.5], "weapons": false}),
+            json!({"id": "eyed_block", "role": "passenger", "position": [0.4, 0.1, 0.5], "exit": [2.0, 0.0, 0.0],
+                   "eye": [0.4, 0.9, 0.5], "camera": block}),
+            json!({"id": "cushioned", "role": "passenger", "position": [-0.4, 0.1, 0.5], "exit": [2.0, 0.0, 0.0],
+                   "cushion": [-0.4, 0.4, 0.5]}),
+            json!({"id": "cushioned_block", "role": "passenger", "position": [-0.4, 0.1, 1.0], "exit": [2.0, 0.0, 0.0],
+                   "cushion": [-0.4, 0.4, 1.0], "camera": block}),
+            json!({"id": "gunner", "role": "gunner", "position": [0.0, 0.7, 0.4], "exit": [2.0, 0.0, 0.0],
+                   "eye": [0.0, 1.9, 0.4], "mount": mount}),
+            json!({"id": "plain", "role": "passenger", "position": [0.0, 0.1, 1.5], "exit": [2.0, 0.0, 0.0]}),
+        ],
+    );
+    world
+        .entity_mut(EntityId(1))
+        .and_then(|car| car.vehicle_mut())
+        .unwrap()
+        .seats[0]
+        .eye = Some([-0.4, 0.9, -0.5]);
+    let first_person = || {
+        let start = Start {
+            view: Some(ViewMode::FirstPerson),
+            ..play()
+        };
+        let mut game = Game::open(world.clone(), &start).unwrap();
+        game.set_fov(Some(63.0));
+        for _ in 0..30 {
+            game.frame(DT);
+        }
+        game
+    };
+    // How far the window's camera is from the simulation's eyes.
+    let off = |game: &Game| {
+        let sim = game.session().live().unwrap();
+        let eye = sim.eye(game.player().unwrap()).unwrap();
+        let at = game.camera(1.5).position;
+        (0..3).map(|k| (at[k] - eye[k]).abs()).fold(0.0, f64::max)
+    };
+    let mut wrong = Vec::new();
+    for seat in [
+        "driver",
+        "eyed",
+        "eyed_block",
+        "cushioned",
+        "cushioned_block",
+        "gunner",
+        "plain",
+    ] {
+        let mut game = first_person();
+        let params = json!({"entity": "Driver", "vehicle": "Car", "seat": seat});
+        game.session_mut().run("vehicle.enter", &params).unwrap();
+        for _ in 0..5 {
+            game.frame(DT);
+        }
+        let window = off(&game);
+        println!("{seat}: the window {window:.3} m off the eyes");
+        if window > 1e-3 {
+            wrong.push(format!("{seat}: {window:.3} m"));
+        }
+        // The seat's block gives its own field of view; without one it is the player's.
+        let fov = game.camera(1.5).fov_y_deg;
+        let own = if seat.ends_with("block") { 80.0 } else { 63.0 };
+        if !close(fov, own, 1e-9) {
+            wrong.push(format!("{seat}: {fov} degrees"));
+        }
+    }
+    // From one seat to another and out.
+    let mut game = first_person();
+    for seat in ["driver", "eyed", "cushioned", "driver"] {
+        let params = json!({"entity": "Driver", "vehicle": "Car", "seat": seat});
+        game.session_mut().run("vehicle.enter", &params).unwrap();
+        game.frame(DT);
+        game.frame(DT);
+        if off(&game) > 1e-3 {
+            wrong.push(format!("changed to {seat}: {:.3} m", off(&game)));
+        }
+        game.session_mut()
+            .run("vehicle.exit", &json!({"entity": "Driver"}))
+            .unwrap();
+        for _ in 0..30 {
+            game.frame(DT);
+        }
+        let sim = game.session().live().unwrap();
+        assert!(sim.seated(game.player().unwrap()).is_none(), "out");
+        if off(&game) > 1e-3 {
+            wrong.push(format!("out of {seat}: {:.3} m", off(&game)));
+        }
+    }
+    // Driven: between two ticks the camera is at most a tick's way from the eyes of the last one.
+    let mut game = first_person();
+    let params = json!({"entity": "Driver", "vehicle": "Car"});
+    game.session_mut().run("vehicle.enter", &params).unwrap();
+    game.frame(DT);
+    game.input(Input::KeyW, true);
+    let mut worst: f64 = 0.0;
+    for _ in 0..90 {
+        game.frame(DT * 0.7);
+        worst = worst.max(off(&game));
+    }
+    println!("driven: at most {worst:.3} m off");
+    if worst > 0.15 {
+        wrong.push(format!("driven: {worst:.3} m"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A world where a shooter 100 m to the north fires at the player, who has the health to stay
+/// up, playing in `view`.
+fn under_fire(view: ViewMode) -> Game {
+    let mut session = gamecraft_engine::Session::new(World::new("fire", 9));
+    let mut run = |command: &str, params: Value| session.run(command, &params).unwrap();
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Player", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Shooter", "at": [0, -100], "components": [
+            {"type": "character"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "dispersion_mrad": 0}]}),
+    );
+    let start = Start {
+        view: Some(view),
+        ..play()
+    };
+    let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+    game.frame(DT);
+    game.session_mut()
+        .run(
+            "sim.input",
+            &json!({"entity": "Shooter", "face": [0, 0], "pitch_deg": -0.1, "fire": true}),
+        )
+        .unwrap();
+    game
+}
+
+/// What strikes the player shows nothing before its own eyes: neither the burst the engine
+/// raises on a body nor the hole, which stays on that body and hung in the view as a black dot
+/// from the first hit on. From outside both are shown as anybody's.
+#[test]
+fn what_strikes_the_player_shows_nothing_before_its_own_eyes() {
+    for view in [ViewMode::FirstPerson, ViewMode::ThirdPerson] {
+        let mut game = under_fire(view);
+        let (mut raised, mut shown, mut marks) = (0, 0, 0);
+        for _ in 0..60 {
+            game.frame(DT);
+            raised = raised.max(game.session().effect_runs().len());
+            shown = shown.max(game.particle_runs().0.len());
+            marks = marks.max(game.effects().marks.len());
+        }
+        let player = game.player().unwrap();
+        let left = game
+            .session()
+            .current_world()
+            .entity(player)
+            .and_then(|e| e.health())
+            .unwrap()
+            .current;
+        println!("{view:?}: {raised} raised, {shown} shown, {marks} marks; health {left}");
+        assert!(left < 1_000_000.0, "the player is struck");
+        assert!(raised > 0, "a hit on a body raises its burst");
+        let outside = view == ViewMode::ThirdPerson;
+        assert_eq!((shown > 0, marks > 0), (outside, outside), "{view:?}");
+    }
+}
+
+/// The points of a seat's `fixed` camera are the vehicle's own, as the seat's `eye` is: a
+/// mirror stays on its car where the car goes and turns as it turns.
+#[test]
+fn a_seats_fixed_camera_stands_in_the_frame_of_its_vehicle() {
+    let points = json!({"mode": "fixed", "position": [0.9, 1.0, -0.6], "look_at": [0.9, 0.8, 9.4]});
+    let angles = json!({"mode": "fixed", "position": [0.9, 1.0, -0.6], "yaw_deg": 180,
+                        "pitch_deg": -10});
+    for block in [points, angles] {
+        for yaw in [0.0, 90.0] {
+            let mut world = car_world(Some(block.clone()));
+            world.entity_mut(EntityId(1)).unwrap().rotation_y_deg = yaw;
+            let mut game = Game::open(world, &play()).unwrap();
+            for _ in 0..30 {
+                game.frame(DT);
+            }
+            game.session_mut()
+                .run(
+                    "vehicle.enter",
+                    &json!({"entity": "Driver", "vehicle": "Car"}),
+                )
+                .unwrap();
+            game.frame(DT);
+            game.frame(DT);
+            let world = game.session().current_world();
+            let car = world.entity(EntityId(1)).unwrap();
+            let turn: gamecraft_math::DQuat = car.orientation().quaternion();
+            let from = gamecraft_math::DVec3::from_array(car.position);
+            let camera = game.camera(1.5);
+            let local =
+                |p: [f64; 3]| turn.inverse() * (gamecraft_math::DVec3::from_array(p) - from);
+            let (eye, target) = (local(camera.position), local(camera.target));
+            let ahead = (target - eye).normalize();
+            println!("{yaw}: the eye {eye:?}, ahead {ahead:?} in the car's frame");
+            assert!(
+                (eye - gamecraft_math::DVec3::new(0.9, 1.0, -0.6)).length() < 1e-3,
+                "{eye:?}"
+            );
+            assert!(ahead.z > 0.98 && ahead.x.abs() < 1e-3, "back: {ahead:?}");
+        }
+    }
 }
 
 // ---- worlds played in turns: the window's frame loop (docs/design/turns.md) ----

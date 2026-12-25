@@ -29,7 +29,6 @@ use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_project::menu::MenuCommand;
 use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
 use gamecraft_render::WorldRenderer;
-use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, fov_zoomed_deg,
@@ -39,7 +38,7 @@ use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
-    Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Quality, Shot, Tracer, TracerLook,
+    Camera, CameraView, Cycle, Effects, OwnTracer, Quality, Shot, Tracer, TracerLook,
 };
 use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
@@ -325,6 +324,10 @@ impl Default for Start {
 
 /// Most characters a refused `--follow` names.
 const MAX_LISTED_CHARACTERS: usize = 10;
+
+/// How long the window keeps what a hit struck, seconds: the sound of an impact reaches the ear
+/// up to this much later than the hit.
+const HIT_KEPT_S: f64 = 1.0;
 /// The player's own volumes of the mixer, in the config folder's `gamecraft` folder
 /// (beside `controls.json`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -622,8 +625,6 @@ pub struct Game {
     title: Option<String>,
     /// The last error told, so a failing command each frame is told once.
     last_error: Option<String>,
-    /// Where projectiles hit lately: (point, normal, simulation time of the hit).
-    hits: Vec<([f64; 3], [f64; 3], f64)>,
     /// What the hits struck, for the sound of an impact (`impact.<material>`): (point, the
     /// material, the time of the hit).
     hit_materials: Vec<([f64; 3], Option<String>, f64)>,
@@ -1140,7 +1141,6 @@ impl Game {
             clock_owed: 0.0,
             title: None,
             last_error: None,
-            hits: Vec::new(),
             hit_materials: Vec::new(),
             shots: Vec::new(),
             own_shots: Vec::new(),
@@ -2588,15 +2588,15 @@ impl Game {
     fn carried(&self) -> Option<Carried> {
         let world = self.session().current_world();
         let entity = world.entity(self.player()?)?;
-        let slot = self
-            .session()
-            .live()
-            .and_then(|sim| sim.carried(entity.id))
-            .map(|carried| {
-                carried.switching.map_or(carried.active, |s| {
-                    if s.progress() < 0.5 { s.from } else { s.to }
-                })
-            });
+        let live = self.session().live();
+        if live.is_some_and(|sim| gamecraft_automation::empty_handed(sim, entity.id)) {
+            return None;
+        }
+        let slot = live.and_then(|sim| sim.carried(entity.id)).map(|carried| {
+            carried.switching.map_or(carried.active, |s| {
+                if s.progress() < 0.5 { s.from } else { s.to }
+            })
+        });
         gamecraft_render::held::carried_in(world, entity, slot)
     }
 
@@ -3796,8 +3796,9 @@ impl Game {
     /// (`docs/design/camera.md`, *A camera per seat*); `None` on foot or in a seat without a
     /// block, where the player's usual camera stands at the seat. A first- or third-person
     /// block keeps the player's rig where the seat is and gives it its field of view,
-    /// projection and clipping; a fixed block is as it stands; a following or top-down block
-    /// follows the entity it names, else the vehicle of the seat, at its interpolated pose.
+    /// projection and clipping; a fixed block's points are the vehicle's own; a following or
+    /// top-down block follows the entity it names, else the vehicle of the seat, at its
+    /// interpolated pose.
     fn seat_camera(&self, offset_deg: [f64; 2]) -> Option<Sight> {
         let session = self.session();
         let sim = session.live()?;
@@ -3819,7 +3820,6 @@ impl Game {
                     entity,
                     character,
                     seated.vehicle,
-                    seat,
                     session.current_heights(),
                     offset_deg,
                 );
@@ -3831,7 +3831,15 @@ impl Game {
                     settings,
                 )
             }
-            CameraMode::Fixed => CameraView::fixed(settings, fov_deg),
+            CameraMode::Fixed => CameraView::fixed(settings, fov_deg).map(|view| {
+                match world.entity(seated.vehicle) {
+                    Some(vehicle) => view.carried(
+                        self.in_vehicle(vehicle, [0.0; 3]),
+                        vehicle.orientation().quaternion(),
+                    ),
+                    None => view,
+                }
+            }),
             CameraMode::Follow | CameraMode::TopDown => {
                 let (position, yaw_deg) = self
                     .poses
@@ -3908,8 +3916,12 @@ impl Game {
             [eye_yaw + offset_yaw, eye_pitch + offset_pitch],
         );
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
-        // follows the mouse within a tick.
-        let eye = rig::eye(&pose, character, self.controls.yaw_deg());
+        // follows the mouse within a tick. In the first person of a seat that says where its
+        // occupant's eyes are, it is there.
+        let eye = Some(self.view)
+            .filter(|view| *view == ViewMode::FirstPerson)
+            .and_then(|_| self.seated_eye(entity.id, character))
+            .unwrap_or_else(|| rig::eye(&pose, character, self.controls.yaw_deg()));
         let camera = match self.view {
             ViewMode::FirstPerson => rig::first_person_at(eye, yaw, pitch),
             ViewMode::ThirdPerson => rig::third_person_at(eye, yaw, pitch, heights),
@@ -3922,18 +3934,39 @@ impl Game {
         }
     }
 
+    /// A point of the own frame of `vehicle` in the world: turned as the last tick left it, and
+    /// moved on to where the frame shows the vehicle.
+    fn in_vehicle(&self, vehicle: &Entity, local: [f64; 3]) -> DVec3 {
+        let turn: gamecraft_math::DQuat = vehicle.orientation().quaternion();
+        let shown = self
+            .poses
+            .at(vehicle.id, self.step.alpha())
+            .map_or(vehicle.position, |pose| pose.position);
+        DVec3::from_array(shown) + turn * DVec3::from_array(local)
+    }
+
+    /// Where the eyes of the character `id` are while its seat says so (the seat's `eye`, or
+    /// over its `cushion`: [`gamecraft_world::Seat::seated_eye`], as the simulation has them,
+    /// [`gamecraft_sim::Sim::eye`]), where the frame shows the vehicle; `None` on foot and in
+    /// any other seat, whose occupant's eyes are a standing body's over the seat.
+    fn seated_eye(&self, id: EntityId, character: &Character) -> Option<DVec3> {
+        let sim = self.session().live()?;
+        let (vehicle, seat) = sim.seat_of(sim.seated(id)?)?;
+        let eye = seat.seated_eye(character.height_m, character.eye_height_m)?;
+        Some(self.in_vehicle(vehicle, eye))
+    }
+
     /// The seated player's rig, where the seat looks from its own camera block
     /// (`docs/design/camera.md`, *A camera per seat*): in the first person the eye stands at
-    /// the seat's `eye` when it has one, the model's camera socket turned with the vehicle,
-    /// else where a character's would stand at the seat; in the third person the boom is an
-    /// orbit around the vehicle, its length by the vehicle's size, and the mouse turns it.
-    #[allow(clippy::too_many_arguments)]
+    /// the seat's `eye` when it has one, the model's camera socket turned with the vehicle, or
+    /// over its `cushion` ([`Self::seated_eye`]), else where a character's would stand at the
+    /// seat; in the third person the boom is an orbit around the vehicle, its length by the
+    /// vehicle's size, and the mouse turns it.
     fn seat_rig(
         &self,
         player: &Entity,
         character: &Character,
         vehicle: EntityId,
-        seat: &gamecraft_world::Seat,
         heights: Option<&HeightField>,
         offset_deg: [f64; 2],
     ) -> Camera {
@@ -3949,19 +3982,6 @@ impl Game {
             self.controls.view_pitch_deg() + offset_pitch + eye_pitch,
         );
         let vehicle_entity = self.session().current_world().entity(vehicle);
-        // A point of the vehicle's own frame in the world: turned as the last tick left it,
-        // and moved on to where the frame shows the vehicle.
-        let in_vehicle = |local: [f64; 3]| {
-            let Some(entity) = vehicle_entity else {
-                return DVec3::from_array(pose.position);
-            };
-            let turn: gamecraft_math::DQuat = entity.orientation().quaternion();
-            let shown = self
-                .poses
-                .at(vehicle, self.step.alpha())
-                .map_or(entity.position, |pose| pose.position);
-            DVec3::from_array(shown) + turn * DVec3::from_array(local)
-        };
         let camera = if self.view == ViewMode::ThirdPerson {
             let Some(vehicle_entity) = vehicle_entity else {
                 return rig::first_person_at(DVec3::from_array(pose.position), yaw, pitch);
@@ -3969,11 +3989,11 @@ impl Game {
             let extent = vehicle_entity
                 .shape()
                 .map_or([0.0; 3], |shape| shape.extent());
-            let centre = in_vehicle([0.0, extent[1] / 2.0, 0.0]);
+            let centre = self.in_vehicle(vehicle_entity, [0.0, extent[1] / 2.0, 0.0]);
             let ground = |x: f64, z: f64| heights.and_then(|h| h.height_at(x, z));
             rig::third_person_boom_at(centre, yaw, pitch, rig::vehicle_boom(extent), &ground)
-        } else if let Some(eye) = seat.eye {
-            rig::first_person_at(in_vehicle(eye), yaw, pitch)
+        } else if let Some(eye) = self.seated_eye(player.id, character) {
+            rig::first_person_at(eye, yaw, pitch)
         } else {
             rig::first_person_at(
                 rig::eye(&pose, character, self.controls.yaw_deg()),
@@ -4097,8 +4117,8 @@ impl Game {
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
     /// projectile (between its last two ticks, like the characters: a round's tracer in its
     /// colour from where it ignites to where it burnt out, nothing of a round without one, the
-    /// warm streak of every other shot) and a puff for each hit of the last second that no
-    /// burst draws ([`Game::note_hits`]).
+    /// warm streak of every other shot) and the marks on what was hit. The burst of a hit is the
+    /// engine's ([`Game::particle_runs`]).
     pub fn effects(&self) -> Effects {
         let Some(sim) = self.session().live() else {
             return Effects::default();
@@ -4132,16 +4152,9 @@ impl Game {
                 tracers.push(tracer);
             }
         }
-        let now = self.time_s();
-        let impacts = self
-            .hits
-            .iter()
-            .map(|&(point, normal, at)| Impact {
-                point,
-                normal,
-                age_s: (now - at).max(0.0),
-            })
-            .collect();
+        // Through the player's eyes its body is not drawn: neither are the marks on it, which
+        // would hang before the eye.
+        let unseen = self.hidden_character();
         // The marks where what they stay on is shown, between the two ticks as the bodies
         // are (`crate::pose::Poses`), so a hole rides a walking soldier as smoothly as the
         // soldier walks; a body no pose covers yet is where the world has it, as the
@@ -4170,6 +4183,7 @@ impl Game {
             .session()
             .impact_marks()
             .marks()
+            .filter(|m| !unseen.is_some_and(|id| m.stays_on(id)))
             .filter_map(|m| {
                 let placed = m.in_world_shown(|id| world.entity(id), shown)?;
                 Some(gamecraft_render::marks::Mark::placed(
@@ -4180,7 +4194,6 @@ impl Game {
         Effects {
             tracers,
             own_tracers,
-            impacts,
             marks,
         }
     }
@@ -4245,12 +4258,14 @@ impl Game {
     }
 
     /// The runs of the effects for a frame and the clock to step them to: while the world
-    /// plays, what the engine lists on the clock drawn with ([`Self::time_s`]); a document
-    /// that is not played shows its standing emitters warm at time 0 (a steady plume in the
-    /// editor, the same in every frame).
+    /// plays, what the engine lists on the clock drawn with ([`Self::time_s`]), without what a
+    /// hit on the player raises while the view is through its eyes; a document that is not played
+    /// shows its standing emitters warm at time 0 (a steady plume in the editor, the same in
+    /// every frame).
     pub fn particle_runs(&self) -> (Vec<gamecraft_engine::effects::EffectRun>, f64) {
         if self.session().is_playing() {
-            (self.session().effect_runs(), self.time_s())
+            let unseen = self.hidden_character();
+            (self.session().effect_runs_without(unseen), self.time_s())
         } else {
             let world = self.session().current_world();
             (gamecraft_engine::effects::document_effects(world, 0.0), 0.0)
@@ -4481,14 +4496,10 @@ impl Game {
         self.told.push(line);
     }
 
-    /// Keeps the hits of a `sim.step` answer (its `hit` events) for the puffs, and forgets those
-    /// older than a puff lasts.
-    ///
-    /// A hit is drawn once. A projectile's hit on anything but a body is drawn by the burst
-    /// the engine raises there (`query.particles`: dust, sparks, or what the material's
-    /// `effect` says; `none` draws nothing), so the window's own puff is kept for the others
-    /// only: a hit on a character's body, which raises no burst, and the contact of a rigid
-    /// body (`impulse_ns`), which raises none either.
+    /// Keeps what the hits of a `sim.step` answer (its `hit` events) struck, for the sound of
+    /// their impacts ([`Game::struck_material`]), and forgets those older than
+    /// [`HIT_KEPT_S`]: those of a character's body, or a zone, and of the contacts of rigid
+    /// bodies (`impulse_ns`).
     fn note_hits(&mut self, answer: &Value) {
         let now = self
             .session()
@@ -4512,29 +4523,26 @@ impl Game {
                 .is_some_and(|hit| hit.character().is_some());
             zone || character
         };
-        let kept: Vec<([f64; 3], [f64; 3], Option<String>)> = events
+        let kept: Vec<([f64; 3], Option<String>)> = events
             .into_iter()
             .flatten()
             .filter(|e| e.get("event").and_then(Value::as_str) == Some("hit"))
             .filter(|e| e.get("impulse_ns").is_some() || on_a_body(e))
             .filter_map(|e| {
                 let point = vec3(e.get("point"))?;
-                let normal = vec3(e.get("normal"))?;
                 let material = e
                     .get("material")
                     .and_then(Value::as_str)
                     .filter(|m| !m.trim().is_empty())
                     .map(str::to_owned);
-                Some((point, normal, material))
+                Some((point, material))
             })
             .collect();
-        for (point, normal, material) in kept {
-            self.hits.push((point, normal, now));
+        for (point, material) in kept {
             self.hit_materials.push((point, material, now));
         }
-        self.hits.retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
         self.hit_materials
-            .retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
+            .retain(|&(_, _, at)| now - at < HIT_KEPT_S);
     }
 
     /// Hands out the shots of the ticks stepped since the last call, in order.
@@ -4672,7 +4680,6 @@ impl Game {
         self.paused = false;
         self.notices.clear();
         self.noticed = false;
-        self.hits.clear();
         self.hit_materials.clear();
         self.shots.clear();
         self.own_shots.clear();

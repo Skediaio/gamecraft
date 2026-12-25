@@ -1,18 +1,10 @@
 //! The effects of combat as plain data, and the GPU-free geometry they are drawn with: tracer
-//! streaks, impact puffs and the crosshair. The caller (the window) fills [`Effects`] from the
+//! streaks and the crosshair. The caller (the window) fills [`Effects`] from the
 //! running simulation each frame; this crate never sees the simulation.
 
 use crate::{Camera, CameraView};
-use gamecraft_math::{DMat4, DVec3, Portable, deg_to_rad};
+use gamecraft_math::{DVec3, Portable, deg_to_rad};
 
-/// How long an impact puff lasts, seconds: an [`Impact`] older than this is not drawn.
-pub const IMPACT_LIFE_S: f64 = 1.0;
-/// The largest radius of an impact puff, metres.
-pub const IMPACT_RADIUS_M: f64 = 0.3;
-/// The share of [`IMPACT_LIFE_S`] a puff takes to swell to its full radius.
-const IMPACT_SWELL_SHARE: f64 = 0.12;
-/// Linear emissive colour of a puff: hot dust.
-pub const IMPACT_EMISSIVE: [f32; 3] = [1.0, 0.33, 0.04];
 /// A tracer's core colour, sRGB: near white, warm.
 pub const TRACER_CORE_RGB: [u8; 3] = [255, 246, 205];
 /// A tracer's glow colour, sRGB: orange.
@@ -146,17 +138,6 @@ pub fn converge(own: &OwnTracer, drawn: [f64; 3]) -> Tracer {
     }
 }
 
-/// Where a projectile hit: a puff that swells and shrinks away.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Impact {
-    /// The point hit, world metres.
-    pub point: [f64; 3],
-    /// The surface's outward normal there (the puff rises off the surface along it).
-    pub normal: [f64; 3],
-    /// Seconds since the hit; at [`IMPACT_LIFE_S`] the puff is gone.
-    pub age_s: f64,
-}
-
 /// What is in flight and what just hit, to draw on top of the world.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Effects {
@@ -165,8 +146,6 @@ pub struct Effects {
     /// The streaks of the projectiles the view's own character fired, drawn from its weapon's
     /// muzzle when it holds one ([`converge`]); the others are in `tracers`.
     pub own_tracers: Vec<OwnTracer>,
-    /// The recent impacts.
-    pub impacts: Vec<Impact>,
     /// The holes and the dust where rounds hit or went through, and the scuffs where they
     /// glanced off ([`crate::marks`]), the oldest first, with the age the simulation's tick gives them. Drawn in live frames and in
     /// pictures alike.
@@ -219,41 +198,6 @@ pub fn tracer_segments(t: &Tracer) -> Vec<Segment> {
             width_px: TRACER_CORE_PX,
         },
     ]
-}
-
-/// The puff of an impact as (centre, radius): it swells fast to [`IMPACT_RADIUS_M`], then
-/// shrinks to nothing at [`IMPACT_LIFE_S`]. `None` when it is over, not yet born or not finite.
-pub fn impact_puff(i: &Impact) -> Option<([f64; 3], f64)> {
-    let finite = i
-        .point
-        .iter()
-        .chain(&i.normal)
-        .chain(std::iter::once(&i.age_s))
-        .all(|v| v.is_finite());
-    if !finite || i.age_s < 0.0 || i.age_s >= IMPACT_LIFE_S {
-        return None;
-    }
-    let swell = IMPACT_SWELL_SHARE * IMPACT_LIFE_S;
-    let share = if i.age_s < swell {
-        i.age_s / swell
-    } else {
-        1.0 - (i.age_s - swell) / (IMPACT_LIFE_S - swell)
-    };
-    let radius = IMPACT_RADIUS_M * share;
-    let normal = DVec3::from_array(i.normal).normalize_or_zero();
-    // The puff sits a little off the surface, so half of it is not buried.
-    let centre = DVec3::from_array(i.point) + normal * (radius * 0.5);
-    Some((centre.to_array(), radius))
-}
-
-/// The model matrix of a puff: a unit sphere scaled to `radius` at `centre`.
-pub fn puff_matrix(centre: [f64; 3], radius: f64) -> glam::Mat4 {
-    DMat4::from_scale_rotation_translation(
-        DVec3::splat(radius * 2.0),
-        gamecraft_math::DQuat::IDENTITY,
-        DVec3::from_array(centre),
-    )
-    .as_mat4()
 }
 
 /// The crosshair of a first-person view: four arms round a gap, as world segments one metre in

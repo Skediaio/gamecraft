@@ -612,7 +612,8 @@ two pictures of one tick are the same picture. The caps are VisionCraft's (4096 
 run, 16 384 over all, 64 runs), and a run that finds no room says so. Since 2026-12-07 a pack
 names its own presets in `effects.json`, layered by id over the engine's four; a `splash` event
 of a round or a landing in a water area and a `ricochet` raise a burst where they happen; the
-window's own puff draws a hit only where the engine raises none. Geodata (2026-12-05): `geodata.import` and
+window's own puff draws a hit only where the engine raises none (gone since 2026-12-25: the
+engine raises one for every hit). Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
 (a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as prisms
 over their own outline since 2026-12-06 (boxes before, and where an outline is refused),

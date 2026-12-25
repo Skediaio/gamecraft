@@ -1243,7 +1243,7 @@ fn a_kilometre_of_boxes_seen_from_far_draws_its_cells_not_its_boxes() {
     assert_eq!(p.stats.hlod.triangles, 1024 * 12, "{:?}", p.stats.hlod);
     // Nothing else: the boxes' own items are culled (every cluster is more than 481 m away).
     assert_eq!(p.stats.forward_triangles, base + 1024 * 12, "{:?}", p.stats);
-    // A few items: one for the boxes' colour, one per cell, and the puff.
+    // A few items: one for the boxes' colour, and one per cell.
     assert!(r.item_count() <= 1 + 64 + 4, "{}", r.item_count());
     // Walking the camera does not build anything. From nearby the cells around the
     // camera are near (their own boxes draw) and only the far ones their merged meshes.
