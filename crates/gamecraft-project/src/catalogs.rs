@@ -1,6 +1,7 @@
 //! The catalogs the packs of a game give beside their assets, their sounds and their
 //! interface, layered in load order: the rounds, the kinds of road marking, the state
-//! machines, the layout of the inventory screen, the map sheets and the fonts
+//! machines, the layout of the inventory screen, the map sheets, the fonts and the defaults of
+//! the player's settings
 //! ([`PackCatalogs`]). One place layers them, so that a project, a world file inside a pack
 //! and an exported game hand a host the same ones.
 
@@ -14,6 +15,7 @@ use crate::graphs::{GraphEntry, GraphOf};
 use crate::inventory_ui::Layout;
 use crate::map::MapSheet;
 use crate::pack::{graphs_of, inventory_of, markings_of, rounds_of};
+use crate::player::{PlayerDefaults, read_defaults};
 use crate::{AmmoCatalog, Manifest, MarkingCatalog, PackSource, ProjectError};
 
 /// The catalogs of a chain of packs, layered: a later pack's entry stands in for an earlier
@@ -33,6 +35,9 @@ pub struct PackCatalogs {
     /// The fonts of the interface: the last pack's whose manifest names any. Filled in by
     /// who has the font files ([`crate::pack_layer`], [`crate::Project::catalogs`]).
     pub fonts: Option<Fonts>,
+    /// What the player's settings are until the player chooses: the last pack's word, setting
+    /// by setting.
+    pub settings: PlayerDefaults,
 }
 
 impl PackCatalogs {
@@ -61,12 +66,18 @@ impl PackCatalogs {
             let sheets = manifest.maps.iter();
             out.maps
                 .extend(sheets.map(|sheet| (sheet.name.clone(), sheet.clone())));
+            out.settings.extend(settings_of(manifest)?);
         }
         out.ammo = rounds(ammo.iter());
         out.markings = markings_layered(markings.iter());
         out.graphs = graphs_layered(graphs.iter().map(|(id, given)| (*id, given)));
         Ok(out)
     }
+}
+
+/// The defaults `manifest` gives of the player's settings.
+pub(crate) fn settings_of(manifest: &Manifest) -> Result<PlayerDefaults, ProjectError> {
+    read_defaults(&manifest.settings).map_err(|what| ProjectError::in_file("pack.json", what))
 }
 
 /// `items` in order, one of an id already there in the place of the earlier one.

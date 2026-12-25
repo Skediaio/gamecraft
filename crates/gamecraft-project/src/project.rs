@@ -936,7 +936,18 @@ impl Project {
                 .map(|(name, sheet)| (name.to_string(), sheet.clone()))
                 .collect(),
             fonts: self.fonts().cloned(),
+            settings: self.setting_defaults(),
         }
+    }
+
+    /// What the player's settings are in this game until the player chooses: the last pack's
+    /// word, setting by setting. (Each manifest was checked when it was read.)
+    pub fn setting_defaults(&self) -> crate::PlayerDefaults {
+        self.packs
+            .iter()
+            .filter_map(|pack| crate::player::read_defaults(&pack.manifest.settings).ok())
+            .flatten()
+            .collect()
     }
 
     /// The machine `id`: a pack's ([`Self::graphs`]), else the engine's own `locomotion`.

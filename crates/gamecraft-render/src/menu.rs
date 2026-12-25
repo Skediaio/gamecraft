@@ -4824,6 +4824,7 @@ mod tests {
             range: None,
             shown: None,
             fixed: None,
+            from: None,
             confirms: false,
             done: None,
         };
@@ -4858,6 +4859,7 @@ mod tests {
             range: None,
             shown: None,
             fixed: None,
+            from: None,
             confirms: false,
             done: None,
         };
@@ -5113,6 +5115,7 @@ mod tests {
             range: None,
             shown: None,
             fixed: None,
+            from: None,
             confirms: false,
             done: None,
         }

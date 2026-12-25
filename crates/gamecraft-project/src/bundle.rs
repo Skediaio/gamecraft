@@ -23,8 +23,8 @@ use crate::{
 /// The packs of a project as one pack.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bundle {
-    /// Its manifest: every pack's sounds, HUD profiles and map sheets, layered, and the fonts
-    /// of its interface.
+    /// Its manifest: every pack's sounds, HUD profiles, map sheets and defaults of the
+    /// player's settings, layered, and the fonts of its interface.
     pub manifest: Manifest,
     /// Its catalogs, by path: `ammo.json`, `markings.json`, `effects.json`,
     /// `ui/inventory.json`, `graphs/<id>.json`, `loading/<id>.json` and the vector layers of
@@ -43,10 +43,11 @@ impl Bundle {
             maps,
             hud,
             fonts,
+            settings,
             ..
         } = &self.manifest;
         let named = sounds.is_empty() && maps.is_empty() && hud.is_none() && fonts.is_none();
-        named && self.files.is_empty()
+        named && settings.is_empty() && self.files.is_empty()
     }
 }
 
@@ -137,6 +138,11 @@ impl Project {
             });
         }
         manifest.maps = maps;
+        manifest.settings = catalogs
+            .settings
+            .iter()
+            .map(|(setting, value)| (setting.name().to_string(), value.to_json()))
+            .collect();
         manifest.fonts = self
             .packs()
             .iter()
