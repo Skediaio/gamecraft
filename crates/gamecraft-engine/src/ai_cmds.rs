@@ -229,7 +229,8 @@ fn set_spec() -> CommandSpec {
                 "close_fight_m",
                 T::Number,
                 "How close an enemy it sees from behind its cover is for it to stay and fight \
-                 there instead of leaving for a better cover, 0 to 10000. Default 20.",
+                 there instead of leaving for a better cover, and how near one it hears outside its \
+                 view for it to turn to him, 0 to 10000. Default 20.",
             )
             .unit("m"),
             param(
@@ -539,7 +540,7 @@ fn inspect_spec() -> CommandSpec {
          once it is down there, its concealment \
          by the plants, what it does there (`phase`), which of the threats it knows see it now, \
          each from where it was last known (`seen_by`), and why it moves or stays (`why`: \
-         to_cover, step_back, pause, suppressed, no_rounds, wounded, no_peek, in_leaves, \
+         to_cover, step_back, pause, suppressed, no_rounds, wounded, expects, no_peek, in_leaves, \
          nothing_hides_it, step_out or at_peek), and behind a hedge or a fallen trunk its `source` \
          and the `stance` it goes down into there) and, for a patrol, its mode: `calm` (it walks \
          its route), `wary` (it walks at its pace, pauses at the corners and looks towards \

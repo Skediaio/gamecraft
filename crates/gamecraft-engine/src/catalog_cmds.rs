@@ -1863,7 +1863,8 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
         "number",
         Some("m"),
         "How close an enemy it sees from behind its cover is for it to stay and fight there \
-         instead of leaving for a better cover, 0 to 10000. With cover_search_m. Default 20. \
+         instead of leaving for a better cover, and how near one it hears outside its view for it \
+         to turn to him, 0 to 10000. With cover_search_m. Default 20. \
          Written only when set.",
     ),
     field(

@@ -124,7 +124,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use crate::ai::{self, Ai, CoverPhase, InCover, Knowledge};
+use crate::ai::{self, Ai, CoverPhase, Expected, InCover, Knowledge};
 use crate::combat::cone_offset;
 use crate::cover::{self, CoverAsk, Threat};
 use crate::index::SpatialIndex;
@@ -845,6 +845,9 @@ pub(crate) struct Mind<'a> {
     pub(crate) out_of_rounds: bool,
     /// The muzzle of the last shot it heard since its last decision.
     pub(crate) heard: Option<[f64; 3]>,
+    /// The nearest place it heard an enemy at since its last decision; only for a behaviour
+    /// that takes cover.
+    pub(crate) heard_enemy: Option<[f64; 3]>,
     /// The bodies of the characters: the posture of each, for eyes, chests and what is seen.
     pub(crate) bodies: &'a BTreeMap<EntityId, Body>,
     /// The plant species the engine handed over: the crowns that hide an enemy.
@@ -1166,6 +1169,49 @@ impl Mind<'_> {
         stress >= ai::SUPPRESSED_AT
             || self.out_of_rounds
             || self.health_share() < self.behaviour.wounded_below
+    }
+
+    /// The enemy it expects round the cover it is down behind: the one it heard now, nearer than its `close_fight_m` and outside what it sees while it faces the
+    /// first of its threats, else the one it expected until [`ai::EXPECT_S`] after it heard him.
+    fn expects(&self, ai: &Ai) -> Option<Expected> {
+        let hides = ai
+            .cover
+            .is_some_and(|c| matches!(c.phase, CoverPhase::Hide { .. }) && !c.concealed());
+        if !hides {
+            return None;
+        }
+        let towards = |to: [f64; 3]| yaw_towards(self.me.position, to);
+        let comes = |at: [f64; 3]| {
+            if horizontal(self.me.position, at) > self.behaviour.close_fight_m {
+                return false;
+            }
+            let threats = ai.threats(|id| self.eye_rise(id));
+            match (towards(at), threats.first().and_then(|t| towards(t.point))) {
+                (Some(there), Some(face)) => {
+                    wrap_deg(there - face).abs() > self.behaviour.fov_deg / 2.0
+                }
+                _ => false,
+            }
+        };
+        match self.heard_enemy.filter(|&at| comes(at)) {
+            Some(point) => Some(Expected {
+                point,
+                left_s: ai::EXPECT_S,
+            }),
+            None => ai.expects.map(|e| Expected {
+                left_s: e.left_s - DT,
+                ..e
+            }),
+        }
+        .filter(|e| e.left_s > 0.0)
+    }
+
+    /// Where it looks from down behind its cover: to the enemy it expects round it, else
+    /// `face`, the threat it hides from.
+    fn watches(&self, ai: &Ai, face: f64) -> f64 {
+        ai.expects
+            .and_then(|e| yaw_towards(self.me.position, e.point))
+            .unwrap_or(face)
     }
 
     /// Whether the enemy it sees is within its `close_fight_m`.
@@ -1492,7 +1538,7 @@ impl Mind<'_> {
             }
             CoverPhase::Hide { left_s } if !concealed => {
                 let left = left_s - DT;
-                let down = (hide, face);
+                let down = (hide, self.watches(ai, face));
                 let (input, steering) =
                     self.pause(ai, &mut c, &threats, enemy, left, down, !close, &fight);
                 let phase = if matches!(c.phase, CoverPhase::Move { .. }) {
@@ -1504,7 +1550,11 @@ impl Mind<'_> {
                     }
                 } else if left > 0.0 {
                     CoverPhase::Hide { left_s: left }
-                } else if stays_down || c.at.peek.is_none() || self.fights_on(&c, enemy) {
+                } else if stays_down
+                    || c.at.peek.is_none()
+                    || self.fights_on(&c, enemy)
+                    || (enemy.is_none() && ai.expects.is_some())
+                {
                     CoverPhase::Hide { left_s: hide_s }
                 } else {
                     // The peek lasts what it takes to spot the first threat from where it steps
@@ -2110,7 +2160,7 @@ impl Mind<'_> {
                         }
                     }
                     _ if !concealed => {
-                        let down = (hide, face(first));
+                        let down = (hide, self.watches(ai, face(first)));
                         let left = left_s - DT;
                         self.pause(ai, &mut c, &threats, enemy, left, down, false, &fight)
                     }
@@ -2877,6 +2927,10 @@ impl Mind<'_> {
             })
         });
         let in_the_fight = fighting(brain.state) || keeps_down;
+        // Behind its cover it turns to an enemy it hears come round it.
+        if let Some(ai) = brain.ai.as_mut() {
+            ai.expects = self.expects(ai);
+        }
         let from_cover = if brain.ai.is_some() && b.cover_search_m > 0.0 && in_the_fight && !contact
         {
             // It engaged its enemy on this tick: a peek it is on gives it its fire time.
@@ -3421,7 +3475,7 @@ pub(crate) fn chest(e: &Entity, posture: Posture) -> [f64; 3] {
     }
 }
 
-fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
     let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
     (dx * dx + dz * dz).sqrt()
 }

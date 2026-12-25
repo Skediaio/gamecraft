@@ -86,7 +86,7 @@ file only when it is not the default:
 | `concealment_weight` | – | 0 to 1 | 0.5 | How much the leaves of the plants count against a wall in its choice of a cover (*Concealment*); 0: it never hides in vegetation |
 | `concealed_fire_range_m` | m | 0 to 10000 | 20 | From how close to an enemy it fires out of concealment, or once the enemy engages it |
 | `wounded_below` | – | 0 to 1 | 0.3 | The share of its health below which it stays down behind its cover (*It stays down*); 0: never, 1: from the first wound |
-| `close_fight_m` | m | 0 to 10000 | 20 | How close an enemy it sees from behind its cover is for it to stay and fight there (*Seen at its cover*) |
+| `close_fight_m` | m | 0 to 10000 | 20 | How close an enemy it sees from behind its cover is for it to stay and fight there (*Seen at its cover*), and how near one it hears must be for it to turn to him (*An enemy who comes round it*) |
 | `cover_tries` | – | 0 to 10, whole | 2 | How many times in a row it leaves a cover where it is seen for a better one |
 | `wary_at` | – | `safe`, `aware`, `combat` | `aware` | The alertness from which a patrol is wary (*A patrol and its alertness*) |
 | `alert_at` | – | `wary_at` to `combat` | `combat` | The alertness from which a patrol leaves its route to search |
@@ -495,6 +495,15 @@ where it is, as anyone without cover does, and never walks to and fro between tw
 do not hide it. In the leaves nothing changed: what hides it there is not a wall
 (*Concealment*).
 
+**An enemy who comes round it** (2026-12-25). Down behind its cover it faces the first of the
+threats it knows, and what comes from its side or its back it does not see. It hears it: a sound
+an enemy makes nearer than `close_fight_m` and outside its field of view while it faces that
+threat turns it to where the sound came from. It stays down and turned there, and does not step
+out to its peek, until `ai::EXPECT_S` (4 s) after the last such sound, or it sees an enemy, whom it
+fights as above. A member of a team in contact turns too, but its step of the bound goes on. In a
+world with `sound` settings a step gives him away before he fires; in one without them only a shot
+is heard. An enemy who comes round within its field of view it sees as it did.
+
 Until 2026-12-23 it fought from where it stood whenever it saw its enemy from within 0.7 m of
 the point, and a peek point is often nearer than that: once it had stepped out it stayed in the
 enemy's sight for the rest of the fight. That rule came with the longer peek of 2026-12-06,
@@ -516,6 +525,7 @@ behaviour's own and holds on the way as it did.
 | `step_back` | Going back to the cover point after a peek, or the last step of the way there |
 | `pause` | Down until its pause is over |
 | `suppressed`, `no_rounds`, `wounded` | Stays down, and for which of the three |
+| `expects` | Down, turned to an enemy it heard come round its cover |
 | `no_peek` | Down: there is nowhere to step out to from here |
 | `in_leaves` | Hidden in vegetation, waiting |
 | `nothing_hides_it` | Seen at its cover with no better one in reach: fights from where it is |

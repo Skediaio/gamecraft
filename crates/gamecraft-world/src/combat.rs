@@ -2022,7 +2022,8 @@ pub struct Behaviour {
     #[serde(skip_serializing_if = "is_default_wounded_below")]
     pub wounded_below: f64,
     /// How close an enemy it sees from behind its cover is for it to stay and fight there
-    /// instead of leaving for a better cover, metres, 0 to 10000. With `cover_search_m`.
+    /// instead of leaving for a better cover, and how near one it hears outside its view for it
+    /// to turn to him, metres, 0 to 10000. With `cover_search_m`.
     /// Default 20.
     #[serde(skip_serializing_if = "is_default_close_fight")]
     pub close_fight_m: f64,

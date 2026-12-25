@@ -8,6 +8,26 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: The numbers of the pause behind a cover are a behaviour's, and who comes round it is heard
+
+- **Three numbers are data.** `wounded_below` (0.3), `close_fight_m` (20 m) and `cover_tries` (2)
+  of a `behaviour` were constants of the simulation. A pack gives a recruit and a veteran other
+  ones. The defaults are what the constants were and are not written, so no world and no state
+  hash moves for them. The other times of the cycle stay constants until a pack asks for them.
+- **He turns to an enemy he hears.** Behind his cover a man faced the threat he hid from,
+  whatever happened at his back: in a measurement with a second enemy who walks up behind him he
+  did not fire one round at that one, at a low wall and at a window. Now a sound an enemy makes
+  within `close_fight_m` and outside his field of view turns him there for 4 s
+  (`design/ai.md`, *An enemy who comes round it*). The state hash holds it only while it lasts.
+- **Heard, not guessed.** Turning now and then to the open side without having heard anything was
+  not built: an enemy who went to look where he last saw his man always came within 30 degrees of
+  where that man looked, so there it would only have cost him the sight of the front.
+- **Checked on fresh seeds.** Two rules of the cycle were written after looking at the 24 seeds
+  they were judged by. The same table on 24 seeds named before they were run says the same, and
+  is a test now (`cover_cycle.rs`, `CHECK_SEEDS`).
+
+Why: rule 8 (sizes are data), rule 11 (an oracle that was not tuned on).
+
 ### 2026-12-25: The workflows name their Rust version
 
 Rust 1.101 came out while a pull request was being tested on 1.100: its clippy reads a lint

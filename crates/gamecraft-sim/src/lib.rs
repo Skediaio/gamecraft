@@ -344,7 +344,7 @@ pub use actuators::{
     ActuatorRead, Assembly, CARRIED_SPEED_MAX_MPS, CARRIED_UP_MIN, HASH_MARK_ACTUATOR_AXES,
     HASH_MARK_ACTUATORS, STALL_TICKS,
 };
-pub use ai::{Ai, CoverNow, CoverPhase, CoverWhy, InCover, Knowledge};
+pub use ai::{Ai, CoverNow, CoverPhase, CoverWhy, Expected, InCover, Knowledge};
 pub use ballistics::{
     Medium, WATER_DENSITY_KG_M3, WATER_RICOCHET_DEG, WATER_RICOCHET_TURN, WATER_SPENT_MPS,
     WATER_TUMBLE_DRAG,
@@ -1843,8 +1843,9 @@ pub struct Sim {
     door_asks: BTreeMap<EntityId, doors::DoorAsk>,
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
-    /// Sounds heard since the listeners last decided: (listener, where it started), in order.
-    sounds: Vec<(EntityId, [f64; 3])>,
+    /// Sounds heard since the listeners last decided: (listener, whose sound, where it
+    /// started), in order.
+    sounds: Vec<(EntityId, EntityId, [f64; 3])>,
     /// How far each character on the ground has gone since its last step, metres, in a world
     /// with `sound` settings ([`sound`]); empty otherwise.
     strides: BTreeMap<EntityId, f64>,
@@ -4037,6 +4038,7 @@ impl Sim {
             CoverPhase::Hide { .. } if ai.stress >= ai::SUPPRESSED_AT => CoverWhy::Suppressed,
             CoverPhase::Hide { .. } if self.out_of_rounds(id) => CoverWhy::NoRounds,
             CoverPhase::Hide { .. } if wounded => CoverWhy::Wounded,
+            CoverPhase::Hide { .. } if ai.expects.is_some() => CoverWhy::Expects,
             CoverPhase::Hide { .. } if c.at.peek.is_none() => CoverWhy::NoPeek,
             CoverPhase::Hide { .. } => CoverWhy::Pause,
         };
@@ -5142,7 +5144,7 @@ impl Sim {
                 _ => true,
             }
         {
-            self.sounds.push((*who, *point));
+            self.sounds.push((*who, *target, *point));
         }
     }
 
@@ -5273,8 +5275,26 @@ impl Sim {
             let heard = sounds
                 .iter()
                 .rev()
-                .find(|(who, _)| *who == id)
-                .map(|(_, p)| *p);
+                .find(|(who, _, _)| *who == id)
+                .map(|(_, _, p)| *p);
+            // Who hides behind a cover listens for whoever comes round it.
+            let heard_enemy = if behaviour.cover_search_m > 0.0 {
+                sounds
+                    .iter()
+                    .filter(|(who, source, _)| {
+                        *who == id
+                            && self.world.entity(*source).is_some_and(|other| {
+                                behaviour::stand_of(&self.world, me, other) == Relation::Enemy
+                            })
+                    })
+                    .map(|(_, _, p)| *p)
+                    .min_by(|a, b| {
+                        behaviour::horizontal(me.position, *a)
+                            .total_cmp(&behaviour::horizontal(me.position, *b))
+                    })
+            } else {
+                None
+            };
             let mind = behaviour::Mind {
                 world: &self.world,
                 heights: self.heights.as_deref(),
@@ -5304,6 +5324,7 @@ impl Sim {
                     .map_or(0, |m| m.left),
                 out_of_rounds: self.out_of_rounds(id),
                 heard,
+                heard_enemy,
                 bodies: &self.bodies,
                 plants: &self.plants,
                 water: &self.water,
@@ -8439,7 +8460,8 @@ impl Sim {
                 .collect();
             self.say_graphs_refused(&refused);
         }
-        self.sounds.retain(|(id, _)| self.brains.contains_key(id));
+        self.sounds
+            .retain(|(id, _, _)| self.brains.contains_key(id));
         // How far characters have gone towards their next step is for a world that hears
         // steps, and for the characters it still has.
         if world.sound.is_none() {
@@ -11449,7 +11471,7 @@ impl Sim {
             hasher.write_u64(id.0);
         }
         hasher.write_u64(self.sounds.len() as u64);
-        for (id, p) in &self.sounds {
+        for (id, _, p) in &self.sounds {
             hasher.write_u64(id.0);
             for v in p {
                 hasher.write_f64(*v);

@@ -13,19 +13,25 @@
     clippy::indexing_slicing
 )]
 
+use std::ops::RangeInclusive;
+
 use crate::common;
 
 use common::add_shape;
 use gamecraft_sim::{CoverPhase, EventKind, InCover, Sim};
 use gamecraft_world::{
     Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityId, Health, Launcher,
-    ShapeKind, Tags, Terrain, TerrainSource, World,
+    ShapeKind, Sound, Tags, Terrain, TerrainSource, World,
 };
 
 /// How far up the street the enemy stands, metres.
 const ENEMY_M: f64 = 65.0;
-/// The seeds of the measurement.
-const SEEDS: u64 = 24;
+/// The seeds the cycle's rules were written on.
+const SEEDS: RangeInclusive<u64> = 1..=24;
+/// Seeds nothing was tuned on, named before any of them was run (2026-12-25): what the rules
+/// written on [`SEEDS`] are checked with. Whoever changes a rule after looking at them names
+/// new ones.
+const CHECK_SEEDS: RangeInclusive<u64> = 101..=124;
 
 /// A scene of the street.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -236,16 +242,40 @@ fn count(sim: &mut Sim, red: EntityId, blue: EntityId, seconds: u32) -> Count {
 fn the_cycle_measured_over_seeds() {
     for (search_s, blue_does) in [(0.0, "stays"), (15.0, "comes")] {
         for scene in SCENES {
-            measure(scene, search_s, blue_does);
+            measure(scene, SEEDS, search_s, blue_does);
         }
     }
 }
 
-/// One row of the table.
-fn measure(scene: Scene, search_s: f64, blue_does: &str) {
+/// The same table on [`CHECK_SEEDS`]: against an enemy who keeps his post he gives more than he
+/// takes and is out of sight for a good part of the time, and against one who comes to look he
+/// is hit hardly more often than he hits.
+#[test]
+fn the_cycle_holds_on_seeds_it_was_not_tuned_on() {
+    for (search_s, blue_does, least) in [(0.0, "stays", 1.0), (15.0, "comes", 0.9)] {
+        for scene in SCENES {
+            let c = measure(scene, CHECK_SEEDS, search_s, blue_does);
+            assert!(
+                f64::from(c.given) >= least * f64::from(c.taken),
+                "{scene:?}, blue {blue_does}: given {}, taken {}",
+                c.given,
+                c.taken
+            );
+            assert!(
+                f64::from(c.seen) < 0.75 * f64::from(c.ticks),
+                "{scene:?}, blue {blue_does}: in sight {} of {} ticks",
+                c.seen,
+                c.ticks
+            );
+        }
+    }
+}
+
+/// One row of the table, and what the fights between two who do not go down came to.
+fn measure(scene: Scene, seeds: RangeInclusive<u64>, search_s: f64, blue_does: &str) -> Count {
     let mut sum = Count::default();
     let (mut won, mut lost, mut both, mut neither) = (0, 0, 0, 0);
-    for seed in 1..=SEEDS {
+    for seed in seeds.clone() {
         let (w, red, blue) = duel_with(scene, seed, 1e6, search_s);
         let c = count(&mut Sim::new(w).unwrap(), red, blue, 40);
         sum.fired += c.fired;
@@ -268,11 +298,12 @@ fn measure(scene: Scene, search_s: f64, blue_does: &str) {
     }
     let share = f64::from(sum.seen) / f64::from(sum.ticks.max(1));
     println!(
-        "TABLE {scene:?}, blue {blue_does}: fired {} (while hiding {}), given {}, taken {}, \
+        "TABLE {seeds:?} {scene:?}, blue {blue_does}: fired {} (while hiding {}), given {}, taken {}, \
          in sight {share:.2}, rays {}, won {won}, lost {lost}, \
          both down {both}, neither {neither}",
         sum.fired, sum.fired_hidden_phase, sum.given, sum.taken, sum.rays
     );
+    sum
 }
 
 /// Puts `tag` on the entity `id`, beside those it has.
@@ -542,4 +573,164 @@ fn an_ordered_stance_does_not_slow_the_run_to_cover() {
     assert!(low < 0.95, "ordered to stay low he never stands up: {low}");
     assert!(low_s > free_s + 1.0, "{low_s} s low, {free_s} s free");
     assert!(rest < 0.75);
+}
+
+/// How the second enemy of [`flanked`] fares against red.
+#[derive(Clone, Copy, Debug, Default)]
+struct Flank {
+    /// Fights in which he fired at all.
+    came: u32,
+    /// Those in which red had not seen him when he fired his first round.
+    unseen: u32,
+    /// Rounds of red's that hit him, and of his that hit red.
+    given: u32,
+    taken: u32,
+}
+
+/// [`duel`] with a third man, of blue's side, who comes round red's cover from behind on foot
+/// and fires from 12 m. `sound`: whether the world has sound settings, so steps are heard.
+fn flanked(scene: Scene, seed: u64, sound: bool) -> (World, EntityId, EntityId) {
+    let (mut w, red, _) = duel(scene, seed, 1e6);
+    if sound {
+        w.sound = Some(Sound::default());
+    }
+    let comer = soldier(
+        &mut w,
+        "comer",
+        [24.0, 0.0, 26.0],
+        0.0,
+        1e6,
+        vec![
+            Component::Launcher(rifle()),
+            Component::Behaviour(Behaviour {
+                mode: BehaviourMode::Patrol,
+                route: vec![[3.0, 8.0]],
+                engage_range_m: 12.0,
+                view_range_m: 40.0,
+                ..regular("blue", 0.0)
+            }),
+        ],
+    );
+    (w, red, comer)
+}
+
+/// The fights of [`flanked`] over `seeds`, 40 s each.
+fn measure_flank(scene: Scene, seeds: RangeInclusive<u64>, sound: bool) -> Flank {
+    let mut sum = Flank::default();
+    for seed in seeds.clone() {
+        let (w, red, comer) = flanked(scene, seed, sound);
+        let mut sim = Sim::new(w).unwrap();
+        let (mut fired, mut seen) = (false, false);
+        for _ in 0..60 * 40 {
+            sim.step(1);
+            seen |= sim.sees(red, comer);
+            let shot = sim
+                .take_fired()
+                .iter()
+                .any(|s| s.entity == comer && s.fired.fires());
+            if !fired && shot {
+                fired = true;
+                sum.came += 1;
+                sum.unseen += u32::from(!seen);
+            }
+            for e in sim.take_events() {
+                if let EventKind::Hit {
+                    shooter,
+                    target: Some(target),
+                    ..
+                } = &e.kind
+                {
+                    sum.given += u32::from(*shooter == red && *target == comer);
+                    sum.taken += u32::from(*shooter == comer && *target == red);
+                }
+            }
+        }
+    }
+    println!("FLANK {seeds:?} {scene:?}, sound {sound}: {sum:?}");
+    sum
+}
+
+/// An enemy who comes round his cover from behind is heard: by his steps in a world with sound
+/// settings, before he fires, and by his shot in one without. He turns to him and fights.
+#[test]
+fn he_turns_to_an_enemy_he_hears_come_round_his_cover() {
+    for scene in SCENES {
+        for sound in [true, false] {
+            let f = measure_flank(scene, 1..=8, sound);
+            assert!(f.came >= 6, "{scene:?}, sound {sound}: {f:?}");
+            assert!(
+                !sound || f.unseen <= 2,
+                "{scene:?}: shot at by a man he had not seen: {f:?}"
+            );
+            assert!(
+                f64::from(f.given) >= 0.8 * f64::from(f.taken),
+                "{scene:?}, sound {sound}: {f:?}"
+            );
+        }
+    }
+}
+
+/// The same over the seeds of the table and over fresh ones: numbers to compare two versions by.
+#[test]
+fn the_flank_measured_over_seeds() {
+    for seeds in [SEEDS, CHECK_SEEDS] {
+        for sound in [true, false] {
+            for scene in SCENES {
+                measure_flank(scene, seeds.clone(), sound);
+            }
+        }
+    }
+}
+
+/// How many covers red chose and how often he stepped out in 40 s of [`duel_with`], over eight
+/// seeds, with what `tune` makes of his numbers and `health` of 1e6 left.
+fn moves(health: f64, tune: impl Fn(&mut Behaviour)) -> (u32, u32) {
+    let (mut chosen, mut peeks) = (0, 0);
+    for seed in 1..=8 {
+        let (mut w, red, _) = duel_with(Scene::Corner, seed, 1e6, 15.0);
+        let e = w.entity_mut(red).unwrap();
+        let mut b = e.behaviour().unwrap().clone();
+        tune(&mut b);
+        e.set_component(Component::Behaviour(b));
+        e.set_component(Component::Health(Health {
+            max: 1e6,
+            current: health,
+            ..Health::default()
+        }));
+        let mut sim = Sim::new(w).unwrap();
+        let (mut point, mut peeking) = (None, false);
+        for _ in 0..60 * 40 {
+            sim.step(1);
+            let Some(c) = cover(&sim, red) else {
+                continue;
+            };
+            chosen += u32::from(point != Some(c.at.point));
+            point = Some(c.at.point);
+            let now = matches!(c.phase, CoverPhase::Peek { .. });
+            peeks += u32::from(now && !peeking);
+            peeking = now;
+        }
+    }
+    (chosen, peeks)
+}
+
+/// The numbers of the cycle are his behaviour's: `wounded_below`, `close_fight_m` and
+/// `cover_tries` change what he does behind his cover.
+#[test]
+fn the_numbers_of_the_cycle_are_his_behaviours() {
+    let wounded = moves(2e5, |_| {});
+    let bold = moves(2e5, |b| b.wounded_below = 0.1);
+    let shy = moves(9e5, |b| b.wounded_below = 1.0);
+    println!("MOVES wounded {wounded:?}, bold {bold:?}, shy {shy:?}");
+    assert_eq!((wounded.1, shy.1), (0, 0), "down below their share");
+    assert!(bold.1 >= 8, "above his share he steps out: {bold:?}");
+    let stays = moves(1e6, |_| {});
+    let leaves = moves(1e6, |b| b.close_fight_m = 0.0);
+    let never = moves(1e6, |b| {
+        b.close_fight_m = 0.0;
+        b.cover_tries = 0;
+    });
+    println!("MOVES stays {stays:?}, leaves {leaves:?}, never {never:?}");
+    assert!(leaves.0 > stays.0, "with an enemy near he leaves his cover");
+    assert!(never.0 < leaves.0, "without tries he does not");
 }
