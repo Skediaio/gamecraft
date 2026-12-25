@@ -1388,30 +1388,51 @@ fn only_a_record_refused_after_a_missed_tick_has_the_round_played_again() {
     }
 }
 
-/// The log of a round in which Liese ran onto the point she faces and stopped there plays in a
-/// session alone: her record names the point still, which `sim.input` takes from nobody who
-/// stands on it.
+/// The log of a round in which Liese ran onto the point she faces plays in a session alone: her
+/// records name the point still, which `sim.input` takes from nobody who stands on it. There she
+/// steps over the point and back, a twelfth of a metre a tick, and stands on it every other
+/// tick: of two records on ticks in a row one is for a tick she stands on it.
 #[test]
 fn a_log_of_a_character_on_the_point_it_faces_plays_in_a_session_alone() {
     let file = game().join("world.gamecraft");
-    let world =
-        gamecraft_world::World::from_json(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    let liese = world.entities().find(|e| e.name == "Liese").unwrap().id;
-    let record = |forward: f64| gamecraft_engine::rollback::EntityInput {
-        entity: liese,
-        input: gamecraft_sim::Input {
-            forward,
-            run: forward > 0.0,
-            face: Some(gamecraft_sim::Face::Point([0.0, 0.0])),
-            ..Default::default()
-        },
-        look_follows: false,
+    let mut host = peers::started(&file);
+    let liese = host
+        .session()
+        .live()
+        .unwrap()
+        .world()
+        .entities()
+        .find(|e| e.name == "Liese")
+        .unwrap()
+        .id;
+    // She starts seven metres off, 84 ticks of running.
+    host.execute(
+        "sim.input",
+        &json!({"entity": "Liese", "forward": 1.0, "run": true, "face": [0.0, 0.0]}),
+    )
+    .unwrap();
+    host.execute("sim.step", &json!({"ticks": 148})).unwrap();
+    let refused = [149, 150].map(|_| {
+        host.execute("sim.step", &json!({"ticks": 1})).unwrap();
+        host.execute("sim.input", &json!({"entity": "Liese", "face": [0.0, 0.0]}))
+            .is_err_and(|why| why.to_string().contains("is where the character stands"))
+    });
+    assert!(refused.contains(&true), "she never stood on the point");
+
+    let record = |tick: u64, interact: bool| gamecraft_engine::rollback::TickInputs {
+        tick,
+        records: vec![gamecraft_engine::rollback::EntityInput {
+            entity: liese,
+            input: gamecraft_sim::Input {
+                forward: 1.0,
+                run: true,
+                interact,
+                face: Some(gamecraft_sim::Face::Point([0.0, 0.0])),
+                ..Default::default()
+            },
+            look_follows: false,
+        }],
     };
-    // She starts seven metres off: 84 ticks of running.
-    let log =
-        [(1, 1.0), (150, 0.0)].map(|(tick, forward)| gamecraft_engine::rollback::TickInputs {
-            tick,
-            records: vec![record(forward)],
-        });
+    let log = [record(1, false), record(150, true), record(151, false)];
     peers::alone(&file, &log, 160);
 }

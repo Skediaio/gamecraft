@@ -24,10 +24,9 @@ pub fn ungiven(report: &Value) -> u64 {
     report["net"]["ungiven_ticks"].as_u64().unwrap()
 }
 
-/// The state hash of a session alone that plays the world file `world` for `ticks` ticks on the
-/// records of `log`, each given before the tick it was stepped on. The world file is opened with
-/// the pack above it, as the peers open it.
-pub fn alone(world: &Path, log: &[TickInputs], ticks: u64) -> String {
+/// The world file `world` in a session alone, started: opened with the pack above it, as the
+/// peers open it.
+pub fn started(world: &Path) -> Host {
     let world = std::fs::canonicalize(world).unwrap();
     let folder = world.parent().unwrap();
     let mut host = Host::new(
@@ -42,6 +41,13 @@ pub fn alone(world: &Path, log: &[TickInputs], ticks: u64) -> String {
     host.execute("file.open", &json!({"path": world.display().to_string()}))
         .unwrap();
     host.execute("sim.start", &json!({})).unwrap();
+    host
+}
+
+/// The state hash of a session alone that plays the world file `world` for `ticks` ticks on the
+/// records of `log`, each given before the tick it was stepped on.
+pub fn alone(world: &Path, log: &[TickInputs], ticks: u64) -> String {
+    let mut host = started(world);
     let mut log = log.iter().peekable();
     for tick in 1..=ticks {
         while let Some(changes) = log.next_if(|changes| changes.tick <= tick) {
