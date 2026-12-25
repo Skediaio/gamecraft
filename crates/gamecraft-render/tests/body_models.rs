@@ -205,6 +205,7 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
     let mut lists = Vec::new();
     let mut walks = Vec::new();
     let mut moves = Vec::new();
+    let as_moves = r.instance_list_moves();
     for i in 1..=300 {
         let (at, yaw) = ring(i);
         moving::drive(&mut world, &yard, at, yaw, 0.0);
@@ -226,11 +227,12 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         );
     }
     println!(
-        "COUNT 300 frames of driving: scene builds {}, instance lists given {} in all, per \
-         frame {:?} to {:?}, instances of models placed again per frame {:?} to {:?}, walks of \
+        "COUNT 300 frames of driving: scene builds {}, instance lists given whole {} in all, \
+         as a move {}, per frame whole {:?} to {:?}, instances of models placed again per frame {:?} to {:?}, walks of \
          the world per sync {:?} to {:?}",
         r.rebuild_count() - before.0,
         lists.iter().sum::<u64>(),
+        r.instance_list_moves() - as_moves,
         lists.iter().min().unwrap(),
         lists.iter().max().unwrap(),
         moves.iter().min().unwrap(),
@@ -248,18 +250,17 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         "a sync in which only bodies moved does not walk the world"
     );
     // What a frame gives the renderer is in proportion to what moved. The car, its rack,
-    // its wheels and its mount are written where they are; a list is given whole only for
-    // one of them that left its ground cell, and for the driver, who moves with the car (a
-    // character's lists are given whole). Before, every frame gave 25 to 27.
-    assert!(
-        lists.iter().all(|&n| n <= 20),
-        "the lists a frame gives are those of what left its cell: {:?}",
-        lists.iter().max()
+    // its wheels, its mount and its driver are written where they are; what left its ground
+    // cell has its list given as a move (since 2026-12-25), and no list is given whole.
+    // Before 2026-12-24 every frame gave 25 to 27 whole.
+    assert_eq!(
+        lists.iter().sum::<u64>(),
+        0,
+        "no list is given whole while the car drives: {lists:?}"
     );
     assert!(
-        lists.iter().sum::<u64>() < 300 * 8,
-        "and few frames give them: {} lists in 300 frames",
-        lists.iter().sum::<u64>()
+        r.instance_list_moves() > as_moves,
+        "what left its cell on the ring had its list given as a move"
     );
 
     // After the drive: the driver gets out and stands beside the car, and the car is parked.
@@ -275,7 +276,14 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
     assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
     r.advance(camera, 301.0 / 60.0).unwrap();
     assert_eq!(r.rebuild_count(), parked.0, "getting out builds nothing");
-    let given = |r: &WorldRenderer| (r.rebuild_count(), r.instance_lists(), r.instance_writes());
+    let given = |r: &WorldRenderer| {
+        (
+            r.rebuild_count(),
+            r.instance_lists(),
+            r.instance_list_moves(),
+            r.instance_writes(),
+        )
+    };
     let rest = given(&r);
     for i in 302..=361 {
         assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
@@ -284,7 +292,7 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
     assert_eq!(
         given(&r),
         rest,
-        "60 frames at rest: builds, lists given, instances written"
+        "60 frames at rest: builds, lists whole, lists as a move, instances written"
     );
     for i in 362..=421 {
         let settle = 0.001 * (i % 2) as f64;
@@ -295,18 +303,20 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
     let settling = given(&r);
     println!(
         "COUNT parked after the drive, the driver out: 60 frames at rest gave nothing; 60 \
-         frames of a body settling by 1 mm: builds {}, lists given {}, instances written {}",
+         frames of a body settling by 1 mm: builds {}, lists whole {}, as a move {}, \
+         instances written {}",
         settling.0 - rest.0,
         settling.1 - rest.1,
         settling.2 - rest.2,
+        settling.3 - rest.3,
     );
     assert_eq!(
-        (settling.0, settling.1),
-        (rest.0, rest.1),
+        (settling.0, settling.1, settling.2),
+        (rest.0, rest.1, rest.2),
         "a body that settles builds nothing and gives no list"
     );
     assert!(
-        settling.2 > rest.2,
+        settling.3 > rest.3,
         "its instances are written where they are"
     );
     assert_eq!(held(&r), parked.1, "and nothing was built or uploaded");

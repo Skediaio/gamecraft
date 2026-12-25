@@ -224,6 +224,8 @@ const GPU: &[Gpu] = &[
     // 20 and 60 soldiers followed for 35 frames without a picture, and seven pictures of
     // 640x360 of four soldiers.
     gpu("gamecraft-render", "char_move", 400),
+    // A measurement: its one test is ignored.
+    gpu("gamecraft-render", "walkers_bench", 0),
     // Two machines of Spoilbank on flat earth, 25 live frames of 320x180: moving, asleep and
     // woken (2026-12-22).
     gpu("gamecraft-render", "body_rest", 1046),
