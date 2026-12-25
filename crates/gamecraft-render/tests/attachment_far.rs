@@ -199,7 +199,7 @@ fn the_cubes_of_the_models_are_whole_and_count_what_the_pictures_check() {
 }
 
 /// A world without terrain, with two rigs side by side, each with a cap six times its file
-/// (36 m: a cube ten pixels wide from 4 km) on its socket `top`: the first's drawn as far as
+/// (36 m: a cube 33 pixels wide from `FAR_M`) on its socket `top`: the first's drawn as far as
 /// its root (`draw_distance: "root"`), the second's with its own draw distance (its file's:
 /// well under the rig's).
 /// Without `first`, the first rig carries no cap.
@@ -270,10 +270,12 @@ fn renderer() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
 
 /// A camera between the two rigs, `z` metres in front of them, looking at the first one's
 /// socket, 5 degrees: the renderer counts a narrow field as a lens that magnifies, so from
-/// `NEAR_M` (300 m: a 25 m look, the finest levels) and `FAR_M` (4000 m: it reads as 333 m,
-/// past the take-over at 300) the same lens shows both.
+/// `NEAR_M` (300 m: a 25 m look, the finest levels) and `FAR_M` (4500 m) the same
+/// lens shows both: every distance reads 13 times shorter through it, and the cell takes over
+/// by its nearest point to the eye, the front of the 36 m cap, 338 m away: well past the 300.
+/// (From 4000 m it was 299.8 m away, and the rigs had ended.)
 const NEAR_M: f64 = 300.0;
-const FAR_M: f64 = 4000.0;
+const FAR_M: f64 = 4500.0;
 
 fn looking_from(z: f64) -> Camera {
     Camera {
@@ -448,8 +450,8 @@ fn far_level(r: &mut WorldRenderer, w: &World, from_m: f64) -> (u64, usize, u64)
 
 /// How far away the view of the cell with the oak is. A cell takes over by its nearest point
 /// to the eye, and through the 5 degree lens every distance reads 13 times shorter: from
-/// `FAR_M` the rigs' cell is 302 m away, 2 m past the 300 it takes over at, and the oak's
-/// crown, 60 m towards the eye, takes that from it. From here the cell is 444 m away, however
+/// `FAR_M` the rigs' cell is 338 m away, 38 m past the 300 it takes over at, and the oak,
+/// 60 m towards the eye with its crown before it, takes some of that from it. From here the cell is 444 m away, however
 /// far its merged mesh reaches.
 const WITH_OAK_M: f64 = 6000.0;
 
