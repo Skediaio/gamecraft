@@ -217,7 +217,14 @@ command names (`entity.add {layer}`), or to the world's default layer.
   "named_in_play": ["assets/models/rocks/", "assets/models/wreck.glb"]
   ```
 
-  A name in the list that no pack has is a warning as well.
+  A name in the list that no pack has is a warning as well. What was measured of the models
+  that only play names (bounds, collision parts and meshes, sockets, holds, nodes, clips) goes
+  beside the world file as `measured.bin` (the answer's `measured`; binary, every number to the
+  bit). A page fetches such a model's file when the game names it, and collides with it from
+  the first tick it is there, as a native host does: they play in one session on one hash. The
+  models the world and its prefabs name are not in it: the page measures those before it
+  starts. A model that only a made-up name leads to, and that no pack lists, has no collision
+  on a page.
 - Files are pretty-printed with a stable order, one entity per line in layer files, so diffs show
   exactly what changed.
 - `project.export {path}` writes the resolved world as one `.gamecraft` file (M0's format), which

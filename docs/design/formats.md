@@ -183,7 +183,8 @@ packs give any language the language files beside the world file (2026-12-11,
   "languages": ["en", "nl-BE"],
   "hud": {"profiles": ["hud/climb.json"], "default": "climb"},
   "menus": ["start", "won"],
-  "catalogs": ["ammo.json", "loading/default.json", "pack.json"]
+  "catalogs": ["ammo.json", "loading/default.json", "pack.json"],
+  "measured": "measured.bin"
 }
 ```
 
@@ -199,7 +200,9 @@ without `project` and without `file` is refused, naming the file. `catalogs` goe
 only (2026-12-24): the `pack.json` beside the world file and the catalogs the export wrote there
 (`design/projects.md`, `project.export`), at most 128 `.json` files, each a plain relative path;
 the page fetches them all before the world starts, and one it cannot read is told on the
-console. `fonts` goes with a `file`
+console. `measured` goes with a `file` only: the file with what was measured of the models named
+only in play (`design/projects.md`, *Named only in play*), postcard after the 8 bytes
+`GCMODELS` and its version, refused by the page when it is of another version. `fonts` goes with a `file`
 only: the paths of the font files the pack names, inside the `assets/` beside the world file,
 where the export copied them with their records; the page fetches them and the window draws
 its screens in them (the engine's fonts without the key). A path that is not a font file of a

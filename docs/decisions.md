@@ -13914,5 +13914,13 @@ inventory's layout, the images of reticles, and each model that only a command o
 - **Not chosen.** The packs' folders beside a web export's world file: the page would need the
   layering of a project and one request for each entity file.
 
+- **A late model collides on a page.** What was measured of the models named only in play is
+  written beside the world, and the page reads it before it starts. It is binary, not JSON: it
+  can hold the triangles of a mesh, and they must come back to the bit. It leaves out the
+  models the world and its prefabs name, which the page measures itself, so that a player does
+  not download them twice.
+- **Not chosen.** Giving the simulation the measurements when the file arrives: that tick
+  depends on the network, and the hashes of a session would part.
+
 Why: rule 2 (one reader, derived data checked), rule 4 (what an export cannot know is said),
 rule 16 (any pack).

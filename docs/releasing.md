@@ -234,7 +234,9 @@ wraps it:
   Its map sheets, loading screens, controls, rounds, road markings, effect presets, state
   machines and inventory are beside the file too, and the marker lists them (`catalogs`).
   What the game names only while it is played is among the assets; a name a script makes up is
-  printed as a warning that names the script (`docs/design/projects.md`, *Named only in play*).
+  printed as a warning that names the script (`docs/design/projects.md`, *Named only in play*),
+  and `measured.bin` beside the file (the marker's `measured`) lets the page collide with a
+  model that comes late.
   It is served by any static server and needs WebGPU in the browser; there is no
   server code. The wasm is built by the export (`wasm-bindgen --target web`, the CLI version
   the `wasm-bindgen` dependency pins; `wasm-opt` when it is on `PATH`).

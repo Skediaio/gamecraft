@@ -3055,6 +3055,15 @@ fixed with a test each: a dependency's `..` behind the verbatim path of `canonic
 with the project. The job is complete but untested: no release has run it. Open under M11: the
 browser place.
 
+**An exported game is the whole game** (2026-12-25; `releasing.md`, *Exporting a game*,
+`design/projects.md`): an export carries everything its packs give (maps, loading screens with
+their images, controls, graphs, effects, markings, ammunition, the inventory's screen, credits),
+the models only a prefab, a trigger's command or a script names, and a warning that names the
+script where a name cannot be known. The page of a web export reads the same files, and
+`measured.bin` gives it the measurements of the models that come late, so a page and a native
+window agree on them from the first tick. A test exports a project with one of everything and
+compares what both answer. Open: the page has not the clips a list beside a model adds.
+
 **Done when:** a game and a mod are packaged, a release ships the binaries, an AppImage and a web
 export of every example, every reader carries a format version, and a person in the browser
 describes a small game and plays what an agent built.
