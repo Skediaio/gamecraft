@@ -171,10 +171,12 @@ tile*):
   or is another layer** (`follow_runoff`). The view is a copy of every cell and was made at
   every frame. The revision alone does not say it: a game begun again, another world, a save
   loaded or a simulation put back is another layer that may stand at the very number with
-  other water. So a layer carries an origin beside its revision (`RunoffOrigin`): its own
+  other water. So a layer carries an origin beside its revision (`LayerOrigin`): its own
   when it is made and when it is copied, shared only with its views; no state, equal in every
   comparison, in no hash. A test hands a second simulation at the first's revision and gets
-  the second's water.
+  the second's water. The ruts of the run were compared by their revision alone in the same
+  way and carry the same token (`LayerOrigin`): a second layer of ruts at the first's
+  revision drew the first's cells, 2 where it holds 5, and draws its own.
 
 Measured, the old way timed in turns with the new in one run (its meshes alone, without
 their upload):

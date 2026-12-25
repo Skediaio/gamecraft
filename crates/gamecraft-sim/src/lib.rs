@@ -254,20 +254,8 @@ use gamecraft_world::{
     WalkStyle, World,
 };
 pub use index::SpatialIndex;
-
-thread_local! {
-    /// How many times [`Sim::sees`] was asked on this thread ([`sees_asked`]).
-    static SEES_ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// How many times a host asked whether one character sees another ([`Sim::sees`]) on this
-/// thread since it started: a measure for tests that assert an answer costs in proportion to
-/// what was asked for and not to the square of the characters (AGENTS.md rule 18). The
-/// simulation's own perception in a tick is not counted. It never affects a world and is not
-/// part of any state.
-pub fn sees_asked() -> u64 {
-    SEES_ASKED.with(std::cell::Cell::get)
-}
+mod origin;
+pub use origin::LayerOrigin;
 use serde::{Deserialize, Serialize};
 
 use crate::bleed::Bleeding;
@@ -425,7 +413,7 @@ pub use physics::{
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use runoff::{
     HASH_MARK_RUNOFF, Ledger, RAIN_VISITS_PER_STEP, RUNOFF_STEP_DT, RUNOFF_STEP_TICKS, Runoff,
-    RunoffError, RunoffOrigin, RunoffRead, RunoffView, RunoffViewCell, Work,
+    RunoffError, RunoffRead, RunoffView, RunoffViewCell, Work,
 };
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{
@@ -473,6 +461,20 @@ pub use zones::{BodySpot, Spot};
 use climb::Climb;
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
 pub use zones::Limbs;
+
+thread_local! {
+    /// How many times [`Sim::sees`] was asked on this thread ([`sees_asked`]).
+    static SEES_ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times a host asked whether one character sees another ([`Sim::sees`]) on this
+/// thread since it started: a measure for tests that assert an answer costs in proportion to
+/// what was asked for and not to the square of the characters (AGENTS.md rule 18). The
+/// simulation's own perception in a tick is not counted. It never affects a world and is not
+/// part of any state.
+pub fn sees_asked() -> u64 {
+    SEES_ASKED.with(std::cell::Cell::get)
+}
 
 /// Whether `entity` is a solid the physics gives a fixed collider: a `shape` with `solid`, or
 /// a `model` with collider boxes (once the host handed its parts over). Not a character, and
@@ -2199,7 +2201,7 @@ impl Sim {
             walls_of: None,
             wall_roads: Derived::default(),
             feet_of: None,
-            ruts: Ruts::EMPTY,
+            ruts: Ruts::empty(),
             ruts_view: None,
             runoff: Runoff::empty(),
             compaction: Compaction::new(),

@@ -19,6 +19,7 @@
 //! result. Its cells are visited in the order of their index, never that of a hash table, and
 //! all of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`, and nothing else.
 
+use crate::LayerOrigin;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -206,43 +207,6 @@ pub struct RunoffViewCell {
     pub wetness: f64,
 }
 
-/// Which layer a revision counts the changes of: a token a host compares beside
-/// [`Runoff::revision`], because another layer (a game begun again, another world, a save
-/// loaded, a simulation put back) may stand at the very number with other water in it.
-///
-/// A layer made anew has its own, and so has every copy of a layer: a copy goes its own way
-/// from the same number. Only [`RunoffOrigin::shared`], which a layer's views are given, is
-/// the same token. It is no part of the layer's state: any two compare equal, and nothing of
-/// it reaches the state hash.
-#[derive(Debug, Default)]
-pub struct RunoffOrigin(Arc<()>);
-
-impl RunoffOrigin {
-    /// The same token once more: for what is read from the layer as it stands.
-    pub fn shared(&self) -> RunoffOrigin {
-        RunoffOrigin(Arc::clone(&self.0))
-    }
-
-    /// Whether `other` is this token: the two were read from one layer, and no copy of it.
-    pub fn is(&self, other: &RunoffOrigin) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Clone for RunoffOrigin {
-    /// Another token: the copy of a layer is another layer from here on.
-    fn clone(&self) -> RunoffOrigin {
-        RunoffOrigin::default()
-    }
-}
-
-impl PartialEq for RunoffOrigin {
-    /// Always equal: the token is not state.
-    fn eq(&self, _: &RunoffOrigin) -> bool {
-        true
-    }
-}
-
 /// The layer as a host reads it: every cell with its water surface, its depth and its soak,
 /// shared, as it stood when it last changed ([`Runoff::view`]).
 #[derive(Debug, PartialEq)]
@@ -250,7 +214,7 @@ pub struct RunoffView {
     /// The side of a cell, metres.
     pub cell_m: f64,
     /// The layer it was read from ([`Runoff::origin`]).
-    pub origin: RunoffOrigin,
+    pub origin: LayerOrigin,
     /// How many times the layer changed since it was made ([`Runoff::revision`]): two views
     /// of one layer with one revision hold the same water.
     pub revision: u64,
@@ -323,7 +287,7 @@ pub struct Runoff {
     /// How many times it changed: what a host compares to know whether to draw again.
     revision: u64,
     /// Which layer the revision counts for; no part of the state.
-    origin: RunoffOrigin,
+    origin: LayerOrigin,
     /// The work of the last step.
     work: Work,
 }
@@ -371,7 +335,7 @@ impl Runoff {
             steps: 0,
             rereads: 0,
             revision: 0,
-            origin: RunoffOrigin::default(),
+            origin: LayerOrigin::default(),
             work: Work::default(),
         };
         layer.terrain_cells = layer.cells_of_the_terrain();
@@ -1252,7 +1216,7 @@ impl Runoff {
 
     /// Which layer [`Runoff::revision`] counts for: a host that holds a view compares both
     /// before it asks for another.
-    pub fn origin(&self) -> &RunoffOrigin {
+    pub fn origin(&self) -> &LayerOrigin {
         &self.origin
     }
 

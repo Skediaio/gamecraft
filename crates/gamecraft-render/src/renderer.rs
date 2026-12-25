@@ -262,9 +262,10 @@ impl UnitMeshes {
 /// The ruts of the run as the renderer has them ([`WorldRenderer::set_ruts`]).
 #[derive(Default)]
 struct RutDrawn {
-    /// The revision of the simulation's layer the cells were read at: they are read again
-    /// only when it moved (a wheel pressed a cell, a rut sprang back whole).
-    seen: Option<u64>,
+    /// The simulation's layer the cells were read from and its revision then: they are read
+    /// again only when it moved (a wheel pressed a cell, a rut sprang back whole) or when the
+    /// layer handed is another one ([`gamecraft_sim::LayerOrigin`]).
+    seen: Option<(gamecraft_sim::LayerOrigin, u64)>,
     /// Each cell with how deep it is drawn there, metres.
     cells: Vec<([i64; 2], f64)>,
     /// The items that draw the bands, with their mesh and material; made again when the cells
@@ -6126,10 +6127,15 @@ impl WorldRenderer {
             }
             return;
         };
-        if self.ruts.seen == Some(ruts.revision()) {
+        // The same layer at the same revision; another layer at that number (a game begun
+        // again, a save loaded, a simulation put back) is read.
+        let same = self.ruts.seen.as_ref().is_some_and(|(origin, revision)| {
+            origin.is(ruts.origin()) && *revision == ruts.revision()
+        });
+        if same {
             return;
         }
-        self.ruts.seen = Some(ruts.revision());
+        self.ruts.seen = Some((ruts.origin().shared(), ruts.revision()));
         self.ruts.cells = ruts.read(tick).map(|rut| (rut.cell, rut.depth_m)).collect();
         self.ruts.dirty = true;
     }

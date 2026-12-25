@@ -130,7 +130,7 @@ impl WorldRenderer {
     /// layer's view is a copy of every cell, so it is asked for only when the layer is not
     /// the one last handed or moved since: another layer at the same revision (a game begun
     /// again, another world, a save loaded, a simulation put back) is another layer
-    /// ([`gamecraft_sim::RunoffOrigin`]).
+    /// ([`gamecraft_sim::LayerOrigin`]).
     pub fn follow_runoff(&mut self, layer: Option<&gamecraft_sim::Runoff>) {
         let Some(layer) = layer.filter(|layer| !layer.is_empty()) else {
             self.set_runoff(None);
