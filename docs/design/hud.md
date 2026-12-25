@@ -343,7 +343,8 @@ thread to do it. A picture (`view.render`) is always whole.
 **The stages**, in order: `connect` and `snapshot` (a session is joined: the connection, then
 the server's first state), `start` (what waits for the start of a game runs), `files` (the world's files read), `plan` (the plants of which
 only the farthest level is wanted: those that do not stand; left out of the bar where there are
-none), `plants` (those that stand, at both levels), `scene` (the build), `pipelines` (below), `done`. Each weighs a share of the
+none), `plants` (those that stand, at both levels, and the textures of
+every species), `scene` (the build), `pipelines` (below), `done`. Each weighs a share of the
 bar (`Stage::weight`; the plan and the plants are the dear ones) and the bar never moves back
 (`Tracker`). A first open or a join shows the screen at once; a whole rebuild of a world that is
 shown keeps the old picture for `SHOW_AFTER_MS` (250 ms) and shows the screen only when it takes

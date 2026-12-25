@@ -5,7 +5,8 @@
 //! ([`WorldRenderer::sync`]) generates none of them again, so it is short, and what it draws
 //! is a whole build's to the pixel: the caches hold the same plants, made from the same
 //! recipes, and a build asks for each again in its own order, which is what decides what the
-//! caches keep after it.
+//! caches keep after it. The textures of the plants' species (a leaf atlas and bark, a fifth of
+//! a second each to draw) are made with them, kept as they are, and uploaded here.
 //!
 //! What is made and how is what a whole build does at once ([`super::plant_files`]): a level
 //! is read from the host's files where it is kept, the rest is generated on the machine's
@@ -21,14 +22,15 @@
 //! of the resident cells that are made.
 
 use super::WorldRenderer;
-use super::plant_files::{self, Want};
-use crate::plants;
+use super::plant_files::{self, PlantTextureStats, Want};
+use crate::plants::{self, SpeciesTextures};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::plants::{Generators, Next};
+use crate::plants::{Generators, Grown, Next};
 use crate::stream_scene::PlantRecipe;
 use gamecraft_world::{Entity, World};
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
@@ -77,11 +79,20 @@ impl Preparing {
     }
 }
 
+/// One thing to make.
+#[derive(Debug)]
+enum Task {
+    /// The levels of a recipe.
+    Plant(PlantRecipe, Want),
+    /// The textures of a species, onto the GPU; they count with the near plants.
+    Textures(String),
+}
+
 /// The plants a preparation still has to make, and those that are being made.
 #[derive(Debug)]
 pub(crate) struct Preparation {
-    /// The recipes not looked at yet, those of the plan's stage first.
-    todo: std::vec::IntoIter<(PlantRecipe, Want)>,
+    /// What was not looked at yet, that of the plan's stage first.
+    todo: std::vec::IntoIter<Task>,
     plan_total: u64,
     plants_total: u64,
     plan_done: u64,
@@ -137,13 +148,19 @@ impl WorldRenderer {
             streamer.is_none_or(|streamer| streamer.contains(e.position[0], e.position[2]))
         };
         let wanted = plant_files::wanted(world, built, true, &self.coarsest, &self.plant_meshes);
-        if wanted.is_empty() {
+        let first = self.rebuilds == 0;
+        let textures = self.species_without_textures(world, |e| first || built(e));
+        if wanted.is_empty() && textures.is_empty() {
             return Preparing::ready();
         }
-        let (near, mut todo): (Vec<_>, Vec<_>) =
-            wanted.into_iter().partition(|(_, want)| want.middle);
-        let (plan_total, plants_total) = (todo.len() as u64, near.len() as u64);
-        todo.extend(near);
+        let (near, plan): (Vec<_>, Vec<_>) = wanted.into_iter().partition(|(_, want)| want.middle);
+        let plan_total = plan.len() as u64;
+        let plants_total = (near.len() + textures.len()) as u64;
+        let plant = |(recipe, want)| Task::Plant(recipe, want);
+        let todo: Vec<Task> = (plan.into_iter().map(plant))
+            .chain(textures.into_iter().map(Task::Textures))
+            .chain(near.into_iter().map(plant))
+            .collect();
         let preparation = Preparation {
             #[cfg(not(target_arch = "wasm32"))]
             generators: Generators::start(todo.len()),
@@ -188,8 +205,15 @@ impl WorldRenderer {
 
     /// One step of a preparation; false when there is nothing left to do or to wait for.
     fn prepare_step(&mut self, preparation: &mut Preparation) -> bool {
-        let Some((recipe, mut want)) = preparation.todo.next() else {
-            return self.take_made(preparation);
+        let (recipe, mut want) = match preparation.todo.next() {
+            Some(Task::Plant(recipe, want)) => (recipe, want),
+            Some(Task::Textures(species)) => {
+                self.prepare_textures(preparation, species);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.asked_all(preparation);
+                return true;
+            }
+            None => return self.take_made(preparation),
         };
         let stage = if want.middle {
             PrepareStage::Plants
@@ -208,7 +232,7 @@ impl WorldRenderer {
         if let Some(asked) = want.of(&recipe) {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(generators) = &preparation.generators {
-                generators.ask(asked);
+                generators.ask(plants::Asked::Levels(asked));
                 preparation.making.insert(recipe, stage);
                 self.asked_all(preparation);
                 return true;
@@ -243,12 +267,20 @@ impl WorldRenderer {
             Next::Wait => return true,
             Next::Over => return false,
         };
-        let recipe = plant_files::recipe_of(&made.wanted);
-        self.keep_made(&made.wanted, made.levels);
         preparation.threads.insert(made.thread);
         self.plant_files.preparation_threads = preparation.threads.len();
-        if let Some(stage) = preparation.making.remove(&recipe) {
-            preparation.made(stage);
+        match made.grown {
+            Grown::Levels(wanted, levels) => {
+                let recipe = plant_files::recipe_of(&wanted);
+                self.keep_made(&wanted, levels);
+                if let Some(stage) = preparation.making.remove(&recipe) {
+                    preparation.made(stage);
+                }
+            }
+            Grown::Textures(species, drawn) => {
+                self.keep_textures(species, drawn);
+                preparation.made(PrepareStage::Plants);
+            }
         }
         true
     }
@@ -257,6 +289,69 @@ impl WorldRenderer {
     #[cfg(target_arch = "wasm32")]
     fn take_made(&mut self, _preparation: &mut Preparation) -> bool {
         false
+    }
+
+    /// The species of `world`'s plants whose textures are not on the GPU: a plant that stands
+    /// draws with them, and so does a far level. The first build is asked for all of them; a
+    /// later one only for the plants it stands up, since a species it does not show is let go
+    /// and would be asked for at every build.
+    fn species_without_textures(
+        &self,
+        world: &World,
+        shown: impl Fn(&Entity) -> bool,
+    ) -> Vec<String> {
+        let species: BTreeSet<&str> = world
+            .entities()
+            .filter(|e| shown(e))
+            .filter_map(|e| Some(e.plant()?.species.as_str()))
+            .filter(|s| !self.plant_species.contains_key(*s) && plants::known(s))
+            .collect();
+        species.into_iter().map(str::to_owned).collect()
+    }
+
+    /// The textures of `species`: from the host's file, else asked of the threads, else drawn
+    /// here.
+    fn prepare_textures(&mut self, preparation: &mut Preparation, species: String) {
+        let kept = plant_files::folder(&mut self.plant_host, &mut self.far_cache)
+            .and_then(|files| self.plant_files.load_textures(&species, files));
+        if let Some(textures) = kept {
+            self.show_textures(species, &textures);
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(generators) = &preparation.generators {
+                generators.ask(plants::Asked::Textures(species));
+                return;
+            }
+            let drawn = plants::textures(&species);
+            self.keep_textures(species, drawn);
+        }
+        preparation.made(PrepareStage::Plants);
+    }
+
+    /// Takes the textures drawn of `species` onto the GPU and into the host's files. Without
+    /// any the build draws them again, and says why when it cannot.
+    fn keep_textures(&mut self, species: String, drawn: Option<SpeciesTextures>) {
+        if let Some(textures) = drawn {
+            let folder = plant_files::folder(&mut self.plant_host, &mut self.far_cache);
+            self.plant_files.keep_textures(&species, &textures, folder);
+            self.show_textures(species, &textures);
+        }
+    }
+
+    /// Uploads the textures of `species` as the build that comes asks for them: one that does
+    /// not show the species lets go of them, as of any other.
+    fn show_textures(&mut self, species: String, textures: &SpeciesTextures) {
+        if let Ok(textures) = super::upload_textures(&mut self.renderer, textures) {
+            let build = self.rebuilds.saturating_add(1);
+            let materials = super::PlantMaterials::of(Some(textures), build);
+            self.plant_species.insert(species, materials);
+        }
+    }
+
+    /// How the textures of the plants' species came ahead of the builds, since the host named
+    /// its folder.
+    pub fn plant_texture_stats(&self) -> PlantTextureStats {
+        self.plant_files.textures
     }
 
     /// Takes what was generated of a recipe into the caches and the host's files.

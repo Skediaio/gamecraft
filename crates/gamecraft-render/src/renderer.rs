@@ -739,6 +739,17 @@ struct PlantMaterials {
     build: u64,
 }
 
+impl PlantMaterials {
+    /// A species with these textures and no material yet, asked for by `build`.
+    fn of(textures: Option<PlantTextures>, build: u64) -> PlantMaterials {
+        PlantMaterials {
+            textures,
+            materials: BTreeMap::new(),
+            build,
+        }
+    }
+}
+
 /// What names such a variant: the asset, the place of the material among the asset's (what a
 /// cooked far level names it by too), the bits of the override (the colour's three, then the
 /// strength's) and the revision of the assets it was made at, so that another file of the
@@ -16572,13 +16583,30 @@ fn upload_plant_textures(
     problems: &mut Vec<String>,
     species: &str,
 ) -> Option<PlantTextures> {
-    let Some(t) = plants::textures(species) else {
+    let Some(textures) = plants::textures(species) else {
         problems.push(format!(
             "The textures of plant species \"{species}\" could not be made, so it is not \
              drawn: the plant library does not know it."
         ));
         return None;
     };
+    match upload_textures(r, &textures) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            problems.push(format!(
+                "The textures of plant species \"{species}\" could not be uploaded, so it \
+                 is not drawn: {e}."
+            ));
+            None
+        }
+    }
+}
+
+/// Uploads the textures of a species.
+fn upload_textures(
+    r: &mut vc::Renderer,
+    t: &plants::SpeciesTextures,
+) -> Result<PlantTextures, String> {
     let mut upload = |image: &PlantImage, srgb: bool, repeat: bool| {
         r.add_texture(&vc::TextureDesc {
             width: image.width,
@@ -16592,27 +16620,15 @@ fn upload_plant_textures(
             repeat,
         })
     };
-    let made = (|| {
-        Ok::<_, String>(PlantTextures {
-            atlas: upload(&t.atlas, true, false)?,
-            atlas_normal: match &t.atlas_normal {
-                Some(n) => Some(upload(n, false, false)?),
-                None => None,
-            },
-            bark: upload(&t.bark, true, true)?,
-            bark_normal: upload(&t.bark_normal, false, true)?,
-        })
-    })();
-    match made {
-        Ok(t) => Some(t),
-        Err(e) => {
-            problems.push(format!(
-                "The textures of plant species \"{species}\" could not be uploaded, so it \
-                 is not drawn: {e}."
-            ));
-            None
-        }
-    }
+    Ok(PlantTextures {
+        atlas: upload(&t.atlas, true, false)?,
+        atlas_normal: match &t.atlas_normal {
+            Some(n) => Some(upload(n, false, false)?),
+            None => None,
+        },
+        bark: upload(&t.bark, true, true)?,
+        bark_normal: upload(&t.bark_normal, false, true)?,
+    })
 }
 
 /// The material of a plant's part: the species' textures and the materials of its parts are
@@ -16630,14 +16646,7 @@ fn plant_part_material(
 ) -> Option<vc::MaterialId> {
     if !species.contains_key(name) {
         let textures = upload_plant_textures(r, problems, name);
-        species.insert(
-            name.to_string(),
-            PlantMaterials {
-                textures,
-                materials: BTreeMap::new(),
-                build,
-            },
-        );
+        species.insert(name.to_string(), PlantMaterials::of(textures, build));
     }
     // Just inserted, so there.
     let kept = species.get_mut(name)?;

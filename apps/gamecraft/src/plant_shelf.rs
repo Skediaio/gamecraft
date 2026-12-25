@@ -42,6 +42,9 @@ const MAX_NAME_BYTES: usize = 64;
 /// What the name of a plant's file begins with: the renderer's other files (the merged far
 /// levels) are not kept.
 const PLANT: &str = "plant_";
+/// What the name of the file of a species' textures ends with: a few megabytes that take a
+/// fifth of a second to draw, so they give way where the plants fill the record.
+const TEXTURES: &str = "_textures.plant";
 
 /// Bytes a store keeps, held where the store wants them: a page holds them outside the
 /// module's memory, which never shrinks.
@@ -211,11 +214,35 @@ impl<P: Piece> Shelf<P> {
         }
         self.needed = self.needed.saturating_add(bytes.len());
         if self.needed > MAX_KEPT_BYTES {
+            self.drop_textures();
+            if name.ends_with(TEXTURES) {
+                self.needed = self.needed.saturating_sub(bytes.len());
+                return;
+            }
+        }
+        if self.needed > MAX_KEPT_BYTES {
             self.open = false;
             self.fresh.clear();
             return;
         }
         self.fresh.insert(name.to_string(), P::holding(bytes));
+    }
+
+    /// Lets go of the textures, for the plants.
+    fn drop_textures(&mut self) {
+        let is_texture = |name: &str| name.ends_with(TEXTURES);
+        for (name, file) in &self.kept {
+            if is_texture(name) && self.read.remove(name) {
+                self.needed = self.needed.saturating_sub(file.size());
+            }
+        }
+        for (name, file) in &self.fresh {
+            if is_texture(name) {
+                self.needed = self.needed.saturating_sub(file.size());
+            }
+        }
+        self.kept.retain(|name, _| !is_texture(name));
+        self.fresh.retain(|name, _| !is_texture(name));
     }
 
     /// The world is built: what becomes of its record. The shelf is empty after it.
@@ -505,6 +532,36 @@ mod tests {
         assert_eq!(visit(&store, 2..5, third), (2, None));
         assert_eq!(visit(&store, 2..5, third), (0, None));
         assert_eq!(visit(&store, 0..1, third), (1, None), "0 went");
+    }
+
+    #[test]
+    fn textures_give_way_to_the_plants() {
+        let store = Memory::default();
+        let textures = "plant_00000000000000aa_textures.plant";
+        let third = MAX_KEPT_BYTES / 3;
+        let visit = |plants: Range<usize>| {
+            let kept = block_on(KeptPlants::open(store.clone(), PAGE));
+            let mut files = kept.files();
+            let found = files.load(textures).is_some();
+            if !found {
+                files.store(textures, &vec![7; third]);
+            }
+            for n in plants {
+                if files.load(&plant(n)).is_none() {
+                    files.store(&plant(n), &vec![1; third]);
+                }
+            }
+            assert_eq!(block_on(kept.settle()), None);
+            found
+        };
+        // Two plants and the textures have place.
+        assert!(!visit(0..2));
+        assert!(visit(0..2));
+        // A third plant takes that of the textures, read as they were; the plants stay.
+        assert!(visit(0..3));
+        assert!(!visit(0..3), "the textures went");
+        let kept = block_on(KeptPlants::open(store.clone(), PAGE));
+        assert!((0..3).all(|n| kept.files().load(&plant(n)).is_some()));
     }
 
     #[test]

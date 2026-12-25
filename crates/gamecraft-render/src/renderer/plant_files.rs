@@ -34,7 +34,8 @@
 
 use super::far_cache::{FarCache, FarLevelFiles, Reader, Writer};
 use crate::plants::{
-    self, Coarsest, GENERATOR_VERSION, GeneratedPlant, Level, Levels, PartKind, PlantPart, Wanted,
+    self, Coarsest, GENERATOR_VERSION, GeneratedPlant, Level, Levels, PartKind, PlantImage,
+    PlantPart, SpeciesTextures, Wanted,
 };
 use crate::stream_scene::{PlantMeshes, PlantRecipe};
 use gamecraft_math::StateHasher;
@@ -45,6 +46,10 @@ use std::collections::BTreeMap;
 const MAGIC: [u8; 8] = *b"GCPLANT\0";
 /// The version of the format; a file of another version is not read (generated again).
 const FORMAT: u32 = 1;
+/// The first bytes of a file of a species' kept textures.
+const TEXTURES_MAGIC: [u8; 8] = *b"GCPLTEX\0";
+/// Most pixels along a side of a kept texture.
+const MAX_TEXTURE_SIDE: u32 = 8192;
 /// Most bytes of a species' name in a file.
 const MAX_NAME_BYTES: usize = 1024;
 /// Most damaged files said of one by one; the rest are counted.
@@ -65,6 +70,16 @@ pub struct PlantCacheStats {
     pub written: usize,
     /// Files that were there but damaged; each was generated again.
     pub damaged: usize,
+}
+
+/// How the textures of the plants' species came, ahead of a build
+/// ([`super::WorldRenderer::plant_texture_stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlantTextureStats {
+    /// Species whose textures were read from the host's file.
+    pub loaded: usize,
+    /// Species whose textures were drawn.
+    pub drawn: usize,
 }
 
 impl PlantCacheStats {
@@ -139,6 +154,91 @@ fn encode(recipe: &PlantRecipe, level: Level, plant: &GeneratedPlant) -> Option<
         w.u32s(&part.indices);
     }
     Some(w.bytes)
+}
+
+/// The file name of a species' textures in a cache folder: `plant_<hash>_textures.plant`, the
+/// hash of the species as in [`file_name`].
+pub(crate) fn textures_file_name(species: &str) -> String {
+    let mut h = StateHasher::new();
+    h.write_bytes(b"gamecraft-plant-textures");
+    h.write_str(species);
+    format!("plant_{:016x}_textures.plant", h.finish())
+}
+
+/// The file of a species' textures: [`TEXTURES_MAGIC`], the format (u32), the generator's
+/// version (u64), the species' byte length (u32) and name, then whether the atlas has a normal
+/// map (u8) and the images (the atlas, its normal map when it has one, the bark and the bark's
+/// normal map), each its width and height (u32) and its pixels, four bytes each. `None` for
+/// what a file cannot name.
+fn encode_textures(species: &str, t: &SpeciesTextures) -> Option<Vec<u8>> {
+    let name = species.as_bytes();
+    if name.len() > MAX_NAME_BYTES {
+        return None;
+    }
+    let mut w = Writer { bytes: Vec::new() };
+    w.bytes.extend_from_slice(&TEXTURES_MAGIC);
+    w.u32(FORMAT);
+    w.u64(GENERATOR_VERSION);
+    w.u32(u32::try_from(name.len()).ok()?);
+    w.bytes.extend_from_slice(name);
+    w.u8(u8::from(t.atlas_normal.is_some()));
+    let images = [
+        Some(&t.atlas),
+        t.atlas_normal.as_ref(),
+        Some(&t.bark),
+        Some(&t.bark_normal),
+    ];
+    for image in images.into_iter().flatten() {
+        w.u32(image.width);
+        w.u32(image.height);
+        w.bytes.extend_from_slice(&image.rgba);
+    }
+    Some(w.bytes)
+}
+
+/// The textures a file keeps, when they are the species', whole and sound.
+fn decode_textures(bytes: &[u8], species: &str) -> Result<SpeciesTextures, Unused> {
+    let cut = || Unused::Damaged(CUT_SHORT);
+    let mut r = Reader { bytes };
+    if r.take(TEXTURES_MAGIC.len()).ok_or_else(cut)? != TEXTURES_MAGIC {
+        return Err(Unused::Damaged("it does not begin as kept textures do"));
+    }
+    if r.u32().ok_or_else(cut)? != FORMAT || r.u64().ok_or_else(cut)? != GENERATOR_VERSION {
+        return Err(Unused::Stale);
+    }
+    let name_bytes = r.u32().ok_or_else(cut)? as usize;
+    if name_bytes > MAX_NAME_BYTES {
+        return Err(Unused::Damaged("its species' name is longer than any is"));
+    }
+    if r.take(name_bytes).ok_or_else(cut)? != species.as_bytes() {
+        return Err(Unused::Stale);
+    }
+    let has_normal = r.u8().ok_or_else(cut)? != 0;
+    let mut image = || {
+        let (width, height) = (r.u32().ok_or_else(cut)?, r.u32().ok_or_else(cut)?);
+        if !(1..=MAX_TEXTURE_SIDE).contains(&width) || !(1..=MAX_TEXTURE_SIDE).contains(&height) {
+            return Err(Unused::Damaged("a texture has no size a texture has"));
+        }
+        let size = u64::from(width) * u64::from(height) * 4;
+        let size = usize::try_from(size).map_err(|_| cut())?;
+        // Taken from the bytes there are before anything is made.
+        let rgba = r.take(size).ok_or_else(cut)?.to_vec();
+        Ok(PlantImage {
+            width,
+            height,
+            rgba,
+        })
+    };
+    let textures = SpeciesTextures {
+        atlas: image()?,
+        atlas_normal: if has_normal { Some(image()?) } else { None },
+        bark: image()?,
+        bark_normal: image()?,
+    };
+    if !r.bytes.is_empty() {
+        return Err(Unused::Damaged("it is longer than its lengths say"));
+    }
+    Ok(textures)
 }
 
 /// Why a file is not used.
@@ -301,6 +401,8 @@ pub(super) fn wanted(
 pub(crate) struct PlantFiles {
     /// What was done since the host named its folder ([`PlantCacheStats`]).
     pub(super) stats: PlantCacheStats,
+    /// Species whose textures were read from their file, and drawn, ahead of a build.
+    pub(super) textures: PlantTextureStats,
     /// How many threads made plants of the last preparation ([`super::prepare`]).
     pub(super) preparation_threads: usize,
     /// The damaged files of this run, by file name, to say of among the problems until one
@@ -412,6 +514,55 @@ impl PlantFiles {
         }
     }
 
+    /// The textures of `species` from the host's file, when it keeps them whole.
+    pub(super) fn load_textures(
+        &mut self,
+        species: &str,
+        files: &mut dyn FarLevelFiles,
+    ) -> Option<SpeciesTextures> {
+        let name = textures_file_name(species);
+        match decode_textures(&files.load(&name)?, species) {
+            Ok(textures) => {
+                self.textures.loaded += 1;
+                self.notes.remove(&name);
+                Some(textures)
+            }
+            Err(Unused::Stale) => None,
+            Err(Unused::Damaged(why)) => {
+                self.stats.damaged += 1;
+                let kept = if files.writable() {
+                    " and are kept again"
+                } else {
+                    "; delete it to stop this warning"
+                };
+                self.note(
+                    name.clone(),
+                    format!(
+                        "The kept textures of plant species \"{species}\" (`{name}`) are \
+                         damaged ({why}) and were drawn again{kept}"
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    /// Hands the textures drawn of `species` to the host to keep, where it may write.
+    pub(super) fn keep_textures(
+        &mut self,
+        species: &str,
+        textures: &SpeciesTextures,
+        folder: Option<&mut (dyn FarLevelFiles + 'static)>,
+    ) {
+        self.textures.drawn += 1;
+        if let Some(files) = folder
+            && files.writable()
+            && let Some(bytes) = encode_textures(species, textures)
+        {
+            files.store(&textures_file_name(species), &bytes);
+        }
+    }
+
     /// Takes the levels generated of a recipe into the caches, and hands them to the host to
     /// keep where it may write.
     pub(super) fn keep(
@@ -494,6 +645,54 @@ mod tests {
             seed,
             growth: 1.0_f64.to_bits(),
         }
+    }
+
+    #[test]
+    fn kept_textures_read_back_and_a_damaged_file_is_none() {
+        let image = |n: u8, side: u32| PlantImage {
+            width: side,
+            height: side,
+            rgba: vec![n; (side * side * 4) as usize],
+        };
+        for with_normal in [false, true] {
+            let made = SpeciesTextures {
+                atlas: image(1, 4),
+                atlas_normal: with_normal.then(|| image(2, 4)),
+                bark: image(3, 2),
+                bark_normal: image(4, 2),
+            };
+            let bytes = encode_textures(PATCH, &made).unwrap();
+            let read = decode_textures(&bytes, PATCH).unwrap();
+            assert_eq!(read.atlas.rgba, made.atlas.rgba);
+            assert_eq!(read.atlas_normal.is_some(), with_normal);
+            assert_eq!((read.bark.width, read.bark.height), (2, 2));
+            assert_eq!(read.bark_normal.rgba, made.bark_normal.rgba);
+            // Another species' file, and one of another generator, are not this one's.
+            assert_eq!(
+                decode_textures(&bytes, "betula-pendula").err(),
+                Some(Unused::Stale)
+            );
+            let mut stale = bytes.clone();
+            stale[12] ^= 0xFF;
+            assert_eq!(decode_textures(&stale, PATCH).err(), Some(Unused::Stale));
+            // Cut anywhere, longer than it says, any bit of it flipped: never a panic.
+            for cut in 0..bytes.len() {
+                assert!(
+                    decode_textures(&bytes[..cut], PATCH).is_err(),
+                    "cut at {cut}"
+                );
+            }
+            assert!(decode_textures(&[bytes.as_slice(), &[0]].concat(), PATCH).is_err());
+            for bit in 0..bytes.len() * 8 {
+                let mut b = bytes.clone();
+                b[bit / 8] ^= 1 << (bit % 8);
+                let _ = decode_textures(&b, PATCH);
+            }
+        }
+        // The page keeps files whose name says they are a plant's, of 64 bytes at most.
+        let name = textures_file_name(PATCH);
+        assert!(name.starts_with("plant_") && name.ends_with("_textures.plant"));
+        assert!(name.len() <= 64);
     }
 
     fn same(a: &GeneratedPlant, b: &GeneratedPlant) -> bool {

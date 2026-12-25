@@ -42,6 +42,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Plants of three species, every one its own recipe.
 const PLANTS: usize = 18;
+/// Their species, the textures of each of which are made with them.
+const SPECIES: usize = 3;
 
 fn gpu() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
     static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
@@ -174,16 +176,20 @@ fn a_preparation_keeps_its_plants_and_the_next_reads_them() {
         let mut r = WorldRenderer::new(device.clone(), queue.clone());
         r.set_far_level_cache(Some(Box::new(Shelf(files.clone()))));
         let begun = r.begin_preparation(&world);
-        assert_eq!(begun.plants_total, PLANTS as u64);
+        assert_eq!(begun.plants_total, (PLANTS + SPECIES) as u64);
         prepared(&mut r, begun);
         let stats = r.plant_cache_stats();
         assert_eq!((stats.loaded, stats.generated), (loaded, generated));
         assert_eq!((stats.written, stats.damaged), (generated, 0));
+        // The textures of the species with them: drawn once, then read.
+        let drawn = if generated == 0 { 0 } else { SPECIES };
+        let textures = r.plant_texture_stats();
+        assert_eq!((textures.loaded, textures.drawn), (SPECIES - drawn, drawn));
         assert_eq!(r.preparation_threads() == 0, generated == 0 || one_core());
         // Everything is held now: nothing to prepare.
         assert_eq!(r.begin_preparation(&world).stage, PrepareStage::Ready);
     }
-    assert_eq!(files.borrow().len(), levels);
+    assert_eq!(files.borrow().len(), levels + SPECIES);
 }
 
 /// Whether the machine generates without threads.
@@ -208,7 +214,10 @@ fn a_build_prepared_in_slices_draws_what_a_whole_build_draws() {
     let mut sliced = WorldRenderer::new(device, queue);
     let begun = sliced.begin_preparation(&world);
     assert_eq!(begun.stage, PrepareStage::Plants);
-    assert_eq!((begun.plan_total, begun.plants_total), (0, PLANTS as u64));
+    assert_eq!(
+        (begun.plan_total, begun.plants_total),
+        (0, (PLANTS + SPECIES) as u64)
+    );
     let counts = prepared(&mut sliced, begun);
     assert!(
         counts.iter().filter(|done| **done < PLANTS as u64).count() > 2,
@@ -288,7 +297,10 @@ fn a_streamed_preparation_makes_the_plants_of_the_cells_round_the_view() {
     let problems = whole.sync(&world, None);
     let mut sliced = streamed();
     let begun = sliced.begin_preparation(&world);
-    assert_eq!((begun.plan_total, begun.plants_total), (0, PLANTS as u64));
+    assert_eq!(
+        (begun.plan_total, begun.plants_total),
+        (0, (PLANTS + SPECIES) as u64)
+    );
     prepared(&mut sliced, begun);
     let generated = (sliced.plants_generated(), sliced.far_plants_generated());
     assert_eq!(sliced.sync(&world, None), problems);
