@@ -13951,11 +13951,6 @@ it stood nose down with its rear wheels off the ground. Both, and its balance, w
   leaves the 8 m road (4.4 m off its middle) and rolls over on the bank. And parked by its
   driver it turns 0.26 degrees under its house's swings where its test allows 0.2: paired by
   axle it turned under 0.1.
-- **Open, in the engine: a bucket too deep to cut stays there.** A tool whose resistance is
-  over what its drives give is held whichever way they push, so also on its way up: a bucket
-  half a metre down in firm ground does not come out, and on 10 to 20 degrees it pulls the
-  nose down by up to 14. Letting the drives lift it cures both, but a tipped machine then no
-  longer comes back on its wheels by its arm giving way, which a test asks for: to be decided.
 - **Open: the levelling job pays at once.** The three heaps on the pad are 11 cm high, under
   the 12 cm it allows, so it is done as it is taken.
 - **From the pack's earlier rounds** (2026-12-21 to 23): a rule may park a vehicle, and parks
@@ -13986,3 +13981,42 @@ rain never left the start menu), the choice stayed in the document as a step to 
   rules would need a second way to begin.
 
 Why: rule 2 (the document is the author's), rule 6 (a running world takes the same commands).
+
+### 2026-12-24: A tool's way out of the ground is not held
+
+A tool is held where the ground's resistance is more than its drives can push with, and the
+resistance was the soil's over the edge's length by the depth the edge stood at, whichever way
+it went. A bucket half a metre deep in firm earth met 2 MN on its way *up* with 80 kN of boom:
+held, told to hold again every tick, it never came out, and settled deeper meanwhile. (Seen
+before: the pit's own gravel, 2026-12-21, for which Spoilbank's stockpile was given a softer
+soil.)
+
+- **Steeper than the plane the ground breaks along, it comes out.** Ground pushed along breaks
+  up to its surface along a plane of 45 degrees less half its angle of repose. A way steeper
+  than that lifts what lies on the tool and is not held; along the ground and less steep than
+  that nothing changed, and rock still stalls a bucket.
+- **What presses it down is still carried**, by a support that only pushes up
+  (`Physics::bear_at`). The first form held the bucket still on the ticks it sank, so it went
+  down one tick in two, metres in twenty seconds, under a machine that leaned on it.
+- **Not chosen.** The level share of the way as the depth's share: a boom lifts its bucket a
+  little forward too, and a third of 2 MN holds it as well.
+- **What hashes otherwise.** A world where a tool that its drives could not push on was asked up.
+- **An order, not a droop.** Some joint of the arm is given an axis (a key held), or has 2
+  degrees or more to go, the way that lifts the tool; a held arm gives about one under a
+  machine that leans on it.
+- **What a machine that lies on its bucket does.** `thrown`'s machine tips onto its full bucket
+  with its arm ordered in. It came back on its wheels by itself before, and only because its
+  arm, held, gave way from 30 and -60 degrees to -11 and -43 while the bucket sank 1.4 m into
+  firm ground: this fault. Now the arm stays where it is ordered and the machine lies on its
+  nose and its bucket. It still wins no energy that nothing gave it, by the same limits; the
+  test's last claim is another one. That rig is heavy at the front by design (a tenth of its
+  weight on the rear axle), so its boom ordered up turns the machine over its nose and not the
+  bucket out of the ground. What brings it back is its driver drawing the stick in: the arm
+  goes where it is ordered, the bucket comes out and the machine stands on its wheels. With
+  its arm out it has gone over its nose, and no order to its arm helps: a crane sets both
+  back (its bucket emptied, then `vehicle.right`; righted with its bucket full and its arm
+  level, as it was made, it tips over again). That a bucket ordered up comes out has a test of its own, on the same machine
+  standing on its wheels. A bucket stuck for good is worse than a machine that needs a crane.
+
+Why: rule 11 (red before: 40, 60 and 90 degrees up out of rock), rule 16 (any tool, any soil).
+

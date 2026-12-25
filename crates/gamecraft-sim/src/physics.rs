@@ -3501,8 +3501,9 @@ struct Drag {
     body: EntityId,
     /// The way it holds the point along, of length 1, on the world axes.
     way: [f64; 3],
-    /// The most it holds with, newtons.
-    most_n: f64,
+    /// The most it holds with, newtons; none for ground that carries the point and leaves its
+    /// way up free ([`Physics::bear_at`]).
+    most_n: Option<f64>,
     /// The world point it acts at.
     at: [f64; 3],
 }
@@ -3511,8 +3512,12 @@ struct Drag {
 /// second: under it the point is as good as stopped, and is held with that share of it.
 const DRAG_FULL_MPS: f64 = 0.002;
 
-/// The joint a drag is to the library for one step: a motor to rest along the way, between
-/// the world and the point, with at most the drag's force.
+/// The way up a point that is borne has free over one step, metres: more than a body moves.
+const BORNE_FREE_M: f64 = 1.0e3;
+
+/// The joint a drag is to the library for one step, between the world and the point: a motor
+/// to rest along the way with at most the drag's force, or, of a point that is borne, a stop
+/// it cannot go back over.
 fn drag_joint(drag: &Drag, body: &RigidBody) -> GenericJoint {
     let turn = DQuat::from_rotation_arc(DVec3::X, DVec3::from_array(drag.way));
     let point =
@@ -3522,9 +3527,13 @@ fn drag_joint(drag: &Drag, body: &RigidBody) -> GenericJoint {
         local_frame2: library_pose(pose_of(body)).inverse() * point,
         ..GenericJoint::default()
     };
-    data.set_motor_model(JointAxis::LinX, MotorModel::ForceBased);
-    data.set_motor_velocity(JointAxis::LinX, 0.0, drag.most_n / DRAG_FULL_MPS);
-    data.set_motor_max_force(JointAxis::LinX, drag.most_n);
+    if let Some(most_n) = drag.most_n {
+        data.set_motor_model(JointAxis::LinX, MotorModel::ForceBased);
+        data.set_motor_velocity(JointAxis::LinX, 0.0, most_n / DRAG_FULL_MPS);
+        data.set_motor_max_force(JointAxis::LinX, most_n);
+    } else {
+        data.set_limits(JointAxis::LinX, [0.0, BORNE_FREE_M]);
+    }
     data
 }
 
@@ -6153,6 +6162,25 @@ impl Physics {
                 "entity {id} is held back with at most {most_n} N; give a finite force above 0"
             )));
         }
+        self.drag(id, unit.to_array(), Some(most_n), at)
+    }
+
+    /// Carries the world point `at` of the dynamic body of entity `id` from below, over the
+    /// next step alone: it goes no lower and is free to rise, as a tool that stands in ground
+    /// it cannot cut. The library solves it as [`Physics::resist_at`]'s hold. Wakes the body.
+    /// A point outside the world is refused before anything changes.
+    pub fn bear_at(&mut self, id: EntityId, at: [f64; 3]) -> Result<(), SimError> {
+        self.disturb(id);
+        self.drag(id, DVec3::Y.to_array(), None, at)
+    }
+
+    fn drag(
+        &mut self,
+        id: EntityId,
+        way: [f64; 3],
+        most_n: Option<f64>,
+        at: [f64; 3],
+    ) -> Result<(), SimError> {
         within(
             id,
             "the point the body is held back at",
@@ -6165,7 +6193,7 @@ impl Physics {
         self.world_anchor_for(id)?;
         self.drags.push(Drag {
             body: id,
-            way: unit.to_array(),
+            way,
             most_n,
             at,
         });
@@ -12240,5 +12268,35 @@ mod tests {
         ] {
             assert!(physics.resist_at(BOX, way, most_n, point).is_err());
         }
+    }
+
+    #[test]
+    fn a_point_that_is_borne_goes_no_lower_and_is_free_to_rise() {
+        // The cube in the air, let go at rest, thrown down and thrown up, for a second.
+        for (thrown, rises) in [(0.0, false), (-3.0, false), (3.0, true)] {
+            let mut physics = floor_and_cube(49.5);
+            let velocity = Velocity {
+                linear: [0.0, thrown, 0.0],
+                angular: [0.0; 3],
+            };
+            physics.set_velocity(BOX, velocity).expect("a velocity");
+            let from = physics.pose(BOX).expect("the box").position[1];
+            let mut highest = from;
+            for _ in 0..60 {
+                let middle = physics.pose(BOX).expect("the box").position;
+                physics.bear_at(BOX, middle).expect("a hold");
+                physics.step();
+                let y = physics.pose(BOX).expect("the box").position[1];
+                assert!(y > middle[1] - 1e-3, "it sank from {} to {y}", middle[1]);
+                highest = highest.max(y);
+            }
+            // Thrown up at 3 m/s it rises 3 squared over twice gravity, and stays there.
+            let rise = if rises { 9.0 / (2.0 * 9.81) } else { 0.0 };
+            assert!((highest - from - rise).abs() < 0.03, "{thrown}: {highest}");
+            let end = physics.pose(BOX).expect("the box").position[1];
+            assert!((end - highest).abs() < 0.01, "{thrown}: {end}");
+        }
+        let mut physics = floor_and_cube(49.5);
+        assert!(physics.bear_at(BOX, [f64::NAN, 0.0, 0.0]).is_err());
     }
 }

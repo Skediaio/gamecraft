@@ -584,7 +584,13 @@ for every body in id order (*Bodies that carry*):
   way, together: a drive going somewhere pushes along the way only when its own motion
   is, and one holding its place with all it has. Within it the way is cut. Above it nothing is cut, the
   actuators are told to hold and the tool is **stalled** after a quarter of a second: a bucket
-  pushed into rock stalls, one in sand goes through. The joint's impulse is not read instead:
+  pushed into rock stalls, one in sand goes through. A way that comes out of the ground is
+  not held (since 2026-12-24): steeper than the plane ground breaks along up to its surface
+  when pushed, 45° less half its angle of repose, the tool lifts what lies on it. Where the
+  machine presses it down all the same, the ground carries it, pushing up only, and its drives
+  stay free. Held by
+  the depth it stood at, a bucket sunk half a metre in firm earth met 2 MN with 80 kN of
+  boom and never came out again. The joint's impulse is not read instead:
   a cutting edge has no contact to read once the ground ahead of it is cut. A chain no drive
   moves along the way (a blade on a body that falls or is carried) is pushed back by the
   resistance, or by what stops it in a tick, whichever is less; a chain its actuators drive is
