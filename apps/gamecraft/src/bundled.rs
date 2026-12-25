@@ -1020,7 +1020,9 @@ mod tests {
             text(
                 "loading/default.json",
                 serde_json::json!({"gamecraft_loading": 1, "id": "default",
-                    "background": {"image": "ui/loading.png"}}),
+                    "background": {"image": "ui/loading.png"},
+                    "widgets": [{"kind": "text", "anchor": "center", "size": 0.05,
+                        "bind": "loading.title"}]}),
             ),
             text(
                 "controls.json",
@@ -1030,6 +1032,7 @@ mod tests {
             ),
         ];
         let catalogs = Catalogs::read(files.clone()).unwrap();
+        assert_eq!(catalogs.read.loading.problems, Vec::<String>::new());
         let images: Vec<String> = catalogs.read.images().into_iter().collect();
         assert_eq!(images, ["maps/mark.png", "ui/loading.png"]);
         let mut world = gamecraft_world::World::new("w", 1);
