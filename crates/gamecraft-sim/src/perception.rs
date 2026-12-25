@@ -95,7 +95,7 @@ use std::collections::BTreeMap;
 use gamecraft_math::{Portable, yaw_forward};
 use gamecraft_world::{Entity, EntityId, Environment, HeightField, World};
 
-use crate::index::{Reach, SpatialIndex};
+use crate::index::{Reach, SpatialIndex, Standing};
 use crate::ray;
 use crate::stance::look_yaw_deg;
 use crate::vegetation::{self, PlantSpecies};
@@ -216,6 +216,14 @@ impl<'a> Moment<'a> {
             air: OnceCell::new(),
             stopped,
         }
+    }
+
+    /// `index` as it is asked in this moment of `world`.
+    pub(crate) fn standing<'i>(&'i self, world: &World, index: &'i SpatialIndex) -> Standing<'i> {
+        let everywhere = self
+            .everywhere
+            .get_or_init(|| index.standing_everywhere(world));
+        Standing { index, everywhere }
     }
 }
 
@@ -354,9 +362,7 @@ impl Sight<'_> {
         let last = stopped.0.get(&(a, b)).and_then(|at| *at.get(line)?);
         let between = ray::Between {
             skip: [a, b],
-            everywhere: moment
-                .everywhere
-                .get_or_init(|| self.index.standing_everywhere(self.world)),
+            everywhere: moment.standing(self.world, self.index).everywhere,
             last,
         };
         let (blocked, by, looked) =

@@ -127,7 +127,7 @@ use gamecraft_world::{Character, Entity, EntityId, HeightField, ShapeKind, World
 use serde::Serialize;
 
 use crate::SeatedBody;
-use crate::index::SpatialIndex;
+use crate::index::{SpatialIndex, Standing};
 use crate::ray;
 use crate::solid::{Solid, Solids};
 use crate::stance::Stance;
@@ -567,7 +567,10 @@ pub fn evaluate_kept(
     evaluate(
         world,
         heights,
-        Some(index),
+        Some(Standing {
+            index,
+            everywhere: &index.standing_everywhere(world),
+        }),
         &kept.solids,
         plants,
         ask,
@@ -582,7 +585,7 @@ pub fn evaluate_kept(
 pub(crate) fn evaluate(
     world: &World,
     heights: Option<&HeightField>,
-    index: Option<&SpatialIndex>,
+    standing: Option<Standing<'_>>,
     solids: &Solids,
     plants: &BTreeMap<String, PlantSpecies>,
     ask: &CoverAsk<'_>,
@@ -617,7 +620,8 @@ pub(crate) fn evaluate(
     let picker = Picker {
         world,
         heights,
-        index,
+        index: standing.map(|s| s.index),
+        standing,
         solids,
         plants,
         ask,
@@ -635,6 +639,8 @@ struct Picker<'a> {
     world: &'a World,
     heights: Option<&'a HeightField>,
     index: Option<&'a SpatialIndex>,
+    /// The index as the lines of this query ask it.
+    standing: Option<Standing<'a>>,
     solids: &'a Solids,
     plants: &'a BTreeMap<String, PlantSpecies>,
     ask: &'a CoverAsk<'a>,
@@ -1474,10 +1480,14 @@ impl Picker<'_> {
     fn sight(&self, t: &Threat, to: [f64; 3]) -> Option<ray::Sight> {
         self.count(CoverWork::RAY);
         let me = self.ask.me;
-        let sight =
-            ray::line_of_sight_in(self.world, self.heights, self.index, t.point, to, |id| {
-                Some(id) == me || Some(id) == t.entity
-            });
+        let sight = ray::line_of_sight_standing(
+            self.world,
+            self.heights,
+            self.standing,
+            t.point,
+            to,
+            |id| Some(id) == me || Some(id) == t.entity,
+        );
         crate::profile::mark("cover: rays of sight");
         sight
     }
@@ -1532,7 +1542,7 @@ impl Picker<'_> {
         let from = [a[0], a[1] + KNEE_HEIGHT_M, a[2]];
         let to = [b[0], b[1] + KNEE_HEIGHT_M, b[2]];
         self.count(CoverWork::RAY);
-        match ray::line_of_sight_in(self.world, None, self.index, from, to, |id| {
+        match ray::line_of_sight_standing(self.world, None, self.standing, from, to, |id| {
             Some(id) == me || self.solids.of_owner(id).next().is_none()
         }) {
             Some(s) => match s.blocked_by {
@@ -1649,13 +1659,13 @@ impl Picker<'_> {
 pub(crate) fn sees_body(
     world: &World,
     heights: Option<&HeightField>,
-    index: &SpatialIndex,
+    standing: Standing<'_>,
     me: EntityId,
     t: &Threat,
     [eyes, chest]: [[f64; 3]; 2],
 ) -> (bool, CoverWork) {
     let sees = |to: [f64; 3]| {
-        ray::line_of_sight_in(world, heights, Some(index), t.point, to, |id| {
+        ray::line_of_sight_standing(world, heights, Some(standing), t.point, to, |id| {
             id == me || Some(id) == t.entity
         })
         .is_some_and(|s| s.blocked_by.is_none())
@@ -1755,6 +1765,9 @@ mod tests {
                 let asked = |index: Option<&SpatialIndex>| {
                     let mut work = CoverWork::ZERO;
                     let none = BTreeMap::new();
+                    let everywhere = index.map(|i| i.standing_everywhere(&world));
+                    let index = index.zip(everywhere.as_deref());
+                    let index = index.map(|(index, everywhere)| Standing { index, everywhere });
                     let found = evaluate(&world, None, index, &kept.solids, &none, &ask, &mut work);
                     (found, work)
                 };
