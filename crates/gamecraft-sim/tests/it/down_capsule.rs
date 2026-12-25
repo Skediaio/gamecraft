@@ -151,7 +151,7 @@ fn a_round_through_a_body_that_is_down_meets_the_zone_that_lies_there() {
     // 0.7 m from the sole. The body's right leg is the upper one, 0.105 m over the axis.
     for (x, height, zone) in [
         (-1.68, 0.3, "head"),
-        (-1.3, 0.3, "chest"),
+        (-1.3, 0.3, "thorax"),
         (-0.4, 0.405, "leg_right"),
         (-0.4, 0.195, "leg_left"),
     ] {
@@ -287,7 +287,9 @@ fn a_body_that_falls_into_a_crate_beside_it_does_not_throw_it() {
     for _ in 0..180 {
         sim.step(1);
         let now = pos(&sim, crate_);
-        let d: f64 = (0..3).map(|i| (now[i] - last[i]).powi(2)).sum();
+        let d: f64 = (0..3)
+            .map(|i| (now[i] - last[i]) * (now[i] - last[i]))
+            .sum();
         fastest = fastest.max(d.sqrt() * 60.0);
         last = now;
     }

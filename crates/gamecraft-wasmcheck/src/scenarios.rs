@@ -2751,12 +2751,12 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
                 run(&mut play.session, "sim.fire", &json!({"entity": leg}))?;
             }
             61 => {
-                // Through the thin helmet, into the head.
-                run(&mut play.session, "sim.fire", &json!({"entity": head}))?;
-            }
-            91 => {
                 // The ceramic plate stops it.
                 run(&mut play.session, "sim.fire", &json!({"entity": chest}))?;
+            }
+            91 => {
+                // Through the thin helmet, into the head: it goes down, so the plate went first.
+                run(&mut play.session, "sim.fire", &json!({"entity": head}))?;
             }
             100 => {
                 // From the side, through the right arm, the abdomen and the left arm.
@@ -7132,7 +7132,12 @@ pub fn plate_width(hashes: &mut Hashes) -> Result<(), String> {
             rotation_y_deg: 180.0,
             components: vec![
                 Component::Character(gamecraft_world::Character::default()),
-                Component::Health(gamecraft_world::Health::default()),
+                // Enough to stand through all four rounds: one that is down is not there.
+                Component::Health(gamecraft_world::Health {
+                    max: 1000.0,
+                    current: 1000.0,
+                    ..gamecraft_world::Health::default()
+                }),
                 Component::HitZones(gamecraft_world::HitZones::default()),
                 Component::Plates(gamecraft_world::Plates {
                     plates: vec![

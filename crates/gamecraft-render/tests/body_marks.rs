@@ -131,7 +131,15 @@ fn marks_of(
             calibre_mm: MM,
             exit: false,
             along: None,
-            on: gamecraft_engine::anchored(&sim, |_| None, soldier, chest, [0.0, 0.0, 1.0], None),
+            on: gamecraft_engine::anchored(
+                &sim,
+                |_| None,
+                false,
+                soldier,
+                chest,
+                [0.0, 0.0, 1.0],
+                None,
+            ),
         },
         gamecraft_engine::ImpactMark {
             tick: 2,
@@ -141,7 +149,15 @@ fn marks_of(
             calibre_mm: MM,
             exit: false,
             along: None,
-            on: gamecraft_engine::anchored(&sim, |_| None, crate_id, face, [0.0, 0.0, 1.0], None),
+            on: gamecraft_engine::anchored(
+                &sim,
+                |_| None,
+                false,
+                crate_id,
+                face,
+                [0.0, 0.0, 1.0],
+                None,
+            ),
         },
     ]
 }
