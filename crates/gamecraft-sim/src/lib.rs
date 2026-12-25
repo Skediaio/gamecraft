@@ -254,6 +254,8 @@ use gamecraft_world::{
     WalkStyle, World,
 };
 pub use index::SpatialIndex;
+mod origin;
+pub use origin::LayerOrigin;
 use serde::{Deserialize, Serialize};
 
 use crate::bleed::Bleeding;
@@ -410,7 +412,7 @@ pub use physics::{
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use runoff::{
     HASH_MARK_RUNOFF, Ledger, RAIN_VISITS_PER_STEP, RUNOFF_STEP_DT, RUNOFF_STEP_TICKS, Runoff,
-    RunoffError, RunoffOrigin, RunoffRead, RunoffView, RunoffViewCell, Work,
+    RunoffError, RunoffRead, RunoffView, RunoffViewCell, Work,
 };
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{
@@ -2182,7 +2184,7 @@ impl Sim {
             walls_of: None,
             wall_roads: Derived::default(),
             feet_of: None,
-            ruts: Ruts::EMPTY,
+            ruts: Ruts::empty(),
             ruts_view: None,
             runoff: Runoff::empty(),
             compaction: Compaction::new(),
