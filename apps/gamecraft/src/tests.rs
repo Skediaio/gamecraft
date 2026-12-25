@@ -8215,6 +8215,74 @@ fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back(
     assert_eq!(game.menu_state()["scroll"], json!(0));
 }
 
+/// The keys and the pad bring the button they select into view: Spoilbank's job board at 150 %
+/// with the third job on hand, whose button lies below the foot. Down to it and up again; the
+/// wheel then goes on from what is drawn.
+#[test]
+fn the_keys_scroll_the_button_they_select_into_view() {
+    use gamecraft_project::menu::Menu;
+    use std::sync::Arc;
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/spoilbank");
+    let text = std::fs::read_to_string(format!("{root}/menus/jobs.json")).unwrap();
+    let (mut game, _, _, _) = looting_game();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack("t", &[Arc::new(Menu::parse(&text, "jobs.json").unwrap())]);
+    game.host_mut().session_mut().set_menus(catalog);
+    let vars = [("phase", 1), ("job", 3), ("filled_m3", 0)].into_iter();
+    let done = [("job1_done", 1), ("job2_done", 0), ("job3_done", 0)];
+    for (name, value) in vars.chain(done) {
+        execute(&mut game, "var.set", json!({"name": name, "value": value}));
+    }
+    execute(&mut game, "ui.setting", json!({"ui_scale": 1.5}));
+    game.session_mut().ui_open_menu("jobs", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let view = game.host_mut().menu_view().unwrap();
+    assert!(view.element("quit3").is_some() && placed.element("quit3").is_none());
+    let mut seen = Vec::new();
+    // Down to the foot, up to the first row again, and once round to the last.
+    let down = [Input::ArrowDown; 4].into_iter();
+    for key in down.chain([Input::PadDpadUp; 3]).chain([Input::ArrowUp]) {
+        assert!(game.menu_nav_key(key, true));
+        // As it is drawn, before and after the window's next frame.
+        for frame in [false, true] {
+            if frame {
+                let _ = game.menu_frame(1280, 720);
+            }
+            let on = game.session().menu_selected().unwrap().element.clone();
+            let placed = game.menu_placed().unwrap();
+            assert!(placed.row(&on).is_some(), "{on} is not drawn");
+            assert!(
+                on != "take2" || placed.element("intro").is_some(),
+                "the top"
+            );
+            seen.push(on);
+        }
+    }
+    seen.dedup();
+    assert_eq!(
+        seen,
+        [
+            "take2", "quit3", "shop", "back", "shop", "quit3", "take2", "back"
+        ]
+    );
+    // The wheel after the keys: from where the board is drawn, and the selection holds it not.
+    game.menu_nav_key(Input::ArrowUp, true);
+    game.menu_nav_key(Input::ArrowUp, true);
+    let drawn = game.menu_placed().unwrap();
+    assert!(drawn.element("quit3").is_some() && drawn.scroll > 0);
+    let selected = game.session().menu_selected().cloned();
+    assert_eq!(selected.as_ref().unwrap().element, "quit3");
+    game.wheel(true);
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    assert_eq!(placed.scroll, 0);
+    assert!(placed.element("quit3").is_none() && placed.element("intro").is_some());
+    assert_eq!(game.session().menu_selected().cloned(), selected);
+    game.wheel(false);
+    assert!(game.menu_placed().unwrap().element("quit3").is_some());
+}
+
 /// The window finds the ground under a character's foot as the engine's queries do
 /// ([`crate::game::ground_under`], for [`Game::feet_ground`]): the slope's height and normal
 /// under the ankle, the top of a step the foot is below, nothing inside a solid, the ground

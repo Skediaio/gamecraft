@@ -482,7 +482,14 @@ scroll moves them up to the first block from which all the rest fit, so the last
 reached at every text size. A column of more than two pages moves by one block for each step of
 the scroll and each notch of the wheel (2026-12-24; before, the first notch went to its end and
 the blocks between were on no scroll); the bindings list and the columns share the one counter, and
-`Placed::scroll_max` says how far it goes (the window's wheel stops there). The first block
+`Placed::scroll_max` says how far it goes (the window's wheel stops there). **The row the keys or
+the pad select is always drawn** (2026-12-25; before, `nav` could select a button below the foot):
+the layout scrolls from the menu's scroll to the nearest one that shows it, in the window and in
+`view.render`, and leaves a column that is drawn whole alone. On the first row of a column its top
+is shown and on the last its end, as far as the row stays drawn, for the texts there hold nothing
+to go to. The window keeps that scroll, so the next key and the wheel go on from what is seen. A
+scroll by hand (the wheel, `scroll`) lets go of the selection until the keys move it again; without
+a window the `scroll` of `ui.state` is the one last asked for. The first block
 that does not fit has its items drawn one by one as far as the foot (a text item cut there as
 above), so a column is never left empty and what is below is seen. What a block too tall for
 the column even alone leaves below the foot, no scroll reaches: the picture's `problems` say

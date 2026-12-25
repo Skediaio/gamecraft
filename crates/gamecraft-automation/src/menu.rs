@@ -333,6 +333,7 @@ impl Preview {
     pub fn apply(&self, values: &mut gamecraft_project::menu::Values) {
         if self.selected.is_some() {
             values.selected = self.selected.clone();
+            values.follow = true;
         }
         if self.hover.is_some() {
             values.hover = self.hover.clone();
@@ -422,6 +423,7 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
                         .menu_view()
                         .and_then(|v| Nav::Down.step(&v.targets(), None));
                     host.session_mut().menu_select(first);
+                    host.session_mut().menu_follow();
                 }
             }
         }
@@ -903,6 +905,7 @@ fn nav(host: &mut Host, dir: Nav) -> Result<Vec<Value>, String> {
         host.session_mut().menu_cue("hover");
     }
     host.session_mut().menu_select(to);
+    host.session_mut().menu_follow();
     Ok(Vec::new())
 }
 

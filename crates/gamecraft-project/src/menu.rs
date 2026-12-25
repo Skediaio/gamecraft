@@ -1526,6 +1526,7 @@ impl Menu {
             mixer: values.mixer.clone(),
             focus: values.focus.clone(),
             selected: values.selected.clone(),
+            follow: values.follow,
             hover: values.hover.clone(),
             busy: values.busy.clone(),
             confirm,
@@ -3990,6 +3991,9 @@ pub struct Values {
     /// The row the keys or the pad have selected (2026-12-22): drawn with a ring, what Enter
     /// or the pad's south button presses.
     pub selected: Option<Target>,
+    /// The keys or the pad moved the selection last, not the scroll: the menu is laid out
+    /// scrolled as far as shows the selected row.
+    pub follow: bool,
     /// The row under the pointer, as the window last said (`ui.act` with `hover`).
     pub hover: Option<Target>,
     /// What is wrong with a menu file read again while the game runs
@@ -4456,6 +4460,10 @@ pub struct MenuView {
     pub focus: Option<String>,
     /// The row the keys or the pad have selected, drawn with a ring (2026-12-22).
     pub selected: Option<Target>,
+    /// Whether the layout scrolls to the selected row ([`Values::follow`]): from `scroll`, as
+    /// far as shows it.
+    #[serde(skip)]
+    pub follow: bool,
     /// The row under the pointer, as the window last said.
     pub hover: Option<Target>,
     /// The row whose operation waits to run, drawn busy; every press waits meanwhile.
@@ -4708,6 +4716,7 @@ impl MenuView {
             scroll: 0,
             focus: None,
             selected,
+            follow: false,
             busy: None,
             confirm: None,
             result: None,
