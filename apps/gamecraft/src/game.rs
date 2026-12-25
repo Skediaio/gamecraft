@@ -1358,7 +1358,7 @@ impl Game {
             return files;
         };
         if let Some((number, wanted)) = late.ask(self.host.session().current_world()) {
-            crate::web::fetch_late(number, wanted, self.arrived.clone());
+            crate::web::fetch_late(number, wanted, late.counter(), self.arrived.clone());
         }
         for (number, fetched) in self.arrived.take() {
             late.arrive(number, fetched);
@@ -4267,14 +4267,17 @@ impl Game {
 
     /// The world's files for the view given so far and still being read, counted in the
     /// reader's jobs: the loading screen's `files` stage ([`crate::loading`]). The browser
-    /// is handed its files and reads none: `(0, 0)`.
+    /// is handed the files its world names; these are those it came to name since
+    /// ([`crate::late`]).
     pub fn assets_progress(&self) -> (u64, u64) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.reader.progress()
         }
         #[cfg(target_arch = "wasm32")]
-        (0, 0)
+        self.late
+            .as_ref()
+            .map_or((0, 0), crate::late::LateFiles::progress)
     }
 
     /// Where a join of a session stands, for the loading screen ([`crate::loading`]).

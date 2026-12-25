@@ -39,9 +39,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use winit::event_loop::ControlFlow;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 #[cfg(not(target_arch = "wasm32"))]
 use winit::window::Fullscreen;
@@ -971,6 +969,29 @@ impl App {
         }
     }
 
+    /// Goes on with a loading while the browser gives no frame, and says whether there is more to
+    /// do so. After the first frame it gives none for seconds: its graphics process compiles
+    /// the pipelines. The page has no threads to make the plants meanwhile.
+    #[cfg(target_arch = "wasm32")]
+    fn load_between_frames(&mut self) -> bool {
+        let (Some(game), Some(gpu)) = (&mut self.game, self.screen.gpu()) else {
+            return false;
+        };
+        if !gpu.view.has_loading_work() {
+            return false;
+        }
+        if game.start_progress().is_some() {
+            // No time passes: a slice of the start's commands runs.
+            game.frame(0.0);
+        }
+        gpu.view.provide_assets(game.poll_assets());
+        gpu.view.provide_models_ahead(game.take_models_ahead());
+        let _ = gpu
+            .view
+            .load_step(game, game.joining(), game.assets_progress());
+        gpu.view.has_loading_work()
+    }
+
     /// The control lines that arrived since the loop last ran (`--stdin`, `--control`), each
     /// through the session between two frames: a tick boundary, so the journal and the hash
     /// stay as they are. A line that runs `view.screenshot` gets the window's frame, drawn
@@ -1096,7 +1117,7 @@ impl ApplicationHandler for App {
                 let started = async {
                     crate::web::wait_for_webgpu().await?;
                     let (mut world, game_name) = crate::web::load_world().await?;
-                    let named = crate::web::begin_files(&world);
+                    let named = crate::web::begin_files(&world, game_name.as_deref());
                     // The bundled game's catalogs before the files its world names: a round,
                     // a kind of road marking and an effect are named by id.
                     let catalogs = crate::web::load_bundle_catalogs().await;
@@ -1172,6 +1193,7 @@ impl ApplicationHandler for App {
                         game.set_bundle_interface(hud, menus);
                     }
                     crate::files_bar::over();
+                    gpu.view.loading_goes_on_from(crate::files_bar::SHARE);
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.
@@ -1519,6 +1541,12 @@ impl ApplicationHandler for App {
             }
             event_loop.set_control_flow(ControlFlow::Wait);
         }
+        #[cfg(target_arch = "wasm32")]
+        event_loop.set_control_flow(if self.load_between_frames() {
+            ControlFlow::Poll
+        } else {
+            ControlFlow::Wait
+        });
         if let Some(window) = &self.window {
             window.request_redraw();
         }

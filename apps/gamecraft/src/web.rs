@@ -534,10 +534,24 @@ pub async fn wait_for_webgpu() -> Result<(), String> {
     Ok(())
 }
 
+/// How long a server may take to begin its answer: after it a file counts as one that cannot be
+/// had, so that a silent server never holds the page for ever.
+const ANSWER_MS: i32 = 30_000;
+
+/// Fetches `url`: the response once the server answers, or an error after [`ANSWER_MS`].
+fn answered(window: &web_sys::Window, url: &str) -> js_sys::Promise {
+    let silent = js_sys::Promise::new(&mut |_, reject| {
+        let why = JsValue::from_str("the server did not answer within 30 seconds");
+        let _ =
+            window.set_timeout_with_callback_and_timeout_and_arguments_1(&reject, ANSWER_MS, &why);
+    });
+    js_sys::Promise::race(&js_sys::Array::of2(&window.fetch_with_str(url), &silent))
+}
+
 /// Fetches `url` as text.
 pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
     let window = web_sys::window().ok_or("the page has no window")?;
-    let response = JsFuture::from(window.fetch_with_str(url))
+    let response = JsFuture::from(answered(&window, url))
         .await
         .map_err(|e| format!("the world {url} could not be fetched: {}", describe(&e)))?;
     let response: web_sys::Response = response
@@ -570,7 +584,8 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
 /// Shows the bar of the files the page fetches before its window opens, in the page's card:
 /// those `world` and the bundled game's marker name. Gives how many `world` names, for
 /// [`expect_named`].
-pub fn begin_files(world: &World) -> usize {
+/// `name` is the game's, as its loading screen says it; the world's without one.
+pub fn begin_files(world: &World, name: Option<&str>) -> usize {
     let named = named_by(world);
     let (hud, menus) = BUNDLE_INTERFACE.with_borrow(|(hud, menus)| {
         (
@@ -584,9 +599,11 @@ pub fn begin_files(world: &World) -> usize {
     let languages = bundle_languages().len();
     let beside = hud + menus + fonts + measured + catalogs + languages;
     let words = files_bar::words(&player_languages());
+    let name = name.unwrap_or(&world.name).to_owned();
     files_bar::begin(named + beside, move |bar| {
         let text = format!("{words} {} / {}", bar.done, bar.total);
-        call("gcFiles", &[&text, &bar.fraction.to_string()]);
+        let fraction = bar.fraction * files_bar::SHARE;
+        call("gcFiles", &[&name, &text, &fraction.to_string()]);
     });
     named
 }
@@ -620,7 +637,7 @@ fn named_by(world: &World) -> usize {
 /// Fetches `url` as bytes, for [`fetch_bytes`].
 async fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("the page has no window")?;
-    let response = JsFuture::from(window.fetch_with_str(url))
+    let response = JsFuture::from(answered(&window, url))
         .await
         .map_err(|e| format!("{url} could not be fetched: {}", describe(&e)))?;
     let response: web_sys::Response = response
@@ -738,13 +755,20 @@ pub async fn load_images(images: impl IntoIterator<Item = String>) -> Vec<(Strin
 pub type Arrived = std::rc::Rc<std::cell::RefCell<Vec<(u64, crate::late::Fetched)>>>;
 
 /// Fetches what ask `number` of a running page wants, while its frames go on; what came is put
-/// in `arrived`.
-pub fn fetch_late(number: u64, wanted: crate::late::Wanted, arrived: Arrived) {
+/// in `arrived`, each file counted in `came`.
+pub fn fetch_late(
+    number: u64,
+    wanted: crate::late::Wanted,
+    came: std::rc::Rc<std::cell::Cell<u64>>,
+    arrived: Arrived,
+) {
     wasm_bindgen_futures::spawn_local(async move {
         let base = assets_base().unwrap_or_default();
-        let base = base.as_str();
+        let (base, came) = (base.as_str(), &came);
         let fetched = crate::late::fetch(wanted, |path: String| async move {
-            fetch_bytes(&format!("{base}{path}")).await
+            let file = fetch(&format!("{base}{path}")).await;
+            came.set(came.get().saturating_add(1));
+            file
         })
         .await;
         arrived.borrow_mut().push((number, fetched));
@@ -1024,14 +1048,12 @@ async fn bundled_world() -> Result<Option<Bundled>, String> {
     let base = crate::bundled::page_folder();
     let url = format!("{base}{marker}");
     let window = web_sys::window().ok_or("the page has no window")?;
-    let response = JsFuture::from(window.fetch_with_str(&url))
-        .await
-        .map_err(|e| {
-            format!(
-                "the game bundle {url} could not be fetched: {}",
-                describe(&e)
-            )
-        })?;
+    let response = JsFuture::from(answered(&window, &url)).await.map_err(|e| {
+        format!(
+            "the game bundle {url} could not be fetched: {}",
+            describe(&e)
+        )
+    })?;
     let response: web_sys::Response = response
         .dyn_into()
         .map_err(|_| format!("fetching {url} gave no response"))?;

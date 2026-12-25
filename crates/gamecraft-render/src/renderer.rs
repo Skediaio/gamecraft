@@ -5060,6 +5060,25 @@ impl WorldRenderer {
         }
     }
 
+    /// Whether cells are streamed: [`Self::streaming`] says how, and costs a look at each.
+    pub fn is_streaming(&self) -> bool {
+        self.streaming.is_some()
+    }
+
+    /// The view stands at `eye` and the cells within `near_m` of it that are not resident come
+    /// in at the next sync, whatever a live frame's budget; the others as frames bring them
+    /// ([`Streamer::update_near`]). Says whether any came in.
+    pub fn bring_near(&mut self, eye: [f64; 3], near_m: f64) -> bool {
+        let brought = self
+            .streaming
+            .as_mut()
+            .is_some_and(|streamer| streamer.update_near(eye, near_m));
+        if brought {
+            self.stream_budgeted = false;
+        }
+        brought
+    }
+
     /// What the streamer keeps and waits for, and what the last build kept of the world and
     /// left out for its sake ([`gamecraft_project::streaming::StreamingReport`]); `None`
     /// while streaming is off.

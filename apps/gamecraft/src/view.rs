@@ -131,6 +131,8 @@ pub struct GameView {
     /// The loading going on ([`crate::loading`]): while it is, the frame does not bring the
     /// scene level with the world.
     pub(crate) loader: Option<crate::loading::Loader>,
+    /// Where the first loading's bar begins ([`Self::loading_goes_on_from`]).
+    pub(crate) bar_so_far: Option<f64>,
     /// The last loading, as it ended: what `view.loading` says after it.
     pub(crate) last_loading: Option<crate::loading::Loader>,
     /// The loads the game's menus had begun when a frame last looked ([`Game::menu_loads`]).
@@ -187,6 +189,7 @@ impl GameView {
             #[cfg(target_arch = "wasm32")]
             stream_told: None,
             loader: None,
+            bar_so_far: None,
             last_loading: None,
             menu_loads: 0,
             given_up: None,

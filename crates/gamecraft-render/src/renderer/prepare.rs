@@ -17,8 +17,8 @@
 //! A window calls [`WorldRenderer::begin_preparation`] when the next sync would build the
 //! scene whole, then [`WorldRenderer::prepare_some`] between its frames for as long as its
 //! budget lasts, and draws a loading screen meanwhile; the renderer has no clock of its own
-//! here, the caller's `keep_going` says when to stop. While cells are streamed nothing is
-//! prepared: a live frame brings cells in by its own budgets.
+//! here, the caller's `keep_going` says when to stop. While cells are streamed it is the plants
+//! of the resident cells that are made.
 
 use super::WorldRenderer;
 use super::plant_files::{self, Want};
@@ -26,7 +26,7 @@ use crate::plants;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::plants::{Generators, Next};
 use crate::stream_scene::PlantRecipe;
-use gamecraft_world::World;
+use gamecraft_world::{Entity, World};
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(target_arch = "wasm32"))]
@@ -128,14 +128,15 @@ impl Preparation {
 impl WorldRenderer {
     /// Begins to prepare a whole build of `world` (any preparation before is dropped): lists
     /// the plants a level of which the build would make because the caches do not hold it.
-    /// Nothing is made yet ([`Self::prepare_some`] makes them). While cells are streamed, or
-    /// when the caches hold every plant, it is ready at once.
+    /// Nothing is made yet ([`Self::prepare_some`] makes them). While cells are streamed the
+    /// build is the resident cells'. When the caches hold every plant, it is ready at once.
     pub fn begin_preparation(&mut self, world: &World) -> Preparing {
         self.preparation = None;
-        if self.streaming.is_some() {
-            return Preparing::ready();
-        }
-        let wanted = plant_files::wanted(world, true, &self.coarsest, &self.plant_meshes);
+        let streamer = self.streaming.as_ref();
+        let built = |e: &Entity| {
+            streamer.is_none_or(|streamer| streamer.contains(e.position[0], e.position[2]))
+        };
+        let wanted = plant_files::wanted(world, built, true, &self.coarsest, &self.plant_meshes);
         if wanted.is_empty() {
             return Preparing::ready();
         }

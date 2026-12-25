@@ -38,7 +38,7 @@ use crate::plants::{
 };
 use crate::stream_scene::{PlantMeshes, PlantRecipe};
 use gamecraft_math::StateHasher;
-use gamecraft_world::World;
+use gamecraft_world::{Entity, World};
 use std::collections::BTreeMap;
 
 /// The first bytes of a file of a kept plant.
@@ -255,16 +255,18 @@ pub(super) fn recipe_of(asked: &Wanted) -> PlantRecipe {
 
 /// The levels a build of `world` will ask for and no cache holds, by recipe: the farthest one
 /// of every plant the library knows, and with `middle` (a build of the whole world, which
-/// draws every plant that stands) the middle one of those that stand.
+/// draws every plant that stands) the middle one of those that stand. Of the entities `built`
+/// says the build is for.
 pub(super) fn wanted(
     world: &World,
+    built: impl Fn(&Entity) -> bool,
     middle: bool,
     coarsest: &Coarsest,
     meshes: &PlantMeshes,
 ) -> BTreeMap<PlantRecipe, Want> {
     let mut wanted: BTreeMap<PlantRecipe, Want> = BTreeMap::new();
     for e in world.entities() {
-        let Some(p) = e.plant() else {
+        let Some(p) = e.plant().filter(|_| built(e)) else {
             continue;
         };
         let want = wanted.entry(PlantRecipe::of(p)).or_default();
@@ -327,7 +329,7 @@ impl PlantFiles {
         meshes: &mut PlantMeshes,
         mut folder: Option<&mut (dyn FarLevelFiles + 'static)>,
     ) {
-        let mut wanted = wanted(world, middle, coarsest, meshes);
+        let mut wanted = wanted(world, |_| true, middle, coarsest, meshes);
         // From the host's files.
         if let Some(files) = folder.as_deref_mut() {
             for (recipe, want) in &mut wanted {
