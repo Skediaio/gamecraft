@@ -111,6 +111,10 @@ pub struct Totals {
     /// Plants generated since the renderer was made
     /// ([`gamecraft_render::WorldRenderer::plants_generated`]).
     pub plants_generated: u64,
+    /// Quads of the map screen worked out ([`gamecraft_render::MapCounts::quads_built`]).
+    pub map_quads_built: u64,
+    /// Bytes of maps' sheets uploaded ([`gamecraft_render::MapCounts::sheet_bytes`]).
+    pub sheet_bytes: u64,
 }
 
 impl Totals {
@@ -123,6 +127,8 @@ impl Totals {
             "triangles_uploaded": self.triangles_uploaded,
             "instance_lists": self.instance_lists,
             "plants_generated": self.plants_generated,
+            "map_quads_built": self.map_quads_built,
+            "sheet_bytes": self.sheet_bytes,
         })
     }
 }
@@ -139,6 +145,8 @@ pub struct Drawn {
     pub shadow_draws: u64,
     /// Calls issued in every pass.
     pub calls: u64,
+    /// Quads of the map screen in the frame; 0 while it is closed.
+    pub map_quads: u64,
 }
 
 /// What one frame did: the simulation's ticks, what was built and uploaded in it, and what
@@ -158,6 +166,12 @@ pub struct Work {
     pub triangles: u64,
     pub shadow_draws: u64,
     pub calls: u64,
+    /// Quads of the map screen worked out in the frame: none while the map stands still.
+    pub map_quads_built: u64,
+    /// Quads of the map screen in the frame.
+    pub map_quads: u64,
+    /// Bytes of the map's sheet uploaded in the frame.
+    pub sheet_bytes: u64,
 }
 
 impl Work {
@@ -177,6 +191,9 @@ impl Work {
             triangles: drawn.triangles,
             shadow_draws: drawn.shadow_draws,
             calls: drawn.calls,
+            map_quads_built: grew(after.map_quads_built, before.map_quads_built),
+            map_quads: drawn.map_quads,
+            sheet_bytes: grew(after.sheet_bytes, before.sheet_bytes),
         }
     }
 
@@ -194,6 +211,9 @@ impl Work {
             triangles,
             shadow_draws,
             calls,
+            map_quads_built,
+            map_quads,
+            sheet_bytes,
         } = self;
         json!({
             "ticks": ticks,
@@ -207,6 +227,9 @@ impl Work {
             "triangles": triangles,
             "shadow_draws": shadow_draws,
             "calls": calls,
+            "map_quads_built": map_quads_built,
+            "map_quads": map_quads,
+            "sheet_bytes": sheet_bytes,
         })
     }
 
@@ -225,6 +248,9 @@ impl Work {
             triangles: sum(self.triangles, other.triangles),
             shadow_draws: sum(self.shadow_draws, other.shadow_draws),
             calls: sum(self.calls, other.calls),
+            map_quads_built: sum(self.map_quads_built, other.map_quads_built),
+            map_quads: sum(self.map_quads, other.map_quads),
+            sheet_bytes: sum(self.sheet_bytes, other.sheet_bytes),
         }
     }
 
@@ -242,6 +268,9 @@ impl Work {
             triangles: self.triangles.max(other.triangles),
             shadow_draws: self.shadow_draws.max(other.shadow_draws),
             calls: self.calls.max(other.calls),
+            map_quads_built: self.map_quads_built.max(other.map_quads_built),
+            map_quads: self.map_quads.max(other.map_quads),
+            sheet_bytes: self.sheet_bytes.max(other.sheet_bytes),
         }
     }
 
@@ -261,6 +290,9 @@ impl Work {
             "triangles": each(self.triangles),
             "shadow_draws": each(self.shadow_draws),
             "calls": each(self.calls),
+            "map_quads_built": each(self.map_quads_built),
+            "map_quads": each(self.map_quads),
+            "sheet_bytes": each(self.sheet_bytes),
         })
     }
 }
@@ -490,6 +522,8 @@ mod tests {
             triangles_uploaded: 100 * n,
             instance_lists: 3 * n,
             plants_generated: 5 * n,
+            map_quads_built: 7 * n,
+            sheet_bytes: 1000 * n,
         }
     }
 
@@ -505,6 +539,7 @@ mod tests {
                 triangles: 900,
                 shadow_draws: 7,
                 calls: 12,
+                map_quads: 40,
             },
         );
         assert_eq!(
@@ -521,6 +556,9 @@ mod tests {
                 triangles: 900,
                 shadow_draws: 7,
                 calls: 12,
+                map_quads_built: 21,
+                map_quads: 40,
+                sheet_bytes: 3000,
             }
         );
         // Counters that went down (a renderer made anew) grow by nothing.
@@ -641,6 +679,7 @@ mod tests {
                 triangles: 900,
                 shadow_draws: 7,
                 calls: 12,
+                ..Drawn::default()
             },
         );
         assert_eq!(

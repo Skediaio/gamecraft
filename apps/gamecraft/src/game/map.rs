@@ -151,10 +151,10 @@ impl Game {
         self.map_open().then_some(&self.map.notes)
     }
 
-    /// The first sheet of the project's packs, by name (`docs/design/map.md`).
-    fn first_sheet(&self) -> Option<Arc<MapSheet>> {
-        let sheet = self.host.maps().values().next()?;
-        Some(Arc::new(sheet.clone()))
+    /// The sheet the `map` key opens: the first of the project's packs, by name
+    /// (`docs/design/map.md`). The view has it read while the world loads.
+    pub fn sheet_to_open(&self) -> Option<&MapSheet> {
+        self.host.maps().values().next()
     }
 
     /// The key of the notes of `sheet`: the project's folder, or the world file's, and the
@@ -278,7 +278,7 @@ impl Game {
             self.map_close();
             return;
         }
-        let Some(sheet) = self.first_sheet() else {
+        let Some(sheet) = self.sheet_to_open().cloned().map(Arc::new) else {
             self.told.push(
                 "No map to open: no pack of this project declares a sheet (a `maps` list in \
                  its pack.json, `docs/design/map.md`)."

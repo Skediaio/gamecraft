@@ -256,7 +256,8 @@ impl GameView {
     /// What the last frames cost, stage by stage, and the work they did: `view.stats` as the
     /// window answers it ([`FrameProfile::summary`]), with the size the frames are drawn at,
     /// the renderer's counters since it was made (`scene`), its passes of the last frame
-    /// (`passes`: draws and calls by pass group) and, when the device was made with timestamp
+    /// (`passes`: draws and calls by pass group), how many images of the map's sheet are on the
+    /// GPU and on their way there (`sheet_images`) and, when the device was made with timestamp
     /// queries, the GPU's own time by pass (`gpu_ms`; empty otherwise).
     pub fn stats(&self) -> serde_json::Value {
         use serde_json::Value;
@@ -267,6 +268,11 @@ impl GameView {
         let (width, height) = self.renderer.size();
         fields.insert("size".into(), serde_json::json!([width, height]));
         fields.insert("scene".into(), self.totals().to_json());
+        let (there, coming) = self.renderer.map_images();
+        fields.insert(
+            "sheet_images".into(),
+            serde_json::json!({"there": there, "coming": coming}),
+        );
         let passes: Vec<Value> = self
             .renderer
             .frame_pass_calls()
@@ -348,6 +354,7 @@ impl GameView {
                     .map(|(_, calls)| calls)
                     .sum::<u32>(),
             ),
+            map_quads: self.renderer.map_counts().quads_drawn,
         }
     }
 
@@ -362,6 +369,7 @@ impl GameView {
 
     /// The renderer's counters since it was made.
     fn totals(&self) -> Totals {
+        let map = self.renderer.map_counts();
         Totals {
             rebuilds: self.renderer.rebuild_count(),
             ground_rebuilds: self.renderer.ground_rebuild_count(),
@@ -369,6 +377,8 @@ impl GameView {
             triangles_uploaded: self.renderer.scene_triangles_uploaded(),
             instance_lists: self.renderer.instance_lists(),
             plants_generated: self.renderer.plants_generated(),
+            map_quads_built: map.quads_built,
+            sheet_bytes: map.sheet_bytes,
         }
     }
 
@@ -630,6 +640,7 @@ impl GameView {
         *self.profile.stages() = Stages::default();
         let world = game.display_world();
         self.take_far_cache(game);
+        self.renderer.expect_map(game.sheet_to_open());
         self.profile.stages().world = ms_since(frame_clock);
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());

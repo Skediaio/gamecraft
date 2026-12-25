@@ -113,6 +113,7 @@ mod light;
 pub mod loading;
 pub mod locomotion;
 pub mod map;
+mod map_images;
 pub mod marks;
 pub mod menu;
 pub mod mesh;
@@ -178,8 +179,8 @@ pub use hold::Down;
 pub use image::encode_png;
 pub use light::wind_towards;
 pub use map::{
-    COMPASS_SCALE, CompassOnSheet, MapFrame, MapView, Protractor, Screen, Tool, ZOOM_MAX,
-    ZOOM_STEP, fit_sheet_zoom, fit_zoom, max_zoom, panned, quads as map_quads, resolve,
+    COMPASS_SCALE, CompassOnSheet, MapCounts, MapFrame, MapView, Protractor, Screen, Tool,
+    ZOOM_MAX, ZOOM_STEP, fit_sheet_zoom, fit_zoom, max_zoom, panned, quads as map_quads, resolve,
     sheet_scale, zoomed,
 };
 pub use obstruct::{Ahead, Obstruct, Obstruction, lift, solid_cast, target};

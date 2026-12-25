@@ -454,6 +454,9 @@ impl GameView {
         let renderer = self.renderer_mut();
         game.apply_ui(renderer);
         game.apply_fonts(renderer);
+        // The map's sheet comes along with the frames of the loading screen, which does not
+        // wait for it: no stage of its own.
+        renderer.expect_map(game.sheet_to_open());
         renderer.set_loading(frame);
         let drawn = renderer.draw_loading(target, encoder);
         renderer.set_loading(None);
