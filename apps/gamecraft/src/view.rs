@@ -275,7 +275,8 @@ impl GameView {
     /// What the last frames cost, stage by stage, and the work they did: `view.stats` as the
     /// window answers it ([`FrameProfile::summary`]), with the size the frames are drawn at,
     /// the renderer's counters since it was made (`scene`), its passes of the last frame
-    /// (`passes`: draws and calls by pass group) and, when the device was made with timestamp
+    /// (`passes`: draws and calls by pass group), how many images of the map's sheet are on the
+    /// GPU and on their way there (`sheet_images`) and, when the device was made with timestamp
     /// queries, the GPU's own time by pass (`gpu_ms`; empty otherwise).
     pub fn stats(&self) -> serde_json::Value {
         use serde_json::Value;
@@ -286,6 +287,10 @@ impl GameView {
         let (width, height) = self.renderer.size();
         fields.insert("size".into(), serde_json::json!([width, height]));
         fields.insert("scene".into(), self.totals().to_json());
+        fields.insert(
+            "sheet_images".into(),
+            crate::profile::sheet_images(&self.renderer),
+        );
         fields.insert("passes".into(), crate::profile::passes(&self.renderer));
         let gpu: Vec<Value> = self
             .renderer
@@ -349,6 +354,7 @@ impl GameView {
             triangles: frame.triangles,
             shadow_draws: crate::profile::pass_draws(&self.renderer, SHADOW_PASS),
             calls: crate::profile::calls(&self.renderer),
+            map_quads: self.renderer.map_counts().quads_drawn,
         }
     }
 
@@ -622,6 +628,7 @@ impl GameView {
         *self.profile.stages() = Stages::default();
         let world = game.display_world();
         self.take_far_cache(game);
+        self.renderer.expect_map(game.sheet_to_open());
         self.profile.stages().world = ms_since(frame_clock);
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());

@@ -732,7 +732,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              {ticks, rebuilds (scene builds), ground_rebuilds, chunks (terrain chunks \
              uploaded), triangles_uploaded, instance_lists (an item's instances given whole: \
              bounds made again and shadow caches dropped), instances, triangles (every pass), \
-             shadow_draws, calls}. `size` is the frame's `[width, height]`, `scene` the \
+             shadow_draws, calls, map_quads_built (quads of the map screen worked out: none \
+             while it stands still), map_quads (those in the frame), sheet_bytes (of the map's \
+             sheet uploaded)}. `sheet_images` is how many images of the map's sheet are drawn \
+             (`there`) and are still being read or uploaded (`coming`: the map shows paper of \
+             one colour in their place). `size` is the frame's `[width, height]`, `scene` the \
              renderer's counters since it was made, `passes` the last frame's draw calls by \
              pass group with their draws, and `gpu_ms` the GPU's own time by pass when the \
              device can time it (empty otherwise). With `reset` true the window forgets its \
@@ -747,7 +751,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              last, `stages_ms` has `sync`, `build`, `plants` and `pose` as in a window and \
              `draw`, which only a picture has: its commands recorded, the GPU's work on them \
              and the read of its pixels, which a picture waits for; `work`, `work_max`, \
-             `size` (the last picture's), `scene` and `passes` are the window's. What a \
+             `size` (the last picture's), `scene`, `sheet_images` and `passes` are the \
+             window's. What a \
              picture does not have is left out, never 0, and `left_out` names it: `fps` (no \
              display paces pictures), the stages `tick`, `world`, `frame`, `encode`, `wait` \
              and `present`, the `ticks` of the work, and `gpu_ms`. Before the first picture, \
@@ -764,10 +769,12 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 .default(json!(false)),
             ],
             "{frames, since_reset, fps, frame_ms: {last, avg, max}, stages_ms: {tick, world, sync, \
-             build, frame, pose, encode, wait, present}, work, work_max, size, scene, passes: \
+             build, frame, pose, encode, wait, present}, work, work_max, size, scene, \
+             sheet_images: {there, coming}, passes: \
              [{pass, calls, draws}], gpu_ms: [{pass, ms}]}; without a window {frames, \
              since_reset, frame_ms, stages_ms: {sync, build, plants, pose, draw}, work, \
-             work_max, size, scene, passes, frames_are: \"pictures\", left_out: [names]}",
+             work_max, size, scene, sheet_images, passes, frames_are: \"pictures\", \
+             left_out: [names]}",
             json!({}),
         ),
         host_spec(

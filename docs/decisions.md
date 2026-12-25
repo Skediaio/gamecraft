@@ -8,6 +8,29 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A map opens without its sheet, and keeps its features' quads for a zoom
+
+A sheet of 8192 × 8192 pixels was read, halved into its mips and uploaded in the frame that
+opened the map, which held the window for a second. Its features were made into quads again at
+every frame, all of them, wherever the view was. What it does now is in `design/map.md`,
+*What a frame costs*; the choices:
+
+- **The loading screen does not wait for the sheet.** A player may not open the map for
+  minutes, and a map without its sheet is already of use: paper, features, grid and notes. So
+  the sheet has no stage and no share of the loading's fraction; its state is in `view.stats`.
+- **A thread for an image, joined by nobody.** It is told to stop when the image is let go and
+  ends at its next step. Joining it could hold a frame for the read of a whole JPEG, which is
+  what this is to prevent. It holds nothing but the image, and what it makes is the same
+  whoever makes it, so no result depends on its timing.
+- **A picture waits.** `view.render` shows the sheet or a problem, never the state of a read.
+- **Kept per feature, on the paper, not on the picture.** The quads are worked out with the
+  sheet's corner at the origin and moved to where the view has it, so a pan costs only what
+  comes into view, and a map panned to a place is, byte for byte, the map opened there.
+- **Rejected: a texture of the drawn features.** It would soften the strokes between zooms,
+  which *Strokes are sharp at every zoom* rules out, or be drawn again at each pan.
+- **The pixels of a sheet are not kept in memory** after the upload. Nothing reads them again,
+  and they were 256 MiB for such a sheet.
+
 ### 2026-12-25: A tracer is a burning point with a short tail, and its ammunition says how it looks
 
 A streak was 0.04 s of flight, even from end to end: 31 to 34 m in the first ticks, a core of 3

@@ -168,6 +168,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "lod", 878),
     gpu("gamecraft-render", "lod_twins", 75),
     gpu("gamecraft-render", "map", 180),
+    // Some 130 frames of 640x360 of an empty scene with a map over it, and thirteen pictures
+    // (2026-12-25, an estimate).
+    gpu("gamecraft-render", "map_open", 150),
     gpu("gamecraft-render", "map_tiles", 80),
     gpu("gamecraft-render", "map_vector", 80),
     gpu("gamecraft-render", "markings", 105),
@@ -290,6 +293,8 @@ const GPU: &[Gpu] = &[
     // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
     // no picture (2026-12-22, an estimate).
     gpu("gamecraft", "loading_window", 90),
+    // The demo pack's world loaded and two small frames of it (2026-12-25, an estimate).
+    gpu("gamecraft", "map_window", 60),
     // The start of a game a slice at a time, two pictures of 640x360 of its loading screen
     // (2026-12-24, an estimate).
     gpu("gamecraft", "start_window", 120),

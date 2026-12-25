@@ -747,6 +747,7 @@ impl GpuPictures {
                     triangles: picture.stats.triangles,
                     shadow_draws: frame_profile::pass_draws(&gpu.renderer, SHADOW_PASS),
                     calls: frame_profile::calls(&gpu.renderer),
+                    map_quads: gpu.renderer.map_counts().quads_drawn,
                 },
             );
             gpu.size = (picture.width, picture.height);
@@ -1020,6 +1021,10 @@ impl Pictures for GpuPictures {
         if let Some(fields) = out.as_object_mut() {
             fields.insert("size".into(), json!([gpu.size.0, gpu.size.1]));
             fields.insert("scene".into(), Totals::of(&gpu.renderer).to_json());
+            fields.insert(
+                "sheet_images".into(),
+                frame_profile::sheet_images(&gpu.renderer),
+            );
             fields.insert("passes".into(), frame_profile::passes(&gpu.renderer));
         }
         if reset {

@@ -710,6 +710,11 @@ the project's `ENGINE-WISHLIST.md`):
   pack is the developer's call.
 - Pack bitmap fonts can record `OFL-1.1` for held views and map sheets, with copyright notices
   in `asset.credits`: done 2026-12-03.
+- **A large map sheet opens without a frozen frame**: done 2026-12-25. The sheet is read and
+  halved by a thread (on a page, a slice a frame) from the loading screen on and uploaded at
+  most 8 MiB a frame, the features' quads are kept for a zoom, and what is out of view is not
+  drawn (`design/map.md`, *What a frame costs*). Open: a sheet in several resolutions read by
+  view, and a JPEG sheet on a page, which is still one long frame.
 - ~~**Distance LOD and culling for models**~~: done 2026-11-25. A glTF model's levels
   (`_LOD<n>` names, `MSFT_lod`) are drawn by distance and the model is culled beyond a draw
   distance, both from the file (`asset.extras.gamecraft`, `MSFT_screencoverage`), the

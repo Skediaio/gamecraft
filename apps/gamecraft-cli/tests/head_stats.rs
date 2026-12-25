@@ -92,6 +92,14 @@ fn a_host_without_a_window_measures_the_pictures_it_draws() {
         passes.iter().any(|p| p["draws"].as_u64().unwrap() > 0),
         "{stats}"
     );
+    // No map over these pictures: its counters are there and say so.
+    assert_eq!(stats["work_max"]["map_quads"], 0, "{stats}");
+    assert_eq!(stats["work_max"]["sheet_bytes"], 0, "{stats}");
+    assert_eq!(
+        stats["sheet_images"],
+        json!({"there": 0, "coming": 0}),
+        "{stats}"
+    );
     // The first picture built the scene, the second drew the scene that stood.
     assert_eq!(stats["work_max"]["rebuilds"], 1, "{stats}");
     assert_eq!(stats["work"]["rebuilds"], 0.5, "{stats}");
