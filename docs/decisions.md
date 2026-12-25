@@ -127,7 +127,13 @@ large on the CPU side of an idle frame was not the picture:
   (a walk over the entities for each, with the index of what refers to what). (4) The
   quarter of the tick under the physics library's islands is, by the library's source,
   its own checks of a build with debug assertions, which a release build has not: a test
-  build's time, not a player's (read, not yet measured in a release build). No hash moved: the pins natively and as wasm, and the replays.
+  build's time, not a player's (read, not yet measured in a release build). (5) The
+  `solids` an answer tells of a way were asked as the level of a sound of 0 dB, which is
+  heard nowhere, so they said 0 behind any wall. They are now the count of the way
+  itself, heard or not, from the ways that are kept: one wall 1, two walls 2, for
+  vehicles, tools and actuators; what is heard is as it was, and the town's frame
+  measures the 8 lines it did. A machine too far to be heard now has its line measured,
+  where it had none. No hash moved: the pins natively and as wasm, and the replays.
 - **The question before the frame and the menu over its scene (2026-12-25).** Two more
   of the same kind, found by stack samples of a play test. (1) The window asks before
   every frame whether a scene is due (`GameView::load_step`, the renderer's `foretell`),
