@@ -1051,3 +1051,85 @@ fn nothing_of_the_tools_and_the_actuators_is_in_any_state_hash() {
         );
     }
 }
+
+/// `audio.tool.state` and `audio.actuator.state` of the whole machine for the listener, as
+/// they are answered with the ways that are kept, which must be what they are answered with
+/// every way measured anew.
+fn kept_and_anew(s: &mut Session, what: &str) -> (Value, Value) {
+    let listener = json!({"at": [8.0, 1.65, 8.0], "facing_deg": 0});
+    let ask = |s: &mut Session| {
+        (
+            run(s, "audio.tool.state", listener.clone()),
+            run(s, "audio.actuator.state", listener.clone()),
+        )
+    };
+    let kept = ask(s);
+    s.forget_sound_ways();
+    let anew = ask(s);
+    assert_eq!(kept, anew, "what is kept is what is measured: {what}");
+    kept
+}
+
+#[test]
+fn the_ways_kept_of_tools_and_actuators_answer_as_ways_measured_anew_through_a_dig() {
+    let (mut s, ids) = dig_scene(true);
+    let bucket = ids[4];
+    kept_and_anew(&mut s, "nothing plays");
+    run(&mut s, "sim.start", json!({}));
+    kept_and_anew(&mut s, "at the start");
+    // Asked again of a world that did not change, no way is measured.
+    let before = gamecraft_sim::sound::ways_measured();
+    let listener = json!({"at": [8.0, 1.65, 8.0], "facing_deg": 0});
+    for _ in 0..5 {
+        run(&mut s, "audio.tool.state", listener.clone());
+        run(&mut s, "audio.actuator.state", listener.clone());
+    }
+    assert_eq!(gamecraft_sim::sound::ways_measured(), before);
+    // The arm comes down, the machine's parts move every tick: the actuators start and stop.
+    order(&mut s, &ids, json!({ids[3].to_string(): 60}));
+    for step in 0..24 {
+        ticks(&mut s, 10);
+        kept_and_anew(&mut s, &format!("the stick, step {step}"));
+    }
+    order(&mut s, &ids, json!({ids[2].to_string(): -30}));
+    for step in 0..18 {
+        ticks(&mut s, 10);
+        kept_and_anew(&mut s, &format!("the boom, step {step}"));
+    }
+    // The dig: the ground under the edge moves while the bucket cuts, and the cut sounds.
+    order(&mut s, &ids, json!({bucket.to_string(): -90}));
+    let mut cut = false;
+    for step in 0..72 {
+        ticks(&mut s, 5);
+        let (tools, _) = kept_and_anew(&mut s, &format!("the dig, step {step}"));
+        cut |= tools["tools"][0]["loops"]
+            .as_array()
+            .is_some_and(|loops| !loops.is_empty());
+    }
+    assert!(cut, "the bucket cut and its loop sounded");
+    // A save, more of the dig, the load; the run ends, a new one starts; the tool is removed.
+    let save = run(&mut s, "sim.save", json!({}));
+    let at_save = kept_and_anew(&mut s, "at the save");
+    order(&mut s, &ids, json!({ids[2].to_string(): 20}));
+    ticks(&mut s, 60);
+    kept_and_anew(&mut s, "after the save");
+    run(&mut s, "sim.load", json!({"save": save}));
+    let loaded = kept_and_anew(&mut s, "the load");
+    assert_eq!(
+        loaded.0["tools"][0]["solids"],
+        at_save.0["tools"][0]["solids"]
+    );
+    assert_eq!(
+        loaded.0["tools"][0]["point"],
+        at_save.0["tools"][0]["point"]
+    );
+    run(&mut s, "sim.stop", json!({}));
+    kept_and_anew(&mut s, "stopped");
+    run(&mut s, "sim.start", json!({}));
+    ticks(&mut s, 10);
+    kept_and_anew(&mut s, "a new start");
+    run(&mut s, "entity.remove", json!({"id": bucket.to_string()}));
+    kept_and_anew(&mut s, "the tool removed");
+    ticks(&mut s, 5);
+    kept_and_anew(&mut s, "a tick after");
+}

@@ -22,6 +22,7 @@ use crate::engine_sound::{
     PITCH_MAX, PITCH_MIN, VehicleListener, level, listener_json, pan_to, share,
 };
 use crate::error::{CommandError, bad};
+use crate::sound_ways::Ways;
 use gamecraft_math::{Orientation, Portable, wrap_deg_signed};
 use gamecraft_sim::sound::SOUND_SPEED_MPS;
 use gamecraft_sim::tools::{TOOL_BODY_DUMP_TICKS, TOOL_DUMP_TICKS, TOOL_SPILL_TICKS};
@@ -234,11 +235,12 @@ impl Spot {
     fn solids(
         &self,
         sim: &Sim,
+        ways: &mut Ways,
         listener: VehicleListener,
-        skip: &dyn Fn(EntityId) -> bool,
+        aside: &[EntityId],
     ) -> Option<usize> {
         let ear = listener.at?;
-        let (_, solids) = sim.sound_level_at(self.point, ear, 0.0, skip);
+        let (_, solids) = ways.level_at(sim, self.point, ear, 0.0, aside);
         Some(solids)
     }
 
@@ -247,12 +249,13 @@ impl Spot {
     fn level_at(
         &self,
         sim: &Sim,
+        ways: &mut Ways,
         listener: VehicleListener,
         level_db: f64,
-        skip: &dyn Fn(EntityId) -> bool,
+        aside: &[EntityId],
     ) -> Option<(f64, usize)> {
         let ear = listener.at?;
-        Some(sim.sound_level_at(self.point, ear, level_db, skip))
+        Some(ways.level_at(sim, self.point, ear, level_db, aside))
     }
 
     /// The spot's own fields of an answer: where it is, how far, how long the sound takes,
@@ -740,6 +743,7 @@ impl ToolSounds {
     pub(crate) fn tool_state(
         &mut self,
         sim: Option<&Sim>,
+        ways: &mut Ways,
         listener: VehicleListener,
         only: Option<EntityId>,
         now: f64,
@@ -752,6 +756,7 @@ impl ToolSounds {
                 "why": "no simulation is running; start one with sim.start",
             });
         };
+        ways.follow(sim);
         let settings = sim.world().sound.clone().unwrap_or_default();
         let mut tools = Vec::new();
         for read in sim.tools() {
@@ -766,7 +771,7 @@ impl ToolSounds {
             else {
                 continue;
             };
-            tools.push(self.tool_json(sim, read, &sound, listener, &settings));
+            tools.push(self.tool_json(sim, ways, read, &sound, listener, &settings));
         }
         let mut out = json!({
             "time_s": share(now),
@@ -799,6 +804,7 @@ impl ToolSounds {
     pub(crate) fn actuator_state(
         &mut self,
         sim: Option<&Sim>,
+        ways: &mut Ways,
         listener: VehicleListener,
         only: Option<EntityId>,
         now: f64,
@@ -811,6 +817,7 @@ impl ToolSounds {
                 "why": "no simulation is running; start one with sim.start",
             });
         };
+        ways.follow(sim);
         let settings = sim.world().sound.clone().unwrap_or_default();
         let mut actuators = Vec::new();
         for read in sim.actuators() {
@@ -825,7 +832,7 @@ impl ToolSounds {
             {
                 continue;
             }
-            actuators.extend(self.actuator_json(sim, read.entity, listener, &settings));
+            actuators.extend(self.actuator_json(sim, ways, read.entity, listener, &settings));
         }
         let mut out = json!({
             "time_s": share(now),
@@ -856,6 +863,7 @@ impl ToolSounds {
     fn tool_json(
         &mut self,
         sim: &Sim,
+        ways: &mut Ways,
         read: ToolRead,
         sound: &ToolSound,
         listener: VehicleListener,
@@ -866,10 +874,8 @@ impl ToolSounds {
         // The edge's middle in the world.
         let point = middle_of(read.edge);
         let spot = Spot::of(point, listener);
-        let machine = machine_of(sim.world(), sim, id);
-        let seated = listener.seated_in;
-        let skip =
-            |other: EntityId| other == id || Some(other) == seated || machine.contains(&other);
+        let mut aside = machine_of(sim.world(), sim, id);
+        aside.extend(listener.seated_in);
         let slot = self.tool_slot(id);
         let mix = self
             .tools
@@ -883,9 +889,9 @@ impl ToolSounds {
             && let Some(cut) = sound.cut.get(index)
         {
             let gain = cut_share(heard.cut_m3s, cut.full_m3s_or_default());
-            let at_ear = spot
-                .as_ref()
-                .and_then(|spot| spot.level_at(sim, listener, cut.level_db_or_default(), &skip));
+            let at_ear = spot.as_ref().and_then(|spot| {
+                spot.level_at(sim, ways, listener, cut.level_db_or_default(), &aside)
+            });
             let audible = at_ear.is_none_or(|(at_ear, _)| at_ear > settings.threshold_db);
             if gain > 0.0 {
                 loops.push(json!({
@@ -899,10 +905,18 @@ impl ToolSounds {
                 }));
             }
         }
-        let cues = cues_json(&mix.cues, spot.as_ref(), sim, listener, &skip, settings);
+        let cues = cues_json(
+            &mix.cues,
+            spot.as_ref(),
+            sim,
+            ways,
+            listener,
+            &aside,
+            settings,
+        );
         let solids = spot
             .as_ref()
-            .and_then(|spot| spot.solids(sim, listener, &skip));
+            .and_then(|spot| spot.solids(sim, ways, listener, &aside));
         let place = spot.as_ref().map(|spot| spot.json(solids));
         let why = (sound.cut.is_empty()
             && sound.dump.is_none()
@@ -934,6 +948,7 @@ impl ToolSounds {
     fn actuator_json(
         &mut self,
         sim: &Sim,
+        ways: &mut Ways,
         id: EntityId,
         listener: VehicleListener,
         settings: &gamecraft_world::Sound,
@@ -950,10 +965,8 @@ impl ToolSounds {
                 .map_or([0.0; 3], |joint| joint.anchor),
         );
         let spot = Spot::of(point, listener);
-        let machine = machine_of(sim.world(), sim, id);
-        let seated = listener.seated_in;
-        let skip =
-            |other: EntityId| other == id || Some(other) == seated || machine.contains(&other);
+        let mut aside = machine_of(sim.world(), sim, id);
+        aside.extend(listener.seated_in);
         let slot = self.actuator_slot(id);
         let mix = self
             .actuators
@@ -967,9 +980,9 @@ impl ToolSounds {
             if let Some(flow) = sound.flow.as_ref()
                 && heard.flow > 0.0
             {
-                let at_ear = spot
-                    .as_ref()
-                    .and_then(|spot| spot.level_at(sim, listener, sound.flow_level_db(), &skip));
+                let at_ear = spot.as_ref().and_then(|spot| {
+                    spot.level_at(sim, ways, listener, sound.flow_level_db(), &aside)
+                });
                 let audible = at_ear.is_none_or(|(at_ear, _)| at_ear > settings.threshold_db);
                 loops.push(json!({
                     "kind": "loop",
@@ -986,7 +999,7 @@ impl ToolSounds {
                 let gain = strain_share(heard.strain, strain.from_or_default());
                 if gain > 0.0 {
                     let at_ear = spot.as_ref().and_then(|spot| {
-                        spot.level_at(sim, listener, strain.level_db_or_default(), &skip)
+                        spot.level_at(sim, ways, listener, strain.level_db_or_default(), &aside)
                     });
                     let audible = at_ear.is_none_or(|(at_ear, _)| at_ear > settings.threshold_db);
                     loops.push(json!({
@@ -1001,10 +1014,18 @@ impl ToolSounds {
                 }
             }
         }
-        let cues = cues_json(&mix.cues, spot.as_ref(), sim, listener, &skip, settings);
+        let cues = cues_json(
+            &mix.cues,
+            spot.as_ref(),
+            sim,
+            ways,
+            listener,
+            &aside,
+            settings,
+        );
         let solids = spot
             .as_ref()
-            .and_then(|spot| spot.solids(sim, listener, &skip));
+            .and_then(|spot| spot.solids(sim, ways, listener, &aside));
         let place = spot.as_ref().map(|spot| spot.json(solids));
         Some(json!({
             "entity": id.0,
@@ -1155,13 +1176,14 @@ fn cues_json(
     cues: &[OneShot],
     spot: Option<&Spot>,
     sim: &Sim,
+    ways: &mut Ways,
     listener: VehicleListener,
-    skip: &dyn Fn(EntityId) -> bool,
+    aside: &[EntityId],
     settings: &gamecraft_world::Sound,
 ) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for cue in cues {
-        let at_ear = spot.and_then(|spot| spot.level_at(sim, listener, cue.level_db, skip));
+        let at_ear = spot.and_then(|spot| spot.level_at(sim, ways, listener, cue.level_db, aside));
         if at_ear.is_some_and(|(at_ear, _)| at_ear <= settings.threshold_db) {
             continue;
         }

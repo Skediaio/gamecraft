@@ -89,6 +89,32 @@ fn what_an_idle_tick_asks_on_14k_entities() {
             game.session().is_playing(),
         );
     }
+    // What a tick of this world rewrites: a world at rest rewrites nothing, and what follows
+    // the changes (the scene, the index, the ways of the sounds) then has nothing to do.
+    {
+        let before = game.session().live().unwrap().world().clone();
+        game.frame(FRAME_S);
+        let now = game.session().live().unwrap().world();
+        match now.changes_since(&before) {
+            None => println!("  a tick rewrites: every entity must be looked at"),
+            Some(changes) => {
+                let named: Vec<&str> = changes
+                    .changed
+                    .iter()
+                    .filter_map(|id| now.entity(*id))
+                    .filter(|e| e.parent.is_none() && !e.name.is_empty())
+                    .map(|e| e.name.as_str())
+                    .take(8)
+                    .collect();
+                println!(
+                    "  a tick rewrites {} entities and removes {}; those without a parent: \
+                     {named:?}",
+                    changes.changed.len(),
+                    changes.removed.len(),
+                );
+            }
+        }
+    }
     #[cfg(feature = "profile")]
     let stages = {
         use std::cell::RefCell;
@@ -113,6 +139,7 @@ fn what_an_idle_tick_asks_on_14k_entities() {
     };
     let places = gamecraft_world::entity_walk_places();
     let diffs = gamecraft_world::entity_diffs();
+    let ways = gamecraft_sim::sound::ways_measured();
     let mut ticks = 0_u32;
     let mut after_last_mark = 0.0_f64;
     let mut each = Vec::with_capacity(TICKS as usize);
@@ -144,6 +171,10 @@ fn what_an_idle_tick_asks_on_14k_entities() {
     println!(
         "  entries the stores' diffs looked at: {:.1} a frame",
         (gamecraft_world::entity_diffs() - diffs) as f64 / n
+    );
+    println!(
+        "  ways of the lasting sounds measured through the world: {:.2} a frame",
+        (gamecraft_sim::sound::ways_measured() - ways) as f64 / n
     );
     let walked = gamecraft_world::entity_walk_places_since(&places);
     println!(

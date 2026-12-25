@@ -4541,24 +4541,46 @@ impl Sim {
         level_db: f64,
         skip: impl Fn(EntityId) -> bool,
     ) -> (f64, usize) {
+        self.sound_level_through(point, ear, level_db, || self.sound_way(point, ear, skip))
+    }
+
+    /// [`Sim::sound_level_at`] with the solids in the way counted by `solids`, which is asked
+    /// only when the sound would be heard with nothing in the way: for a caller that keeps
+    /// the count of [`Sim::sound_way`] while the world is the one it was counted in. With
+    /// that count the answer is [`Sim::sound_level_at`]'s.
+    pub fn sound_level_through(
+        &self,
+        point: [f64; 3],
+        ear: [f64; 3],
+        level_db: f64,
+        solids: impl FnOnce() -> usize,
+    ) -> (f64, usize) {
         if !point.iter().chain(ear.iter()).all(|c| c.is_finite()) {
             return (f64::NEG_INFINITY, 0);
         }
-        let settings = self.world.sound.clone().unwrap_or_default();
-        let source = sound::SoundSource {
-            kind: sound::SoundKind::Signal,
-            source: EntityId(0),
-            point,
-            level_db,
-            tick: self.tick,
-            start_tick: self.tick,
-            until_tick: self.tick,
-            round: None,
-            surface: None,
-            event: None,
-            own_hears: true,
-        };
-        sound::level_at_ear(&self.field(), &source, &settings, ear, skip)
+        match self.world.sound.as_ref() {
+            Some(settings) => sound::level_through(point, level_db, settings, ear, solids),
+            None => sound::level_through(
+                point,
+                level_db,
+                &gamecraft_world::Sound::default(),
+                ear,
+                solids,
+            ),
+        }
+    }
+
+    /// How many solids the way from `point` to `ear` crosses, the entities `skip` names
+    /// aside ([`Sim::sound_level_at`]): a line through the world. It follows from the world
+    /// alone, so it holds for as long as the world is the same.
+    pub fn sound_way(
+        &self,
+        point: [f64; 3],
+        ear: [f64; 3],
+        skip: impl Fn(EntityId) -> bool,
+    ) -> usize {
+        sound::count_way();
+        sound::solids_between(&self.field(), point, ear, skip)
     }
 
     /// [`Sim::audible`], and with `window` the sounds that reach `at` within it, in the order

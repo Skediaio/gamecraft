@@ -900,3 +900,159 @@ fn stepped(s: &mut Session) -> Value {
     }
     read
 }
+
+/// The loudest engine loop's level at the ear.
+fn loudest(car: &Value) -> f64 {
+    car["loops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["kind"] == "engine")
+        .filter_map(|l| l["level_db"].as_f64())
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+#[test]
+fn a_world_in_which_nothing_changes_measures_no_way_of_an_engine_again() {
+    // A window asks every frame, and every loop, the tyres and every one-shot of a vehicle
+    // take the same line through the world to the ear: it is measured once, and not again
+    // while the world and the ear are the same (AGENTS.md rule 18: the lines are counted).
+    let mut s = car_world(Some(sound("run")));
+    run(&mut s, "sim.start", json!({}));
+    ticks(&mut s, 30);
+    let before = gamecraft_sim::sound::ways_measured();
+    let first = state(&mut s, json!({}));
+    let measured = gamecraft_sim::sound::ways_measured() - before;
+    assert!(
+        (1..=2).contains(&measured),
+        "the first ask measures the engine's way and the wheels', each once: {measured}"
+    );
+    assert!(loudest(&car(first.clone())) > 40.0, "{first}");
+    let before = gamecraft_sim::sound::ways_measured();
+    for _ in 0..10 {
+        assert_eq!(state(&mut s, json!({})), first);
+    }
+    assert_eq!(
+        gamecraft_sim::sound::ways_measured() - before,
+        0,
+        "ten more asks of a world that did not change measure no way"
+    );
+    // Another ear is another way.
+    state(&mut s, json!({"at": [-30.0, 2.0, 44.0]}));
+    assert!(gamecraft_sim::sound::ways_measured() > before);
+}
+
+/// `audio.vehicle.state` as it is answered with what is kept, which must be what it is
+/// answered with every way measured anew.
+fn kept_and_anew(s: &mut Session, params: Value) -> Value {
+    let kept = ask(s, params.clone());
+    s.forget_sound_ways();
+    let anew = ask(s, params.clone());
+    assert_eq!(kept, anew, "what is kept is what is measured: {params}");
+    kept
+}
+
+#[test]
+fn the_ways_kept_answer_as_ways_measured_anew_after_every_kind_of_change() {
+    let mut s = car_world(Some(sound("driver")));
+    let ear = json!({"at": [5.0, 1.65, 20.0]});
+    // Nothing plays: nothing sounds, kept or not.
+    kept_and_anew(&mut s, ear.clone());
+    run(&mut s, "sim.start", json!({}));
+    ticks(&mut s, 30);
+    kept_and_anew(&mut s, ear.clone());
+    // The machine starts: a driver takes the seat, the starter is on its way, the loops rise.
+    run(
+        &mut s,
+        "vehicle.enter",
+        json!({"entity": "Driver", "vehicle": "Car"}),
+    );
+    ticks(&mut s, 1);
+    let started = car(kept_and_anew(&mut s, ear.clone()));
+    assert_eq!(started["running"], true, "{started}");
+    assert_eq!(cues(&started, "starter").len(), 1, "{started}");
+    ticks(&mut s, 120);
+    let open = loudest(&car(kept_and_anew(&mut s, ear.clone())));
+    assert!(open > 40.0, "the engine is heard 5 m away: {open}");
+    // A wall comes between the engine and the ear while the world plays: what was kept of
+    // the way is not the way any more, and the engine is a solid quieter.
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Wall", "position": [2.5, 0.0, 20.0], "components": [
+            {"type": "shape", "kind": "box", "size": [0.3, 4.0, 8.0]}]}),
+    );
+    let walled = loudest(&car(kept_and_anew(&mut s, ear.clone())));
+    assert!(
+        (open - walled - 6.0).abs() < 0.2,
+        "a wall in the way takes a solid's 6 dB: {open} to {walled}"
+    );
+    // The wall moves out of the way, in the same tick as nothing else.
+    run(
+        &mut s,
+        "entity.set",
+        json!({"id": "Wall", "position": [2.5, 0.0, 60.0]}),
+    );
+    let moved = loudest(&car(kept_and_anew(&mut s, ear.clone())));
+    assert!((moved - open).abs() < 0.2, "{open} to {moved}");
+    // Back in the way and a tick on, then gone.
+    run(
+        &mut s,
+        "entity.set",
+        json!({"id": "Wall", "position": [2.5, 0.0, 20.0]}),
+    );
+    ticks(&mut s, 1);
+    let back = loudest(&car(kept_and_anew(&mut s, ear.clone())));
+    assert!((open - back - 6.0).abs() < 0.2, "{open} to {back}");
+    run(&mut s, "entity.remove", json!({"id": "Wall"}));
+    let gone = loudest(&car(kept_and_anew(&mut s, ear.clone())));
+    assert!((gone - open).abs() < 0.2, "{open} to {gone}");
+    // The listener moves, and sits in the car.
+    kept_and_anew(&mut s, json!({"at": [-30.0, 2.0, 44.0], "facing_deg": 45}));
+    kept_and_anew(&mut s, json!({"at": [-0.4, 1.2, 19.5], "seated_in": "Car"}));
+    kept_and_anew(&mut s, ear.clone());
+    // The machine works and stops: the throttle, then the driver leaves.
+    run(&mut s, "sim.input", json!({"entity": "Car", "throttle": 1}));
+    for _ in 0..6 {
+        ticks(&mut s, 10);
+        kept_and_anew(&mut s, ear.clone());
+    }
+    run(&mut s, "sim.input", json!({"entity": "Car", "throttle": 0}));
+    run(&mut s, "vehicle.exit", json!({"entity": "Driver"}));
+    ticks(&mut s, 1);
+    let stopped = car(kept_and_anew(&mut s, ear.clone()));
+    assert_eq!(stopped["running"], false, "{stopped}");
+    assert_eq!(cues(&stopped, "shutdown").len(), 1, "{stopped}");
+    // A save, a wall in the way after it, and the load of the save: the world of the save.
+    let save = run(&mut s, "sim.save", json!({}));
+    let at_save = kept_and_anew(&mut s, ear.clone());
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Wall", "position": [2.5, 0.0, 20.0], "components": [
+            {"type": "shape", "kind": "box", "size": [0.3, 4.0, 8.0]}]}),
+    );
+    ticks(&mut s, 5);
+    kept_and_anew(&mut s, ear.clone());
+    run(&mut s, "sim.load", json!({"save": save}));
+    let loaded = kept_and_anew(&mut s, ear.clone());
+    assert_eq!(
+        loudest(&car(loaded)),
+        loudest(&car(at_save)),
+        "the loaded world is as loud at the ear as it was when it was saved: no wall"
+    );
+    // The run ends and a new one starts.
+    run(&mut s, "sim.stop", json!({}));
+    let quiet = kept_and_anew(&mut s, ear.clone());
+    assert!(quiet["why"].is_string(), "{quiet}");
+    run(&mut s, "sim.start", json!({}));
+    kept_and_anew(&mut s, ear.clone());
+    ticks(&mut s, 30);
+    kept_and_anew(&mut s, ear.clone());
+    // The machine is removed while the world plays.
+    run(&mut s, "entity.remove", json!({"id": "Car"}));
+    let none = kept_and_anew(&mut s, ear.clone());
+    assert_eq!(none["vehicles"], json!([]), "{none}");
+    ticks(&mut s, 1);
+    kept_and_anew(&mut s, ear);
+}

@@ -122,6 +122,7 @@ mod session;
 mod side_cmds;
 mod soil_cmds;
 mod sound_cmds;
+mod sound_ways;
 mod span;
 pub mod spec;
 mod sprites_cmds;

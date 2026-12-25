@@ -17,6 +17,7 @@
 
 use crate::drivetrain_params::block;
 use crate::error::{CommandError, bad};
+use crate::sound_ways::Ways;
 use gamecraft_math::{Orientation, Portable, wrap_deg_signed, yaw_of};
 use gamecraft_sim::sound::SOUND_SPEED_MPS;
 use gamecraft_sim::{DT, Sim};
@@ -446,15 +447,18 @@ impl Place {
 
     /// How many solids the way from this place's point to the ear crosses (0 from a seat
     /// inside, where there is no way at all).
-    fn solids(&self, sim: &Sim, listener: VehicleListener, vehicle: EntityId) -> Option<usize> {
+    fn solids(
+        &self,
+        sim: &Sim,
+        ways: &mut Ways,
+        listener: VehicleListener,
+        vehicle: EntityId,
+    ) -> Option<usize> {
         if self.cabin.is_some() {
             return Some(0);
         }
         let ear = listener.at?;
-        let seated = listener.seated_in;
-        let (_, solids) = sim.sound_level_at(self.point, ear, 0.0, |other| {
-            other == vehicle || Some(other) == seated
-        });
+        let (_, solids) = ways.level_at(sim, self.point, ear, 0.0, &aside(listener, vehicle));
         Some(solids)
     }
 
@@ -463,6 +467,7 @@ impl Place {
     fn level_at(
         &self,
         sim: &Sim,
+        ways: &mut Ways,
         listener: VehicleListener,
         vehicle: EntityId,
         level_db: f64,
@@ -473,11 +478,24 @@ impl Place {
         if let Some((_, volume_db)) = self.cabin {
             return (level_db + volume_db, 0);
         }
-        let seated = listener.seated_in;
-        sim.sound_level_at(self.point, ear, level_db, |other| {
-            other == vehicle || Some(other) == seated
-        })
+        ways.level_at(sim, self.point, ear, level_db, &aside(listener, vehicle))
     }
+}
+
+/// The level a sound is heard above in `world`: its settings', or their default.
+fn threshold_of(world: &World) -> f64 {
+    world
+        .sound
+        .as_ref()
+        .map_or(gamecraft_world::sound::THRESHOLD_DEFAULT_DB, |s| {
+            s.threshold_db
+        })
+}
+
+/// The bodies that are not in the way of a vehicle's sound: its own and the one the listener
+/// sits in.
+fn aside(listener: VehicleListener, vehicle: EntityId) -> Vec<EntityId> {
+    std::iter::once(vehicle).chain(listener.seated_in).collect()
 }
 
 impl Engines {
@@ -587,6 +605,7 @@ impl Engines {
     pub(crate) fn state(
         &mut self,
         sim: Option<&Sim>,
+        ways: &mut Ways,
         listener: VehicleListener,
         only: Option<EntityId>,
         now: f64,
@@ -599,7 +618,7 @@ impl Engines {
                 "why": "no simulation is running; start one with sim.start",
             });
         };
-        let settings = sim.world().sound.clone().unwrap_or_default();
+        ways.follow(sim);
         let mut vehicles = Vec::new();
         for id in sim.vehicles() {
             if only.is_some_and(|only| only != id) {
@@ -613,7 +632,7 @@ impl Engines {
             else {
                 continue;
             };
-            vehicles.push(self.vehicle_json(sim, id, &sound, listener, &settings, now));
+            vehicles.push(self.vehicle_json(sim, ways, id, &sound, listener, now));
         }
         let mut out = json!({
             "time_s": share(now),
@@ -644,12 +663,13 @@ impl Engines {
     fn vehicle_json(
         &mut self,
         sim: &Sim,
+        ways: &mut Ways,
         id: EntityId,
         sound: &VehicleSound,
         listener: VehicleListener,
-        settings: &gamecraft_world::Sound,
         now: f64,
     ) -> Value {
+        let threshold_db = threshold_of(sim.world());
         let entity = sim.world().entity(id);
         let pose = entity.map_or(([0.0; 3], Orientation::default()), |e| {
             (e.position, e.orientation())
@@ -721,8 +741,8 @@ impl Engines {
                         .loops
                         .get(voice.index)
                         .map_or(0.0, |l| engine.level_db(l, voice.on_load));
-                    let heard = place.map(|p| p.level_at(sim, listener, id, level_db));
-                    let audible = heard.is_none_or(|(at_ear, _)| at_ear > settings.threshold_db);
+                    let heard = place.map(|p| p.level_at(sim, ways, listener, id, level_db));
+                    let audible = heard.is_none_or(|(at_ear, _)| at_ear > threshold_db);
                     loops.push(json!({
                         "kind": "engine",
                         "file": file,
@@ -747,8 +767,8 @@ impl Engines {
                 let gain = tyre_share(&wheels, speed_mps, tyre, &sound.tyres);
                 let heard = wheels_place
                     .as_ref()
-                    .map(|p| p.level_at(sim, listener, id, tyre.level_db_or_default()));
-                let audible = heard.is_none_or(|(at_ear, _)| at_ear > settings.threshold_db);
+                    .map(|p| p.level_at(sim, ways, listener, id, tyre.level_db_or_default()));
+                let audible = heard.is_none_or(|(at_ear, _)| at_ear > threshold_db);
                 if gain <= 0.0 {
                     continue;
                 }
@@ -769,8 +789,8 @@ impl Engines {
         for cue in &mix.cues {
             let heard = engine_place
                 .as_ref()
-                .map(|p| p.level_at(sim, listener, id, cue.level_db));
-            if heard.is_some_and(|(at_ear, _)| at_ear <= settings.threshold_db) {
+                .map(|p| p.level_at(sim, ways, listener, id, cue.level_db));
+            if heard.is_some_and(|(at_ear, _)| at_ear <= threshold_db) {
                 continue;
             }
             cues.push(json!({
@@ -797,7 +817,7 @@ impl Engines {
             "delay_s": place.map_or(Value::Null, |p| json!(share(p.delay_s))),
             "inside": listener.seated_in == Some(id),
             "solids": place
-                .and_then(|p| p.solids(sim, listener, id))
+                .and_then(|p| p.solids(sim, ways, listener, id))
                 .map_or(Value::Null, |n| json!(n)),
             "cabin": place.and_then(|p| p.cabin).map_or(Value::Null, |(hz, db)| json!({"lowpass_hz": share(hz), "volume_db": db})),
             "running": running,

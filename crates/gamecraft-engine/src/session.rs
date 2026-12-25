@@ -2075,10 +2075,11 @@ impl Session {
         only: Option<gamecraft_world::EntityId>,
     ) -> Value {
         let now = self.mixer.borrow().now();
-        self.mixer
-            .borrow_mut()
+        let mut mixer = self.mixer.borrow_mut();
+        let mixer = &mut *mixer;
+        mixer
             .tools
-            .tool_state(self.live.as_ref(), listener, only, now)
+            .tool_state(self.live.as_ref(), &mut mixer.ways, listener, only, now)
     }
 
     /// `audio.actuator.state` for the `listener`: the loops of the actuators' sounds (the
@@ -2091,10 +2092,11 @@ impl Session {
         only: Option<gamecraft_world::EntityId>,
     ) -> Value {
         let now = self.mixer.borrow().now();
-        self.mixer
-            .borrow_mut()
+        let mut mixer = self.mixer.borrow_mut();
+        let mixer = &mut *mixer;
+        mixer
             .tools
-            .actuator_state(self.live.as_ref(), listener, only, now)
+            .actuator_state(self.live.as_ref(), &mut mixer.ways, listener, only, now)
     }
 
     /// `audio.vehicle.state` for the `listener`: the loops of the vehicles' `sound` blocks
@@ -2108,10 +2110,19 @@ impl Session {
         only: Option<gamecraft_world::EntityId>,
     ) -> Value {
         let now = self.mixer.borrow().now();
-        self.mixer
-            .borrow_mut()
+        let mut mixer = self.mixer.borrow_mut();
+        let mixer = &mut *mixer;
+        mixer
             .engines
-            .state(self.live.as_ref(), listener, only, now)
+            .state(self.live.as_ref(), &mut mixer.ways, listener, only, now)
+    }
+
+    /// Forgets the ways of the lasting sounds to the ear that were kept while the world stayed
+    /// the same (`sound_ways`): the next `audio.vehicle.state`, `audio.tool.state` and
+    /// `audio.actuator.state` measure every way again. It changes no answer; a test compares
+    /// what is kept with what is measured anew by it.
+    pub fn forget_sound_ways(&self) {
+        self.mixer.borrow_mut().ways.clear();
     }
 
     /// Advances timed annotations and the mixer's music and fades on the window's edit
