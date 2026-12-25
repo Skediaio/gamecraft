@@ -366,10 +366,11 @@ fn shoot_down(sim: &mut Sim, f: &Field, log: &mut Vec<Event>) -> Event {
     downs[0].clone()
 }
 
-/// Puts a gun with the light round beside the lethal one, in the running world.
-fn add_light_gun(sim: &mut Sim) -> EntityId {
+/// Adds a gun of `launcher` on the line of the target's chest where it lies once it is down (on
+/// its left side: 1.3 m west of its feet, 0.3 m up) to the running world.
+fn add_low_gun(sim: &mut Sim, launcher: Launcher) -> EntityId {
     let mut world = sim.world().clone();
-    let gun = add_gun(&mut world, [0.1, 0.0, 0.0], light(), 1.0);
+    let gun = add_gun(&mut world, [-1.3, 0.0, 0.0], launcher, 0.3);
     sim.replace_world(world).unwrap();
     assert!(sim.take_events().is_empty());
     gun
@@ -788,23 +789,24 @@ fn a_hit_on_a_character_down_and_alive_finishes_it_only_above_its_threshold() {
     let mut sim = Sim::new(w).unwrap();
     let mut log = Vec::new();
     shoot_down(&mut sim, &f, &mut log);
-    let light_gun = add_light_gun(&mut sim);
+    let light_gun = add_low_gun(&mut sim, light());
     fire(&mut sim, light_gun, 0.0);
     run(&mut sim, 1, &mut log);
     assert_eq!(of_kind(&log, "hit").len(), 2, "{log:?}");
     assert!(!sim.is_dead(f.target), "51 is not above 100");
     assert_eq!(health_of(&sim, f.target), 0.0);
     assert_eq!(sim.downed(f.target).unwrap().dies_at_tick, Some(601));
-    // The lethal gun again (it fires every 0.1 s): 170 is above 100.
+    // A lethal round: 170 is above 100.
+    let lethal_gun = add_low_gun(&mut sim, lethal());
     run(&mut sim, 5, &mut log);
-    fire(&mut sim, f.gun, 0.0);
+    fire(&mut sim, lethal_gun, 0.0);
     run(&mut sim, 1, &mut log);
     let died = of_kind(&log, "died");
     assert_eq!(died.len(), 1, "{log:?}");
     assert_eq!(
         died[0].kind,
         EventKind::Died {
-            who: f.gun,
+            who: lethal_gun,
             target: f.target,
             zone: None,
             cause: DeathCause::Damage,
@@ -818,7 +820,7 @@ fn a_hit_on_a_character_down_and_alive_finishes_it_only_above_its_threshold() {
     );
     assert_eq!(
         serde_json::to_value(died[0]).unwrap(),
-        json!({"tick": 8, "event": "died", "who": f.gun, "target": f.target, "cause": "damage"})
+        json!({"tick": 8, "event": "died", "who": lethal_gun, "target": f.target, "cause": "damage"})
     );
     assert_eq!(of_kind(&log, "down").len(), 1, "it does not go down twice");
     // Left out, the threshold is 0: any hit that hurts finishes it, and the light round does.
@@ -831,7 +833,7 @@ fn a_hit_on_a_character_down_and_alive_finishes_it_only_above_its_threshold() {
     let mut sim = Sim::new(w).unwrap();
     let mut log = Vec::new();
     shoot_down(&mut sim, &f, &mut log);
-    let light_gun = add_light_gun(&mut sim);
+    let light_gun = add_low_gun(&mut sim, light());
     fire(&mut sim, light_gun, 0.0);
     run(&mut sim, 1, &mut log);
     let died = of_kind(&log, "died");

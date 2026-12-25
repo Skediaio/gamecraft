@@ -807,6 +807,11 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// `penetration-burst` ticks 60 and 120 and the events (the round that skips off the plate now
 /// comes down on the ground at tick 60: 18 events, not 17); in `material-live` the hashes with a
 /// turned round in flight and the events; in `hit-zones` the events alone (its states stand).
+/// Pinned again on 2026-12-25: a character that is down is met where it lies on its side, no
+/// longer as if it stood (`docs/decisions.md`). In `zeroed-shot` tick 200 alone: a round of the
+/// guard's at the enemy that is down flies on where it stopped at the upright body. In
+/// `hit-zones` the events alone, by their order (its states stand): the round at the plate goes
+/// before the one that downs its wearer, for after it the plate lies on the ground with him.
 #[test]
 fn materials_without_wear_hash_as_they_did() {
     let pinned: [(&str, &[&str]); 4] = [
@@ -824,7 +829,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 240",
                 "06bc7e23724b84ff",
                 "13 events",
-                "65ff7c294447e40b",
+                "9f9c7f5d4ae5f55e",
                 "limbs",
                 "11bc027cfafc60d1",
             ],
@@ -862,7 +867,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 140",
                 "b38182991f6d0d25",
                 "tick 200",
-                "aad88b5ea6bdb0eb",
+                "485e4f3c4d5f910e",
                 "tick 260",
                 "e829303242ca1f29",
                 "guard's first hit",
@@ -3070,7 +3075,9 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
 /// refused by name, an order at a character 100 m ahead that brings the ring back, the
 /// cradle's limit refused by name, and a burst that hits the character. They move only when
 /// the Rapier version moves (the root `Cargo.toml`) or when the mount, the tick or the
-/// commands change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+/// commands change on purpose: re-pin them then, natively and in CI's `wasm-hash` job. The last
+/// three moved on 2026-12-25: the rounds of the burst after the one that downs the character fly
+/// over it where it lies, and no longer stop at an upright body.
 const RING_HASHES: [&str; 18] = [
     "c49a7f7f5af0b258",
     "beb04643c36070fc",
@@ -3087,9 +3094,9 @@ const RING_HASHES: [&str; 18] = [
     "aad8abf5c5ef9cc9",
     "aad8abf5c5ef9cc9",
     "49cc9d9d29818894",
-    "7d3d57efbe8f51b0",
-    "cf809d4738f41f96",
-    "6af18744b0d6396d",
+    "fe4c0c27a8665f5d",
+    "87f41d5a3fa52503",
+    "c7587f69efbb003b",
 ];
 
 /// The ring mount (`ring-mount`) hashes tick 0, the tick the gunner sat and the tick it
