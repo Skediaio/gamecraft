@@ -334,17 +334,43 @@ fn measure(soldiers: usize) {
     #[cfg(feature = "profile")]
     gamecraft_sim::profile::set_hook(None);
     idle.tell("nobody at the keys");
-    // For a comparison of two builds in rounds: only this stretch, so many times.
+    // For a comparison of two builds in one job: only this stretch, so many times, each when
+    // it is this build's turn. The turn is a file the two processes pass between them, so
+    // that their rounds alternate on the same machine in the same minutes.
     let rounds = std::env::var("FRAMEASKS_IDLE_ROUNDS")
         .ok()
         .and_then(|rounds| rounds.parse::<u32>().ok());
     if let Some(rounds) = rounds {
-        for _ in 1..rounds {
-            let mut again = Stretch::default();
-            for _ in 0..FRAMES {
-                frame(&mut game, &mut view, &device, &queue, &target, &mut again);
+        let baton = std::env::var("FRAMEASKS_BATON").ok();
+        let me = std::env::var("FRAMEASKS_TURN").unwrap_or_default();
+        let next = std::env::var("FRAMEASKS_NEXT").unwrap_or_default();
+        for _ in 0..rounds {
+            if let Some(baton) = &baton {
+                let waited = Instant::now();
+                while waited.elapsed().as_secs() < 3600
+                    && std::fs::read_to_string(baton)
+                        .ok()
+                        .is_none_or(|turn| turn.trim() != me)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             }
-            again.tell("nobody at the keys");
+            let mut round = Stretch::default();
+            for _ in 0..FRAMES {
+                frame(&mut game, &mut view, &device, &queue, &target, &mut round);
+            }
+            round.tell("a round with nobody at the keys");
+            let clock = Instant::now();
+            for _ in 0..FRAMES {
+                let _ = game.hud_frame();
+            }
+            println!(
+                "== the HUD's frame in that round: {:.4} ms a call",
+                clock.elapsed().as_secs_f64() * 1e3 / f64::from(FRAMES)
+            );
+            if let Some(baton) = &baton {
+                let _ = std::fs::write(baton, &next);
+            }
         }
         return;
     }
