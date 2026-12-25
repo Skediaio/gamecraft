@@ -67,6 +67,8 @@
     "sb.play": "Start work",
     "sb.quit_job": "Put this job back on the board",
     "sb.rules1": "Take jobs from the board: each one pays.",
+    "sb.hud_arm_out": "Arm to the side: it can turn over. Swing it in line.",
+    "sb.rules3": "Drive the excavator with its arm in line with the tracks: out to the side, it can turn over on a slope or in a bend.",
     "sb.rules2": "Dig with the excavator, load a dumper, tip where the job is.",
     "sb.save_heading": "Save the site by slot",
     "sb.save_slot": "Save in slot {n}",

@@ -46,7 +46,8 @@ ROAD_STEPS = 5                 # in this many straight pieces, each a fifth of t
 ROAD_TOP_M = 50.0              # where both meet the level ground: the top of the wall
 ROAD_FOOT_M = 30.0             # ... and where they reach the floor (FLOOR_RADIUS_M)
 STOCKPILE_M3 = 90.0           # the gravel of the stockpile, loose ...
-STOCKPILE_SPREAD_M = 4.5      # ... spread over a disc this wide: a heap deeper than a bucket
+STOCKPILE_SPREAD_M = 7.5      # ... in a heap this far out from its middle, easing down over ...
+STOCKPILE_FALLOFF = 0.8       # ... this much of it: its foot short of the parked bucket's teeth
 GRAVEL_CUT_MPA = 0.8          # the pit's gravel, as a bucket meets it (the engine's 5 is rock)
 STOCKPILE_SOIL = "stockpile"  # the gravel of the stockpile: loose, heaped, easy to dig ...
 STOCKPILE_CUT_MPA = 0.12      # ... a bucket a foot into it meets 70 kN, what its arm pushes
@@ -56,8 +57,8 @@ SPOIL = "spoil"               # the soil of the heaps on the building pad (`soil
 SPOIL_CUT_MPA = 0.12          # the spoil, loose and heaped, cuts as the stockpile does: at 0.3
                               # its heap's face held the dozer's blade, 318 kN against the 300
                               # its drive pushes with (2026-12-22)
-PAD_HEAP_M3 = 4.0             # a heap of spoil at the three stakes of the pad's north-south line ...
-PAD_HEAP_BOX_M = 4.0          # ... a layer this wide and long
+PAD_HEAP_M3 = 8.0             # a heap of spoil at the three stakes of the pad's north-south line ...
+PAD_HEAP_BOX_M = 4.0          # ... 0.22 m over its nine samples, over LEVEL_TOL_M
 PAD_HEAPED = (7, 0, 3)        # which stakes (`stake_points`) carry one: south, middle, north
 LOOP_RADIUS_M = 10.0           # unused by the ring (kept for the README's first layout)
 LOOP_STEP_DEG = 90.0
@@ -103,6 +104,10 @@ CRANE_REACH_M = 12.0          # the player calls it for a machine this near
 CRANE_S = 6.0                 # how long it takes to come
 CRANE_PRICE = 150             # what it asks
 
+# The excavator travels with its arm along its line: the HUD warns while it rolls otherwise.
+ARM_OUT_DEG = 30.0            # the house this far off the machine's line, before or behind
+ARM_OUT_MPS = (0.4, 0.2)      # the warning comes over the first speed and goes under the second
+
 # What the scripts' sources are written with.
 def rule_constants():
     return {
@@ -119,6 +124,9 @@ def rule_constants():
         "@HD_PRICE@": str(machines.DUMPER_HD_PRICE),
         "@OVER_DEG@": f"{OVER_DEG:.1f}", "@CRANE_REACH@": f"{CRANE_REACH_M:.1f}",
         "@CRANE_PRICE@": str(CRANE_PRICE),
+        "@ARM_OUT_DEG@": f"{ARM_OUT_DEG:.0f}",
+        "@ARM_OUT_COS@": f"{math.cos(math.radians(ARM_OUT_DEG)):.3f}",
+        "@ARM_OUT_STARTS@": f"{ARM_OUT_MPS[0]:.1f}", "@ARM_OUT_ENDS@": f"{ARM_OUT_MPS[1]:.1f}",
     }
 
 
@@ -498,7 +506,7 @@ def soil_commands():
            ("soil.define", {"name": STOCKPILE_SOIL, "density_kg_m3": 1700.0, "repose_deg": 38.0,
                             "cut_resistance_mpa": STOCKPILE_CUT_MPA, "layer": "gravel"}),
            ("soil.put", {"at": list(STOCKPILE), "volume_m3": STOCKPILE_M3, "soil": STOCKPILE_SOIL,
-                         "spread_m": STOCKPILE_SPREAD_M})]
+                         "spread_m": STOCKPILE_SPREAD_M, "falloff": STOCKPILE_FALLOFF})]
     stakes = stake_points()
     for k in PAD_HEAPED:
         x, z = stakes[k]
@@ -549,7 +557,7 @@ def rule_commands():
                         ("level_ok", 0), ("job1_done", 0), ("job2_done", 0), ("job3_done", 0),
                         ("jobs_done", 0), ("kind", 0), ("load_m3", 0.0), ("fill_pct", 0),
                         ("tip_deg", 0), ("blade_cm", 0), ("hint", 0), ("last_pay", 0),
-                        ("shop_refused", 0), ("crane", 0)):
+                        ("shop_refused", 0), ("crane", 0), ("arm_out", 0)):
         out.append(("var.set", {"name": name, "value": value}))
     # The job last paid, as its id: the paid and done cards take their colour from it (a
     # card's tint is named by a text variable: a number names no colour).
@@ -577,7 +585,8 @@ def rule_commands():
             ("open-jobs", {"event": "var", "name": "open_jobs"}, "open_jobs.rhai"),
             ("open-shop", {"event": "var", "name": "open_shop"}, "open_shop.rhai"),
             ("tick", {"event": "tick", "period_ticks": 6}, "tick.rhai"),
-            ("judge", {"event": "tick", "period_ticks": 6}, "judge.rhai")):
+            ("judge", {"event": "tick", "period_ticks": 6}, "judge.rhai"),
+            ("arm-out", {"event": "tick", "period_ticks": 6}, "arm_out.rhai")):
         out.append(("script.add", {"id": sid, "when": when, "source": script_source(name)}))
     return out
 

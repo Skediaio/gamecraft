@@ -753,6 +753,44 @@
       "anchor": "bottom",
       "offset": [
         0.0,
+        -0.165
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.arm_out",
+            "op": "==",
+            "value": 1
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hud_arm_out"
+      },
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
         -0.11
       ],
       "size": 0.034,

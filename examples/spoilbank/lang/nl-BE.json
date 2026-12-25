@@ -67,6 +67,8 @@
     "sb.play": "Aan het werk",
     "sb.quit_job": "Leg deze klus terug op het bord",
     "sb.rules1": "Neem klussen van het bord: elke klus betaalt.",
+    "sb.hud_arm_out": "Arm opzij: kan kantelen. Zwenk hem in de rijrichting.",
+    "sb.rules3": "Rij met de graafmachine met de arm in de lijn van de rupsen: opzij kan ze kantelen op een helling of in een bocht.",
     "sb.rules2": "Graaf met de graafmachine, laad een dumper, kiep waar de klus is.",
     "sb.save_heading": "Sla de site op per sleuf",
     "sb.save_slot": "Sla op in sleuf {n}",

@@ -12,7 +12,7 @@ dozer's blade pushes it, and it stays as you leave it. The name, the site, the m
 the rules are this game's own.
 
 It is a pack (`pack.json`): terrain and loose soil built by commands, four machines as data
-(bodies, hydraulic joints, tools), fifteen scripts in Rhai for the rules, a HUD profile, seven
+(bodies, hydraulic joints, tools), sixteen scripts in Rhai for the rules, a HUD profile, seven
 menus, English and Flemish Dutch words and eleven synthesised sounds. The engine has no code
 for this game: the machines are its vehicles, joints with actuators and tools
 (`docs/design/soil.md`, *Tools* and *Bodies that carry*), and the jobs read the world through
@@ -21,7 +21,7 @@ its expressions (`load`, `loose_soil`, `ground`).
 ## The site
 
 - **The pit** is in the north-west: level ground drops 7 m over 20 m to a floor 60 m across.
-  On the floor lies the stockpile, 90 m³ of loose gravel heaped 4.5 m wide, and in its
+  On the floor lies the stockpile, 90 m³ of loose gravel in a heap 15 m across, and in its
   north-east corner a pond. The stockpile's gravel is a soil of its own, loose and easy to
   dig (0.12 MPa: a bucket a foot into it meets 70 kN, what the arm pushes with); the pit's
   floor under it cuts as a broken gravel bank does (0.8 MPa).
@@ -45,7 +45,9 @@ joints (`docs/design/physics.md`, *Actuators*) and tools (`docs/design/soil.md`,
 drawn from boxes (`tools/machines.py`):
 
 - **The excavator** (24.6 t): an undercarriage of 7.6 t on tracks, drawn round four stiff
-  wheels under the tracks' ends with brakes on all four, a house of 12.5 t on a slewing ring
+  wheels under the tracks' ends with brakes on all four (the rear two turn as one, the front
+  two through a limited-slip differential: so it neither scrubs through a bend nor runs away
+  on a slope with its arm out to the side), a house of 12.5 t on a slewing ring
   with the cab and the counterweight, a boom (5.7 m, 2.4 t), a stick (2.9 m, 1.2 t) and a
   bucket (1 t, 1.3 m³), each on a hinge driven by an actuator. Its hull rides 47 cm over the
   ground. The boom starts and stops softly: braked within half a second, a full bucket on its
@@ -116,6 +118,10 @@ the pack's two; their clearance is that page's.
   lay or beside it, its arm or body as it was delivered and empty (`vehicle.right`). The crane
   asks €150, or what there is in cash, and nothing where it finds no room. An agent presses the same key (`sim.input`'s `actions: {crane: 1}`) or
   sends `vehicle.right` itself.
+- **The arm along the machine.** The excavator travels with its arm in line with its tracks,
+  before it or behind it. Out to the side it leaves the haul road's bend and stands on the
+  bank, or goes over, as a real one does. The start screen says so, and the HUD warns while it rolls with its house more than 30
+  degrees off that line (`arm_out`).
 - **Saving.** The pause menu saves the site by slot (1 to 3) and loads a saved one: the
   world's document, its variables and the simulation's tick, as `docs/design/save.md` has it.
   The start screen lists the saved sites too.
@@ -183,6 +189,11 @@ scattered boxes; everything else is terrain, water and sky. The sounds are synth
 (`tools/make_sounds.py`, CC0): a scoop, a dump, a levelling, cash, a purchase, the engine at
 three speeds on and off load, the starter, a shift and the tyres on gravel and on grass.
 
+The player sees a machine from behind and above, by its seat's camera. A first-person picture
+(`view.render`, `follow` with `view: "first_person"`) stands before the glass of its cab; the
+excavator's seat is on its undercarriage, so that view does not turn with the house. No soil
+is seen falling: what a bucket or a body lets go is gone from it and lies on the ground.
+
 ## How it is made
 
 - `tools/quarry.py` holds the site and the rules' numbers: the pit, the ring road (both
@@ -194,7 +205,7 @@ three speeds on and off load, the starter, a shift and the tyres on gravel and o
 - `tools/generate.py` writes `build.json`, the script that builds the world with engine
   commands (`terrain.set` and a hundred `terrain.sculpt`, the layers and the paint, the two
   roads and the pond, the plants and the scatter, the machines, the markers, the camera, the
-  variables, the three objectives and the fifteen scripts), and the pack's files:
+  variables, the three objectives and the sixteen scripts), and the pack's files:
   `pack.json`, `controls.json` and `hud/spoilbank.json`. The menus (`menus/`) and the two
   languages (`lang/`) are written by hand; the script leaves them alone.
   `tools/make_sounds.py` writes the sounds.
@@ -220,14 +231,12 @@ three speeds on and off load, the starter, a shift and the tyres on gravel and o
   orders, passing each point of the route within 5 m and stopping at the last.
   The excavator's pour is aimed by its arm's geometry: the stick held level, the boom at the
   angle whose reach puts the pour over the body, corrected by where the bucket was.
-  `haul.json` is the first job hauled and paid (184 s): five buckets into the dumper, the
+  `haul.json` is the first job hauled and paid (213 s): six buckets into the dumper, the
   climb out of the pit and the tip at the crusher, and the judge pays. `playthrough.json`
-  (1076 s) goes on: a refused visit to the shop, job 3's two loads tipped at two places in
-  the hollow and paid (3000 in all), and job 2 taken: the player walks from the hollow to
-  the dozer, drives it round to the pad and starts the pass with the blade held to grade.
-  It ends there: the dozer does not get over the first heap of spoil yet (it rides up its
-  own cut, nose high, the back of its blade on the ground, and stands);
-  `tools/make_playthrough.py --dozer-pass` tries the whole pass.
+  (1352 s) goes on: a refused visit to the shop, job 3's two loads tipped at two places in
+  the hollow and paid (3000 in all), and job 2: the player walks from the hollow to the
+  dozer, drives it round to the pad and pushes the three heaps of spoil flat in one pass, the
+  blade held to grade. The third job is paid (3900 in all) and the site is done.
 
 ## Build, play, test
 
@@ -264,7 +273,7 @@ card and the board, the locked Dumper HD (and the one bought), a job put back on
 and taken again, and a save by slot loaded back to its tick and hash. `spoilbank_pictures.rs`
 draws the screens with the HUD and the menus over them. The `spoilbank-haul` scenario of
 `gamecraft-wasmcheck` plays `haul.json` natively and as wasm (the same hashes, the job paid
-at 185 s).
+at 215 s).
 `examples/exports.json` lists the game for `cargo xtask export`;
 `tools/bundle_shots.sh` renders the same stills with the command line inside an exported
 AppImage, over the project folder it carries, and they are the checkout's to the byte.

@@ -3,11 +3,12 @@
 //! seats the player in the excavator; job 1 is taken, the excavator digs the stockpile into
 //! the dumper, the player walks to the dumper, drives it up out of the pit and tips its load
 //! at the crusher, and job 1 is paid; the shop refuses the better dumper for a lack of money;
-//! job 3 is taken) ends on a pinned state hash that a second run repeats, the project folder
-//! plays to the same hash, the HUD shows the money, the job, the bucket's and the body's
-//! loads and the keys of the machine, the paid card opens by itself and the job board says
-//! the first job is done, the better dumper stays locked until it is bought, a job put back
-//! on the board keeps what was done, and a save by slot loads back to its tick and hash.
+//! job 3's loads fill the hollow; the dozer pushes the building pad level) ends on a pinned
+//! state hash that a second run repeats, the project folder plays to the same hash, the HUD
+//! shows the money, the job, the bucket's and the body's loads and the keys of the machine,
+//! the paid card opens by itself and the job board says the first job is done, the better
+//! dumper stays locked until it is bought, a job put back on the board keeps what was done,
+//! and a save by slot loads back to its tick and hash.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -79,11 +80,10 @@ fn status(state: &Value, id: &str) -> String {
         .to_string()
 }
 
-/// The state hash at the end of the playthrough: jobs 1 and 3 won (1200 and 1800), the
-/// shop's refusal standing, job 2 taken and the player in the dozer, its blade down at the
-/// start of its pass. A change means
-/// the simulation, the rules' scripts or the world of the example changed.
-const SPOILBANK_HASH: &str = "1043677acb5832b7";
+/// The state hash at the end of the playthrough: all three jobs won (1200, 1800 and 900) and
+/// the player in the dozer. A change means the simulation, the rules' scripts or the world of
+/// the example changed.
+const SPOILBANK_HASH: &str = "ee415bbf3af81517";
 
 fn played(world: &str) -> Value {
     json_of(&[
@@ -96,10 +96,10 @@ fn played(world: &str) -> Value {
     ])
 }
 
-fn assert_two_jobs_done(state: &Value) {
+fn assert_site_done(state: &Value) {
     assert_eq!(state["tick"], end_ticks(), "{state}");
     assert_eq!(status(state, "haul"), "done", "{state}");
-    assert_eq!(status(state, "level"), "open", "{state}");
+    assert_eq!(status(state, "level"), "done", "{state}");
     assert_eq!(status(state, "fill"), "done", "{state}");
     assert_eq!(state["trigger_errors"], json!([]), "{state}");
     assert_eq!(state["problems"], json!([]), "{state}");
@@ -133,9 +133,9 @@ fn spoilbank_world_is_what_its_build_script_builds() {
 }
 
 #[test]
-fn spoilbank_two_jobs_are_won_by_the_playthrough_and_replay_to_the_same_hash() {
+fn spoilbank_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
     let first = played(&text(&game().join("world.gamecraft")));
-    assert_two_jobs_done(&first);
+    assert_site_done(&first);
     let second = played(&text(&game().join("world.gamecraft")));
     assert_eq!(first["hash"], second["hash"]);
 }
@@ -144,7 +144,7 @@ fn spoilbank_two_jobs_are_won_by_the_playthrough_and_replay_to_the_same_hash() {
 #[test]
 fn spoilbank_as_a_project_plays_to_the_same_hash() {
     let state = played(&text(&game()));
-    assert_two_jobs_done(&state);
+    assert_site_done(&state);
 }
 
 /// The playthrough over the control channel, from a server with the project open, from the
@@ -219,31 +219,47 @@ fn open_project(tag: &str) -> (Temp, Server) {
 }
 
 /// The playthrough: job 1 hauled to the crusher, the shop refused with 1200, job 3's loads
-/// tipped in the hollow and paid, job 2 taken and the player in the dozer, its blade down.
+/// tipped in the hollow, the pad levelled for job 2 and the site done. Then its done card's
+/// way to a new site: from the start, the player in the excavator and nothing earned.
 #[test]
-fn spoilbank_playthrough_wins_jobs_1_and_3_and_takes_job_2() {
+fn spoilbank_playthrough_wins_every_job_and_a_new_site_starts_over() {
     let (_dir, mut s) = open_project("spoilbank-vars");
     let vars = vars_after_playthrough(&mut s);
     for (name, value) in [
-        ("phase", json!(1.0)),
-        ("job", json!(2.0)),
-        ("cash", json!(3000.0)),
+        ("phase", json!(3.0)),
+        ("job", json!(0.0)),
+        ("cash", json!(3900.0)),
         ("job1_done", json!(1.0)),
-        ("job2_done", json!(0.0)),
+        ("job2_done", json!(1.0)),
         ("job3_done", json!(1.0)),
-        ("jobs_done", json!(2.0)),
-        ("last_pay", json!(1800.0)),
+        ("jobs_done", json!(3.0)),
+        ("last_pay", json!(900.0)),
         ("shop_refused", json!(1.0)),
         ("owned_hd", json!(0.0)),
         ("machine", json!("Dozer")),
         ("kind", json!(3.0)),
-        ("paid_job", json!("fill")),
+        ("paid_job", json!("level")),
     ] {
         assert_eq!(vars[name], value, "{name}: {vars}");
     }
     // What the ground says lies at the crusher and in the hollow: the jobs' 6 and 20 m³.
     assert!(num(&vars, "hauled_m3") >= 6.0, "{vars}");
     assert!(num(&vars, "filled_m3") >= 20.0, "{vars}");
+    assert_eq!(num(&vars, "level_ok"), 9.0, "{vars}");
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["menu"], "done", "{ui}");
+    s.ok("ui.act", act_of(&ui, "again"));
+    s.ok("sim.step", json!({"ticks": 60}));
+    let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+    for (name, value) in [
+        ("phase", 1.0),
+        ("jobs_done", 0.0),
+        ("cash", 0.0),
+        ("hauled_m3", 0.0),
+    ] {
+        assert_eq!(num(&vars, name), value, "{name}: {vars}");
+    }
+    assert_eq!(seated_in(&mut s), json!("Excavator"));
     assert!(s.finish(), "serve did not end well");
 }
 
@@ -385,11 +401,11 @@ fn spoilbank_hud_shows_the_money_the_job_the_load_and_the_paid_card() {
     s.ok("ui.setting", json!({"lang": "en"}));
 
     // The first bucket dug: the bucket full on the HUD.
-    let full = play.until(&mut s, "a full bucket", |v| v["load_m3"] == json!(1.5));
+    let full = play.until(&mut s, "a full bucket", |v| v["load_m3"] == json!(1.3));
     let dug = s.ok("hud.state", json!({"profile": "spoilbank"}));
     assert_eq!(
         widget(&dug, "sb.hud_bucket").1,
-        "Bucket: 100% full (1.5 m³)",
+        "Bucket: 100% full (1.3 m³)",
         "{dug} {full}"
     );
     // In the laden dumper: what its body holds, its tip, and its keys.
@@ -516,7 +532,7 @@ fn spoilbank_paid_card_opens_by_itself_and_the_board_says_what_is_done() {
     // The stakes whose ground is at the pad's height; three stand under heaps of spoil.
     let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
     let level = num(&vars, "level_ok");
-    assert!(level < 9.0, "{vars}");
+    assert_eq!(level, 6.0, "nobody touched the pad: {vars}");
     assert_eq!(
         column[4]["text"],
         format!("On hand: {level} of 9 stakes level."),
@@ -777,6 +793,55 @@ fn spoilbank_the_excavator_turns_under_its_own_swings_once_its_parking_brake_is_
     assert!(s.finish(), "serve did not end well");
 }
 
+/// A job is there to be done: none is met as it is taken, or it would pay at once (the
+/// levelling job did until 2026-12-25: its heaps were lower than its tolerance).
+#[test]
+fn spoilbank_no_job_is_done_as_it_is_taken() {
+    let (_dir, mut s) = open_project("spoilbank-untouched");
+    s.ok("sim.start", json!({}));
+    s.ok("var.set", json!({"name": "phase", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 60}));
+    for job in 1..=3 {
+        s.ok("var.set", json!({"name": "pick", "value": job}));
+        s.ok("sim.step", json!({"ticks": 30}));
+        let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
+        assert_eq!(num(&vars, "job"), f64::from(job), "{vars}");
+        assert_eq!(num(&vars, "phase"), 1.0, "no card: {vars}");
+        assert_eq!(num(&vars, "cash"), 0.0, "{vars}");
+        assert_eq!(num(&vars, "jobs_done"), 0.0, "{vars}");
+    }
+    assert!(s.finish(), "serve did not end well");
+}
+
+/// The HUD warns while the excavator drives with its arm out to the side, and not while it
+/// digs there, while it drives with its arm along its line, or once it stands.
+#[test]
+fn spoilbank_warns_while_the_excavator_drives_with_its_arm_to_the_side() {
+    let (_dir, mut s) = open_project("spoilbank-arm-out");
+    s.ok("sim.start", json!({}));
+    s.ok("var.set", json!({"name": "phase", "value": 1}));
+    s.ok("sim.step", json!({"ticks": 60}));
+    let run = |s: &mut Server, input: Value, ticks: u32| {
+        s.ok("sim.input", input);
+        s.ok("sim.step", json!({"ticks": ticks}));
+        let speed = s.ok("vehicle.inspect", json!({"entity": "Excavator"}))["speed_mps"]
+            .as_f64()
+            .unwrap();
+        let hud = s.ok("hud.state", json!({"profile": "spoilbank"}));
+        (speed.abs() > 0.4, drawn(&hud, "sb.hud_arm_out"))
+    };
+    let house = |to: f64| json!({"entity": "Excavator", "targets": {"Excavator house": to}});
+    let throttle = |to: f64| json!({"entity": "Player", "throttle": to});
+    let brake = |to: f64| json!({"entity": "Player", "throttle": 0.0, "brake": to});
+    assert_eq!(run(&mut s, throttle(0.6), 150), (true, false), "arm ahead");
+    assert_eq!(run(&mut s, brake(1.0), 120), (false, false));
+    assert_eq!(run(&mut s, house(60.0), 300), (false, false), "it swings");
+    s.ok("sim.input", brake(0.0));
+    assert_eq!(run(&mut s, throttle(-0.6), 150), (true, true), "arm aside");
+    assert_eq!(run(&mut s, brake(1.0), 120), (false, false), "it stands");
+    assert!(s.finish(), "serve did not end well");
+}
+
 /// The inputs an action is bound to, in order; a missing action is an empty list.
 fn keys_of(actions: &Value, id: &str) -> Vec<String> {
     actions["actions"]
@@ -882,7 +947,7 @@ fn spoilbank_saves_by_slot_and_loads_back_to_its_tick_and_hash() {
     let (_dir, mut s) = open_project("spoilbank-save");
     s.ok("sim.start", json!({}));
     let mut play = Play::new();
-    play.until(&mut s, "a full bucket", |v| v["load_m3"] == json!(1.5));
+    play.until(&mut s, "a full bucket", |v| v["load_m3"] == json!(1.3));
     let at = s.ok("sim.state", json!({}));
     let saved = s.ok("sim.save", json!({"slot": "1"}));
     assert_eq!(saved["tick"], at["tick"], "{saved}");
@@ -898,7 +963,7 @@ fn spoilbank_saves_by_slot_and_loads_back_to_its_tick_and_hash() {
     let state = s.ok("sim.state", json!({}));
     assert_eq!(state["hash"], at["hash"], "{state}");
     let vars = s.ok("world.inspect", json!({"entities": false}))["vars"].clone();
-    assert_eq!(vars["load_m3"], json!(1.5), "{vars}");
+    assert_eq!(vars["load_m3"], json!(1.3), "{vars}");
     let saves = s.ok("sim.saves", json!({}));
     assert_eq!(saves["saves"][0]["slot"], json!("1"), "{saves}");
     let root = saves["root"].as_str().unwrap();

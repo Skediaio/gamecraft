@@ -182,6 +182,9 @@ def hud():
                  backing=hint),
             text("bottom", [0.0, -0.11], 0.034, soft, "sb.hint5", conditions=(v("hint", "==", 5),),
                  backing=hint),
+            # The arm out to the side of an excavator that drives.
+            text("bottom", [0.0, -0.165], 0.034, orange, "sb.hud_arm_out",
+                 conditions=(v("arm_out", "==", 1),), backing=hint),
             # A machine that lies over, and the crane that sets it up again.
             text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint6",
                  {"machine": bound("over"), "price": quarry.CRANE_PRICE},

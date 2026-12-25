@@ -73,7 +73,7 @@
  [
   "sim.step",
   {
-   "ticks": 50
+   "ticks": 40
   }
  ],
  [
@@ -121,7 +121,7 @@
  [
   "sim.step",
   {
-   "ticks": 50
+   "ticks": 80
   }
  ],
  [
@@ -129,7 +129,7 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator boom": -1.0
+    "Excavator boom": -2.8
    }
   }
  ],
@@ -145,7 +145,162 @@
  [
   "sim.step",
   {
-   "ticks": 150
+   "ticks": 220
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator bucket": -10,
+    "Excavator stick": -60
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 120
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": 30
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 100
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator house": 89.9
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 290
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": 48.5,
+    "Excavator stick": -48.5
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 110
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator bucket": -110
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 130
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 40
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator house": -12,
+    "Excavator bucket": 60
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 230
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator bucket": 60,
+    "Excavator stick": -30,
+    "Excavator boom": 10
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 180
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": -35
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 70
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": -4.6
+   }
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": 15
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 220
   }
  ],
  [
@@ -176,7 +331,7 @@
  [
   "sim.step",
   {
-   "ticks": 70
+   "ticks": 100
   }
  ],
  [
@@ -184,14 +339,14 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator house": 89.1
+    "Excavator house": 89.8
    }
   }
  ],
  [
   "sim.step",
   {
-   "ticks": 190
+   "ticks": 310
   }
  ],
  [
@@ -199,8 +354,8 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator boom": 48.2,
-    "Excavator stick": -48.2
+    "Excavator boom": 48.8,
+    "Excavator stick": -48.8
    }
   }
  ],
@@ -261,7 +416,7 @@
  [
   "sim.step",
   {
-   "ticks": 150
+   "ticks": 180
   }
  ],
  [
@@ -276,7 +431,7 @@
  [
   "sim.step",
   {
-   "ticks": 60
+   "ticks": 70
   }
  ],
  [
@@ -284,7 +439,7 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator boom": -4.7
+    "Excavator boom": -4.2
    }
   }
  ],
@@ -300,7 +455,162 @@
  [
   "sim.step",
   {
-   "ticks": 170
+   "ticks": 220
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator bucket": -10,
+    "Excavator stick": -60
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 120
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": 30
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 110
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator house": 89.5
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 270
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": 48.5,
+    "Excavator stick": -48.5
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 110
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator bucket": -110
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 130
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 40
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator house": -24,
+    "Excavator bucket": 60
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 240
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator bucket": 60,
+    "Excavator stick": -30,
+    "Excavator boom": 10
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 180
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": -35
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 80
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": -7.5
+   }
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Excavator",
+   "targets": {
+    "Excavator boom": 15
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 230
   }
  ],
  [
@@ -331,7 +641,7 @@
  [
   "sim.step",
   {
-   "ticks": 90
+   "ticks": 100
   }
  ],
  [
@@ -339,14 +649,14 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator house": 88.4
+    "Excavator house": 88.3
    }
   }
  ],
  [
   "sim.step",
   {
-   "ticks": 180
+   "ticks": 330
   }
  ],
  [
@@ -354,15 +664,15 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator boom": 49.3,
-    "Excavator stick": -49.3
+    "Excavator boom": 48.4,
+    "Excavator stick": -48.4
    }
   }
  ],
  [
   "sim.step",
   {
-   "ticks": 120
+   "ticks": 110
   }
  ],
  [
@@ -416,7 +726,7 @@
  [
   "sim.step",
   {
-   "ticks": 140
+   "ticks": 180
   }
  ],
  [
@@ -425,85 +735,6 @@
    "entity": "Excavator",
    "targets": {
     "Excavator boom": -35
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 70
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator boom": -8.1
-   }
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator boom": 15
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 90
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator boom": -15.1
-   }
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator bucket": -10
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 250
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator boom": 15
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 140
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator bucket": -10,
-    "Excavator stick": -60
    }
   }
  ],
@@ -518,14 +749,8 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator boom": 30
+    "Excavator boom": -7.8
    }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 90
   }
  ],
  [
@@ -533,60 +758,7 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator house": 88.1
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 340
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator boom": 50.8,
-    "Excavator stick": -50.8
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 120
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator bucket": -110
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 130
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 40
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator house": -24,
-    "Excavator bucket": 60
+    "Excavator boom": 15
    }
   }
  ],
@@ -601,62 +773,6 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator bucket": 60,
-    "Excavator stick": -30,
-    "Excavator boom": 10
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 150
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator boom": -35
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 70
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator boom": -8.0
-   }
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
-    "Excavator boom": 15
-   }
-  }
- ],
- [
-  "sim.step",
-  {
-   "ticks": 190
-  }
- ],
- [
-  "sim.input",
-  {
-   "entity": "Excavator",
-   "targets": {
     "Excavator bucket": -10,
     "Excavator stick": -60
    }
@@ -680,7 +796,7 @@
  [
   "sim.step",
   {
-   "ticks": 90
+   "ticks": 100
   }
  ],
  [
@@ -695,7 +811,7 @@
  [
   "sim.step",
   {
-   "ticks": 360
+   "ticks": 300
   }
  ],
  [
@@ -703,15 +819,15 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator boom": 52.0,
-    "Excavator stick": -52.0
+    "Excavator boom": 48.7,
+    "Excavator stick": -48.7
    }
   }
  ],
  [
   "sim.step",
   {
-   "ticks": 120
+   "ticks": 110
   }
  ],
  [
@@ -740,7 +856,7 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator house": -36,
+    "Excavator house": 0,
     "Excavator bucket": 60
    }
   }
@@ -748,7 +864,7 @@
  [
   "sim.step",
   {
-   "ticks": 210
+   "ticks": 200
   }
  ],
  [
@@ -765,7 +881,7 @@
  [
   "sim.step",
   {
-   "ticks": 150
+   "ticks": 180
   }
  ],
  [
@@ -780,7 +896,7 @@
  [
   "sim.step",
   {
-   "ticks": 60
+   "ticks": 90
   }
  ],
  [
@@ -788,7 +904,7 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator boom": -4.8
+    "Excavator boom": -11.1
    }
   }
  ],
@@ -804,7 +920,7 @@
  [
   "sim.step",
   {
-   "ticks": 170
+   "ticks": 240
   }
  ],
  [
@@ -843,14 +959,14 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator house": 87.7
+    "Excavator house": 88.2
    }
   }
  ],
  [
   "sim.step",
   {
-   "ticks": 460
+   "ticks": 280
   }
  ],
  [
@@ -858,15 +974,15 @@
   {
    "entity": "Excavator",
    "targets": {
-    "Excavator boom": 52.0,
-    "Excavator stick": -52.0
+    "Excavator boom": 48.7,
+    "Excavator stick": -48.7
    }
   }
  ],
  [
   "sim.step",
   {
-   "ticks": 130
+   "ticks": 110
   }
  ],
  [
@@ -903,7 +1019,7 @@
  [
   "sim.step",
   {
-   "ticks": 160
+   "ticks": 200
   }
  ],
  [
@@ -919,7 +1035,7 @@
  [
   "sim.step",
   {
-   "ticks": 180
+   "ticks": 210
   }
  ],
  [
@@ -939,7 +1055,7 @@
   {
    "entity": "Player",
    "forward": 1.0,
-   "yaw_deg": -67.0
+   "yaw_deg": -62.4
   }
  ],
  [
@@ -953,7 +1069,7 @@
   {
    "entity": "Player",
    "forward": 1.0,
-   "yaw_deg": -67.1
+   "yaw_deg": -62.4
   }
  ],
  [
@@ -967,7 +1083,7 @@
   {
    "entity": "Player",
    "forward": 1.0,
-   "yaw_deg": -58.1
+   "yaw_deg": -62.4
   }
  ],
  [
@@ -981,7 +1097,7 @@
   {
    "entity": "Player",
    "forward": 1.0,
-   "yaw_deg": -57.9
+   "yaw_deg": -56.3
   }
  ],
  [
@@ -995,7 +1111,7 @@
   {
    "entity": "Player",
    "forward": 1.0,
-   "yaw_deg": -57.5
+   "yaw_deg": -56.3
   }
  ],
  [
@@ -1009,7 +1125,7 @@
   {
    "entity": "Player",
    "forward": 1.0,
-   "yaw_deg": -54.1
+   "yaw_deg": -51.6
   }
  ],
  [
@@ -1023,7 +1139,7 @@
   {
    "entity": "Player",
    "forward": 1.0,
-   "yaw_deg": -49.1
+   "yaw_deg": -45.8
   }
  ],
  [
@@ -1037,7 +1153,7 @@
   {
    "entity": "Player",
    "forward": 1.0,
-   "yaw_deg": -45.5
+   "yaw_deg": -41.4
   }
  ],
  [
@@ -1051,7 +1167,7 @@
   {
    "entity": "Player",
    "forward": 1.0,
-   "yaw_deg": -35.9
+   "yaw_deg": -37.0
   }
  ],
  [
@@ -1100,7 +1216,7 @@
  [
   "sim.step",
   {
-   "ticks": 390
+   "ticks": 360
   }
  ],
  [
@@ -1117,7 +1233,7 @@
  [
   "sim.step",
   {
-   "ticks": 300
+   "ticks": 330
   }
  ],
  [
@@ -1134,7 +1250,7 @@
  [
   "sim.step",
   {
-   "ticks": 480
+   "ticks": 420
   }
  ],
  [
@@ -1202,7 +1318,7 @@
  [
   "sim.step",
   {
-   "ticks": 570
+   "ticks": 600
   }
  ],
  [

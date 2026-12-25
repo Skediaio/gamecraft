@@ -2085,18 +2085,18 @@ fn the_ridgeback_run_roofed_script_loses() {
     assert_eq!(lost, "failed");
 }
 
-/// The state hash after Spoilbank's first job is hauled and paid (five buckets dug into the
+/// The state hash after Spoilbank's first job is hauled and paid (six buckets dug into the
 /// dumper, driven up out of the pit and tipped at the crusher) and 185 s in all, as the CLI
 /// test of the example pins the playthrough's end (`apps/gamecraft-cli/tests/spoilbank.rs`);
-/// its `haul.json` steps go on to tick 11063.
-const SPOILBANK_HAUL_HASH: &str = "d94dffd9d5ba2738";
+/// its `haul.json` steps go on to tick 12803.
+const SPOILBANK_HAUL_HASH: &str = "92ae6a7c1acc2599";
 
 #[test]
 fn the_spoilbank_haul_is_paid() {
     let o = outcome("spoilbank-haul");
-    assert_eq!(o.hashes.len(), 185 + 1 + 1, "{:?}", labels(&o));
-    assert_eq!(o.hashes[185].0, "tick 11100");
-    assert_eq!(o.hashes[185].1, SPOILBANK_HAUL_HASH, "golden hash changed");
+    assert_eq!(o.hashes.len(), 215 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[215].0, "tick 12900");
+    assert_eq!(o.hashes[215].1, SPOILBANK_HAUL_HASH, "golden hash changed");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective haul");
     assert_eq!(won, "done");

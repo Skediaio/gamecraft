@@ -136,13 +136,13 @@ const RIDGEBACK_ROOFED: &str = include_str!("../../../examples/ridgeback-run/los
 const RIDGEBACK_END_S: u64 = 97;
 const RIDGEBACK_ROOFED_END_S: u64 = 14;
 /// The Spoilbank example, as committed: the quarry, its four machines and the rules' scripts;
-/// the first job hauled and paid: the excavator digs five buckets out of the stockpile into
+/// the first job hauled and paid: the excavator digs six buckets out of the stockpile into
 /// the dumper, which is driven up out of the pit and tips its load at the crusher.
 const SPOILBANK_WORLD: &str = include_str!("../../../examples/spoilbank/world.gamecraft");
 const SPOILBANK_HAUL: &str = include_str!("../../../examples/spoilbank/haul.json");
-/// Spoilbank's haul is played to 185 s: its script's own steps go on to tick 11063, the tick
+/// Spoilbank's haul is played to 215 s: its script's own steps go on to tick 12803, the tick
 /// after the tip at the crusher and the judge's.
-const SPOILBANK_HAUL_END_S: u64 = 185;
+const SPOILBANK_HAUL_END_S: u64 = 215;
 
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;

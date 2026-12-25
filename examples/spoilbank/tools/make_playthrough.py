@@ -17,9 +17,8 @@ examples/spoilbank/haul.json, its first job alone (the wasm scenario `spoilbank-
    back down to the excavator and carries loads to the hollow, each tipped at a place of its
    own, until the hollow holds 20 m3 and job 3 is paid.
 3. Job 2: the player walks to the dozer, drives it round to the building pad, lowers its
-   blade and starts its pass into the spoil, its blade held to grade. The playthrough ends
-   there: the whole pass does not get over the first heap yet (the dozer stands on it, nose
-   high). `--dozer-pass` tries the whole pass up the stakes' line and reads the stakes.
+   blade and pushes the three heaps of spoil flat in one pass up the stakes' line, its blade
+   held to grade. The job is paid, the third of three: the site is done.
 
 `--only-haul` stops after job 1. A leg of a drive that is given up, a load the excavator
 cannot make, or an excavator thrown while it digs ends the play with an error.
@@ -159,8 +158,7 @@ DOZER_PASS_MPS = 1.0   # the pass with the blade down
 GRADE_OVER_M = 0.05    # the blade's edge held this far over the pad's level in the pass ...
 GRADE_STEP_M = 0.01    # ... set again when it is this far off
 BLADE_LOW_M = -0.6     # the blade's slider at its lowest
-DOZER_START_TO = (LINE_X, 8.0)   # where the committed playthrough's pass ends
-DOZER_PASS = [(LINE_X, quarry.BUILD_PAD[1] + 22.0)]
+DOZER_PASS_TO = (LINE_X, quarry.BUILD_PAD[1] + 22.0)
 
 WATCH = ("phase", "job", "cash", "hauled_m3", "filled_m3", "level_ok", "jobs_done",
          "machine", "kind", "load_m3", "fill_pct", "tip_deg", "blade_cm", "hint",
@@ -550,7 +548,6 @@ def main():
         if a == "--file":
             world = sys.argv[i + 1]
     only_haul = "--only-haul" in sys.argv
-    dozer_pass = "--dozer-pass" in sys.argv
     if cli_path == "target/debug/gamecraft-cli" and not os.path.exists(
             os.path.join(ROOT, cli_path)) and not os.environ.get("CARGO_TARGET_DIR"):
         build(ROOT)
@@ -634,16 +631,7 @@ def main():
         under = p.ask("query.ground_height", x=round(mid[0], 3), z=round(mid[2], 3))["height_m"]
         print(f"    the blade's edge {mid[1] - under:.3f} m over the ground at "
               f"{[round(c, 2) for c in mid]}", flush=True)
-        if not dozer_pass:
-            # The start of the pass: the blade into the first heap of spoil. The whole pass
-            # does not get over that heap yet: the dozer rides up its own cut, nose high, the
-            # blade's back on the ground, and stands (2026-12-22).
-            p.push(DOZER_START_TO, DOZER_PASS_MPS)
-            p.run("sim.input", entity="Player", brake=1.0)
-            p.step(30)
-            p.report("at the start of the pass")
-            return
-        p.push(DOZER_PASS[-1], DOZER_PASS_MPS)
+        p.push(DOZER_PASS_TO, DOZER_PASS_MPS)
         p.run("sim.input", entity="Player", brake=1.0)
         p.step(30)
         p.run("sim.input", entity="Player", brake=0.0)

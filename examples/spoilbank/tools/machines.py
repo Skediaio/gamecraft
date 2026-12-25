@@ -145,14 +145,15 @@ def diesel(curve, inertia, ratios, final_drive, braking_nm=250.0, tracks=False):
     """The drivetrain of a working diesel: a torque curve that peaks in the middle of its
     range, a heavy flywheel, a gearbox that shifts by itself (four close gears, so a shift
     drops the engine by a third at most) and a final drive with the hub reduction a slow
-    machine has. All four wheels are driven; with `tracks` the two of a side turn as one, as
-    the sprocket and the idler of a track do."""
+    machine has. All four wheels are driven."""
     if tracks:
-        # Paired by axle, a wheel an arm out to the side took the weight off spun backwards on
-        # 20 degrees and let the other three run at three times the speed of the engine's
-        # limiter (2026-12-24).
-        axles = [{"wheels": [side, side + 2], "differential": {"kind": "locked"}}
-                 for side in (0, 1)]
+        # The rear axle locked and the front one limited-slip. With both limited-slip, a wheel
+        # an arm out to the side took the weight off spun, and on 20 degrees the machine ran
+        # away from its brakes; with both locked, or the two of a side as one, it scrubs its
+        # tyres through every turn and climbs its own inner wheels: with its arm out to the side
+        # it went over on the haul road's bend (2026-12-25).
+        axles = [{"wheels": [0, 1], "differential": {"kind": "limited_slip", "bias_ratio": 2.0}},
+                 {"wheels": [2, 3], "differential": {"kind": "locked"}}]
     else:
         # Limited-slip differentials, two to one, on both axles and between them: what a
         # working machine drives with on firm ground. Locked, the front tyres (steered, on a
@@ -171,6 +172,11 @@ def diesel(curve, inertia, ratios, final_drive, braking_nm=250.0, tracks=False):
         "axles": axles,
         "transfer": {"kind": "limited_slip", "bias_ratio": 2.0},
     }
+
+
+# How far before the glass of its cab a driver's eyes are, metres: the cabs are solid boxes, and
+# from inside one a first-person picture showed its walls (2026-12-25).
+EYE_OUT_M = 0.12
 
 
 def seat(position, eye, exit_at, camera_offset, camera_height):
@@ -313,7 +319,7 @@ def dumper(name="Dumper", mass_kg=DUMPER_MASS_KG, colour=GREEN, big=False):
     # The driver gets out behind the right rear wheel: out on the left, the dumper stood
     # between the driver and the excavator it walked to; out on the right, the excavator's
     # tracks stood where it would have stood.
-    seat_of = seat([-0.65, top, z_front], [-0.65, round(top + 1.6, 2), round(z_front - 0.2, 2)],
+    seat_of = seat([-0.65, top, z_front], [-0.65, round(top + 1.4, 2), round(z_front - cab[2] / 2 - EYE_OUT_M, 2)],
                    [1.6, 0.0, round(z_rear + rear_r + 2.0, 2)], [0.0, 3.6, 13.0], 3.0)
     children = [
         box(cab, [0.0, top, z_front], colour, name=f"{name} cab"),
@@ -361,18 +367,21 @@ TRACK_SIDEWALL_M = 0.25
 TRACK_PRESSURE_KPA = 750.0    # ... and its tyre's pressure: it gives 4 cm, a track nothing.
                               # On a working tyre's 250 it gave 15, and the hull lay on the
                               # ground (2026-12-24)
-SEAT_UP_M = 1.46              # the driver's floor over the ground
+SEAT_UP_M = 1.46              # the driver's eyes are a standing man's from here, over the ground
+DRIVER_M = 1.85               # ... and his body stands this far under his cab's roof at most
 
 
 def tracked(name, mass_kg, gross_kg, colour, base, gauge, on_ground, shoe, chassis, curve, ratios,
-            children, camera):
+            children, camera, glass_z, roof):
     """A machine on tracks: `mass_kg` is its chassis's, `gross_kg` the whole machine's, `base`
     how high the hull rides over the ground, `gauge` between the middles of its tracks,
     `on_ground` how long they lie on the ground, `shoe` how wide they are and `chassis` the
-    solid box they carry, metres. Four small wheels, hidden in the tracks, stand under the
-    tracks' middles at the ends of what lies on the ground, and hardly give: on the soft
-    springs of a wheeled machine the excavator rolled up 40 cm on its far side as it swung a
-    full bucket over the dumper (2026-12-21). `children` are the boxes of its look."""
+    solid box they carry, metres; `glass_z` is where the front of its cab is and `roof` how
+    high the box its driver sits in reaches, which hides him. Four small wheels, hidden in the
+    tracks, stand under the tracks' middles at the ends of what lies on the ground, and hardly
+    give: on the soft springs of a wheeled machine the excavator rolled up 40 cm on its far
+    side as it swung a full bucket over the dumper (2026-12-21). `children` are the boxes of
+    its look."""
     rest, side, reach = 0.3, gauge / 2.0, on_ground / 2.0
     of = dict(of=tyre(gross_kg, TRACK_WHEEL_M, shoe, TRACK_SIDEWALL_M, TRACK_PRESSURE_KPA),
               rest=rest, base_m=base, carries=gross_kg / mass_kg, stiff=TRACK_STIFF,
@@ -386,7 +395,8 @@ def tracked(name, mass_kg, gross_kg, colour, base, gauge, on_ground, shoe, chass
     brakes = {"torque_nm": TRACK_BRAKE_NM, "bias": 0.5, "handbrake_wheels": [0, 1, 2, 3],
               "handbrake_torque_nm": TRACK_PARKING_NM}
     floor = r3(SEAT_UP_M - base)
-    seat_of = seat([-0.6, floor, 0.2], [-0.6, r3(floor + 1.6), -0.2],
+    under = r3(min(floor, roof - DRIVER_M))
+    seat_of = seat([-0.6, under, 0.2], [-0.6, r3(floor + 1.6), r3(glass_z - EYE_OUT_M)],
                    [-3.0, 0.0, 0.4], [0.0, camera[0], camera[1]], 2.8)
     track = [shoe, 0.95, r3(on_ground + 0.8)]
     children = [box(track, [-side, r3(-base), 0.0], DARK, name=f"{name} track left"),
@@ -456,7 +466,7 @@ def excavator():
         "Excavator", EXCAVATOR_CHASSIS_KG, EXCAVATOR_CHASSIS_KG + parts_kg, GREY,
         EXCAVATOR_CLEARANCE_M, EXCAVATOR_GAUGE_M, EXCAVATOR_ON_GROUND_M, EXCAVATOR_SHOE_M,
         [2.88, TOP, 4.45],
-        [[600, 700], [1200, 1150], [1800, 1050], [2200, 700]], [6.3, 4.84], [], (3.4, 12.5))
+        [[600, 700], [1200, 1150], [1800, 1050], [2200, 700]], [6.3, 4.84], [], (3.4, 12.5), glass_z=-1.7, roof=TOP + 1.3)
     boom_len, stick_len, bucket = EXCAVATOR_BOOM_M, EXCAVATOR_STICK_M, EXCAVATOR_BUCKET
     arm = {k: GHOST if v == "ghost" else COLLISION for k, v in EXCAVATOR_ARM_COLLISION.items()}
     drive = EXCAVATOR_DRIVES
@@ -522,9 +532,9 @@ def dozer():
         DOZER_GAUGE_M, DOZER_ON_GROUND_M, DOZER_SHOE_M,
         [2.74, top, 3.8],
         [[600, 650], [1200, 1050], [1800, 950], [2200, 650]], [7.67, 4.26, 2.36],
-        [box([2.4, 1.5, 2.6], [0.0, top, 0.6], YELLOW, name="Dozer house"),
+        [box([2.4, 1.9, 2.6], [0.0, top, 0.6], YELLOW, name="Dozer house"),
          box([0.25, 0.3, 1.6], [-1.0, 0.1, -2.6], DARK),
-         box([0.25, 0.3, 1.6], [1.0, 0.1, -2.6], DARK)], (3.2, 11.5))
+         box([0.25, 0.3, 1.6], [1.0, 0.1, -2.6], DARK)], (3.2, 11.5), glass_z=-0.7, roof=top + 1.9)
     # The blade at the chassis's front; the slider is upright, from -0.6 (the edge under the
     # ground) to 0.8 m.
     up, back = r3(BLADE_UP_M - DOZER_CLEARANCE_M), BLADE[2] / 2.0
