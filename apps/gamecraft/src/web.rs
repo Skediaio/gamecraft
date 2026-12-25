@@ -845,7 +845,7 @@ pub async fn load_music(world: &World) -> Vec<(String, Vec<u8>)> {
     };
     let mut files = Vec::new();
     for path in audio.music.iter().flat_map(|t| t.files.iter()) {
-        match fetch_bytes(&format!("{base}{path}")).await {
+        match fetch_bytes(&crate::assets::url(&base, path)).await {
             Ok(bytes) => files.push((path.clone(), bytes)),
             Err(why) => console(&format!("The music {path} is not loaded: {why}")),
         }

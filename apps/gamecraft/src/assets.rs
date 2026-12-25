@@ -128,6 +128,13 @@ where
     out
 }
 
+/// Where the asset `path` is, in the `assets/` folder at `base`: a music track names its files
+/// with that folder (`assets/music/menu.wav`), as a manifest does, and a model without.
+pub fn url(base: &str, path: &str) -> String {
+    let inside = path.strip_prefix("assets/").unwrap_or(path);
+    format!("{base}{inside}")
+}
+
 /// Models fetched with the files they refer to ([`fetch_models`]).
 #[derive(Debug, Default)]
 pub struct FetchedModels {
@@ -310,6 +317,13 @@ mod tests {
                     .ok_or_else(|| format!("{path} answered 404 Not Found"))
             };
             std::future::ready(answer)
+        }
+    }
+
+    #[test]
+    fn a_path_is_in_the_assets_folder_whether_it_names_that_or_not() {
+        for path in ["assets/audio/sky.wav", "audio/sky.wav"] {
+            assert_eq!(url("game/assets/", path), "game/assets/audio/sky.wav");
         }
     }
 
