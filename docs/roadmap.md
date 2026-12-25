@@ -3375,7 +3375,9 @@ Later examples, each for what the first five do not test (the order follows the 
        co-op in the game itself, two to four players.
        *The machines stand (2026-12-24)*: the excavator is a real one's by its maker's page, all
        four stand on their wheels from the first second, and a crane sets up one that lies over
-       (`vehicle.right`); the playthrough is still to be recorded again on them.
+       (`vehicle.right`). Still to do: the excavator leaves the haul road uphill with a full
+       bucket out to the side, a bucket deep in firm ground does not come out, the levelling job
+       pays at once (`decisions.md`), and the playthrough is to be recorded again.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and

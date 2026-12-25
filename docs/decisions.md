@@ -13936,6 +13936,18 @@ it stood nose down with its rear wheels off the ground. Both, and its balance, w
   twice the limiter's speed and gave the braked wheels 750 N·m that the engine did not lose:
   the lock counts a brake's whole torque on a wheel the brake already holds. Seen only with an
   engine carried far past its limiter; no machine of the pack gets there now.
+- **Open, in the pack:** it still goes over on the haul road in one case. Uphill, a full bucket
+  out to the side and full brakes every few seconds, it steers too poorly for the bend,
+  leaves the 8 m road (4.4 m off its middle) and rolls over on the bank. And parked by its
+  driver it turns 0.26 degrees under its house's swings where its test allows 0.2: paired by
+  axle it turned under 0.1.
+- **Open, in the engine: a bucket too deep to cut stays there.** A tool whose resistance is
+  over what its drives give is held whichever way they push, so also on its way up: a bucket
+  half a metre down in firm ground does not come out, and on 10 to 20 degrees it pulls the
+  nose down by up to 14. Letting the drives lift it cures both, but a tipped machine then no
+  longer comes back on its wheels by its arm giving way, which a test asks for: to be decided.
+- **Open: the levelling job pays at once.** The three heaps on the pad are 11 cm high, under
+  the 12 cm it allows, so it is done as it is taken.
 - **From the pack's earlier rounds** (2026-12-21 to 23): a rule may park a vehicle, and parks
   the excavator as the player sits down in it; there is no loader (the excavator digs and
   loads); the stockpile is a soil of its own; the dumper's body lies between its axles.
