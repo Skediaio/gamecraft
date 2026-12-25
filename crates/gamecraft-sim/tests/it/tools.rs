@@ -303,6 +303,48 @@ fn sand_passes_and_rock_stalls() {
     assert!(ground(&sim).0 < 1e-9);
 }
 
+/// Teeth 5 cm in rock, on a slider that leads `rise_deg` over the level: how far the tray got
+/// in two seconds, metres, and whether it was held at the end.
+fn out_of_rock(rise_deg: f64) -> (f64, bool) {
+    let mut world = dig_world("rock");
+    let id = tray(
+        &mut world,
+        "Tray",
+        ON_THE_GROUND,
+        Tool::bucket(TEETH),
+        STRONG_N,
+    );
+    let rise = deg_to_rad(rise_deg);
+    let mut slider = tray_slider(STRONG_N);
+    if let Component::Joint(joint) = &mut slider
+        && let JointKind::Prismatic(prismatic) = &mut joint.kind
+    {
+        prismatic.axis = [0.0, rise.psin(), -rise.pcos()];
+    }
+    world.entity_mut(id).unwrap().set_component(slider);
+    let mut sim = Sim::new(world).unwrap();
+    drive(&mut sim, id).unwrap();
+    sim.step(120);
+    let [x, y, z] = sim.physics().pose(id).unwrap().position;
+    ((x * x + y * y + z * z).sqrt(), sim.tool(id).unwrap().held)
+}
+
+#[test]
+fn a_tool_its_drives_lift_comes_out_of_ground_it_cannot_cut() {
+    // Along the ground and at 10 degrees up, the edge goes on into the rock before it: held.
+    for rise_deg in [0.0, 10.0] {
+        let (moved, held) = out_of_rock(rise_deg);
+        assert!(held && moved < 0.02, "{rise_deg}: {moved} m, held {held}");
+    }
+    // Steeper than the ground before it breaks up to the surface (rock stands at 40 degrees,
+    // so 45 - 40 / 2 = 25), it lifts what lies on it and comes out: 0.2 m/s for two seconds,
+    // less the ramp.
+    for rise_deg in [40.0, 60.0, 90.0] {
+        let (moved, held) = out_of_rock(rise_deg);
+        assert!(!held && moved > 0.3, "{rise_deg}: {moved} m, held {held}");
+    }
+}
+
 #[test]
 fn a_target_drives_the_dig_as_an_axis_does() {
     // `sim.input`'s `targets` moves an actuator without an axis: a bucket sent a metre

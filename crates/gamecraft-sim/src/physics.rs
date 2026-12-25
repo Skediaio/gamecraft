@@ -123,6 +123,7 @@ use rapier::geometry::{
     TriMeshFlags,
 };
 use rapier::math::{Pose as LibraryPose, Rotation, Vector};
+use rapier::parry::bounding_volume::BoundingVolume;
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
 use rapier::parry::shape::ConvexPolyhedron;
 use rapier::parry::shape::Shape as LibraryShape;
@@ -3500,8 +3501,9 @@ struct Drag {
     body: EntityId,
     /// The way it holds the point along, of length 1, on the world axes.
     way: [f64; 3],
-    /// The most it holds with, newtons.
-    most_n: f64,
+    /// The most it holds with, newtons; none for ground that carries the point and leaves its
+    /// way up free ([`Physics::bear_at`]).
+    most_n: Option<f64>,
     /// The world point it acts at.
     at: [f64; 3],
 }
@@ -3510,8 +3512,12 @@ struct Drag {
 /// second: under it the point is as good as stopped, and is held with that share of it.
 const DRAG_FULL_MPS: f64 = 0.002;
 
-/// The joint a drag is to the library for one step: a motor to rest along the way, between
-/// the world and the point, with at most the drag's force.
+/// The way up a point that is borne has free over one step, metres: more than a body moves.
+const BORNE_FREE_M: f64 = 1.0e3;
+
+/// The joint a drag is to the library for one step, between the world and the point: a motor
+/// to rest along the way with at most the drag's force, or, of a point that is borne, a stop
+/// it cannot go back over.
 fn drag_joint(drag: &Drag, body: &RigidBody) -> GenericJoint {
     let turn = DQuat::from_rotation_arc(DVec3::X, DVec3::from_array(drag.way));
     let point =
@@ -3521,9 +3527,13 @@ fn drag_joint(drag: &Drag, body: &RigidBody) -> GenericJoint {
         local_frame2: library_pose(pose_of(body)).inverse() * point,
         ..GenericJoint::default()
     };
-    data.set_motor_model(JointAxis::LinX, MotorModel::ForceBased);
-    data.set_motor_velocity(JointAxis::LinX, 0.0, drag.most_n / DRAG_FULL_MPS);
-    data.set_motor_max_force(JointAxis::LinX, drag.most_n);
+    if let Some(most_n) = drag.most_n {
+        data.set_motor_model(JointAxis::LinX, MotorModel::ForceBased);
+        data.set_motor_velocity(JointAxis::LinX, 0.0, most_n / DRAG_FULL_MPS);
+        data.set_motor_max_force(JointAxis::LinX, most_n);
+    } else {
+        data.set_limits(JointAxis::LinX, [0.0, BORNE_FREE_M]);
+    }
     data
 }
 
@@ -6152,6 +6162,25 @@ impl Physics {
                 "entity {id} is held back with at most {most_n} N; give a finite force above 0"
             )));
         }
+        self.drag(id, unit.to_array(), Some(most_n), at)
+    }
+
+    /// Carries the world point `at` of the dynamic body of entity `id` from below, over the
+    /// next step alone: it goes no lower and is free to rise, as a tool that stands in ground
+    /// it cannot cut. The library solves it as [`Physics::resist_at`]'s hold. Wakes the body.
+    /// A point outside the world is refused before anything changes.
+    pub fn bear_at(&mut self, id: EntityId, at: [f64; 3]) -> Result<(), SimError> {
+        self.disturb(id);
+        self.drag(id, DVec3::Y.to_array(), None, at)
+    }
+
+    fn drag(
+        &mut self,
+        id: EntityId,
+        way: [f64; 3],
+        most_n: Option<f64>,
+        at: [f64; 3],
+    ) -> Result<(), SimError> {
         within(
             id,
             "the point the body is held back at",
@@ -6164,7 +6193,7 @@ impl Physics {
         self.world_anchor_for(id)?;
         self.drags.push(Drag {
             body: id,
-            way: unit.to_array(),
+            way,
             most_n,
             at,
         });
@@ -6460,6 +6489,79 @@ impl Physics {
         vehicle.loose_seen = Vec::new();
         vehicle.soft_changed_at = None;
         Ok(())
+    }
+
+    /// Where the centre of mass of entity `id`'s body is, metres on the world axes.
+    pub(crate) fn centre_of_mass(&self, id: EntityId) -> Result<[f64; 3], SimError> {
+        Ok(vector_to_array(self.body(id)?.center_of_mass()))
+    }
+
+    /// How high the nearest fixed collider under `from` is, metres: a deck, a floor, a
+    /// ground; `None` over nothing but the terrain, which is not one of them.
+    pub(crate) fn deck_below(&self, from: [f64; 3]) -> Option<f64> {
+        let (ray, _) = ray_of(from, [0.0, -1.0, 0.0], MAX_COORDINATE_M)?;
+        let capsules: HashSet<ColliderHandle> = self
+            .characters
+            .values()
+            .map(|capsule| capsule.collider)
+            .collect();
+        self.world
+            .colliders
+            .iter()
+            .filter(|(handle, collider)| {
+                self.terrain != Some(*handle)
+                    && !capsules.contains(handle)
+                    && !collider
+                        .parent()
+                        .and_then(|parent| self.world.bodies.get(parent))
+                        .is_some_and(RigidBody::is_dynamic)
+            })
+            .filter_map(|(_, collider)| {
+                collider
+                    .shape()
+                    .cast_ray(&self.standing(collider), &ray, MAX_COORDINATE_M, true)
+            })
+            .filter(|way| way.is_finite())
+            .min_by(f64::total_cmp)
+            .map(|way| from[1] - way)
+    }
+
+    /// Whether the bodies of `placed`, each at the pose given with it, would overlap
+    /// anything they collide with that is none of them: the terrain, a solid, a body, a
+    /// character.
+    pub(crate) fn would_meet(&self, placed: &[(EntityId, Pose)]) -> Result<bool, SimError> {
+        let mut own = HashSet::new();
+        let mut parts = Vec::new();
+        for (id, pose) in placed {
+            let pose = library_pose(check_pose(*id, *pose)?);
+            for &handle in self.body(*id)?.colliders() {
+                own.insert(handle);
+                let Some(collider) = self.world.colliders.get(handle) else {
+                    continue;
+                };
+                let Some(offset) = collider.position_wrt_parent() else {
+                    continue;
+                };
+                let at = pose * *offset;
+                parts.push((collider, at, collider.shape().compute_aabb(&at)));
+            }
+        }
+        for (handle, other) in self.world.colliders.iter() {
+            if own.contains(&handle) {
+                continue;
+            }
+            let there = self.standing(other);
+            let bounds = other.shape().compute_aabb(&there);
+            for (collider, at, around) in &parts {
+                if collider.collision_groups().test(other.collision_groups())
+                    && bounds.intersects(around)
+                    && overlapping(at, collider.shape(), &there, other.shape())?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Where a ray from `origin` along `direction` (of any length) first meets the terrain,
@@ -12166,5 +12268,35 @@ mod tests {
         ] {
             assert!(physics.resist_at(BOX, way, most_n, point).is_err());
         }
+    }
+
+    #[test]
+    fn a_point_that_is_borne_goes_no_lower_and_is_free_to_rise() {
+        // The cube in the air, let go at rest, thrown down and thrown up, for a second.
+        for (thrown, rises) in [(0.0, false), (-3.0, false), (3.0, true)] {
+            let mut physics = floor_and_cube(49.5);
+            let velocity = Velocity {
+                linear: [0.0, thrown, 0.0],
+                angular: [0.0; 3],
+            };
+            physics.set_velocity(BOX, velocity).expect("a velocity");
+            let from = physics.pose(BOX).expect("the box").position[1];
+            let mut highest = from;
+            for _ in 0..60 {
+                let middle = physics.pose(BOX).expect("the box").position;
+                physics.bear_at(BOX, middle).expect("a hold");
+                physics.step();
+                let y = physics.pose(BOX).expect("the box").position[1];
+                assert!(y > middle[1] - 1e-3, "it sank from {} to {y}", middle[1]);
+                highest = highest.max(y);
+            }
+            // Thrown up at 3 m/s it rises 3 squared over twice gravity, and stays there.
+            let rise = if rises { 9.0 / (2.0 * 9.81) } else { 0.0 };
+            assert!((highest - from - rise).abs() < 0.03, "{thrown}: {highest}");
+            let end = physics.pose(BOX).expect("the box").position[1];
+            assert!((end - highest).abs() < 0.01, "{thrown}: {end}");
+        }
+        let mut physics = floor_and_cube(49.5);
+        assert!(physics.bear_at(BOX, [f64::NAN, 0.0, 0.0]).is_err());
     }
 }

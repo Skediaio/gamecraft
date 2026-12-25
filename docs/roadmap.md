@@ -3415,6 +3415,15 @@ Later examples, each for what the first five do not test (the order follows the 
        served world reaches every client as the strokes that changed, never samples, a late
        joiner too, and the strokes a rule makes inside a tick are one hash across rollbacks. Open: steps 1 to 4 in the game, the
        co-op in the game itself, two to four players.
+       *The machines stand (2026-12-24)*: the excavator is a real one's by its maker's page, all
+       four stand on their wheels from the first second, and a crane sets up one that lies over
+       (`vehicle.right`). *The site is won with them (2026-12-25)*: the recorded play does all
+       three jobs, the dozer's pass over the pad included; a bucket ordered up comes out of
+       ground it cannot cut; the HUD warns while the excavator drives with its arm out to the
+       side. Open: no soil is seen falling from a bucket or a body; the excavator's seat is on
+       its undercarriage, so its driver's eyes do not turn with the house; and a dumper set up
+       against a person who stands there does not come to rest: the wheel on their side loses
+       the ground now and then until they step away.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and

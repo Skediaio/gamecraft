@@ -2,16 +2,74 @@
   "gamecraft_controls": 1,
   "actions": [
     {
-      "name": "bucket",
-      "kind": "button",
-      "label": "Scoop, dump or level",
+      "name": "tool_lift",
+      "kind": "axis",
+      "label": "Raise or lower the boom, the body or the blade",
       "group": "vehicles",
       "bindings": [
         {
-          "input": "KeyF"
+          "input": "KeyR",
+          "scale": 1
         },
         {
-          "input": "PadNorth"
+          "input": "KeyF",
+          "scale": -1
+        },
+        {
+          "input": "PadRightStickY",
+          "scale": 1
+        }
+      ]
+    },
+    {
+      "name": "arm_reach",
+      "kind": "axis",
+      "label": "Reach out or pull in the stick",
+      "group": "vehicles",
+      "bindings": [
+        {
+          "input": "KeyT",
+          "scale": 1
+        },
+        {
+          "input": "KeyG",
+          "scale": -1
+        }
+      ]
+    },
+    {
+      "name": "bucket_curl",
+      "kind": "axis",
+      "label": "Open or curl the bucket",
+      "group": "vehicles",
+      "bindings": [
+        {
+          "input": "KeyY",
+          "scale": 1
+        },
+        {
+          "input": "KeyH",
+          "scale": -1
+        }
+      ]
+    },
+    {
+      "name": "swing",
+      "kind": "axis",
+      "label": "Swing the house left or right",
+      "group": "vehicles",
+      "bindings": [
+        {
+          "input": "KeyZ",
+          "scale": 1
+        },
+        {
+          "input": "KeyX",
+          "scale": -1
+        },
+        {
+          "input": "PadRightStickX",
+          "scale": -1
         }
       ]
     },
@@ -40,6 +98,20 @@
         },
         {
           "input": "PadLeftThumb"
+        }
+      ]
+    },
+    {
+      "name": "crane",
+      "kind": "button",
+      "label": "Call the crane",
+      "group": "vehicles",
+      "bindings": [
+        {
+          "input": "KeyB"
+        },
+        {
+          "input": "PadNorth"
         }
       ]
     }
@@ -150,10 +222,6 @@
     ],
     "handbrake": [
       {
-        "input": "KeyH",
-        "scale": 1
-      },
-      {
         "input": "ShiftLeft",
         "scale": 1
       },
@@ -168,6 +236,18 @@
       },
       {
         "input": "PadWest"
+      }
+    ],
+    "look_x": [
+      {
+        "input": "MouseX",
+        "scale": 1
+      }
+    ],
+    "look_y": [
+      {
+        "input": "MouseY",
+        "scale": 1
       }
     ]
   }

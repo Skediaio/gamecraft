@@ -8,6 +8,121 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-24: An engine's limiter eases the clutch and never drives the wheels
+
+The clutch slips at its capacity from the faster side to the slower, bounded so that it never
+takes the engine over its limiter. Where a shift ended with the engine already past the limiter
+(a machine that ran down a slope in the gear before), that bound asked for a torque the other
+way: 6.5 kN·m from an *open* clutch, all of it onto the wheels. An excavator of 25 t on a slope
+of 20 degrees had its rims at 212 m/s a moment later and left at 16.7 m/s.
+
+- **The bound may only take away.** Between nothing and what the clutch gives of itself; an
+  engine past its limiter comes back by its own braking and its cut fuel. The machine now runs
+  down the same slope at 1.5 m/s.
+- **What hashes otherwise.** A world in which a vehicle's engine is carried past its limiter.
+
+Why: rule 11 (the unit test was red: torque through a clutch with no capacity), rule 16 (every
+vehicle with a `drivetrain`).
+
+### 2026-12-24: `vehicle.right` sets a vehicle back on its wheels, with what is jointed to it
+
+`body.teleport` moves one body: an excavator of five, set upright by it, left its arm behind.
+
+- **One command of the engine.** `vehicle.right {entity, yaw_deg?}` stands the vehicle on the
+  ground where it lies, or up to a few metres beside it where it would meet something, level
+  with the ground there, at rest, its actuators back at the pose the document gives them. It is
+  one of the commands a rule may send and a play records (`vehicle.park` was missing from that
+  list and is on it now). `docs/design/vehicle-dynamics.md`, *Righting*, has the rest.
+- **A game sets the price.** The engine asks nothing for it and does not say when it may be
+  used: Spoilbank's crane is a rule of the pack.
+
+Why: rules 1 and 5 (a way back an agent has too), rule 16 (a capability; the crane is a thing).
+
+### 2026-12-24: Spoilbank's machines are a real machine's by its maker's page; a crane sets one up
+
+The excavator started with its hull on the ground and its arm up to 0.7 m off its pins. Changed
+one at a time: with only the arm on its pins it still lay on its hull; with only the hull clear
+it stood nose down with its rear wheels off the ground. Both, and its balance, were wrong.
+
+- **The excavator** has the undercarriage, the clearance (47 cm), the masses, the arm (5.7 and
+  2.9 m), the bucket (1.3 m³), the travel speed and the swing torque (82 kN·m) of one real
+  machine of 24.6 t; `examples/spoilbank/README.md` names the page of every number. It tips
+  where the maker says it does. `mount()` counts the tyres' squash, and a test holds every
+  machine to it a second after the start: on all its wheels, nothing else touching, no joint a
+  centimetre off its pin.
+- **The boom starts and stops softly** (15 degrees a second squared). Stopped within half a
+  second, a full bucket on its way down over the side asked for 200 kN·m more than the machine
+  has there and threw it over on level ground.
+- **The rear axle turns as one, the front one is limited-slip** (2026-12-25; before, the two
+  wheels of a side turned as one, as the ends of a track do). Measured on the haul road, on
+  20 degrees with a full bucket out to the side, and parked under its house's swings. A side
+  as one, or both axles locked: it scrubs through the bend, leaves the road with its arm to
+  the side and goes over; parked it turns 0.26 to 0.38 degrees. Both axles limited-slip: a
+  light wheel spins, the brakes do not win on the slope (4.6 m/s) and it stands still in the
+  bend. The rear one locked holds the slope (1.4 m/s, and stands under its brakes), climbs the
+  road with its arm along it, never went over, and turns 0.08 degrees parked.
+- **The arm along the machine.** Uphill with its arm out to the side it still leaves the
+  road's bend (4 m off its middle) and stands on the bank. No machine travels so: the start
+  screen says it, and the HUD warns while it rolls with its house more than 30 degrees off its
+  line, before or behind.
+- **It is still four hidden wheels, not tracks.** The engine's `tracks` feel an arm's swing a
+  tick late and walk, and cannot pivot in place with a `drivetrain`: a later step.
+- **The crane.** By a machine that lies over (30 degrees) a key calls the crane; six seconds
+  later the machine stands, empty, and the crane has its €150 or what there is in cash: a
+  player with no money is not left with a machine on its side. It takes nothing where it
+  finds no room.
+- **Open, in the engine:** in that runaway the brakes did not win. The clutch stayed locked at
+  twice the limiter's speed and gave the braked wheels 750 N·m that the engine did not lose:
+  the lock counts a brake's whole torque on a wheel the brake already holds. Seen only with an
+  engine carried far past its limiter; no machine of the pack gets there now.
+- **The levelling job is one.** Its three heaps lay 11 cm high, under the 12 cm it allows: it
+  paid as it was taken. They lie 22 cm high, and a test takes every job untouched and is
+  paid for none. The dozer that could not get over them before this day pushes them flat in one
+  pass, so the whole site is won in the recorded play.
+- **From the pack's earlier rounds** (2026-12-21 to 23): a rule may park a vehicle, and parks
+  the excavator as the player sits down in it; there is no loader (the excavator digs and
+  loads); the stockpile is a soil of its own; the dumper's body lies between its axles.
+
+Why: rule 14 (facts of public pages; no maker is named in the game), rule 16.
+
+### 2026-12-24: A tool's way out of the ground is not held
+
+A tool is held where the ground's resistance is more than its drives can push with, and the
+resistance was the soil's over the edge's length by the depth the edge stood at, whichever way
+it went. A bucket half a metre deep in firm earth met 2 MN on its way *up* with 80 kN of boom:
+held, told to hold again every tick, it never came out, and settled deeper meanwhile. (Seen
+before: the pit's own gravel, 2026-12-21, for which Spoilbank's stockpile was given a softer
+soil.)
+
+- **Steeper than the plane the ground breaks along, it comes out.** Ground pushed along breaks
+  up to its surface along a plane of 45 degrees less half its angle of repose. A way steeper
+  than that lifts what lies on the tool and is not held; along the ground and less steep than
+  that nothing changed, and rock still stalls a bucket.
+- **What presses it down is still carried**, by a support that only pushes up
+  (`Physics::bear_at`). The first form held the bucket still on the ticks it sank, so it went
+  down one tick in two, metres in twenty seconds, under a machine that leaned on it.
+- **Not chosen.** The level share of the way as the depth's share: a boom lifts its bucket a
+  little forward too, and a third of 2 MN holds it as well.
+- **What hashes otherwise.** A world where a tool that its drives could not push on was asked up.
+- **An order, not a droop.** Some joint of the arm is given an axis (a key held), or has 2
+  degrees or more to go, the way that lifts the tool; a held arm gives about one under a
+  machine that leans on it.
+- **What a machine that lies on its bucket does.** `thrown`'s machine tips onto its full bucket
+  with its arm ordered in. It came back on its wheels by itself before, and only because its
+  arm, held, gave way from 30 and -60 degrees to -11 and -43 while the bucket sank 1.4 m into
+  firm ground: this fault. Now the arm stays where it is ordered and the machine lies on its
+  nose and its bucket. It still wins no energy that nothing gave it, by the same limits; the
+  test's last claim is another one. That rig is heavy at the front by design (a tenth of its
+  weight on the rear axle), so its boom ordered up turns the machine over its nose and not the
+  bucket out of the ground. What brings it back is its driver drawing the stick in: the arm
+  goes where it is ordered, the bucket comes out and the machine stands on its wheels. With
+  its arm out it has gone over its nose, and no order to its arm helps: a crane sets both
+  back (its bucket emptied, then `vehicle.right`; righted with its bucket full and its arm
+  level, as it was made, it tips over again). That a bucket ordered up comes out has a test of its own, on the same machine
+  standing on its wheels. A bucket stuck for good is worse than a machine that needs a crane.
+
+Why: rule 11 (red before: 40, 60 and 90 degrees up out of rock), rule 16 (any tool, any soil).
+
 ### 2026-12-25: A wood is of a few different trees, as many as the game says
 
 A page that opens Spoilbank spent nearly all its wait on growing trees: `entity.scatter` gave

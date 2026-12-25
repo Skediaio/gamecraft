@@ -310,6 +310,7 @@ pub mod profile;
 mod queries;
 pub mod ray;
 pub mod reports;
+pub mod righting;
 mod runoff;
 mod ruts;
 mod seats;
