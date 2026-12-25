@@ -43,6 +43,7 @@ use gamecraft_project::menu::{
 };
 use gamecraft_project::menu_style::{Align, ButtonLook};
 use gamecraft_project::palette::{Chrome, Role};
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 /// How wide the menu's words are and over how many lines they wrap: the fonts it is drawn
@@ -288,6 +289,9 @@ pub struct Placed {
     /// each item with a heading): how many blocks it has, the first drawn, how many fit from
     /// the top. The menu's `scroll` moves them where they do not all fit.
     pub blocks: ListWindow,
+    /// The scroll it is laid out at: the menu's own, or the one that shows the row the keys
+    /// selected ([`MenuView::follow`]).
+    pub scroll: u32,
     /// How far the menu's scroll goes before everything it can reach is in view: the farthest
     /// of the bindings list (its rows past the ones that fit) and of each column that does
     /// not fit whole (its blocks); 0 when nothing scrolls.
@@ -997,6 +1001,114 @@ fn members<'a>(items: &'a [ItemBox<'a>], starts: &[usize], b: usize) -> &'a [Ite
 }
 
 pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measure) -> Placed {
+    let at = |scroll: u32| place_at(view, size, theme, measure, scroll);
+    let placed = at(view.scroll);
+    match followed(view, &placed, &at) {
+        Some(scroll) if scroll != view.scroll => at(scroll),
+        _ => placed,
+    }
+}
+
+/// A row of a column: its element's place among the column's items, and its own among the
+/// element's rows.
+type RowAt = (usize, usize);
+
+/// Where the row `at` of the column `column` is against what `placed` draws of it: `Equal`
+/// drawn, `Less` above it, `Greater` below it.
+fn stands(placed: &Placed, column: usize, at: RowAt) -> Ordering {
+    let drawn = || placed.elements.iter().filter(|e| e.column == Some(column));
+    let above = match drawn().find(|e| e.index == at.0) {
+        // A list draws the rows its window has.
+        Some(element) => {
+            if element.rows.iter().any(|r| r.index == at.1) {
+                return Ordering::Equal;
+            }
+            element.rows.first().is_some_and(|r| r.index > at.1)
+        }
+        None => drawn().next().is_some_and(|e| e.index > at.0),
+    };
+    if above {
+        Ordering::Less
+    } else {
+        Ordering::Greater
+    }
+}
+
+/// The scroll that shows the row the keys or the pad selected: the nearest to the menu's own,
+/// or as it is where the row's column is drawn whole. On the first row a column can select it
+/// goes to the top of the column where the row is still drawn there, and on the last to its
+/// end: the texts beyond them hold no row to go to. `None` where no scroll shows it.
+fn followed(view: &MenuView, placed: &Placed, at: &dyn Fn(u32) -> Placed) -> Option<u32> {
+    let target = view.selected.as_ref().filter(|_| view.follow)?;
+    let (column, index) = view.columns.iter().enumerate().find_map(|(c, items)| {
+        let index = items.iter().position(|e| e.id == target.element)?;
+        Some((c, index))
+    })?;
+    let items = view.columns.get(column)?;
+    let row: RowAt = (index, target.row);
+    let last_row = |i: usize| items.get(i).map_or(0, |e| e.rows.len().saturating_sub(1));
+    let whole = items.iter().enumerate().all(|(i, item)| {
+        item.rows.is_empty()
+            || [0, last_row(i)]
+                .iter()
+                .all(|r| stands(placed, column, (i, *r)).is_eq())
+    });
+    if whole {
+        return None;
+    }
+    let most = u32::try_from(placed.scroll_max).unwrap_or(u32::MAX);
+    let from = view.scroll.min(most);
+    // What is drawn goes down the column with the scroll, so the nearest is found by halves:
+    // the lowest scroll of `low..high` where the row stands so, or `high`.
+    let lowest = |mut low: u32, mut high: u32, wanted: RowAt, so: fn(Ordering) -> bool| {
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if so(stands(&at(middle), column, wanted)) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        low
+    };
+    let nearest = |wanted: RowAt| -> Option<u32> {
+        let scroll = match stands(placed, column, wanted) {
+            Ordering::Equal => return Some(from),
+            Ordering::Greater => lowest(from, most, wanted, Ordering::is_le),
+            // The last scroll before the row is gone above.
+            Ordering::Less => lowest(0, from, wanted, Ordering::is_lt).saturating_sub(1),
+        };
+        stands(&at(scroll), column, wanted)
+            .is_eq()
+            .then_some(scroll)
+    };
+    let targets = view.targets();
+    let of_column: Vec<&Target> = targets
+        .get(column)?
+        .iter()
+        .filter(|t| items.iter().any(|e| e.id == t.element))
+        .collect();
+    let end = if of_column.first() == Some(&target) {
+        Some((0, 0))
+    } else if of_column.last() == Some(&target) {
+        let last = items.len().saturating_sub(1);
+        Some((last, last_row(last)))
+    } else {
+        None
+    };
+    end.and_then(nearest)
+        .filter(|scroll| stands(&at(*scroll), column, row).is_eq())
+        .or_else(|| nearest(row))
+}
+
+/// [`place`] at one scroll, whatever is selected.
+fn place_at(
+    view: &MenuView,
+    size: [f32; 2],
+    theme: &Theme,
+    measure: &dyn Measure,
+    scroll: u32,
+) -> Placed {
     if !(size[0].is_finite() && size[1].is_finite()) || size[0] <= 0.0 || size[1] <= 0.0 {
         return Placed {
             size,
@@ -1019,6 +1131,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 total: 0,
                 fits: 0,
             },
+            scroll,
             scroll_max: 0,
             blockwise: false,
             row_lines: 0,
@@ -1026,7 +1139,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
             problems: Vec::new(),
         };
     }
-    let mut placed = place_in(view, size, theme, measure, panel_of(view, size));
+    let mut placed = place_in(view, size, theme, measure, panel_of(view, size), scroll);
     if view.card {
         // **A card**: what the columns show whole is measured in the first layout, from
         // under the title band to the lowest row of each (a heading's band counts), and the
@@ -1056,7 +1169,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
             w: full.w,
             h,
         };
-        placed = place_in(view, size, theme, measure, card);
+        placed = place_in(view, size, theme, measure, card, scroll);
     }
     placed
 }
@@ -1164,6 +1277,7 @@ fn place_in(
     theme: &Theme,
     measure: &dyn Measure,
     panel: Area,
+    scroll: u32,
 ) -> Placed {
     // The style's size of the words multiplies the player's text size.
     let words = view
@@ -1575,7 +1689,7 @@ fn place_in(
         // pass the blocks between that and what the top shows (its first block, at least).
         let by_block = over && end > fits_top.max(1);
         blockwise |= by_block;
-        let from = (view.scroll as usize).min(total.saturating_sub(1));
+        let from = (scroll as usize).min(total.saturating_sub(1));
         let first = if !over || from == 0 {
             0
         } else if by_block {
@@ -1684,7 +1798,7 @@ fn place_in(
                     }
                 }
                 let (first_row, count, used) =
-                    fit_rows(&it.heights, view.scroll as usize, budget.max(row_h));
+                    fit_rows(&it.heights, scroll as usize, budget.max(row_h));
                 it.first = first_row;
                 it.count = count.max(usize::from(!e.rows.is_empty()));
                 taken += used.max(row_h * it.count as f32);
@@ -1996,6 +2110,7 @@ fn place_in(
         refusal,
         list,
         blocks,
+        scroll,
         scroll_max,
         blockwise,
         row_lines,
@@ -4893,6 +5008,7 @@ mod tests {
             mixer: Vec::new(),
             focus: None,
             selected: None,
+            follow: false,
             hover: None,
             busy: None,
             confirm: None,
@@ -5147,6 +5263,7 @@ mod tests {
             mixer: Vec::new(),
             focus: None,
             selected: None,
+            follow: false,
             hover: None,
             busy: None,
             confirm: None,
@@ -5509,6 +5626,81 @@ mod tests {
             let missed: Vec<usize> = (0..blocks).filter(|b| !whole[*b]).collect();
             assert!(missed.is_empty(), "{scale}: no scroll shows {missed:?}");
         }
+    }
+
+    /// The row the keys selected is drawn, down a long column and up again, at every text size;
+    /// the texts over the first and under the last come with them; and once the menu is
+    /// scrolled by hand the selection holds it no more.
+    #[test]
+    fn the_row_the_keys_select_is_scrolled_into_view() {
+        let mut column = vec![item("intro", ElementKind::Text, "What this is about.")];
+        for b in 0..12 {
+            let mut head = item(&format!("t{b}"), ElementKind::Text, "What it is.");
+            head.heading = Some(format!("Group {b}"));
+            column.push(head);
+            column.push(item(&format!("b{b}"), ElementKind::Button, "Press"));
+        }
+        column.push(item("outro", ElementKind::Text, "That was all."));
+        let mut view = view_of(vec![column]);
+        for e in view.columns.iter_mut().flatten() {
+            if e.kind == ElementKind::Button {
+                for row in &mut e.rows {
+                    row.act = Some(json!({"op": "resume"}));
+                }
+            }
+        }
+        let size = [1280.0, 720.0];
+        for scale in [1.0, 1.5, 2.0] {
+            let theme = Theme::new(Palette::Default, scale);
+            view.scroll = 0;
+            view.follow = true;
+            let mut walk: Vec<usize> = (0..12).chain((0..11).rev()).collect();
+            // And round from the first to the last, as the keys go.
+            walk.push(11);
+            for b in walk {
+                view.selected = Some(Target {
+                    element: format!("b{b}"),
+                    row: 0,
+                });
+                let placed = place(&view, size, &theme, &measure());
+                assert!(placed.element(&format!("b{b}")).is_some(), "{scale}: b{b}");
+                assert!(b != 0 || placed.element("intro").is_some(), "{scale}: top");
+                assert!(b != 11 || placed.element("outro").is_some(), "{scale}: end");
+                view.scroll = placed.scroll;
+            }
+            // By hand to the top: the selected row is out of sight and stays so.
+            view.follow = false;
+            view.scroll = 0;
+            let placed = place(&view, size, &theme, &measure());
+            assert_eq!((placed.scroll, placed.element("b11")), (0, None), "{scale}");
+        }
+    }
+
+    /// A row of a column that is drawn whole moves nothing: not the list beside it.
+    #[test]
+    fn a_selected_row_of_a_column_that_fits_leaves_the_scroll_alone() {
+        let long: Vec<Element> = (0..40)
+            .map(|n| {
+                let mut b = item(&format!("b{n}"), ElementKind::Button, "Press");
+                b.heading = Some(format!("Group {n}"));
+                b
+            })
+            .collect();
+        let mut short = item("only", ElementKind::Button, "Press");
+        for row in &mut short.rows {
+            row.act = Some(json!({"op": "resume"}));
+        }
+        let mut view = view_of(vec![vec![short], long]);
+        view.follow = true;
+        view.scroll = 7;
+        view.selected = Some(Target {
+            element: "only".into(),
+            row: 0,
+        });
+        let theme = Theme::new(Palette::Default, 1.5);
+        let placed = place(&view, [1280.0, 720.0], &theme, &measure());
+        assert!(placed.scroll_max > 7);
+        assert_eq!(placed.scroll, 7);
     }
 
     #[test]

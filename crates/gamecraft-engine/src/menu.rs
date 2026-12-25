@@ -61,6 +61,9 @@ pub(crate) struct OpenMenu {
     pub(crate) focus: Option<String>,
     /// The row the keys or the pad have selected (2026-12-22).
     pub(crate) selected: Option<Target>,
+    /// The keys or the pad moved the selection last, not the scroll
+    /// ([`Session::menu_follow`]).
+    pub(crate) follow: bool,
     /// The row under the pointer, as the window last said.
     pub(crate) hover: Option<Target>,
     /// The row a person is on: the last one selected or under the pointer, whichever came
@@ -300,15 +303,16 @@ impl Session {
         }
     }
 
-    /// Scrolls the menu `by` rows down (negative: up): the bindings list, and what else of
-    /// the menu does not fit (a column's blocks; `gamecraft_render::menu`), kept to the `rows`
-    /// it may have at most (a host passes the longest list it keeps).
     /// The menu's scroll as it is: 0 while no menu is open. One counter serves the bindings
     /// list and the columns that move by blocks ([`Self::menu_scroll`]).
     pub fn menu_scroll_pos(&self) -> u32 {
         self.ui.menu.as_ref().map_or(0, |menu| menu.scroll)
     }
 
+    /// Scrolls the menu `by` rows down (negative: up): the bindings list, and what else of
+    /// the menu does not fit (a column's blocks; `gamecraft_render::menu`), kept to the `rows`
+    /// it may have at most (a host passes the longest list it keeps). The menu stays where it
+    /// is scrolled to, whatever is selected.
     pub fn menu_scroll(&mut self, by: i64, rows: usize) {
         let most = (rows.min(MAX_SCROLL_ROWS as usize) as u32).saturating_sub(1);
         if let Some(menu) = self.ui.menu.as_mut() {
@@ -316,6 +320,23 @@ impl Session {
                 .saturating_add(by)
                 .clamp(0, i64::from(most));
             menu.scroll = u32::try_from(to).unwrap_or(0);
+            menu.follow = false;
+        }
+    }
+
+    /// The keys or the pad moved the selection: the menu is laid out scrolled as far as shows
+    /// the selected row, until it is scrolled by hand ([`Self::menu_scroll`]).
+    pub fn menu_follow(&mut self) {
+        if let Some(menu) = self.ui.menu.as_mut() {
+            menu.follow = true;
+        }
+    }
+
+    /// The scroll the menu was laid out at to show the selected row, as a window that drew it
+    /// says: the next step starts from there.
+    pub fn menu_followed(&mut self, scroll: u32) {
+        if let Some(menu) = self.ui.menu.as_mut().filter(|menu| menu.follow) {
+            menu.scroll = scroll.min(MAX_SCROLL_ROWS);
         }
     }
 
@@ -744,6 +765,7 @@ impl Session {
                 .unwrap_or_default(),
             focus: self.ui.menu.as_ref().and_then(|m| m.focus.clone()),
             selected: self.ui.menu.as_ref().and_then(|m| m.selected.clone()),
+            follow: self.ui.menu.as_ref().is_some_and(|m| m.follow),
             hover: self.ui.menu.as_ref().and_then(|m| m.hover.clone()),
             attention: self.ui.menu.as_ref().and_then(|m| m.attention.clone()),
             file_problem: self.menus.shown_problem.clone(),
@@ -827,6 +849,7 @@ impl Session {
             .map(|screen| {
                 self.view_of_menu(menu, catalog, screen, actions, &|values| {
                     values.scroll = 0;
+                    values.follow = false;
                     values.refusal = None;
                     values.confirm = None;
                     values.clash = None;
@@ -858,6 +881,7 @@ impl Session {
             values.fields.clear();
             values.focus = None;
             values.selected = None;
+            values.follow = false;
             values.hover = None;
             values.attention = None;
             values.busy = None;
