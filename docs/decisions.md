@@ -8,6 +8,20 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: Looking down, the viewer's own body stands under its own eye
+
+Crouched and looking 40 degrees down, a player saw his own chest: the view looks from over the
+character's place, and the crouch leans its head 0.41 m ahead of that.
+
+- **The body goes to the view, not the view to the body.** The simulation's eye is what a shot, a
+  wall and the network know; a picture must not move it.
+- **As far as its own eye, and no further**: there a head is, so the chest and what is worn on it
+  are seen as a person sees them. Further back would hide them, and no number per clip is needed.
+- **Only as the look goes down.** Level, nothing of the body is in the way, and in a crouch the
+  support hand would come 12 cm short of the weapon.
+- **Rejected: leaving out the trunk.** What the renderer does not draw casts no shadow, so the
+  player's own shadow would lose its trunk; and clothes in parts would need a rule each.
+
 ### 2026-12-25: A hit on a body raises a small dark puff of the engine's, and the window's ball is gone
 
 The emissive ball was a stand-in kept for "what raises no burst": bodies, zones and contacts.

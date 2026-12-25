@@ -26,9 +26,9 @@ use common::glb::box_mesh;
 
 use gamecraft_engine::{GaitRun, GaitTick, GaitTrack};
 use gamecraft_project::textures::pack_glb;
-use gamecraft_render::Picture;
 use gamecraft_render::held::{AIM_FOV_SHARE, Held, fov_lens_deg, lens_magnifies};
 use gamecraft_render::rig::BodyMotion;
+use gamecraft_render::{Picture, WorldRenderer};
 use gamecraft_world::Component;
 use gamecraft_world::attachments::Attachment;
 use gamecraft_world::gear::{FirstPerson, Worn};
@@ -62,8 +62,11 @@ fn looking_down_shows_the_chest_and_the_carrier() {
     // view (60 degrees down, 35 degrees of field: the top of the frame is still ground).
     let ground = [p.rgba[8 * 4], p.rgba[8 * 4 + 1], p.rgba[8 * 4 + 2]];
     println!("ground colour {ground:?}");
-    // Where the chest is: the window over the middle of the frame is the body's.
-    let (hole, window) = near(&p, (0.25, 0.55), (0.35, 0.65), ground, 10);
+    // Where the chest is: the window under the middle of the frame is the body's. (Rows 25 to 55
+    // until 2026-12-25: the body now stands under its own eye as the look goes down, 0.14 m
+    // further back, and the upper edge of the carrier crosses the window's columns at up to row
+    // 52.)
+    let (hole, window) = near(&p, (0.55, 0.85), (0.35, 0.65), ground, 10);
     assert_eq!(
         hole, 0,
         "{hole} of {window} pixels of the chest's window show the ground"
@@ -72,6 +75,39 @@ fn looking_down_shows_the_chest_and_the_carrier() {
     let carrier: [u8; 3] = OLIVE.map(|c| (c * 255.0) as u8);
     let (vest, _) = near(&p, (0.0, 1.0), (0.0, 1.0), carrier, 40);
     assert!(vest > 2000, "{vest} pixels of the carrier");
+}
+
+/// Crouched, the look of the aim 40 degrees down and the head straight on (a player who moves
+/// the mouse): the head of the crouch's clip is 0.4 m ahead of where the view looks from, and the
+/// body is moved under its own eye, so its chest and the carrier on it are not before the view.
+#[test]
+fn a_look_down_in_a_crouch_is_not_into_the_own_chest() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    let upright = gamecraft_sim::stance::Stance::Crouch.posture().upright;
+    let mut camera = eyes(-40.0, 0.0);
+    let down = camera.position[1] * (1.0 - upright);
+    camera.position[1] -= down;
+    camera.target[1] -= down;
+    let motion = BodyMotion {
+        upright: upright as f32,
+        ..body(false, 0.0)
+    };
+    let picture = |mut r: WorldRenderer| {
+        let (world, hf, id) = soldier(vec![worn(VEST, "vest", "armour", 40, FirstPerson::Both)]);
+        first_person(&mut r, &world, &hf, id, Held::HIP, motion, camera)
+    };
+    save("fp-crouch-look-down.png", &picture(adapter.renderer()));
+    // By id colours, so that the carrier's shadow on the ground is not taken for it.
+    let ids = picture(adapter.renderer_ids());
+    let (_, carrier) = covered(&ids);
+    let all = ids.rgba.len() / 4;
+    println!("the carrier: {carrier} of {all} pixels");
+    assert!(
+        carrier * 50 < all,
+        "{carrier} of {all} pixels are the carrier"
+    );
 }
 
 /// The body is single-sided as the engine reads it, so the viewer's own body never shows
