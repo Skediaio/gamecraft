@@ -149,8 +149,9 @@ the pack's two; their clearance is that page's.
 They are data, `controls.json`: the engine's driving actions with the pack's keys over the
 engine's, four axes of the pack's own (`tool_lift`, `arm_reach`, `bucket_curl`, `swing`) that
 the machines' seats hand to their actuators (`vehicle.set`'s `controls`), the view on the
-mouse alone (the right stick is the arm's), the gears unbound (the gearbox is automatic) and
-nothing of a walker's or a shooter's. A key held moves its
+mouse alone (the right stick is the arm's), the gears unbound (the gearbox is automatic), as
+are the differential's lock and the keys to another seat (their G, R and T work the arm here),
+and nothing of a walker's or a shooter's. A key held moves its
 joint at the actuator's speed; let go, the joint holds where it is. The start screen shows
 the keys and the pause menu lists and rebinds them.
 

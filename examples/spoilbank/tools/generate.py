@@ -43,7 +43,9 @@ def controls():
     """The keys of the game. The driving keys are the engine's own, installed while the
     player sits in a driver's seat (`design/controls.md`, *Driving*): the pack repeats them
     to add the arrow keys, and unbinds what of a walker's, a shooter's and a map's the game
-    does not use. Getting in and out is E (the engine also binds F, a tool's key here).
+    does not use, and of a driver's the seats' keys and the differential's lock: every
+    machine has one seat and no differential its driver may lock, and R, T and G work the arm.
+    Getting in and out is E (the engine also binds F, a tool's key here).
     The pack's own actions are the four axes that drive the machines' tools from the
     driver's seat, two keys each (`machines.ACTIONS`: the seats' `controls` name them), the
     job board (`jobs`) and the shop (`shop`)."""
@@ -54,8 +56,9 @@ def controls():
         "hold_breath", "flashlight", "weapon_switch", "weapon_previous", "weapon_slot_1",
         "weapon_slot_2", "weapon_slot_3", "weapon_slot_4", "weapon_slot_5", "weapon_slot_6",
         "weapon_slot_7", "weapon_slot_8", "raise_held", "toggle_view", "gear_up", "gear_down",
-        "clutch", "inventory", "inventory_take", "inventory_take_all", "inventory_drop",
-        "inventory_fold", "inventory_split", "map", "map_tool", "map_erase", "game_master")}
+        "clutch", "diff_lock", "seat_next", "seat_previous", "inventory", "inventory_take",
+        "inventory_take_all", "inventory_drop", "inventory_fold", "inventory_split", "map",
+        "map_tool", "map_erase", "game_master")}
     off.update({
         "throttle": [{"input": "KeyW", "scale": 1}, {"input": "ArrowUp", "scale": 1},
                      {"input": "KeyS", "scale": -1}, {"input": "ArrowDown", "scale": -1},
