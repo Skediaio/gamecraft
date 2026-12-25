@@ -57,6 +57,7 @@ where
     out.files
         .extend(files.into_iter().filter(|(path, _)| used.contains(path)));
     // The images its lenses show, which no field of a model's file refers to.
+    crate::files_bar::expect(reticles.difference(&used).count());
     for image in reticles.difference(&used) {
         match fetch(image.clone()).await {
             Ok(bytes) => out.files.push((image.clone(), bytes)),
@@ -107,6 +108,7 @@ where
     let mut out = FetchedModels::default();
     let mut failed = Vec::new();
     let mut models: BTreeMap<String, (Vec<u8>, Vec<String>)> = BTreeMap::new();
+    let mut named: BTreeSet<String> = BTreeSet::new();
     for asset in assets {
         let got = match fetch(asset.clone()).await {
             Ok(bytes) => fetch_plan(&asset, &bytes).map(|files| (bytes, files)),
@@ -114,17 +116,15 @@ where
         };
         match got {
             Ok(got) => {
+                let more = got.1.iter().filter(|path| named.insert((*path).clone()));
+                crate::files_bar::expect(more.count());
                 models.insert(asset, got);
             }
             Err(why) => failed.push((asset, why)),
         }
     }
-    let wanted: BTreeSet<String> = models
-        .values()
-        .flat_map(|(_, files)| files.iter().cloned())
-        .collect();
     let mut unfetched: BTreeMap<String, String> = BTreeMap::new();
-    for path in wanted {
+    for path in named {
         match fetch(path.clone()).await {
             Ok(bytes) => {
                 out.files.insert(path, bytes);

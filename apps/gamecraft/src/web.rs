@@ -1,6 +1,7 @@
 //! The browser's side: the page's query, fetching a world with its models and the tiles of
 //! its heightmap, the console and the page's status card (`index.html`).
 
+use crate::files_bar;
 use gamecraft_engine::example_world;
 use gamecraft_world::World;
 use wasm_bindgen::{JsCast, JsValue};
@@ -559,8 +560,65 @@ pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
         .ok_or_else(|| format!("the world {url} is not text"))
 }
 
-/// Fetches `url` as bytes.
+/// Fetches `url` as bytes: a step of the page's bar while it opens ([`files_bar`]).
 async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let bytes = fetch(url).await;
+    files_bar::came();
+    bytes
+}
+
+/// Shows the bar of the files the page fetches before its window opens, in the page's card:
+/// those `world` and the bundled game's marker name. Gives how many `world` names, for
+/// [`expect_named`].
+pub fn begin_files(world: &World) -> usize {
+    let named = named_by(world);
+    let (hud, menus) = BUNDLE_INTERFACE.with_borrow(|(hud, menus)| {
+        (
+            hud.as_ref().map_or(0, |hud| hud.profiles.len()),
+            menus.len(),
+        )
+    });
+    let fonts = bundle_fonts().map_or(0, |(_, title)| 1 + usize::from(title.is_some()));
+    let measured = usize::from(BUNDLE_MEASURED.with_borrow(Option::is_some));
+    let catalogs = BUNDLE_CATALOGS.with_borrow(Vec::len);
+    let languages = bundle_languages().len();
+    let beside = hud + menus + fonts + measured + catalogs + languages;
+    let words = files_bar::words(&player_languages());
+    files_bar::begin(named + beside, move |bar| {
+        let text = format!("{words} {} / {}", bar.done, bar.total);
+        call("gcFiles", &[&text, &bar.fraction.to_string()]);
+    });
+    named
+}
+
+/// The languages of the player before there is a game to ask, the first one first: the
+/// address's, the one the page kept, the browser's.
+fn player_languages() -> Vec<String> {
+    let kept = local_storage_get(SETTINGS_KEY)
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|settings| settings.get("lang")?.as_str().map(str::to_owned));
+    let tags = [query("lang"), kept, navigator_language()];
+    tags.into_iter().flatten().collect()
+}
+
+/// The files `world` names beyond the `before` it named when the bar began
+/// ([`begin_files`]): the catalogs it was given since name some (a round its case).
+pub fn expect_named(world: &World, before: usize) {
+    files_bar::expect(named_by(world).saturating_sub(before));
+}
+
+/// How many files of its assets `world` names; none are fetched for a page without assets.
+fn named_by(world: &World) -> usize {
+    if assets_base().is_none() {
+        return 0;
+    }
+    let tracks = world.audio.iter().flat_map(|audio| &audio.music);
+    let music: usize = tracks.map(|track| track.files.len()).sum();
+    crate::late::Wanted::of_world(world).paths().len() + music
+}
+
+/// Fetches `url` as bytes, for [`fetch_bytes`].
+async fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("the page has no window")?;
     let response = JsFuture::from(window.fetch_with_str(url))
         .await
@@ -898,6 +956,7 @@ pub async fn load_sounds() -> Option<(gamecraft_project::Sounds, Vec<(String, Ve
     };
     let folder = url.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut files = Vec::new();
+    files_bar::expect(manifest.sounds.paths().len());
     for path in manifest.sounds.paths() {
         let file_url = if folder.is_empty() {
             path.to_owned()

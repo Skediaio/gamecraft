@@ -1096,11 +1096,13 @@ impl ApplicationHandler for App {
                 let started = async {
                     crate::web::wait_for_webgpu().await?;
                     let (mut world, game_name) = crate::web::load_world().await?;
+                    let named = crate::web::begin_files(&world);
                     // The bundled game's catalogs before the files its world names: a round,
                     // a kind of road marking and an effect are named by id.
                     let catalogs = crate::web::load_bundle_catalogs().await;
                     if let Some(catalogs) = &catalogs {
                         catalogs.give(&mut world);
+                        crate::web::expect_named(&world, named);
                     }
                     let (mut files, late) = crate::web::load_assets(&mut world).await;
                     // The bundled game's fonts, beside its models (`design/ui.md`, *Fonts*).
@@ -1148,6 +1150,7 @@ impl ApplicationHandler for App {
                     if let Some(catalogs) = catalogs {
                         // The images first: the loading screen is the first picture.
                         let images = catalogs.read.images();
+                        crate::files_bar::expect(images.len());
                         game.provide_assets(crate::web::load_images(images).await);
                         game.set_bundle_catalogs(catalogs);
                     }
@@ -1163,9 +1166,12 @@ impl ApplicationHandler for App {
                     if let Some((hud, menus)) = crate::web::load_bundle_interface().await {
                         // Their images first, so that the start menu is drawn with its own.
                         let images = hud.images().into_iter().chain(menus.images().into_keys());
+                        let images: Vec<String> = images.collect();
+                        crate::files_bar::expect(images.len());
                         game.provide_assets(crate::web::load_images(images).await);
                         game.set_bundle_interface(hud, menus);
                     }
+                    crate::files_bar::over();
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.

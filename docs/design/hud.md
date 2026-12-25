@@ -286,6 +286,15 @@ the build itself: they are a small part of it. While cells are streamed nothing 
 live frame brings cells in by its own budgets (`design/streaming.md`). On the first open the
 window does not wait for the world's model files either: the `files` stage counts them in, and
 the scene is built when they are all there, so a window still opens on the whole picture.
+The count moves with each file that was read, though the view is given a batch whole, and a later
+loading counts its own files alone (2026-12-25; it stood at 0 until the last file was in).
+
+A page has fetched most of its files before there is a window to draw a loading screen in. Its
+card shows them meanwhile (2026-12-25; `apps/gamecraft/src/files_bar.rs`): the words of the `files`
+stage in the player's language, the count and a bar, a step for each file, had or not. The world
+and the game's marker name most files at once; a model names its textures when it is there, which
+makes the total grow. So a step moves the bar by an even share of what it has left: more files make
+it slower, and never move it back.
 
 **Start** (2026-12-24; `apps/gamecraft/src/game/starting.rs`). Play on the start menu, `--play` and
 a restart show the same screen. `sim.start` runs every trigger that waits for the start, and in a
