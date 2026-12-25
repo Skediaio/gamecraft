@@ -1949,6 +1949,7 @@ impl Host {
         self.session.set_effect_presets(presets);
         self.session
             .set_inventory_layout(catalogs.inventory.clone());
+        self.session.set_setting_defaults(catalogs.settings.clone());
         self.catalogs = catalogs;
     }
 

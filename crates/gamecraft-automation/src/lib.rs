@@ -31,6 +31,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod anim;
 #[cfg(not(target_arch = "wasm32"))]
+mod asset_page;
+#[cfg(not(target_arch = "wasm32"))]
 mod assets;
 mod commands;
 pub mod controls;

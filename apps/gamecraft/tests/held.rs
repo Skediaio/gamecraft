@@ -480,3 +480,98 @@ fn a_mount_that_declares_an_aim_zoom_magnifies_the_aimed_view_through_the_tangen
     assert_eq!(game.view(), ViewMode::ThirdPerson);
     assert!(near(game.camera(aspect).fov_y_deg, FOV_DEG));
 }
+
+/// Degrees the view turns for 100 pixels of the mouse as the weapon lies now: 12 at the hip.
+fn turned(game: &mut Game) -> f64 {
+    let before = game.controls().yaw_deg();
+    game.look(100.0, 0.0);
+    let by = (before - game.controls().yaw_deg() + 180.0).rem_euclid(360.0) - 180.0;
+    game.look(-100.0, 0.0);
+    by
+}
+
+/// What 100 pixels turn, over what the picture shows (the tangent of half its height): the
+/// share of the screen a thing in its middle moves by.
+fn share_of_the_picture(game: &mut Game) -> f64 {
+    let field = game.camera(16.0 / 9.0).fov_y_deg;
+    turned(game) / (field / 2.0).to_radians().tan()
+}
+
+fn set(game: &mut Game, settings: serde_json::Value) {
+    game.session_mut().run("ui.setting", &settings).unwrap();
+}
+
+#[test]
+fn through_a_sight_that_magnifies_the_mouse_moves_the_picture_by_the_same_share_of_the_screen() {
+    let mut plain = first_person_of(walker_zooming(1.0));
+    assert!(near(turned(&mut plain), 12.0), "at the hip");
+    aimed(&mut plain);
+    assert!(
+        near(turned(&mut plain), 12.0),
+        "a sight that magnifies nothing turns as the hip does"
+    );
+    let share = share_of_the_picture(&mut plain);
+    for (zoom, degrees) in [(1.5, 8.0), (4.0, 3.0)] {
+        let mut game = first_person_of(walker_zooming(zoom));
+        assert!(near(turned(&mut game), 12.0), "{zoom}x at the hip");
+        aimed(&mut game);
+        let by = turned(&mut game);
+        assert!((by - degrees).abs() < 1e-4, "{zoom}x: {by}");
+        let seen = share_of_the_picture(&mut game);
+        assert!(
+            (seen - share).abs() < 1e-4,
+            "{zoom}x: {seen} against {share}"
+        );
+        // The third person magnifies nothing, so its mouse is not slowed.
+        game.key(Key::ToggleView, true);
+        game.key(Key::ToggleView, false);
+        assert!(near(turned(&mut game), 12.0), "{zoom}x in the third person");
+    }
+    // 50x stops at the narrowest field a camera has, and the mouse with the picture.
+    let mut game = first_person_of(walker_zooming(50.0));
+    aimed(&mut game);
+    let seen = share_of_the_picture(&mut game);
+    assert!((seen - share).abs() < 1e-4, "50x: {seen} against {share}");
+}
+
+#[test]
+fn the_slowing_through_a_sight_grows_as_the_weapon_comes_up_and_with_the_focus() {
+    let mut game = first_person_of(walker_zooming(4.0));
+    click_aim(&mut game);
+    let mut last = turned(&mut game);
+    for _ in 0..30 {
+        game.frame(DT);
+        let now = turned(&mut game);
+        assert!(now <= last + 1e-9, "never faster on the way up: {now}");
+        assert!(last - now < 6.0, "no jump: {last} to {now}");
+        last = now;
+    }
+    assert!((last - 3.0).abs() < 1e-4, "{last}");
+    // Held past a click, the view narrows further through the sight, and the mouse with it.
+    let share = share_of_the_picture(&mut game);
+    game.aim(true);
+    frames(&mut game, 90);
+    let focused = turned(&mut game);
+    assert!(focused < last * 0.95, "{focused} against {last}");
+    let seen = share_of_the_picture(&mut game);
+    assert!((seen - share).abs() < 1e-4, "{seen} against {share}");
+}
+
+#[test]
+fn the_player_s_own_factor_is_over_the_slowing_through_a_sight() {
+    let mut game = first_person_of(walker_zooming(4.0));
+    aimed(&mut game);
+    set(&mut game, json!({"optic_sensitivity": 0.5}));
+    assert!((turned(&mut game) - 1.5).abs() < 1e-4);
+    set(
+        &mut game,
+        json!({"optic_sensitivity": 2, "mouse_sensitivity": 1.5}),
+    );
+    assert!((turned(&mut game) - 9.0).abs() < 1e-4);
+    // The factor of plain sights is not the optic's.
+    set(
+        &mut game,
+        json!({"optic_sensitivity": null, "mouse_sensitivity": null, "aim_sensitivity": 0.5}),
+    );
+    assert!((turned(&mut game) - 3.0).abs() < 1e-4);
+}

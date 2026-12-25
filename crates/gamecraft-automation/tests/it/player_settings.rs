@@ -13,7 +13,7 @@
 
 use crate::common;
 
-use common::{err, host, ok};
+use common::{TempDir, err, host, host_in, ok};
 use gamecraft_automation::Host;
 use gamecraft_project::menu::{Catalog, Menu};
 use serde_json::{Value, json};
@@ -410,4 +410,126 @@ fn a_language_is_listed_by_its_own_name() {
         .collect();
     assert_eq!(texts[1..], ["English", "Nederlands (Belgi\u{eb})"]);
     assert_eq!(rows[2]["id"], json!("nl-BE"));
+}
+
+/// A game `game` whose pack.json says `game_settings`, and a mod `mod` of it that says
+/// `mod_settings`, each with a world.
+fn packs(dir: &TempDir, game_settings: &Value, mod_settings: &Value) {
+    let pack = |id: &str, depends: Value, settings: &Value| {
+        let root = dir.join(id);
+        std::fs::create_dir_all(root.join("worlds/yard")).unwrap();
+        let mut manifest = json!({"gamecraft_pack": 1, "id": id, "worlds": ["yard"],
+            "depends": depends});
+        if !settings.is_null() {
+            manifest["settings"] = settings.clone();
+        }
+        std::fs::write(root.join("pack.json"), manifest.to_string()).unwrap();
+        std::fs::write(
+            root.join("worlds/yard/world.json"),
+            r#"{"gamecraft_world": 1}"#,
+        )
+        .unwrap();
+    };
+    pack("game", json!([]), game_settings);
+    pack(
+        "mod",
+        json!([{"id": "game", "path": "../game"}]),
+        mod_settings,
+    );
+}
+
+const OPTIC: &str = "optic_sensitivity";
+
+fn optic_menu() -> Value {
+    json!([
+        {"kind": "slider", "id": "optic", "setting": "optic_sensitivity"},
+        {"kind": "slider", "id": "mouse", "setting": "mouse_sensitivity"},
+        {"kind": "choice", "id": "vsync", "setting": "vsync"}
+    ])
+}
+
+/// The line under `id` that says whose its value is.
+fn whose(h: &mut Host, id: &str) -> Value {
+    element(h, &format!("{id}.from"))["text"].clone()
+}
+
+#[test]
+fn a_pack_gives_a_setting_s_default_and_what_the_player_chose_wins() {
+    let dir = TempDir::new("pack-settings");
+    packs(
+        &dir,
+        &json!({OPTIC: 0.25, "vsync": false}),
+        &json!({OPTIC: 0.6}),
+    );
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    show(&mut h, optic_menu());
+    let optic = element(&mut h, "optic");
+    assert_eq!(optic["shown"], json!("25 %"), "{optic}");
+    assert_eq!(optic["from"], json!("pack"));
+    assert_eq!(whose(&mut h, "optic"), json!("Set by the game"));
+    assert_eq!(element(&mut h, "vsync")["text"], json!("off"));
+    assert_eq!(whose(&mut h, "vsync"), json!("Set by the game"));
+    // One the pack says nothing of is the engine's, without a line.
+    assert_eq!(element(&mut h, "mouse")["from"], json!("default"));
+    assert_eq!(whose(&mut h, "mouse"), Value::Null);
+    // It is no choice of the player's: nothing is kept.
+    let state = ok(&mut h, "ui.state", json!({}));
+    assert_eq!(state["settings"][OPTIC], Value::Null);
+    assert!(h.session().settings().is_default());
+    // What the player chose wins, the engine's own default too, and the menu says so.
+    ok(
+        &mut h,
+        "ui.act",
+        json!({"op": "setting", "setting": OPTIC, "value": 1}),
+    );
+    let optic = element(&mut h, "optic");
+    assert_eq!(optic["shown"], json!("100 %"));
+    assert_eq!(optic["from"], json!("player"));
+    assert_eq!(
+        whose(&mut h, "optic"),
+        json!("Your own; the game's is 25 %")
+    );
+    // Another game's default does not touch it; taken back, the open game's counts: the last
+    // pack's that gives one, setting by setting.
+    ok(&mut h, "project.open", json!({"path": "mod"}));
+    show(&mut h, optic_menu());
+    assert_eq!(element(&mut h, "optic")["shown"], json!("100 %"));
+    ok(&mut h, "ui.setting", json!({OPTIC: null}));
+    assert_eq!(element(&mut h, "optic")["shown"], json!("60 %"));
+    assert_eq!(element(&mut h, "vsync")["text"], json!("off"));
+    ok(&mut h, "ui.setting", json!({"lang": "nl-BE"}));
+    assert_eq!(whose(&mut h, "optic"), json!("Ingesteld door het spel"));
+    // A world file inside the pack has its game's; a world of no pack has none.
+    ok(&mut h, "ui.setting", json!({"lang": null}));
+    ok(&mut h, "file.save", json!({"path": "game/yard.gamecraft"}));
+    ok(&mut h, "file.open", json!({"path": "game/yard.gamecraft"}));
+    show(&mut h, optic_menu());
+    assert_eq!(element(&mut h, "optic")["shown"], json!("25 %"));
+    ok(&mut h, "file.new", json!({"name": "Bare", "seed": 1}));
+    show(&mut h, optic_menu());
+    assert_eq!(element(&mut h, "optic")["shown"], json!("100 %"));
+    assert_eq!(whose(&mut h, "optic"), Value::Null);
+}
+
+#[test]
+fn a_pack_s_wrong_setting_is_refused_naming_the_file_the_setting_and_what_it_takes() {
+    for (settings, says) in [
+        (json!({OPTIC: 9}), ["`optic_sensitivity`", "0.1", "2"]),
+        (json!({OPTIC: null}), ["`optic_sensitivity`", "0.1", "2"]),
+        (
+            json!({"optic_sensitivty": 1}),
+            ["optic_sensitivty", "`optic_sensitivity`", "settings"],
+        ),
+        (json!({"fov": 80}), ["`fov`", "view.set", "world"]),
+        (json!({"view": "first"}), ["`view`", "view.set", "world"]),
+    ] {
+        let dir = TempDir::new("pack-settings-bad");
+        packs(&dir, &settings, &Value::Null);
+        let mut h = host_in(&dir);
+        let e = err(&mut h, "project.open", json!({"path": "game"}));
+        for part in says.iter().chain(&["pack.json"]) {
+            assert!(e.contains(part), "{settings}: {e} lacks {part}");
+        }
+    }
 }

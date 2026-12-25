@@ -14816,3 +14816,37 @@ inventory's layout, the images of reticles, and each model that only a command o
 
 Why: rule 2 (one reader, derived data checked), rule 4 (what an export cannot know is said),
 rule 16 (any pack).
+
+### 2026-12-26: The mouse follows the picture through a sight that magnifies
+
+- **Chosen.** Through a sight that magnifies, a pixel of the mouse moves the middle of the picture
+  by the same share of the screen as over plain sights: the turn is multiplied by the ratio of the
+  tangents of half the two fields. Before, a 4x sight turned as many degrees a pixel as the hip,
+  four times as fast across the picture. `optic_sensitivity` stays, as the player's factor over it.
+- **The measure is the plain aimed view,** not the hip's: a sight of 1x then turns exactly as plain
+  sights do, and a sight of 1.5x is not a step slower than its magnification says.
+- **Not chosen.** The degrees of the fields instead of their tangents: the picture is magnified
+  through the tangent, and the two would part at wide fields.
+- **A pack gives the defaults of the player's settings** (`settings` in `pack.json`). They stand
+  under the player's choice and over the host's and the engine's. They are read from the open
+  packs each time and never written into the player's file, so a game cannot leave its taste
+  behind in another. `fov` and `view` are left out: a world gives them already.
+- **Not chosen.** A game that writes the player's settings from a script: it cannot tell a value
+  of its own from one the player chose.
+
+Why: rule 4 (a menu and `ui.state` say whose a value is), rule 5 (the scaling is before the input
+record, so a replay knows nothing of it).
+
+### 2026-12-26: A listing over the reply limit is asked in parts
+
+- **Chosen.** `asset.list` takes filters, a page by the last path seen (`after`) and a short form;
+  without them it answers whole, as before. The error over the limit names the parameters of the
+  command that was asked.
+- **By path, not by an offset.** An asset imported or removed between two pages then moves no
+  other asset onto a page that was read or off one that was not.
+- **Not chosen.** A higher limit: the next project passes it too. Nor a page by default: a caller
+  that reads the first page as the whole would be wrong without a sign of it.
+- **Left as they are.** `asset.credits` gives a few hundred bytes an asset and a game shows its text
+  whole; `project.info` gives names and counts.
+
+Why: rule 4 (everything can be asked for, and an error says how).

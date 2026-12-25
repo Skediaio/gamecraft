@@ -336,7 +336,10 @@ the most and the step are the engine's, in the player's language. What cannot be
 (the browser's own window; a world that decides the view) is left out, or with `"unavailable":
 "disable"` drawn dim with the reason under it (`fixed` in `ui.state`); a press on it says the
 reason. A slider's element has `range` `{least, most, step, now}` and `shown`, its value in
-words (`90°`).
+words (`90°`). An element of a setting has `from`, whose its value is: `player`, `run` (the
+command line's), `pack` (the game's own default, `locale.md`, *A game's own defaults*) or
+`default`. When the game gives the setting a default, a line under the item (`<id>.from`) says it
+in words: "Set by the game", or "Your own; the game's is 25 %" (2026-12-26).
 
 **Which controls, and how a key is called** (2026-12-23):
 
