@@ -85,7 +85,10 @@ fn status(state: &Value, id: &str) -> String {
 /// the example changed. (2026-12-25, from `ee415bbf3af81517`: the boxes the tracks are drawn as
 /// are longer and wider, so no wheel stands out of their ends. They are not solid: every body,
 /// load, job and tick ends as before, only the document's part of the hash moved.)
-const SPOILBANK_HASH: &str = "0a013876637d67be";
+/// Re-pinned 2026-12-25, from `0a013876637d67be`: its trees are of sixteen seeds a species
+/// (`entity.scatter`'s `variants`), and a plant's seed is hashed; the run is the same to the bit
+/// but for the seeds.
+const SPOILBANK_HASH: &str = "8deba81ae9fbf76e";
 
 fn played(world: &str) -> Value {
     json_of(&[

@@ -2095,7 +2095,10 @@ fn the_ridgeback_run_roofed_script_loses() {
 /// its `haul.json` steps go on to tick 12803. (2026-12-25, from `92ae6a7c1acc2599`: the boxes
 /// the tracks are drawn as cover their wheels; not solid, so every body ends as before and only
 /// the document's part of the hash moved.)
-const SPOILBANK_HAUL_HASH: &str = "0fcdcfe0f62e20a8";
+/// Re-pinned 2026-12-25, from `0fcdcfe0f62e20a8`: its trees are of sixteen seeds a species
+/// (`entity.scatter`'s `variants`), and a plant's seed is hashed; the run is the same to the bit
+/// but for the seeds.
+const SPOILBANK_HAUL_HASH: &str = "cff76c3dd7c8e6dd";
 
 #[test]
 fn the_spoilbank_haul_is_paid() {
