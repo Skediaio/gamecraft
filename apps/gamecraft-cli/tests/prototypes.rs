@@ -994,7 +994,9 @@ fn lamplighter_drift_is_lost_when_the_night_falls() {
 /// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
 /// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
 /// speed is as before, to the bit.
-const RIDGEBACK_WON_HASH: &str = "9bd83b97df30055c";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const RIDGEBACK_WON_HASH: &str = "020705993ae48b08";
 /// After the playthrough in the rain (`wet` set, the rain at its fullest: 0.7 of the grip),
 /// driven again on 2026-12-21: in the morning with the driver slowing for the hollow's mud and
 /// for the jump since run-water softened soaked soft ground, and in the afternoon with it
@@ -1003,12 +1005,18 @@ const RIDGEBACK_WON_HASH: &str = "9bd83b97df30055c";
 /// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
 /// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
 /// speed is as before, to the bit.
-const RIDGEBACK_WET_HASH: &str = "80fb45018ab0deb3";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const RIDGEBACK_WET_HASH: &str = "b9131187d81fc50f";
 /// After the script that starts the race and drives nothing, and 242 s in all: the clock
 /// ran out.
-const RIDGEBACK_SLOW_HASH: &str = "7f56c2c1511c34b5";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const RIDGEBACK_SLOW_HASH: &str = "b6710bcf04f0de00";
 /// After the script that puts the car on its roof and leaves it there, and 13 s in all.
-const RIDGEBACK_ROOFED_HASH: &str = "5652571a49437cd9";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const RIDGEBACK_ROOFED_HASH: &str = "c593c760918cfbdc";
 
 #[test]
 fn ridgeback_run_world_is_what_its_build_script_builds() {

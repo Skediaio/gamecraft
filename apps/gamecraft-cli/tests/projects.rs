@@ -1306,7 +1306,9 @@ fn the_skyllop_project_is_the_committed_world_and_plays_the_same() {
 /// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
 /// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
 /// speed is as before, to the bit.
-const RIDGEBACK_PROJECT_HASH: &str = "5118a9341eb4518f";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const RIDGEBACK_PROJECT_HASH: &str = "a105b2a6f580f971";
 
 /// Ridgeback Run as a project: the camera behind the car came along, the ground with its
 /// edits and its layers too, it is the committed world and it plays the same race.
