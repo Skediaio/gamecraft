@@ -10488,6 +10488,13 @@ impl WorldRenderer {
         self.plant_meshes.uploads()
     }
 
+    /// How many item slots the walks of the last picture or frame looked at, all its passes
+    /// together ([`vc::Renderer::item_slots_walked`]): it follows the items there are, so a
+    /// scene built again costs a frame what it cost before. A count of work for tests.
+    pub fn item_slots_walked(&self) -> u64 {
+        self.renderer.item_slots_walked()
+    }
+
     /// How many draw items the renderer holds (terrain chunks, shape groups, characters,
     /// plants, not the impact puffs' own): for tests that a sync leaves nothing behind.
     pub fn item_count(&self) -> usize {
