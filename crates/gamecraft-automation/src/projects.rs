@@ -8,8 +8,8 @@
 //! read root; every file written lies inside the project's folder, inside the write root.
 //!
 //! A **world file** finds its pack too (`file.open`): the nearest `pack.json` above the file,
-//! the pack the command names, or the host's own; only that chain's assets, sounds and
-//! languages are read then, not its worlds ([`open_pack_assets`], [`find_pack_above`]). Last of
+//! the pack the command names, or the host's own; all that chain gives beside its worlds is
+//! read then (assets, sounds, languages, interface and catalogs) ([`open_pack_assets`], [`find_pack_above`]). Last of
 //! all it finds the `assets/` folder an export wrote beside it with `with_assets`
 //! ([`beside_assets`], [`EXPORT_MARKER`]), which stands for a pack without a `pack.json`
 //! ([`open_beside_assets`]); the languages the export wrote beside the file (`lang/<tag>.json`,
@@ -30,7 +30,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Most bytes all the files of one project may hold together, unless the host's world-file
 /// cap ([`Access::max_world_bytes`]) is higher.
-const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
 /// The file that marks the `assets/` folder `project.export` wrote with `with_assets` beside a
 /// world file: opened, the file takes its models from that folder, as from a pack. A dot-file
 /// is no asset, so the licence gate does not see it; its presence is also what makes the
@@ -371,10 +371,15 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              them), the HUD profiles and the menus of the packs, layered, as hud/<id>.json and \
              menus/<id>.json beside the file, the profiles and the one a window starts with named \
              in that pack.json (`interface`; `design/hud.md`, *A bundle*: a world file opened there \
-             draws them), and the tiles of the world's \
+             draws them), what else the packs give, layered, in the files a pack has it in \
+             (`catalogs`: map sheets, rounds, road markings, effect presets, controls, \
+             inventory, state machines, loading screens), the assets that prefabs, icons, \
+             menus, triggers and scripts name for later, and the tiles of the world's \
              heightmap into terrain/heightmap/ beside it: opened there, the file draws its \
              models from it (render FILE, run FILE and the window need no pack then), and the \
-             window's page in the browser takes its ground from the tiles. Replacing an \
+             window's page in the browser takes its ground from the tiles. `warnings` says what the \
+             export cannot know, such as an asset name a script makes up: list such files in \
+             the pack's `named_in_play` (`design/projects.md`). Replacing an \
              existing file needs `overwrite`; it also lets the export replace the files of its \
              own earlier export (the folder holds a .gamecraft-export marker), never those of \
              any other folder.",
@@ -403,7 +408,9 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              files, written}, fonts: null | {body: assets/fonts/<file>, title: assets/fonts/<file> \
              | null}, sounds: null | {manifest: pack.json | null, files, packs}, languages: null | \
              {dir, files: [lang/<tag>.json], written}, interface: null | {manifest: pack.json | \
-             null, profiles: [hud/<id>.json], default: id | null, menus: [menus/<id>.json], written}}",
+             null, profiles: [hud/<id>.json], default: id | null, menus: [menus/<id>.json], written}, \
+             catalogs: null | {manifest: pack.json, files, written}, measured: null | \
+             measured.bin, warnings: [sentences]}",
             json!({"path": "skirmish.gamecraft", "with_assets": true}),
         ),
         host_spec(
@@ -519,28 +526,6 @@ pub(crate) fn resolve_dir(
     }
 }
 
-/// The manifest an export with its assets writes beside the world file when the project's
-/// packs name any sound: the pack `export` ([`EXPORT_PACK_ID`]), whose `sounds` are those of
-/// every pack layered, as a `pack.json` at the folder's root (beside the world file, not
-/// under `assets/`, where every file is an asset). Opened there, the world file finds that
-/// pack above it and plays its sounds; the page of a web export reads the same file. `None`
-/// when nothing names a sound: nothing is written, and the folder stays as it was.
-fn export_manifest(
-    catalog: &gamecraft_project::SoundCatalog,
-    hud: Option<gamecraft_project::hud::HudSpec>,
-) -> Result<Option<(String, Vec<u8>)>, String> {
-    if catalog.is_empty() && hud.is_none() {
-        return Ok(None);
-    }
-    let mut manifest = Manifest::new(EXPORT_PACK_ID, "The assets beside a world file", Vec::new());
-    manifest.sounds = catalog.sounds().clone();
-    manifest.hud = hud;
-    let text = manifest
-        .to_text()
-        .map_err(|e| format!("the sounds of the packs cannot be written as a manifest: {e}"))?;
-    Ok(Some(("pack.json".to_owned(), text.into_bytes())))
-}
-
 /// Whether `dir` lies inside the write root.
 pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
     access
@@ -619,75 +604,10 @@ fn read_pack(
             .map_err(|e| format!("hud.profiles[{index}]: {e}"))?;
         }
     }
-    if worlds && dir.join(gamecraft_project::AMMO_FILE).exists() {
-        read_pack_text(dir, cap, gamecraft_project::AMMO_FILE, &mut source, budget)?;
-    }
-    // The pack's effect presets (`effects.json`, `docs/design/effects.md`), checked when the
-    // project is read: small, and read for a world file inside the pack too, whose effects
-    // may name them.
-    if dir.join(gamecraft_project::EFFECTS_FILE).is_file() {
-        read_pack_text(
-            dir,
-            cap,
-            gamecraft_project::EFFECTS_FILE,
-            &mut source,
-            budget,
-        )?;
-    }
-    // The pack's kinds of road marking (`markings.json`), checked when the project is read.
-    if worlds && dir.join(gamecraft_project::MARKINGS_FILE).exists() {
-        read_pack_text(
-            dir,
-            cap,
-            gamecraft_project::MARKINGS_FILE,
-            &mut source,
-            budget,
-        )?;
-    }
-    // The pack's controls, when it has them (`crate::controls`): small, and read with the rest.
-    if dir
-        .join(gamecraft_engine::controls::CONTROLS_FILE)
-        .is_file()
-    {
-        read_pack_text(
-            dir,
-            cap.min(gamecraft_engine::controls::MAX_CONTROLS_BYTES as u64),
-            gamecraft_engine::controls::CONTROLS_FILE,
-            &mut source,
-            budget,
-        )?;
-    }
-    // The layout of the inventory screen, when the pack has one (`docs/design/ui.md`).
-    if worlds
-        && dir
-            .join(gamecraft_project::inventory_ui::LAYOUT_FILE)
-            .is_file()
-    {
-        read_pack_text(
-            dir,
-            cap.min(gamecraft_project::inventory_ui::MAX_LAYOUT_BYTES as u64),
-            gamecraft_project::inventory_ui::LAYOUT_FILE,
-            &mut source,
-            budget,
-        )?;
-    }
-    // The pack's language files (`lang/<bcp47>.json`, docs/design/locale.md): read as a
-    // world file's pack's are too, for a message by key or a HUD of the world.
+    // The pack's language files (`lang/<bcp47>.json`, docs/design/locale.md) and its other
+    // catalogs: read for a world file's pack too, whose world may name anything in them.
     read_languages(dir, &mut source, budget, cap)?;
-    // The state machine graphs the pack gives (`docs/design/state-machines.md`):
-    // `graphs/<id>.json`, small text files read with the rest; the project layers them by id.
-    for name in json_files(&dir.join(gamecraft_project::graphs::GRAPHS_DIR))? {
-        let Some(id) = name.strip_suffix(".json") else {
-            continue;
-        };
-        read_pack_text(
-            dir,
-            cap.min(gamecraft_project::graphs::MAX_GRAPH_BYTES as u64),
-            &gamecraft_project::graphs::graph_path(id),
-            &mut source,
-            budget,
-        )?;
-    }
+    read_catalogs(dir, &mut source, budget, cap)?;
     // The menus the pack gives (`docs/design/ui.md`): `menus/<id>.json`, the same way.
     read_menus(dir, &mut source, budget, cap)?;
     read_loading(dir, &mut source, budget, cap)?;
@@ -695,9 +615,41 @@ fn read_pack(
     Ok((source, manifest))
 }
 
+/// The small files a pack has at a fixed place, each when it is there: its rounds, its kinds
+/// of road marking, its effect presets, its controls, the layout of the inventory screen and
+/// its state machines (`graphs/<id>.json`). They are checked when the packs are layered.
+fn read_catalogs(
+    dir: &Path,
+    source: &mut PackSource,
+    budget: &mut u64,
+    cap: u64,
+) -> Result<(), String> {
+    use gamecraft_engine::controls::{CONTROLS_FILE, MAX_CONTROLS_BYTES};
+    use gamecraft_project::graphs::{GRAPHS_DIR, MAX_GRAPH_BYTES, graph_path};
+    use gamecraft_project::inventory_ui::{LAYOUT_FILE, MAX_LAYOUT_BYTES};
+    let small = |most: usize| cap.min(most as u64);
+    for (path, most) in [
+        (gamecraft_project::AMMO_FILE, cap),
+        (gamecraft_project::MARKINGS_FILE, cap),
+        (gamecraft_project::EFFECTS_FILE, cap),
+        (CONTROLS_FILE, small(MAX_CONTROLS_BYTES)),
+        (LAYOUT_FILE, small(MAX_LAYOUT_BYTES)),
+    ] {
+        if dir.join(path).is_file() {
+            read_pack_text(dir, most, path, source, budget)?;
+        }
+    }
+    for name in json_files(&dir.join(GRAPHS_DIR))? {
+        if let Some(id) = name.strip_suffix(".json") {
+            read_pack_text(dir, small(MAX_GRAPH_BYTES), &graph_path(id), source, budget)?;
+        }
+    }
+    Ok(())
+}
+
 /// The `menus/<id>.json` files of the pack (or of the folder an export wrote beside a world
 /// file) in `dir`: small text files, read with the rest. The layering parses them.
-fn read_menus(
+pub(crate) fn read_menus(
     dir: &Path,
     source: &mut PackSource,
     budget: &mut u64,
@@ -811,7 +763,7 @@ fn read_pack_rest(
 /// The `lang/<tag>.json` files of the pack (or of the folder an export wrote beside a world
 /// file) in `dir`: small text files, read with the rest; a file with another name there is not
 /// read. The layering parses them ([`gamecraft_project::locale::pack_tables`]).
-fn read_languages(
+pub(crate) fn read_languages(
     dir: &Path,
     source: &mut PackSource,
     budget: &mut u64,
@@ -1108,7 +1060,7 @@ fn entries(dir: &Path) -> Result<Vec<(String, bool)>, String> {
     Ok(out)
 }
 
-fn json_files(dir: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn json_files(dir: &Path) -> Result<Vec<String>, String> {
     Ok(entries(dir)?
         .into_iter()
         .filter(|(n, d)| !d && n.ends_with(".json") && !n.starts_with('.'))
@@ -1181,8 +1133,10 @@ pub(crate) struct PackAssets {
     pub controls: gamecraft_engine::controls::Layer,
     /// The packs whose `controls.json` is not used, and why.
     pub warnings: Vec<String>,
-    /// The rounds of the packs' `ammo.json` files, in load order ([`ammo_of_packs`]).
-    pub ammo: Vec<gamecraft_world::Ammo>,
+    /// The other catalogs of the packs, layered: the rounds, the kinds of road marking, the
+    /// state machines, the inventory screen's layout, the map sheets and the fonts
+    /// ([`Host::set_catalogs`]), as a project open hands them over.
+    pub catalogs: gamecraft_project::PackCatalogs,
     /// The `sounds` of the packs, layered by id, and the pack each of their files is read
     /// from ([`gamecraft_project::pack_layer`]): the ambience is the session's
     /// (`audio.ambience.state`) and the whole a window's bank (`Host::sound_files`).
@@ -1204,33 +1158,17 @@ pub(crate) struct PackAssets {
     /// The loading screens of the packs under the engine's own
     /// ([`gamecraft_engine::Session::set_loading_screens`]).
     pub loading: gamecraft_project::loading::Catalog,
+    /// The packs' folders, by id, in load order: whose menu files are read again
+    /// ([`Host::poll_menu_files`]).
+    pub folders: Vec<(String, PathBuf)>,
 }
 
-/// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
-/// stands in for one of an earlier pack with the same id. A file that is not a valid catalog
-/// is skipped here: a project's own load refuses it, saying where, and a world opened beside
-/// a pack opens without its rounds (a launcher that names one is then refused by name, which
-/// says what to do).
-pub(crate) fn ammo_of_packs(packs: &BTreeMap<String, PackSource>) -> Vec<gamecraft_world::Ammo> {
-    let mut out: Vec<gamecraft_world::Ammo> = Vec::new();
-    for source in packs.values() {
-        let Some(text) = source.files.get(gamecraft_project::AMMO_FILE) else {
-            continue;
-        };
-        let Ok(catalog) = gamecraft_project::AmmoCatalog::parse(
-            text,
-            &format!("{}/{}", source.location, gamecraft_project::AMMO_FILE),
-        ) else {
-            continue;
-        };
-        for ammo in catalog.ammo {
-            match out.iter_mut().find(|a| a.id == ammo.id) {
-                Some(earlier) => *earlier = ammo,
-                None => out.push(ammo),
-            }
-        }
-    }
-    out
+/// Each pack's id with its folder, in the order of `packs`.
+fn folders_of(packs: &BTreeMap<String, PackSource>) -> Vec<(String, PathBuf)> {
+    packs
+        .iter()
+        .map(|(id, source)| (id.clone(), PathBuf::from(&source.location)))
+        .collect()
 }
 
 /// The assets of the pack in `dir` (resolved, inside the read root) and of every pack it
@@ -1241,20 +1179,20 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
     let layered = gamecraft_project::pack_layer(&root, &packs).map_err(|e| e.to_string())?;
     let ids = packs.keys().cloned().collect();
     let (controls, warnings) = crate::controls::of_packs(&packs);
-    let ammo = ammo_of_packs(&packs);
     Ok(PackAssets {
         catalog: crate::assets::catalog_of(&layered.assets),
         root,
         ids,
         controls,
         warnings,
-        ammo,
+        catalogs: layered.catalogs,
         sounds: layered.sounds,
         presets: layered.presets,
         locale: layered.locale,
         hud: layered.hud,
         menus: layered.menus,
         loading: layered.loading,
+        folders: folders_of(&packs),
     })
 }
 
@@ -1289,27 +1227,27 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
     source.files.insert("pack.json".into(), text);
     read_pack_rest(folder, &mut source, &mut budget, cap, false, None)?;
     read_languages(folder, &mut source, &mut budget, cap)?;
+    read_catalogs(folder, &mut source, &mut budget, cap)?;
     read_menus(folder, &mut source, &mut budget, cap)?;
     read_loading(folder, &mut source, &mut budget, cap)?;
     let packs = BTreeMap::from([(EXPORT_PACK_ID.to_string(), source)]);
     let layered =
         gamecraft_project::pack_layer(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
     let (controls, warnings) = crate::controls::of_packs(&packs);
-    let ammo = ammo_of_packs(&packs);
     Ok(PackAssets {
         catalog: crate::assets::catalog_of(&layered.assets),
         root: EXPORT_PACK_ID.to_string(),
         ids: vec![EXPORT_PACK_ID.to_string()],
         controls,
         warnings,
-        ammo,
-        // The manifest of an export's folder names no sounds: nothing to hand over.
+        catalogs: layered.catalogs,
         sounds: layered.sounds,
         presets: layered.presets,
         locale: layered.locale,
         hud: layered.hud,
         menus: layered.menus,
         loading: layered.loading,
+        folders: folders_of(&packs),
     })
 }
 
@@ -1930,12 +1868,18 @@ impl Host {
     ) -> gamecraft_project::menu::Catalog {
         let host = crate::commands::host_specs();
         let engine = self.session.specs();
+        let changing = engine
+            .iter()
+            .filter(|spec| spec.scope == gamecraft_engine::Scope::World)
+            .map(|spec| spec.name.as_str())
+            .collect();
         let commands = engine
             .into_iter()
             .chain(&host)
             .map(|spec| spec.name.as_str())
             .collect();
-        let problems = menus.command_problems(&commands);
+        let mut problems = menus.command_problems(&commands);
+        problems.extend(menus.restart_problems(&changing, &commands));
         menus.problems.extend(problems);
         menus
     }
@@ -1965,30 +1909,29 @@ impl Host {
         // What was open before, a rest of cells waiting included, is gone from here.
         self.opening = None;
         let assets = crate::assets::catalog(&project);
-        let ammo = project.ammo_catalog();
-        let markings = project.marking_catalog();
-        let presets = project.effect_presets().to_vec();
+        let mut world = world;
+        let catalogs = project.catalogs();
+        catalogs.give(project.effect_presets(), &mut world);
+        self.set_catalogs(catalogs, project.effect_presets().to_vec());
         self.session.set_hud_catalog(project.hud_catalog());
-        self.session.set_graphs(project.graphs());
-        self.session.set_marking_catalog(markings.clone());
-        self.session.set_effect_presets(presets.clone());
         // The ambience layers of every pack, layered, are the session's to report from now
         // on, as the window hands them over from its bank (`Session::set_ambience`): a
         // dependency's layer sounds when the root pack does not override it.
         let sounds = project.sound_catalog().clone();
         self.session.set_ambience(sounds.sounds().ambience.clone());
-        self.session
-            .set_inventory_layout(project.inventory_layout());
         self.session.set_locale_tables(&project.locale_tables());
         let menus = self.with_commands_checked(project.menu_catalog());
         self.session.set_menus(menus);
+        self.watch_menu_files(
+            project
+                .packs()
+                .iter()
+                .map(|pack| (pack.manifest.id.clone(), PathBuf::from(&pack.location)))
+                .collect(),
+        );
         // A loading screen that cannot be read is kept as a sentence of the catalog, and
         // the engine's is shown: `view.loading` says it.
         self.session.set_loading_screens(project.loading_catalog());
-        let mut world = world;
-        world.set_ammo_catalog(ammo);
-        world.set_marking_catalog(markings);
-        world.set_effect_presets(presets);
         world.set_model_bounds(crate::assets::bounds(&assets));
         crate::assets::give_colliders(&mut world, &assets);
         world.set_model_sockets(crate::assets::sockets(&assets));
@@ -2072,7 +2015,7 @@ impl Host {
         self.assets = assets;
         self.sounds = Some(sounds);
         self.provided.clear();
-        self.handed = None;
+        self.looks.forget();
         self.pack = Some(dir.clone());
         // A project opened round a view while the rest of its cells is unread makes no index:
         // the rows of the part would be rebuilt at once when the whole comes.
@@ -2616,6 +2559,18 @@ impl Host {
         // records (`docs/design/ui.md`, *Fonts*): the page fetches them beside the file.
         let (mut pack_files, mut missing) =
             crate::assets::needed_sources(self.session.document(), &self.assets);
+        // And what it comes to name once it is played.
+        let named =
+            crate::named_files::named_in_play(self.session.document(), &open.project, &self.assets);
+        pack_files.extend(crate::assets::sources_of(&named.assets, &self.assets));
+        // A page fetches a model named only in play when it is named, and must collide with it
+        // from the first tick as a host that has the pack does: what was measured of it goes
+        // beside the file.
+        let mut measured_file = BTreeMap::new();
+        if with_assets && let Some(measured) = self.measured_in_play(&named.assets) {
+            let bytes = measured.to_bytes().map_err(|e| e.to_string())?;
+            measured_file.insert(gamecraft_world::MEASURED_FILE.to_owned(), bytes);
+        }
         if let Some(fonts) = open.project.fonts() {
             pack_files.extend(crate::assets::font_sources(fonts, &self.assets));
         }
@@ -2641,35 +2596,41 @@ impl Host {
             true => open.project.interface_files(),
             false => gamecraft_project::InterfaceFiles::default(),
         };
-        let hud_images = open.project.hud_catalog().images();
-        let menu_images = open.project.menu_catalog().images().into_keys();
-        for image in hud_images.into_iter().chain(menu_images) {
-            if with_assets && let Some(asset) = self.assets.get(&image) {
-                pack_files.insert(
-                    format!("{}/{image}", gamecraft_project::ASSETS_DIR),
-                    asset.dir.clone(),
-                );
-                pack_files.insert(gamecraft_project::record_path(&image), asset.dir.clone());
-            }
-        }
-        let hud_spec = (!interface.profiles.is_empty() || interface.default.is_some()).then(|| {
-            gamecraft_project::hud::HudSpec {
-                profiles: interface.profiles.keys().cloned().collect(),
-                default: interface.default.clone(),
-            }
-        });
-        if let Some(spec) = &hud_spec {
-            // A profile's id is a plain name, so its file is one a manifest may list; an id
-            // that is not is said here, before anything is written.
-            gamecraft_project::hud::HudSpec::from_value(&spec.to_value()).map_err(|why| {
-                format!("the HUD profiles of the packs cannot be written beside the file: {why}")
-            })?;
-        }
-        let manifest = if with_assets {
-            export_manifest(&catalog, hud_spec.clone())?
-        } else {
-            None
+        // The packs as the one pack `export` ([`EXPORT_PACK_ID`]): its manifest, a `pack.json`
+        // beside the world file, and its catalogs in the files a pack has them in
+        // (`docs/design/projects.md`, *An export*), with the controls. Opened there, the world
+        // file finds that pack above it; the page of a web export reads the same files.
+        let bundle = match with_assets {
+            true => Some(
+                open.project
+                    .bundle(EXPORT_PACK_ID, "The assets beside a world file")
+                    .map_err(|e| format!("the packs cannot be written beside the file: {e}"))?,
+            ),
+            false => None,
         };
+        let mut catalog_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut shown = BTreeSet::new();
+        let mut manifest = None;
+        if let Some(bundle) = &bundle {
+            let texts = bundle.files.iter();
+            catalog_files.extend(texts.map(|(path, text)| (path.clone(), text.clone().into())));
+            let controls = self.controls.pack();
+            if !controls.is_empty() {
+                let path = gamecraft_engine::controls::CONTROLS_FILE.to_owned();
+                catalog_files.insert(path, controls.to_text().into_bytes());
+            }
+            if !(bundle.is_empty() && controls.is_empty()) {
+                let text = bundle.manifest.to_text().map_err(|e| e.to_string())?;
+                manifest = Some(("pack.json".to_owned(), text.into_bytes()));
+            }
+            shown.extend(bundle.assets.iter().cloned());
+            shown.extend(open.project.hud_catalog().images());
+            shown.extend(open.project.menu_catalog().images().into_keys());
+        }
+        pack_files.extend(crate::assets::sources_of(&shown, &self.assets));
+        // The images the reticles of all those models' lenses show.
+        let reticles = crate::assets::reticle_images(&pack_files, &self.assets);
+        pack_files.extend(crate::assets::sources_of(&reticles, &self.assets));
         let interface_files: BTreeMap<String, Vec<u8>> = interface
             .profiles
             .iter()
@@ -2737,6 +2698,8 @@ impl Host {
                 language_files
                     .iter()
                     .chain(&interface_files)
+                    .chain(&catalog_files)
+                    .chain(&measured_file)
                     .map(|(path, bytes)| (path.clone(), Beside::Held(bytes.clone()))),
             )
             .collect();
@@ -2755,9 +2718,11 @@ impl Host {
             .map(|(path, _)| path.as_str())
             .collect();
         let manifest_path = manifest.as_ref().map(|(path, _)| path.as_str());
-        let language_paths: BTreeSet<&str> = language_files
+        let text_paths: BTreeSet<&str> = language_files
             .keys()
             .chain(interface_files.keys())
+            .chain(catalog_files.keys())
+            .chain(measured_file.keys())
             .map(String::as_str)
             .collect();
         let files = |tiles: bool| -> Vec<&String> {
@@ -2766,7 +2731,7 @@ impl Host {
                 .filter(|path| {
                     tile_paths.contains(path.as_str()) == tiles
                         && Some(path.as_str()) != manifest_path
-                        && (tiles || !language_paths.contains(path.as_str()))
+                        && (tiles || !text_paths.contains(path.as_str()))
                 })
                 .collect()
         };
@@ -2818,13 +2783,24 @@ impl Host {
                     .filter(|path| interface_files.contains_key(path.as_str()))
                     .collect();
                 json!({
-                    "manifest": hud_spec.as_ref().and(manifest_path),
+                    "manifest": bundle.as_ref().and_then(|b| b.manifest.hud.as_ref()).and(manifest_path),
                     "profiles": interface.profiles.keys().collect::<Vec<&String>>(),
                     "default": interface.default,
                     "menus": interface.menus.keys().collect::<Vec<&String>>(),
                     "written": written,
                 })
             }
+            _ => Value::Null,
+        };
+        // The catalogs beside the file, as a web export's marker names them for its page:
+        // `null` when the packs give none, and declare no map sheets in the manifest either.
+        let sheets = bundle.as_ref().is_some_and(|b| !b.manifest.maps.is_empty());
+        let catalogs_answer = match (manifest_path, sheets || !catalog_files.is_empty()) {
+            (Some(manifest), true) => json!({
+                "manifest": manifest,
+                "files": catalog_files.keys().collect::<Vec<&String>>(),
+                "written": written.iter().filter(|p| catalog_files.contains_key(p.as_str())).collect::<Vec<_>>(),
+            }),
             _ => Value::Null,
         };
         Ok(json!({
@@ -2834,11 +2810,14 @@ impl Host {
             "pack": {"path": dir, "id": root, "packs": packs},
             "needs": needs,
             "missing": missing,
+            "warnings": named.warnings,
             "assets": assets,
             "heightmap": heightmap,
             "fonts": fonts,
             "languages": languages,
             "interface": interface_answer,
+            "catalogs": catalogs_answer,
+            "measured": measured_file.keys().next(),
             "sounds": if catalog.is_empty() {
                 Value::Null
             } else {

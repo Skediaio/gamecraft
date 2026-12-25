@@ -1607,10 +1607,7 @@ fn quality_names_parse_and_a_wrong_one_names_the_choices() {
 
 mod combat {
     use crate::Camera;
-    use crate::effects::{
-        self, CROSSHAIR_INNER_PX, CROSSHAIR_OUTER_PX, IMPACT_LIFE_S, IMPACT_RADIUS_M, Impact,
-        Tracer, TracerLook,
-    };
+    use crate::effects::{self, CROSSHAIR_INNER_PX, CROSSHAIR_OUTER_PX, Tracer, TracerLook};
 
     fn tracer(age_s: f64) -> Tracer {
         Tracer {
@@ -1712,35 +1709,6 @@ mod combat {
             TracerLook::of_color([2.0, -1.0, f64::NAN]).glow_rgb,
             [255, 0, 0]
         );
-    }
-
-    fn impact(age_s: f64) -> Impact {
-        Impact {
-            point: [1.0, 2.0, 3.0],
-            normal: [0.0, 1.0, 0.0],
-            age_s,
-        }
-    }
-
-    #[test]
-    fn a_puff_swells_then_shrinks_and_is_gone_after_a_second() {
-        let radius = |age| effects::impact_puff(&impact(age)).map(|(_, r)| r);
-        assert_eq!(radius(0.0), Some(0.0));
-        let swelling = radius(0.06).unwrap();
-        let full = radius(0.12).unwrap();
-        let fading = radius(0.6).unwrap();
-        assert!(swelling < full && fading < full && fading > 0.0);
-        assert!((full - IMPACT_RADIUS_M).abs() < 1e-9);
-        assert_eq!(radius(IMPACT_LIFE_S), None);
-        assert_eq!(radius(-0.1), None);
-        assert_eq!(radius(f64::NAN), None);
-    }
-
-    #[test]
-    fn a_puff_rises_off_the_surface_along_its_normal() {
-        let (centre, radius) = effects::impact_puff(&impact(0.12)).unwrap();
-        assert_eq!((centre[0], centre[2]), (1.0, 3.0));
-        assert!((centre[1] - (2.0 + radius * 0.5)).abs() < 1e-9);
     }
 
     #[test]
@@ -2426,4 +2394,40 @@ fn a_carried_load_is_heaped_only_where_a_box_can_hold_it() {
     ])));
     assert_eq!(mound::carried(bed), None);
     assert_eq!(mound::unheaped(bed), None);
+}
+
+/// What a player lays over the quality changes that alone, stays in its range whatever the
+/// number, and the default changes nothing.
+#[test]
+fn a_player_s_tuning_lies_over_the_live_quality() {
+    use crate::LiveTuning;
+    use crate::renderer::{live_quality, tuned};
+    for quality in Quality::ALL {
+        let own = live_quality(quality, None, None);
+        assert_eq!(tuned(own, &LiveTuning::default(), false), own);
+        // The level a menu says a quality has is the one it draws.
+        let level = LiveTuning {
+            shadows: Some(quality.shadow_level()),
+            ..LiveTuning::default()
+        };
+        assert_eq!(tuned(own, &level, false), own, "{quality:?}");
+        assert_eq!(quality.render_scale(), f64::from(own.render_scale));
+    }
+    let low = live_quality(Quality::Low, None, None);
+    let asked = LiveTuning {
+        render_scale: Some(9.0),
+        shadows: Some(Quality::High),
+        draw_distance: 1.0,
+    };
+    let over = tuned(low, &asked, false);
+    assert_eq!(over.render_scale, 1.0);
+    assert_eq!((over.shadow_resolution, over.cascades), (2048, 4));
+    assert_ne!(over.shadow_filter, low.shadow_filter);
+    // A filter named by hand stays.
+    assert_eq!(tuned(low, &asked, true).shadow_filter, low.shadow_filter);
+    let nan = LiveTuning {
+        render_scale: Some(f64::NAN),
+        ..LiveTuning::default()
+    };
+    assert_eq!(tuned(low, &nan, false), low);
 }

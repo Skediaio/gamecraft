@@ -608,9 +608,10 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
     // the catalog lists one of each other kind as `examples`. Only a component whose kinds
     // refuse each other's fields has them (a treatment, a joint, a shape: a prism's outline,
     // holes and height are refused on any other kind, an effect's `count` beside its `per_s`,
-    // a water's `river` beside an area's `outline`, `level_m` and `flow`, and a tool's
-    // `capacity_m3` and `dump_deg` beside a blade's), and a vehicle, whose `tracks` block
-    // makes another machine of it than the car on tyres its example shows; no other does.
+    // a water's `river` beside an area's `outline`, `level_m` and `flow`, a tool's
+    // `capacity_m3` and `dump_deg` beside a blade's, and a launcher's `loadout` beside its
+    // `pattern`), and a vehicle, whose `tracks` block makes another machine of it than the car
+    // on tyres its example shows; no other does.
     // Every example is an item a pack can declare: each goes on as one.
     let more = treatment["examples"].as_array().expect("the other kinds");
     let kinds: Vec<&str> = more.iter().map(|e| e["kind"].as_str().unwrap()).collect();
@@ -624,7 +625,16 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
             component.get("examples").is_some(),
             matches!(
                 component["type"].as_str(),
-                Some("treatment" | "joint" | "shape" | "effect" | "water" | "tool" | "vehicle")
+                Some(
+                    "treatment"
+                        | "joint"
+                        | "shape"
+                        | "effect"
+                        | "water"
+                        | "tool"
+                        | "vehicle"
+                        | "launcher"
+                )
             ),
             "{}",
             component["type"]

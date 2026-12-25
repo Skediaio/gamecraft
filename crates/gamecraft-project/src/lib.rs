@@ -47,8 +47,10 @@
 pub mod ammo;
 pub mod assets;
 pub mod bake;
+pub mod bundle;
 pub mod bvh;
 pub mod canonical;
+pub mod catalogs;
 pub mod cells;
 pub mod effects;
 mod error;
@@ -77,6 +79,7 @@ pub mod nearest;
 mod pack;
 pub mod palette;
 mod paths;
+pub mod player;
 mod project;
 mod resolve;
 /// Retargeting a captured motion (a BVH file, a glTF animation) onto a skeleton by name,
@@ -103,6 +106,8 @@ pub use assets::{
     RECORD_KEY, RECORD_SUFFIX, RECORD_VERSION, check_assets, credits, record_path,
 };
 pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BAKE_RECORD_FORMAT, BakeRecord};
+pub use bundle::{Bundle, Bundled};
+pub use catalogs::PackCatalogs;
 pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
 pub use effects::{
     EFFECT_PRESETS_MAX, EFFECTS_FILE, EFFECTS_FORMAT, EFFECTS_KEY, EFFECTS_VERSION, EffectCatalog,
@@ -158,12 +163,14 @@ pub use model::{
 };
 pub use pack::{
     MAX_LAYERS, PREFAB_FILE_FORMAT, PREFAB_KEY, PREFAB_VERSION, PackSource, check_layer_file,
+    languages_of, menus_of,
 };
 pub use palette::{CONTRAST_MIN, Chrome, Kind, MACHADO, Palette, Role, contrast, simulate};
 pub use paths::{
     MAX_ENTITY_KEY_CHARS, MAX_PLAIN_NAME_CHARS, MAX_PREFAB_FILE_CHARS, is_entity_key,
     is_plain_name, is_prefab_file_id,
 };
+pub use player::{HostOffer, HostSettings, PlayerRow, PlayerSetting, PlayerValue};
 pub use project::{
     DEFAULT_LAYER, EntitySource, InterfaceFiles, Opening, PackInfo, PacksLayered, Project,
     ProjectAsset, Provenance, SavePlan, Saving, manifests, pack_assets, pack_layer,

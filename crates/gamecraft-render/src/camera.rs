@@ -2,7 +2,7 @@
 
 use crate::RenderError;
 use crate::plants;
-use gamecraft_math::{DVec3, deg_to_rad, rad_to_deg, yaw_forward};
+use gamecraft_math::{DVec3, Portable, deg_to_rad, rad_to_deg, yaw_forward};
 use gamecraft_world::{
     CameraMode, CameraProjection, Entity, HeightField, TerrainSource, World, WorldCamera,
 };
@@ -160,13 +160,14 @@ impl Camera {
     pub fn first_person(entity: &Entity) -> Option<Camera> {
         let character = entity.character()?;
         let eye = DVec3::from_array(entity.position) + DVec3::Y * character.eye_height_m;
-        Some(Self::first_person_from(eye, entity.rotation_y_deg))
+        Some(Self::first_person_from(eye, entity.rotation_y_deg, 0.0))
     }
 
-    /// [`Camera::first_person`] from `eye`, looking along `looking_deg`: where a character's
-    /// posture (stance, lean, free look) puts a running one's eyes.
-    pub fn first_person_from(eye: DVec3, looking_deg: f64) -> Camera {
-        let forward = yaw_forward(looking_deg);
+    /// [`Camera::first_person`] from `eye`, looking along `looking_deg` and `pitch_deg` up from
+    /// level: where a character's posture (stance, lean, free look) puts a running one's eyes.
+    pub fn first_person_from(eye: DVec3, looking_deg: f64, pitch_deg: f64) -> Camera {
+        let (up, ahead) = deg_to_rad(pitch_deg).psin_cos();
+        let forward = yaw_forward(looking_deg) * ahead + DVec3::Y * up;
         Camera {
             position: eye.to_array(),
             target: (eye + forward * LOOK_AHEAD_M).to_array(),
@@ -485,6 +486,27 @@ impl CameraView {
             settings,
             false,
         )
+    }
+
+    /// This view, whose points are those of a frame that stands at `position` in the world,
+    /// turned by `turn`: a mirror on a vehicle.
+    pub fn carried(self, position: DVec3, turn: glam::DQuat) -> Self {
+        let place = |point: [f64; 3]| (position + turn * DVec3::from_array(point)).to_array();
+        let from = DVec3::from_array(self.camera.position);
+        let ahead = DVec3::from_array(self.camera.target) - from;
+        Self {
+            camera: Camera {
+                position: place(self.camera.position),
+                target: place(self.camera.target),
+                ..self.camera
+            },
+            up: Some(
+                turn * self
+                    .up
+                    .unwrap_or_else(|| view_up(ahead.normalize_or(DVec3::NEG_Z))),
+            ),
+            ..self
+        }
     }
 
     /// Resolves a follow or top-down rig from a target pose, including an interpolated live
@@ -810,7 +832,7 @@ mod authored_tests {
             "near_m": 5, "far_m": 10
         }))
         .unwrap();
-        let rig = Camera::first_person_from(DVec3::ZERO, 0.0);
+        let rig = Camera::first_person_from(DVec3::ZERO, 0.0, 0.0);
         let orthographic = CameraView::with_settings(rig, &settings).unwrap();
         let perspective = CameraView::from(rig);
         let projected = |view: &CameraView| {

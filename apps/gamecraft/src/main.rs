@@ -40,6 +40,8 @@ fn main() -> std::process::ExitCode {
         // `--play` and `--net` start at once; the start menu waits otherwise.
         muted: args.mute,
         menu: !args.play && args.net.is_none(),
+        // The loading screen shows while it starts; a session joined at once needs it playing.
+        slices: args.net.is_none(),
     };
     // A bundled game (`src/bundled.rs`): without a world, the game an export put beside the
     // program, named by its marker.

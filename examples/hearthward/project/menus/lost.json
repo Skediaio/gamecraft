@@ -30,7 +30,16 @@
                 "key": "hearthward.again"
               },
               "act": {
-                "op": "restart"
+                "op": "restart",
+                "then": [
+                  {
+                    "command": "var.set",
+                    "params": {
+                      "name": "phase",
+                      "value": 1
+                    }
+                  }
+                ]
               }
             },
             {

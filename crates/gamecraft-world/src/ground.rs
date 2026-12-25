@@ -66,7 +66,7 @@ impl Ground {
     /// another grid.
     pub fn over(world: &World, natural: HeightField) -> Result<Ground, WorldError> {
         let mut ground = Self::shaped(world, natural)?;
-        world.apply_soil(&mut ground)?;
+        world.apply_soil(&mut ground, None)?;
         Ok(ground)
     }
 
@@ -138,12 +138,23 @@ impl Ground {
 }
 
 impl World {
-    /// Applies the soil layer to `ground` over its tiles ([`Ground::tiles`], every tile of a
-    /// whole build), which carry the ground as the roads and rivers left it: the height of a
-    /// moved sample is that ground plus its fill minus its cut, and it wears the layer of the
-    /// soil that lies loose there, or of the soil that was cut out of it. The ground before
-    /// the layer is kept as [`Ground::firm`] while the world has moved ground.
-    pub(crate) fn apply_soil(&self, ground: &mut Ground) -> Result<(), WorldError> {
+    /// Applies the soil layer to `ground`, whose field is the ground before the layer (the
+    /// terrain's own with the roads and rivers applied) on every sample: the height of a moved
+    /// sample is that ground plus its fill minus its cut, and it wears the layer of the soil
+    /// that lies loose there, or of the soil that was cut out of it. The ground before the
+    /// layer is kept as [`Ground::firm`] while the world has moved ground.
+    ///
+    /// `kept` is the final ground a rebuild started from: the tiles that were not computed
+    /// again ([`Ground::tiles`]) keep it as it is, soil and all, and the others get the ground
+    /// before the layer with the layer applied over it, as [`World::reground_soil`] does. A
+    /// whole build (every tile, no `kept`, or a `kept` of another grid) applies the layer
+    /// everywhere. Either way the field is bit for bit the whole build's
+    /// (`docs/decisions.md`, 2026-12-22, *One ground*).
+    pub(crate) fn apply_soil(
+        &self,
+        ground: &mut Ground,
+        kept: Option<&HeightField>,
+    ) -> Result<(), WorldError> {
         let Some(soil) = self.soil.as_ref().filter(|s| !s.is_empty()) else {
             ground.firm = None;
             return Ok(());
@@ -153,15 +164,19 @@ impl World {
             return Ok(());
         };
         let grid = terrain.grid()?;
-        let tiles: BTreeSet<[usize; 2]> = if ground.tiles.len() >= ground.tiles_total {
-            all_tiles(&grid).into_iter().collect()
-        } else {
-            ground.tiles.iter().copied().collect()
-        };
         let firm = ground.field.clone();
-        let mut field = (*firm).clone();
+        let kept = kept.filter(|k| ground.tiles.len() < ground.tiles_total && same_grid(k, &firm));
+        let (mut field, tiles): (HeightField, BTreeSet<[usize; 2]>) = match kept {
+            Some(kept) => (kept.clone(), ground.tiles.iter().copied().collect()),
+            None => ((*firm).clone(), all_tiles(&grid).into_iter().collect()),
+        };
+        let partial = kept.is_some();
         for tile in tiles {
-            for (c, r) in tile_rect(&grid, tile).samples() {
+            let rect = tile_rect(&grid, tile);
+            if partial {
+                field.copy_tile(&firm, rect);
+            }
+            for (c, r) in rect.samples() {
                 if let Some(sample) = soil.get([c as u32, r as u32]) {
                     self.set_soil_sample(&firm, &mut field, sample, c, r);
                 }
@@ -204,6 +219,17 @@ impl World {
             field.set_weight(c, r, crate::sculpt::to_bytes(&share));
         }
     }
+}
+
+/// Whether `a` and `b` are fields of one grid with the same layers: a tile of one can be
+/// copied into the other.
+fn same_grid(a: &HeightField, b: &HeightField) -> bool {
+    a.cols() == b.cols()
+        && a.rows() == b.rows()
+        && a.cell_m() == b.cell_m()
+        && a.min() == b.min()
+        && a.layer_count() == b.layer_count()
+        && a.weights().len() == b.weights().len()
 }
 
 /// The roads among `flatteners` that level the ground differently from `before`, with the
@@ -462,7 +488,11 @@ impl World {
         let soil = self.soil.as_ref().unwrap_or(&empty);
         let old_soil = previous.soil.as_ref().unwrap_or(&empty);
         let soil_dirty = if previous.terrain.as_ref() != Some(terrain) {
-            soil.tiles(&grid)
+            // Every tile over moved ground is painted again over the new terrain, and the
+            // tiles of the samples that went with the change are set back to the firm ground.
+            let mut tiles = soil.tiles(&grid);
+            tiles.extend(soil.changed_tiles(old_soil, &grid));
+            tiles
         } else if previous.soils != self.soils {
             // What a moved sample wears follows from the soils table too: every tile over a
             // sample of either layer is painted again.
@@ -472,10 +502,19 @@ impl World {
         } else {
             soil.changed_tiles(old_soil, &grid)
         };
-        let Some(mut ground) = self.rebuild_shaped(previous, before, soil_dirty)? else {
+        // The ground before the soil layer is rebuilt from the one before the layer it had
+        // ([`Ground::firm`]; the ground itself while nothing was moved), never from the final
+        // ground: that holds the moved soil, which would be kept under the layer outside the
+        // tiles computed again and counted twice by the next change there.
+        let firm_before = Ground::shared(
+            before.firm.clone().unwrap_or_else(|| before.field.clone()),
+            before.natural.clone(),
+            None,
+        );
+        let Some(mut ground) = self.rebuild_shaped(previous, &firm_before, soil_dirty)? else {
             return Ok(None);
         };
-        self.apply_soil(&mut ground)?;
+        self.apply_soil(&mut ground, Some(&before.field))?;
         Ok(Some(ground))
     }
 

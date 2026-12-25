@@ -1678,6 +1678,36 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[],
     ),
+    // The tabs of an open menu (`docs/design/ui.md`, *Tabs*; 2026-12-23): the tab before and
+    // the next, by a key each way and by the pad's shoulders. They act on an open menu alone,
+    // which takes its keys from the game, so they share a key with what the game does with it
+    // and are in no conflict ([`is_menu_action`]).
+    action(
+        "menu_tab_prev",
+        "In a menu with tabs: the tab before",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[
+            Binding::press(Input::KeyQ),
+            Binding::press(Input::PageUp),
+            Binding::press(Input::PadLeftTrigger),
+        ],
+    ),
+    action(
+        "menu_tab_next",
+        "In a menu with tabs: the next tab",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[
+            Binding::press(Input::KeyE),
+            Binding::press(Input::PageDown),
+            Binding::press(Input::PadRightTrigger),
+        ],
+    ),
     // The map screen (`docs/design/map.md`): the key opens and closes it, the tool key
     // cycles the tool in the player's hand, the erase key undoes the last line or marker.
     action(
@@ -2726,6 +2756,12 @@ impl Default for ActionMap {
     }
 }
 
+/// Whether the action is one of an open menu alone (its tabs, 2026-12-23): it never acts
+/// together with one of the game, whatever key they share.
+pub fn is_menu_action(id: &str) -> bool {
+    matches!(id, "menu_tab_prev" | "menu_tab_next")
+}
+
 /// The id of the driving mode's layer: a window installs it while the character it plays
 /// sits in a driver's seat, and takes it off when it gets out (`docs/design/controls.md`,
 /// *Driving*).
@@ -3006,6 +3042,16 @@ impl ActionMap {
         (action_of(id).map_or(&[], |a| a.defaults), Source::Default)
     }
 
+    /// Whether `input`, pressed with the modifiers `held`, is bound to the action: what a
+    /// window asks for the actions of an open menu ([`is_menu_action`]), whose keys the game's
+    /// controls never see.
+    pub fn is_press_of(&self, action: &str, input: Input, held: Modifiers) -> bool {
+        self.bindings_of(action)
+            .0
+            .iter()
+            .any(|b| b.input == input && held.contains(b.modifiers))
+    }
+
     /// Every action with its bindings and their source: the engine's in the listing's order,
     /// then the declared ones ([`ActionMap::declared`]).
     pub fn listed(&self) -> Vec<Listed> {
@@ -3032,36 +3078,18 @@ impl ActionMap {
     /// bound to, in the listing's order. A `click` and a `hold` of two actions on one input
     /// are none: a press is one or the other, never both (the click is a press shorter than
     /// the hold's time), which is how one button does two things
-    /// (`docs/design/controls.md`, *A click and a hold on one button*).
+    /// (`docs/design/controls.md`, *A click and a hold on one button*). An action of an open
+    /// menu's tabs and one of the game are none either: a press is the menu's or the game's.
     pub fn conflicts(&self) -> Vec<Conflict> {
-        let mut by_key: BTreeMap<(Input, Modifiers), Bound> = BTreeMap::new();
-        for listed in self.listed() {
-            for (binding, source) in listed.bindings {
-                by_key
-                    .entry((binding.input, binding.modifiers))
-                    .or_default()
-                    .push((listed.action.id.to_string(), source, binding.trigger));
-            }
-        }
-        by_key
+        self.bound_by_key()
             .into_iter()
             .filter_map(|((input, modifiers), bound)| {
                 // A binding is in conflict with one of another action that is not its
                 // click-and-hold complement.
-                let clashing = |me: usize| {
-                    let Some((mine, own)) = bound.get(me).map(|(id, _, t)| (id.as_str(), *t))
-                    else {
-                        return false;
-                    };
-                    bound.iter().enumerate().any(|(other, (id, _, trigger))| {
-                        other != me && id != mine && !shares_a_press(*trigger, own)
-                    })
-                };
                 let actions: Vec<(String, Source)> = bound
                     .iter()
-                    .enumerate()
-                    .filter(|(index, _)| clashing(*index))
-                    .map(|(_, (id, source, _))| (id.clone(), *source))
+                    .filter(|mine| bound.iter().any(|other| both_act(mine, other)))
+                    .map(|(id, source, _)| (id.clone(), *source))
                     .collect();
                 let first = actions
                     .first()
@@ -3073,6 +3101,40 @@ impl ActionMap {
                 })
             })
             .collect()
+    }
+
+    /// Every input with its modifiers and what is bound to it, in the listing's order.
+    fn bound_by_key(&self) -> BTreeMap<(Input, Modifiers), Bound> {
+        let mut by_key: BTreeMap<(Input, Modifiers), Bound> = BTreeMap::new();
+        for listed in self.listed() {
+            for (binding, source) in listed.bindings {
+                by_key
+                    .entry((binding.input, binding.modifiers))
+                    .or_default()
+                    .push((listed.action.id.to_string(), source, binding.trigger));
+            }
+        }
+        by_key
+    }
+
+    /// The conflicts seen from each action: for an action and an input with its modifiers, the
+    /// other actions a press of that input acts on with it, each once, in the listing's order.
+    /// What a person reads beside a key of the controls list. [`ActionMap::conflicts`] lists
+    /// the same pairs by input, and those a mode shares on purpose too ([`shared_by_a_mode`]).
+    pub fn clashes(&self) -> BTreeMap<(String, Input, Modifiers), Vec<String>> {
+        let mut out: BTreeMap<(String, Input, Modifiers), Vec<String>> = BTreeMap::new();
+        for ((input, modifiers), bound) in self.bound_by_key() {
+            for mine in &bound {
+                let clashing = |other: &&_| both_act(mine, other) && !shared_by_a_mode(mine, other);
+                for other in bound.iter().filter(clashing) {
+                    let with = out.entry((mine.0.clone(), input, modifiers)).or_default();
+                    if !with.contains(&other.0) {
+                        with.push(other.0.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The conflicts that touch `id`.
@@ -3217,6 +3279,23 @@ impl ActionMap {
         }
     }
 }
+
+/// Whether one press acts on both `a` and `b`, two bindings of one input with the same
+/// modifiers: they are two actions', both the game's or both an open menu's, and no press is
+/// the one's or the other's by its time alone ([`shares_a_press`]).
+fn both_act(a: &(String, Source, Trigger), b: &(String, Source, Trigger)) -> bool {
+    a.0 != b.0 && is_menu_action(&a.0) == is_menu_action(&b.0) && !shares_a_press(a.2, b.2)
+}
+
+/// Whether `a` and `b` share their key because a mode of the engine means them to: its own
+/// layer puts its keys over the defaults (in a driver's seat the walking keys are the pedals)
+/// and may give one key two uses (the back pedal brakes and reverses). Nobody chose that key,
+/// so it is no clash to a person; a pack's or the player's own key on one of a mode's is.
+fn shared_by_a_mode(a: &(String, Source, Trigger), b: &(String, Source, Trigger)) -> bool {
+    let shipped = |source| matches!(source, Source::Default | Source::Mode);
+    (a.1 == Source::Mode || b.1 == Source::Mode) && shipped(a.1) && shipped(b.1)
+}
+
 /// Whether a press of one input can act on both `a` and `b`: it cannot for a `click` and a
 /// `hold` (the click is over before the hold begins, and a press that lasts is no click), nor
 /// for a `tap` beside a `hold` or a `long_press` (the tap is over before either begins, and a
@@ -3240,6 +3319,47 @@ fn describe_bindings(bindings: &[Binding]) -> String {
         .map(|b| format!("`{}`", b.input.written(b.modifiers)))
         .collect();
     format!("its bindings are {}", written.join(", "))
+}
+
+/// When a device's event happened, in milliseconds since a moment the caller names (the
+/// window's last frame): no earlier than `from_ms`, no later than `to_ms`. A device that
+/// dates its events knows the moment, and the two are one ([`Seen::at`]). Where the platform
+/// hands them over undated, all that came during a frame at once, the event happened somewhere
+/// between the last time the window looked and now ([`Seen::between`]), and what is measured
+/// from it is the shortest it can have been: a slow frame never makes a hold of a tap.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// The earliest moment it can have happened.
+    pub from_ms: f64,
+    /// The latest.
+    pub to_ms: f64,
+}
+
+impl Seen {
+    /// It happened at `ms`.
+    pub fn at(ms: f64) -> Seen {
+        Seen::between(ms, ms)
+    }
+
+    /// It happened between `from_ms` and `to_ms`. Not a number, or a moment before the
+    /// caller's, is the caller's moment itself, and the end is never before the start.
+    pub fn between(from_ms: f64, to_ms: f64) -> Seen {
+        let clean = |ms: f64| if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+        let from_ms = clean(from_ms);
+        Seen {
+            from_ms,
+            to_ms: clean(to_ms).max(from_ms),
+        }
+    }
+
+    /// An event handed over `elapsed_ms` after the caller's moment, which happened `age_ms`
+    /// before that: `None`, or an age that is no time, where the platform does not say.
+    pub fn handed_over(elapsed_ms: f64, age_ms: Option<f64>) -> Seen {
+        match age_ms {
+            Some(age) if age.is_finite() && age >= 0.0 => Seen::at(elapsed_ms - age),
+            _ => Seen::between(0.0, elapsed_ms),
+        }
+    }
 }
 
 /// Turns device events and a time into actions: the levels and edges of the buttons, the
@@ -3350,6 +3470,11 @@ impl Resolver {
             hold_ms: map.hold_ms(),
         };
         for listed in map.listed() {
+            // The tabs' keys are an open menu's, which asks the map itself
+            // ([`ActionMap::is_press_of`]): in the game they are nobody's.
+            if is_menu_action(&listed.action.id) {
+                continue;
+            }
             for (binding, _) in listed.bindings {
                 let mut bindings = vec![(listed.action.clone(), binding)];
                 if listed.action.id == "stance_cycle" {
@@ -3407,7 +3532,7 @@ impl Resolver {
             let winners = self.winners(*input, Modifiers::of(&held));
             self.won.insert(*input, winners.clone());
             for index in winners {
-                self.press(index, now_ms, true);
+                self.press(index, Seen::at(now_ms), true);
             }
         }
         self.held = held;
@@ -3441,11 +3566,23 @@ impl Resolver {
 
     /// A button (a key, a mouse button, a pad button) went down or up at `now_ms`.
     pub fn button(&mut self, input: Input, pressed: bool, now_ms: f64) {
+        self.button_seen(input, pressed, Seen::at(now_ms));
+    }
+
+    /// As [`Resolver::button`], for a button that went down or up at the moment `seen` tells,
+    /// on the resolver's own clock. A press is measured from the last moment it can have
+    /// begun to the first it can have ended; the holds and the long presses that are due by
+    /// then come first, so one that began and ended between two calls of
+    /// [`Resolver::advance`] is not lost.
+    pub fn button_seen(&mut self, input: Input, pressed: bool, seen: Seen) {
         if !matches!(input.kind(), InputKind::Button | InputKind::Wheel) {
             return;
         }
-        let now_ms = clean_time(now_ms, self.now_ms);
-        self.now_ms = self.now_ms.max(now_ms);
+        let from_ms = clean_time(seen.from_ms, self.now_ms);
+        let to_ms = clean_time(seen.to_ms, from_ms).max(from_ms);
+        // What the other inputs, or this one, held long enough by then.
+        self.advance(from_ms);
+        self.now_ms = self.now_ms.max(to_ms);
         if pressed {
             // A pad is read every frame and says "held" again: not a new press.
             if !self.held.insert(input) {
@@ -3453,14 +3590,14 @@ impl Resolver {
             }
             let winners = self.winners(input, Modifiers::of(&self.held));
             for &index in &winners {
-                self.press(index, now_ms, false);
+                self.press(index, Seen { from_ms, to_ms }, false);
             }
             self.won.insert(input, winners);
         } else {
             self.held.remove(&input);
             if let Some(winners) = self.won.remove(&input) {
                 for index in winners {
-                    self.release(index, now_ms, false);
+                    self.release(index, from_ms, false);
                 }
             }
         }
@@ -3553,8 +3690,9 @@ impl Resolver {
         }
     }
 
-    /// What a press at `now_ms` does to the binding `index`.
-    fn press(&mut self, index: usize, now_ms: f64, quiet: bool) {
+    /// What a press at the moment `seen` tells does to the binding `index`.
+    fn press(&mut self, index: usize, seen: Seen, quiet: bool) {
+        let now_ms = seen.to_ms;
         let Some(binding) = self.effective.get(index).map(|(_, b)| *b) else {
             return;
         };
@@ -3585,7 +3723,10 @@ impl Resolver {
                 }
             }
             Trigger::DoubleTap if quiet => Outcome::Nothing,
-            Trigger::DoubleTap => match state.last_tap_ms.filter(|t| now_ms - t <= DOUBLE_TAP_MS) {
+            Trigger::DoubleTap => match state
+                .last_tap_ms
+                .filter(|t| seen.from_ms - t <= DOUBLE_TAP_MS)
+            {
                 Some(_) => {
                     state.last_tap_ms = None;
                     state.latched = !state.latched;
@@ -3610,7 +3751,8 @@ impl Resolver {
         self.apply(index, outcome, quiet);
     }
 
-    /// What a release at `now_ms` does to the binding `index`; `forced` when the window let
+    /// What a release at `now_ms`, the first moment it can have happened, does to the binding
+    /// `index`: never before the press it ends; `forced` when the window let
     /// the button go itself (the pointer was released), which is nobody's click.
     fn release(&mut self, index: usize, now_ms: f64, forced: bool) {
         let Some((action, binding)) = self.effective.get(index) else {
@@ -3619,6 +3761,7 @@ impl Resolver {
         let cycle = action.id == "stance_cycle";
         let binding = *binding;
         let mut state = self.state.get(index).copied().unwrap_or_default();
+        let now_ms = now_ms.max(state.since_ms);
         state.held = false;
         let outcome = match binding.trigger {
             Trigger::Press | Trigger::Hold => Outcome::Off,
@@ -3782,6 +3925,16 @@ impl Resolver {
             .any(|state| state.tapped)
     }
 
+    /// Forgets that button `action` was pressed since the last tick: what a screen over the
+    /// game took is no press of the game's. What is held stays held.
+    pub fn forget_press(&mut self, action: &str) {
+        for index in self.by_action.get(action).into_iter().flatten() {
+            if let Some(state) = self.state.get_mut(*index) {
+                state.tapped = false;
+            }
+        }
+    }
+
     /// The change of relative axis `action` since the last tick (the wheel's steps), read
     /// without starting it over: [`Resolver::ticked`] does.
     pub fn relative(&self, action: &str) -> f64 {
@@ -3891,6 +4044,21 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    /// The controls list shows an action by its words in the person's language: every built-in
+    /// one has them in each language of the engine, never the name of the key.
+    #[test]
+    fn every_action_has_its_words_in_the_engine_s_languages() {
+        use gamecraft_project::locale::{Catalog, Fallback};
+        let texts = Catalog::engine();
+        for lang in ["en", "nl-BE"] {
+            for action in ACTIONS.iter() {
+                let key = format!("action.{}", action.id);
+                let from = texts.text(lang, &key, &|_| None).1;
+                assert_eq!(from, Fallback::Language, "{lang}: no words for {key}");
+            }
+        }
     }
 
     /// A key a window keeps to itself is free until a layer binds it: F3 is by default (the
@@ -4369,6 +4537,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_s_own_keys_are_no_clash_to_a_person_and_a_pack_s_key_on_one_is() {
+        // In a driver's seat W is the engine and walks nowhere, S brakes and reverses: listed
+        // as conflicts, marked beside no key.
+        let mut map = ActionMap::defaults();
+        install_driving(&mut map, true);
+        assert!(!map.conflicts().is_empty());
+        assert!(map.clashes().is_empty(), "{:?}", map.clashes());
+        // The player's own key on one of the mode's is a clash, seen from both.
+        map.set_user(
+            Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"reload": ["KeyG"]}}"#).unwrap(),
+        );
+        let at = |id: &str| (id.to_string(), Input::KeyG, Modifiers::NONE);
+        let clashes = map.clashes();
+        assert_eq!(clashes.len(), 2, "{clashes:?}");
+        assert_eq!(clashes[&at("reload")], ["diff_lock"]);
+        assert_eq!(clashes[&at("diff_lock")], ["reload"]);
+    }
+
+    #[test]
     fn a_double_tap_toggles_within_its_window() {
         // The default map: Alt double-tapped is free look too.
         let map = ActionMap::defaults();
@@ -4475,6 +4662,36 @@ mod tests {
         assert!(close(r.axis("move_forward"), 1.0));
         r.button(Input::KeyW, false, 22.0);
         assert_eq!(r.axis("move_forward"), 0.0);
+    }
+
+    #[test]
+    fn a_button_heard_of_late_is_measured_by_the_shortest_it_can_have_been() {
+        let map = ActionMap::defaults();
+        // Down at some moment between 0 and 140 ms, up between 140 and 280: a click.
+        let mut r = Resolver::new(&map);
+        r.button_seen(Input::MouseRight, true, Seen::between(0.0, 140.0));
+        r.advance(280.0);
+        assert!(!r.level("focus"), "held for 140 ms at the least");
+        r.button_seen(Input::MouseRight, false, Seen::between(280.0, 420.0));
+        assert!(r.level("aim"), "a click");
+        // Down and up between the same two frames: a click too.
+        r.button_seen(Input::MouseRight, true, Seen::between(420.0, 900.0));
+        r.button_seen(Input::MouseRight, false, Seen::between(420.0, 900.0));
+        assert!(!r.level("aim"), "a second click");
+        // A hold that ended before the time moved on still fired, and is no click.
+        let _ = r.take_fired();
+        r.button(Input::MouseRight, true, 1000.0);
+        r.button(Input::MouseRight, false, 1000.0 + HOLD_MS);
+        assert_eq!(r.take_fired(), ["focus"]);
+        assert!(!r.level("aim") && !r.level("focus"));
+        // Times that are none count as the caller's moment, and the end never comes first.
+        assert_eq!(Seen::between(f64::NAN, -5.0), Seen::at(0.0));
+        assert_eq!(Seen::between(9.0, 3.0), Seen::at(9.0));
+        assert_eq!(Seen::handed_over(140.0, Some(20.0)), Seen::at(120.0));
+        assert_eq!(Seen::handed_over(140.0, Some(500.0)), Seen::at(0.0));
+        for age in [None, Some(f64::NAN), Some(-1.0)] {
+            assert_eq!(Seen::handed_over(140.0, age), Seen::between(0.0, 140.0));
+        }
     }
 
     #[test]

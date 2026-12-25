@@ -297,6 +297,8 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
   screen; the pause menu has no condition and is opened by Escape).
 - A screen may be a **`card`** (`true`, 2026-12-19): drawn as a panel as tall as what it
   shows, centred on the picture (*A card, a tint and a score*), for a result or a game over.
+- A menu may have **`tabs`** and a screen a **`help`** place (*Tabs* and *What a row means*,
+  below; 2026-12-23).
 - A screen may have a **`tint`**: `{"bind": "var.winner", "colors": {"Liese": [r, g, b],
   "Senne": [r, g, b]}, "else": [r, g, b]}`, the colour of its title band by the value of a
   world variable (the winner's colour; `else` the one of any other value, and without it the
@@ -312,13 +314,43 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | Kind | Fields | What it shows, what a click sends |
 |---|---|---|
 | `button` | `text`, `act` | One row; a label too long for one line wraps in the column and its row is as tall as its lines (2026-12-06, like a `text` item's); a click sends `act` as `ui.act` |
-| `choice` | `setting`: `hud_profile`, `language`, `text_size`, `palette` or `reduce_motion`; `heading?`, `max_rows?`, `min_rows?` | One row per choice of the setting, the one in use marked; a click sends the choice's `act` (`{op: "hud", profile}`, `{op: "text_size", ui_scale}`, ...). The profiles and the languages are lists (`hud_profile` at most 5 rows, `language` the system's and 5 others; `max_rows` and `min_rows` cap and keep rows, a list's at least 1) |
-| `slider` | `bus` (`master`, `music`, `effects`, `ui`), `text?` | The player's own volume of the bus; a press sends `{op: "volume", bus, volume}` |
-| `bindings` | `heading?`, `bound_only?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound". A game's controls list names what the game uses: its `controls.json` unbinds the engine's actions the game has no use for (`examples/courier`: the weapons, the mouse look of its fixed camera, the map it has no sheet for), and its menus' `bindings` items say `bound_only` (`decisions.md`, 2026-12-05) |
+| `choice` | `setting`: `hud_profile`, `language`, `text_size`, `palette`, `reduce_motion`, or one of *The player's settings in a menu*; `unavailable?`; `heading?`, `max_rows?`, `min_rows?` | One row per choice of the setting, the one in use marked; a click sends the choice's `act` (`{op: "hud", profile}`, `{op: "text_size", ui_scale}`, ...). The profiles and the languages are lists (`hud_profile` at most 5 rows, `language` the system's and 5 others; `max_rows` and `min_rows` cap and keep rows, a list's at least 1) |
+| `slider` | `bus` (`master`, `music`, `effects`, `ui`) or `setting` (one that is a number); `unavailable?`, `text?` | The player's own volume of the bus: a press sends `{op: "volume", bus, volume}`; or the setting between its least and its most, by its steps: a press sends `{op: "setting", setting, value}` (2026-12-23) |
+| `bindings` | `heading?`, `bound_only?`, `actions?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, in the pack's own language files for an action of a pack; else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound". A game's controls list names what the game uses: its `controls.json` unbinds the engine's actions the game has no use for (`examples/courier`: the weapons, the mouse look of its fixed camera, the map it has no sheet for), and its menus' `bindings` items say `bound_only` (`decisions.md`, 2026-12-05). `actions` (2026-12-23) names the rows and their order, so that a screen has a column for walking and one for the weapon: see *Which controls, and how a key is called* |
 | `text` | `text` | Words, wrapped at the column's width (2026-12-05: a line that does not fit is wrapped, never cut; see *One layout*); a click does nothing |
 | `field` | `label?`, `value?`, `max_chars?`, `placeholder?` | A text field (2026-12-20): one row, its label at the left and the box of its value from there to the row's end, a click sends `{op: "focus", field}`. `label` and `placeholder` are words by key (a literal is allowed), `value` the default until something is typed (text in one line, at most `max_chars` characters, 1 to 64 of them; 64 when left out), `placeholder` what the box shows, dim, while its value is empty. What is typed is the session's (*A text field*): never the file's, the world's or the journal's |
 | `score` | `sides`, `of`, `lit`, `dark`; `heading?` | The score of a game's sides (2026-12-19), a row a side, one row tall: its name (by key) in its `color`, and at the right `of` marks (1 to 12: the points that win), lit one a point of the world variable the side `bind`s (`var.score_w`, rounded and kept to 0..of; a value that is not a number is no point). A lit mark is the pack's image `lit`, the others `dark` (paths inside `assets/`, as a HUD icon's); a picture whose host did not hand them over draws dots and says so in its `problems`. At most 8 sides. A click sends nothing |
 | `saves` | `heading?`, `text?`, `max_rows?`, `min_rows?` | The host's saved games by slot (`design/save.md`), newest first (at most 5 rows unless `max_rows`): a row a slot, a click sends `{op: "command", "command": "sim.load", "params": {"slot": ...}}`. The words are the engine's (`menu.save_row`: `1 — 2026-12-06 09:41`, else `menu.save_row_tick`: `1 — tick 120` where the host has no clock), or a pack's own by key with the arguments `slot`, `tick`, `time_s` and `when`. With nothing saved the item is one row, `menu.no_saves` ("No saved games yet"), that sends nothing (2026-12-06) |
+
+**The player's settings in a menu** (2026-12-23). A `choice` or a `slider` names one of the
+settings of `ui.setting` (`locale.md`, *The player's settings*):
+
+```json
+{"kind": "slider", "id": "fov", "setting": "fov"},
+{"kind": "choice", "id": "window", "setting": "window_mode", "unavailable": "disable"}
+```
+
+A slider takes the numbers (`fov`, `mouse_sensitivity`, `aim_sensitivity`, `optic_sensitivity`,
+`render_scale`, `draw_distance`), a choice any of them; the name, the choices' words, the least,
+the most and the step are the engine's, in the player's language. What cannot be changed here
+(the browser's own window; a world that decides the view) is left out, or with `"unavailable":
+"disable"` drawn dim with the reason under it (`fixed` in `ui.state`); a press on it says the
+reason. A slider's element has `range` `{least, most, step, now}` and `shown`, its value in
+words (`90°`).
+
+**Which controls, and how a key is called** (2026-12-23):
+
+```json
+{"kind": "bindings", "id": "moving", "heading": {"key": "my.moving"}, "actions": [
+  {"text": {"key": "my.walk"}, "actions": ["move_forward", "move_right"]}, "jump", "crouch"]}
+```
+
+An action by id is a row to bind; `{text, actions}` is one row of words for several, with their
+keys together (`W A S D`), and is not bound from there. An id the controls lack is a problem of
+`menu.check`. Everywhere in a menu a key has the name a person reads on it, by language
+(`key.<input>`: Left Shift, Muis links), the way of a press in words (`tap C`, `hold C`), an
+axis its keys and a stick one name. `ui.state`'s `actions` keep the raw names in `keys` and have
+these in `names`, and an axis's sides in `axis` `{plus, minus, whole}`.
 
 **The operations.** A row's `act` is the `ui.act` a click sends; the menu has no other door:
 
@@ -328,12 +360,13 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `open` | `menu`, `screen?` | Opens that menu at that screen; it must be one the project has |
 | `back` | | Returns to the menu this one replaced, at its screen; closes it when there was none |
 | `command` | `command`, `params?`, `move?` | Sends it as an agent would; a refusal is the menu's. With `move: true` the host sends `sim.step {ticks: 1, move: true}` once the command went through (2026-12-07): the button's command is a move of a world played in turns (`turns.md`, *A move that is no player's control*), so the rules of the command run on that step (one may end the screen the button is on) and the tick comes with the click, under a menu that makes the game wait too |
+| `setting` | `setting`, `value` | Changes one of the player's settings (`ui.setting`); null is the default, a number is put on its slider's steps |
 | `hud`, `language`, `text_size`, `palette`, `reduce_motion` | `profile`, `lang`, `ui_scale`, `palette`, `on` | Chooses it (`hud.set`, `ui.setting`) |
-| `rebind`, `cancel_rebind` | `action`, `key?` | Makes the menu wait for the key of `action`, or calls it off |
+| `rebind`, `cancel_rebind` | `action`, `key?`, `take?` | Makes the menu wait for the key of `action`, or calls it off; with a `key` another action has too, `take` says whether it goes off the other |
 | `volume` | `bus`, `volume` | `audio.player.set` |
 | `scroll` | `by` | Moves the bindings list by so many rows, and with the same counter the blocks of a column that does not fit (since 2026-12-06; see *One layout*) |
 | `quit` | | Asks the window to close |
-| `restart` | | Asks the game to play again from the document: the window restarts the simulation at its next frame, as its own restart does; a host that no window draws (the CLI, the MCP server) stops and starts it at once, and `ui.state` reads the menu as gone when a condition brought it up (`{sent: [{command: "sim.stop", ...}, {command: "sim.start", ...}]}`) |
+| `restart` | `then?` | Asks the game to play again from the document (a start menu whose condition holds there opens again: a "Main menu"). With `then`, a list of at most 8 `{command, params}`, those commands run on the new world before anything of it is shown, so a "Play again" that sets the variable the start menu opens on goes straight into play (`docs/menus.md`, *A start menu, and Play again*); each must change the world (`menu.check` and the op refuse another), and the first one refused ends it, said by the menu that is open then: the window restarts the simulation at its next frame, as its own restart does; a host that no window draws (the CLI, the MCP server) stops and starts it at once, and `ui.state` reads the menu as gone when a condition brought it up (`{sent: [{command: "sim.stop", ...}, {command: "sim.start", ...}]}`) |
 | `type`, `focus` | `field`, `value` | A text field (*A text field*, 2026-12-20): `type` sets the whole text of the field `field` (a plain id, as `ui.state` lists it) and `focus` makes the window's keys go to it; `focus` without `field` leaves it. Nothing is sent: the value is the session's, and `ui.state` shows it (the field's row) and the focus (`focus`) |
 | `press` | `action`, `for?` | Presses a declared action (`design/controls.md`, *A pack's own actions*) for the character the window plays (2026-12-19): in its input record, `actions` on (`sim.input`), as a tap of the action's key is, which a session of peers carries as every record does; the window's next record turns it off, so a press is a tick. `for` names the character (its id or name); left out, the window names its player (in a session of peers its seat's own), and a host no window draws takes the first character of the world. A result's *Rematch* is a script that reads the action inside a tick, so every peer makes the next round alike: `var.set` from a button would run on one peer only, and the engine refuses it in a session (`design/rollback.md`, *Limits and open*). An action nobody declared is the menu's refusal |
 
@@ -393,8 +426,10 @@ columns with their widths, the foot. Down a column, each item takes its gap, its
 and its rows; a slider is a short row (two lines where the column is narrower than 13
 capitals). A column's **lists share the rows its other items leave** above the foot, in order:
 a list that would get fewer rows than its `min_rows` gives way with its heading (the profiles
-do, under three rows); else it takes the least of its rows, its `max_rows`, and what is left
+do, under three rows), and since 2026-12-23 `menu.check` and a picture's `problems` say which list
+and what it needed; else it takes the least of its rows, its `max_rows`, and what is left
 less the minimums of the lists after it. The `bindings` list is the one that fills the column:
+it takes the height that is left to the pixel (its rows are of any height),
 it is never dropped while it has a row, and it scrolls with the menu's `scroll` (its heading
 says `3-14 of 66`). A **bindings row is measured**, not guessed (2026-12-05): the layout asks
 the renderer's fonts (`gamecraft_render::menu::Measure`; a window measures with the renderer's
@@ -444,7 +479,9 @@ fits, its lists giving way first as always. When even that does not fit, its ite
 **blocks**: a block starts at the first item and at each item with a heading (a heading stays
 over what it names, up to the next heading). From the top while the scroll is 0; else the
 scroll moves them up to the first block from which all the rest fit, so the last block is
-reached at every text size; the bindings list and the columns share the one counter, and
+reached at every text size. A column of more than two pages moves by one block for each step of
+the scroll and each notch of the wheel (2026-12-24; before, the first notch went to its end and
+the blocks between were on no scroll); the bindings list and the columns share the one counter, and
 `Placed::scroll_max` says how far it goes (the window's wheel stops there). The first block
 that does not fit has its items drawn one by one as far as the foot (a text item cut there as
 above), so a column is never left empty and what is below is seen. What a block too tall for
@@ -492,10 +529,26 @@ Back.
 Built 2026-12-05: a window opens a game **on the start menu**, over the world shown from its
 starting view, and the simulation waits for **Play** (`resume`: the menu closes and the
 simulation starts). A pack's own start menu (2026-12-07) closes by the condition it opens on
-once its Play's command changed the world (`var.set` for the phase): the game begins when the
-menu is gone and nothing plays. While nothing plays, Escape and the keys of the inventory screen and the
+once its Play's command changed the world (`var.set` for the phase).
+
+**When a row's command runs** (2026-12-24): a command of the start menu, or of a menu opened from
+it, that changes the world runs right after the simulation started, so triggers on `start` and
+the first state see the world without the choice, and rules that wait for the change
+(`{"event": "var", "name": "phase"}`) run on it. It is the same on a host without a window, and for
+`ui.act` over a window's control channel (there the answer has the `sim.start` under `sent`). The
+document stays as it was read, there is nothing to undo, and a plain `restart` asks again (one
+with `then` can answer for the player). The game waits while the menu is open, so a row whose
+command only a rule turns into the menu's end says `move: true`. When the
+command is refused, or the simulation cannot start, nothing plays and the menu says why. A row
+that loads a save or a world, or hosts or joins a session, keeps its own order. Before
+2026-12-24 a window ran the command on the document and then started: no rule heard it, and
+`restart` went straight into play.
+
+The start menu makes the game wait whatever its `pause` says, and so does a menu opened from it.
+While nothing plays, Escape and the keys of the inventory screen and the
 map leave the start menu where it is (a game that does not play has no other screen), the
-title does not say the game stopped, and **F5 plays** too. Settings opens from it and comes
+title does not say the game stopped, and **F5 plays** too. A start menu that its condition
+opened stays for these keys over a running world as well (after a `restart`). Settings opens from it and comes
 back to it; Quit closes the window. `gamecraft --play` (and the page's `?play=`) starts at
 once, over the menu: what tests and automation ask for. A pack replaces the menu with its own
 `menus/start.json` (the title, the rows and their words), as any menu.
@@ -550,7 +603,7 @@ inventory screen replace each other.
 | `ui.open {menu: "pause", screen?}`, or `{screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
 | `ui.close {}` | Closes it |
 | `ui.state {}` | What it shows, the oracle: `{open, menu: "pause", screen: "pause", screens, title, columns, foot, foot_refusal, profiles, current, default, mixer, actions, rebinding, refusal, scroll, quit, settings, texts, lang, source}`; `mixer` is `[{bus, label, volume}]` with the label in the language in use, `actions` the rows of the bindings list with their `label_key` |
-| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?, move?, element?, row?, defer?, dir?, yes?}` | `activate` (`element?`, `row?`, `defer?`), `nav` (`dir`), `hover` (`element?`, `row?`), `confirm` (`yes`, `defer?`), `settle` (*Feedback*), `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`, `move?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
+| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?, move?, element?, row?, defer?, dir?, yes?, take?}` | `activate` (`element?`, `row?`, `defer?`), `nav` (`dir`), `hover` (`element?`, `row?`), `confirm` (`yes`, `defer?`, `take?`), `settle` (*Feedback*), `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`, `move?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`, `take?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
 | `view.render {ui: "pause", screen?, menu_state?}` | A picture with that menu over it, open or not (`menu_state`: *A menu's style*, Previews) (`ui` is any menu's id; `screen` one of its screens by id, else its first: since 2026-12-20, for a menu of several screens); the answer's `ui` says `{screen, drawn}` |
 
 ## Every operation is a command
@@ -571,16 +624,100 @@ Each is run through the host's own `execute`, as an agent would send it, and ans
 `back` the menu it came from; `open` and `scroll` send nothing; `quit` sets `ui.state`'s
 `quit`, which the window takes once and closes.
 
-**A conflict is refused.** A key another action has (the same input and modifiers, a press
-both would take) is not bound in the menu: `input.bind` is not sent, the entry under `sent`
-says `ok: false` with the sentence, the menu shows it in its refusal line, and the wait goes
-on for another key (Escape calls it off). The sentence names the key, the other action and the
-way out: `` `KeyW` is bound to `move_forward`; both would act when it is pressed. Press
-another key, or unbind it there first (input.unbind {action: "move_forward", binding: "KeyW"})
-``. `input.bind` sent by an agent keeps the engine's rule (`design/controls.md`): two actions
-may share a key, and `input.conflicts` reports it.
+**A key another action has is asked about** (2026-12-24; before, it was refused). A pair can be
+meant, so it is not forbidden, and it is never made unseen. When a press of the chosen key would
+act on another action too (`design/controls.md`: a tap beside a hold is no such pair), nothing is
+bound yet: the confirm dialog names the key and the other actions, "C is also the key of:
+Crouch. One press then does both.", under the name of the action the key was chosen for, with
+three answers. **Keep both** binds it.
+**Only** with the action's name binds it and takes the key off the others (`input.unbind` after the
+`input.bind`; their other keys stay). **Another key**, and Escape, binds nothing and waits again.
+`ui.state` has the question as `confirm`, with `only`, the words of the second answer, and `clash:
+{action, key, name, with: [id]}`. An agent answers with `ui.act {op: "confirm", yes, take?}`, or says
+it at once: `{op: "rebind", action, key, take}`, `take` true for only, false for both.
+
+**The list names every clash there is**, whoever made it: a pack's file, the player's own, or
+`input.bind`. The key's text says so on both rows, `C (also: Crouch)`, in the colour of an error
+(a name over 44 characters is cut at a word there, the question gives it whole), and the row has `clash: true` in `ui.state`; a row of `actions` there has `clashes: [{key, with}]`.
+These are the pairs `input.conflicts` lists, without those a mode of the engine makes on purpose
+(in a driver's seat W is the engine and walks nowhere): only a pack's or the player's own key on
+one of a mode's is marked.
+
 From the engine alone (`gamecraft_engine`) the menu's `ui.act` is an error that says the
 operations are a host's, and `ui.state` lists no controls.
+
+## Tabs
+
+Since 2026-12-23. `"tabs": ["picture", "sound", "keys"]` on a menu makes those screens its tabs,
+in that order (`true`: every screen). A screen that is one is drawn with a row of them under the
+title, the open one marked; a tab's words are the screen's `tab`, else its `title`. A menu
+without `tabs` is drawn as it always was.
+
+- **Going from one to the next**: a click; `menu_tab_prev` and `menu_tab_next`, two bindable
+  actions (Q and Page Up, E and Page Down, the pad's shoulders by default; round at the ends);
+  or `ui.act {op: "tab", screen}` and `{op: "tab", dir: "next" | "prev"}`. The two actions act
+  while such a menu is open and never together with the game's, so they are in no conflict with
+  what the game does with the same keys, and the controls list shows them in a game that has a
+  menu with tabs. Who moves by the keys stands on the first row of the tab that opens.
+- **A change of tab is no step of `back`**, whether by a tab or by a button whose `open` names
+  another tab. Escape and `back` leave the menu from any tab to where it was opened from. A
+  screen that is no tab is a step as before: back from it goes to the tab it was opened from.
+- **More tabs than fit**: the row shows the open one with as many beside it as there is room
+  for, and an arrow at each end that has more; a click on it goes to the tab beside the open one.
+  A tab whose words are wider than the whole row is a problem of the picture.
+- `ui.state` has `tabs: [{screen, text, open}]`, only on a screen that is one. `menu.check` names
+  a tab that is no screen of the menu, one named twice, and a `tab` on a screen that is none.
+- A style's looks **`tab`** and **`tab_open`** give the tabs their colours (`fill`, `hover`,
+  `text`, `text_hover`, `radius`); the mark under the open one is the `accent`.
+
+## What a row means
+
+Since 2026-12-23. Any item may have a **`help`** (words): what the row does or changes. A
+screen says where it is shown, `"help": "foot"` (a band over the foot) or `"help": {"column": 1}`
+(the end of a column, from 0, under the row's name). It is the help of the row a person is on:
+the last one selected by the keys or the pad or under the pointer, whichever came last.
+
+The band over the foot is as tall as the longest help of the screen (four lines at most), so no
+row moves from one to the next; a longer one is cut with a line that says so and is a problem of
+the picture. In a column it wraps and scrolls as a `text` item does.
+
+`ui.state` has `help: {place, element, title, text}` on a screen with a place (`text` is empty on
+a row without help), and each element its own `help`. `menu.check` names an item's help on a
+screen that shows none, and a column the screen has not.
+
+## A row with its value
+
+Since 2026-12-23. A style with **`value_rows`** (`true`) draws a slider and a `choice` of one row
+as **one row**: the name at the left, the value at the right (a slider's track before it). The menu
+file need not change: a slider's name is its `text` (else the bus's), a choice's its `text`, else
+its `heading` (which is then no band over it), else the engine's word for the setting. A name too
+long for its half wraps, or has the value under it; nothing of it is cut. Without `value_rows` a
+choice's `text` is the band over it, as its `heading` is.
+
+## Pictures in a menu
+
+Since 2026-12-23. An item of the kind **`image`** is a picture of the pack in its column: `{"kind":
+"image", "id": "map", "image": "ui/map.png", "height": 12}`, a PNG or JPEG inside `assets/`,
+whole at its own proportions and centred in a place `height` capitals tall (12 when left out, 1 to
+60, and never taller than its column). There is nothing to press. An image no open pack has is a
+problem of `menu.check` and of the picture, and its place is drawn empty.
+
+A **backdrop per screen** is the screen's own style: `"style": {"backdrop_image": "ui/night.png"}`
+on a screen lies over the menu's and the `default`'s. A `backdrop_image` **covers** the picture
+whatever its shape: at its own proportions, cropped about its middle, never stretched (before
+2026-12-23 it was stretched). Keep what matters in the middle of it. A `panel_image` is stretched
+over the panel, as before.
+
+## See what you write
+
+Since 2026-12-23. While a window runs, the files of the open packs' `menus/` (menus and styles)
+and `lang/` folders are read again within half a second of being written, and the open menu is
+drawn from them on the screen it shows. A file that cannot be read leaves the last one that
+could be, and the window says over the picture which file and what is wrong (`ui.state`'s
+`file_problem`) until it can be read. `menu.reload` reads them at once, for an agent and for a
+host without a window. The world is not touched. An image of the open packs is drawn as soon as a
+menu names it; an image file that is new on the disk is known after `project.open`. A page of the
+browser has no files to read again.
 
 ## The window
 
@@ -589,8 +726,8 @@ operations are a host's, and `ui.state` lists no controls.
   camera or placing, the map, the inventory screen, then the menu; with none open it opens the
   menu. The inventory key closes the menu (the screen replaces it) and vice versa.
 - While a rebind waits, the next key or button pressed is bound to its action (`MouseRight` is
-  a key too), unless another action has it: then the menu says which one and waits for
-  another. Escape calls the rebind off and keeps the menu open; the same row again too.
+  a key too); when another action has it the menu asks first (*A key another action has is asked
+  about*). Escape calls the rebind off and keeps the menu open; the same row again too.
 - While a text field is focused (a click on its row) the keys are the field's (*A text field*,
   2026-12-20): what they type goes into it, Backspace erases, Enter and Escape leave it and
   keep the menu open, the window's own keys wait, and the mouse stays the menu's.
@@ -619,7 +756,7 @@ agent sees and does what a player does; the window draws the same view.
 | Busy | the row's label followed by dots, drawn for a frame before its operation runs | `busy: {element, row}` | `activate {defer: true}`, then `settle` |
 | Disabled | the row's words dim; a press says why under it | `columns[..][..].disabled` | |
 | Result | a line under the row that failed, in the style's `error` colour | `result: {element, ok, text}` | |
-| Confirm | a card over the menu with the question and two buttons, the safe one selected | `confirm: {element, row, text, yes, no}` | `confirm {yes}` |
+| Confirm | a card over the menu with the question and two buttons, the safe one selected | `confirm: {element, row, title?, text, yes, no}` | `confirm {yes}` |
 | Notice | a toast at the top of the picture, over no button, ("Saved in slot 2") for the style's `notice_s` | `notice: {text, ok, seq}` | |
 | Cues | the sounds the window plays | `cues: [cue]`, taken once by the window | |
 
@@ -681,14 +818,30 @@ Every field is optional:
 | `panel`, `panel_edge`, `backdrop` | colours of the panel, its edge and what lies over the world behind it |
 | `panel_rect` | `[x, y, w, h]` of the panel, shares of the picture (0 to 1) |
 | `panel_radius` | the panel's corner, a share of a line's height |
+| `confirm_panel`, `notice_panel` | the fill of the confirm dialog's card (always opaque) and of a notice; left out, the panel's colour made opaque |
+| `value_rows` | `true`: a slider and a one-row choice are one row, name left, value right (*A row with its value*) |
 | `panel_image`, `backdrop_image` | a pack's PNG drawn over the panel, and over the whole picture (a path inside `assets/`, handed to the renderer when the project opens; one no pack has is a problem of `project.open` and `menu.check`) |
 | `title_align` | `left` or `center` |
 | `title_size`, `text_size` | the title's size in lines, and a factor of every word (0.5 to 2) |
 | `focus_width` | the ring's width in pixels of a 720-pixel picture |
-| `button` | the look of every button: `fill`, `hover`, `pressed`, `selected`, `disabled`, `edge`, `text`, `text_disabled` (colours), `radius`, `edge_width` |
+| `button` | the look of every button: `fill`, `hover`, `pressed`, `selected`, `disabled`, `edge`, `text`, `text_disabled`, `text_hover`, `text_selected`, `selected_fill` (colours), `radius`, `edge_width` |
 | `looks` | named looks, each with the fields of `button`, over it: what an item's `look` names (16 at most) |
 | `sounds` | a cue's sound event, `{"click": "pack.ui.click"}` |
 | `fade_s`, `notice_s` | how long a screen fades in (0 to 2 s), and how long a notice stays (0 to 30 s) |
+
+`text_hover` is the colour of the words under the pointer and `text_selected` of the row the keys
+are on, for a light `hover` or `selected_fill` under dark words; `selected` is the ring's colour
+and `selected_fill` the fill within it. Each is left as at rest when a look does not give it.
+
+**A dialog and a notice are opaque** (since 2026-12-23): they lie over a menu's words, so where a
+`panel` lets the world through, their fill is the same colour without its alpha. This changed the
+pictures of a dialog and a notice in a style with such a panel, on purpose; a `notice_panel` with
+an alpha of its own brings it back. A dialog's card is opaque always (since 2026-12-24), over the
+engine's own panel too, and the alpha of a `confirm_panel` is ignored. A dialog's card draws neither
+`backdrop_image` nor `panel_image` again.
+
+**A title that is cut is said** (since 2026-12-23): one wider than its panel is a problem of
+`view.render` and of `menu.check`, as a line that does not fit is.
 
 A colour is `[r, g, b]` or `[r, g, b, a]` from 0 to 1, or `"#rrggbb"` / `"#rrggbbaa"`. High
 contrast (`ui.setting {palette: "high_contrast"}`) keeps the engine's colours over a style's.
@@ -759,14 +912,17 @@ gamecraft-cli run mygame/worlds/main.json --script - <<'JSON'
 JSON
 ```
 
-`examples/spoilbank` is restyled this way through data alone (its `menus/default.json`).
+`examples/spoilbank` is restyled this way through data alone (its `menus/default.json`; its
+`menus/settings.json` has tabs, help and rows with their value).
+
+**A settings menu from nothing in ten minutes**, step by step and run by a test: `docs/menus.md`.
 
 ## Approximations and open points
 
 - A refusal is cut to one line with `...`; the whole sentence is in `ui.state`.
+- `menu.check` measures at 1280x720 and the text size in use, and leaves out what only scrolls;
+  another size is `view.render`'s to say.
 - A menu's sound cue plays on the effects path at the listener, not on a `ui` bus of its own.
-- Menu files are read when the project opens; a change while the window runs needs the
-  project opened again (`project.open`).
 - The menu does not pause: a pause in the session would be a decision of its own (the
   simulation is deterministic and shared; see `docs/decisions.md`).
 - Quit closes the window; a browser page cannot close itself, so there it only ends the loop.

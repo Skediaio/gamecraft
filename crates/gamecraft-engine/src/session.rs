@@ -22,7 +22,7 @@ use gamecraft_sim::PlantSpecies;
 use gamecraft_sim::Sim;
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{
-    EntityId, Ground, HeightField, Heightmap, ModelBounds, ModelBox, ModelCollider,
+    EntityId, Ground, HeightField, Heightmap, Measure, ModelBounds, ModelBox, ModelCollider,
     ModelDecomposition, ModelHulls, ModelMeshes, Socket, World, WorldError,
 };
 use serde_json::Value;
@@ -547,6 +547,8 @@ pub(crate) type After = Box<dyn FnOnce(&mut Value, &mut Session) + 'static>;
 pub struct Session {
     document: World,
     live: Option<Sim>,
+    /// The start of `live` while it is run in slices ([`crate::starting`]).
+    pub(crate) starting: Option<Box<crate::starting::Starting>>,
     commands: BTreeMap<String, Command>,
     undo: VecDeque<UndoStep>,
     redo: Vec<UndoStep>,
@@ -681,6 +683,8 @@ pub struct Session {
     /// The records of the player's runs beside the world: the player's own, outside the
     /// document, the hash and the journal (`record_cmds`).
     pub(crate) records: crate::record_cmds::Records,
+    /// Whether every tick is noted for [`Self::gaits`] ([`Self::keep_gaits`]).
+    keeps_gaits: bool,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -708,6 +712,7 @@ impl Session {
             heights: HeightCache::for_world(&world),
             document: world,
             live: None,
+            starting: None,
             commands,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -749,6 +754,7 @@ impl Session {
             ui: crate::ui_cmds::Screen::default(),
             locale: crate::locale_cmds::Locale::default(),
             records: crate::record_cmds::Records::default(),
+            keeps_gaits: false,
         }
     }
 
@@ -850,7 +856,10 @@ impl Session {
     /// does, and both are brought up to date for the entities a change touched. Nothing of it
     /// is written into the document: `entity.get` and `world.inspect` answer the document's
     /// own pose, the closed one, as the door component says they do.
-    pub(crate) fn with_query_world<R>(&self, f: impl FnOnce(&World, &SpatialIndex) -> R) -> R {
+    ///
+    /// Public for a host that casts rays of its own for a picture (the window's feet on the
+    /// ground): it asks here, so it has the index whether a world plays or not.
+    pub fn with_query_world<R>(&self, f: impl FnOnce(&World, &SpatialIndex) -> R) -> R {
         match &self.live {
             Some(sim) => f(sim.world(), sim.index()),
             None => self.with_document_queries(|world, index| f(world, index)),
@@ -872,16 +881,20 @@ impl Session {
                 self.stale_marks,
             ))
         });
-        let kept = Arc::make_mut(kept);
-        if !kept.up_to_date(self) {
-            kept.follow(
-                &self.document,
-                Arc::clone(&plants),
-                self.revision,
-                self.stale_marks,
-            );
+        // Only what has to change is made the session's own: while it is the document's and
+        // has its index, a copy of the session that shares it keeps sharing it.
+        if !(kept.up_to_date(self) && kept.indexed) {
+            let kept = Arc::make_mut(kept);
+            if !kept.up_to_date(self) {
+                kept.follow(
+                    &self.document,
+                    Arc::clone(&plants),
+                    self.revision,
+                    self.stale_marks,
+                );
+            }
+            kept.build_index(&self.document, plants);
         }
-        kept.build_index(&self.document, plants);
         f(kept.read(&self.document), &kept.index)
     }
 
@@ -1173,8 +1186,11 @@ impl Session {
     /// session's steps through its own without copying a world, as a client's window shows
     /// its prediction (`gamecraft-net`'s `Predictor`): the other steps, and this session is
     /// handed what it stepped each time. Neither document, journal nor history moves. Not a
-    /// command: nothing of the world changes, and whether anybody asks changes nothing.
+    /// command: nothing of the world changes, and whether anybody asks changes nothing. The
+    /// other notes the gaits from now on if this session, the one shown, does
+    /// ([`Self::keep_gaits`]).
     pub fn swap_running(&mut self, other: &mut Session) {
+        other.keeps_gaits = self.keeps_gaits;
         std::mem::swap(&mut self.live, &mut other.live);
         std::mem::swap(&mut self.play, &mut other.play);
         self.view_revision = self.view_revision.saturating_add(1);
@@ -1192,6 +1208,7 @@ impl Session {
     /// for a host whose own simulation is stale (the other made itself a new one) and shows
     /// the other's from now on, exchanging it each tick ([`Session::swap_running`]).
     pub fn take_running_from(&mut self, other: &mut Session) {
+        other.keeps_gaits = self.keeps_gaits;
         self.live = other.live.take();
         self.play = std::mem::take(&mut other.play);
         self.view_revision = self.view_revision.saturating_add(1);
@@ -1229,6 +1246,52 @@ impl Session {
     /// picture's only: never hashed, and whether anybody asks changes nothing.
     pub fn shots(&self) -> &[gamecraft_sim::Shots] {
         &self.play.shots
+    }
+
+    /// How each character of the running world moved, tick by tick, up to the tick it stands
+    /// on ([`crate::GaitTrack`]): what a host without a window hands its renderer with a
+    /// picture, so that where a walking body is in its stride follows from the tick and not
+    /// from the pictures taken before (`docs/design/animation.md`, *The gait follows the
+    /// tick*). Empty while nothing plays, and every track is empty unless the host asked for
+    /// them ([`Self::keep_gaits`]). Nothing of it is hashed.
+    pub fn gaits(&self) -> BTreeMap<gamecraft_world::EntityId, crate::GaitTrack> {
+        self.live
+            .as_ref()
+            .map(|sim| self.play.gaits.of(sim))
+            .unwrap_or_default()
+    }
+
+    /// Notes from now on how every character moves on every tick ([`Self::gaits`]), or no
+    /// longer: for a host that takes stills of a running world, which says so once, before
+    /// play. A window steps its gaits by its frames and a server draws nothing, so neither
+    /// pays for the notes. Not a command: nothing of the world, the hash or the journal
+    /// depends on it.
+    pub fn keep_gaits(&mut self, on: bool) {
+        self.keeps_gaits = on;
+        if !on {
+            self.play.gaits = crate::gait::Gaits::default();
+        }
+    }
+
+    /// Whether the gaits are noted ([`Self::keep_gaits`]).
+    pub fn keeps_gaits(&self) -> bool {
+        self.keeps_gaits
+    }
+
+    /// Notes the tick that just ended for [`Self::gaits`], if a host asked for them.
+    pub(crate) fn note_gaits(&mut self) {
+        if self.keeps_gaits
+            && let Some(sim) = &self.live
+        {
+            self.play.gaits.note(sim);
+        }
+    }
+
+    /// The running world went back to an earlier tick: the notes go back with it.
+    pub(crate) fn take_gaits_back(&mut self) {
+        if let Some(sim) = &self.live {
+            self.play.gaits.back_to(sim);
+        }
     }
 
     /// Whether a simulation runs.
@@ -1323,6 +1386,9 @@ impl Session {
     /// undo step) or, while playing, the running world. On any error nothing changes, and the
     /// message starts with the command id.
     pub fn run(&mut self, command: &str, params: &Value) -> Result<Value, CommandError> {
+        if self.depth == 0 && self.starting.is_some() {
+            self.finish_start();
+        }
         let Some(entry) = self.commands.get(command) else {
             let hint = nearest(command, self.commands.keys().map(String::as_str))
                 .map(|n| format!("; did you mean `{n}`?"))
@@ -1690,6 +1756,7 @@ impl Session {
     /// Stops playing and hands back the simulation; the play log is cleared.
     pub(crate) fn take_live(&mut self) -> Option<Sim> {
         let end = self.journal_end();
+        self.starting = None;
         let sim = self.live.take();
         if sim.is_some() {
             self.view_revision += 1;
@@ -2152,10 +2219,18 @@ impl Session {
     /// stands at its tick ([`MarkRing::pictures`]): each where what it stays on is now. Empty
     /// when nothing plays.
     pub fn placed_marks(&self) -> Vec<crate::marks::PlacedMark> {
+        self.placed_marks_without(None)
+    }
+
+    /// [`Session::placed_marks`] as a picture through the eyes of `unseen` shows them: the marks
+    /// that stay on it are left out, for its body is not drawn and they would hang before the
+    /// eye ([`crate::marks::ImpactMark::stays_on`]).
+    pub fn placed_marks_without(&self, unseen: Option<EntityId>) -> Vec<crate::marks::PlacedMark> {
         let Some(sim) = self.live() else {
             return Vec::new();
         };
         self.play.marks.pictures(
+            unseen,
             |id| sim.world().entity(id),
             |id| sim.posture(id),
             sim.tick(),
@@ -2217,7 +2292,13 @@ impl Session {
     /// ([`crate::effects::EffectRun`]), in seconds on the simulation's clock: what the
     /// running world shows at this tick. Empty while nothing plays.
     pub fn effect_runs(&self) -> Vec<crate::effects::EffectRun> {
-        self.play.effects.view()
+        self.play.effects.view(None)
+    }
+
+    /// [`Session::effect_runs`] as a picture through the eyes of `unseen` shows them: what a hit
+    /// on its own body raises is left out, for it would stand before the eye.
+    pub fn effect_runs_without(&self, unseen: Option<EntityId>) -> Vec<crate::effects::EffectRun> {
+        self.play.effects.view(unseen)
     }
 
     pub(crate) fn play(&self) -> &PlayLog {
@@ -2442,21 +2523,9 @@ impl Session {
     /// the history and of the running world, where solid models start or stop blocking from
     /// the next tick. Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_bounds(&mut self, bounds: BTreeMap<String, ModelBounds>) {
-        self.document.set_model_bounds(bounds.clone());
-        for world in self.history_worlds() {
-            world.set_model_bounds(bounds.clone());
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            running.set_model_bounds(bounds);
-            // The running world was valid and only its derived data changed, so this cannot
-            // fail; if it did, the simulation would keep the bounds it had.
-            let _ = sim.replace_world(running);
-        }
-        // What the solids of models are changed without the document.
-        self.nav_stale();
-        self.perception_stale();
-        self.sync_walks();
+        self.document.set_model_bounds(bounds);
+        self.share_measured(Measure::Bounds);
+        self.solids_stale();
     }
 
     /// Hands over the collision parts of the model assets (by asset path), which the host
@@ -2471,21 +2540,9 @@ impl Session {
         parts: BTreeMap<String, Vec<ModelBox>>,
         materials: BTreeMap<String, Vec<Option<String>>>,
     ) {
-        self.document
-            .set_model_parts(parts.clone(), materials.clone());
-        for world in self.history_worlds() {
-            world.set_model_parts(parts.clone(), materials.clone());
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            running.set_model_parts(parts, materials);
-            // The running world was valid and only its derived data changed, so this cannot
-            // fail; if it did, the simulation would keep the parts it had.
-            let _ = sim.replace_world(running);
-        }
-        self.nav_stale();
-        self.perception_stale();
-        self.sync_walks();
+        self.document.set_model_parts(parts, materials);
+        self.share_measured(Measure::Parts);
+        self.solids_stale();
     }
 
     /// Hands over the convex hulls of the model assets (by asset path), which the host derived
@@ -2494,7 +2551,9 @@ impl Session {
     /// world, where a solid model with a `convex` collider stops meeting as its bounding box
     /// from the next tick. Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_hulls(&mut self, hulls: BTreeMap<String, ModelHulls>) {
-        self.hand_over(|world| world.set_model_hulls(hulls.clone()));
+        self.document.set_model_hulls(hulls);
+        self.share_measured(Measure::Hulls);
+        self.solids_stale();
     }
 
     /// Hands over the triangles of the collision meshes of the model assets (by asset path,
@@ -2505,7 +2564,9 @@ impl Session {
     /// `trimesh` collider meets at its own triangles from the next tick. Derived data: neither
     /// revision changes and nothing is undone by it.
     pub fn set_model_meshes(&mut self, meshes: BTreeMap<String, ModelMeshes>) {
-        self.hand_over(|world| world.set_model_meshes(meshes.clone()));
+        self.document.set_model_meshes(meshes);
+        self.share_measured(Measure::Meshes);
+        self.solids_stale();
     }
 
     /// Hands over the convex parts of the collision meshes of the model assets (by asset
@@ -2522,7 +2583,9 @@ impl Session {
         &mut self,
         decompositions: BTreeMap<String, Vec<ModelDecomposition>>,
     ) {
-        self.hand_over(|world| world.set_model_decompositions(decompositions.clone()));
+        self.document.set_model_decompositions(decompositions);
+        self.share_measured(Measure::Decompositions);
+        self.solids_stale();
     }
 
     /// Hands over the collider each model asset's file declares for a model that says `auto`
@@ -2532,26 +2595,35 @@ impl Session {
     /// file's collider from the next tick. Derived data: neither revision changes and nothing
     /// is undone by it.
     pub fn set_model_defaults(&mut self, defaults: BTreeMap<String, ModelCollider>) {
-        self.hand_over(|world| world.set_model_defaults(defaults.clone()));
+        self.document.set_model_defaults(defaults);
+        self.share_measured(Measure::Defaults);
+        self.solids_stale();
     }
 
-    /// Gives derived data of the model assets to the document, to every world in the history
-    /// and to the running world (a running world that only changed its derived data is valid,
-    /// so replacing it cannot fail; if it did, the simulation would keep what it had), and
-    /// marks what was derived from the solids again.
-    fn hand_over(&mut self, give: impl Fn(&mut World)) {
-        give(&mut self.document);
-        for world in self.history_worlds() {
-            give(world);
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            give(&mut running);
-            let _ = sim.replace_world(running);
-        }
+    /// Marks what was derived from the solids of the models to be made again: a hand-over
+    /// changes them without the document.
+    fn solids_stale(&mut self) {
         self.nav_stale();
         self.perception_stale();
         self.sync_walks();
+    }
+
+    /// Gives the kind `what` of what the document was just handed to every world in the
+    /// history and to the running world, as the one piece the document keeps
+    /// ([`World::share_measured`]): each of them has what a hand-over of its own would have
+    /// left it, and a copy or a comparison between them reads none of it. A running world
+    /// that only changed its derived data is valid, so replacing it cannot fail; if it did,
+    /// the simulation would keep what it had.
+    fn share_measured(&mut self, what: Measure) {
+        let handed = self.document.measured().clone();
+        for world in self.history_worlds() {
+            world.share_measured(what, &handed);
+        }
+        if let Some(sim) = self.live.as_mut() {
+            let mut running = sim.world().clone();
+            running.share_measured(what, &handed);
+            let _ = sim.replace_world(running);
+        }
     }
 
     /// Hands over the sockets of the model assets (by asset path, then by name), which the host
@@ -2559,17 +2631,8 @@ impl Session {
     /// of every world in the history and of the running world, so attachments can be mounted
     /// and placed. Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_sockets(&mut self, sockets: BTreeMap<String, BTreeMap<String, Socket>>) {
-        self.document.set_model_sockets(sockets.clone());
-        for world in self.history_worlds() {
-            world.set_model_sockets(sockets.clone());
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            running.set_model_sockets(sockets);
-            // The running world was valid and only its derived data changed, so this cannot
-            // fail; if it did, the simulation would keep the sockets it had.
-            let _ = sim.replace_world(running);
-        }
+        self.document.set_model_sockets(sockets);
+        self.share_measured(Measure::Sockets);
         self.perception_stale();
     }
 
@@ -2578,15 +2641,8 @@ impl Session {
     /// in the history and the running world ([`World::set_model_holds`]). Derived data:
     /// neither revision changes and nothing is undone by it.
     pub fn set_model_holds(&mut self, held: gamecraft_world::HeldModels) {
-        self.document.set_model_holds(held.clone());
-        for world in self.history_worlds() {
-            world.set_model_holds(held.clone());
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            running.set_model_holds(held);
-            let _ = sim.replace_world(running);
-        }
+        self.document.set_model_holds(held);
+        self.share_measured(Measure::Holds);
         self.perception_stale();
     }
 
@@ -2596,15 +2652,8 @@ impl Session {
     /// play with. They replace those of the document, of every world in the history and of the
     /// running world. Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_clips(&mut self, clips: gamecraft_world::ModelClips) {
-        self.document.set_model_clips(clips.clone());
-        for world in self.history_worlds() {
-            world.set_model_clips(clips.clone());
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            running.set_model_clips(clips);
-            let _ = sim.replace_world(running);
-        }
+        self.document.set_model_clips(clips);
+        self.share_measured(Measure::Clips);
         self.perception_stale();
     }
 
@@ -2614,15 +2663,8 @@ impl Session {
     /// world, where a launcher's loose parts start from and collide as from the next shot.
     /// Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_nodes(&mut self, nodes: gamecraft_world::Nodes) {
-        self.document.set_model_nodes(nodes.clone());
-        for world in self.history_worlds() {
-            world.set_model_nodes(nodes.clone());
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            running.set_model_nodes(nodes);
-            let _ = sim.replace_world(running);
-        }
+        self.document.set_model_nodes(nodes);
+        self.share_measured(Measure::Nodes);
         self.perception_stale();
     }
 
@@ -2632,15 +2674,8 @@ impl Session {
     /// launcher's next round is found from the next shot. Data of the pack, not of the
     /// document: neither revision changes and nothing is undone by it.
     pub fn set_ammo_catalog(&mut self, catalog: Vec<gamecraft_world::Ammo>) {
-        self.document.set_ammo_catalog(catalog.clone());
-        for world in self.history_worlds() {
-            world.set_ammo_catalog(catalog.clone());
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            running.set_ammo_catalog(catalog);
-            let _ = sim.replace_world(running);
-        }
+        self.document.set_ammo_catalog(catalog);
+        self.share_measured(Measure::Ammo);
         self.perception_stale();
     }
 
@@ -2650,15 +2685,8 @@ impl Session {
     /// world, and stand over the engine's own kinds of the same id. Data of the packs, not of
     /// the document: neither revision changes and nothing is undone by it.
     pub fn set_marking_catalog(&mut self, catalog: Vec<gamecraft_world::MarkingKind>) {
-        self.document.set_marking_catalog(catalog.clone());
-        for world in self.history_worlds() {
-            world.set_marking_catalog(catalog.clone());
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            running.set_marking_catalog(catalog);
-            let _ = sim.replace_world(running);
-        }
+        self.document.set_marking_catalog(catalog);
+        self.share_measured(Measure::Markings);
         self.perception_stale();
     }
 
@@ -2670,15 +2698,8 @@ impl Session {
     /// and `effect.burst` find them. Data of the packs, not of the document: neither revision
     /// changes and nothing is undone by it.
     pub fn set_effect_presets(&mut self, presets: Vec<gamecraft_world::EffectPreset>) {
-        self.document.set_effect_presets(presets.clone());
-        for world in self.history_worlds() {
-            world.set_effect_presets(presets.clone());
-        }
-        if let Some(sim) = self.live.as_mut() {
-            let mut running = sim.world().clone();
-            running.set_effect_presets(presets);
-            let _ = sim.replace_world(running);
-        }
+        self.document.set_effect_presets(presets);
+        self.share_measured(Measure::Presets);
         self.perception_stale();
     }
 

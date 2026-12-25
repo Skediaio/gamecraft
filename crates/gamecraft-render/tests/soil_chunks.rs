@@ -401,3 +401,104 @@ fn a_dig_while_cells_are_streamed_replaces_the_chunks_the_resident_cells_keep() 
         "{seams} pixels differ from a whole build of the parts"
     );
 }
+
+/// One ground (`docs/decisions.md`, 2026-12-22, *One ground*), as Spoilbank plays it: a site
+/// whose ground a road levels opens with a heap lying on it; a dig in another tile is rebuilt
+/// in place from that ground, as a command on the running world rebuilds it; then a tool's
+/// tick tips more on the heap, rebuilt in place from the ground after the dig, as the
+/// simulation does. The renderer that followed every change, its chunks replaced where they
+/// stand (B), draws what a fresh renderer draws from a whole build of the same document (A):
+/// the pictures are the same to the pixel (within this file's tolerance of 2 in a channel,
+/// which no pixel passes). Before 2026-12-22 the dig's rebuild kept the heap
+/// under the ground before the soil outside its tiles, the tick laid it on again, and the
+/// heap stood twice as high in B.
+#[test]
+fn a_heap_from_the_open_document_and_a_dig_elsewhere_draw_as_a_whole_build_does() {
+    let Some(gpu) = adapter() else {
+        return;
+    };
+    // The site with a road that levels its ground, along z = 120, away from the heap.
+    let mut world = site(false);
+    let mut road = Road::new(vec![[-190.0, 120.0], [190.0, 120.0]]);
+    road.flatten = Some(gamecraft_world::RoadFlatten::new(4.0, None));
+    world
+        .add_entity(EntityDraft {
+            name: "Haul road".into(),
+            components: vec![Component::Road(road)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    // The heap as the document has it when it is opened: in the first tile.
+    const HEAP: [f64; 2] = [-100.0, -100.0];
+    world.soil = Some(gamecraft_world::soil::SoilLayer::default());
+    world
+        .soil_put(
+            &Footprint::Disc {
+                center: HEAP,
+                radius_m: 8.0,
+                falloff: 0.0,
+            },
+            300.0,
+            "earth",
+        )
+        .unwrap();
+    let ground0 = world.build_ground().unwrap().unwrap();
+    let mut r = gpu.renderer();
+    let problems = r.sync(&world, Some(&ground0.field));
+    assert!(problems.is_empty(), "{problems:?}");
+    let builds = r.rebuild_count();
+
+    // A dig in the last tile, rebuilt in the tiles it touched.
+    let (dug, ground1) = dig(world.clone(), &world, &ground0, [120.0, 100.0], 4.0, 1.0);
+    assert!(
+        ground1.tiles.len() < ground1.tiles_total,
+        "the dig rebuilt part of the ground: {:?}",
+        ground1.tiles
+    );
+    let problems = r.sync(&dug, Some(&ground1.field));
+    assert!(problems.is_empty(), "{problems:?}");
+
+    // A tool's tick on the heap: more soil tipped there, the ground rebuilt in place.
+    let mut tipped = dug.clone();
+    tipped
+        .soil_put(
+            &Footprint::Disc {
+                center: [HEAP[0] + 3.0, HEAP[1]],
+                radius_m: 3.0,
+                falloff: 0.0,
+            },
+            20.0,
+            "earth",
+        )
+        .unwrap();
+    let ground2 = tipped
+        .reground_soil(dug.soil.as_ref(), &ground1)
+        .unwrap()
+        .unwrap();
+    let problems = r.sync(&tipped, Some(&ground2.field));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        r.rebuild_count(),
+        builds,
+        "the dig and the tick replaced chunks; nothing built the scene whole"
+    );
+    let b = picture(&mut r, HEAP);
+    save("one-ground-b-in-place.png", &b);
+
+    // A: a whole build of the same document, in a renderer of its own.
+    let ground_whole = tipped.build_ground().unwrap().unwrap();
+    let mut whole = gpu.renderer();
+    let problems = whole.sync(&tipped, Some(&ground_whole.field));
+    assert!(problems.is_empty(), "{problems:?}");
+    let a = picture(&mut whole, HEAP);
+    save("one-ground-a-whole.png", &a);
+    // The tolerance of this file's other comparisons of a replaced chunk with a whole build.
+    let parted = changed(&a, &b, 2);
+    if parted != 0 {
+        println!(
+            "the ground followed in place against a whole build: {:?}",
+            difference(&a, &b, 2)
+        );
+    }
+    assert_eq!(parted, 0, "{parted} pixels differ from a whole build");
+}

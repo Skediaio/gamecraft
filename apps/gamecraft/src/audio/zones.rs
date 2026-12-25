@@ -107,6 +107,24 @@ impl Zones {
         zones
     }
 
+    /// Whether these zones, built from `before`, are the zones of `world` as well: the
+    /// environment outside them is the same, and no entity that differs between the two is a
+    /// zone or was one. `false` when the worlds cannot be compared entity by entity
+    /// ([`World::changes_since`]); then [`Zones::build`] says.
+    pub fn stand(&self, before: &World, world: &World) -> bool {
+        let default = world
+            .audio_environment
+            .as_ref()
+            .map_or(ENVIRONMENT_DEFAULT, |a| a.environment.as_str());
+        default == self.default
+            && world.changes_since(before).is_some_and(|changes| {
+                changes.touched().iter().all(|id| {
+                    !self.zones.iter().any(|z| z.entity == *id)
+                        && world.entity(*id).is_none_or(|e| e.audio_zone().is_none())
+                })
+            })
+    }
+
     /// How many zones.
     pub fn len(&self) -> usize {
         self.zones.len()

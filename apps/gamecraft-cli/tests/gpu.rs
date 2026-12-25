@@ -196,6 +196,56 @@ fn first_person_picture_reports_aim_and_focus_field_of_view() {
     assert!(s.finish());
 }
 
+/// A picture through a character's eyes looks up and down as its player does: the tilt of the
+/// aim and of the head together, in every stance, never past straight up or down; and level
+/// again once nothing plays.
+#[test]
+fn a_first_person_picture_looks_up_and_down_as_the_player_does() {
+    let dir = Temp::new("eye-pitch");
+    let mut s = Server::start("serve", &[], &dir.0);
+    s.ok("file.new", json!({"name": "F"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    s.ok(
+        "entity.add",
+        json!({"name": "Scout", "at": [0, 0], "components": [{"type": "character"}]}),
+    );
+    s.ok("sim.start", json!({}));
+    let eyes =
+        json!({"width": 64, "height": 64, "follow": {"entity": "Scout", "view": "first_person"}});
+    for (stance, aim, head, want) in [
+        ("stand", 0.0, 0.0, 0.0),
+        ("stand", -40.0, 0.0, -40.0),
+        ("stand", -30.0, -10.0, -40.0),
+        ("crouch", 0.0, -40.0, -40.0),
+        ("prone", -10.0, 30.0, 20.0),
+        ("stand", -80.0, -60.0, -89.0),
+    ] {
+        s.ok(
+            "sim.input",
+            json!({"entity": "Scout", "stance": stance, "pitch_deg": aim, "head_pitch_deg": head}),
+        );
+        s.ok("sim.step", json!({"seconds": 2.5}));
+        let reply = s.reply("view.render", eyes.clone());
+        if reply["ok"] != true && !has_gpu(reply["error"].as_str().unwrap_or("")) {
+            return;
+        }
+        assert_eq!(reply["ok"], true, "{reply}");
+        let camera = &reply["result"]["camera"];
+        let at = |which: &str, k: usize| camera[which][k].as_f64().unwrap();
+        let ahead = [0, 1, 2].map(|k| at("target", k) - at("position", k));
+        let pitch = ahead[1].patan2(ahead[0].phypot(ahead[2])).to_degrees();
+        println!("{stance}, aim {aim}, head {head}: looks {pitch:.2} degrees up");
+        assert!((pitch - want).abs() < 0.5, "{stance}: {pitch}, not {want}");
+    }
+    s.ok("sim.stop", json!({}));
+    let camera = s.ok("view.render", eyes)["camera"].clone();
+    assert_eq!(camera["target"][1], camera["position"][1], "{camera}");
+    assert!(s.finish());
+}
+
 /// Decodes a PNG into RGBA8 pixels (width, height, rgba).
 fn decode_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
@@ -2330,9 +2380,12 @@ fn a_worn_helmet_stays_on_the_head_through_an_aim_and_a_look() {
 type Walked = ([f64; 3], [f64; 3], f64, Vec<String>, Vec<Shot>);
 
 /// The soldier walks ([`Walked`]): a second of play with the renderer's clock run every
-/// sixth, as the window draws frames, one more step, then where `attachment.posed` says its
-/// `head` socket is, and two pictures a camera that is not its eye takes: a third-person `follow` three
-/// metres behind it, and one by its place, from its front right.
+/// sixth, as the window draws frames, one more step to tick 84, then where `attachment.posed`
+/// says its `head` socket is, and two pictures a camera that is not its eye takes: a
+/// third-person `follow` three metres behind it, and one by its place, from its front right.
+/// At tick 84 the stride has the head at its lowest, 8 cm under its rest place, so a helmet on
+/// the one is told from a helmet on the other. (At tick 70, where this measured while the gait
+/// still ran by the pictures and so began late, the head is at its highest, 3.5 cm under it.)
 fn walked(s: &mut Server, dir: &Temp, prefix: &str) -> Walked {
     s.ok("sim.start", json!({}));
     s.ok("sim.input", json!({"entity": "Gunner", "forward": 1}));
@@ -2340,7 +2393,7 @@ fn walked(s: &mut Server, dir: &Temp, prefix: &str) -> Walked {
         s.ok("sim.step", json!({"ticks": 10}));
         settle(s, "Gunner");
     }
-    s.ok("sim.step", json!({"ticks": 10}));
+    s.ok("sim.step", json!({"ticks": 24}));
     let state = s.ok("sim.state", json!({"for": "Gunner"}));
     let character = &state["characters"][0];
     let (vx, vz) = (
@@ -2489,6 +2542,58 @@ fn a_walking_player_wears_its_helmet_in_a_third_person_picture() {
     for (file, bare_file) in files.iter().zip(&bare_files) {
         let _ = std::fs::copy(dir.path(file), out.join(file));
         let _ = std::fs::copy(bare_dir.path(bare_file), out.join(bare_file));
+    }
+}
+
+/// The gait at a tick follows from the ticks before it, never from which pictures were asked
+/// for: a soldier that walks for 1.3 seconds is in the same place of its stride, with its head
+/// and its hands in the same place, whether no picture was taken on the way, one through its
+/// own eyes, or four from beside it. Until 2026-12-23 the clips ran by the pictures: a still
+/// without one before it stood at the start of its stride, and a first-person picture (which
+/// follows the character, so the scene is built again) put every later one back there.
+#[test]
+fn a_gait_is_where_its_tick_has_it_whatever_pictures_were_taken_before() {
+    let side = json!({"camera": {"position": [4.0, 1.5, -2.0], "target": [0.0, 1.0, -2.0]}});
+    let eyes = json!({"follow": {"entity": "Gunner", "view": "first_person"}});
+    let runs: [(&str, Vec<(u64, &Value)>); 3] = [
+        ("no picture", vec![]),
+        ("a first person", vec![(40, &eyes)]),
+        (
+            "four from the side",
+            vec![(20, &side), (30, &side), (50, &side), (70, &side)],
+        ),
+    ];
+    let mut found: Vec<(&str, Value, Value)> = Vec::new();
+    for (tag, pictures) in &runs {
+        let Some((_dir, mut s)) = dressed_server("gait-tick", json!([])) else {
+            return;
+        };
+        s.ok("sim.start", json!({}));
+        s.ok("sim.input", json!({"entity": "Gunner", "forward": 1}));
+        let mut tick = 0;
+        for (at, camera) in pictures {
+            s.ok("sim.step", json!({"ticks": at - tick}));
+            tick = *at;
+            let mut params = (*camera).clone();
+            params["width"] = json!(64);
+            params["height"] = json!(64);
+            params["path"] = json!("before.png");
+            s.ok("view.render", params);
+        }
+        s.ok("sim.step", json!({"ticks": 78 - tick}));
+        let posed = s.ok("attachment.posed", json!({"entity": "Gunner"}));
+        let graph = s.ok("graph.state", json!({"entity": "Gunner"}));
+        println!("{tag}: {}", graph["layers"]);
+        assert!(s.finish());
+        found.push((tag, posed["sockets"].clone(), graph["layers"].clone()));
+    }
+    let (_, posed, layers) = &found[0];
+    assert!(posed.as_object().is_some_and(|s| !s.is_empty()), "{posed}");
+    let clock = layers[0]["time_s"].as_f64().unwrap();
+    assert!(clock > 0.05, "the walk runs on: {layers}");
+    for (tag, sockets, playing) in &found[1..] {
+        assert_eq!(playing, layers, "{tag} moved the stride");
+        assert_eq!(sockets, posed, "{tag} moved the pose");
     }
 }
 
@@ -3507,5 +3612,209 @@ fn a_picture_after_an_echo_shows_the_surfaces_the_sound_found() {
         lit_rung > 320 * 180 / 40,
         "the echo lights the surfaces it came back from: {lit_rung} pixels"
     );
+    assert!(s.finish());
+}
+
+/// A weapon as a glTF file for the pixel count below: one orange box 0.9 m long along -Z, its
+/// origin 0.2 m from its rear, with the `muzzle` socket in the middle of its front face and one
+/// for the left hand. No other thing in the scene is orange, and a model that is not there is
+/// drawn magenta: the two are told apart ([`is_stand_in`]).
+fn orange_gun_glb() -> Vec<u8> {
+    let (min, max) = ([-0.02_f32, 0.05, -0.7], [0.02_f32, 0.11, 0.2]);
+    let corner = |i: usize| {
+        [
+            if i & 1 == 0 { min[0] } else { max[0] },
+            if i & 2 == 0 { min[1] } else { max[1] },
+            if i & 4 == 0 { min[2] } else { max[2] },
+        ]
+    };
+    // Each face by its corners, counter-clockwise from outside, with its normal.
+    let faces: [([usize; 4], [f32; 3]); 6] = [
+        ([4, 5, 7, 6], [0.0, 0.0, 1.0]),
+        ([1, 0, 2, 3], [0.0, 0.0, -1.0]),
+        ([5, 1, 3, 7], [1.0, 0.0, 0.0]),
+        ([0, 4, 6, 2], [-1.0, 0.0, 0.0]),
+        ([6, 7, 3, 2], [0.0, 1.0, 0.0]),
+        ([0, 1, 5, 4], [0.0, -1.0, 0.0]),
+    ];
+    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for (n, (corners, normal)) in faces.iter().enumerate() {
+        for c in corners {
+            positions.extend(corner(*c).iter().flat_map(|v| v.to_le_bytes()));
+            normals.extend(normal.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        let base = (n * 4) as u16;
+        for i in [0, 1, 2, 0, 2, 3] {
+            indices.extend((base + i).to_le_bytes());
+        }
+    }
+    let (p, n, i) = (positions.len(), normals.len(), indices.len());
+    let bin = [positions, normals, indices].concat();
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [{"name": "gun", "mesh": 0},
+                  {"name": "socket_handguard", "translation": [0.0, 0.05, -0.3]},
+                  {"name": "socket_muzzle", "translation": [0.0, 0.08, -0.7]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2,
+                                    "material": 0}]}],
+        "materials": [{"name": "gun", "pbrMetallicRoughness": {
+            "baseColorFactor": [0.9, 0.2, 0.01, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9}}],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": p},
+            {"buffer": 0, "byteOffset": p, "byteLength": n},
+            {"buffer": 0, "byteOffset": p + n, "byteLength": i},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3", "min": min, "max": max},
+            {"bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5123, "count": 36, "type": "SCALAR"},
+        ],
+    });
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+/// Whether a pixel is the orange of [`orange_gun_glb`], lit or in shadow.
+fn is_orange(p: &[u8; 4]) -> bool {
+    let (r, g, b) = (u32::from(p[0]), u32::from(p[1]), u32::from(p[2]));
+    r > 24 && r * 2 > g * 3 && r > b * 2
+}
+
+/// Whether a pixel is the magenta of the box drawn for a model that cannot be.
+fn is_stand_in(p: &[u8; 4]) -> bool {
+    let (r, g, b) = (u32::from(p[0]), u32::from(p[1]), u32::from(p[2]));
+    r > 24 && b > 24 && r * 2 > g * 3 && b * 2 > g * 3
+}
+
+/// The size of the pictures of the held weapon at a slab.
+const SLAB_SHOT: (usize, usize) = (640, 360);
+
+/// A picture through the Gunner's eyes, kept as `out/held-slab/<name>.png`: the answer and its
+/// pixels.
+fn at_the_slab(s: &mut Server, dir: &Temp, name: &str) -> (Value, (u32, u32, Vec<u8>)) {
+    let file = format!("{name}.png");
+    let answer = s.ok(
+        "view.render",
+        json!({"width": SLAB_SHOT.0, "height": SLAB_SHOT.1, "path": file,
+               "follow": {"entity": "Gunner", "view": "first_person"}}),
+    );
+    assert_eq!(answer["problems"], json!([]), "{answer}");
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/held-slab");
+    std::fs::create_dir_all(&out).unwrap();
+    let _ = std::fs::copy(dir.path(&file), out.join(&file));
+    let rgba = decode_rgba(&std::fs::read(dir.path(&file)).unwrap());
+    let stand_in = rgba.2.as_chunks::<4>().0.iter().filter(|p| is_stand_in(p));
+    assert_eq!(stand_in.count(), 0, "{name}: a stand-in is drawn");
+    (answer, rgba)
+}
+
+/// While a simulation runs a picture keeps the held weapon out of a solid, as the window does
+/// (`docs/design/held-weapon.md`, *Out of the walls and off the ground*): 0.45 m from a slab
+/// 0.10 m thick the weapon is drawn back and turned up, settled, and `held` says by how much.
+/// That no pixel of it is beyond the slab is counted: the same picture with the slab solid but
+/// not drawn shows no more of the weapon than the one with the slab does. In the open, and
+/// before the simulation starts, the answer says nothing.
+#[test]
+fn a_picture_keeps_the_held_weapon_out_of_a_slab_as_the_window_does() {
+    let Some((dir, mut s)) = dressed_server("held-slab", json!([])) else {
+        return;
+    };
+    std::fs::write(dir.path("downloads/orange.glb"), orange_gun_glb()).unwrap();
+    s.ok(
+        "asset.import",
+        json!({"file": "downloads/orange.glb", "to": "orange.glb", "license": "CC0-1.0",
+               "author": "GameCraft", "source_url": "https://example.org/", "title": "orange.glb"}),
+    );
+    let slab = |visible: bool| {
+        json!({"type": "shape", "kind": "box", "size": [3.0, 3.0, 0.1],
+               "color": [0.6, 0.6, 0.55], "visible": visible})
+    };
+    // Its face 0.45 m in front of the Gunner, who looks along -Z.
+    s.ok(
+        "entity.add",
+        json!({"name": "Slab", "at": [0, -0.5], "components": [slab(true)]}),
+    );
+    // Nothing plays: the weapon as it is held, and nothing said.
+    let (still, _) = at_the_slab(&mut s, &dir, "not-playing");
+    assert!(still.get("held").is_none(), "{}", still["held"]);
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 30}));
+    let (kept, _) = at_the_slab(&mut s, &dir, "example-weapon");
+    let number = |held: &Value, key: &str| {
+        held[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("`{key}` in {held}"))
+    };
+    let held = &kept["held"];
+    // The muzzle 0.95 m ahead of the eye: 0.55 m past its clearance of 0.05 m into a face at
+    // 0.45 m; half of that back, the rest raised.
+    let into = number(held, "obstructed_m");
+    assert!((into - 0.55).abs() < 0.03, "{held}");
+    assert!(
+        (number(held, "drawn_back_m") - into / 2.0).abs() < 1e-9,
+        "{held}"
+    );
+    let raised = number(held, "raised_deg");
+    assert!((30.0..80.0).contains(&raised), "{held}");
+    // Aimed against the slab the view leaves the sights, as the window lets the aim go.
+    let hip_fov = kept["camera"]["fov_y_deg"].as_f64().unwrap();
+    s.ok("sim.input", json!({"entity": "Gunner", "aiming": true}));
+    s.ok("sim.step", json!({"ticks": 30}));
+    let (aimed, _) = at_the_slab(&mut s, &dir, "example-weapon-aiming");
+    assert_eq!(aimed["camera"]["fov_y_deg"].as_f64(), Some(hip_fov));
+    for key in ["obstructed_m", "drawn_back_m", "raised_deg"] {
+        let (hip, let_go) = (number(held, key), number(&aimed["held"], key));
+        assert!((hip - let_go).abs() < 0.05, "{key}: {hip} and {let_go}");
+    }
+    s.ok("sim.stop", json!({}));
+
+    // The orange weapon, which first comes into the world here, after pictures were drawn, in
+    // a weapon slot alone: how much of it the slab hides.
+    s.ok(
+        "entity.set_component",
+        json!({"id": "Gunner", "component": {"type": "weapons", "slots": [
+            {"name": "rifle", "launcher": {}, "model": "orange.glb",
+             "held_socket": "hand_r", "stowed_socket": "back"}]}}),
+    );
+    let mut shown = Vec::new();
+    for (name, visible) in [("slab", true), ("slab-not-drawn", false)] {
+        s.ok(
+            "entity.set_component",
+            json!({"id": "Slab", "component": slab(visible)}),
+        );
+        s.ok("sim.start", json!({}));
+        s.ok("sim.step", json!({"ticks": 30}));
+        let (answer, picture) = at_the_slab(&mut s, &dir, name);
+        s.ok("sim.stop", json!({}));
+        shown.push((answer["held"].clone(), picture));
+    }
+    let orange: Vec<Vec<bool>> = shown
+        .iter()
+        .map(|(_, (_, _, px))| px.as_chunks::<4>().0.iter().map(is_orange).collect())
+        .collect();
+    let whole = orange[1].iter().filter(|m| **m).count();
+    // A pixel on the weapon's outline is blended with what is behind it, the slab in one
+    // picture and the sky in the other: what lies inside the outline is the weapon's alone.
+    let (w, h) = SLAB_SHOT;
+    let inside = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        (y.saturating_sub(1)..=(y + 1).min(h - 1))
+            .all(|y| (x.saturating_sub(1)..=(x + 1).min(w - 1)).all(|x| orange[1][y * w + x]))
+    };
+    let beyond = (0..w * h).filter(|i| inside(*i) && !orange[0][*i]).count();
+    println!("the weapon covers {whole} pixels, {beyond} of them beyond the slab's face");
+    assert!(whole > 1500, "the weapon is in the picture: {whole}");
+    assert_eq!(beyond, 0, "of the weapon's {whole} pixels");
+    assert!(shown[0].0["obstructed_m"].as_f64() > Some(0.0));
+    assert_eq!(shown[0].0, shown[1].0, "the same solid, drawn or not");
+
+    // In the open the picture says nothing of it.
+    s.ok("entity.remove", json!({"id": "Slab"}));
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 30}));
+    let (open, _) = at_the_slab(&mut s, &dir, "open");
+    assert!(open.get("held").is_none(), "{}", open["held"]);
     assert!(s.finish());
 }

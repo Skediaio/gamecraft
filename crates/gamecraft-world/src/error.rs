@@ -100,6 +100,12 @@ pub enum WorldError {
         /// What went wrong.
         message: String,
     },
+    /// The measurements of an exported game's models (`model_measurements.rs`) could not be
+    /// written or read.
+    ModelMeasurements {
+        /// What went wrong.
+        message: String,
+    },
     /// Something is wrong with a prefab.
     Prefab {
         /// The prefab's id.
@@ -215,6 +221,9 @@ impl fmt::Display for WorldError {
                 write!(f, "the world could not be written as JSON: {message}")
             }
             WorldError::Cooked { message } => write!(f, "the cooked world: {message}"),
+            WorldError::ModelMeasurements { message } => {
+                write!(f, "the measurements of the models: {message}")
+            }
             WorldError::Prefab { prefab, message } => write!(f, "prefab \"{prefab}\": {message}"),
             WorldError::PrefabNotFound { prefab, known } => {
                 write!(f, "no prefab has the id \"{prefab}\"")?;

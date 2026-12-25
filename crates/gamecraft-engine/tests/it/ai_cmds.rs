@@ -275,6 +275,62 @@ fn ai_set_works_on_the_running_world_and_inspect_shows_the_times_they_make() {
     assert_eq!(b["skill"], 0.5);
 }
 
+/// Sixteen guards who see the player at once: more searches for cover than one tick has lines
+/// for (`ai::COVER_RAYS_PER_TICK`).
+#[test]
+fn ai_inspect_says_who_waits_his_turn_for_cover_and_a_save_keeps_the_turn() {
+    let mut s = field();
+    let quiet = ok(&mut s, "ai.inspect", json!({"entity": "Guard"}));
+    assert!(quiet.get("waits_for_cover_since").is_none(), "{quiet}");
+    for i in 0..16 {
+        let x = -24 + 3 * i;
+        ok(
+            &mut s,
+            "entity.add",
+            json!({"name": format!("Man {i}"), "at": [x, -24], "rotation_y_deg": 180,
+                   "components": [
+                {"type": "character"}, {"type": "health"}, {"type": "launcher", "rate_s": 1},
+                {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0,
+                 "spot_time_s": 0.1, "cover_search_m": 15}]}),
+        );
+        ok(
+            &mut s,
+            "entity.add",
+            json!({"name": format!("Low wall {i}"), "at": [x, -28], "components": [
+                {"type": "shape", "kind": "box", "size": [2, 1.8, 0.4], "solid": true}]}),
+        );
+    }
+    s.run("sim.start", &Value::Null).unwrap();
+    let mut waits = None;
+    for _ in 0..300 {
+        ok(&mut s, "sim.step", json!({"ticks": 1}));
+        waits = (0..16).find_map(|i| {
+            let name = format!("Man {i}");
+            let v = ok(&mut s, "ai.inspect", json!({"entity": name}));
+            Some((name, v.get("waits_for_cover_since")?.as_u64()?))
+        });
+        if waits.is_some() {
+            break;
+        }
+    }
+    let (name, since) = waits.expect("somebody waits his turn");
+    let state = |s: &Session| s.live().map(|sim| (sim.tick(), sim.state_hash())).unwrap();
+    // He began to wait in the step just made, which decided at the tick before it.
+    assert_eq!(since + 1, state(&s).0);
+    // Saved, loaded into a fresh session and played on: the same turn, the same states.
+    let save = ok(&mut s, "sim.save", json!({}));
+    let mut loaded = Session::new(World::new("fresh", 0));
+    ok(&mut loaded, "sim.load", json!({"save": save}));
+    let v = ok(&mut loaded, "ai.inspect", json!({"entity": name}));
+    assert_eq!(v["waits_for_cover_since"], since, "{v}");
+    for _ in 0..60 {
+        assert_eq!(state(&s), state(&loaded));
+        ok(&mut s, "sim.step", json!({"ticks": 1}));
+        ok(&mut loaded, "sim.step", json!({"ticks": 1}));
+    }
+    assert_eq!(state(&s), state(&loaded));
+}
+
 #[test]
 fn ai_inspect_shows_the_cover_a_behaviour_chose_and_refuses_what_is_not_a_character() {
     let mut s = field();
@@ -292,6 +348,9 @@ fn ai_inspect_shows_the_cover_a_behaviour_chose_and_refuses_what_is_not_a_charac
     assert!(!c.is_null(), "{v}");
     assert_eq!(c["phase"], "move", "{c}");
     assert_eq!(c["protection"], 1.0);
+    // Why it moves, and that the player it runs from sees it on the way.
+    assert_eq!(c["why"], "to_cover", "{c}");
+    assert_eq!(c["seen_by"], json!([PLAYER]), "{c}");
     assert!(
         c["point"][2].as_f64().unwrap() < -17.0,
         "north of the wall: {c}"

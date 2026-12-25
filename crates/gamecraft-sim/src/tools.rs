@@ -51,12 +51,12 @@
 //! - **Cut or hold.** Resistance within the capacity: the way is cut. Above it: nothing is
 //!   cut, the actuators of the chain are commanded to hold where they are, and the tool is
 //!   **stalled** ([`ToolRead::stalled`]): rock stalls a bucket that sand lets pass. The
-//!   ground's push is not put on a chain its actuators drive: they are told to hold or to
-//!   go on, and a steady force on a joint driven to a speed is not taken well (a push of
-//!   nine tenths of a slider's limit drove a 50 kg body on it forward at 7 m/s). A tool no
-//!   drive moves along its way (a blade on a body that falls or is carried) is held by its
-//!   chain's momentum: its push back is the resistance, or what stops the chain in a tick,
-//!   whichever is less.
+//!   ground holds the edge back in two cases: a tool that is held (stalled, or full), and one
+//!   that something else than its own drives carries in (a blade on a body that falls or is
+//!   driven, a bucket whose machine tips over). It is dry resistance, against the way the
+//!   edge really moves, with the resistance or what stops the edge, whichever is less, and
+//!   the solver works it out with the joints
+//!   ([`crate::physics::Physics::resist_at`]).
 //! - **What becomes of the ground.** A bucket keeps what it cuts as its `load`, up to its
 //!   capacity; past it, and for a blade, the soil is set down one cell ahead of the face, as
 //!   a ridge the tool pushes. A full bucket digs no more: the face before it is left, and
@@ -177,12 +177,6 @@ pub const TOOL_DRIVE_ARRIVED_M: f64 = 0.005;
 /// for a tick of a tool that descends 2 cm a tick. A tool at rest cuts to its edge and its
 /// body's own bottom: it settles into the ground by this much once, not tick after tick.
 pub const TOOL_CUT_CLEARANCE_M: f64 = 0.02;
-
-/// The most a chain no actuator drives is kicked back along its way in a tick by what its
-/// edge met, metres per second, when it stood still: a tool that falls or is carried into
-/// the ground is stopped by its momentum, and one that rests on a free slider is pushed off
-/// it at no more than this.
-pub const TOOL_FREE_KICK_MPS: f64 = 1.0;
 
 /// Over how many ticks a bucket lets its load go once it tilts past its dump angle: half a
 /// second, so a heap forms as it falls.
@@ -394,7 +388,6 @@ struct Link {
 
 /// The body a chain ends at, when no joint holds it: a vehicle, a free body.
 struct Head {
-    entity: EntityId,
     pose: Pose,
     velocity: Velocity,
 }
@@ -1309,6 +1302,8 @@ impl Sim {
             let by_actuators =
                 capacity.is_finite() && of_the_head <= (1.0 - TOOL_DRIVEN_MIN_SHARE) * speed;
             let mut held = false;
+            // Whether the ground is cut by a chain no drive of its own moves along the way.
+            let mut carried_in = false;
             if depth_m > 0.0
                 && resistance > 0.0
                 && let Some(u) = way_push
@@ -1515,29 +1510,7 @@ impl Sim {
                                 pushed = 0.0;
                                 held = true;
                             } else if !by_actuators {
-                                // The push back on a chain no actuator drives along the way
-                                // (a blade that falls or is driven): what the edge met, or
-                                // what stops the chain in a tick, whichever is less. A chain
-                                // its actuators drive is not pushed: they are told to hold or
-                                // to go on, and a steady force on a joint driven to a speed is
-                                // not taken well (a push of nine tenths of a slider's limit
-                                // drove a 50 kg body on it forward at 7 m/s, 2026-12-21).
-                                let mass = links
-                                    .iter()
-                                    .filter_map(|link| {
-                                        self.physics.mass_properties(link.entity).ok()
-                                    })
-                                    .map(|(mass, _)| mass)
-                                    .sum::<f64>()
-                                    + head
-                                        .as_ref()
-                                        .and_then(|head| {
-                                            self.physics.mass_properties(head.entity).ok()
-                                        })
-                                        .map_or(0.0, |(mass, _)| mass);
-                                let back =
-                                    resistance.min(mass * speed.max(TOOL_FREE_KICK_MPS) / DT);
-                                self.push(id, scale(u, -back), middle);
+                                carried_in = true;
                             }
                         }
                         Some(Ok(_)) => {}
@@ -1545,6 +1518,18 @@ impl Sim {
                             self.problem(format!("entity {id}'s tool cannot cut the ground: {why}"))
                         }
                     }
+                }
+                // The ground holds the edge back where something else than the tool's own
+                // drives carries it in (a blade that falls or is driven, a machine that tips
+                // over its bucket), and where it cannot be cut: against the way the edge
+                // really moves, which need not be the way its drives are asked to go.
+                if held || carried_in {
+                    let against = if measured_speed > TOOL_STILL_MPS {
+                        measured
+                    } else {
+                        u
+                    };
+                    self.hold_back(id, against, resistance, middle);
                 }
             }
             let stall_ticks = if held {
@@ -1711,11 +1696,7 @@ impl Sim {
                 if let (Ok(pose), Ok(velocity)) =
                     (self.physics.pose(entity), self.physics.velocity(entity))
                 {
-                    head = Some(Head {
-                        entity,
-                        pose,
-                        velocity,
-                    });
+                    head = Some(Head { pose, velocity });
                 }
                 break;
             };
@@ -1767,9 +1748,9 @@ impl Sim {
         capacity.unwrap_or(f64::INFINITY)
     }
 
-    /// A force on the tool's body, over the next step.
-    fn push(&mut self, id: EntityId, force: [f64; 3], at: [f64; 3]) {
-        if let Err(why) = self.physics.push_at(id, force, at) {
+    /// Dry resistance on the tool's body along `way`, over the next step.
+    fn hold_back(&mut self, id: EntityId, way: [f64; 3], most_n: f64, at: [f64; 3]) {
+        if let Err(why) = self.physics.resist_at(id, way, most_n, at) {
             self.problem(why.to_string());
         }
     }

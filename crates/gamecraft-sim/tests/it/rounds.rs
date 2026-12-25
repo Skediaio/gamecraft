@@ -846,6 +846,85 @@ fn the_top_round_shows_the_next_round() {
     assert_eq!(sim.top_round(bare), Some((None, false)));
 }
 
+/// The nodes that are out of the weapons are asked of the entities a launcher can act for
+/// (a launcher, a carrier of weapons, a character, each with a model), which the simulation
+/// lists when it takes a world over: not of every entity of the world, with every picture.
+/// A rifle that comes with a change is asked from then on, and one that goes no longer.
+#[test]
+fn the_nodes_out_are_asked_of_the_armed_and_not_of_every_entity() {
+    use gamecraft_world::{Model, NodeBounds, NodePart};
+    let asset = "models/rifle.glb";
+    let node = NodePart {
+        position: [0.0, 1.0, -0.1],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        bounds: Some(NodeBounds {
+            min: [-0.005, 0.99, -0.11],
+            max: [0.005, 1.01, -0.09],
+        }),
+    };
+    let mut w = range(vec![ball(), tracer()]);
+    w.set_model_nodes(
+        [(
+            asset.to_string(),
+            [
+                ("round_top".to_string(), node),
+                ("round_top.ball".to_string(), node),
+                ("round_top.tracer".to_string(), node),
+            ]
+            .into(),
+        )]
+        .into(),
+    );
+    // A town of things that wear the rifle's model and fire nothing.
+    for i in 0..2_000 {
+        w.add_entity(EntityDraft {
+            name: format!("crate {i}"),
+            position: [10.0 + f64::from(i % 50) * 3.0, 0.0, f64::from(i / 50) * 3.0],
+            components: vec![Component::Model(Model::of(asset))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    }
+    let rifle = |w: &mut World, name: &str| {
+        w.add_entity(EntityDraft {
+            name: name.into(),
+            components: vec![
+                Component::Model(Model::of(asset)),
+                Component::Launcher(plain()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+    };
+    let first = rifle(&mut w, "first");
+    let mut sim = Sim::new(w).unwrap();
+    let asked = |sim: &Sim, what: &str| {
+        let walks = gamecraft_world::entity_walks();
+        let out = sim.out_nodes();
+        assert_eq!(
+            gamecraft_world::entity_walks() - walks,
+            0,
+            "{what}: the nodes that are out walked the 2 000 entities"
+        );
+        assert!(
+            out.values().all(|nodes| !nodes.is_empty()),
+            "{what}: {out:?}"
+        );
+        out.into_keys().collect::<Vec<EntityId>>()
+    };
+    assert_eq!(asked(&sim, "at the start"), vec![first]);
+
+    let mut next = sim.world().clone();
+    let second = rifle(&mut next, "second");
+    sim.replace_world(next).unwrap();
+    assert_eq!(asked(&sim, "a rifle came"), vec![first, second]);
+
+    let mut next = sim.world().clone();
+    next.remove_entity(first).unwrap();
+    sim.replace_world(next).unwrap();
+    assert_eq!(asked(&sim, "a rifle went"), vec![second]);
+}
+
 #[test]
 fn switching_slots_preserves_each_magazines_round_order() {
     use gamecraft_sim::weapons::Switch;

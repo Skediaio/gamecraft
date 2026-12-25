@@ -44,7 +44,7 @@ const REFUSAL_Y: f32 = 0.935;
 /// width), so that it keeps some room.
 const LIST_X_MAX: f32 = 0.6;
 /// Most characters of a line; the rest is left out.
-const MAX_CHARS: usize = 64;
+pub(crate) const MAX_CHARS: usize = 64;
 /// Most characters of a sentence (a refusal names the command, the parameter and the nearest
 /// value); the rest is left out.
 pub(crate) const MAX_SENTENCE_CHARS: usize = 256;
@@ -806,7 +806,7 @@ pub(crate) fn text_sentence(
     )
 }
 
-fn text_capped(
+pub(crate) fn text_capped(
     painter: &egui::Painter,
     text: &str,
     at: (f32, f32),

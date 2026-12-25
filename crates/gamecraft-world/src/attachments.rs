@@ -493,7 +493,7 @@ fn combine(declared: Option<f64>, factor: &mut f64, any: &mut bool) {
 /// `socket_<name>` stands and how it is turned (the full rotation, as a unit quaternion
 /// `[x, y, z, w]`), and the nodes a mount on it hides. Derived data, measured by the host;
 /// never written to a file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Socket {
     /// The node's position, metres.
     pub position: [f64; 3],
@@ -527,7 +527,7 @@ pub struct Socket {
 }
 
 /// A frame relative to another: a position, metres, and a rotation `[x, y, z, w]`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalFrame {
     /// The position, metres.
     pub position: [f64; 3],
@@ -1115,18 +1115,21 @@ fn shown_below(prefix: &[String], list: &[Attachment], out: &mut Vec<Shown>) {
     }
 }
 
+/// Calls `visit` with the asset of every attachment of `list` (a model's, a weapon slot's) and
+/// of what is mounted on it, depth first, in the order the file lists them.
+pub fn visit_attached<'a>(list: &'a [Attachment], visit: &mut impl FnMut(&'a str)) {
+    for a in list {
+        visit(&a.asset);
+        visit_attached(&a.attachments, visit);
+    }
+}
+
 /// Calls `visit` with the asset of every attachment of `model`, depth first, in the order the
 /// file lists them (as [`shown`] gives them, without their paths): the models an entity shows
 /// besides its own. An asset mounted twice is visited twice; the model's own asset is not
 /// visited.
 pub fn visit_assets<'a>(model: &'a Model, visit: &mut impl FnMut(&'a str)) {
-    fn visit_below<'a>(list: &'a [Attachment], visit: &mut impl FnMut(&'a str)) {
-        for a in list {
-            visit(&a.asset);
-            visit_below(&a.attachments, visit);
-        }
-    }
-    visit_below(&model.attachments, visit);
+    visit_attached(&model.attachments, visit);
     // The gear a character wears is shown besides its own model too: each item's mesh and the
     // meshes of its variants.
     for worn in &model.wears {

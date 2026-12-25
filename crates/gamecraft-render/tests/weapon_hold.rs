@@ -15,14 +15,14 @@
 
 use gamecraft_render::held::{self, Held};
 use gamecraft_render::hold::{
-    Down, HoldKit, HoldReport, LOWERED_CROUCHED_DEG, LOWERED_PITCH_DEG, LOWERED_YAW_DEG,
+    Down, Grips, HoldKit, HoldReport, LOWERED_CROUCHED_DEG, LOWERED_PITCH_DEG, LOWERED_YAW_DEG,
     RUN_PITCH_DEG, RUN_YAW_DEG, Reload,
 };
 use gamecraft_render::model::{self, ModelData};
 use gamecraft_render::pose::{Motion, StancePose};
 use gamecraft_render::reload::{AT_POUCH, HANDLE_PULL_M, MAGAZINE_HOLD_M, MAGAZINE_OUT_M, PULLED};
 use gamecraft_render::rig::{BodyMotion, CharacterRig};
-use gamecraft_world::held::Hold;
+use gamecraft_world::held::{Fingers, Hold};
 use gamecraft_world::{Character, Socket};
 use glam::{DVec3, Mat4, Quat, Vec3};
 use std::collections::BTreeMap;
@@ -118,6 +118,7 @@ impl Scene {
         let rest = rig.skeleton.rig.rest_space()[hand];
         let rel = frame(&self.body_sockets["hand_r"]);
         HoldKit {
+            grips: Grips::default(),
             in_hand: rest.inverse() * rel * grip.inverse(),
             grip,
             handguard,
@@ -559,6 +560,79 @@ fn the_fingers_close() {
         println!("{name}: curled {angle:.1} degrees");
         assert!(angle > 10.0, "{name}: {angle}");
     }
+}
+
+/// A weapon says where the left palm is on its magazine, place and turning, and how the
+/// fingers close at each place ([`Grips`]): the hand is there within a centimetre and its
+/// fingers are as said, a finger left out as the engine closes it.
+#[test]
+fn a_weapon_says_how_each_hand_holds_it() {
+    let scene = scene();
+    let plain = scene.kit(true);
+    let well = plain.well.unwrap().w_axis.truncate();
+    let palm = Mat4::from_rotation_translation(
+        turn_of(plain.handguard.unwrap()) * Quat::from_rotation_y(0.2),
+        well + Vec3::new(-0.02, -0.08, 0.01),
+    );
+    let index = |deg: [f64; 3]| Fingers {
+        deg: [None, Some(deg), None, None, None],
+    };
+    let kit = HoldKit {
+        grips: Grips {
+            magazine: Some(palm),
+            right_fingers: index([11.0, 12.0, 13.0]),
+            handguard_fingers: index([21.0, 22.0, 23.0]),
+            magazine_fingers: index([31.0, 32.0, 33.0]),
+            ..Grips::default()
+        },
+        ..plain
+    };
+    let sk = &scene.rig().skeleton;
+    let rest = &sk.rig.rest;
+    let played = |kit: &HoldKit, reload: Option<Reload>| {
+        let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+        let report = sk
+            .hold(&mut drawn, &motion, kit, 0.0, reload, Down::UP)
+            .unwrap();
+        (drawn, report)
+    };
+    let curl = |drawn: &StancePose, joint: &str| {
+        let node = sk.node(sk.joint(joint)).unwrap();
+        Quat::from_array(drawn.pose.locals[node].rotation)
+            .angle_between(Quat::from_array(rest[node].rotation))
+            .to_degrees()
+    };
+    let near = |got: f32, wanted: f32| assert!((got - wanted).abs() < 0.1, "{got}, not {wanted}");
+
+    let (drawn, _) = played(&kit, None);
+    for (k, (right, left)) in [(11.0, 21.0), (12.0, 22.0), (13.0, 23.0)]
+        .iter()
+        .enumerate()
+    {
+        near(curl(&drawn, &format!("index_0{}_r", k + 1)), *right);
+        near(curl(&drawn, &format!("index_0{}_l", k + 1)), *left);
+    }
+    let (engine, _) = played(&plain, None);
+    for joint in ["middle_01_l", "thumb_01_r", "pinky_03_r"] {
+        near(curl(&drawn, joint), curl(&engine, joint));
+    }
+
+    // Halfway through the reload: at the well with the new magazine.
+    let half = Some(Reload {
+        done: 0.5,
+        empty: false,
+    });
+    let (drawn, report) = played(&kit, half);
+    assert!(report.left_reached, "{}", report.left_miss_m);
+    near(curl(&drawn, "index_01_l"), 31.0);
+    let g = sk.rig.space(&drawn.pose.locals);
+    let hand = g[sk.node(sk.joint("hand_l")).unwrap()] * kit.left_socket;
+    let wanted = scene.weapon_frame(&drawn, &kit)
+        * Mat4::from_translation(Vec3::new(0.0, -MAGAZINE_OUT_M, 0.0))
+        * palm;
+    let off = (hand.w_axis - wanted.w_axis).truncate().length();
+    let turned = turn_of(hand).angle_between(turn_of(wanted)).to_degrees();
+    assert!(off < 0.01 && turned < 1.0, "{off} m, {turned} degrees");
 }
 
 /// The same inputs give the same bits, and hostile numbers give no non-finite matrix.
@@ -1970,4 +2044,543 @@ fn in_the_first_person_the_trigger_arm_is_as_before() {
             "{joint} at {now:?}, {was:?} before"
         );
     }
+}
+
+/// How near a triangle of the own body may come to the eye while the stance changes, metres.
+/// The near plane is at 1 cm, so what is nearer than that is cut open; what is worn over the
+/// skin stands a few centimetres off it. In a stance reached the skin nearest to the eye is
+/// 9.5 cm off (the base of the neck, straight under it, standing).
+const CLEAR_M: f32 = 0.07;
+
+/// The same with the head turned aside or bowed: the body is then under the chin or behind the
+/// shoulder. Still over twice as far as the corners of the near plane are (1.7 cm).
+const CLEAR_TURNED_M: f32 = 0.04;
+
+/// The first person of the mannequin over a run of the simulation: what its input asks tick
+/// by tick, and what the picture has of its own body then.
+struct FirstPerson<'a> {
+    scene: &'a Scene,
+    sim: gamecraft_sim::Sim,
+    id: gamecraft_world::EntityId,
+    locomotion: gamecraft_render::locomotion::LocomotionState,
+    /// Whether the body follows the eye, as the renderer has it; without, as it was.
+    follows: bool,
+    /// How much higher over the ground than the clip put it the last tick had an ankle, the
+    /// highest of the two; under 0 when both are lower.
+    lifted: f32,
+}
+
+/// What a tick of [`FirstPerson`] shows.
+struct Seen {
+    upright: f32,
+    /// How far the body moved for its eye.
+    moved: f32,
+    /// The nearest triangle of the own body to the eye, and the joint that carries it.
+    nearest: f32,
+    part: String,
+    /// The part that is in the middle.
+    ahead: String,
+    /// How far each hand is from its place on the weapon.
+    hands: [f32; 2],
+    /// The share of the middle of a level picture the own body covers.
+    middle: f32,
+    /// How far each ankle is from where the clip put it, over the ground.
+    ankles: f32,
+}
+
+impl<'a> FirstPerson<'a> {
+    fn new(scene: &'a Scene, follows: bool) -> Self {
+        let mut world = gamecraft_world::World::new("eye", 7);
+        world.terrain = Some(gamecraft_world::Terrain {
+            size_m: 256.0,
+            cell_m: 4.0,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+            ..Default::default()
+        });
+        let id = world
+            .add_entity(gamecraft_world::EntityDraft {
+                name: "hero".into(),
+                components: vec![gamecraft_world::Component::Character(Character::default())],
+                ..Default::default()
+            })
+            .unwrap();
+        FirstPerson {
+            scene,
+            sim: gamecraft_sim::Sim::new(world).unwrap(),
+            id,
+            locomotion: Default::default(),
+            follows,
+            lifted: 0.0,
+        }
+    }
+
+    /// One tick of the simulation and of the locomotion, not looked at.
+    fn tick(&mut self, input: &gamecraft_sim::Input) -> (StancePose, Motion, f32, f32) {
+        self.sim.set_input(self.id, input.clone()).unwrap();
+        self.sim.step(1);
+        let c = Character::default();
+        let posture = *self.sim.posture(self.id).unwrap();
+        let body = *self.sim.body(self.id).unwrap();
+        let yaw = self.sim.world().entity(self.id).unwrap().rotation_y_deg;
+        let motion = BodyMotion {
+            upright: posture.upright as f32,
+            lean: posture.lean as f32,
+            head_yaw_deg: posture.head_yaw_deg as f32,
+            head_pitch_deg: posture.head_pitch_deg as f32,
+            reach_m: posture.reach(&c) as f32,
+            velocity: body.velocity,
+            grounded: body.grounded,
+            run: input.run,
+            ..BodyMotion::default()
+        }
+        .motion(&c, yaw);
+        let rig = self.scene.rig();
+        let set = rig.locomotion.as_ref().expect("locomotion clips");
+        let pose = self
+            .locomotion
+            .step(set, &rig.skeleton, &motion, gamecraft_sim::DT);
+        let mut drawn = pose.drawn;
+        let before = self.ankles(&drawn);
+        let reach = gamecraft_sim::stance::Stance::Prone.posture().reach(&c) as f32;
+        let moved = if self.follows {
+            rig.skeleton
+                .follow_eye(&mut drawn, &motion, pose.made_for, reach)
+        } else {
+            0.0
+        };
+        let after = self.ankles(&drawn);
+        self.lifted = after
+            .iter()
+            .zip(&before)
+            .map(|(a, b)| a.y - b.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let off = after
+            .iter()
+            .zip(&before)
+            .map(|(a, b)| (*a - *b).length())
+            .fold(0.0, f32::max);
+        (drawn, motion, moved, off)
+    }
+
+    fn ankles(&self, drawn: &StancePose) -> Vec<Vec3> {
+        let sk = &self.scene.rig().skeleton;
+        ["foot_l", "foot_r"]
+            .iter()
+            .filter_map(|n| drawn.joint_position(sk, sk.joint(n)?))
+            .collect()
+    }
+
+    /// One tick, and what the picture then has of the own body, a weapon in its hands.
+    fn see(&mut self, input: &gamecraft_sim::Input) -> Seen {
+        let (mut drawn, motion, moved, ankles) = self.tick(input);
+        let rig = self.scene.rig();
+        let kit = self.scene.kit(true);
+        // The weapon where the view draws it, in the axes of the body as it is drawn.
+        let weapon = {
+            let over =
+                self.scene.stance_fit(&motion) * self.scene.first_person_weapon(&motion, 0.0);
+            drawn.fit.inverse() * over
+        };
+        let report = rig
+            .skeleton
+            .hold_given(
+                &mut drawn,
+                &motion,
+                &kit,
+                weapon,
+                0.0,
+                Some(Scene::camera(&motion)),
+                None,
+                Down::UP,
+            )
+            .expect("the mannequin holds a weapon");
+        let eye = motion.eye();
+        let tris = self.own_body(&drawn);
+        let name = |j: u16| rig.skeleton.joints[usize::from(j)].name.clone();
+        let (nearest, part) = tris
+            .iter()
+            .map(|(t, j)| (distance_to(eye, t), *j))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(d, j)| (d, name(j)))
+            .expect("a body");
+        let mut ahead = String::new();
+        let turn = Quat::from_rotation_y(motion.head_yaw_deg.to_radians())
+            * Quat::from_rotation_x(motion.head_pitch_deg.to_radians());
+        // Rays through the middle third of the picture, 9 by 5.
+        let (mut hit, mut all) = (0, 0);
+        for x in -4..=4 {
+            for y in -2..=2 {
+                let dir = turn * Vec3::new(x as f32 * 0.08, y as f32 * 0.08, -1.0).normalize();
+                all += 1;
+                if let Some((_, j)) = tris.iter().find(|(t, _)| crosses(eye, dir, t)) {
+                    hit += 1;
+                    ahead = name(*j);
+                }
+            }
+        }
+        Seen {
+            upright: motion.upright,
+            moved,
+            nearest,
+            part,
+            ahead,
+            hands: [report.right_miss_m, report.left_miss_m],
+            middle: hit as f32 / all as f32,
+            ankles,
+        }
+    }
+
+    /// The skin of the body as its own first person draws it: the head and the neck shrunk.
+    fn own_body(&self, drawn: &StancePose) -> Vec<([Vec3; 3], u16)> {
+        let sk = &self.scene.rig().skeleton;
+        let mut hidden = vec![false; sk.joints.len()];
+        for j in sk.head_and_neck() {
+            hidden[j] = true;
+        }
+        let palette = sk.palette_hiding(&sk.globals(&drawn.pose), drawn.fit, &hidden);
+        let mut out = Vec::new();
+        for prim in &self.scene.body.prims {
+            let at: Vec<Vec3> = prim
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(v, p)| {
+                    prim.joints[v]
+                        .iter()
+                        .zip(prim.weights[v])
+                        .filter(|(_, w)| *w > 0.0)
+                        .map(|(&j, w)| w * palette[usize::from(j)].transform_point3((*p).into()))
+                        .sum()
+                })
+                .collect();
+            for t in prim.indices.chunks(3) {
+                let head = |i: u32| hidden[usize::from(prim.joints[i as usize][0])];
+                if !(head(t[0]) && head(t[1]) && head(t[2])) {
+                    out.push((
+                        [at[t[0] as usize], at[t[1] as usize], at[t[2] as usize]],
+                        prim.joints[t[0] as usize][0],
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether the ray from `from` along `dir` meets the triangle.
+fn crosses(from: Vec3, dir: Vec3, [a, b, c]: &[Vec3; 3]) -> bool {
+    let (e1, e2) = (*b - *a, *c - *a);
+    let h = dir.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let s = from - *a;
+    let u = s.dot(h) / det;
+    let q = s.cross(e1);
+    let v = dir.dot(q) / det;
+    u >= 0.0 && v >= 0.0 && u + v <= 1.0 && e2.dot(q) / det > 0.0
+}
+
+/// How far a point is from a triangle.
+fn distance_to(p: Vec3, [a, b, c]: &[Vec3; 3]) -> f32 {
+    let n = (*b - *a).cross(*c - *a);
+    if n.length_squared() > 1e-16 {
+        let n = n.normalize();
+        let at = p - n * n.dot(p - *a);
+        let side = |u: Vec3, v: Vec3| (v - u).cross(at - u).dot(n) >= 0.0;
+        if side(*a, *b) && side(*b, *c) && side(*c, *a) {
+            return (p - at).length();
+        }
+    }
+    let edge = |u: Vec3, v: Vec3| {
+        let d = v - u;
+        let t = ((p - u).dot(d) / d.length_squared().max(1e-16)).clamp(0.0, 1.0);
+        (p - (u + d * t)).length()
+    };
+    edge(*a, *b).min(edge(*b, *c)).min(edge(*c, *a))
+}
+
+/// The changes of stance, both ways.
+const CHANGES: [(&str, &str); 6] = [
+    ("stand", "crouch"),
+    ("crouch", "stand"),
+    ("crouch", "prone"),
+    ("prone", "crouch"),
+    ("stand", "prone"),
+    ("prone", "stand"),
+];
+
+fn asks(stance: &str, more: &gamecraft_sim::Input) -> gamecraft_sim::Input {
+    let stance = gamecraft_sim::stance::Stance::parse(stance).unwrap();
+    gamecraft_sim::Input {
+        stance,
+        stance_height: stance.default_height(),
+        ..more.clone()
+    }
+}
+
+/// What a player does while the stance changes.
+fn doings() -> Vec<(&'static str, gamecraft_sim::Input)> {
+    use gamecraft_sim::Input;
+    let still = Input::default;
+    vec![
+        ("still", still()),
+        (
+            "walking",
+            Input {
+                forward: 1.0,
+                ..still()
+            },
+        ),
+        (
+            "running",
+            Input {
+                forward: 1.0,
+                run: true,
+                ..still()
+            },
+        ),
+        (
+            "leaning left",
+            Input {
+                lean: -1.0,
+                ..still()
+            },
+        ),
+        (
+            "leaning right",
+            Input {
+                lean: 1.0,
+                ..still()
+            },
+        ),
+        (
+            "looking left",
+            Input {
+                head_yaw_deg: 80.0,
+                ..still()
+            },
+        ),
+        (
+            "looking right",
+            Input {
+                head_yaw_deg: -80.0,
+                ..still()
+            },
+        ),
+        (
+            "looking down",
+            Input {
+                head_pitch_deg: -45.0,
+                ..still()
+            },
+        ),
+        (
+            "looking at its feet",
+            Input {
+                head_pitch_deg: -80.0,
+                ..still()
+            },
+        ),
+    ]
+}
+
+/// The worst of a change of stance.
+#[derive(Clone, Copy, Debug)]
+struct Worst {
+    /// The nearest the own body came to the eye, and at how many ticks it was too near.
+    nearest: f32,
+    inside: usize,
+    /// The most of the middle of the picture the own body covered, and how much of it it
+    /// covers in the two stances themselves (a shoulder looked over).
+    middle: f32,
+    settled: f32,
+    /// The furthest the right hand was from the grip.
+    grip: f32,
+    /// What is too near.
+    clear: f32,
+}
+
+impl Worst {
+    fn new(settled: f32, clear: f32) -> Worst {
+        Worst {
+            nearest: f32::INFINITY,
+            inside: 0,
+            middle: 0.0,
+            settled,
+            grip: 0.0,
+            clear,
+        }
+    }
+
+    fn take(&mut self, seen: &Seen) {
+        self.nearest = self.nearest.min(seen.nearest);
+        self.inside += usize::from(seen.nearest < self.clear);
+        self.middle = self.middle.max(seen.middle);
+        self.grip = self.grip.max(seen.hands[0]);
+    }
+
+    /// Whether the eye stayed out: a finger of the support hand may be in the middle (one ray
+    /// or two of 45), or what is there in the stances themselves.
+    fn is_clear(&self, looks_down: bool) -> bool {
+        self.inside == 0
+            && self.grip < 0.001
+            && (looks_down || self.middle <= self.settled.max(0.02) + 0.03)
+    }
+}
+
+/// A change of stance, looked at every `every` ticks.
+fn change(
+    scene: &Scene,
+    follows: bool,
+    (from, to): (&str, &str),
+    more: &gamecraft_sim::Input,
+    every: usize,
+    say: bool,
+) -> Worst {
+    let mut run = FirstPerson::new(scene, follows);
+    for _ in 0..150 {
+        run.tick(&asks(from, more));
+    }
+    let mut worst = Worst::new(
+        run.see(&asks(from, more)).middle,
+        if more.head_yaw_deg == 0.0 && more.head_pitch_deg == 0.0 {
+            CLEAR_M
+        } else {
+            CLEAR_TURNED_M
+        },
+    );
+    for tick in 1..=80 {
+        let input = asks(to, more);
+        if tick % every != 0 {
+            run.tick(&input);
+            continue;
+        }
+        let seen = run.see(&input);
+        if say && tick % 4 == 0 {
+            println!(
+                "  {tick:3} upright {:.3} moved {:.3} nearest {:.3} {} middle {:.2} {} ankles {:.3} hands {:.3?}",
+                seen.upright,
+                seen.moved,
+                seen.nearest,
+                seen.part,
+                seen.middle,
+                seen.ahead,
+                seen.ankles,
+                seen.hands
+            );
+        }
+        worst.take(&seen);
+        if tick == 80 {
+            worst.settled = worst.settled.max(seen.middle);
+            assert!(
+                seen.moved == 0.0,
+                "{from} to {to}: once {to} is reached the body stands where its clip has it, \
+                 not {} m off",
+                seen.moved
+            );
+        }
+    }
+    worst
+}
+
+/// While the stance changes, whichever way and whatever else the player does, the eye stays
+/// out of the own body: at no tick is a triangle of it nearer than [`CLEAR_M`]
+/// ([`CLEAR_TURNED_M`] with the head turned), and unless the
+/// look goes down the middle of the picture is as free as in the stances themselves; the
+/// weapon stays in the hand. The body as it was, standing where its clip has it until the
+/// posture is half way, had the eye in its chest.
+#[test]
+fn the_eye_stays_out_of_the_own_body_through_every_change_of_stance() {
+    let scene = scene();
+    let mut wrong = Vec::new();
+    for (what, more) in doings() {
+        for stances in CHANGES {
+            let still = what == "still";
+            let every = if still { 1 } else { 2 };
+            let (from, to) = stances;
+            if still {
+                let was = change(&scene, false, stances, &more, every, false);
+                println!("{from} to {to}, as it was: {was:.3?}");
+                // The fault the test is for: it has to see it.
+                if to != "stand" || from == "prone" {
+                    assert!(
+                        was.inside > 10 && was.middle > 0.9,
+                        "{from} to {to}: {was:?}"
+                    );
+                }
+            }
+            let now = change(&scene, true, stances, &more, every, still);
+            println!("{what}, {from} to {to}: {now:.3?}");
+            if !now.is_clear(more.head_pitch_deg < 0.0) {
+                wrong.push(format!("{what}, {from} to {to}: {now:.3?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A change of stance broken off at any point, and one straight after another.
+#[test]
+fn a_change_of_stance_broken_off_keeps_the_eye_out_too() {
+    let scene = scene();
+    let still = gamecraft_sim::Input::default();
+    let mut wrong = Vec::new();
+    for (from, to) in CHANGES {
+        for after in [6, 12, 20, 34] {
+            for then in ["stand", "crouch", "prone"] {
+                let mut run = FirstPerson::new(&scene, true);
+                for _ in 0..150 {
+                    run.tick(&asks(from, &still));
+                }
+                for _ in 0..after {
+                    run.tick(&asks(to, &still));
+                }
+                let mut worst = Worst::new(0.02, CLEAR_M);
+                for _ in 0..20 {
+                    run.tick(&asks(then, &still));
+                    run.tick(&asks(then, &still));
+                    let seen = run.see(&asks(then, &still));
+                    worst.take(&seen);
+                }
+                if !worst.is_clear(false) {
+                    wrong.push(format!(
+                        "{from} to {to}, after {after} ticks {then}: {worst:.3?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// While the viewer's own body goes up or down with its eye, its feet stay on the ground: no
+/// ankle is a centimetre higher than the clip has it, at any tick of any change of stance,
+/// whatever else the player does. (From crouching to standing the legs of the crouch do not
+/// reach as far down as the body has risen: the feet came 17 cm off the ground.)
+#[test]
+fn no_foot_leaves_the_ground_through_a_change_of_stance() {
+    let scene = scene();
+    let mut wrong = Vec::new();
+    for (what, more) in doings() {
+        for (from, to) in CHANGES {
+            let mut run = FirstPerson::new(&scene, true);
+            for _ in 0..150 {
+                run.tick(&asks(from, &more));
+            }
+            let (mut worst, mut at) = (0.0f32, 0);
+            for tick in 1..=80 {
+                run.tick(&asks(to, &more));
+                if run.lifted > worst {
+                    (worst, at) = (run.lifted, tick);
+                }
+            }
+            println!("{what}, {from} to {to}: {worst:.3} m at tick {at}");
+            if worst > 0.01 {
+                wrong.push(format!("{what}, {from} to {to}: {worst:.3} m at tick {at}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -177,25 +177,47 @@ picture taken before the graph was data is a picture taken after, to the bit).
 - **Parameters** the host feeds from the motion (`gamecraft_render::locomotion::locomotion_params`):
   `speed_mps` (how fast the character moves over the ground), `move_dir_deg` (where it moves
   towards from its facing), `turn_rate_deg` (how fast its facing turns, over a few ticks),
-  `upright` (how upright the body is, a share of the standing height), `grounded`, and `run`
-  (the input asks to run). The renderer also reads `lean` of the motion for the posture, but
+  `upright` (how upright the body is, a share of the standing height), `grounded`, `run`
+  (the input asks to run) and, since 2026-12-23, `aiming` (the input holds `aiming`, whatever
+  is in the hands; the engine's own states do not use it). The renderer also reads `lean` of the motion for the posture, but
   the graph has no parameter for it: a pack adds `lean` to a graph of its own. **Not exposed
   today**: wounded or bleeding, which the simulation has (a character's `Health`) but the
   host's motion does not carry; a pack graph may declare them and a host feeds them with
   `LocomotionState::step_with`, as the tests do.
 - **States**: `idle`, `walk`, `run` (standing), `crouch_idle`, `crouch_walk`, `prone_idle`,
-  `crawl`, `turn_l`, `turn_r`, `jump`, `land`, each with the chain, the band and the rate rule
+  `crawl`, `turn_l`, `turn_r`, `jump`, `land` and, since 2026-12-23, `sprint`, each with the chain, the band and the rate rule
   of `animation.md`'s table. The idles end in the stance pose; a gait without a clip of its
   chain is never entered, so a crouched body without `crouch_walk` walks with the `walk` clip,
-  and one without that either stands in its band's idle. The turns, the jump and the landing
-  are `optional`.
+  and one without that either stands in its band's idle. The turns, the jump, the landing
+  and the sprint are `optional`.
 - **Transitions**: `jump` when off the ground (priority 20, interrupting anything, a landing
   included) and `land` on the edge back onto it (priority 20), both with a least time of 0; the
   turn in place that holds while the rate stays above 30 (priority 10) and is entered above 60;
   then by speed and band: `crawl` below the prone boundary (0.325), `crouch_walk` below the
-  crouch boundary (0.725), `run` when the input asks to, `walk`; and the idles, each for its
+  crouch boundary (0.725), `sprint` when the input asks to run and the speed is 4 m/s or more
+  (3.5 once in it), `run` when the input asks to, `walk`; and the idles, each for its
   band, with `idle` as the fall-through. The landing's own `min_time_s` is `"clip"`: it plays
   for as long as the clip lasts.
+
+### An aimed gait
+
+A pack whose model has a gait for a raised weapon copies the built-in graph (`graph.get`) and
+adds a state and the transitions to it, with a priority over the plain walk:
+
+```json
+{"id": "aim_walk", "clip": "aim_walk", "fallback": ["walk"], "last_resort": "none",
+ "rate": "speed_over_declared", "band": "stand"}
+```
+
+```json
+{"from": "*", "to": "aim_walk", "priority": 5, "when": [
+  {"param": "aiming", "op": "==", "value": true},
+  {"param": "speed_mps", "op": ">=", "value": 0.05},
+  {"param": "upright", "op": ">=", "value": 0.725}]}
+```
+
+The arms are the hold's as ever (`held-weapon.md`): the clip gives the legs, the hips and the
+trunk under them. The stride goes on where the walk was, as between any two gaits.
 
 ## A pack's graph
 

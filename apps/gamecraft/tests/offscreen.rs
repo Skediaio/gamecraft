@@ -30,6 +30,7 @@
 use gamecraft::control::{Control, LatestFrame, Window};
 use gamecraft::game::Game;
 use gamecraft::input::Key;
+use gamecraft::loading::LoadStep;
 use gamecraft::rig::ViewMode;
 use gamecraft::view::GameView;
 use gamecraft_automation::{Pictures, RenderRequest, Rendered};
@@ -241,6 +242,11 @@ fn a_walk_through_the_example_valley_in_both_views() {
         1,
         "a walk moves the character, it does not rebuild the scene"
     );
+    assert_eq!(
+        view.pipeline_families(),
+        1,
+        "the view's pipelines are made once, for the shaders its frames are drawn with"
+    );
     for line in game.take_notices() {
         println!("told: {line}");
     }
@@ -281,6 +287,238 @@ fn a_walk_through_the_example_valley_in_both_views() {
 /// the drawn frames would have: the same walk, played with every frame drawn and with all but
 /// the last run undrawn, ends on the same picture (to within a thousandth of the pixels) and
 /// the frames played the same locomotion, state for state.
+/// The stages of a frame are parts of it, one after the other: together they take no longer
+/// than the frame from its first stage to its last. The stage of what the frame asks of the
+/// game ran on while the scene was posed and its commands recorded, so those two were in it
+/// and counted twice: the shares of a frame's stages said more than the whole.
+#[test]
+fn the_stages_of_a_frame_take_no_longer_than_the_frame() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let mut game = Game::new(example_world());
+    view.provide_assets(game.take_assets());
+    game.key(Key::Forward, true);
+    for drawn in [true, true, false, true] {
+        let started = std::time::Instant::now();
+        let ticks = game.frame(DT);
+        view.ticked(ticks, started.elapsed().as_secs_f64() * 1e3);
+        if drawn {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            view.draw(&mut game, &surface, &mut encoder).unwrap();
+            let whole = started.elapsed().as_secs_f64() * 1e3;
+            queue.submit([encoder.finish()]);
+            view.frame_over(0.0, whole);
+        } else {
+            view.advance(&mut game).unwrap();
+            view.frame_over(0.0, started.elapsed().as_secs_f64() * 1e3);
+        }
+        let whole = started.elapsed().as_secs_f64() * 1e3;
+        let s = view.profile().last();
+        let stages = s.tick + s.world + s.sync + s.frame + s.pose + s.encode;
+        assert!(
+            stages <= whole,
+            "drawn {drawn}: the stages take {stages:.3} ms of a frame of {whole:.3} ms: {s:?}"
+        );
+        assert!(s.frame >= 0.0 && s.world >= 0.0, "{s:?}");
+        // What the sync built is a part of the sync: nothing in a frame that built nothing.
+        assert!(
+            s.build <= s.sync && s.plants <= s.sync,
+            "drawn {drawn}: {s:?}"
+        );
+    }
+}
+
+/// A frame in which nothing changed looks at no entity it has no reason to: the game's
+/// frame, the hand-over of assets and all the view asks of the game and hands its renderer
+/// walk over the entities of the world not once, with armed characters standing in a town
+/// and nobody at the keys. The places that walk are named (`entity_walk_places`).
+#[test]
+fn a_frame_in_which_nothing_changed_walks_no_entity() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let mut world = example_world();
+    for i in 0..300 {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Box {i}"),
+                position: [40.0 + f64::from(i % 20) * 3.0, 0.0, f64::from(i / 20) * 3.0],
+                components: vec![Component::Shape(gamecraft_world::Shape::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    for i in 0..6 {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Soldier {i}"),
+                position: [f64::from(i) * 2.0, 0.0, 12.0],
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Launcher(gamecraft_world::Launcher::default()),
+                    Component::Model(Model::of(BODY_ASSET)),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let mut game = Game::new(world);
+    game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
+    view.provide_assets(game.take_assets());
+    let frame = |game: &mut Game, view: &mut GameView| {
+        let ticks = game.frame(DT);
+        view.provide_assets(game.take_assets());
+        view.ticked(ticks, 0.0);
+        // The window's frame asks first whether a scene is due (`GameView::load_step`).
+        let step = view.load_step(game, None, (0, 0));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let problems = view.draw(game, &surface, &mut encoder).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        queue.submit([encoder.finish()]);
+        view.frame_over(0.0, 0.0);
+        step
+    };
+    // The world is loaded, then the first frames build the scene and settle the hand-over
+    // of assets.
+    let began = std::time::Instant::now();
+    while view.load_step(&game, None, (0, 0)) != LoadStep::Idle {
+        assert!(began.elapsed().as_secs() < 600, "loading does not end");
+    }
+    for _ in 0..4 {
+        frame(&mut game, &mut view);
+    }
+    let before = gamecraft_world::entity_walk_places();
+    const FRAMES: u64 = 60;
+    for _ in 0..FRAMES {
+        assert_eq!(frame(&mut game, &mut view), LoadStep::Idle);
+    }
+    let walked = gamecraft_world::entity_walk_places_since(&before);
+    assert!(
+        walked.is_empty(),
+        "{FRAMES} frames in which nothing changed walked the entities, by place: {walked:#?}"
+    );
+}
+
+/// A menu over its scene, with nothing running, finds the ground under its characters' feet
+/// through the index of the document's queries: a ray looks at what stands near the foot,
+/// not at every entity of the world, and the world is not walked for those that have feet.
+/// Until 2026-12-25 the window had an index only while a world played.
+#[test]
+fn a_menu_over_its_scene_casts_the_rays_of_the_feet_through_the_index() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    const BOXES: u32 = 300;
+    const SOLDIERS: u32 = 6;
+    let mut world = example_world();
+    for i in 0..BOXES {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Box {i}"),
+                position: [40.0 + f64::from(i % 20) * 3.0, 0.0, f64::from(i / 20) * 3.0],
+                components: vec![Component::Shape(gamecraft_world::Shape {
+                    solid: true,
+                    ..gamecraft_world::Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    for i in 0..SOLDIERS {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Soldier {i}"),
+                position: [f64::from(i) * 2.0, 0.0, 12.0],
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Model(Model::of(BODY_ASSET)),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let mut game = Game::open(world, &gamecraft::game::Start::default()).unwrap();
+    assert!(game.at_start_menu(), "the start menu is shown");
+    assert!(!game.session().is_playing(), "nothing runs under it");
+    game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
+    view.provide_assets(game.take_assets());
+    let frame = |game: &mut Game, view: &mut GameView| {
+        let ticks = game.frame(DT);
+        view.provide_assets(game.take_assets());
+        view.ticked(ticks, 0.0);
+        let _ = view.load_step(game, None, (0, 0));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        view.draw(game, &surface, &mut encoder).unwrap();
+        queue.submit([encoder.finish()]);
+        view.frame_over(0.0, 0.0);
+    };
+    let began = std::time::Instant::now();
+    while view.load_step(&game, None, (0, 0)) != LoadStep::Idle {
+        assert!(began.elapsed().as_secs() < 600, "loading does not end");
+    }
+    for _ in 0..4 {
+        frame(&mut game, &mut view);
+    }
+    const FRAMES: u64 = 30;
+    let walks = gamecraft_world::entity_walk_places();
+    let (rays, looked_at) = gamecraft::game::foot_rays();
+    for _ in 0..FRAMES {
+        frame(&mut game, &mut view);
+    }
+    let (rays, looked_at) = {
+        let (r, l) = gamecraft::game::foot_rays();
+        (r - rays, l - looked_at)
+    };
+    let walked = gamecraft_world::entity_walk_places_since(&walks);
+    println!(
+        "{FRAMES} frames of a menu over {BOXES} boxes and {SOLDIERS} soldiers: {rays} rays \
+         under feet looked at {looked_at} entities; walks by place: {walked:#?}"
+    );
+    assert!(
+        rays >= FRAMES * u64::from(SOLDIERS),
+        "the feet of the soldiers are asked for: {rays} rays"
+    );
+    // A ray looks at the characters (found everywhere) and at what stands in the cells
+    // under the foot: far fewer than the boxes.
+    assert!(
+        looked_at <= rays * u64::from(SOLDIERS + 16),
+        "{rays} rays looked at {looked_at} entities: more than those near a foot"
+    );
+    let feet: Vec<_> = walked
+        .iter()
+        .filter(|(place, _)| place.contains("apps/gamecraft/src/game.rs"))
+        .collect();
+    assert!(feet.is_empty(), "the game walked the world: {feet:#?}");
+}
+
 #[test]
 fn frames_run_without_drawing_leave_the_next_frame_as_drawn_ones_would() {
     let Some((_one_at_a_time, device, queue)) = gpu() else {
@@ -905,13 +1143,7 @@ struct Pictured {
     renderer: WorldRenderer,
     /// The `view_revision` the scene was last synced to.
     synced: Option<u64>,
-    /// The facing of every character at the picture before, and that picture's clock.
-    facings: BTreeMap<EntityId, (f64, f64)>,
 }
-
-/// Over how long a time between two pictures a character's facing is taken to have turned, as
-/// the command line's pictures take it.
-const TURN_WINDOW_S: f64 = 1.0;
 
 /// The side of the pictures the stand-in takes; a picture is 16 pixels at the least.
 const PICTURE_PX: u32 = 64;
@@ -924,7 +1156,6 @@ impl SharedPictures {
         SharedPictures(Rc::new(RefCell::new(Pictured {
             renderer,
             synced: None,
-            facings: BTreeMap::new(),
         })))
     }
 
@@ -955,28 +1186,11 @@ impl Pictures for SharedPictures {
         let aspect = f64::from(request.width) / f64::from(request.height);
         let camera = Camera::framing(world, heights, aspect);
         let mut p = self.0.borrow_mut();
-        let mut facings = BTreeMap::new();
         let motions: BTreeMap<EntityId, BodyMotion> = request
             .bodies
             .iter()
             .filter_map(|(id, state)| {
                 let e = world.entity(*id)?;
-                let turn_rate_deg = match p.facings.get(id) {
-                    Some(&(yaw, at)) => {
-                        let dt = request.time_s - at;
-                        if dt > 0.0
-                            && dt <= TURN_WINDOW_S
-                            && yaw.is_finite()
-                            && e.rotation_y_deg.is_finite()
-                        {
-                            ((e.rotation_y_deg - yaw + 180.0).rem_euclid(360.0) - 180.0) / dt
-                        } else {
-                            0.0
-                        }
-                    }
-                    None => 0.0,
-                };
-                facings.insert(*id, (e.rotation_y_deg, request.time_s));
                 Some((
                     *id,
                     BodyMotion {
@@ -986,7 +1200,8 @@ impl Pictures for SharedPictures {
                         head_pitch_deg: state.head_pitch_deg as f32,
                         reach_m: state.reach_m as f32,
                         velocity: state.velocity_mps,
-                        turn_rate_deg: turn_rate_deg as f32,
+                        // From the ticks handed over below.
+                        turn_rate_deg: 0.0,
                         grounded: state.grounded,
                         run: state.run,
                         aiming: state.aiming,
@@ -999,12 +1214,14 @@ impl Pictures for SharedPictures {
                             state.up_since_tick,
                         ),
                         carry: state.carry,
+                        place: state.place,
                     },
                 ))
             })
             .collect();
-        p.facings = facings;
         p.renderer.set_bodies(motions);
+        p.renderer
+            .set_gaits(Some((request.tick as f64 * DT, request.gaits.clone())));
         if p.synced != Some(view_revision) {
             p.renderer.sync(world, heights);
             p.synced = Some(view_revision);
@@ -1367,6 +1584,11 @@ fn a_streamer_nobody_placed_stands_at_the_first_frame_s_camera() {
         chunks, report.resident_bytes
     );
     assert!((1..=30).contains(&chunks), "{chunks} chunks");
+    assert_eq!(
+        view.pipeline_families(),
+        1,
+        "at the lowest quality too the pipelines are made once"
+    );
 
     // Frames of a walk keep the streamer where the camera goes.
     game.key(Key::Forward, true);
@@ -1507,4 +1729,314 @@ fn frames_that_take_what_the_reader_read_draw_as_frames_that_read_themselves() {
     assert_eq!(reads_threaded.1, 0, "no build read a model");
     assert_eq!(reads_threaded.0, reads_waited.1);
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Runs `game` for `count` frames and gives the last one drawn.
+fn last_of(
+    game: &mut Game,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    count: usize,
+    name: &str,
+) -> Vec<u8> {
+    last_of_with(game, device, queue, count, name, &[])
+}
+
+/// [`last_of`] with the files `assets` handed to the view first.
+fn last_of_with(
+    game: &mut Game,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    count: usize,
+    name: &str,
+    assets: &[(String, Vec<u8>)],
+) -> Vec<u8> {
+    let texture = target(device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    view.provide_assets(assets.to_vec());
+    for _ in 1..count {
+        game.frame(DT);
+        view.advance(game).unwrap();
+    }
+    game.frame(DT);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    view.draw(game, &surface, &mut encoder).unwrap();
+    queue.submit([encoder.finish()]);
+    let picture = read_back(device, queue, &texture);
+    save(name, &picture);
+    picture
+}
+
+/// What the window draws while a round strikes its player from 100 m: the land and the sky, and
+/// no ball of the hit before the eye.
+#[test]
+fn the_view_is_free_while_the_player_is_struck() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let mut session = gamecraft_engine::Session::new(World::new("fire", 9));
+    let mut run = |command: &str, params: Value| session.run(command, &params).unwrap();
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Player", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Shooter", "at": [0, -100], "components": [
+            {"type": "character"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "dispersion_mrad": 0}]}),
+    );
+    let start = gamecraft::game::Start {
+        menu: false,
+        view: Some(ViewMode::FirstPerson),
+        ..Default::default()
+    };
+    let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+    game.frame(DT);
+    let calm = last_of(&mut game, &device, &queue, 2, "window-struck-before.png");
+    let fire = json!({"entity": "Shooter", "face": [0, 0], "pitch_deg": -0.1, "fire": true});
+    game.session_mut().run("sim.input", &fire).unwrap();
+    let health = |game: &Game| {
+        let world = game.session().current_world();
+        world
+            .entities()
+            .find_map(|e| e.health())
+            .map_or(0.0, |h| h.current)
+    };
+    let mut frames = 0;
+    while health(&game) >= 1_000_000.0 && frames < 60 {
+        game.frame(DT);
+        frames += 1;
+    }
+    println!("struck after {frames} frames");
+    assert!(frames < 60, "the player is struck");
+    let struck = last_of(&mut game, &device, &queue, 4, "window-struck.png");
+    // The middle of the picture, without the crosshair: an orange ball differs from the land
+    // and the sky by far more than a red edge does.
+    let (w, h) = (WIDTH as usize, HEIGHT as usize);
+    let (mut other, mut all) = (0, 0);
+    for y in h / 4..3 * h / 4 {
+        for x in w / 4..3 * w / 4 {
+            let i = (y * w + x) * 4;
+            all += 1;
+            other += usize::from((0..3).any(|k| struck[i + k].abs_diff(calm[i + k]) > 60));
+        }
+    }
+    println!("{other} of {all} pixels of the middle differ from the calm picture");
+    assert!(other * 50 < all, "{other} of {all}");
+}
+
+/// How many pixels are the orange of the ball a hit used to be drawn as.
+fn ball(picture: &[u8]) -> usize {
+    picture
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| {
+            p[0] > 150
+                && p[1] > p[2]
+                && p[0].saturating_sub(p[1]) > 35
+                && p[0].saturating_sub(p[2]) > 70
+        })
+        .count()
+}
+
+/// A round that strikes a man 4 m ahead shows the engine's small dark burst at the hit, and no
+/// glowing ball. Writes `out/window-man-before.png` and `out/window-man-hit.png`.
+#[test]
+fn a_hit_on_a_man_is_a_dark_burst_and_no_ball() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let mut session = gamecraft_engine::Session::new(World::new("range", 9));
+    let mut run = |command: &str, params: Value| session.run(command, &params).unwrap();
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Player", "at": [0, 0], "components": [{"type": "character"}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Man", "at": [0, -4], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "model", "asset": BODY_ASSET},
+            {"type": "health", "max": 1000000, "current": 1000000}]}),
+    );
+    // From behind the player and to its right, past its shoulder.
+    run(
+        "entity.add",
+        json!({"name": "Shooter", "at": [30, 40], "components": [
+            {"type": "character"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "dispersion_mrad": 0}]}),
+    );
+    let start = gamecraft::game::Start {
+        menu: false,
+        view: Some(ViewMode::FirstPerson),
+        ..Default::default()
+    };
+    let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+    game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
+    let assets = game.take_assets();
+    game.frame(DT);
+    let before = last_of_with(
+        &mut game,
+        &device,
+        &queue,
+        3,
+        "window-man-before.png",
+        &assets,
+    );
+    let fire = json!({"entity": "Shooter", "face_entity": "Man", "pitch_deg": -0.35, "fire": true});
+    game.session_mut().run("sim.input", &fire).unwrap();
+    let struck = |game: &Game| {
+        let world = game.session().current_world();
+        world
+            .entities()
+            .find(|e| e.name == "Man")
+            .and_then(|e| e.health())
+            .is_some_and(|h| h.current < 1_000_000.0)
+    };
+    let mut waited = 0;
+    while !struck(&game) && waited < 60 {
+        game.frame(DT);
+        waited += 1;
+    }
+    assert!(waited < 60, "the man is struck");
+    let after = last_of_with(&mut game, &device, &queue, 8, "window-man-hit.png", &assets);
+    let (was, is, differ) = (ball(&before), ball(&after), changed(&before, &after));
+    println!("struck after {waited} frames: orange {was} then {is}; {differ} pixels differ");
+    assert!(is <= was + 20, "no ball: {is} orange pixels");
+    assert!(differ > 30, "the hit shows: {differ}");
+}
+
+/// The view of a driver whose seat names its eye and keeps its weapon quiet: from the seat, as
+/// `entity.get` says, with nothing in the hands. The same frame with and without the weapon in
+/// the document is the same picture. Writes `out/window-driver.png`.
+#[test]
+fn a_driver_sees_from_the_seat_with_empty_hands() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let weapon = std::fs::read(root.join("examples/models/example-weapon.glb")).unwrap();
+    let summary = gamecraft_project::inspect(&weapon, &|_: &str| None).unwrap();
+    let body = gamecraft_project::inspect(BODY, &|_: &str| None).unwrap();
+    let assets = vec![
+        (BODY_ASSET.to_string(), BODY.to_vec()),
+        ("weapon.glb".to_string(), weapon),
+    ];
+    // The weapon in a slot of its own, or mounted on the body beside a plain launcher.
+    let armed = [
+        vec![
+            json!({"type": "model", "asset": BODY_ASSET}),
+            json!({"type": "weapons", "slots": [
+                {"name": "rifle", "launcher": {}, "model": "weapon.glb"}]}),
+        ],
+        vec![
+            json!({"type": "model", "asset": BODY_ASSET,
+                   "attachments": [{"socket": "hand_r", "asset": "weapon.glb"}]}),
+            json!({"type": "launcher"}),
+        ],
+        vec![json!({"type": "model", "asset": BODY_ASSET})],
+    ];
+    let mut pictures = Vec::new();
+    for (index, components) in armed.into_iter().enumerate() {
+        let mut world = World::new("cab", 9);
+        world.set_model_sockets(BTreeMap::from([
+            ("weapon.glb".into(), summary.sockets.clone()),
+            (BODY_ASSET.into(), body.sockets.clone()),
+        ]));
+        world.set_model_holds(BTreeMap::from([(
+            "weapon.glb".into(),
+            summary.held.clone(),
+        )]));
+        let mut session = gamecraft_engine::Session::new(world);
+        let mut run = |command: &str, params: Value| {
+            session
+                .run(command, &params)
+                .unwrap_or_else(|e| panic!("{command} {params}: {e}"))
+        };
+        run(
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 128, "cell_m": 4}),
+        );
+        run(
+            "entity.add",
+            json!({"name": "Car", "at": [0, 0], "offset_m": 0.65, "components": [
+                {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0], "color": [0.35, 0.4, 0.25]},
+                {"type": "body"},
+                {"type": "vehicle", "engine_force_n": 4000, "drag": 40,
+                 "seats": [{"id": "driver", "role": "driver", "position": [-0.4, 0.1, 0.2],
+                            "exit": [-1.6, 0.0, 0.2], "eye": [-0.4, 1.3, 0.2],
+                            "weapons": false}],
+                 "wheels": [
+                    {"position": [-0.8, 0.0, -1.3], "steer": true},
+                    {"position": [0.8, 0.0, -1.3], "steer": true},
+                    {"position": [-0.8, 0.0, 1.3], "drive": true},
+                    {"position": [0.8, 0.0, 1.3], "drive": true}]}]}),
+        );
+        let mut all = vec![json!({"type": "character"})];
+        all.extend(components);
+        run(
+            "entity.add",
+            json!({"name": "Driver", "at": [-1.6, 0.2], "components": all}),
+        );
+        let start = gamecraft::game::Start {
+            menu: false,
+            view: Some(ViewMode::FirstPerson),
+            ..Default::default()
+        };
+        let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+        for _ in 0..30 {
+            game.frame(DT);
+        }
+        let enter = json!({"entity": "Driver", "vehicle": "Car"});
+        game.session_mut().run("vehicle.enter", &enter).unwrap();
+        // The title of the start is gone by then, and the weapon at rest.
+        let picture = last_of_with(
+            &mut game,
+            &device,
+            &queue,
+            40,
+            [
+                "window-driver.png",
+                "window-driver-mounted.png",
+                "window-driver-bare.png",
+            ][index],
+            &assets,
+        );
+        let driver = game
+            .session_mut()
+            .run("entity.get", &json!({"id": "Driver"}))
+            .unwrap();
+        let eye = &driver["seated"]["eye_m"];
+        let at = game.camera(16.0 / 9.0).position;
+        println!("eye_m {eye}, the camera {at:?}");
+        for (k, at) in at.iter().enumerate() {
+            assert!(
+                (at - eye[k].as_f64().unwrap()).abs() < 2e-3,
+                "{at:?}: {eye}"
+            );
+        }
+        pictures.push(picture);
+    }
+    for (name, picture) in ["a slot", "a mount"].into_iter().zip(&pictures) {
+        let differ = changed(picture, &pictures[2]);
+        println!("with the weapon in {name}: {differ} pixels differ from empty hands");
+        assert!(differ < 40, "{name}: {differ}");
+    }
 }

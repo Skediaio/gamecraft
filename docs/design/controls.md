@@ -101,6 +101,7 @@ and a menu's list leaves it out. A pack no longer unbinds the three to keep its 
 | `map_erase` | button | window (while the map is open, its last line or marker: `design/map.md`, *The tools*) | Interface | `Delete`, `PadDpadLeft` |
 | `check_magazine` | button | window (feels the magazine's weight: `hud.check`, the HUD's `weapon.checking` and `weapon.recent` for 3 seconds: `design/hud.md`) | Combat | none by default (a pack or the player binds it) |
 | `inventory` | button | window (opens and closes the inventory screen: `ui.open`, `ui.close`, `design/ui.md`) | Interface | none by default |
+| `menu_tab_prev`, `menu_tab_next` | button | window (in an open menu with tabs: the tab before, the next one; `ui.act tab`; in no conflict with the game's use of the key, and listed where a menu has tabs; 2026-12-23) | Interface | `KeyQ`, `PageUp`, `PadLeftTrigger`; `KeyE`, `PageDown`, `PadRightTrigger` |
 | `inventory_take` | button | window (on the inventory screen: the item under the pointer into the own pane) | Interface | none by default |
 | `inventory_take_all` | button | window (on the inventory screen: everything of the other pane) | Interface | none by default |
 | `inventory_drop` | button | window (on the inventory screen: the item under the pointer onto the ground) | Interface | none by default |
@@ -247,10 +248,26 @@ A binding is an input, the modifiers it wants, a trigger and, for an axis, a sca
 
 A button that turns on is *tapped* until the next tick, so a tap shorter than a tick (at 60
 ticks per second) still reaches one, for the actions a tap must do (`jump`, `interact`,
-`reload`, the stance and leaning); what is held follows the key at once (`run`, `fire`). A
-held axis is what is held: a tap of a walking key moves nothing. The last device used owns a
-group's held axes: a stick moved off centre takes the walking axes from the keys, a walking
-key pressed takes them back, and a stick at rest leaves them to the keys.
+`reload`, the stance and leaning); what is held follows the key at once (`run`, and `fire` but
+for a click shorter than a frame, below). A held axis is what is held: a tap of a walking key
+moves nothing. The last device used owns a group's held axes: a stick moved off centre takes the
+walking axes from the keys, a walking key pressed takes them back, and a stick at rest leaves
+them to the keys.
+
+**A press lasts as long as it lasted, not as many frames.** The time of a tap, a hold, a double
+tap, a long press and a double click is the events' own, from the window; the simulation still
+hears of the controls once a tick, as data. Three rules (2026-12-24, from a play test at 7 to 10
+frames a second, where short taps of the stance key lay the character down):
+
+- An event with a time of its own is placed at that time: a gamepad's natively, and a key's or
+  a mouse button's on a page (a page's gamepad is read once a frame and has none). A hold that began and ended within one slow frame still acts.
+- A desktop window gives its keys and mouse buttons no time, and hands over what came during a
+  frame once that frame is done. Such an event happened somewhere between that frame's start and
+  its end, and what is measured from it is **the shortest it can have been**: a tap is never taken
+  for a hold, and a hold turns on up to a frame later than the key was down for it.
+- A press and its release within one frame are both seen, in their order. `fire` follows the key,
+  and a click of it that no tick saw held still fires its shot on the next one; a click made on a
+  menu, the map or the inventory, or while the game is paused, does not.
 
 When two actions are bound to the same input with the same modifiers, **both act** when it is
 pressed: `input.conflicts` reports it, and nothing is overwritten. Two bindings of one action
@@ -378,8 +395,9 @@ world, never hashed and never in a journal. `input.actions` says the hold's time
 drives them over a window's control
 channel (`gamecraft --stdin` or `--control`), and the window's keys follow at once. In the
 browser the page keeps the map it is given: rebinding there through the menu is not tried
-yet. The window's menu changes the map only through `input.bind`, and refuses a key another
-action has (`design/ui.md`, *A conflict is refused*).
+yet. The window's menu changes the map only through `input.bind` and `input.unbind`. It names the
+other actions of a key it is given and asks whether both keep it, and its list marks every pair
+`input.conflicts` lists but those a mode makes with the engine's own keys (`design/ui.md`, *A key another action has is asked about*).
 
 ### A pack's own actions
 

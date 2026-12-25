@@ -61,7 +61,7 @@
 //!   environment's `exposure` in stops on top; a picture may carry an exposure of its own
 //!   ([`PictureRequest::exposure`]).
 //!
-//! - **Combat**: tracers (overlay streaks), impact puffs (small emissive spheres), downed
+//! - **Combat**: tracers (overlay streaks), downed
 //!   characters lying on their side and a first-person crosshair; the caller hands over plain
 //!   data ([`Effects`]), never the simulation.
 //! - **Poses** ([`pose`]): the maths of a skinned character's pose, pure on the CPU: a
@@ -94,7 +94,9 @@ mod debug_draw;
 pub mod decals;
 pub mod downpose;
 pub mod effects;
+pub mod eye_follow;
 pub mod foot_ik;
+pub mod gait;
 pub mod getup;
 pub mod glow;
 pub mod held;
@@ -123,11 +125,13 @@ pub mod panel;
 pub mod particles;
 pub mod parts;
 mod picture_log;
+mod pipeline_share;
 mod plants;
 pub mod playback;
 pub mod plays;
 pub mod pose;
 pub mod reload;
+pub mod reload_clip;
 mod renderer;
 pub mod reticle;
 pub mod rig;
@@ -159,7 +163,7 @@ use std::fmt;
 use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
 pub use camera::{Camera, CameraView, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
-pub use effects::{Effects, Impact, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge};
+pub use effects::{Effects, Launch, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge};
 pub use held::{
     AIM_EYE_FOLLOW, AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, bob_m, carried,
     eye_follow, fov_deg, root_frame, view_frame,
@@ -178,11 +182,12 @@ pub use map::{
     ZOOM_STEP, fit_sheet_zoom, fit_zoom, max_zoom, panned, quads as map_quads, resolve,
     sheet_scale, zoomed,
 };
-pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};
+pub use obstruct::{Ahead, Obstruct, Obstruction, lift, solid_cast, target};
 pub use parts::{
     DrawnPart, HANDOVER_MAX_M, HANDOVER_S, Handover, HeldPart, LOOSE_DRAWN_MAX, LoosePart, Thrown,
     handover,
 };
+pub use pipeline_share::{PipelineShareStats, adopt_device, pipeline_share_stats};
 pub use playback::{
     Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot,
     ShotsDrawn, fit, recoil_offset, recoil_share,
@@ -254,6 +259,48 @@ impl Quality {
             .into_iter()
             .find(|q| q.name() == name)
             .ok_or_else(|| format!("quality `{name}` is not known; use one of low, medium, high"))
+    }
+}
+
+impl Quality {
+    /// The share of the window's size the live frames of it are drawn at, before they are
+    /// stretched to the window.
+    pub fn render_scale(self) -> f64 {
+        f64::from(renderer::live_quality(self, None, None).render_scale)
+    }
+
+    /// Which level of shadows of its own it draws ([`LiveTuning::shadows`]): the medium one
+    /// has the low one's maps.
+    pub fn shadow_level(self) -> Quality {
+        match self {
+            Quality::Low | Quality::Medium => Quality::Low,
+            Quality::High => Quality::High,
+        }
+    }
+}
+
+/// What a player lays over the [`Quality`] of the live frames
+/// ([`WorldRenderer::set_live_tuning`]); the default changes nothing. Pictures are drawn
+/// without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiveTuning {
+    /// The share of the window's size the frames are drawn at, 0.5 to 1; `None`: the
+    /// quality's.
+    pub render_scale: Option<f64>,
+    /// The sun's shadow maps: two of 1024 pixels at low, three of 2048 at medium, four of 2048
+    /// with a soft filter at high; `None`: the quality's.
+    pub shadows: Option<Quality>,
+    /// How many times as far everything is drawn, and drawn in detail, 0.5 to 2.
+    pub draw_distance: f64,
+}
+
+impl Default for LiveTuning {
+    fn default() -> LiveTuning {
+        LiveTuning {
+            render_scale: None,
+            shadows: None,
+            draw_distance: 1.0,
+        }
     }
 }
 
@@ -348,6 +395,11 @@ pub struct PictureStats {
     /// the same distances and scale show it), in order of asset path, then of the first
     /// entity that shows it. Empty without models.
     pub models: Vec<ModelStats>,
+    /// How far the view's field keeps a model's detail, as a multiple of the distances of
+    /// [`ModelStats::until_m`], which are metres of the reference view of 60 degrees: a level
+    /// that ends at `until_m` ends in this picture at `until_m * detail_scale` metres from the
+    /// eye. 1 at 60 degrees, about 4.7 at 14 and 13 at 5.
+    pub detail_scale: f32,
     /// What the far levels of cells drew.
     pub hlod: HlodStats,
     /// The water surfaces that were in view and how each was reflected ([`WaterStats`]), the
@@ -503,6 +555,49 @@ pub struct FrameTimings {
     /// The same frame's commands recorded: the renderer's passes, the picture copied to the
     /// target, the sprites over it. The GPU's own time is not in it.
     pub encode_ms: f64,
+}
+
+/// Where the time of [`FrameTimings::pose_ms`] went in the last live frame, in milliseconds
+/// ([`WorldRenderer::last_pose_timings`]): for a measurement that says what posing a frame
+/// costs. Zeros before any. The parts are in the order the frame runs them in and add up to
+/// a little less than the pose's own time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PoseTimings {
+    /// The cells round the eye streamed in, a frame's budget of them.
+    pub stream_ms: f64,
+    /// The camera, the clock and the shadows' cascades.
+    pub aim_ms: f64,
+    /// What the frame before posed put back at rest.
+    pub restore_ms: f64,
+    /// The held item and the tracers.
+    pub held_ms: f64,
+    /// The characters' skins: their clips sampled and their palettes written.
+    pub skin_ms: f64,
+    /// The models' own clips and what is held, out or loose.
+    pub clips_ms: f64,
+    /// The wheels and the mounts of the vehicles.
+    pub wheels_ms: f64,
+    /// The far levels of the cells and the blocks placed for the view.
+    pub far_ms: f64,
+    /// The rest: the muzzle flashes, the reticle, the stars, the exposure.
+    pub other_ms: f64,
+}
+
+impl PoseTimings {
+    /// The parts as a JSON object, for a measurement.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "stream": self.stream_ms,
+            "aim": self.aim_ms,
+            "restore": self.restore_ms,
+            "held": self.held_ms,
+            "skin": self.skin_ms,
+            "clips": self.clips_ms,
+            "wheels": self.wheels_ms,
+            "far": self.far_ms,
+            "other": self.other_ms,
+        })
+    }
 }
 
 /// Where the time of the last whole build of the scene went, in milliseconds

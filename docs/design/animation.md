@@ -48,7 +48,7 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   else its pull on an empty magazine, with the tick, the time and the muzzle. It is never part
   of the state hash, and whether anybody asks changes nothing.
 - The window hands each shot to the renderer ([`WorldRenderer::shot`]): the clips play, a shot
-  kicks what fired it and lights a muzzle flash at the point the simulation names. A host that
+  kicks what fired it and lights a muzzle flash (*The flash*, below). A host that
   has no window to do so with every frame (`view.render`, the MCP server) gets the last
   second's shots from the session (`Session::shots`, `RenderRequest::shots`) and hands them
   over with every picture (`clips.md`, *A host without a window*, 2026-12-08). The window
@@ -65,7 +65,12 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   same angle to its pitch ([`WorldRenderer::recoil_deg`]). In the model's own frame the
   barrel points along -Z, as an entity faces.
 - **The flash**: a point light of 6 000 lm, warm, reaching 12 m, and a quad of 0.45 m that glows
-  and faces the camera, at the muzzle. Since 2026-12-22 the quad shows the flash's image
+  and faces the camera, at the muzzle. The weapon a character holds flashes at its muzzle as it
+  is drawn (its `muzzle` socket, on the posed body, with the kick), standing, crouched or prone,
+  near and far, and since 2026-12-24 also when somebody else looks: the simulation's own muzzle
+  is at the character's eye. A weapon without a known muzzle, and a launcher that is no
+  character, flash where the simulation says. The streak of a round leaves the drawn muzzle too
+  and comes onto its true path over 15 m (`effects::converge`). Since 2026-12-22 the quad shows the flash's image
   (`playback::flash_image`): a white-hot body that cools to orange at its rim, four long tongues
   of flame and four short ones, blended over what is behind it, its corners clear; before, a
   plain glowing square of 0.35 m (Salvo's request 113, seen at a vehicle's mount). It shows for
@@ -73,7 +78,13 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   256 are kept. The weapon held in the first person is the one exception for the quad: seen from
   a few tens of centimetres behind its muzzle, it spans what 0.45 m spans at 4 m (6 degrees), so
   it is a small flash at the muzzle and not a square in the eye; with no muzzle known, the light
-  alone (`held-weapon.md`, 2026-11-29).
+  alone (`held-weapon.md`, 2026-11-29). The flash of a mount fired by the character the view is
+  in is as small and shows at the mount's muzzle, never at that of the lowered weapon in its
+  hands (`WorldRenderer::mount_shot`, 2026-12-23); that weapon plays no clip and is not kicked
+  (2026-12-24), only the gunner's view springs. Each shot's quad is turned about the line to
+  the eye and is 0.85 to 1.1 of its width, both drawn from the shot's tick and who fired it
+  (`playback::Flash::of_shot`): the shots of a burst show other stars, one shot the same star in
+  every picture of it.
 - At most 256 clips play at once; a later shot of the same clip on the same entity replaces
   the play. A world that is closed leaves nothing playing.
 
@@ -192,6 +203,7 @@ keeps the clips and the blending; the format, the evaluator and the pack's side 
   |---|---|---|
   | `idle` | stands still | stand |
   | `walk`, `run` | walks, runs | stand (running is standing only) |
+  | `sprint` (optional, since 2026-12-23) | runs at 4 m/s or faster | stand |
   | `crouch_idle`, `crouch_walk` | is crouched, still or walking | crouch |
   | `prone_idle`, `crawl` | is prone, still or crawling | prone |
   | `turn_l`, `turn_r` (optional) | turns in place to its left, its right | stand |
@@ -227,9 +239,9 @@ keeps the clips and the blending; the format, the evaluator and the pack's side 
   | prone crawl | `crawl`, `prone_idle`, the stance pose |
 
   A clip of another band stands or crouches where the simulation has the body lower; the
-  sentence says so. The optional clips (`optional: true`: the turns, `jump`, `land`) have no
-  fallback and no sentence: without them a turning character plays its idle, and one in the
-  air what it played on the ground.
+  sentence says so. The optional clips (`optional: true`: the turns, `jump`, `land`,
+  `sprint`) have no fallback and no sentence: without them a turning character plays its idle,
+  one in the air what it played on the ground, and one that runs fast its `run`.
 - **Said once per asset** (`LocomotionClips::sentences`, for `asset.list`): a clip that is not
   well-formed (it is not played), a `speed_mps` that is not a positive number (ignored), the
   nodes a clip moves that carry no joint of the skin (their channels are left out; the root
@@ -249,14 +261,15 @@ what it comes to. Each step:
 
 1. **The state the motion asks for**, as the machine's transitions say on the parameters of
    the motion (`locomotion_params`: `speed_mps`, `move_dir_deg`, `turn_rate_deg`, `upright`,
-   `grounded`, `run`). In the air, `jump`, when the file has it. Landing, for
+   `grounded`, `run`, `aiming`). In the air, `jump`, when the file has it. Landing, for
    as long as the `land` clip lasts (`min_time_s: "clip"`), when the character is back on the
    ground after a step off it (the edge `grounded` was false). Otherwise in the **band** of the
    posture (`upright`: prone below 0.325, crouch below 0.725, standing above, the simulation's
    own bands): **idle** below 0.05 m/s (the simulation's `MOVING_SPEED_MPS`), **turning in
    place** when still and the facing turns faster than 60 degrees a second, going on until it
    turns slower than 30 (standing, with the clips: hysteresis, two transitions), **running**
-   when the simulation lets it run and its input asks to, else **moving**. A gait, a turn, a
+   when the simulation lets it run and its input asks to (**sprinting** from 4 m/s, down to 3.5
+   once it does, with the clip: below), else **moving**. A gait, a turn, a
    jump or a landing without a clip of its chain is never entered (`last_resort: "none"`); an
    idle without one plays the stance pose.
 2. **The crossfade.** A new state fades in over `FADE_S`, 0.2 s, over all that still played;
@@ -274,7 +287,12 @@ what it comes to. Each step:
 4. **The rate.** A moving state's clock runs at the simulation's speed over the clips'
    declared `speed_mps` (weighed by their shares), clamped to 0.5 and 2. A clip that does not
    say, an idle, a turn, a jump and a landing play at 1. Walking and running are two states,
-   so the crossfade between them is the speed axis of the blend.
+   so the crossfade between them is the speed axis of the blend. A clip far from the speed it
+   was captured at keeps its feet on the ground but not its stride: a jog of 2.8 m/s played for
+   5 m/s is 1.79 times as fast and as long as it was, short quick steps. Give such a file a
+   `sprint` with its own `speed_mps`: it plays from 4 m/s, at the speed over its own, and the
+   foot on the ground goes back as fast as the body goes on (tested on a clip whose foot is
+   planted). A pack that wants another threshold changes it in its own graph.
 5. **The posture.** The blended clips go through `Skeleton::in_posture`: the lean and the look
    as the stance pose takes them, a lying body's eyes at the simulation's `reach`, the model
    scaled to the character's height. Nothing is shifted up or down and no foot is planted: the
@@ -282,7 +300,7 @@ what it comes to. Each step:
    simulation has them is in the report, and said at load beyond 0.2 m.
 
 `Motion` carries what the graph needs: `speed_mps`, `move_dir_deg`, `turn_rate_deg`,
-`grounded` and `run`. The host fills them from the simulation; `Motion::direction_of` gives
+`grounded`, `run` and `aiming`. The host fills them from the simulation; `Motion::direction_of` gives
 the speed and the direction of a velocity for a facing, `Motion::turn_rate` the turn rate of
 two facings a step apart. The simulation turns a character in one tick, so a turn rate taken
 over one tick is a spike: the window should average it over a few ticks, or turns in place
@@ -498,6 +516,33 @@ the engine's mannequin on the low seat under that roof; and on the GPU the
 stills `seat-poses-evidence/low-seat-today.png`, `low-seat-fitted.png` and
 `standing-gunner.png`.
 
+### Hands on the vehicle, and a seat's own clip (2026-12-23)
+
+A seat says two more things of the picture (`physics.md`, *Seats*), read from
+`BodyMotion::place` (`Sim::seat_place`) and solved after the seated pose (`Skeleton::sits_as`):
+
+- **`clip`**: the occupant is posed by that clip of its own model, looped on the picture's
+  time, instead of the stance. The engine then folds nothing by itself: with a `cushion` the
+  whole body moves until its hips are there, and with a `feet` point too the legs are folded to
+  it, each ankle as high over the floor as the clip has it over the base. A model without the clip is said once and takes the engine's pose.
+- **`hands`**: each palm goes to its point, sitting, standing or posed by a clip. The arm is
+  solved by the two-bone solver from the shoulder, never stretched, the wrist 0.08 m short of
+  the point along the arm and the hand in line with it; the miss is in the report. A hand
+  without a point is where the pose has it. The point is given with every part at rest and the
+  simulation says where it is now: carried by the mount's ring or cradle as they stand, or by
+  the seat's `steering_wheel`, whose rim takes the hand at most 75 degrees round either way and
+  slides through it beyond. One with a hand on the vehicle holds no weapon: what it carries is
+  drawn where it is stowed.
+
+The `steering_wheel`'s `node` is drawn turned about its axis by `turn_deg` times the share of
+the full lock its vehicle's wheels are steered to, so the wheel and the hands go round together.
+
+**Checked.** `seated`: a body with its hips 0.25 m over the floor is under a roof of 1.153 m by
+its own skin, its soles on the floor; a clip's pose kept and only moved to the cushion; the
+palms on their points standing, sitting and fitted, at several turns, nothing but the arms
+moved. The sim's `seat_poses`: the points follow the muzzle, the ring and the wheel. Stills in
+`out/seat-poses-evidence/`: `low-cabin.png` and `ring-gunner.png`.
+
 ### In the water (2026-12-09)
 
 A body in deep water is drawn as a body in the water: a swimmer lies forward about the level it
@@ -712,6 +757,24 @@ the bit. The stills: `get-up-0-lying.png` to `get-up-7-stand.png`.
   2026-12-09. A sequence of poses, for a pack that has no clip, and a get-up that ends in a
   crouch are not built. A `down` clip is read by name only.
 
+### The gait follows the tick (2026-12-23)
+
+The pose of a body follows from the state and the tick, never from which pictures were asked
+for. A still was drawn with a gait advanced by the time since the still before it, and one
+that followed another character (a first-person picture) rebuilt the scene and began every gait
+again. Now the session notes what a gait needs of every tick (`gamecraft-engine`'s `gait.rs`:
+runs of ticks with the same speed, posture, turning, aim, water and load, at most 2048 a body,
+the oldest dropped), and a still replays that track from its first run (`gamecraft-render`'s
+`gait.rs`), so what eases, blends and steps is where the tick has it. `sim.undo` takes the
+track back with the tick. A window still advances its gait frame by frame, and keeps it over a
+rebuild of its scene. The notes cost time on every tick and memory for every body, so a session
+takes them only for a host whose pictures draw a world on request (`Session::keep_gaits`, which
+`Host::set_pictures` calls); a window and a server keep none. A track also has the body's last
+reloads (at most 4), so that a still blends one out that is over or was broken off
+(`held-weapon.md`, *A reload the body plays*). **Checked** by the CLI's
+`a_gait_is_where_its_tick_has_it_whatever_pictures_were_taken_before`. **Open**: the pose a
+body gets up from is still the one the last picture had it lying in.
+
 ## Playing a clip by name
 
 A character plays a clip of its model **by name** while the world is played: `anim.play`,
@@ -795,7 +858,8 @@ the journal, so a replay derives them again.
 
 - The first-person camera of a picture does not take the picture's spring kick of the player's
   own shot: the window raises its camera's pitch by it ([`WorldRenderer::recoil_deg`], not
-  under reduced motion), `view.render`'s first-person camera is level. The weapon's kick, the
+  under reduced motion), `view.render`'s first-person camera looks along the character's look
+  without it, and without the simulation's own kick and sway. The weapon's kick, the
   flash and the clips reach a picture since 2026-12-08 (*The shot*). (A character's clip by
   name is `anim.play`, above, and every host hands its plays over.)
 - A weapon's play is still one clip, once. Looping a part's clip, blending two of them, a

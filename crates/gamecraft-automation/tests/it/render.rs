@@ -938,6 +938,7 @@ fn a_picture_takes_the_shots_of_the_steps_for_a_host_without_a_window() {
                 rate_s: 0.1,
                 reload_s: 1.0,
             }),
+            mount: false,
         };
         assert_eq!(request.shots, vec![expected], "{request:?}");
     }
@@ -973,6 +974,7 @@ fn a_launcher_s_report_becomes_what_a_picture_plays() {
         point: [1.0, 2.0, 3.0],
         selector,
         round: None,
+        mount: false,
     };
     let of =
         |tick, fired, selector| ShotState::of(&report(tick, fired, selector), |_| Some(launcher));
@@ -985,6 +987,7 @@ fn a_launcher_s_report_becomes_what_a_picture_plays() {
             rate_s: 0.1,
             reload_s: 1.0,
         }),
+        mount: false,
     };
     assert_eq!(
         of(7, Fired::FIRE, None),
@@ -1146,6 +1149,116 @@ fn a_picture_is_handed_the_marks_on_a_body_where_the_body_is_now() {
             was.point,
             now.point
         );
+    }
+}
+
+/// A picture through the eyes of a character shows neither the holes in its own body nor the
+/// burst a hit on it raises: both would hang before the eye. Seen from elsewhere they are there.
+#[test]
+fn a_picture_through_the_eyes_of_one_who_is_struck_shows_no_hole_and_no_burst_of_it() {
+    use gamecraft_world::{Terrain, TerrainSource, World};
+    let mut world = World::new("Range", 12);
+    world.terrain = Some(Terrain {
+        size_m: 512.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let (mut h, seen) =
+        host_with_pictures(Host::new(world, gamecraft_automation::Access::default()));
+    for (name, z, more) in [
+        (
+            "Gun",
+            0,
+            json!({"type": "launcher", "muzzle_velocity_mps": 900, "dispersion_mrad": 0}),
+        ),
+        (
+            "Target",
+            -20,
+            json!({"type": "health", "max": 1000000, "current": 1000000}),
+        ),
+    ] {
+        ok(
+            &mut h,
+            "entity.add",
+            json!({"name": name, "position": [0, 0, z], "components": [{"type": "character"}, more]}),
+        );
+    }
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.fire", json!({"entity": "Gun"}));
+    ok(&mut h, "sim.step", json!({"ticks": 6}));
+    let shown = |h: &mut Host, view: &str| {
+        let follow = json!({"follow": {"entity": "Target", "view": view}});
+        ok(h, "view.render", follow);
+        let last = seen.borrow();
+        let request = &last.last().unwrap().request;
+        (request.marks.len(), request.effects.len())
+    };
+    assert_eq!(shown(&mut h, "third_person"), (1, 1));
+    assert_eq!(shown(&mut h, "first_person"), (0, 0));
+}
+
+/// A picture of one who sits where the seat keeps its own weapon quiet has no weapon in the
+/// hands, however it carries it; in a seat that lets it use its weapon, and out again, it has.
+#[test]
+fn a_picture_of_a_seat_without_weapons_has_empty_hands() {
+    let slots = json!({"type": "weapons", "slots": [{"name": "rifle", "launcher": {}}]});
+    for weapon in [slots, json!({"type": "launcher"})] {
+        let (mut h, seen) = host_with_pictures(host());
+        ok(
+            &mut h,
+            "entity.add",
+            json!({"name": "Car", "at": [0, 0], "offset_m": 0.65, "components": [
+                {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+                {"type": "body"},
+                {"type": "vehicle", "engine_force_n": 4000, "seats": [
+                    {"id": "quiet", "role": "driver", "position": [-0.4, 0.1, 0],
+                     "exit": [-1.6, 0, 0], "weapons": false},
+                    {"id": "free", "role": "passenger", "position": [0.4, 0.1, 0],
+                     "exit": [1.6, 0, 0]}],
+                 "wheels": [
+                    {"position": [-0.8, 0, -1.3]}, {"position": [0.8, 0, -1.3]},
+                    {"position": [-0.8, 0, 1.3], "drive": true},
+                    {"position": [0.8, 0, 1.3], "drive": true}]}]}),
+        );
+        let added = ok(
+            &mut h,
+            "entity.add",
+            json!({"name": "Man", "at": [-1.6, 0], "components": [{"type": "character"}, weapon]}),
+        );
+        let id = EntityId(added["id"].as_u64().unwrap());
+        ok(&mut h, "sim.start", json!({}));
+        for (seat, empty) in [("quiet", true), ("free", false)] {
+            let enter = json!({"entity": "Man", "vehicle": "Car", "seat": seat});
+            ok(&mut h, "vehicle.enter", enter);
+            ok(&mut h, "sim.step", json!({"ticks": 2}));
+            ok(&mut h, "view.render", json!({}));
+            let hands = seen
+                .borrow()
+                .last()
+                .unwrap()
+                .request
+                .hands
+                .get(&id)
+                .copied();
+            let is = hands.is_some_and(|hands| hands.active == usize::MAX);
+            assert_eq!(is, empty, "{seat}: {hands:?}");
+            ok(&mut h, "vehicle.exit", json!({"entity": "Man"}));
+            ok(&mut h, "sim.step", json!({"ticks": 2}));
+            ok(&mut h, "view.render", json!({}));
+            let hands = seen
+                .borrow()
+                .last()
+                .unwrap()
+                .request
+                .hands
+                .get(&id)
+                .copied();
+            assert!(
+                hands.is_none_or(|hands| hands.active == 0),
+                "out: {hands:?}"
+            );
+        }
     }
 }
 
@@ -1444,4 +1557,85 @@ fn a_picture_that_follows_a_vehicle_draws_the_hud_of_the_character_seated_in_it(
     assert_eq!(hud["for"], serde_json::Value::Null);
     assert_eq!(who, None);
     assert!(widgets.iter().all(|w| !w.drawn), "{widgets:?}");
+}
+
+/// A window's pictures: no world on request.
+struct TilesOnly;
+
+impl gamecraft_automation::Pictures for TilesOnly {
+    fn render(
+        &mut self,
+        _: &gamecraft_world::World,
+        _: Option<&gamecraft_world::HeightField>,
+        _: u64,
+        _: &gamecraft_automation::RenderRequest,
+    ) -> Result<gamecraft_automation::Rendered, String> {
+        Err("no world on request".into())
+    }
+
+    fn draws_worlds(&self) -> bool {
+        false
+    }
+}
+
+/// How the bodies moved is noted tick by tick for the stills of a host that takes them, and
+/// for no other: a server and a window step 500 bodies without paying for it.
+#[test]
+fn only_a_host_that_draws_worlds_has_the_gaits_noted() {
+    let noted = |mut h: Host| {
+        ok(&mut h, "sim.start", json!({}));
+        ok(&mut h, "sim.step", json!({"ticks": 12}));
+        let gaits = h.session().gaits();
+        assert!(!gaits.is_empty(), "the example world has a character");
+        gaits
+            .values()
+            .flat_map(|t| &t.runs)
+            .map(|r| u64::from(r.ticks))
+            .sum::<u64>()
+    };
+    assert!(noted(host_with_pictures(host()).0) >= 12, "stills");
+    assert_eq!(noted(host()), 0, "no pictures");
+    assert_eq!(
+        noted(host().with_pictures(Box::new(TilesOnly))),
+        0,
+        "a window"
+    );
+}
+
+/// The eye a first-person picture is handed looks as the player looks: the tilt of the aim and
+/// of the head together, at most straight up or down, whether the picture names the character
+/// or the world's own camera is the first person.
+#[test]
+fn a_first_person_picture_is_handed_the_pitch_of_the_look() {
+    let (mut h, seen) = host_with_pictures(host());
+    ok(&mut h, "sim.start", json!({}));
+    let eyes = json!({"follow": {"entity": "scout", "view": "first_person"}});
+    let own = json!({"camera": {"mode": "first_person"}});
+    for (aim, head, want) in [
+        (0, 0, 0.0),
+        (-40, 0, -40.0),
+        (-30, 45, 15.0),
+        (80, 60, 89.0),
+    ] {
+        ok(
+            &mut h,
+            "sim.input",
+            json!({"entity": "scout", "pitch_deg": aim, "head_pitch_deg": head}),
+        );
+        ok(&mut h, "sim.step", json!({"seconds": 2}));
+        for params in [&eyes, &own] {
+            ok(&mut h, "view.render", params.clone());
+            let camera = seen.borrow().last().unwrap().request.camera.clone();
+            let (CameraRequest::FirstPerson { eye, .. } | CameraRequest::Configured { eye, .. }) =
+                camera
+            else {
+                panic!("a first-person camera: {camera:?}")
+            };
+            let eye = eye.expect("an eye while it runs");
+            assert!(
+                (eye.pitch_deg - want).abs() < 1e-6,
+                "{aim}, {head}: {eye:?}"
+            );
+        }
+    }
 }

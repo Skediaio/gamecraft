@@ -1,0 +1,191 @@
+//! The start of a game in slices, while the window shows its loading screen
+//! (`docs/design/hud.md`, *Loading screens*): Play on the start menu, `--play` and a restart.
+//!
+//! `sim.start` runs every trigger that waits for the start, which in a game that places its
+//! units there takes seconds. A window begins it instead ([`Game::begin_start`]) and goes on
+//! for a slice at each frame ([`Game::go_on_starting`]); the view shows how far it is
+//! ([`Game::start_progress`]) and holds the ticks until the scene is built
+//! ([`Game::hold_ticks`]). What starts is what starts in one go
+//! (`gamecraft_engine::Session::start_some`). A game that is not a window starts in one go, and
+//! so does one that starts for a session of peers, whose command follows at once.
+
+use super::Game;
+use crate::loading::SLICE_MS;
+use gamecraft_automation::PressBegun;
+use gamecraft_project::menu::{MenuCommand, Target};
+use serde_json::{Map, Value};
+use web_time::Instant;
+
+/// How long a restart may take without a loading screen: a small game plays again at once.
+const RESTART_MS: f64 = 80.0;
+
+/// A start under way.
+pub(super) struct Beginning {
+    /// Whether the simulation was made, and only what waits for the start is left.
+    begun: bool,
+    /// Whether a frame has yet to show the loading screen before anything is done.
+    unseen: bool,
+    /// How long its slices took so far, milliseconds.
+    ms: f64,
+    /// The row of the start menu to run once the game plays.
+    then: Option<Then>,
+    /// What is told when it is over.
+    told: Option<&'static str>,
+    /// The commands a menu's `restart` brought for the new world.
+    commands: Vec<MenuCommand>,
+}
+
+/// A row of the start menu that waits for the start: its operation, and the press to say what
+/// came of it under.
+pub(super) struct Then {
+    act: Map<String, Value>,
+    press: Option<(Target, PressBegun)>,
+}
+
+impl Game {
+    /// Begins to start the simulation: in one go, or in slices when the window asked for them
+    /// ([`super::Start::slices`]). The row `act` of the start menu runs once it plays.
+    pub(super) fn begin_start(&mut self, act: Option<&Map<String, Value>>) {
+        if !self.slices {
+            self.start();
+            return;
+        }
+        self.beginning = Some(Beginning {
+            begun: false,
+            unseen: false,
+            ms: 0.0,
+            then: act.map(|act| Then {
+                act: act.clone(),
+                press: None,
+            }),
+            told: None,
+            commands: Vec::new(),
+        });
+    }
+
+    /// [`Game::begin_start`] before the window has shown anything (`--play`): the loading
+    /// screen comes first.
+    pub(super) fn begin_start_unseen(&mut self) {
+        self.begin_start(None);
+        if let Some(beginning) = &mut self.beginning {
+            beginning.unseen = true;
+        }
+    }
+
+    /// Starts again after a stop: at once when it takes less than [`RESTART_MS`].
+    /// The commands of `then` run once it plays, before a frame shows the new world.
+    pub(super) fn begin_restart(&mut self, then: &[MenuCommand]) {
+        self.begin_start(None);
+        match &mut self.beginning {
+            Some(beginning) => {
+                beginning.told = Some("Restarted");
+                beginning.commands = then.to_vec();
+                self.go_on_starting(RESTART_MS);
+            }
+            None => {
+                self.told.push("Restarted".to_string());
+                self.for_the_new_world(then);
+            }
+        }
+    }
+
+    /// The press the row that waits for the start came of; given back when none waits.
+    pub(super) fn press_waits(&mut self, target: &Target, begun: PressBegun) -> Option<PressBegun> {
+        match self.beginning.as_mut().and_then(|b| b.then.as_mut()) {
+            Some(then) if then.press.is_none() => {
+                then.press = Some((target.clone(), begun));
+                None
+            }
+            _ => Some(begun),
+        }
+    }
+
+    /// Whether a start is under way: keys, the pointer and the pads are nobody's meanwhile.
+    pub(super) fn beginning(&self) -> bool {
+        self.beginning.is_some()
+    }
+
+    /// How many of the commands that wait for the start are over, of how many; `None` while no
+    /// start is under way.
+    pub fn start_progress(&self) -> Option<(u64, u64)> {
+        self.beginning()
+            .then(|| self.session().start_progress().unwrap_or((0, 0)))
+    }
+
+    /// Whether the window still builds the scene of a game that has just started: no tick runs
+    /// before the player sees it.
+    pub fn hold_ticks(&mut self, on: bool) {
+        self.held = on;
+    }
+
+    /// One frame of a start under way: [`SLICE_MS`] of it.
+    pub(super) fn starting_frame(&mut self) {
+        match &mut self.beginning {
+            Some(beginning) if beginning.unseen => beginning.unseen = false,
+            Some(_) => self.go_on_starting(SLICE_MS),
+            None => {}
+        }
+    }
+
+    /// Runs what is left of a start under way.
+    pub(super) fn end_starting(&mut self) {
+        if self.beginning() {
+            self.go_on_starting(f64::INFINITY);
+        }
+    }
+
+    /// Goes on with the start for `budget_ms`: the simulation is made, then the commands that
+    /// wait for the start run one by one (one at least), then the row that was pressed.
+    fn go_on_starting(&mut self, budget_ms: f64) {
+        let Some(mut beginning) = self.beginning.take() else {
+            return;
+        };
+        let clock = Instant::now();
+        let ms = || clock.elapsed().as_secs_f64() * 1000.0;
+        let session = self.session_mut();
+        let mut failed = None;
+        if !beginning.begun {
+            beginning.begun = true;
+            if let Err(e) = session.start_begin() {
+                failed = Some(e.to_string());
+            }
+        }
+        if session.start_progress().is_some() {
+            match session.start_some(&mut || ms() < budget_ms) {
+                None => {
+                    beginning.ms += ms();
+                    self.beginning = Some(beginning);
+                    return;
+                }
+                Some(Err(e)) => failed = Some(e.to_string()),
+                Some(Ok(_)) => {}
+            }
+        }
+        self.start.sim_start_ms = beginning.ms + ms();
+        let then = beginning.then;
+        if !self.session().is_playing() {
+            // It cannot start (or a control line stopped it): the menu says why.
+            if let Some(why) = failed {
+                self.error(why.clone());
+                match then.and_then(|then| then.press) {
+                    Some((target, begun)) => {
+                        self.host.menu_press_end(&target, begun, &Err(why));
+                    }
+                    None => self.session_mut().menu_refusal(Some(why)),
+                }
+            }
+            return;
+        }
+        self.started();
+        if let Some(told) = beginning.told {
+            self.told.push(told.to_string());
+        }
+        self.for_the_new_world(&beginning.commands);
+        if let Some(Then { act, press }) = then {
+            let answer = self.menu_act_started(&act);
+            if let Some((target, begun)) = press {
+                self.host.menu_press_end(&target, begun, &answer);
+            }
+        }
+    }
+}

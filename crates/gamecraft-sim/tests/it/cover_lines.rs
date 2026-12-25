@@ -748,8 +748,8 @@ fn a_guard_lies_down_behind_a_fallen_trunk_and_fires_from_its_peek() {
                 .iter()
                 .any(|s| s.entity == guard && s.fired.fires())
         {
-            let upright = sim.posture(guard).unwrap().upright;
-            first_shot = Some((sim.tick(), upright));
+            let phase = sim.ai(guard).unwrap().cover.map(|c| c.phase);
+            first_shot = Some((sim.tick(), sim.sees(guard, blue), phase));
         }
         sim.take_fired();
         let ai = sim.ai(guard).unwrap();
@@ -788,13 +788,13 @@ fn a_guard_lies_down_behind_a_fallen_trunk_and_fires_from_its_peek() {
             CoverPhase::Move { .. } => {}
         }
     }
-    // Its first shot came behind the log, its eyes over the wood: it fires as it goes down
-    // there (it fights from where it stands while it still sees the enemy), and again
-    // standing at its peek.
-    let (shot_at, upright) = first_shot.expect("it fires from behind the log within 20 s");
+    // Its first shot came from its peek, its eyes over the wood: it fires as it rises there,
+    // from the moment it sees the enemy, and not while it goes down or lies hidden
+    // (2026-12-23; before, the first one left as it went down).
+    let (shot_at, sees, phase) = first_shot.expect("it fires from behind the log within 20 s");
     assert!(
-        upright >= 0.3,
-        "it fired with its eyes over the wood: {upright} at tick {shot_at}"
+        sees && matches!(phase, Some(CoverPhase::Peek { .. })),
+        "it fired at what it saw from its peek: {phase:?} at tick {shot_at}"
     );
     assert!(hits >= 1, "a round of the guard reached the blue soldier");
     // The same fight, the same hash.

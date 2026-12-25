@@ -991,13 +991,19 @@ fn lamplighter_drift_is_lost_when_the_night_falls() {
 /// The state hash after the Ridgeback Run playthrough (the course driven dry: eight gates, the
 /// jump, no penalty, the race won) and 97 s in all. A change means the simulation, the vehicle
 /// model, the rules or the course of the example changed.
-const RIDGEBACK_WON_HASH: &str = "84d277212fe98a06";
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
+const RIDGEBACK_WON_HASH: &str = "9bd83b97df30055c";
 /// After the playthrough in the rain (`wet` set, the rain at its fullest: 0.7 of the grip),
 /// driven again on 2026-12-21: in the morning with the driver slowing for the hollow's mud and
 /// for the jump since run-water softened soaked soft ground, and in the afternoon with it
 /// slowing for the jump only (the lap is won without slowing for the hollow: 122.7 s against
 /// 125.8 s), and 125 s in all.
-const RIDGEBACK_WET_HASH: &str = "4e47dfb8b0235f89";
+/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
+/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
+/// speed is as before, to the bit.
+const RIDGEBACK_WET_HASH: &str = "80fb45018ab0deb3";
 /// After the script that starts the race and drives nothing, and 242 s in all: the clock
 /// ran out.
 const RIDGEBACK_SLOW_HASH: &str = "7f56c2c1511c34b5";

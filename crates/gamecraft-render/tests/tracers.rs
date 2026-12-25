@@ -121,6 +121,7 @@ fn round(flown_m: f64, tracer: Option<gamecraft_world::Tracer>) -> Projectile {
     Projectile {
         id: 1,
         shooter: gamecraft_world::EntityId(1),
+        number: 0,
         position: [
             MUZZLE[0],
             MUZZLE[1] - 0.5 * 9.81 * age_s * age_s,

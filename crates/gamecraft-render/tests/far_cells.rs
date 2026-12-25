@@ -165,9 +165,8 @@ fn a_far_cell_is_one_item_however_many_colours_it_shows() {
         p.stats.hlod
     );
     assert_eq!(p.stats.forward_triangles, base + 1024 * 12, "{:?}", p.stats);
-    // Three items for the boxes' own colours while they are near, one item per far cell, and
-    // the puff's own, which the count leaves out.
-    // ... and the four blocks of the horizon level (four by four cells).
+    // Three items for the boxes' own colours while they are near, one item per far cell,
+    // and the four blocks of the horizon level (four by four cells).
     assert_eq!(r.item_count(), 3 + 64 + 4, "one item per far cell");
 }
 

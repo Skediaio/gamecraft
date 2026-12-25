@@ -8,6 +8,818 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: The workflows name their Rust version
+
+Rust 1.101 came out while a pull request was being tested on 1.100: its clippy reads a lint
+more strictly, and the pull request failed on code that nobody had changed since it passed.
+
+- **Every workflow asks for one version by number** (`toolchain:` in `ci.yml` and
+  `release.yml`), the one the work was tested with, so a release is built by the compiler its
+  tests ran on. This closes the open decision *Toolchain pin*.
+- **Going up is a change of its own**: the number in both files, the new lints and the whole
+  gate, state hashes included.
+- **Rejected: a `rust-toolchain.toml`.** It would bind everyone who builds the engine to one
+  version; a recent stable Rust stays enough for them (`development.md`).
+
+### 2026-12-25: A hit on a body raises a small dark puff of the engine's, and the window's ball is gone
+
+The emissive ball was a stand-in kept for "what raises no burst": bodies, zones and contacts.
+A play test found it at every hit, 30 cm of flat orange, before the player's own eyes when he
+was the one hit, and nothing in a pack could change it.
+
+- **One rule for every hit, in the engine**: a burst by the material, and for a character
+  without one the `dust` preset made small and dark. Data changes it (the character's
+  `material`, a pack's `dust`), `"none"` turns it off. No new preset and no new field.
+- **Nothing of a hit on the viewer is drawn in his own view**, burst or hole: his body is not
+  drawn there, so what lies on its skin would hang before the eye.
+- **Rejected: keeping the ball for bodies in another colour.** Only the window draws it, so a
+  picture would show another hit than the window does, and no pack could change it.
+
+### 2026-12-25: The seat's eye is the player's without a camera block, and a seat without weapons empties the hands
+
+The seat's `eye` was read only beside a `camera` block, so a driver looked from a standing
+body's eyes over the roof. The rule is now the simulation's own (`Seat::seated_eye`: the `eye`,
+else over the `cushion`), with the player's own field of view. A seat's `fixed` block is in the
+vehicle's frame, as the format said and the window did not. `weapons: false` drew the weapon
+lowered, which from a seated eye is a rifle upright in the picture: the hands are empty
+instead, as they are for hands on the vehicle; the simulation keeps the weapon as it was.
+
+### 2026-12-23: The pipelines of a device are shared by every renderer made on it
+
+After the entry above a renderer compiles its pipelines once, but every renderer still compiles
+them: 17 renderers in the window's picture tests, one per test in most of `gamecraft-render`'s,
+and two in a window that takes a picture (its view and its picture renderer). VisionCraft now
+keeps the shader modules and the pipeline sets of a device in a handle that a host passes to
+every renderer (its decision of the same date), and a renderer compiles only what none before
+it did.
+
+- **GameCraft is that host in one place.** `gamecraft-render` keeps a handle per device,
+  found by the device (`pipeline_share.rs`), and `WorldRenderer::start`, the one place that
+  makes a VisionCraft renderer, asks for it. No constructor takes a handle: there are over a
+  hundred places that make a `WorldRenderer` (the tests' files, the window's view and its
+  picture renderer, the command line's host), and a parameter is what one of them forgets.
+  Natively the handles are the process's, under a lock, since every test of a file makes its
+  renderer on a thread of its own; in the browser a device cannot leave its thread and they
+  are the thread's.
+- **Only a device that was told at its making shares** (`adopt_device`: `headless_gpu` does
+  it, and the window for its own). wgpu compares two devices by a number that is unique only
+  within one wgpu instance, and every `headless_gpu` has an instance of its own: two devices
+  of one process look the same device, and pipelines of the one handed to a renderer on the
+  other are a panic inside wgpu (`map_tiles.rs` and `map_vector.rs`, a device per test, found
+  it). Told of every device at its making, the crate sees a device that looks like one it
+  knows, and from then on neither shares: their renderers compile for themselves as before
+  (`tests/pipeline_share_devices.rs`, which panicked before). A device it was never told of
+  shares nothing, unless it looks like one it knows: a host that makes devices of its own on
+  several wgpu instances in one process tells the crate of each. The devices told of are kept
+  for the comparison, eight at the most; a process with more shares nothing from then on.
+- **Counted.** `WorldRenderer::pipeline_builds` is what a renderer compiled: 1 for the first
+  on a device, 0 for one that found its set. `pipeline_families` is how many sets it holds
+  (the test of the entry above asks that it is 1), and `pipeline_share_stats(device)` what the
+  device's renderers compiled and found together. `far_cache.rs` has the test: a second live
+  renderer and a second picture renderer compile nothing, the device's count stands still, and
+  the pictures are the same bytes.
+- **What is kept.** VisionCraft keeps a set while a renderer holds it and, of the sets nobody
+  holds, up to every key of one output format; a window that changes quality for hours holds
+  at the most those. On the software adapter a set is about 0.45 GB, and renderers that live
+  together now hold one copy between them.
+- **Measured** on the software adapter, the build server under a load of 50 to 120 on 32
+  cores, before (the commit of the entry above with the VisionCraft it pins) and after (this
+  one with the new VisionCraft, which also holds its change of 8 December: a still's set is
+  kept for the next still). The window's `offscreen.rs`, 17 renderers and 318 frames: 940 s
+  before and 371 s after, 1254 s of processor time and 557 s; the making of its renderers 722 s
+  and 128 s together; its peak of memory 14.5 GB and 3.7 GB. `gamecraft-render`'s `mounts.rs`,
+  2 renderers and 8 pictures: 583 s and 111 s, the pictures 512 s and 72 s together (the first
+  one 68 s, the others under a second). `far_cache.rs`: 1423 s with six tests, 191 s with
+  seven. The command line's `gpu.rs` (36 renderers in 36 processes) and `spoilbank_pictures`
+  (one renderer) gain nothing: a process has one renderer there, and a handle does not outlive
+  its process. Their times went with the server's load: `gpu.rs` 474 s before and 986 s, 749 s
+  and 694 s in three runs after, 4018 s of processor time before and 4655 s and 3762 s after.
+- **The pictures are the same.** 72 pictures of those four files hashed before and after: 71
+  the same bytes, and one, `menu-wrap-saved.png`, a menu that shows when a game was saved: two
+  runs of one build give two pictures of it.
+- **Open.** A process that makes one renderer pays for it as before: the command line's
+  tests start a server per test. What would help there is a pipeline cache that survives the
+  process, which is VisionCraft's to offer.
+
+Why: rule 18 (counted: sets compiled per renderer and per device), rule 11 (the count is a
+test), rule 13 (the handle is VisionCraft's; GameCraft passes it and nothing else).
+
+### 2026-12-24: To see an enemy a man asks whether the line is blocked, not what it meets first
+
+With sixty men in a town a tick in which nobody searched for cover cost over 100 ms, 97 % of it
+the question of each man whom he sees. Not the number of lines was wrong (range, light, side and
+the cone of view already come before any line) but the price of one: each looked at every entity
+in the cells it crossed, about 160 in a town, and worked out the nearest hit on all of them.
+
+- **Every member of the spatial index keeps its box**, and a ray looks only at those whose box it
+  passes through. Doors, items, rigid bodies and characters move without the index being told, so
+  they keep none and are always looked at. This serves every ray through the index.
+- **A line of sight stops at the first thing in its way**, near or far, and looks at the ground
+  last. What stopped the same line the last time is tested first: the wall that hid a man a tick
+  ago mostly still does. That memory only says where to begin, so it is no state: in no hash, and
+  a copy of a simulation starts without it.
+- **Light, range and cone of view once a look**, not once a pair of men.
+- **The terrain is asked by blocks first.** A height field keeps, for every 16 by 16 cells, a
+  height no sample is above; a ray that stays over all the blocks below it is done, any other
+  walks the cells as before. A written sample raises its blocks and never lowers them, so digging
+  costs nothing and only makes the short cut rarer. Every ray at the ground gains by it.
+- **No budget of lines and no turns.** The goal, 60 men under 16 ms, was met without in the ticks
+  in which nobody searches, and a budget would change when a man notices what. Nor one line for two men who look at each other: the line
+  back is not the same to the bit, and one's chest is not the other's eyes.
+
+Every answer is the one it was: no state hash moves. The ticks in which nobody searches, median
+in ms, before and after:
+
+| Scene | 20 men | 60 men | 120 men |
+|---|---|---|---|
+| town | 10.6 to 0.7 | 107 to 4.3 | 545 to 15.9 |
+| town, men with a solid shape | 13.8 to 1.0 | 154 to 5.7 | 1090 to 23.3 |
+| open field | 1.2 to 0.6 | 8.8 to 5.6 | 37 to 13.0 |
+
+(The old figures are one run of 5 s on a server with little else to do, the new ones the shortest
+of seven runs of each tick of 10 s on a busy one.) In the town a line looks at one entity instead of 160.
+Two fights of 24 men over 192 seeds each end as they did, man for man.
+
+What is left still grows with the square of the men. Of the ticks in which men do search, 16 of
+206 take longer than 16 ms with sixty men in the town, and half of them when every man has a
+shape of his own: the search looks for the nearest hit and tests every character on each of its
+lines. Hilly ground, where the short cut helps less, and forests, where a clear line also asks
+the leaves, are not in the measurement.
+
+Why: work that is not needed goes before work is put off (rules 3 and 18).
+
+### 2026-12-24: The search for cover asks the index, and the searches of a tick share a fixed number of lines
+
+A game built on the engine saw frames of 44 to 75 ms in a fight, with the search for cover on
+the stack (`design/ai.md`, *Cover*). Measured in a town of 13 300 solids, release build: one
+search took 50 ms, of which 40 were a walk over every solid of the world for each of the 75
+places it weighed, to ask whether a man can stand there. The counters named rays and places
+and did not show it. Decisions:
+
+- **The walk goes, not only its peak.** The same questions are asked of the spatial index: 10 ms,
+  the same answers to the bit, so no state hash moves for it. Spreading the old search would have
+  spread a cost that grows with the size of the world. `CoverWork::solids` counts what is
+  looked at, so that it cannot come back unseen.
+- **A budget of lines for the whole world, and a search is done whole.** Chosen over stopping a
+  search half way and going on with it next tick: the world it had weighed would have moved
+  under it, and its half-made list would be state to hash, copy and send. What is kept is one
+  number, the tick since which a man waits. The price is that a tick can go over its lines by
+  one decision.
+- **The longest waiting first, then the lowest id.** By id alone, as the planner of ways does,
+  the high ids of a hundred men would never have their turn.
+- **1200 lines a tick.** A search casts about 180. Fights of 24 men who come under fire at
+  once, 192 seeds for each number, mean and standard error of the men who fell:
+
+  | Lines a tick | against 9 shooters | against 16 | shooters down of the 16 | most lines in a tick |
+  |---|---|---|---|---|
+  | no budget | 3.70 ± 0.08 | 16.67 ± 0.15 | 6.45 ± 0.17 | 2609 |
+  | 1200 | 3.64 ± 0.08 | 16.73 ± 0.14 | 6.76 ± 0.17 | 1538 |
+  | 600 | 3.65 ± 0.14 | 17.33 ± 0.17 | 5.67 ± 0.15 | 965 |
+
+  1200 is within the noise of no budget; 600 is worse by 2.9 standard errors, and 300 was worse
+  still over other seeds. These seeds were chosen after the candidates and before the results.
+- **The line to the chest only where the eyes are hidden**, since a place whose eyes are seen is
+  refused anyway: 15 % fewer lines, the same answers.
+- **Who waits in the open fires back or goes down on a knee.** He does what a man without cover
+  can do; walking on to his enemy, as the state machine would have him, is worse than waiting.
+
+What moved: in `ai-relief-bound` four soldiers search in one tick and one of them waits, so the
+hashes of ticks 60 and 90 are others; from tick 120 on they are the old ones. A fight in which a
+tick's searches stay within the lines hashes as it did.
+
+Not solved by this: with many men the ordinary tick, in which nobody searches, costs more than
+the searches. Every man casts lines to every enemy in every tick to see him
+(`design/ai.md`, *Perception*), so it grows with the square of the men. (Its price fell the same
+day: the entry above.)
+
+Why: work is counted, not timed (rules 3 and 18), and what costs must be seen (rule 4).
+
+### 2026-12-24: A frame in which nothing changed asks the world for nothing
+
+Measured first, on the window's frame over a town of 13,900 entities and over the same town
+with 60 armed soldiers in it, half of them walking (`apps/gamecraft/tests/frameasks_bench.rs`,
+an ignored measurement; a software driver on a shared machine, so the counts prove and the
+times illustrate). The catalogs a frame reads were 0.06 % of it and are left alone. What was
+large on the CPU side of an idle frame was not the picture:
+
+- **The stages of a frame are parts of it** (`GameView::told`, `Stages`). The stages added up
+  to 130 to 138 % of the frame they were stages of: `frame` was timed across the pose and
+  the encoding and so held both, and `build` and `plants` kept the time of the last build in
+  every later frame whose sync built nothing. `frame` is now what is left of the view's work
+  beside `pose` and `encode`, a sync without a build says 0 for both, and what the scene
+  costs beside the sync goes to `world`. A test holds the sum under the whole and `build`
+  and `plants` under `sync`.
+- **A walk is told by the place that asked for it** (`gamecraft_world::entity_walk_places`,
+  `entity_walk_places_since`): the counter of walks over the entities names the file and line
+  of each caller, so a test that forbids walks says whose walk it found.
+- **The separable parts of launchers are asked of the armed** (`Sim::out_nodes`): the
+  simulation keeps, with its other gathered lists and by the same rule at a take-over, the
+  entities that have a model and a launcher, weapons or a character, and the nodes that are
+  out of a model are asked of those. It walked every entity at every frame: 4.8 ms of a
+  frame of the town and 9.9 ms with the soldiers, now 0.07 ms.
+- **The ground under the feet is asked of the characters the simulation names**
+  (`Game::feet_ground`), not of a walk for them.
+- **The sync without a change** costs 0.5 to 0.8 ms on this base and walks nothing: it
+  compares the vehicles, the light spots, the environment's and the scene's keys and the
+  water, and moves the characters and the cables. Nothing to take out.
+- **The armed are a fresh walk's** (`Sim::armed`, `Sim::out_nodes_by_a_walk`): the kept
+  list and the walk it replaced can both be asked, and tests hold them equal after a model
+  given and taken, a weapon added, fired, switched, dropped, an item moved, entities
+  removed, a save loaded, a new start, an undo, a seat taken and left, and on every peer of
+  a session with rollbacks and a late joiner. The list follows the entity's own components
+  and nothing a tick writes, which is why the take-over is the one place that keeps it.
+- **The audio zones are built again when a zone changed** (`Zones::stand`): the window
+  looked again every thirtieth frame and built them by a walk each time. It now asks which
+  entities changed since they were built (`World::changes_since`) and builds only when
+  one of them is a zone or was one, or the environment outside them changed.
+- **The built-in HUD profile's text is read once** (`gamecraft_project::hud::builtin`): a
+  frame asked for it three times, once for the actions its prompts name and twice for what
+  the HUD shows, and each time its JSON text was parsed again. Counted
+  (`hud::profiles_parsed`): 30 texts read in ten frames, now none. `Game::hud_frame`, the two
+  builds by turns in one job, six rounds each, medians: 3.5 ms and 0.14 ms a call on the
+  town, 3.6 ms and 0.17 ms with the soldiers. What is left is the evaluation itself, made
+  at every frame: it is small now, and keeping it would need a check of everything it
+  shows, the clock's among it.
+- **A World command walks for the session nothing** (`walk::sync_the_walks`,
+  `effects::Standing`): after every World command on a running world the session walked
+  the world for the characters told to walk the mesh, and the tick after it walked it for
+  the standing emitters. The first are asked of the characters with a behaviour, which the
+  simulation names; the second of a list of the entities with an `effect`, kept level from
+  the entities that changed.
+- **Counts.** Walks over the entities in an idle frame: 2.2 before, none after (sixty
+  frames, `offscreen.rs`); on the bench's project 0.2 a frame are left, the name lookup's
+  below. The stages together: 130 % and 138 % of the frame before, 100 %
+  after. A World command and the tick after it: `var.set` and `entity.add` 2 walks before,
+  none after; `entity.set` 3 and 1; `entity.remove` 16 and 14.
+- **The whole frame, the two builds by turns in one job** (a file passes the turn, six
+  rounds of sixty idle frames each, a software driver on a shared machine whose load fell
+  from 77 to 29 meanwhile): the town 45.0 ms before and 18.0 ms after by the medians, the
+  later build the faster in six pairs of six; with the soldiers 98 ms and 91 ms, the faster
+  in four of six. The rounds of one build differ by a factor of three, so the direction
+  is shown and no more; the counts are the proof.
+- **Open.** (1) *The world looks for what refers to an entity by walking*: a move asks once
+  for what hangs below it (`World::descendants`), a removal asks for that and for what is
+  keyed, jointed, seated, felled or otherwise referring to it, 14 walks
+  (`tick_walks.rs` pins both counts). It wants an index of the references kept with the
+  entities, as the inventory's is (`placement.rs`): a card of its own. (2) *A name is
+  looked up by a walk* (`World::find`): on the bench's project a script's expression
+  names an entity by its name every sixth tick (`expr.rs`, an entity given as a text), a
+  walk each time; the lookup now tells who asked. It wants the same index, by name. (3) The tick with nobody doing anything,
+  split by the simulation's and the session's marks (the window's `profile` feature), is
+  only reported: in the bare town 40 % of it comes after the last mark (what the window
+  does with a step once `sim.step` has answered), 20 % is the vehicles' stage and 18 % the
+  start of the command; with the soldiers 36 % comes after the last mark, 17 % is the
+  answer of `sim.step` (every character, body and projectile as JSON at every step), 13 %
+  the characters' movement and 10 % the start of the command.
+- **The question before the frame and the menu over its scene (2026-12-25).** Two more
+  of the same kind, found by stack samples of a play test. (1) The window asks before
+  every frame whether a scene is due (`GameView::load_step`, the renderer's `foretell`),
+  and the foretelling made the key of the world before each time: three walks over the
+  entities and a copy of all that is drawn. With a change list it now compares the inputs
+  world with world and the changed entities one by one, each as the key would have kept
+  it (`GeometryKey::same_but_for`; a unit test holds it to the key's own answer); the key
+  is made only when every entity must be looked at (an entity removed, another parent).
+  Walks in an idle frame with the question asked: 3, now 0. (2) While nothing plays the
+  window had no index for the ground under the characters' feet, so each ray looked at
+  every entity. It now reads the world the document's queries read and that world's index
+  (`Session::with_query_world`, public since), and takes the characters from those the
+  renderer drew. Counted over 30 frames of a menu with 300 boxes and 6 soldiers (360
+  rays): 108 360 entities looked at, now 30; 390 walks, now none. The ground found is the
+  same both ways (the window's test asks both). Where a door of the document stands open
+  the feet now meet its panel where the picture draws it. Open: the session's look for
+  the standing emitters still walks once a frame while nothing plays (`effects.rs`).
+
+### 2026-12-24: A walking character is no scene change
+
+*A moved instance costs one instance* (below) left the characters out: a character whose
+place changed had the list of every item that draws it given whole, 12 lists a frame for one
+soldier with a weapon, a helmet and a vest (16 items, 2 of them skinned), the same for a
+crowd, since the count is per item. So every frame in which anyone walked, and every frame of
+an occupied moving vehicle, was a scene change to the renderer.
+
+- **The rule of that entry, for characters** (`WorldRenderer::move_characters`,
+  `CharacterGroup::places_of_moved`): when the list of a group is as long as the one its
+  items hold, leaves out the same entries and each instance that moved stays in its ground
+  cell, each is written where every item has it. A plain item (rigid gear, a weapon, a part
+  that moves with a node) has the whole list; a skinned item has the instances of its level
+  of detail, in the list's order, as `send_at_level` gave them (`skinned_lod::at_level` says
+  which, for both). The palettes went in place already.
+- **A list is still given whole** when an instance leaves its cell, when the list changes
+  (a character comes, goes, is hidden or shown), when a body changes its level of detail
+  (the lists of its levels), while the skinned items still wait for a list, and when an item
+  does not hold what the levels say (a wearer that was not posed). All of these are right
+  in the frame they happen in: they take the path of before.
+- **Counts** (`tests/char_move.rs`). 1, 20 and 60 soldiers walking within their cells for 30
+  frames: 12 lists a frame before (measured for one), none after; 11 instances written a
+  frame a soldier (11, 220, 660). One who leaves his cell gives his group's 12 lists in that
+  frame, and none in the next. The driver of the vehicle that drives round a ring for 300
+  frames (`tests/body_models.rs`): 600 lists before, 309 after, what is left being cells
+  left.
+- **Pictures.** Four soldiers followed through five steps, with the frames between, draw as
+  a renderer that built the world whole where they stand and ran the same frames, to the
+  pixel, the walk's clip and the shadows included; so do the frames after one left his cell
+  and after frames from far. Fifty bodies at two levels of detail moved in place draw as a
+  whole build (`tests/skinned_lod.rs`).
+- **Open.** (1) The pictures are stills, whose shadow maps are drawn for each picture: that
+  a walker's shadow moves in a *cached* cascade of a live frame rests on the renderer's own
+  rule for an instance written in place (the maps its old or new shadow reaches are made
+  stale), tested in VisionCraft, not on a picture here. (2) Cells left: as below, until
+  `move_instances`. (3) What a fight adds at every frame is still given whole: the lists of
+  dust, flashes, holes and loose parts grow and shrink (`place_dust`, `show_flashes`,
+  `place_holes`, `place_loose`). (4) Posing costs about 0.5 ms a soldier a frame on the
+  test's machine whether he moves or not; that is the animation, not the lists.
+
+### 2026-12-24: Tyres reckon with what a push moves, and a drive plans its stop from its limit
+
+- **The rule.** A vehicle's tyres carry everything its joints hold and move what the chassis
+  feels of it, its articulated inertia (`docs/design/vehicle-dynamics.md`, *What a push
+  moves*). An actuator plans its stop from its limit over the inertia that hangs from it.
+- **How far past its order a ring may go.** Within 0.1 degrees where the machine stands still
+  under it. With the arm out a full bucket rocks the machine, and the drive already gives all
+  it has: up to 5 degrees, then at rest within 0.1.
+- **Not chosen.** A wider reserve than a fifth: it makes every swing slower to hide what such a
+  machine does. A servo that learns its load or sums its error: neither is needed, and one that
+  counts on the parking brake is wrong once it is let go.
+- **What hashes otherwise.** Every world with a vehicle that has a body on a joint that gives,
+  and every world with an actuator.
+
+Why: rule 3 (the new state is hashed), rule 11 (`tests/it/ring.rs`), rule 16 (any joints on any
+vehicle), rule 18 (one pass over the bodies a tick, nothing for a vehicle without joints).
+
+### 2026-12-24: What a tool meets in the ground is resistance the solver works out, not a force
+
+An excavator with a full bucket that tipped over its front wheels was thrown metres high
+(`docs/design/physics.md`, *Tools on bodies*, with the trace: energy of the whole machine per
+tick, one variable changed at a time).
+
+- **The rule.** The ground holds an edge back against the way it really moves, with the soil's
+  resistance or what stops the edge, whichever is less. It is a motor to rest in the library's
+  solver, for one step, so the joints of the chain decide what stops the edge.
+- **A held tool is held.** One that is stalled or full, and whose machine moves it on, now
+  stands on the ground; it went through it as through air.
+- **Not chosen.** A cap by the mass of the bucket alone: a blade on a driving machine would no
+  longer load the machine. A cap by the mass the edge feels through the chain: the same answer
+  as the solver's, worked out twice, and wrong as soon as an actuator reaches its limit. A
+  limit on the force or the speed: it hides the fault.
+- **What hashes otherwise.** A world where a tool is stalled or full in the ground, or carried
+  into it. One pinned scene moves, `dump-body`, from the one tick (3718) its bucket,
+  full in its second curl, still has its edge in the ground; its loads, volumes and heap still pass their own checks.
+
+Why: rule 3 (one more joint in the order the tools step, gone after it), rule 11 (red before),
+rule 16 (any tool on any chain), rule 18 (a joint only on a tick a tool is held back).
+
+### 2026-12-24: The viewer's own body goes with the eye while its stance changes; nobody else's does
+
+In the first person the eye was inside the own body for up to half a second of a change of
+stance: the eye follows the posture, a clip stands at its own stance's height until the
+posture is half way. The body is moved, not hidden: a player who looks down keeps his legs.
+Only the viewer's own is, since for everybody else the clips' own feet and height are what looks
+right, and no picture of another body changes (`docs/design/held-weapon.md`, *The body in the
+first person*).
+
+### 2026-12-24: A game starts in slices, behind the loading screen
+
+After Play the window stood still while `sim.start` ran what waits for the start: a game places
+its units there, each by commands. Measured by step first (`apps/gamecraft/tests/start_window.rs`,
+`start_bench`: 61 triggers that place a camp in a field of 6,000 entities).
+
+- **`sim.start` can be run a command at a time** (`Session::start_begin`, `start_some`): the same
+  steps as in one go, which is what `sim.start` itself runs, so the state, the hash, the journal
+  and the answer are the same whatever the slices were. A command from outside ends a start that
+  is under way first: nobody meets half of one.
+- **The window shows the loading screen from the frame after the press**, the same screen, bar and
+  `view.loading` as an opening, with a stage `start`. No tick runs until the scene is built. A
+  restart gets 80 ms before the screen comes: a small game plays again without a flash of it.
+- **The scene's build stays whole.** It is one frame: what it draws has to be what a build in one
+  go draws, and its parts read each other. Making pipelines is not cut either: the bench
+  draws with a software driver, where they take most of a minute, and makes them before the
+  press. What they cost with a graphics card's driver was not measured.
+- **The loading screen's picture and the fonts are read by the frame itself**, ahead of the
+  reader's threads, whose first batch is given out whole: the screen came before its own picture.
+
+Why: a window that does not answer looks broken; rule 3 (the slices are not in the state), rule 4
+(`view.loading` says how far the start is).
+
+### 2026-12-24: A moved instance costs one instance
+
+*The models of bodies follow them* (2026-12-23, below) left a driving frame without a build but
+gave the renderer 26 instance lists whole at every frame, each a scene change to it (every
+item's bounds made again, every shadow cache dropped), and its pose took 10 ms. Split first,
+on the bench of a town of 13,900 entities (`PoseTimings`, `WorldRenderer::last_pose_timings`):
+**9.9 of the 10 ms were the wheels' part, the same for one vehicle and for ten**: a frame
+walked the world twice to find its vehicles. Of the lists, 14 a frame came from the sync (the
+car's and its rack's rows, an item each level and part, its glow, its driver) and 12 from the
+frame (the wheels', the hubs' and the mount's nodes, the decal). None of it is the bench's
+software driver: that draws, after these.
+
+- **What follows the simulation is written where it is** (`renderer/move_models.rs`,
+  `place_list`): the models of bodies and what is mounted on them, the stand-ins, the wheels'
+  and the mounts' nodes, the wheel cylinders, the shapes and the loads of bodies, the glows
+  and the decals. The renderer keeps an item's instances sorted by ground cell (8 m) and
+  draws them in clusters of a cell, and an instance written in its place stays in its
+  cluster. So a list whose moved instances all stay in their cells is written instance by
+  instance, which costs the bounds of that one item and the shadow maps its shadow reaches;
+  a list in which one left its cell is given whole, as a build gives it. Either way the
+  renderer holds what a whole build would give it: the picture is a whole build's to the
+  pixel (`tests/body_models.rs`, the cases `centred` and `nudged`).
+- **The models of bodies are in items of their own** (`ModelKey::follows`): a crate that is
+  pushed is written among the crates that are bodies, not in the list of the thousand crates
+  of the same model that stand still, whose list, bounds and shadow caches stay.
+- **A frame walks the world for nothing**: the ids of the vehicles are kept level by every
+  sync from the entities that changed, as the lights are (`update_vehicles`).
+- **Counts** (`WorldRenderer::instance_writes`, `instance_lists`, `entity_walks`). One
+  vehicle and ten, each moving within its ground cell for 30 frames: no list given whole, 24
+  instances written a frame a vehicle, 240 for ten; neither the sync nor the frame walks the
+  world. On the bench, one vehicle driving 15 m/s: lists given 25.9 a frame before and 2.9
+  after, walks of the world by a frame 2 (read in the code) and 0 (counted), the pose 11 ms and 1.5 to 2.6 ms (shared
+  machine); ten vehicles: 25.9 and 5.1 lists, the pose 10 ms and 4.7 to 7.8 ms, now in
+  proportion to what moves.
+- **Open.** (1) (*closed the same day, above*) *A character that moves gives its group's
+  lists whole*, as before this, and a driver moves with his vehicle: one or two lists at every frame of the bench are his, so a
+  frame with a driver in it is still a scene change to the renderer. The same holds for
+  every walking character; it wants the same rule (the matrix in place, the palette in
+  place already). (2) *A list is given whole when an instance leaves its ground cell*: a
+  wheel at 15 m/s crosses one twice a second, and with ten vehicles 47 frames of 60 give a
+  list. VisionCraft's `move_instances` (branch `perf/move-instances`, tested there: the item
+  sorted and clustered again, the scene told of a move only) makes that the cost of a move
+  too; `place_list` calls it in place of the whole list once the engine is on that
+  revision. (3) The wheels' part is 0.3 to 0.5 ms a vehicle on the bench's machine: names
+  compared and lists made per wheel at every frame.
+
+### 2026-12-23: The settings of the view, the mouse and the picture are the player's, by `ui.setting` and a menu; a host says what it cannot change
+
+Asked for by a game on the engine: a settings menu needs more than language, text and sound.
+
+- **One table of settings** (`gamecraft_project::player`): name, values, step, default and words.
+  The command, the settings file, a menu's `choice` and `slider` and the window all read it, so a
+  setting cannot be in a menu and not in the command.
+- **None can reach the simulation.** They are outside the world, the hash and the journal. The
+  sensitivity changes the mouse's way before the input record is made, never the record: a replay
+  on another player's machine plays the same.
+- **Three sources, in order**: the command line or the page's address (this run, never kept),
+  what the player chose (kept), what the host or the world has.
+- **Who decides says so.** A world with a view or a lens of its own, a browser with its own
+  window: the setting is left out of the menu, or dim with the reason under it where the menu
+  asks for that, and the command refuses it with the same words. Chosen over a control that
+  moves and does nothing.
+- **`plants` is in the table and fixed in the window**: the renderer has one detail for
+  everything. It becomes a control when VisionCraft draws plants at their own.
+- **A key has the name on it, by language**, in menus only; JSON keeps the raw names beside it,
+  because a controls file is written with those.
+
+Why: rules 1 and 4 (a command and `ui.state` for each), rule 3 (the input record is the whole of
+what a player did), rule 13 (the renderer's settings stay behind its adapter).
+
+### 2026-12-23: The hands on a weapon are sockets of its file, and a reload is a clip of the body that says when the hand holds what
+
+- **The palm is a socket's frame.** `socket_grip_r` and `socket_handguard` already gave a place
+  and a turning; a reload got two more of the same kind (`socket_magazine_grip`,
+  `socket_handle_grip`) rather than a table of numbers in the hold, so an artist moves a node and
+  sees it. The curl of the fingers is said on that node, in degrees a joint, and a weapon that
+  says nothing is held to the byte as before.
+- **The weapon names the clip, the body has it.** A rifle knows how it is reloaded and a body how
+  it moves, so the name is in the weapon's `hold` and the clip in the character's model or its
+  clip list. A body without it does the engine's own reload, and the picture says so.
+- **The clip says when the hand is on a part**, not the engine by watching distances: a hand near a
+  magazine is not a hand on it, and a span is exact in every stance. The weapon's own clip leads
+  where there is one, because it was authored for its parts; else the parts go with the hand.
+- **In step means at the same share of the reload**, for the clip of the body and of the weapon.
+  While no body clip plays, the weapon's keeps its own fit to the time, as every picture had it.
+- **The blend out needs a past, which a still takes from the ticks**: the last reloads are among the
+  gait's notes. Nothing of it is in the simulation, and no hash moved.
+
+### 2026-12-23: The models of bodies follow them between builds
+
+A playtest of a pack with 13,900 entities ran at 8 to 10 frames a second on a strong machine
+with the graphics card nearly idle: one vehicle that never came to rest made every frame build
+the scene whole. *The shapes of bodies follow them* (2026-12-22, below) left that open (its
+item 3): a body that draws a model was built where it stood. Measured first on a bench of the
+same size without a window (`crates/gamecraft-render/tests/moving_models_bench.rs`, the
+counts in `tests/body_models.rs`): **a scene build at every frame the vehicle moved**, and
+none after.
+
+- **What a moved body draws follows it** (`rolls` in `gamecraft-render`). An entity the
+  simulation moves (a body, and what hangs on it) that draws a model, a shape with a unit
+  mesh, the wheels of a vehicle, a decal, a glow or a sprite is not of the scene's key where
+  it stands. Its own model and every model mounted on its sockets are rows of static items:
+  the list of each row it is in is made again as a whole build places it and given to the
+  row's items (`renderer/move_models.rs`, `WorldRenderer::move_models`); the magenta box of
+  a model that cannot be drawn the same. What a frame poses in such a row (the wheels' and
+  hubs' nodes, the ring and the cradle of a mount, a part a clip plays, a part that is out or
+  held) is posed from the row's list at every frame, so it goes with it; the lamp follows as
+  every light does, the decal and the glow as a walking character's do. A character on or in
+  it moved without a build already.
+- **Work in proportion to what moved.** The entities that changed since the sync before are
+  looked up in an index made once after a build; a sync in which a vehicle drove walks the
+  world not once, and gives the renderer the lists of the vehicle's rows, not the town's.
+  `WorldRenderer::model_moves` counts the instances placed again.
+- **A build stays where the scene really changes:** another model, scale, mount or override,
+  an entity that comes or goes, a file that arrives; with cells streamed a body is whole over
+  the view, and a build of parts stays for one that enters or leaves the resident cells. An
+  entity that also draws a prism, a plant, a road, a water, a cable or a tile map is built
+  where it stands, as before.
+- **A body with a model is in no cell's far level,** moving or at rest, as a character and a
+  body's shape are not: it would go into the merged mesh when it rests and out when it moves.
+  Its own item draws it as far as its own distances say (its component's, its file's, else
+  the rule from its size: 234 m for every metre of it, four pixels of a 1080-line picture),
+  where before the cell's merged mesh kept drawing its coarsest level beyond that. **This is
+  the one picture that changes:** a resting body with a model seen from beyond its own draw
+  distance is not drawn (a 1 m crate at 700 m: 4 pixels of a 960 by 540 picture, both kept
+  by the test). A pack that wants a vehicle seen farther says `draw_distance_m`.
+- **Measured** on the bench, a town of 13,900 entities, 60 frames of one vehicle driving,
+  the software driver of a shared machine (counts prove, times illustrate): scene builds 60
+  before and 0 after; walks of the world by a sync 39 and 0; triangles uploaded 2.4 million
+  and 0; the sync on the main thread 237 ms a frame (143 ms of it the build) and 0.8 ms.
+  Instance lists given a frame went from 12 to 26: see *Open*.
+- **The picture of a frame in which it moved is a whole build's, to the pixel**
+  (`tests/body_models.rs`): near with shadows, with the wheels turned and the mount trained
+  on a slope, from the driver's seat in the first person, far past the cells' far levels, and
+  with cells streamed.
+- **Open** (*closed 2026-12-24 but for what the entry of that day leaves open, above*). A
+  row's list is given whole when one of its instances moves, as a build gives it, so the renderer makes the item's bounds again and drops its shadow caches for that
+  frame; an instance set in its place would keep the caches of the cascades it is not in
+  (the wheels' nodes give their lists whole in the same frame already). A body that shares
+  its model's item with thousands that stand still gives that whole list again: an item of
+  its own for the bodies would bound it. `move_shapes` still walks the world once a sync
+  where a build drew plain shapes.
+
+### 2026-12-23: A menu's tabs are its screens and one step of `back`; the help's place is the screen's; a broken menu file leaves the last good one
+
+- **A tab is a screen.** `tabs` names screens of the menu; a change of tab goes through the way
+  every screen opens, and pushes nothing on the stack of `back`. Leaving a tab drops the steps of
+  its own menu as well, so Escape always goes to where the menu was opened from. Chosen over a new
+  kind of container with its own open state: a screen has its columns, foot, style and `ui.open`
+  already.
+- **The keys of the tabs are actions** (`menu_tab_prev`, `menu_tab_next`), in no conflict with
+  the game's: an open menu takes the keys, so a press is never both. The game's resolver does not
+  read them, and the controls list shows them only where a menu has tabs, so a game without them
+  lists and draws what it did.
+- **The help of a row is said where the screen says** (the foot or a column), of the row last
+  selected or pointed at. The band over the foot is as tall as the longest help of the screen:
+  rows that move while a person reads them are worse than a band that is not full.
+- **One row with its value is the style's** (`value_rows`), not the menu file's: the same file is
+  drawn both ways.
+- **A dialog and a notice are opaque by default**, though that changes the pictures of styles
+  whose panel lets the world through: words over words are read by nobody.
+- **A menu file read again** is taken whole or not at all, per file: the last one that could be
+  read stays and the sentence that says why is over the picture, not in a log.
+- **What does not fit is said by `menu.check`** where the host's pictures can measure: the layout
+  needs fonts and no GPU. The engine alone has neither and says what it knows.
+
+Why: rules 1 and 4 (every step is `ui.act` and in `ui.state`), rule 9 (the layout stays above the
+engine), rule 16 (mechanisms; the pictures and words are a pack's).
+
+### 2026-12-23: A renderer that draws live frames is made for them: a window's view compiled every pipeline of the scene twice
+
+The window's picture tests (`apps/gamecraft/tests/offscreen.rs`, 17 renderers in 10 tests) took
+15 to 65 minutes on a software adapter and under half a minute on a graphics card. Measured on
+the software adapter, a test's time is the making of its view and little else: in the test of
+the field of view, five views with one frame each, `GameView::new` was 77 to 123 s of
+processor time on the calling thread each, the frame 0.7 to 0.9 s and reading it back 2 s.
+All 61 stack samples of that thread, 8 s apart, were in the driver's making of a render
+pipeline: it translates and optimises the shader again for every pipeline, on the thread that
+asks, which is why one core of the machine works and why the driver's shader cache on disk
+does not help. None were in our own shader translation and none in drawing.
+
+A view made its pipelines twice. `WorldRenderer::new` makes VisionCraft's renderer for the
+fast shaders (the low preset's), and a live frame is drawn with the full shaders at every
+quality (`live_quality`, 2026-11-18), so the `set_quality` that followed in `GameView::new`
+compiled the shader modules and every pipeline of the scene a second time and kept the first
+ones beside them, drawn by nothing: 22 of the 61 samples were in the first, 39 in the second.
+The test of 2026-12-03 (`a_new_renderer_compiles_its_pipelines_once`) counts before a quality
+is told, so it stayed green.
+
+- **`WorldRenderer::new_live(device, queue, quality, shadow_filter)`** is `new`, `set_quality`
+  and `set_shadow_filter` with the pipelines made once, for the shaders and the sample count
+  of that live quality. `GameView::new` uses it, so the window does, natively and in the
+  browser. `WorldRenderer::pipeline_builds` (and `GameView::pipeline_builds`) says 1 where it
+  said 2, which two tests of `offscreen.rs` and one of `far_cache.rs` now hold.
+- **`new` stays what it was**, the fast shaders' pipelines: a renderer made with it that is
+  never told a quality draws its live frames with them, and the picture tests that do so
+  keep their pictures.
+- **The pictures are the same to the byte**: the 14 pictures `offscreen.rs` writes, hashed
+  before and after.
+- **What it saves is the cheaper half.** The fast shaders compile in less time than the full
+  ones, so a renderer costs a third less, not half: made the old way and the new way in
+  turns, four times each, 82 s of processor time against 54 s in the mean (94, 78, 69 and 87
+  against 58, 48, 56 and 55). The test of the field of view went from 472 s of processor
+  time to 328 s (`GameView::new` from 92 s to 63 s in the mean). The whole file, one run
+  each on a shared machine, went from 1543 s to 1469 s (1761 s to 1731 s of processor
+  time): less than its share, and within what a run's time moves there. For a player the
+  window compiles one family of pipelines at its start where it compiled two, and holds one
+  (0.7 GB less on a software adapter).
+- **What is left is one family per renderer**, 50 to 70 s of one core on a loaded software
+  adapter, 17 times in this file (1155 s of its 1469 s), and it is VisionCraft's to take:
+  its pipelines belong to one renderer, and a second renderer on the same device compiles
+  them all again. Asked of VisionCraft: the shader modules and the pipelines kept per device,
+  in a handle the host passes to every renderer it makes (wgpu's pipelines are shared
+  handles), so a second renderer finds what the first compiled; and the forward family
+  (fourteen pipelines over one fragment shader, 28 of the 42 samples that are left) made at
+  the first use of each, as the skinned and the tangent twins are, or on several threads.
+  Sharing one view between the tests of the file instead was not done: a view and its
+  renderer keep too much (the exposure's adaptation, the caches of what was handed over) to
+  show that a test cannot see what an earlier one left.
+- **Other picture tests with the same two families**: the renderers made with `new` and told
+  a quality after, in `far_cells` (2), `far_cells_bench` (3), `far_shadows` (2), `reticle`
+  (3), `ssao` (2), `lod`, `animation`, `body_rest`, `horizon_blocks`, `water` and `gpu` (1
+  each): 18 places, counted by their calls of `set_quality`. `far_cache` had three and is
+  changed with this. The others want their own pictures hashed before and after in the same
+  way.
+
+Why: rule 18 (counted: families of pipelines per renderer, and where a thread's time goes),
+rule 11 (the count is a test, red at 2 before), rule 13 (what is VisionCraft's stays there).
+
+### 2026-12-23: What an entity names of a pack is said in one place, component by component
+
+A weapon given through `weapons` after a picture was drawn as a magenta box: the look over the
+entities that changed (`Host::wanted_assets`) had its own list of what an entity names, shorter
+than the list of the look over the world. It was the second time (attachments were the first).
+
+- **One function, `gamecraft_world::named::visit_named`**, used by both looks, the prefabs, an
+  export, `asset.list` and the browser's page. It matches every kind of component by name, so a
+  new kind does not compile until somebody says what it names.
+- **A test table goes through every way** an entity names a file, once added after a picture and
+  once before the first. It found six more the late look went past (slot mounts, the cases of a
+  round, decals, a road's material, wall and marking images), and four of those (slot mounts,
+  cases, walls, markings) the first look and an export did not have either.
+- **The look over the changes stays**: one character that walked is one entity looked at, counted
+  by `Host::asset_looks`.
+- **Which entities to look at is said once too** (`named::Looks`), for the host and for a page:
+  what changed, and all of them once when the sheets, the rounds or the marking kinds did, since
+  an entity then names another file without having changed.
+- **The licence check of a font's image asks there as well** (`check_font_uses`), so a weapon
+  slot's views, a road's wall and markings, a sheet and an item's icon are checked; each named
+  file comes with the field that names it, for the sentence. Only a held view's `font` may be
+  one.
+- **A round's own case is uploaded with the scene that names the round**, though no entity shows
+  it, and otherwise at its first shot.
+- **A page fetches late files for the picture only.** Giving the running simulation their
+  measurements when they arrive would make a run depend on the network. The way to give a page
+  what a native host knows is to export the measurements with the world: planned, not built.
+
+### 2026-12-23: How bodies sit, stand and run is said by the seat and the graph; a picture's gait follows the tick
+
+Decided by the orchestrator's brief for what a game asked of its seats and its animations:
+
+- **A still replays the gait from the ticks.** The alternative, keeping each picture's gait
+  apart per camera, still makes the pose depend on which pictures were asked for. The track is
+  bounded, is no simulation state and is not hashed. Stills of a walking body may show another
+  phase of the same gait than before: it now runs from the first tick, not the first picture.
+- **A low seat needs no new field.** `cushion` and `feet` put a body under a roof of 1.153 m
+  over its floor (tested by its skin). A pack that wants another way of sitting names a `clip`.
+- **Hands are points with a carrier**, not named sockets of the model: the simulation reads no
+  model, and the mount's own points (`trunnion`, `muzzle`) are written the same way. The points
+  are given at rest, so one number serves every bearing, elevation and steering angle.
+- **A clip and hands are the picture's alone.** The simulation's body in a seat stays the one
+  of its posture; a pose from a model's file may not decide what a round hits.
+- **`aiming` is a parameter of the graph and `sprint` an optional state of it.** The engine
+  gives the value and the speed at which the state is entered; the clip and its declared pace
+  are the pack's, and a graph or a model without them plays as before.
+
+### 2026-12-23: A wheel is moved in its vehicle's own row, with everything under it
+
+A pack's vehicle whose rims were not drawn, and what was left of the mounts in a vehicle's row.
+Decided by the orchestrator's agent (2026-12-23):
+
+- **One way to move a node.** A wheel, a hub and a mount's ring and cradle had items of their
+  own, each drawing the first node of its name in the file; the rest under the node was taken out
+  of the vehicle's row and drawn by nothing, or, for a mount, turned there by a second rule.
+  They are now posed in the row, as a clip poses a door: each part of the model goes with the
+  nearest node over it that the simulation moves. A wheel's levels of detail and distances are
+  its vehicle's. Chosen over an item per part under a wheel: that is one more draw for each part
+  and a second set of levels to keep in step.
+- **`stats.detail_scale`.** The levels of a vehicle were chosen and counted rightly: the far
+  pictures in question were taken through fields of 14 and 5 degrees, which keep the detail 4.7
+  and 13 times as far. The figures did not say so; now they do.
+- **A shot says whether the mount fired it** (`mount` in `sim.step`'s `shots`), so a host lights
+  its flash at the mount's muzzle in the first person. The first person's own tracers start at
+  the held weapon's muzzle, so the rounds of a mount are drawn where they fly instead.
+- **A flash is turned and sized by its shot's tick**, 0.85 to 1.1 of its width: bounded, so that
+  a small flash stays one and the image's tongues never reach the quad's corners.
+
+### 2026-12-23: A soldier goes back behind his cover between his bursts, judged by sight, and an ordered stance does not slow his run to it
+
+Reported by a game built on the engine (requests 115 and 118): a man in cover who once stepped
+out stayed in the shooter's sight for the rest of the fight, the phase going from `hide` to
+`peek` and back while his feet did not move, because the pause let him fight from anywhere
+within 0.7 m of the cover point and a peek point is often nearer; and men ordered to crouch
+walked to their cover at a crouch's pace, under fire (`design/ai.md`, *The cycle*). Decisions:
+
+- **He fires from his peek, not in his pause.** The line that let him fire from the cover dates
+  from requests 74 to 78, when a peek was too short to spot, react and fire. The peek has been
+  as long as those take since 2026-12-06, so the reason is gone and the exception went with it.
+- **He goes back to the point itself, and sight says whether it hides him.** Chosen over
+  stopping at the first step where no threat sees his eyes and chest: that is one hand from
+  being seen again, and it would cast lines on every step. So the lines are cast only once he
+  is down at the point and when the pause ends.
+- **Seen there, he looks for a better cover twice at most, then fights from where he is.** A
+  count and not a timer: it is counted anew only when a cover did hide him, so two places that
+  do not hide him cannot send him to and fro. A member of a team in contact keeps the cover of
+  his bound: who moves when is the team's.
+- **An enemy within 20 m in view is fought, not run from.** Measured: without this a man whose
+  enemy came round the corner ran from cover to cover and fired a third of the rounds he did
+  before.
+- **He stays down with an empty launcher or less than 0.3 of his health**, as he did when
+  suppressed, and as long as he knows an enemy: the walk back to his post after a search that
+  found nothing led him through the enemy's sight. Named constants, not fields: nobody asked to
+  set them.
+- **An ordered stance is the one at rest, in cover and on every other way; on the way to cover
+  in contact he runs.** `stay_low` beside the stance keeps him down there too. Chosen over a
+  second kind of stance (`crouch_always`): the order stays one word, and the exception says
+  what it is about.
+
+Why: what the engine calls hidden must be hidden (rule 4), a mechanism any game with soldiers
+needs (rule 16), and a bound on every search (*Never crash*).
+
+### 2026-12-23: What happens to a round at a surface is drawn by its shooter and shot number, never by the round's id; a fight far away changes no round here
+
+- **The draws of a round** (deflection, ricochet, the skip off water, break-up, spall, armour)
+  come from the world's seed, forked by their label, the shooter, its launcher's shot number and
+  the round's `turns` (`Projectile::draws`), as the dispersion, the aim error and the kick always
+  were. They were forked by the round's id, which counts the rounds of the whole world: one shot
+  more anywhere gave every later round other draws, so two fights 800 m apart touched each other
+  from the first round that went through a board (`far_groups`, `gamecraft-sim`: red at tick 52).
+- **What moves.** The hash of a scene whose rounds meet a material, a body with zones, water at a
+  grazing angle or armour, and a recorded play of one: the same journal gives another course from
+  the first such round. A scene without them hashes as before; `Projectile::number` is not hashed
+  (it follows from the shot). Pinned again: `penetration-burst`, `material-live` and the events
+  of `hit-zones` (`gamecraft-wasmcheck`), and two numbers of `body_walk` (`gamecraft-sim`).
+- **Left as it is:** the ways over the mesh, at most 4 planned in a tick, the lowest ids first
+  (`navigation.md`): a fifth asker anywhere waits a tick. That budget is a choice of cost.
+
+Why: rule 3 (seeded randomness, and a result nobody can explain from what a character sees and
+hears is not one a game master or a test can use).
+
+### 2026-12-23: A picture settles the held weapon by the window's rule, a rest is a stance, and shares stop at a tenth
+
+The sandbox game asked four things of the held weapon (its requests 106 to 109).
+
+- **One rule for the window and the picture** (`gamecraft_render::obstruct`: `solid_cast`,
+  `ahead_of`, `kept_clear`, `settled`): the window eases towards it, a picture shows where it
+  ends. The picture casts without the simulation's index, over every entity: a picture is one
+  frame, and the answer is the same. Only while a simulation runs, so a picture of a document,
+  and every pinned picture of one, stays as it was.
+- **`character.sway.moving` is a factor of the character, eased**, kept and hashed only for a
+  character whose block says another than 1. The share is of the *walking* speed and stops at
+  1: what a run adds is `after_run`'s.
+- **`launcher.rest` names stances and looks for nothing under the weapon.** Whether a bipod
+  stands on something is a deliberate deployment, with an input and an arc of its own: a later
+  field (`deploy`) of the same block, not a guess now. Derived every time it is asked, so there
+  is no state to keep in step.
+- **Mounts and rest multiply, the product no less than a tenth** (`Rest::share`), the least a
+  single mount may leave: two generous numbers from two hands cannot make a weapon without a
+  kick. A product the mounts alone bring under a tenth is not raised, so no world changes.
+- **The catalog is held to the parser**: a test asks the parser which fields it reads, of the
+  component and of each of its blocks, and compares them with `component.list`, for the
+  launcher and the character. It found eleven fields missing, eight of the launcher
+  and three of the character, and two each of the character's
+  `throw` and `transfers`.
+
+### 2026-12-22: One ground: a ground rebuilt in place is the whole build's, under the soil too
+
+The ground of Spoilbank's site with real machines had two flavours. The ground a running world reached through its tools'
+ticks (and a save loaded, which replays them) was not the ground a whole build of the same
+document gives, nor the one any rebuild of the terrain gives (a paint edit, a save loaded and
+then edited): a few per cent of light and the poles' shadows off their feet in the chunks of the
+building pad, so a chunk replaced in place after a change stood out against its untouched
+neighbours. The pictures showed it; the numbers said where.
+
+- **Where they parted.** Not the renderer, not `f32` against `f64`, not the normals, the skirts or
+  the splat: the renderer's ground mesh is a pure function of the height field it is handed,
+  and every command path gave the whole build's field bit for bit. They parted in
+  `World::rebuild_ground` (the rebuild after a change of the document: a soil command, the
+  wheels' compaction written every half second, a terrain edit), which rebuilt from the
+  *final* ground of the change before and laid the soil only over the tiles it computed again.
+  Under a levelling road (Spoilbank's haul roads) that kept the moved soil of every other tile
+  in `Ground::firm`, the ground before the soil layer; the next tool's tick there
+  (`World::reground_soil`) took that as the firm ground and laid the soil on again, so a heap
+  stood on itself, once more with every rebuild and tick that followed. Without a road it dropped the moved soil of the other tiles from the field
+  itself. The take, the tools' digging and the slump pass read the same wrong firm ground.
+- **Which is right.** The whole build of the document as it is: the world document is the
+  source of truth (AGENTS.md rule 2), so whatever is derived from it in place equals what a
+  whole build derives. The rebuilt flavour (after a terrain edit, after save and load) was that
+  one; the flavour the running world reached was not.
+- **One flavour everywhere.** `rebuild_ground` rebuilds the ground before the soil from the
+  ground before the soil it had (`Ground::firm`, or the ground itself while nothing was moved),
+  never from the final ground; the tiles it did not compute again keep the final ground they
+  had, soil and all, and the others get the layer laid over the new firm ground, as
+  `reground_soil` does. A terrain edit also rebuilds the tiles of samples that went with it.
+  The oracles: `gamecraft-world`'s `tests/ground_flavour.rs` (a chain of moved ground in one
+  tile and then in another, a tool's tick, a paint edit, a heap removed, with and without a
+  levelling road: every step's field and firm ground bit for bit the whole build's) and
+  `gamecraft-render`'s `soil_chunks` (a heap of the opened document, a dig in another tile and
+  a tool's tick on the heap, each replaced in place: the picture is a fresh whole build's).
+- **What moves.** The ground of a world whose moved soil lies in more than one tile, after its
+  first rebuild in place. No example that is released has one; Spoilbank's site with real
+  machines, which is still being made, has, and its heaps and records are made again on this
+  ground. `gamecraft-engine`'s `ground_flavour` holds each soil command of a quarry's build
+  script to what a session opened on the document at that step makes of it.
+
+  The answer of a `soil.settle` that finds everything at rest moves too: it computed no tile
+  again and told the height range of the ground without its moved soil (0 to 0 m in the
+  `soil-dig-dump` scene of `gamecraft-wasmcheck`, which lies between -1 and 1.056 m). The
+  ground itself was right there; one pinned answer was made again.
+
 ### 2026-12-22: Menus answer every press, and their look is a style file of the menus folder
 
 Asked for on 2026-12-22: menus and loading screens must give feedback, and a game's developer
@@ -531,7 +1343,8 @@ plants, and the first 19.8 s (9.5 s more for the plan of the far levels).
   frame and every shadow map was drawn again. (2) The first build of Spoilbank still takes 19.8 s: the
   560 plants generated twice, at the middle level for their own items and at the farthest for
   the far levels' plan. (3) A body with a model (a vehicle whose cab is a file) still builds
-  the scene when it moves: its rows are built where it stood.
+  the scene when it moves: its rows are built where it stood. *Closed 2026-12-23 (the entry
+  of that day, above).*
 
 ### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
 
@@ -2446,7 +3259,6 @@ Why: what an agent can see and hash it can test (rules 4 and 11); the mechanism 
 engine's and its numbers are named constants until a pack measures them (rule 16); the
 `fall-into-water` scenario of `gamecraft-wasmcheck` plays it natively and as wasm.
 
-
 ### 2026-12-08: A hedge is a species flag and a slab of leaves; a fallen trunk is a lying cylinder, and a cover says the stance its place was weighed in
 
 Roadmap M7, *Cover that knows a hedge as a wall and a fallen trunk* (`design/ai.md`, *A
@@ -4083,7 +4895,8 @@ a key (F5) and a host file, which a menu of a pack could not reach. Decided:
   first as they always did (a list under its `min_rows` is dropped); when even that does not
   fit from the top, the items are blocks (a block starts at the first item and at each item
   with a heading, which stays over what it names), and the menu's one scroll counter moves them
-  up to the first block from which all the rest fit. Chosen over a scroll bar (the window's menu
+  up to the first block from which all the rest fit (since 2026-12-24 a column of more than two
+  pages goes one block a step, so that none is passed). Chosen over a scroll bar (the window's menu
   is driven by the wheel and by `ui.act {op: scroll}`, which an agent sends as a person scrolls)
   and over a per-column scroll (one counter, one state: `ui.state`'s `scroll`). Chosen also over
   making every button its own block: the settings column's four sliders under one heading are
@@ -10613,11 +11426,6 @@ CC-BY (rule 15). A real game lives in a repository of its own, with its own art.
 - Terrains of several kilometres a side need streaming of terrain, vegetation and entities; no
   milestone plans it yet.
 
-### Toolchain pin
-
-VisionCraft follows stable Rust without a pin; 3DCraft pins a version. A pin keeps new clippy
-lints from breaking CI at random; no pin keeps the setup simple.
-
 ### A shared automation crate
 
 The command spec, the JSON-lines protocol and the MCP server exist three times now (3DCraft,
@@ -13118,6 +13926,144 @@ Why: rule 18 (the work is counted), rule 4 (the answers are the sentences of bef
 and rule 3 (derived, rebuilt at will, never hashed; a `BTreeMap` of cells, each in id order),
 rule 9 (kept in the simulation: no file, clock or thread).
 
+### 2026-12-23: What a host hands a world is shared by the copies of the world, and so are its prefabs, triggers and scripts
+
+- **Every copy of a world copied every collision triangle of every model of its packs.** A
+  world keeps what the host measured of the model assets beside its document (bounds,
+  collision parts, hulls, triangles, convex parts, default colliders, sockets, holds, nodes,
+  clips) and the catalogs of the packs (ammunition, marking kinds, effect presets). They were
+  plain maps, and `Clone` and `==` went through them value by value. A world is copied and
+  compared all the time: a world command works on a copy, keeps a second as the world it
+  validated and compares it with the running one; a transaction keeps one; a window keeps the
+  world it shows, the world its assets were handed over for and the world its renderer drew
+  last; the navigation keeps the world its mesh was made for. A game whose packs hold a
+  million collision triangles (36 MB) ran at 8 to 10 frames a second on one core for it, and
+  its start froze for 12 s in the commands of its triggers.
+- **Each kind is one piece behind an `Arc`** (`gamecraft-world`'s `measured.rs`: `Measured`,
+  a `Kept<T>` a kind of `Measure`). A copy of a world is a reference count a kind; two worlds
+  that share a piece are equal there without a look at it, and two pieces handed over apart
+  are still compared value by value. A piece is never changed in place: a setter of the world
+  (`set_model_meshes`, ...) checks what it is handed as before and makes a new piece of it,
+  and the copies made before keep theirs. A world made apart takes another's pieces as they
+  are (`World::share_measured`): the session gives the document's piece to the worlds of its
+  history and to the running world, where it handed each of them a copy of its own, and a
+  restored save takes the host's pieces.
+- **The prefabs, the triggers and the scripts are lists the copies share** (`Shared<T>`, the
+  copy-on-write list the terrain's edits already were): a copy costs none of them, the one
+  that changes a list copies it once, and two lists that are one are equal without a look
+  (`Shared`'s `==` asks that first now; a world asks whether its prefabs changed with every
+  change it lists).
+- **Nothing a player, a file or a hash sees changes.** The setters keep and drop what they
+  kept and dropped, a world is equal to the worlds it was equal to, and none of this is in
+  the document's text or in a hash.
+- **The text of a menu is found key by key** (`gamecraft-project`'s `Catalog::text`): it made
+  the layered table of a whole language for every text it was asked for, with every frame of
+  a menu on screen; it now asks the layers for the key, last layer first, which is the
+  message that table holds.
+- **Counted, not timed** (`gamecraft_world::world_copies`, `measured_bytes_written`,
+  `measured_bytes_compared`; the world's `tests/measured.rs`, the engine's
+  `world_copies.rs`, the window's `a_window_frame_copies_and_reads_nothing_the_host_measured`):
+  a copy of a world
+  writes no byte of what the host measured and a comparison with its copy reads none (360 322
+  of 360 322 before, each); on a town of 1 420 entities that was handed 100 000 triangles
+  (3.7 MB), the start of a run whose trigger runs 60 commands makes 368 copies of the world
+  and writes and reads nothing (1 342 MB written and 219 MB read before: six copies a
+  command), and neither do ticks, a world command on the running world or one inside a
+  transaction; a hand-over while a world plays leaves the document, the history and the
+  running world one piece; ten frames of a window, walking or standing, write and read
+  nothing. Timed, in a release build on the build server under load, on a town of 13 900
+  entities with a million triangles (36 MB), 170 prefabs of a dozen parts and 15 triggers: a
+  copy of the world 45 ms to 0.002 ms, a comparison with a copy 16 ms to 0.002 ms; of the
+  rest of the document a copy of the prefabs was 1.6 ms and of the triggers 0.26 ms, now
+  none; a tick with the three copies a window's frame makes 47 ms to 0.57 ms; a world command
+  on the running world 155 ms to 49 ms; the start with its 60 trigger commands 9.9 s to
+  3.5 s.
+- **Open.** A world command on a running world of 13 900 entities still costs 49 ms with no
+  copy in it, which is what is left of a start's trigger commands. Measured apart
+  (`world_copies.rs` prints it), nearly all of it is the simulation's take-over of the changed
+  world (24 of 26 ms on a quieter server, the check of the change 1 ms): a card of its own. A `convex` or `trimesh` model whose asset's piece is another one than
+  before is still compared hull by hull (`Sim::same_model_collider`). A window still asks for
+  the assets of every prefab, HUD, menu and screen with every frame
+  (`Host::wanted_assets`).
+
+Why: rule 18 (the work is counted), rule 2 (derived data, handed over and thrown away at
+will, never in the text), rule 3 (no hash moves), rule 16 (a mechanism of the engine, found by
+a game).
+
+### 2026-12-24: A take-over costs what the command changed: no walk, no text read for the hash
+
+- **A World command on a large running world still cost the world.** The take-over was
+  already kept to the entities a change touched (`Sim::takeover_reads`), yet a variable set
+  on a town of 13 900 entities took 26 to 49 ms, and the start of a run whose trigger sends
+  60 commands froze for seconds. Measured apart before anything was changed (a probe of the
+  take-over's sections, in a release build): of 32 ms, 20 ms was the static hash (its whole
+  text put together again and read for the hash), 6.3 ms a comparison of every collision
+  triangle of the packs, 1.6 ms a walk for the convex parts, 1.4 ms two walks for the bodies
+  that ask for contact events, 1.3 ms a walk for the runoff's sources and 1.2 ms the check
+  of the change, most of it the prefabs. Everything else together was under 0.3 ms.
+- **The static hash is taken when it is asked for.** It is FNV-1a over the whole text, one
+  byte after the other, and the text's length comes first, so no change can be brought into
+  it: it is read whole or not at all. A take-over now marks it stale and
+  `Sim::state_hash` takes it once (`Still::hash`). Sixty commands between two hashes read
+  the text once. The value is the one it was, to the bit: the text and the assets it is
+  taken of are kept as they were when the world was taken over.
+- **The text is kept in its pieces** (`gamecraft_world::Text`): what comes before the
+  entities (the prefabs apart), a piece an entity, what comes after. The pieces are in runs of 64 a copy shares,
+  so a copy of a simulation costs a reference count a run and a change copies one run; the
+  text in one string is put together only for who asks (`Text::as_str`; the hash reads the
+  pieces in order, `Text::for_each_chunk`). What comes after the entities (variables,
+  triggers, materials) is written with every update; what comes before them (the terrain,
+  the environment, the prefabs) only when any of it may differ, asked so that it cannot say
+  "the same" wrongly: the world with its entities, what the host measured and every field
+  known to be written after the entities taken from the world before must be that world
+  (`World::same_head`). A field added later counts as written before the entities until it
+  is listed.
+- **Which entities read which asset for the hash** (`still.rs`, `Assets`) is one piece the
+  copies of a simulation share; an entity without a model leaves it alone.
+- **The spatial index asks whether the measured pieces are the same pieces**
+  (`Measured::same`) where it compared the maps behind them value by value: 36 MB of
+  triangles with every take-over, which the counter of 2026-12-23 could not see (it counts
+  the comparisons of the pieces, and this one went around them).
+- **The walks are gone from a listed take-over.** The convex parts are looked for among the
+  entities that differ from the world of the take-over before (the change's, and what the
+  ticks changed, made or took away since); so are the runoff's sources; the bodies that ask
+  for contact events are looked for only while something is remembered to touch (there is
+  nothing to forget otherwise). The check of a change does not read the prefabs again when
+  they are the list the world before had.
+- **A window reads the prefabs for their assets when a prefab, a sheet, a round or a marking
+  kind changed** (`gamecraft_world::named::Look::prefabs`), not with every frame: with all as at
+  the last hand-over every asset they name was looked at then. A round names its case's model
+  and a marking kind its image, so a catalog that changes has them read again too.
+- **Equal to the whole take-over, to the bit** (`take_over.rs`,
+  `a_run_of_commands_of_every_kind_is_taken_over_as_the_whole_one`): a variable, a trigger
+  added, switched and removed, an entity added, moved, set and removed, a model that
+  collides as its triangles, the triangles handed over again, a prefab changed, the terrain
+  edited and an earlier world taken over again, each taken over as the change it is by one
+  simulation and whole by another, the same state and hash after each and after the ticks
+  that follow; and the same run with the hash asked for at its end only.
+- **Counted** (`gamecraft_world::entity_walks`, `text_bytes_written`,
+  `gamecraft_sim::static_bytes_hashed`; `a_command_on_a_large_world_walks_no_entity_and_hashes_no_text`):
+  on a world of 4 001 entities a variable set, a trigger switched and an entity moved
+  walked the entities four times each, wrote 1.86 MB of text and read 1.86 MB for the hash;
+  each now walks none, reads none and writes under 4 kB, and the hash asked for afterwards
+  reads the text once. On the town of 13 900 entities, in a release build on a busy
+  machine: a take-over of one variable set 37.6 ms to 0.75 ms, of one entity moved 37.7 ms
+  to 1.3 ms; a start whose trigger sends 60 commands 2.7 s to 0.41 s; with 200 models that
+  collide as their triangles a take-over 113 ms to 1.2 ms (the hash, when asked, 85 ms).
+- **Open.** The hash still reads the whole text and the triangles of every model that
+  collides as its triangles when it is asked for: a journal that hashes after every entry
+  (the default; a window hashes at checkpoints) pays it with every command, 6.5 MB on the
+  town. A changed entity that is an instance with children from its prefab still walks the
+  entities for them (`Text::update`). A world in which a body asks for contact events and
+  something touches is still walked twice for the askers. After a World command the
+  session looks through the entities once for the characters that are told to walk
+  (`walk::sync_walks`). A change to a prefab cannot be listed and is taken over whole. A
+  window still asks the catalogs (HUD, loading screens, menus, the inventory's layout and
+  the prefabs' icons) for their images with every frame.
+
+Why: rule 18 (the work is counted), rule 3 (no hash moves; the equivalence is the test),
+rule 6 (a running world takes the same commands, and a game master sends many).
+
 ### 2026-12-22: What a simulation derives from the world is shared by its copies
 
 - **Every copy of a simulation copied every list it derives.** A copy is made often: a peer
@@ -13250,3 +14196,87 @@ on ice at 45 degrees stayed put.
 Why: rule 3 (f64 arithmetic over what the last step read, in the order of the wheels, and no
 transcendental function), rule 11 (closed forms, red before green), rule 16 (a mechanism: any
 pack's parked vehicle), rule 18 (four loads and four planes read a tick).
+
+### 2026-12-23: A braked tyre holds its place by one smooth law; the parking brake no longer puts a vehicle back
+
+A vehicle over some 10 t on its brakes rocked for ever on its tyres and crept down a slope by
+centimetres a minute, and a parked one was hidden from that by being put back where it stood at
+every tick (`docs/design/vehicle-dynamics.md`, *A braked tyre holds its place*, with the trace).
+
+- **The law.** By how much a brake holds a wheel, its tyre's stored slip is stepped at the end
+  of the substep instead of its start, relaxes only where the contact slides, and is wound by
+  what the body really moved from tick to tick.
+- **At speed it is nothing.** It fades out by the same step over the same speed as the slide
+  of a locked wheel sets in. Without that fade it changed how a locked wheel slid by a hair,
+  and the recorded course of a car driven for 97 s with no driver to correct it was not won.
+- **The switch is gone.** The parking brake asks the brakes in full and nothing more. The rule
+  of the grip (*2026-12-22: The parking brake holds only while the locked tyres can*) now says
+  only whether a parked vehicle may sleep.
+- **Not chosen.** More damping: the damping such a step needs grows with the load and with the
+  length of a substep, so any one number fails for the next heavier machine. More substeps: a cost for every
+  vehicle, and 32 were not enough. Keeping the switch and adding the spring under it: under a
+  house of 5 t swinging on a flat an undercarriage was held and let go twice, lifted off its
+  tyres and moved 15 mm.
+- **What hashes otherwise.** A vehicle one of whose wheels a brake holds, from the tick it
+  does. A vehicle that nothing brakes, one whose braked wheels roll and one whose locked
+  wheels slide at 0.5 m/s or more step to the bit as they did.
+
+Why: rule 3 (f64 in the order of the wheels; the place is state and hashed), rule 11 (red on the
+branch before the change), rule 16 (any wheel with a
+brake), rule 18 (a parked vehicle sleeps and costs nothing; it falls asleep after about 110 to
+140 ticks where the put-back let it after 62, and fifty machines of 28 t kept awake by their
+pedals step at 41 ticks a second for 47).
+
+### 2026-12-24: The start menu's command changes the running world, in a window too
+
+A window ran the command of a row of the start menu on the document and started the simulation
+after it; a host without a window started first. So in a window no rule heard the choice (the
+player of Spoilbank was not seated, the clock of Ridgeback Run never started, its race in the
+rain never left the start menu), the choice stayed in the document as a step to undo, and
+`restart` skipped the start menu.
+
+- **Chosen.** The window starts first and then runs the command, as the other hosts do: a command
+  that changes the world, on the start menu or on a menu opened from it. A refused one ends the
+  simulation again. Rows that load a world or a session keep their order.
+- **Play again.** A plain `restart` asks once more where the start menu opens by a condition: that
+  is "Quit to main menu". A menu's `restart` takes commands for the new world (`then`), run before
+  anything of it is shown, so "Play again" goes straight into play (`docs/menus.md`, *A start menu,
+  and Play again*). They are commands that change the world and no other.
+- **Ridgeback Run.** Its race in the rain is begun by a rule, and no rule runs while the menu makes
+  the game wait: the row says `move: true`, the one tick a button's move already has.
+- **Not chosen.** Raising `var` events for a change of the document at the start: rules would run
+  on what an editor wrote as well. Writing the difference down and keeping it: every example's
+  rules would need a second way to begin.
+
+Why: rule 2 (the document is the author's), rule 6 (a running world takes the same commands).
+
+### 2026-12-24: An exported game is the project's packs as one pack
+
+`project.export {with_assets: true}` had grown by one kind of file at a time (sounds, languages,
+HUD, menus), and what nobody had added was missing for every player: the map sheets, the loading
+screens, the controls, the rounds, the road markings, the effect presets, the state machines, the
+inventory's layout, the images of reticles, and each model that only a command or a script names.
+
+- **Chosen.** One value holds what the packs give beside the world (`PackCatalogs`), read by one
+  reader for a project, a world file's pack and the page. The export writes it as the one pack
+  `export` beside the world file (`Project::bundle`) and reads it back before it answers. The
+  export of a game compares by id what the bundle lists with what the project lists.
+- **Names.** What a prefab, an icon, a menu, a trigger's command or a text in a script names is
+  carried. A name a script makes up is a warning that names the script, and a pack lists such
+  files in `named_in_play`.
+- **Not chosen.** Copying the whole `assets/` of every pack into a web export: a player would
+  download what no world of the game shows. Running the scripts to see what they name: they
+  depend on what the player does.
+- **Not chosen.** The packs' folders beside a web export's world file: the page would need the
+  layering of a project and one request for each entity file.
+
+- **A late model collides on a page.** What was measured of the models named only in play is
+  written beside the world, and the page reads it before it starts. It is binary, not JSON: it
+  can hold the triangles of a mesh, and they must come back to the bit. It leaves out the
+  models the world and its prefabs name, which the page measures itself, so that a player does
+  not download them twice.
+- **Not chosen.** Giving the simulation the measurements when the file arrives: that tick
+  depends on the network, and the hashes of a session would part.
+
+Why: rule 2 (one reader, derived data checked), rule 4 (what an export cannot know is said),
+rule 16 (any pack).

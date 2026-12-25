@@ -116,6 +116,12 @@ that runner when the three tests were started by hand. So it is a race between t
 that each make a device and a renderer, not a fault of one test: the first frame comes fifty
 seconds in on that runner, and the crash came at two.
 
+Renderers on one device share their pipelines (`docs/decisions.md`, 2026-12-23): the first
+renderer of a process compiles them and the next ones find them, so a picture test file pays
+for one renderer whatever its number of tests, as long as they share the file's device. Count
+with `WorldRenderer::pipeline_builds` (what this renderer compiled) and
+`pipeline_share_stats(device)` (what the device's renderers compiled and found).
+
 Keep one `WorldRenderer` alive at a time in a test: compare the pictures, the statistics and
 the counts, then drop the renderer before the next one is made. On the software adapter a
 renderer's pipelines hold about 0.7 GB of host memory for as long as it lives (1.4 GB before
@@ -151,6 +157,12 @@ pictures is made with `WorldRenderer::new_for_stills` (the picture tests and the
 line's `serve`), and a test that needs a pose, not pixels, reads it after
 `WorldRenderer::advance`. Until VisionCraft keeps a still's pipelines, every `view.render` of
 a window's renderer still pays that compile.
+A renderer that draws live frames at a quality is made with `WorldRenderer::new_live`, as
+`GameView::new` does: `new` followed by `set_quality` compiles every pipeline of the scene
+twice, for a live frame uses the full shaders and `new` makes the fast ones
+(`docs/decisions.md`, 2026-12-23). What a renderer costs then is its one set of pipelines, on
+the calling thread: the software driver translates and optimises the shader again for every
+pipeline, so a test binary with many renderers uses one core however many the machine has.
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
 `gamecraft-engine`'s `window_cost.rs` (a window tick, by walks of the world) and `tick_walks.rs`
@@ -264,10 +276,11 @@ export CARGO_TARGET_DIR=<scratch>/gamecraft-agent-<name>/target
 
 `visioncraft-render`, `visioncraft-flora` and `visioncraft-core` are git dependencies pinned to one
 revision of VisionCraft in the root `Cargo.toml`: a release by `tag`, or between releases a commit
-of its `main` by `rev` (`rev = "fe256f7..."` since 2026-12-06, for the sprites and tile maps of
-`design/sprites.md`, over the release `v0.2.7`, which brought the particles of the effects, the
-emissive map, the file's tangents and the interior surface), and back to a tag with the release
-that has it. Only the crates named in rule 13 of `AGENTS.md` depend on them, `cargo xtask layers`
+of its `main` by `rev`, and back to a tag with the release that has it. Since 2026-12-25 it is
+`rev = "eec6a5d..."`, of the branch `perf/rebuild-leak` until that is on its `main`: over
+`fe256f7` (2026-12-06, the sprites and tile maps of `design/sprites.md`, over the release
+`v0.2.7`) it shares the pipelines of a device between renderers, keeps the pipelines of a still
+for the next one, and walks over the items a scene has, not over those it ever had. Only the crates named in rule 13 of `AGENTS.md` depend on them, `cargo xtask layers`
 checks that, and `cargo xtask release-check` refuses three entries that do not pin the same revision.
 
 ### Updating VisionCraft

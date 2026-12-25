@@ -13,10 +13,11 @@ use crate::host::Host;
 use gamecraft_engine::controls::{Binding, unknown_action};
 use gamecraft_engine::spec::ParamType;
 use gamecraft_project::menu::{
-    ElementKind, MenuOp, MenuView, Nav, Outcome, Target, is_field_binding,
+    ElementKind, HELP_ID, Menu, MenuOp, MenuView, Nav, Outcome, Target, is_field_binding,
 };
 use gamecraft_world::EntityId;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 impl Host {
     /// What the open menu shows now, with this host's controls; `None` when no menu is open.
@@ -49,26 +50,108 @@ impl Host {
     }
 
     /// The key `key` (`KeyG`, `MouseLeft`) pressed while the menu waits for one: `input.bind`
-    /// of it to the action, replace on, and the wait is over; `None` when no rebind waits. A
-    /// key that another action has is refused with a sentence (the menu shows it) and the
-    /// wait goes on for another key. The answer is the entry `ui.act` gives.
+    /// of it to the action, replace on, and the wait is over; `None` when no rebind waits. For a
+    /// key that another action has too the menu asks what to do ([`Host::rebind`]), and the
+    /// answer is that question, `{asked: {action, key, name, with}}`; else it is the entry
+    /// `ui.act` gives.
     pub fn press_for_rebind(&mut self, key: &str) -> Option<Value> {
         let action = self.session().menu_rebinding()?.to_string();
-        Some(self.rebind(&action, key))
+        let sent = self.rebind(&action, key, None);
+        let asked = || json!({"asked": self.session().menu_clash()});
+        Some(sent.into_iter().next().unwrap_or_else(asked))
     }
 
     /// Plays again from the document (`ui.act` with `restart`): the simulation stops and
-    /// starts again, each as an agent would send it; the entries of the answer. A host a
-    /// window draws leaves the request for the window, which restarts with all it keeps of
-    /// a game ([`Host::leaves_restart`]).
+    /// starts again, then the commands the request brought run on the new world, each as an
+    /// agent would send it; the entries of the answer. The first one refused ends it, and is
+    /// the refusal of the menu open then. A host a window draws leaves the request for the
+    /// window, which restarts with all it keeps of a game ([`Host::leaves_restart`]).
     pub fn restart(&mut self) -> Vec<Value> {
-        self.session_mut().take_restart();
+        let then = self.session_mut().take_restart().unwrap_or_default();
         let mut out = Vec::new();
         if self.session().is_playing() {
             out.push(sent(self, "sim.stop", json!({})).0);
         }
-        out.push(sent(self, "sim.start", json!({})).0);
+        let (entry, mut error) = sent(self, "sim.start", json!({}));
+        out.push(entry);
+        for next in then {
+            if error.is_some() {
+                break;
+            }
+            let (entry, refused) = sent(self, &next.command, next.params);
+            out.push(entry);
+            error = refused;
+        }
+        if error.is_some() {
+            self.session_mut().menu_refusal(error);
+        }
         out
+    }
+
+    /// Adds to the engine's answer to `menu.check` what only a host knows: an action a
+    /// `bindings` item names that the controls lack, and what does not fit
+    /// on a picture of 1280x720 at the text size in use, when this host's pictures can measure
+    /// ([`crate::Pictures::menu_problems`]).
+    pub(crate) fn check_menu_pictures(&mut self, params: &Value, answer: &mut Value) {
+        let session = self.session();
+        let mut catalog = session.menus().clone();
+        let menu = match (params.get("id").and_then(Value::as_str), params.get("menu")) {
+            // One that could not be read is said already.
+            (Some(id), _) if catalog.unread(id).is_none() => {
+                catalog.get(id).map(|entry| Arc::clone(&entry.menu))
+            }
+            (None, Some(inline)) => {
+                let menu = Menu::parse(&inline.to_string(), "`menu`")
+                    .ok()
+                    .map(Arc::new);
+                if let Some(menu) = &menu {
+                    catalog.add_pack("", std::slice::from_ref(menu));
+                }
+                menu
+            }
+            _ => None,
+        };
+        let Some(menu) = menu else {
+            return;
+        };
+        let rows = session.menu_rows(self.controls());
+        let known: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        let mut problems = menu.action_problems(&known);
+        let views = session.menu_views(&menu, &catalog, Some(&rows));
+        let ui_scale = session.settings().ui_scale;
+        let fonts = self.menu_fonts();
+        if let Some(pictures) = self.pictures.as_mut() {
+            let fonts = [fonts.0.as_deref(), fonts.1.as_deref()];
+            problems.extend(pictures.menu_problems(&views, ui_scale, fonts));
+        }
+        if problems.is_empty() {
+            return;
+        }
+        if let Some(Value::Array(list)) = answer.get_mut("problems") {
+            list.extend(problems.into_iter().map(Value::String));
+        }
+        if let Some(ok) = answer.get_mut("ok") {
+            *ok = json!(false);
+        }
+    }
+
+    /// The bytes of the open project's fonts, the body's and the titles'; `None` each when no
+    /// pack names one or it cannot be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn menu_fonts(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let Some((body, title)) = self.font_paths() else {
+            return (None, None);
+        };
+        let read = |path: &str| {
+            let folder = &self.assets.get(path)?.dir;
+            std::fs::read(folder.join(gamecraft_project::ASSETS_DIR).join(path)).ok()
+        };
+        (read(&body), title.as_deref().and_then(read))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn menu_fonts(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        (None, None)
     }
 
     /// Whether a window draws this host and takes the request to restart itself: then the
@@ -77,52 +160,78 @@ impl Host {
         self.frame.is_some()
     }
 
-    /// Rebinds `action` to `key` through `input.bind` (replace on): the entry of the answer
-    /// and, on the menu, the refusal or its end. A conflict is refused before it is made
-    /// ([`Host::conflict_of`]): nothing is bound, the menu shows why, and the wait goes on.
-    fn rebind(&mut self, action: &str, key: &str) -> Value {
+    /// Rebinds `action` to `key` through `input.bind` (replace on): what was sent and, on the
+    /// menu, the refusal or its end. A key other actions have too, a press of which would act
+    /// on both, is a pair a person may mean or not: `take` says whether it goes off the others
+    /// (`input.unbind`, sent after the bind) or stays with both, and `None` binds nothing yet
+    /// and asks ([`gamecraft_project::menu::ConfirmView::clash`]).
+    fn rebind(&mut self, action: &str, key: &str, take: Option<bool>) -> Vec<Value> {
         let params = json!({"action": action, "binding": key, "replace": true});
-        if let Some(error) = self.conflict_of(action, key) {
-            self.session_mut().menu_refusal(Some(error.clone()));
-            return json!({"command": "input.bind", "params": params, "ok": false, "error": error});
+        let ask = self.clash_of(action, key);
+        if let (Some(ask), None) = (&ask, take) {
+            self.ask_clash(ask.clone());
+            return Vec::new();
         }
-        let (entry, error) = sent(self, "input.bind", params);
+        let (entry, mut error) = sent(self, "input.bind", params);
+        let mut out = vec![entry];
+        if error.is_none() && take == Some(true) {
+            for other in ask.into_iter().flat_map(|ask| ask.with) {
+                let params = json!({"action": other, "binding": key});
+                let (entry, refused) = sent(self, "input.unbind", params);
+                out.push(entry);
+                error = error.or(refused);
+            }
+        }
         self.session_mut().menu_arm(None);
         self.session_mut().menu_refusal(error);
-        entry
+        out
     }
 
-    /// Why `key` cannot go to `action` in the menu: another action has it (the same input
-    /// and modifiers, a press both would take), as `input.conflicts` would report it once
-    /// bound. `None` when the key is free, and when `key` is no binding the action takes
-    /// (`input.bind` then says what is wrong with it).
-    fn conflict_of(&self, action: &str, key: &str) -> Option<String> {
+    /// Opens the question of a key other actions have too, on the row of the action it was
+    /// chosen for; who moves by the keys stands on the answer that changes nothing.
+    fn ask_clash(&mut self, ask: gamecraft_project::menu::ClashAsk) {
+        let target = self.menu_view().and_then(|view| {
+            let lists = view.columns.iter().flatten().chain(&view.foot);
+            let mut lists = lists.filter(|e| e.kind == ElementKind::Bindings);
+            lists.find_map(|e| {
+                Some(Target {
+                    element: e.id.clone(),
+                    row: e.rows.iter().position(|row| row.id == ask.action)?,
+                })
+            })
+        });
+        let act = MenuOp::Rebind {
+            action: ask.action.clone(),
+            key: Some(ask.key.clone()),
+            take: Some(false),
+        };
+        let session = self.session_mut();
+        session.menu_ask_clash(target.unwrap_or_default(), act.to_value(), ask);
+        if session.menu_selected().is_some() {
+            session.menu_select(Some(Target {
+                element: "confirm_no".into(),
+                row: 0,
+            }));
+        }
+        session.menu_cue("open");
+    }
+
+    /// The other actions a press of `key` would act on once it is `action`'s, as
+    /// `input.conflicts` would report them then. `None` when there is none, and when `key` is
+    /// no binding the action takes (`input.bind` then says what is wrong with it).
+    fn clash_of(&self, action: &str, key: &str) -> Option<gamecraft_project::menu::ClashAsk> {
         let map = self.controls();
         let own = map.action(action)?;
         let binding = Binding::parse(&own.id, own.kind, &Value::String(key.to_string())).ok()?;
         let mut after = map.clone();
         after.bind(action, binding, true).ok()?;
-        let mut others: Vec<String> = after
-            .conflicts_of(action)
-            .iter()
-            .flat_map(|c| c.actions.iter())
-            .map(|(id, _)| id.clone())
-            .filter(|id| id != action)
-            .collect();
-        others.sort();
-        others.dedup();
-        let named: Vec<String> = others.iter().map(|id| format!("`{id}`")).collect();
-        let (last, head) = named.split_last()?;
-        let names = if head.is_empty() {
-            last.clone()
-        } else {
-            format!("{} and {last}", head.join(", "))
-        };
-        let other = others.first()?.clone();
-        Some(format!(
-            "`{key}` is bound to {names}; both would act when it is pressed. Press another \
-             key, or unbind it there first (input.unbind {{action: \"{other}\", binding: \"{key}\"}})"
-        ))
+        let at = (own.id.to_string(), binding.input, binding.modifiers);
+        Some(gamecraft_project::menu::ClashAsk {
+            action: own.id.to_string(),
+            key: key.to_string(),
+            name: gamecraft_engine::menu::shown_key(&binding, &self.session().texts()),
+            with: after.clashes().get(&at)?.clone(),
+        })
     }
 }
 
@@ -257,6 +366,9 @@ impl Preview {
         if self.hover.is_some() {
             values.hover = self.hover.clone();
         }
+        if let Some(on) = self.selected.as_ref().or(self.hover.as_ref()) {
+            values.attention = Some(on.clone());
+        }
         if self.busy.is_some() {
             values.busy = self.busy.clone();
         }
@@ -289,6 +401,35 @@ fn sent(host: &mut Host, command: &str, params: Value) -> (Value, Option<String>
     }
 }
 
+/// The id of the menu a window opens a game on.
+const START_MENU: &str = "start";
+
+/// Whether a window draws this host and its game waits on the start menu, or on a menu opened
+/// from it: nothing plays.
+fn waits_at_start(host: &Host) -> bool {
+    host.leaves_restart()
+        && !host.session().is_playing()
+        && host.session().menu_open_or_behind(START_MENU)
+}
+
+/// Whether `command` is one of the engine's that changes the world.
+fn changes_world(host: &Host, command: &str) -> bool {
+    host.session()
+        .spec(command)
+        .is_some_and(|spec| spec.scope == gamecraft_engine::Scope::World)
+}
+
+/// Whether a menu button's command opens or joins a session of peers: `net.open`, or
+/// `net.join` with a seat or a peers count (with a `url` alone it joins a server as a client,
+/// which needs nothing playing here).
+pub fn opens_peers(command: &str, params: &Value) -> bool {
+    match command {
+        "net.open" => true,
+        "net.join" => ["seat", "peers"].iter().any(|p| params.get(p).is_some()),
+        _ => false,
+    }
+}
+
 /// `ui.act` on the open menu, with `params` checked against the command's spec: what was
 /// sent and what the menu shows afterwards. An operation that cannot be asked (an op that
 /// names no action, a menu the project lacks) is an error naming the parameter; one that is
@@ -318,15 +459,48 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             let target = element.map(|element| Target { element, row });
             host.session_mut().menu_hover(target);
         }
-        MenuOp::Confirm { yes, defer } => return answer_confirm(host, yes, defer),
+        MenuOp::Confirm { yes, defer, take } => return answer_confirm(host, yes, defer, take),
+        MenuOp::Tab { to } => {
+            // A tab: another screen of the same menu, no step of `back`. Who moves by the keys
+            // stands on its first row.
+            if host.session().menu_confirming().is_some() {
+                return Err(ANSWER_FIRST.to_string());
+            }
+            if let Some((busy, _)) = host.session().menu_busy() {
+                return Err(still_running(&busy.element));
+            }
+            let by_keys = host.session().menu_selected().is_some();
+            let before = host.session().open_menu().map(|(_, s)| s.to_string());
+            host.session_mut().menu_tab(&to)?;
+            let changed = host.session().open_menu().map(|(_, s)| s.to_string()) != before;
+            if changed {
+                host.session_mut().menu_cue("click");
+                if by_keys {
+                    let first = host
+                        .menu_view()
+                        .and_then(|v| Nav::Down.step(&v.targets(), None));
+                    host.session_mut().menu_select(first);
+                }
+            }
+        }
         MenuOp::Settle => {
             return match host.session_mut().menu_set_busy(None) {
                 Some((target, act)) => run(host, &target, &act),
                 None => Ok(state(host, Vec::new())),
             };
         }
+        // Play of a start menu without a command: on a window's host the game begins, as
+        // the window begins it.
         MenuOp::Resume => {
+            let begins = waits_at_start(host)
+                && host
+                    .session()
+                    .open_menu()
+                    .is_some_and(|(menu, _)| menu == START_MENU);
             host.session_mut().ui_close();
+            if begins {
+                sent_out.push(sent(host, "sim.start", json!({})).0);
+            }
         }
         MenuOp::Hud { profile } => {
             host.sync_hud_keys();
@@ -354,7 +528,14 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             sent_out.push(entry);
             host.session_mut().menu_refusal(error);
         }
-        MenuOp::Rebind { action, key: None } => {
+        MenuOp::Setting { setting, value } => {
+            let (entry, error) = sent(host, "ui.setting", json!({(setting.name()): value}));
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
+        }
+        MenuOp::Rebind {
+            action, key: None, ..
+        } => {
             if host.controls().action(&action).is_none() {
                 return Err(format!("`action`: {}", unknown_action(&action)));
             }
@@ -365,7 +546,8 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         MenuOp::Rebind {
             action,
             key: Some(key),
-        } => sent_out.push(host.rebind(&action, &key)),
+            take,
+        } => sent_out.extend(host.rebind(&action, &key, take)),
         MenuOp::CancelRebind => host.session_mut().menu_arm(None),
         // The scroll moves the bindings list, and since 2026-12-06 the rest of a menu that
         // does not fit (a column's blocks) with the same counter: it goes no further than the
@@ -388,9 +570,20 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         }
         MenuOp::Quit => host.session_mut().menu_ask_quit(),
         // Play again: a window takes the request at its next frame (it restarts with all it
-        // keeps of a game); a host no window draws does it at once.
-        MenuOp::Restart => {
-            host.session_mut().menu_ask_restart();
+        // keeps of a game); a host no window draws does it at once. The commands for the new
+        // world read the screen's text fields now: the menu is gone when they run.
+        MenuOp::Restart { mut then } => {
+            for (i, next) in then.iter_mut().enumerate() {
+                if !changes_world(host, &next.command) {
+                    return Err(format!(
+                        "`then[{i}].command` is {:?}, which is no command that changes the world; \
+                         a restart runs those on the new world, like \"var.set\"",
+                        next.command
+                    ));
+                }
+                next.params = field_binds(host, &next.command, &next.params)?;
+            }
+            host.session_mut().menu_ask_restart(then);
             if !host.leaves_restart() {
                 sent_out.extend(host.restart());
             }
@@ -414,7 +607,23 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             // A parameter bound to a text field of the screen (`{"bind": "field.<id>"}`)
             // reads its value: the number the command takes when it takes one.
             let params = field_binds(host, &command, &params)?;
+            // On a window's start menu the game begins first, as a press in the window does.
+            let begins = waits_at_start(host)
+                && (changes_world(host, &command) || opens_peers(&command, &params));
+            if begins {
+                let (entry, error) = sent(host, "sim.start", json!({}));
+                sent_out.push(entry);
+                if error.is_some() {
+                    host.session_mut().menu_refusal(error);
+                    return Ok(state(host, sent_out));
+                }
+            }
             let (entry, error) = sent(host, &command, params);
+            if begins && error.is_some() {
+                // Refused: nothing plays, as before; only the refusal is the answer's.
+                sent_out.clear();
+                sent(host, "sim.stop", json!({}));
+            }
             let went_through = error.is_none();
             sent_out.push(entry);
             host.session_mut().menu_refusal(error);
@@ -489,6 +698,18 @@ fn state(host: &mut Host, sent_out: Vec<Value>) -> Value {
     out
 }
 
+/// Why a press waits while a confirm dialog is open.
+const ANSWER_FIRST: &str = "a confirm dialog is open: answer it first (ui.act {op: \"confirm\", \
+                            yes: true or false})";
+
+/// Why a press waits while the operation of `element` does.
+fn still_running(element: &str) -> String {
+    format!(
+        "`{element}` is still running: a menu takes one press at a time (ui.act {{op: \"settle\"}} \
+         runs it)"
+    )
+}
+
 /// The words of the engine's key `key` in the language in use, with `{name}` filled.
 fn word(view: &MenuView, key: &str, name: &str, value: &str) -> String {
     view.text_with(key, name, value)
@@ -516,21 +737,14 @@ fn activate(
     // The buttons of an open confirm dialog, by the keys: its answer.
     if host.session().menu_confirming().is_some() {
         return match target.element.as_str() {
-            "confirm_yes" => answer_confirm(host, true, defer),
-            "confirm_no" => answer_confirm(host, false, defer),
-            _ => Err(
-                "a confirm dialog is open: answer it first (ui.act {op: \"confirm\", yes: true \
-                 or false})"
-                    .to_string(),
-            ),
+            "confirm_yes" => answer_confirm(host, true, defer, false),
+            "confirm_only" => answer_confirm(host, true, defer, true),
+            "confirm_no" => answer_confirm(host, false, defer, false),
+            _ => Err(ANSWER_FIRST.to_string()),
         };
     }
     if let Some((busy, _)) = host.session().menu_busy() {
-        return Err(format!(
-            "`{}` is still running: a menu takes one press at a time (ui.act {{op: \"settle\"}} \
-             runs it)",
-            busy.element
-        ));
+        return Err(still_running(&busy.element));
     }
     let view = host
         .menu_view()
@@ -541,7 +755,7 @@ fn activate(
             .iter()
             .flatten()
             .chain(&view.foot)
-            .filter(|e| e.tone.is_none())
+            .filter(|e| e.tone.is_none() && e.id != HELP_ID)
             .map(|e| e.id.as_str())
             .collect();
         return Err(format!(
@@ -558,12 +772,17 @@ fn activate(
         } else {
             found.text.clone()
         };
-        let why = word(&view, "menu.disabled", "label", &label);
-        host.session_mut().menu_set_result(Some(Outcome {
-            element: target.element.clone(),
-            ok: false,
-            text: why.clone(),
-        }));
+        // A setting that cannot be changed here has its reason under it already.
+        let why = match &found.fixed {
+            Some(reason) => format!("{label}: {reason}"),
+            None => word(&view, "menu.disabled", "label", &label),
+        };
+        host.session_mut()
+            .menu_set_result(found.fixed.is_none().then(|| Outcome {
+                element: target.element.clone(),
+                ok: false,
+                text: why.clone(),
+            }));
         host.session_mut().menu_refusal(Some(why));
         host.session_mut().menu_cue("error");
         return Ok(state(host, Vec::new()));
@@ -610,12 +829,28 @@ fn activate(
 
 /// The answer to the open confirm dialog: yes runs what asked (with `defer` it waits, drawn
 /// busy, as a press does), no closes the dialog. An error when none is open.
-fn answer_confirm(host: &mut Host, yes: bool, defer: bool) -> Result<Value, String> {
-    let Some((target, act)) = host.session_mut().menu_set_confirm(None) else {
+///
+/// On the question of a key another action has too, yes keeps it with both, or with `take`
+/// takes it off the other, and no waits for another key.
+fn answer_confirm(host: &mut Host, yes: bool, defer: bool, take: bool) -> Result<Value, String> {
+    let clash = host.session().menu_clash().cloned();
+    if take && host.session().menu_confirming().is_some() && (clash.is_none() || !yes) {
+        return Err(
+            "`take` goes with `yes`, on the question of a key another action has too".to_string(),
+        );
+    }
+    let Some((target, mut act)) = host.session_mut().menu_set_confirm(None) else {
         return Err("no confirm dialog is open; a row with a `confirm` opens one".to_string());
     };
+    if take && let Value::Object(map) = &mut act {
+        map.insert("take".into(), json!(true));
+    }
+    if !yes && let Some(clash) = clash {
+        host.session_mut().menu_arm(Some(clash.action));
+    }
     if host.session().menu_selected().is_some() {
-        host.session_mut().menu_select(Some(target.clone()));
+        let on = (!target.element.is_empty()).then(|| target.clone());
+        host.session_mut().menu_select(on);
     }
     if !yes {
         host.session_mut().menu_cue("back");
@@ -750,12 +985,9 @@ fn nav(host: &mut Host, dir: Nav) -> Result<Vec<Value>, String> {
         && let Some(t) = &selected
         && let Some(e) = view.element(&t.element)
         && e.kind == ElementKind::Slider
-        && let Some(bus) = e.bus.clone()
+        && let Some(op) = e.slide_by(dir == Nav::Right)
     {
-        let now = e.value.unwrap_or(1.0);
-        let step = if dir == Nav::Left { -0.1 } else { 0.1 };
-        let volume = ((now + step) * 100.0).round().clamp(0.0, 100.0) / 100.0;
-        let answer = act(host, &json!({"op": "volume", "bus": bus, "volume": volume}))?;
+        let answer = act(host, &op.to_value())?;
         return Ok(answer
             .get("sent")
             .and_then(Value::as_array)

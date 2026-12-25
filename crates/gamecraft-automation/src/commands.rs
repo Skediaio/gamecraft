@@ -13,7 +13,7 @@ use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
 use crate::host::{
     BodyState, CameraRequest, Eye, Host, PictureShadowFilter, PoseRequest, RenderRequest,
-    SocketFrame, StreamingAsk, streaming_json, streaming_off_json,
+    SocketFrame, StreakState, StreamingAsk, streaming_json, streaming_off_json,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::projects::PackAssets;
@@ -170,7 +170,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      (third_person only); held_view (first_person only) looks through what the \
                      character carries, raised as the window's raise_held key raises it: the \
                      field of view narrowed, the overlay and the compass face over the picture \
-                     (design/held-weapon.md, *Held view*). Through its eyes the picture is the \
+                     (design/held-weapon.md, *Held view*). Through the eyes of a running \
+                     character the picture looks where its player looks, up and down too \
+                     (`pitch_deg` with `head_pitch_deg` of sim.input). Through its eyes the picture is the \
                      aimed one while its stored input holds `aiming`: the field of view \
                      narrowed as the window narrows it, and magnified by the `aim_zoom` of the \
                      mounts of the weapon it holds (attachment.add; design/attachments.md, *What \
@@ -234,8 +236,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      {screen?, stage?, done?, total?, fraction?, error?, title?, elapsed_s?}. \
                      `screen` is a loading screen's id (the project's `default` unless given: a \
                      pack's loading/default.json, else the engine's); `stage` one of connect, \
-                     snapshot, files, models, ground, plan, plants, scene, done (plants unless \
-                     given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
+                     snapshot, start, files, models, ground, plan, plants, scene, done (plants \
+                     unless given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
                      opening a world shows at that stage); `error` a sentence, drawn with the \
                      Back button; `title` the game's name (the world's unless given); \
                      `elapsed_s` picks the tip. Nothing of the world is drawn, and the \
@@ -300,8 +302,13 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 .unit("EV"),
             ],
             "{mime: \"image/png\", base64, width, height, shadow: {filter, radius_m} | null, \
-             exposure: stops, ...the renderer's info}, or with path \
-             {path, bytes, width, height, shadow, exposure, ...the renderer's info}",
+             exposure: stops, held?: {obstructed_m, drawn_back_m, raised_deg, lifted_m?} (first \
+             person, while a simulation runs: what keeps the held weapon out of the solid in \
+             front of the eye and off the ground, as in the window: how far its muzzle would go \
+             past its clearance into the solid, how far it is drawn back and turned up, and how \
+             far the ground under its muzzle lifts it; absent when nothing is in its way), \
+             ...the renderer's info}, or with path \
+             {path, bytes, width, height, shadow, exposure, held?, ...the renderer's info}",
             json!({"width": 320, "height": 180, "follow": {"entity": "Scout", "view": "third_person", "distance_m": 8}}),
         ),
         host_spec(
@@ -746,15 +753,33 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "menu.reload",
+            "Read Menus Again",
+            "Reads the menu files, their styles and the language files of the open packs again \
+             while the game runs (docs/design/ui.md, See what you write): the open menu is \
+             drawn from them at once, on the screen it showed when the new file still has it. A \
+             file that cannot be read leaves the last one that could be in its place, and the \
+             open menu shows the sentence that says why (ui.state's `file_problem`) until it \
+             can. A window does it by itself within half a second of a file being written. \
+             What was typed into a menu's fields is forgotten. The document does not change.",
+            vec![],
+            "{menus: [id], styles: [id], unread: [sentence], problems: [sentence]}; unread are \
+             the files that could not be read, problems all that is wrong with the menus, as \
+             menu.list says them; without an open pack there is nothing to read and all but the \
+             engine's problems are empty",
+            json!({}),
+        ),
+        host_spec(
             "view.loading",
             "Loading",
             "What the window is loading (docs/design/hud.md, Loading screens): while a world \
              opens, a session is joined or the scene is built whole again, the window draws \
              its loading screen and keeps pumping its events, and this says `loading` true \
-             with the `stage` (connect, snapshot, files, plan, plants, scene), `done` of \
-             `total` of the stage, `fraction` of the whole (0 to 1, never moving back), \
+             with the `stage` (connect, snapshot, start, files, models, ground, plan, \
+             plants, scene), `done` of `total` of the stage, `fraction` of the whole (0 to 1, \
+             never moving back), \
              `elapsed_ms`, `error` (a sentence when it failed; the screen then has a Back \
-             button), `cause` (open, rebuild or join), `shown` (whether the screen is drawn: a \
+             button), `cause` (open, start, rebuild or join), `shown` (whether the screen is drawn: a \
              rebuild keeps the old picture its first 250 ms), `slices` and `longest_slice_ms` \
              (the frames' work while it loaded), `screen` (the loading screen's id) and \
              `problems` (loading screen files that could not be read: the engine's is shown). \
@@ -1706,6 +1731,9 @@ impl Host {
                 .session
                 .run(command, params)
                 .map_err(|e| e.to_string())?;
+            if command == "menu.check" {
+                self.check_menu_pictures(params, &mut out);
+            }
             // A command may change a variable a menu's `opens` reads (a script's `var.set`
             // ends the game): the menus a condition opens follow the world at once.
             self.session.sync_menus();
@@ -2022,6 +2050,8 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             "asset.credits" => self.asset_credits(),
             #[cfg(not(target_arch = "wasm32"))]
+            "menu.reload" => Ok(self.menu_reload()),
+            #[cfg(not(target_arch = "wasm32"))]
             "terrain.import" => self.terrain_import(p),
             #[cfg(not(target_arch = "wasm32"))]
             "geodata.import" => self.geodata_import(p),
@@ -2056,13 +2086,7 @@ impl Host {
         };
         let eye = entity
             .filter(|_| settings.mode == CameraMode::FirstPerson)
-            .and_then(|entity| {
-                let sim = self.session.live()?;
-                Some(Eye {
-                    position: sim.eye(entity)?,
-                    looking_deg: sim.looking_deg(entity).unwrap_or(0.0),
-                })
-            });
+            .and_then(|entity| Eye::of(self.session.live()?, entity));
         Ok(CameraRequest::Configured {
             settings: Box::new(settings),
             entity,
@@ -2168,6 +2192,7 @@ impl Host {
             natural: self.session.current_ground().and_then(|g| g.natural),
             hidden: None,
             aiming: false,
+            playing: self.session.live().is_some(),
             aim_zoom: 1.0,
             focus: 0.0,
             held_view: false,
@@ -2187,6 +2212,7 @@ impl Host {
             downs: self.live_downs(),
             plays: self.live_plays(),
             bodies,
+            gaits: self.session.gaits(),
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),
             ruts: self.live_ruts(),
@@ -2340,6 +2366,7 @@ impl Host {
                                 down_alive: sim.downed(id).is_some_and(|downed| !downed.is_dead()),
                                 up_since_tick: sim.up_since_tick(id),
                                 carry: sim.carry(id),
+                                place: sim.seat_place(id),
                             },
                         ))
                     })
@@ -2353,19 +2380,7 @@ impl Host {
     fn live_hands(&self) -> std::collections::BTreeMap<EntityId, crate::host::HandsState> {
         self.session
             .live()
-            .map(|sim| {
-                sim.carried_weapons()
-                    .map(|(id, carried)| {
-                        (
-                            id,
-                            crate::host::HandsState {
-                                active: carried.active,
-                                switching: carried.switching.map(|s| (s.from, s.to, s.progress())),
-                            },
-                        )
-                    })
-                    .collect()
-            })
+            .map(crate::host::HandsState::all)
             .unwrap_or_default()
     }
 
@@ -2615,14 +2630,11 @@ impl Host {
                 focus = focused;
                 let mut camera = camera;
                 // A running character is seen from where its posture puts its eyes, looking
-                // where its head looks; a standing body in a document from its `eye_height_m`.
+                // where its player looks, up and down too; a standing body in a document from its `eye_height_m`.
                 if let CameraRequest::FirstPerson { entity, eye } = &mut camera
                     && let Some(sim) = self.session.live()
                 {
-                    *eye = sim.eye(*entity).map(|position| Eye {
-                        position,
-                        looking_deg: sim.looking_deg(*entity).unwrap_or(0.0),
-                    });
+                    *eye = Eye::of(sim, *entity);
                 }
                 camera
             }
@@ -2751,7 +2763,13 @@ impl Host {
             .map(|sim| {
                 sim.projectiles()
                     .iter()
-                    .filter_map(|p| p.streak(0.0, gamecraft_sim::TRACER_STREAK_S))
+                    .filter_map(|p| {
+                        Some(StreakState {
+                            streak: p.streak(0.0, gamecraft_sim::TRACER_STREAK_S)?,
+                            held_by: sim.mount_at(p.shooter).is_none().then_some(p.shooter),
+                            launch: p.muzzle,
+                        })
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -2931,6 +2949,7 @@ impl Host {
             hidden,
             plays: self.live_plays(),
             aiming,
+            playing: self.session.live().is_some(),
             aim_zoom,
             reload,
             focus,
@@ -2946,6 +2965,7 @@ impl Host {
             // Through its eyes a lying body rests what it carries at the height of its sight.
             lying,
             bodies,
+            gaits: self.session.gaits(),
             wheels: self.live_wheels(),
             mounts: self.live_mounts(),
             ruts: self.live_ruts(),
@@ -2958,7 +2978,7 @@ impl Host {
             tracers,
             // Placed where what each mark stays on stands at the simulation's tick
             // (`Session::placed_marks`): a picture draws them as they are handed over.
-            marks: self.session.placed_marks(),
+            marks: self.session.placed_marks_without(hidden),
             // What the launchers did in the steps: the clips, the kicks and the flashes, as the
             // window hands them over from each step's answer.
             shots: self.live_shots(),
@@ -2966,7 +2986,7 @@ impl Host {
             // document's standing emitters warm at the clock of the picture, where the picture
             // shows what carries them.
             effects: match self.session.live() {
-                Some(_) => self.session.effect_runs(),
+                Some(_) => self.session.effect_runs_without(hidden),
                 None => gamecraft_engine::effects::document_effects(
                     &self.session.picture_world(),
                     time_s,
@@ -3550,9 +3570,11 @@ impl Host {
         self.assets.clear();
         self.sounds = None;
         self.provided.clear();
-        self.handed = None;
+        self.looks.forget();
         self.pack = None;
+        self.menu_files = None;
         self.clear_pack_controls();
+        self.set_catalogs(gamecraft_project::PackCatalogs::default(), Vec::new());
         self.session.set_ambience(Vec::new());
         self.session.set_locale_tables(&[]);
         self.session
@@ -3625,6 +3647,9 @@ impl Host {
         // the session. Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
+        let mut watched = None;
+        let mut catalogs = gamecraft_project::PackCatalogs::default();
+        let mut effects = Vec::new();
         let (pack_json, assets, pack_dir, sounds, locale, hud, menus, loading) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
@@ -3641,14 +3666,16 @@ impl Host {
                     ids: packs,
                     controls,
                     warnings,
-                    ammo,
+                    catalogs: given,
                     sounds,
                     presets,
                     locale,
                     hud,
                     menus,
                     loading,
+                    folders,
                 } = opened;
+                watched = Some(folders);
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
                 let count = catalog.len();
@@ -3658,8 +3685,8 @@ impl Host {
                     .collect();
                 languages.sort_unstable();
                 languages.dedup();
-                world.set_ammo_catalog(ammo);
-                world.set_effect_presets(presets);
+                given.give(&presets, &mut world);
+                (catalogs, effects) = (given, presets);
                 world.set_model_bounds(crate::assets::bounds(&catalog));
                 crate::assets::give_colliders(&mut world, &catalog);
                 world.set_model_sockets(crate::assets::sockets(&catalog));
@@ -3738,6 +3765,7 @@ impl Host {
             "pack": pack_json,
             "heightmap": heightmap,
         });
+        self.set_catalogs(catalogs, effects);
         self.session.replace_document(world);
         self.path = Some(path);
         self.project = None;
@@ -3751,11 +3779,15 @@ impl Host {
         // of the pack the file found, as a project's; a file without a pack has the engine's.
         self.session.set_hud_catalog(hud);
         self.session.set_menus(menus);
+        self.menu_files = None;
+        if let Some(folders) = watched {
+            self.watch_menu_files(folders);
+        }
         self.session.set_loading_screens(loading);
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);
         self.provided.clear();
-        self.handed = None;
+        self.looks.forget();
         // A world without a pack forgets the pack layer; one with a pack keeps the layer its
         // pack just gave (before 2026-12-21 the *previous* pack was asked, so a host's first
         // file lost its keys and a file without a pack, opened after one with, kept them).

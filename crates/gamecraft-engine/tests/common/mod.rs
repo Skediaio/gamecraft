@@ -375,3 +375,27 @@ pub fn add_dock_rise(s: &mut Session, deg: f64, rise: f64, at: [f64; 3]) -> f64 
     .unwrap();
     run
 }
+
+/// The entities the running simulation keeps as armed ([`gamecraft_sim::Sim::armed`]) are
+/// those a walk over its world finds now, in the same order, and the nodes out of the models
+/// asked of that list are the ones a walk gives ([`gamecraft_sim::Sim::out_nodes_by_a_walk`]).
+/// `what` names what just happened to the world. How many are armed.
+pub fn armed_as_a_walk(s: &Session, what: &str) -> usize {
+    let sim = s.live().expect("a running simulation");
+    let walked: Vec<gamecraft_world::EntityId> = sim
+        .world()
+        .entities()
+        .filter(|e| {
+            e.model().is_some()
+                && (e.launcher().is_some() || e.weapons().is_some() || e.character().is_some())
+        })
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(sim.armed(), walked.as_slice(), "the armed after {what}");
+    assert_eq!(
+        sim.out_nodes(),
+        sim.out_nodes_by_a_walk(),
+        "the nodes out after {what}"
+    );
+    walked.len()
+}

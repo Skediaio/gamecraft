@@ -193,12 +193,17 @@ pub struct Flash {
     pub range_m: f32,
     /// The glowing quad's width, metres.
     pub size_m: f32,
-    /// The character whose held weapon fired it, when that weapon is drawn in the first
-    /// person: the flash then shows at the weapon's muzzle, wherever it is held, and not at
-    /// `position` (where the simulation's muzzle is), and its quad is small
-    /// ([`Self::quad_m`]); with no muzzle known, only its light shows, at `position`. `None`
-    /// for every other flash.
+    /// What fired it. The flash of a weapon a character holds shows at the weapon's muzzle,
+    /// wherever it is drawn, and not at `position` (where the simulation's muzzle is, at the
+    /// character's eye); with no muzzle known, and for anything but a character, at
+    /// `position`. Through the eyes of the one that fired its quad is small
+    /// ([`Self::quad_m`]), and with no muzzle known only its light shows.
     pub held: Option<EntityId>,
+    /// The mount of the seat that character sits on fired it, not the weapon it holds: the
+    /// flash stays at `position`, the mount's muzzle, small as the held weapon's is.
+    pub mount: bool,
+    /// How far the quad is turned about the line to the eye, radians ([`Self::of_shot`]).
+    pub turn_rad: f32,
 }
 
 impl Flash {
@@ -212,7 +217,21 @@ impl Flash {
             range_m: FLASH_RANGE_M,
             size_m: FLASH_SIZE_M,
             held: None,
+            mount: false,
+            turn_rad: 0.0,
         }
+    }
+
+    /// The flash of a shot of `entity`: turned any way and [`FLASH_SIZE_SHARES`] of its width,
+    /// both drawn from the shot's tick and who fired it, so that the shots of a burst do not
+    /// show one star, and one shot shows the same star in every picture.
+    pub fn of_shot(mut self, entity: EntityId) -> Flash {
+        let tick = (self.start_s / gamecraft_sim::DT).round() as u64;
+        let mut rng = gamecraft_math::Rng::new(tick).fork(entity.0);
+        self.turn_rad = rng.range(0.0, core::f64::consts::TAU) as f32;
+        let (least, most) = FLASH_SIZE_SHARES;
+        self.size_m *= rng.range(least, most) as f32;
+        self
     }
 
     /// Whether the flash shows in a picture at `t`: from its start for [`FLASH_LIFE_S`],
@@ -518,6 +537,8 @@ pub const FLASH_COLOR: [f32; 3] = [1.0, 0.72, 0.36];
 pub const FLASH_LUMENS: f32 = 6_000.0;
 pub const FLASH_RANGE_M: f32 = 12.0;
 pub const FLASH_SIZE_M: f32 = 0.45;
+/// The least and the most of [`FLASH_SIZE_M`] a shot's flash is wide ([`Flash::of_shot`]).
+pub const FLASH_SIZE_SHARES: (f64, f64) = (0.85, 1.1);
 /// The side of a muzzle flash's image, pixels ([`flash_image`]).
 pub const FLASH_IMAGE_PX: u32 = 64;
 
@@ -657,6 +678,9 @@ pub struct ShotsDrawn {
 pub struct Recoil {
     pub entity: EntityId,
     pub start_s: f64,
+    /// The mount of the seat the entity sits on fired: the shot springs the entity's view
+    /// ([`Playback::recoil_deg`]) and leaves the weapon in its hands where it is.
+    pub mount: bool,
 }
 
 /// The plays, flashes and kicks the frame is drawn with.
@@ -724,9 +748,22 @@ impl Playback {
     /// shot of an entity is the one that kicks. The same shot again changes nothing (a host
     /// hands the same shots over with every picture).
     pub fn recoil(&mut self, entity: EntityId, start_s: f64) {
+        self.kick(entity, start_s, false);
+    }
+
+    /// [`Self::recoil`] by the shot of the mount `entity` serves ([`Recoil::mount`]).
+    pub fn mount_recoil(&mut self, entity: EntityId, start_s: f64) {
+        self.kick(entity, start_s, true);
+    }
+
+    fn kick(&mut self, entity: EntityId, start_s: f64, mount: bool) {
         self.recoils
             .retain(|r| !(r.entity == entity && r.start_s <= start_s));
-        self.recoils.push(Recoil { entity, start_s });
+        self.recoils.push(Recoil {
+            entity,
+            start_s,
+            mount,
+        });
     }
 
     pub fn plays(&self) -> &[Play] {
@@ -757,9 +794,10 @@ impl Playback {
         }
     }
 
-    /// The kicks, the latest shot of each entity.
-    pub fn recoils(&self) -> &[Recoil] {
-        &self.recoils
+    /// The kicks of what the entities hold or are, the latest shot of each: a mount's shot
+    /// ([`Recoil::mount`]) kicks nothing of its gunner's.
+    pub fn recoils(&self) -> impl Iterator<Item = &Recoil> {
+        self.recoils.iter().filter(|r| !r.mount)
     }
 
     /// Forgets everything: a world closed or another opened starts with nothing playing.
@@ -781,8 +819,7 @@ impl Playback {
         ShotsDrawn {
             flashes: self.flashes.iter().filter(|f| f.shows_at(t)).count(),
             kicks: self
-                .recoils
-                .iter()
+                .recoils()
                 .filter(|r| r.start_s.is_finite() && recoil_offset(t - r.start_s) != (0.0, 0.0))
                 .count(),
             clips: self
@@ -800,17 +837,21 @@ impl Playback {
         }
     }
 
-    /// How many degrees up the kick of `entity`'s latest shot holds the camera at `t`.
+    /// How many degrees up the kick of `entity`'s latest shot holds the camera at `t`, its
+    /// own or that of the mount it serves.
     pub fn recoil_deg(&self, entity: EntityId, t: f64) -> f64 {
-        self.recoil_of(entity, t).0
+        self.recoils
+            .iter()
+            .filter(|r| r.entity == entity)
+            .map(|r| recoil_offset(t - r.start_s).0)
+            .sum()
     }
 
     /// Where the shots of `entity` hold what fired them at `t`: the muzzle up by so many
     /// degrees and the weapon back by so many metres, in its own frame, every shot of it
     /// summed.
     pub fn recoil_of(&self, entity: EntityId, t: f64) -> (f64, f64) {
-        self.recoils
-            .iter()
+        self.recoils()
             .filter(|r| r.entity == entity)
             .map(|r| recoil_offset(t - r.start_s))
             .fold((0.0, 0.0), |(a, b), (c, d)| (a + c, b + d))
@@ -867,11 +908,11 @@ mod tests {
         assert_eq!(p.flashes().len(), 2);
         p.recoil(EntityId(1), 10.0);
         p.recoil(EntityId(1), 10.0);
-        assert_eq!(p.recoils().len(), 1, "the same shot kicks once");
+        assert_eq!(p.recoils().count(), 1, "the same shot kicks once");
         p.recoil(EntityId(1), 10.1);
-        assert_eq!(p.recoils().len(), 1, "the latest shot of an entity");
+        assert_eq!(p.recoils().count(), 1, "the latest shot of an entity");
         p.recoil(EntityId(2), 10.1);
-        assert_eq!(p.recoils().len(), 2);
+        assert_eq!(p.recoils().count(), 2);
     }
 
     #[test]
@@ -899,6 +940,33 @@ mod tests {
             100.0,
             "the earliest ends went"
         );
+    }
+
+    /// A shot's flash is one star, whoever draws it and however often; the shots of a burst
+    /// and two that fire in one tick differ, none beyond the bounds.
+    #[test]
+    fn a_shot_s_flash_is_turned_and_sized_by_its_own_tick() {
+        let star = |tick: u64, entity: u64| {
+            let f =
+                Flash::muzzle(tick as f64 * gamecraft_sim::DT, [0.0; 3]).of_shot(EntityId(entity));
+            (f.turn_rad, f.size_m)
+        };
+        assert_eq!(star(600, 1), star(600, 1));
+        assert_ne!(star(600, 1), star(606, 1));
+        assert_ne!(star(600, 1), star(600, 2));
+        let mut turns = [0_usize; 8];
+        for tick in 0..400 {
+            let (turn, size) = star(tick, 7);
+            assert!((0.0..=core::f32::consts::TAU).contains(&turn), "{turn}");
+            assert!((0.84 * FLASH_SIZE_M..=1.11 * FLASH_SIZE_M).contains(&size));
+            turns[((turn / core::f32::consts::TAU * 8.0) as usize).min(7)] += 1;
+        }
+        assert!(turns.iter().all(|n| *n > 20), "every way: {turns:?}");
+        // A clock from outside is anything.
+        for at in [f64::NAN, f64::INFINITY, -1.0, 1e300] {
+            let f = Flash::muzzle(at, [0.0; 3]).of_shot(EntityId(1));
+            assert!(f.turn_rad.is_finite() && f.size_m.is_finite());
+        }
     }
 
     /// The quad of a flash is the engine's, 0.45 m, at any distance; the flash of the held

@@ -6,7 +6,7 @@ use crate::params::Params;
 use crate::save::{SAVE_FORMAT, Save};
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
-use gamecraft_world::World;
+use gamecraft_world::Measure;
 use serde_json::{Value, json};
 
 pub(crate) const SPECS: &[Registration] = &[
@@ -114,7 +114,7 @@ fn save(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
 
 fn load(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let value = p.value("save").ok_or_else(|| bad("missing `save`"))?;
-    let (checkpoint, mut journal, restored) = reconstruct(session.document(), value)?;
+    let (checkpoint, mut journal, restored) = reconstruct(session, value)?;
     journal.started_from = Some(boundary(&checkpoint, &journal));
     session.resume_live(restored, journal);
     Ok(json!({"tick": checkpoint.tick, "hash": checkpoint.hash}))
@@ -134,7 +134,8 @@ fn boundary(checkpoint: &Save, prefix: &Journal) -> JournalStart {
     }
 }
 
-fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), CommandError> {
+fn reconstruct(session: &Session, value: &Value) -> Result<(Save, Journal, Session), CommandError> {
+    let host = session.document();
     // The format version first ([`crate::save::SAVE_FILE_FORMAT`]): a save of a newer engine
     // is refused by the framework's sentence, before anything else of it is read.
     let checkpoint = Save::read(value).map_err(invalid)?;
@@ -151,19 +152,22 @@ fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), 
     }
 
     let mut world = prefix.world.clone();
-    world.set_model_bounds(host.all_model_bounds().clone());
-    world.set_model_parts(
-        host.all_model_parts().clone(),
-        host.all_model_part_materials().clone(),
-    );
-    world.set_model_hulls(host.all_model_hulls().clone());
-    world.set_model_meshes(host.all_model_meshes().clone());
-    world.set_model_decompositions(host.all_model_decompositions().clone());
-    world.set_model_defaults(host.all_model_defaults().clone());
-    world.set_model_sockets(host.all_model_sockets().clone());
-    world.set_model_holds(host.all_model_held().clone());
-    world.set_model_nodes(host.all_model_nodes().clone());
-    world.set_model_clips(host.all_model_clips().clone());
+    // What the host measured of the model assets, as the host's world has it: the pieces
+    // themselves, not a copy of every triangle.
+    for what in [
+        Measure::Bounds,
+        Measure::Parts,
+        Measure::Hulls,
+        Measure::Meshes,
+        Measure::Decompositions,
+        Measure::Defaults,
+        Measure::Sockets,
+        Measure::Holds,
+        Measure::Nodes,
+        Measure::Clips,
+    ] {
+        world.share_measured(what, host.measured());
+    }
     world.set_ammo_catalog(prefix.ammo.clone());
     world.set_effect_presets(prefix.presets.clone());
     if let Some(tiles) = host.heightmap()
@@ -175,7 +179,9 @@ fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), 
         world.set_heightmap(tiles.clone()).map_err(invalid)?;
     }
 
+    let keeps_gaits = session.keeps_gaits();
     let mut session = Session::new(world);
+    session.keep_gaits(keeps_gaits);
     validate_history(&session, &prefix, checkpoint.tick)?;
     session.set_journal_hashes(false);
     let replay = prefix.replay_in(session, None).map_err(invalid)?;
@@ -268,7 +274,7 @@ impl Journal {
         save: &Value,
         to_tick: Option<u64>,
     ) -> Result<Replay, CommandError> {
-        let (checkpoint, prefix, mut session) = reconstruct(host.document(), save)?;
+        let (checkpoint, prefix, mut session) = reconstruct(&host, save)?;
         let mark = boundary(&checkpoint, &prefix);
         if to_tick.is_some_and(|tick| tick < checkpoint.tick) {
             return Err(invalid("requested replay tick precedes the checkpoint"));

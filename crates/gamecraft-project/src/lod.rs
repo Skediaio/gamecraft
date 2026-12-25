@@ -21,9 +21,10 @@
 //!   the same node gives each level's least share of the view (GameCraft reads the share as a
 //!   share of the view's height).
 //!
-//! Every level of a group is drawn where the group's finest node in the scene stands, with
-//! that node's transform; a level keeps its own rotation and scale, not its translation (a
-//! modelling tool lays the levels out side by side). A level without geometry is left out; as
+//! Every level of a group is drawn where the group's finest node in the scene stands: at that
+//! node's place, under its parent. A level keeps its own rotation and scale and loses its
+//! translation (a modelling tool lays the levels out side by side); the finest node's own
+//! rotation and scale are not on it. A level without geometry is left out; as
 //! the last level of a file that means "draw nothing beyond here". The other geometry of the
 //! scene, without a level in its name, is drawn at every level. A node of one group may hold
 //! groups of its own (a building with a roof that has levels of its own). Whatever is broken
@@ -97,6 +98,8 @@ const COVERS_KEY: &str = "covers";
 pub(crate) const MATERIAL_KEY: &str = "material";
 /// The key of the hold on any node of the scene ([`held`]).
 const HOLD_KEY: &str = "hold";
+/// How far the fingers of a hand close at a socket ([`gamecraft_world::held::Fingers`]).
+const FINGERS_KEY: &str = "fingers";
 /// Most digits of the level number in a name.
 const MAX_LEVEL_DIGITS: usize = 6;
 /// Most objects with one level only that one sentence names by name; the rest it counts.
@@ -1270,6 +1273,12 @@ fn unshifted(t: &gltf::scene::Transform) -> [f64; 16] {
     DMat4::from_scale_rotation_translation(scale, rotation, DVec3::ZERO).to_cols_array()
 }
 
+/// A node's translation alone, column-major: what [`unshifted`] leaves out.
+fn placed(t: &gltf::scene::Transform) -> [f64; 16] {
+    let [_, _, _, [x, y, z, _]] = t.clone().matrix().map(|column| column.map(f64::from));
+    DMat4::from_translation(DVec3::new(x, y, z)).to_cols_array()
+}
+
 /// The mask of levels `lo..hi`: bits `lo` to `hi - 1` set (none for an empty range).
 fn mask(lo: u8, hi: u8) -> u8 {
     if lo >= hi || hi > 8 {
@@ -1279,9 +1288,9 @@ fn mask(lo: u8, hi: u8) -> u8 {
 }
 
 /// Walks the default scene of `document` by [`Plan`] and gives every primitive to draw with
-/// its model-to-world matrix and its levels. The levels of a group are drawn in the place
-/// and the transform of its anchor (the finest node of the group that is in the scene), each
-/// over its own range of the levels, keeping its own rotation and scale; a coarser level met
+/// its model-to-world matrix and its levels. The levels of a group are drawn in the place of
+/// its anchor (the finest node of the group that is in the scene), each over its own range of
+/// the levels, with its own rotation and scale and not the anchor's; a coarser level met
 /// where it stands in the file stands in there instead, and a node the plan leaves out is
 /// not drawn. Geometry of no group is drawn at every level; a name with one level is drawn at
 /// that level alone, where it stands. An error, never a panic, for a file without a scene
@@ -1365,7 +1374,9 @@ pub fn walk<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a>>, S
                 draw(node, world, k, end, &mut out);
                 continue;
             }
-            // Every level of the group stands here, each over its own range of the levels.
+            // Every level of the group stands here, each over its own range of the levels: the
+            // finest with its transform, a coarser one at its place alone.
+            let place = mul(&parent, &placed(&node.transform()));
             for (j, &member) in group.members.iter().enumerate() {
                 let start = lo.saturating_add(u8::try_from(j).unwrap_or(u8::MAX));
                 let end = if j + 1 < group.members.len() {
@@ -1383,7 +1394,7 @@ pub fn walk<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a>>, S
                     );
                     draw(node, world, start, end, &mut out);
                 } else {
-                    stack.push((member, world, depth + 1, start, end, true));
+                    stack.push((member, place, depth + 1, start, end, true));
                 }
             }
             continue;
@@ -1436,6 +1447,119 @@ pub fn colliders<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a
         stack.extend(node.children().map(|c| (c.index(), world, depth + 1)));
     }
     Ok(out)
+}
+
+/// A node with a mesh under a vehicle's wheel or hub that is not drawn with it
+/// ([`left_of_wheels`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOfWheel {
+    /// The wheel's or the hub's name, without a level of detail.
+    pub wheel: String,
+    /// The node's name (or its mesh's, or `node <index>`).
+    pub node: String,
+    /// What becomes of it and why, after "`<node>` under `<wheel>`".
+    pub why: String,
+}
+
+/// Whether `name` is `wheel_<number>` or `hub_<number>`.
+fn is_a_wheel(name: &str) -> bool {
+    use gamecraft_world::vehicle_nodes::{HUB_NODE_PREFIX, WHEEL_NODE_PREFIX};
+    [WHEEL_NODE_PREFIX, HUB_NODE_PREFIX]
+        .iter()
+        .filter_map(|prefix| name.strip_prefix(prefix))
+        .any(|rest| rest.parse::<usize>().is_ok())
+}
+
+/// The nodes with a mesh under the nodes of `document` named as a vehicle's wheels and hubs
+/// ([`gamecraft_world::vehicle_nodes`]) that a picture does not draw with the wheel: those
+/// `visits` ([`walk`]) has at no level, those without a triangle, and those bound to a skin
+/// (`skinned` says it of a node and a primitive), which move with their joints. Collision
+/// nodes are drawn nowhere by their name and are not among them. Each node once, in the order
+/// the file hangs them.
+pub fn left_of_wheels(
+    document: &Document,
+    plan: &Plan,
+    visits: &[Visit<'_>],
+    skinned: impl Fn(usize, usize) -> bool,
+) -> Vec<LeftOfWheel> {
+    use gltf::mesh::Mode;
+    let nodes: Vec<gltf::Node<'_>> = document.nodes().collect();
+    let base_of = |node: &gltf::Node<'_>| {
+        let name = node.name().unwrap_or("");
+        lod_name(name).map_or(name, |(base, _)| base).to_string()
+    };
+    let label = |node: &gltf::Node<'_>| {
+        node.name()
+            .filter(|name| !name.is_empty())
+            .or_else(|| node.mesh().and_then(|m| m.name()))
+            .map_or_else(|| format!("node {}", node.index()), str::to_string)
+    };
+    // A node to look at, the wheel it hangs under and the level of detail nearest over it.
+    let mut stack: Vec<(usize, String, Option<usize>)> = nodes
+        .iter()
+        .rev()
+        .map(|node| (node.index(), base_of(node), None))
+        .filter(|(_, base, _)| is_a_wheel(base))
+        .collect();
+    if stack.is_empty() {
+        return Vec::new();
+    }
+    let drawn: BTreeSet<usize> = visits.iter().map(|visit| visit.node).collect();
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    let mut out = Vec::new();
+    while let Some((index, wheel, level)) = stack.pop() {
+        let Some(node) = nodes.get(index) else {
+            continue;
+        };
+        if plan.colliders.contains(&index) || !seen.insert(index) {
+            continue;
+        }
+        if let Some(mesh) = node.mesh() {
+            let why = if plan.left_out.contains(&index) {
+                Some("is drawn at no level: its level is named more than once in the file".into())
+            } else if !drawn.contains(&index) {
+                let holder = level.and_then(|i| nodes.get(i)).map(&label);
+                Some(match holder {
+                    Some(holder) => format!(
+                        "is drawn at no level: it hangs under `{holder}`, which is one level of \
+                         detail itself and is not drawn where `{}` would be; hang it under \
+                         `{wheel}`",
+                        label(node)
+                    ),
+                    None => "is drawn at no level: the file's scene does not reach it".into(),
+                })
+            } else if !mesh.primitives().any(|p| {
+                matches!(
+                    p.mode(),
+                    Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan
+                )
+            }) {
+                Some("is not drawn: its mesh has points or lines and no triangle".into())
+            } else if mesh.primitives().any(|p| skinned(index, p.index())) {
+                Some(
+                    "does not turn with it: it is bound to a skin and moves with its joints".into(),
+                )
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                out.push(LeftOfWheel {
+                    wheel: wheel.clone(),
+                    node: label(node),
+                    why,
+                });
+            }
+        }
+        let level = plan.member.contains_key(&index).then_some(index).or(level);
+        let children: Vec<gltf::Node<'_>> = node.children().collect();
+        for child in children.iter().rev() {
+            // A wheel under a hub is that wheel from there on.
+            let own = base_of(child);
+            let wheel = if is_a_wheel(&own) { own } else { wheel.clone() };
+            stack.push((child.index(), wheel, level));
+        }
+    }
+    out
 }
 
 impl Plan {
@@ -1505,7 +1629,11 @@ fn read_declaration(
         // A reticle is read on every node, a socket's included, and so is the material of a
         // part (a socket node may be a collider node) and the hold (any node of the scene may
         // declare it, [`held`]).
-        if key == crate::reticle::RETICLE_KEY || key == MATERIAL_KEY || key == HOLD_KEY {
+        if key == crate::reticle::RETICLE_KEY
+            || key == MATERIAL_KEY
+            || key == HOLD_KEY
+            || key == FINGERS_KEY
+        {
             continue;
         }
         let (kind, names) = match key.as_str() {
@@ -2025,12 +2153,28 @@ pub(crate) fn held(
         else {
             continue;
         };
+        let name = node.name().unwrap_or("");
         if out.hold.is_none()
             && let Some(value) = fields.get(HOLD_KEY)
         {
-            let (hold, named) = read_hold(value, index, node.name().unwrap_or(""), warnings);
+            let (hold, named) = read_hold(value, index, name, warnings);
             out.hold = Some(hold);
             sight = named;
+            for (key, slot) in [
+                (RELOAD_CLIP_KEY, &mut out.reload_clip),
+                (RELOAD_EMPTY_CLIP_KEY, &mut out.reload_empty_clip),
+            ] {
+                *slot = read_reload_clip(value.get(key), key, index, name, warnings);
+            }
+        }
+        // The fingers round a socket; the first node of a name is the socket, as `declared`
+        // has it.
+        if let Some(value) = fields.get(FINGERS_KEY)
+            && let Some(socket) = gamecraft_world::attachments::socket_name_of(name)
+            && !out.fingers.contains_key(socket)
+            && let Some(fingers) = read_fingers(value, index, name, warnings)
+        {
+            out.fingers.insert(socket.to_string(), fingers);
         }
     }
     // The node `sight` names: where it stands in the asset's own axes. A name no node of the
@@ -2209,16 +2353,102 @@ fn read_hold(
     for key in fields.keys() {
         if !matches!(
             key.as_str(),
-            "hip_m" | "hip_deg" | "eye_relief_m" | "sight" | "focus_zoom" | "focus_steady"
+            "hip_m"
+                | "hip_deg"
+                | "eye_relief_m"
+                | "sight"
+                | "focus_zoom"
+                | "focus_steady"
+                | RELOAD_CLIP_KEY
+                | RELOAD_EMPTY_CLIP_KEY
         ) {
             warnings.push(format!(
                 "node {index} (`{node}`): `extras.{SETTINGS_KEY}.hold.{key}` is not known; \
-                 `hip_m`, `hip_deg`, `eye_relief_m`, `sight`, `focus_zoom` and `focus_steady` \
-                 are read"
+                 `hip_m`, `hip_deg`, `eye_relief_m`, `sight`, `focus_zoom`, `focus_steady`, \
+                 `{RELOAD_CLIP_KEY}` and `{RELOAD_EMPTY_CLIP_KEY}` are read"
             ));
         }
     }
     (hold, sight)
+}
+
+/// The keys of a hold that name the character's clips for a reload of the weapon.
+const RELOAD_CLIP_KEY: &str = "reload_clip";
+const RELOAD_EMPTY_CLIP_KEY: &str = "reload_empty_clip";
+
+/// The name of a character's clip in the hold of node `index` (`node`): `None` for a key that
+/// is not there, and, said, for a value that is not a name.
+fn read_reload_clip(
+    value: Option<&Value>,
+    key: &str,
+    index: usize,
+    node: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let value = value?;
+    let name = value.as_str().map(str::trim).filter(|n| {
+        !n.is_empty() && n.chars().count() <= gamecraft_world::held::MAX_RELOAD_CLIP_CHARS
+    });
+    if name.is_none() {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.{HOLD_KEY}.{key} is {}, not the name \
+             of a clip of the character's model; the engine's own reload is drawn",
+            short(value)
+        ));
+    }
+    name.map(str::to_string)
+}
+
+/// The `extras.gamecraft.fingers` of the socket node `index` (`node`); a finger that is not
+/// one, or whose joints are not three degrees within the limits, is said and left to the
+/// engine. `None` when nothing is left.
+fn read_fingers(
+    value: &Value,
+    index: usize,
+    node: &str,
+    warnings: &mut Vec<String>,
+) -> Option<gamecraft_world::held::Fingers> {
+    use gamecraft_world::held as h;
+    let mut say = |field: &str, value: &Value, what: String| {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.{FINGERS_KEY}{field} is {}, not \
+             {what}; the engine's own is used",
+            short(value)
+        ));
+    };
+    let known = h::FINGER_NAMES.map(|n| format!("`{n}`")).join(", ");
+    let Some(fields) = value.as_object() else {
+        say("", value, format!("an object of the fingers {known}"));
+        return None;
+    };
+    let mut out = h::Fingers::default();
+    for (key, value) in fields {
+        let slot = h::FINGER_NAMES
+            .iter()
+            .position(|n| n == key)
+            .and_then(|at| out.deg.get_mut(at));
+        let Some(slot) = slot else {
+            say(&format!(".{key}"), value, format!("a finger ({known})"));
+            continue;
+        };
+        let joints = value.as_array().and_then(|_| triple_of(value)).filter(|v| {
+            v.iter()
+                .all(|deg| (h::FINGER_MIN_DEG..=h::FINGER_MAX_DEG).contains(deg))
+        });
+        match joints {
+            Some(joints) => *slot = Some(joints),
+            None => say(
+                &format!(".{key}"),
+                value,
+                format!(
+                    "3 numbers of degrees (knuckle, middle, tip), each from {} to {}",
+                    h::FINGER_MIN_DEG,
+                    h::FINGER_MAX_DEG
+                ),
+            ),
+        }
+    }
+    (out != h::Fingers::default()).then_some(out)
 }
 
 /// The number of a focus field: one from `low` to `high` as it is; anything else (not a

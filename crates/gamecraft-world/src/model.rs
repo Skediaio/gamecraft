@@ -860,7 +860,7 @@ pub(crate) fn the_box() -> &'static ModelCollider {
 /// origin is the entity's base): what the `convex` collider collides as
 /// ([`ModelCollider::Convex`]). Derived from the asset by the host ([`crate::hull`]), handed
 /// over with [`crate::World::set_model_hulls`], never written to the file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelHull {
     /// The name of the mesh it is the hull of: its node's name, else its mesh's (what
     /// `from` names).
@@ -883,7 +883,7 @@ impl ModelHull {
 
 /// What the host measured of a model asset for the `convex` collider: a hull per collision
 /// mesh, and why a mesh has none.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelHulls {
     /// The hulls, in the file's node order; at most [`MAX_MODEL_PARTS`].
     pub hulls: Vec<ModelHull>,
@@ -897,7 +897,7 @@ pub struct ModelHulls {
 /// ([`ModelCollider::Trimesh`]). Derived from the asset by the host
 /// ([`gamecraft_project::inspect`]), handed over with [`crate::World::set_model_meshes`],
 /// never written to the file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelMesh {
     /// The name of the mesh: its node's name, else its mesh's (as a `convex` collider's `from`
     /// would name it).
@@ -920,7 +920,7 @@ impl ModelMesh {
 
 /// What the host measured of a model asset for the `trimesh` collider: the triangles of each
 /// collision mesh, and why a mesh has none.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelMeshes {
     /// The meshes, in the file's node order; at most [`MAX_MODEL_PARTS`], and
     /// [`crate::trimesh::MAX_MODEL_TRIANGLES`] triangles together.
@@ -932,7 +932,7 @@ pub struct ModelMeshes {
 
 /// The local bounding box of a model asset, metres, in the asset's own axes (Y up; the origin
 /// is the entity's base). Derived from the asset by the host.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelBounds {
     /// The smallest x, y and z of the asset's triangles.
     pub min: [f64; 3],
@@ -953,7 +953,7 @@ impl ModelBounds {
 /// The box around the triangles of a model's named node, where the rest pose has them: in
 /// the asset's own axes, over every level of detail of the node. What a loose part's collider
 /// is derived from ([`gamecraft_world::combat::Ejects`], `docs/design/clips.md`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeBounds {
     /// The smallest x, y and z of the node's triangles.
     pub min: [f64; 3],
@@ -1003,7 +1003,7 @@ impl NodeBounds {
 /// of detail (`case_LOD0`, `case_LOD1`, ...) is one entry under its base name, at its finest
 /// level's frame. What a launcher's loose parts start from and collide as
 /// ([`crate::World::set_model_nodes`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodePart {
     /// The node's origin, metres.
     pub position: [f64; 3],
@@ -1037,7 +1037,7 @@ pub const MAX_MODEL_NODES: usize = 4096;
 /// A clip a model's file holds, as the host read it: what `anim.play` needs to time a play of
 /// it (how long it is, whether it was made to loop). Derived data, handed over with
 /// [`crate::World::set_model_clips`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelClip {
     /// Its name, as the file names the animation.
     pub name: String,
@@ -1071,7 +1071,7 @@ pub const MAX_CLIP_DURATION_S: f64 = 3600.0;
 
 /// A model's collider in the world: a box turned like its entity. The parts of an asset are
 /// boxes in the asset's own axes, unturned (every angle 0).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelBox {
     /// World centre of the box.
     pub center: [f64; 3],

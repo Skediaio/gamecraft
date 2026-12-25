@@ -294,3 +294,82 @@ fn an_empty_shape_and_a_hostile_file_are_sentences() {
     assert_eq!(r.verdict, Verdict::Refused);
     assert!(!r.readable && r.vehicle.is_none());
 }
+
+/// A wheel whose levels of detail are nodes of their own (request 120): `wheel_0_LOD0` is a
+/// level of `wheel_0`, not a misnamed wheel; a level of a name that is no wheel still is one.
+#[test]
+fn a_level_of_a_wheel_is_that_wheel() {
+    let bytes = file(&[
+        "hub_0",
+        "wheel_0",
+        "wheel_0_LOD0",
+        "wheel_0_LOD1",
+        "hub_1_LOD0",
+        "hub_1_LOD1",
+        "wheel_1_LOD0",
+        "wheel_1_LOD1",
+        "wheel_fl_LOD0",
+        "wheel_7_LOD0",
+    ]);
+    let r = check(&bytes, &shape(2, &[]));
+    let v = r.vehicle.as_ref().unwrap();
+    // The picture draws a wheel whose levels alone carry its name.
+    assert_eq!(v.wheels[1].wheel.as_deref(), Some("wheel_1_LOD0"));
+    assert_eq!(v.wheels[1].hub.as_deref(), Some("hub_1_LOD0"));
+    assert_eq!(v.wheels[0].wheel.as_deref(), Some("wheel_0"));
+    assert_eq!(v.problems.len(), 2, "{:?}", v.problems);
+    let problems = said(&r);
+    assert!(
+        problems.contains("a node `wheel_fl_LOD0`, which is no wheel")
+            && problems.contains("the nearest is `wheel_0`"),
+        "{problems}"
+    );
+    assert!(
+        problems.contains("a node `wheel_7_LOD0`, which is no wheel")
+            && problems.contains("the nearest is `wheel_1`"),
+        "{problems}"
+    );
+}
+
+/// What hangs under a wheel is drawn with it, at every depth: nothing to say of a rim with
+/// levels of its own. A node there that no level draws is named, with its wheel and why; a
+/// collision node is drawn nowhere by its name and is not.
+#[test]
+fn a_node_under_a_wheel_that_is_never_drawn_is_named() {
+    let mut wheel = Node::new("wheel_0", None);
+    wheel.children = vec![1, 2, 3, 6, 9];
+    let mut rim = Node::new("rim", None);
+    rim.children = vec![4, 5];
+    // The bolts hang under the tyre's finest level: its coarser levels are never reached.
+    let mut fine = Node::new("wheel_0_LOD0", Some(0));
+    fine.children = vec![7, 8];
+    let model = |extra: bool| {
+        let mut nodes = vec![
+            wheel.clone(),
+            fine.clone(),
+            Node::new("wheel_0_LOD1", Some(0)),
+            rim.clone(),
+            Node::new("rim_LOD0", Some(0)),
+            Node::new("rim_LOD1", Some(0)),
+            Node::new("wheel_collider", Some(0)),
+            Node::new("bolts_LOD0", Some(0)),
+            Node::new("bolts_LOD1", Some(0)),
+            Node::new("valve", Some(0)),
+        ];
+        if !extra {
+            nodes[1].children.clear();
+        }
+        Model::new(&[Mesh(1)], nodes, &[0]).glb()
+    };
+    let r = check(&model(false), &shape(1, &[]));
+    assert_eq!(said(&r), "");
+    let r = check(&model(true), &shape(1, &[]));
+    assert_eq!(r.verdict, Verdict::DrawnWithProblems);
+    let problems = said(&r);
+    assert_eq!(problems.lines().count(), 1, "{problems}");
+    assert!(
+        problems.contains("car.glb: `bolts_LOD1` under `wheel_0` is drawn at no level")
+            && problems.contains("`wheel_0_LOD0`"),
+        "{problems}"
+    );
+}

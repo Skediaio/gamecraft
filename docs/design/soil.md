@@ -422,7 +422,13 @@ between two ticks, as `terrain.sculpt` does.
   firm ground the old ground kept, so the trench closes exactly. The same tiles say where
   the ground moved (`HeightField::moved_from`: the rectangle of the samples that differ, per
   tile), and what is derived from the ground and kept in place follows them, as the water on
-  the ground does (`run-water.md`, *The ground moves*).
+  the ground does (`run-water.md`, *The ground moves*). The rebuild always starts from
+  the firm ground (`Ground::firm`), never from the final ground: the tiles it does not compute
+  again keep the final ground they had, soil and all, and the others get the layer laid over
+  the new firm ground, as a tool's tick does (`World::reground_soil`). So the field and the
+  firm ground are bit for bit a whole build's after any chain of changes (*One ground*,
+  `decisions.md` 2026-12-22; before it, a rebuild under a levelling road kept the soil of the
+  other tiles in the firm ground, and the next tick there laid it on twice).
 - **The firm ground is kept** beside the final one (`Ground::firm`) while the world has a
   layer: the slump pass reads it, the painted soil is found on it, and a road's retaining
   walls are the step between the terrain's own ground and the levelled one, as they were (a
@@ -681,10 +687,10 @@ and dumps it where it lets go: the layer's cut is its fill and what was carried,
 **Not here yet.** A bucket's load is one soil (a mix's main one, as a take's). Teeth, wear,
 a tool's own weight class. A tool's cut is decided by the drives' limits, not by the force
 they happen to give this tick (an actuator near its stall is as strong as one at rest). The
-ground's push is not put on a chain its actuators drive: the actuators hold, and the joint's
-`load` does not show what the edge met. A boom's actuator that sinks under a load near its
-limit takes its bucket down with it, and the bucket digs deeper as it goes
-(`design/physics.md`, *Tools on bodies*). A stick ordered in under a laden bucket overshoots
+ground holds back an edge that is held or that its machine carries in, but not one its own
+drives cut with: there the joint's `load` does not show what the edge met. A boom's actuator
+that sinks under a load near its limit takes its bucket down with it, and the bucket digs
+deeper as it goes (`design/physics.md`, *Tools on bodies*). A stick ordered in under a laden bucket overshoots
 its target by up to 25° and, with the boom, swings 7° short on its own: for the actuators'
 owner. Cohesion, layers of ground, compaction and water
 stay below.

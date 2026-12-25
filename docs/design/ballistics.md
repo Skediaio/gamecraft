@@ -402,6 +402,7 @@ data is the character's, with **estimates** to be matched by a play test:
 | `stand_mrad`, `crouch_mrad`, `prone_mrad` | The amplitude of the wander in each stance, milliradians, 0 to `DISPERSION_MAX_MRAD` | `SWAY_STAND_MRAD` 2, `SWAY_CROUCH_MRAD` 1.2, `SWAY_PRONE_MRAD` 0.5 |
 | `after_run` | What the amplitude comes to at most once a run has gone on long enough, as a factor, 1 to `SWAY_AFTER_RUN_MAX` (10) | `SWAY_AFTER_RUN` 2.5 |
 | `fade_s` | Over how many seconds the run's share builds up while the character runs and wears off once it stops | `SWAY_FADE_S` 10 |
+| `moving` | What the amplitude comes to at the walking speed, as a factor, 1 to `SWAY_MOVING_MAX` (10); below the walk, in the share of the walking speed moved at (since 2026-12-23) | `SWAY_MOVING` 1: a walk sways as standing does |
 
 A character without the block sways by the engine's numbers; a block of zeros is a rifle
 fixed in a rest. Each field is written only when it is not the engine's own.
@@ -416,7 +417,12 @@ dispersion the character's breath leaves ([`Breath::spread`](#hold-breath): 0.4 
 is held, 1.6 once it is spent), times what the load it carries does to its aim
 ([`inventory.md`](inventory.md)), times the run's factor in the share of it the character
 still carries: the share rises by a `fade_s`'s worth a tick while it moves on the ground
-faster than it walks and falls by the same once it stops. Since 2026-12-08 it is also
+faster than it walks and falls by the same once it stops. A block that says `moving` has one
+factor more, `1 + (moving - 1) x share`, where the share is the speed on the ground over the
+walking speed (its load's, 0 to 1: a run counts as a walk here, and `after_run` is on top of
+it), eased from standing to the walk over `sway::MOVING_EASE_S` 0.2 s, twelve ticks, and back,
+so that a step does not jump the line. Off the ground, swimming, on a vault, on a ladder or in
+a seat the share goes to nothing. Since 2026-12-08 it is also
 multiplied by what the mounts of the weapon in its hands leave of it (`sway_scale` on an
 attachment, [`attachments.md`](attachments.md), *What an attachment changes about its
 weapon*): a 0.5 mount halves the wander exactly, and without such a mount, or with one of 1,
@@ -425,7 +431,9 @@ camera is on the narrowed line as the rounds are.
 
 **Nothing of the wander is kept**: the offset follows from the tick, so no state hash moves
 but through the rounds that fly along it; only the run's share is state, and it is hashed only
-while it is not nothing (`HASH_MARK_WIND`), so a world where nobody ran hashes as it did.
+while it is not nothing (`HASH_MARK_WIND`), so a world where nobody ran hashes as it did. The
+walk's share is state too, kept and hashed (`HASH_MARK_WALK_SHARES`) only for a character whose
+block says a `moving` other than 1.
 Every shot, a character's or a behaviour's, leaves along the look turned by the offset of its
 tick and the kick. `query.aim` takes the kick off its answer (`recoil: false`) but never the
 wander: a launcher's zero is solved for the look. `sim.state` says `sway_mrad: [pitch, yaw]`
@@ -473,6 +481,41 @@ world whose launchers declare no `recoil` hashes as before. `sim.state` says it 
 when nothing kicked the aim, for a gun test). The window's camera turns with it, always, since
 it is where the next round goes; the picture's own kick of the held model (2 degrees up, 5 cm
 back; [`held-weapon.md`](held-weapon.md)) stays and is still dropped by reduced motion.
+
+### A rested weapon
+
+A launcher with a `rest` block kicks and sways less while whoever holds it is still in one of
+the block's stances: a machine gun fired prone from its bipod (since 2026-12-23, the sandbox
+game's request 108).
+
+| Field of `launcher.rest` | Meaning | Range |
+|---|---|---|
+| `stances` | The stances it is rested in, any of `stand`, `crouch`, `prone`, each once | 1 to 3 of them, required |
+| `recoil_scale` | The share of the launcher's `recoil` a shot gives at rest | `MOUNT_FACTOR_MIN` 0.1 to `REST_FACTOR_MAX` 1, left out 1 |
+| `sway_scale` | The share of the sway of the sight line that stays at rest | the same |
+
+`{"stances": ["prone"], "recoil_scale": 0.4, "sway_scale": 0.3}` is a bipod under a machine gun
+(an **estimate**, to settle in play). A launcher without the block handles in every stance as it
+did.
+
+- **At rest** (`Sim::rested`) is on foot on the ground, in one of the stances, at no more than
+  `REST_SPEED_MPS` (0.05 m/s) over it: not crawling, swimming, on a vault, on a ladder or in a
+  seat. A gunner serving a ring mount shoots the mount's launcher, whose `rest` is not read: the
+  cradle holds it. It follows from the document and the body, so nothing of it is kept and
+  nothing is hashed but the shots it changes. The stance is the body's own, so a character on
+  its way down is rested from the tick its posture is that stance.
+- **With the weapon's mounts** (`recoil_scale` and `sway_scale` of an attachment,
+  [`attachments.md`](attachments.md)) the shares multiply, and the product stops at a tenth
+  (`Rest::share`): a foregrip of 0.8 on a gun rested at 0.4 leaves 0.32 of the kick, and two
+  shares of 0.2 leave 0.1, not 0.04. Mounts that alone leave less than a tenth keep what they
+  leave: a rest never makes a weapon worse. `attachment_factors` in the state stays what the
+  mounts say.
+- **The state says it**: `sim.state` has `rested`, true or false, for a character whose
+  launcher has a `rest`, and nothing for any other.
+- **Left for later: a deliberate deployment.** The engine does not look for what the weapon
+  stands on, and nothing is pressed: the stance is the whole rule. A bipod set down by an input,
+  on a wall or a sill, with a limited arc, is a field of its own beside `stances` in this block
+  (`deploy`), which the parser refuses today, so a document of now keeps its meaning then.
 
 ### A reload
 
@@ -548,6 +591,10 @@ Enough for enemies that patrol and react; navigation proper is M7.
   for its fog, so what a player cannot see in the picture an enemy cannot see either) and with
   the leaves along the line; a moving target is seen farther, and for a while after its shot a
   shooter is seen whatever the leaves (*Cover in vegetation*, below).
+  What it costs (since 2026-12-24): side, range and field of view are asked before any line; the
+  line stops at the first thing in its way, begins with what stopped it the tick before and
+  looks at the ground last (`ray.rs`, `is_blocked`), with the answer of `query.line_of_sight`.
+  `perception::sight_work` counts pairs, lines and entities looked at for the tests.
 - **Hearing**: a shot produces a `heard` event for every character within a range that falls
   with distance, measured to its ear: where its posture puts its eye, and the eyes themselves
   of a character in a seat that says where they are (`physics.md`, *Seats*, since 2026-12-09). In a world with `sound` settings the range is not a number but follows from
@@ -805,8 +852,9 @@ something, leaves the terrain or reaches `max_flight_s`, as ever.
 
 - The rule is four multiplications and two comparisons; the angles go through
   `gamecraft_math::Portable` (one sine per ricochet test, a sine and a cosine per draw), as the
-  dispersion does. Every draw comes from the world's seed, forked by a label, the round's id and
-  its `turns`.
+  dispersion does. Every draw comes from the world's seed, forked by a label, the round's
+  shooter, its shot number and its `turns`: never by the round's id, which counts the rounds of
+  the whole world, so a shot far away changes no round here (2026-12-23).
 - The state hash gains the `turns` of the rounds a surface turned, under a mark of its own,
   written only when there are any; the static hash gains what the collision parts of the assets
   are made of, likewise. A world without materials hashes as it did.
@@ -1079,7 +1127,7 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    the body at `v` m/s breaks up after `after_depth_m` of tissue in that body (over the zones
    it passed, counted afresh in each body), with the chance `(v - none_below_mps) /
    (reliable_above_mps - none_below_mps)`, kept to 0 to 1: one seeded draw (the world's seed,
-   forked by the label of fragmentation, the round's id and its `turns`, like the other
+   forked by the label of fragmentation, the round's shooter, its shot number and its `turns`, like the other
    ballistic draws), made where the break would fall, at most once in a round's flight. It
    breaks only inside a zone it still has tissue to go in; it leaves what it leaves up to
    there. From where it broke:
@@ -1836,7 +1884,7 @@ their health and limbs before the final `hit` is listed; their `down` events com
   additions and comparisons; the draws are a plate's deflection, a ricochet, (since
   2026-12-01) whether a round breaks up and where its fragments go, and (since 2026-12-09)
   where the spall of a plate goes, from the streams *Materials* uses (their own labels for
-  fragmentation and for spall), forked by the round's id and its `turns`. A round meets at
+  fragmentation and for spall), forked by the round's shooter, its shot number and its `turns`. A round meets at
   most 16 zones and plates in one body, and so does each of its fragments. The cone of the fragments is one arc sine and one tangent per break. A plate's
   band (2026-12-01) is one more comparison, on the hit point's height along the axis; its
   sides are read from the same way made unit. A zone a round is inside already when it leaves
@@ -2391,8 +2439,8 @@ is the source of what a helmet and a plate cover.
   break-up uses, so there is no wasmcheck scenario of its own.
 - `gamecraft-sim/src/zones.rs`: where a round stops in a plate or goes through it
   (`zones::meet`), a plate whose material declares `spall` throws its fragments from the
-  back of the plate, each turned by its own draw (`penetrate::LABEL_SPALL`, the round's id and
-  turns, the fragment's number) in the cone about the round's way and walked by
+  back of the plate, each turned by its own draw (`penetrate::LABEL_SPALL`, the round's shooter,
+  shot number and turns, the fragment's number) in the cone about the round's way and walked by
   `walk_fragment` from just past the plate's back: the existing fragment path, so the zone
   behind the plate and what lies beyond it along the way take their share by every rule of a
   zone. The energy of one is `1/2 m v^2` of the block or its share of what the round left in
@@ -2580,7 +2628,9 @@ picture's (rule 2), and nothing of it is in the world document.
   calibre, the age, `on_body`, `follows`): all a picture needs and nothing of the simulation.
   `view.render` hands them over (`RenderRequest::marks`, no longer the ring's own marks), and
   the CLI and the window draw them through one door, `gamecraft_render::marks::Mark::placed`.
-- **No dust on a body** (`on_body`): a wound is another topic. A scuff raises none, as before;
+- **No dust on a body** (`on_body`): the burst the engine raises shows the hit (`effects.md`).
+  A picture through the eyes of a character leaves out the marks on that character (since
+  2026-12-25): its body is not drawn, and its holes hung before the eye as black dots. A scuff raises none, as before;
   a hole in a rigid body raises its dust as a wall's does.
 - **Pictures say what they drew.** `stats.marks.followed` (`WorldRenderer::followed_drawn`):
   the marks drawn that stay on what they hit and move or turn with it. `holes`, `scuffs` and

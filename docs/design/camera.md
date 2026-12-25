@@ -115,17 +115,21 @@ fields*): it is the camera of the player seated there, and of nobody else. Witho
 seated player keeps its usual camera at the seat: the first-person eye or the third-person boom
 of a character standing where the seat put it. Since 2026-12-08 a seat may name its eye instead
 (`eye`, `[x, y, z]` from the vehicle's base): the first-person camera of the seated player
-stands there. The simulation has the seated player's eyes there too (`Sim::eye`, since the
-same day's follow-up), so a host that asks it for the eyes of the character it follows
-(`view.render`'s first person) stands inside the cab where the window does, looking where the
-player looks. The third person orbits the vehicle's middle with a boom by the vehicle's
+stands there, and in a seat with a `cushion` and no `eye` over the cushion by a sitting body's
+rise. Since 2026-12-25 that holds in a seat without a camera block too: until then such a
+seat's window looked from a standing body's eyes, over the roof of a low cabin. The
+simulation has the seated player's eyes there too (`Sim::eye`, `seated.eye_m` of
+`entity.get`), so a host that asks it for the eyes of the character it follows (`view.render`'s
+first person) stands inside the cab where the window does. The third person orbits the vehicle's middle with a boom by the vehicle's
 size (`rig::vehicle_boom`: 1.5 times its width or its length, at least 4 m), so the whole
 vehicle is in view and the mouse swings the boom round it. With a block:
 
 - `first_person` and `third_person` keep the player's rig where the seat is and take the
   block's field of view, projection and clipping (`camera.fov_deg`, `projection`, `near_m`,
   `far_m`), as the world's camera does for a character on foot;
-- `fixed` is the block as it stands (a mirror, a look back down the road);
+- `fixed` is an eye on the vehicle (a mirror, a look back down the road): its `position`,
+  `look_at` and angles are in the vehicle's own frame, as the seat's `eye` is, and go and turn
+  with it (since 2026-12-25; until then the window read them as points of the world);
 - `follow` and `top_down` follow the entity the block names (`target`), else the vehicle of the
   seat (the one case of the format where `target` may be left out), at its pose: a block with
   no `target` is checked as one that names an entity.
@@ -135,8 +139,9 @@ The block's `look` is the seated player's too (*Look*): a `fixed` block takes no
 
 The window reads the block of the seat the player sits in each frame (`game.rs`,
 `seat_camera`), the seats come from the simulation, and nothing of it is simulation state: no
-hash moves. `view.render` with `follow` names a character; a seated one is drawn from its
-seat's camera the same way.
+hash moves. `view.render` with `follow` names a character; in its first person a
+seated one is seen from the same eyes (`Sim::eye`), and the seat's block is not read: give the
+picture a `camera` for its field of view or for a `fixed` one.
 
 ## A gunner's camera
 

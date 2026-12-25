@@ -24,7 +24,7 @@
 
 use gamecraft_math::Rng;
 use gamecraft_render::{
-    Camera, Effects, Impact, Picture, PictureRequest, Quality, Tracer, TracerLook, WorldRenderer,
+    Camera, Effects, Picture, PictureRequest, Quality, Tracer, TracerLook, WorldRenderer,
     encode_png, headless_gpu,
 };
 use gamecraft_world::{
@@ -853,7 +853,7 @@ fn orange_at(p: &Picture, camera: &Camera, point: [f64; 3]) -> bool {
 }
 
 #[test]
-fn tracers_and_puffs_are_drawn_and_cleared() {
+fn tracers_are_drawn_and_cleared() {
     let Some((_gpu, mut r)) = renderer() else {
         return;
     };
@@ -880,11 +880,6 @@ fn tracers_and_puffs_are_drawn_and_cleared() {
             age_s: 0.1,
             look: TracerLook::DEFAULT,
         }],
-        impacts: vec![Impact {
-            point: [3.0, 2.0, -29.5],
-            normal: [0.0, 0.0, 1.0],
-            age_s: 0.12,
-        }],
         ..Effects::default()
     });
     let with = r.render(&req).unwrap();
@@ -904,32 +899,7 @@ fn tracers_and_puffs_are_drawn_and_cleared() {
         lum_at(&with, tpx, tpy) > lum_at(&plain, tpx, tpy) + 40.0,
         "the tracer is bright against what it crosses"
     );
-    // The puff alone: the picture with and without the impact differs round the point hit.
-    let tracers_only = {
-        r.set_effects(&Effects {
-            tracers: vec![Tracer {
-                from: [-3.0, 1.5, 5.0],
-                to: [-3.0, 1.5, -15.0],
-                age_s: 0.1,
-                look: TracerLook::DEFAULT,
-            }],
-            impacts: Vec::new(),
-            ..Effects::default()
-        });
-        r.render(&req).unwrap()
-    };
-    let [ix, iy] = camera.project([3.0, 2.0, -29.5], aspect).unwrap();
-    let (ipx, ipy) = (
-        ((ix * 0.5 + 0.5) * 640.0) as usize,
-        ((0.5 - iy * 0.5) * 360.0) as usize,
-    );
-    let (bbox, count) = difference(&tracers_only, &with, 20).expect("the puff is drawn");
-    println!("puff: {count} pixels differ, {bbox:?}, at ({ipx}, {ipy})");
-    assert!(
-        (bbox[0]..=bbox[2]).contains(&ipx) && (bbox[1]..=bbox[3]).contains(&ipy) && count > 30,
-        "the impact shows where it hit"
-    );
-    // An impact that is over draws nothing, and clearing the effects restores the picture.
+    // Clearing the effects restores the picture.
     r.set_effects(&Effects::default());
     let cleared = r.render(&req).unwrap();
     assert_eq!(difference(&plain, &cleared, 2), None);
@@ -1057,11 +1027,6 @@ fn the_skirmish_mid_fight_and_the_lantern_at_night() {
                 look: TracerLook::DEFAULT,
             },
         ],
-        impacts: vec![Impact {
-            point: [-4.5, top, 47.9],
-            normal: [0.0, 1.0, 0.0],
-            age_s: 0.12,
-        }],
         ..Effects::default()
     });
     let camera = Camera {

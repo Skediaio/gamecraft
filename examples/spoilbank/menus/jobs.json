@@ -24,7 +24,10 @@
               "text": {
                 "key": "sb.job1"
               },
-              "space": 1
+              "space": 0.5,
+              "heading": {
+                "key": "sb.place1"
+              }
             },
             {
               "kind": "text",
@@ -134,7 +137,10 @@
               "text": {
                 "key": "sb.job2"
               },
-              "space": 1
+              "space": 0.5,
+              "heading": {
+                "key": "sb.place2"
+              }
             },
             {
               "kind": "text",
@@ -244,7 +250,10 @@
               "text": {
                 "key": "sb.job3"
               },
-              "space": 1
+              "space": 0.5,
+              "heading": {
+                "key": "sb.place3"
+              }
             },
             {
               "kind": "text",
@@ -347,78 +356,78 @@
                   "key": "sb.confirm_quit_job"
                 }
               }
-            },
-            {
-              "kind": "button",
-              "id": "shop",
-              "text": {
-                "key": "sb.to_shop"
-              },
-              "act": {
-                "op": "command",
-                "command": "var.set",
-                "params": {
-                  "name": "open_shop",
-                  "value": 1
-                }
-              },
-              "space": 1
-            },
-            {
-              "kind": "button",
-              "id": "back",
-              "text": {
-                "key": "sb.back"
-              },
-              "act": {
-                "op": "command",
-                "command": "var.set",
-                "params": {
-                  "name": "screen",
-                  "value": 0
-                }
-              },
-              "when": {
-                "var": "phase",
-                "op": "==",
-                "value": 1
-              }
-            },
-            {
-              "kind": "button",
-              "id": "back-paid",
-              "text": {
-                "key": "sb.back"
-              },
-              "act": {
-                "op": "command",
-                "command": "var.set",
-                "params": {
-                  "name": "phase",
-                  "value": 1
-                }
-              },
-              "when": {
-                "all": [
-                  {
-                    "var": "phase",
-                    "op": "==",
-                    "value": 2
-                  },
-                  {
-                    "var": "screen",
-                    "op": "==",
-                    "value": 0
-                  }
-                ]
-              }
             }
           ]
         }
       ],
       "foot": {
         "refusal": true,
-        "items": []
+        "items": [
+          {
+            "kind": "button",
+            "id": "shop",
+            "text": {
+              "key": "sb.to_shop"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "open_shop",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "button",
+            "id": "back",
+            "text": {
+              "key": "sb.back"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "screen",
+                "value": 0
+              }
+            },
+            "when": {
+              "var": "phase",
+              "op": "==",
+              "value": 1
+            }
+          },
+          {
+            "kind": "button",
+            "id": "back-paid",
+            "text": {
+              "key": "sb.back"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "phase",
+                "value": 1
+              }
+            },
+            "when": {
+              "all": [
+                {
+                  "var": "phase",
+                  "op": "==",
+                  "value": 2
+                },
+                {
+                  "var": "screen",
+                  "op": "==",
+                  "value": 0
+                }
+              ]
+            }
+          }
+        ]
       }
     }
   ],

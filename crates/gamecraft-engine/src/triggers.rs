@@ -323,6 +323,8 @@ pub(crate) struct PlayLog {
     pub(crate) effects: crate::effects::EffectRing,
     /// Whether the running world changed since the standing emitters were last read.
     pub(crate) standing_dirty: bool,
+    /// The entities with a standing emitter, kept level with the running world.
+    pub(crate) standing: crate::effects::Standing,
     /// Messages showing.
     pub(crate) messages: Vec<Message>,
     /// The tick and operations spent by scripts in that tick.
@@ -357,6 +359,9 @@ pub(crate) struct PlayLog {
     /// ([`crate::Session::take_shots`]): the window plays a shot as it comes, and takes it
     /// from the same list a picture is taken from. Let go of with the rest. Never hashed.
     pub(crate) shots_fresh: Vec<gamecraft_sim::Shots>,
+    /// How each character moved, tick by tick, for the gait of a host without a window
+    /// ([`crate::Session::gaits`]). Never hashed.
+    pub(crate) gaits: crate::gait::Gaits,
     /// The last [`crate::report_cmds::REPORTS_KEPT`] `report` events, oldest first, as they
     /// were raised with their words by key and without a `text` (resolved when listed, in the
     /// language in use: `ai.reports`). Never hashed.
@@ -622,7 +627,7 @@ fn event_json(session: &Session, tick: u64, happening: &Happening) -> Value {
     crate::report_cmds::with_words(event, words.as_ref(), &session.texts())
 }
 
-fn record_event(session: &mut Session, tick: u64, happening: &Happening) {
+pub(crate) fn record_event(session: &mut Session, tick: u64, happening: &Happening) {
     let event = event_json(session, tick, happening);
     if matches!(happening, Happening::Sim(EventKind::Report { .. })) {
         // Kept for `ai.reports` without the words of the moment: they are resolved anew, in
@@ -710,6 +715,16 @@ fn push_fired(play: &mut PlayLog, fired: Value) {
     }
 }
 
+/// The triggers of `world` that wait for such a `happening`, in the order they run.
+pub(crate) fn waiting_triggers(world: &World, happening: &Happening) -> Vec<String> {
+    world
+        .triggers
+        .iter()
+        .filter(|t| t.enabled && happening.same_kind(&t.when))
+        .map(|t| t.id.clone())
+        .collect()
+}
+
 fn run_triggers(
     session: &mut Session,
     tick: u64,
@@ -721,66 +736,25 @@ fn run_triggers(
     let Some(sim) = session.live() else {
         return;
     };
-    let ids: Vec<String> = sim
-        .world()
-        .triggers
-        .iter()
-        .filter(|t| t.enabled && happening.same_kind(&t.when))
-        .map(|t| t.id.clone())
-        .collect();
+    let ids = waiting_triggers(sim.world(), happening);
 
     // The words of a `report` event, for a step's `$report`; none for any other event.
     let report = crate::report_cmds::words(session.current_world(), happening);
     // Made when the first expression of this pass needs one.
     let mut evaluator: Option<Evaluator> = None;
     for id in ids {
-        // Read again: an earlier trigger may have changed, disabled or removed this one.
-        let Some(world) = session.live().map(Sim::world) else {
+        if session.live().is_none() {
             return;
-        };
-        let Some(trigger) = world.trigger(&id).filter(|t| t.enabled).cloned() else {
-            continue;
-        };
-        let (who, target) = match matches(world, &trigger.when, happening) {
-            Ok(Some(pair)) => pair,
-            Ok(None) => continue,
-            Err(why) => {
-                record_fired(session, &id, tick, happening, Err(why));
-                continue;
-            }
-        };
-        if let Some(condition) = &trigger.condition {
-            match crate::expr::holds(session, world, &mut evaluator, &id, condition, who, target) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(why) => {
-                    record_fired(session, &id, tick, happening, Err(why));
-                    continue;
-                }
-            }
         }
-        if depth >= MAX_TRIGGER_DEPTH {
-            let mut names = chain.clone();
-            names.push(id.clone());
-            let why = format!(
-                "not run: triggers fired by triggers nest at most {MAX_TRIGGER_DEPTH} deep; \
-                 the chain is {}",
-                names.join(" > ")
-            );
-            record_fired(session, &id, tick, happening, Err(why));
-            continue;
-        }
-        let report = report.as_ref().map(|words| &words.keyed);
-        match run_actions(session, &mut evaluator, &trigger, tick, who, target, report) {
-            Ok(changed) => {
-                record_fired(session, &id, tick, happening, Ok(()));
-                chain.push(id.clone());
-                for name in changed {
-                    run_triggers(session, tick, &Happening::Var(name), depth + 1, chain);
-                }
-                chain.pop();
-            }
-            Err(why) => record_fired(session, &id, tick, happening, Err(why)),
+        let pass = Pass {
+            tick,
+            happening,
+            depth,
+            report: report.as_ref().map(|words| &words.keyed),
+        };
+        if let Some(mut firing) = Firing::begin(session, &mut evaluator, &pass, &id, chain) {
+            while !firing.step(session, &mut evaluator, &pass) {}
+            firing.end(session, &pass, chain);
         }
     }
     run_scripts(session, tick, happening, depth, chain);
@@ -796,50 +770,51 @@ fn run_scripts(
     let Some(sim) = session.live() else {
         return;
     };
-    let mut ids: Vec<_> = sim
-        .world()
+    for id in due_scripts(sim.world(), happening, tick) {
+        run_script(session, tick, happening, depth, chain, id);
+    }
+}
+
+/// The scripts of `world` that wait for `happening` at `tick`, in the order they run.
+pub(crate) fn due_scripts(world: &World, happening: &Happening, tick: u64) -> Vec<String> {
+    let mut ids: Vec<_> = world
         .scripts
         .iter()
         .filter(|script| script_due(&script.when, happening, tick))
         .map(|script| script.id.clone())
         .collect();
     ids.sort();
-    for id in ids {
-        // Earlier actions may remove a script or replace it with a different rule.
-        let Some(world) = session.live().map(Sim::world) else {
-            return;
-        };
-        let Some(script) = world
-            .scripts
-            .iter()
-            .find(|script| script.id == id && script_due(&script.when, happening, tick))
-        else {
-            continue;
-        };
-        let parties = match &script.when {
-            ScriptWhen::Scenario(when) => matches(world, when, happening),
-            ScriptWhen::Tick { .. } => Ok(Some((None, None))),
-        };
-        let (who, target) = match parties {
-            Ok(Some(pair)) => pair,
-            Ok(None) => continue,
-            Err(error) => {
-                record_script(
-                    session,
-                    &id,
-                    tick,
-                    happening,
-                    Err(ScriptError::Runtime(error)),
-                    false,
-                );
-                continue;
-            }
-        };
-        if depth >= MAX_TRIGGER_DEPTH {
-            let error = format!(
-                "rules fired by rules nest at most {MAX_TRIGGER_DEPTH} deep; the chain is {}",
-                chain.join(" > ")
-            );
+    ids
+}
+
+/// Runs the script `id` for `happening`, and the triggers its changes fire.
+pub(crate) fn run_script(
+    session: &mut Session,
+    tick: u64,
+    happening: &Happening,
+    depth: usize,
+    chain: &mut Vec<String>,
+    id: String,
+) {
+    // Earlier actions may remove a script or replace it with a different rule.
+    let Some(world) = session.live().map(Sim::world) else {
+        return;
+    };
+    let Some(script) = world
+        .scripts
+        .iter()
+        .find(|script| script.id == id && script_due(&script.when, happening, tick))
+    else {
+        return;
+    };
+    let parties = match &script.when {
+        ScriptWhen::Scenario(when) => matches(world, when, happening),
+        ScriptWhen::Tick { .. } => Ok(Some((None, None))),
+    };
+    let (who, target) = match parties {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return,
+        Err(error) => {
             record_script(
                 session,
                 &id,
@@ -848,41 +823,55 @@ fn run_scripts(
                 Err(ScriptError::Runtime(error)),
                 false,
             );
-            continue;
+            return;
         }
-        let used = script_operations(session.play(), tick);
-        let remaining = MAX_SCRIPT_OPERATIONS_PER_TICK.saturating_sub(used);
-        let event = event_json(session, tick, happening);
-        let run =
-            crate::expr::evaluate_script(session, &script.source, event, who, target, remaining);
-        session.play_mut().script_operations = Some((tick, used.saturating_add(run.spent)));
-        let outcome = run.result.and_then(|steps| {
-            if steps.is_empty() {
-                return Ok(Vec::new());
-            }
-            action_transaction(session, |session| run_script_steps(session, &steps))
-                .map_err(ScriptError::Runtime)
-        });
-        match outcome {
-            Ok(changed) => {
-                record_script(session, &id, tick, happening, Ok(()), run.asked_turn);
-                chain.push(id);
-                for name in changed {
-                    run_triggers(session, tick, &Happening::Var(name), depth + 1, chain);
-                }
-                chain.pop();
-                // A script that ran whole and asked for a turn (`request_turn()`) makes a move
-                // of the world's own: in a world that steps on its input the next step gives
-                // the tick (`Sim::note_move`, `docs/design/turns.md`). Deterministic, as the
-                // script is, so a replay asks at the same tick.
-                if run.asked_turn
-                    && let Some(sim) = session.live_mut()
-                {
-                    sim.note_move();
-                }
-            }
-            Err(error) => record_script(session, &id, tick, happening, Err(error), false),
+    };
+    if depth >= MAX_TRIGGER_DEPTH {
+        let error = format!(
+            "rules fired by rules nest at most {MAX_TRIGGER_DEPTH} deep; the chain is {}",
+            chain.join(" > ")
+        );
+        record_script(
+            session,
+            &id,
+            tick,
+            happening,
+            Err(ScriptError::Runtime(error)),
+            false,
+        );
+        return;
+    }
+    let used = script_operations(session.play(), tick);
+    let remaining = MAX_SCRIPT_OPERATIONS_PER_TICK.saturating_sub(used);
+    let event = event_json(session, tick, happening);
+    let run = crate::expr::evaluate_script(session, &script.source, event, who, target, remaining);
+    session.play_mut().script_operations = Some((tick, used.saturating_add(run.spent)));
+    let outcome = run.result.and_then(|steps| {
+        if steps.is_empty() {
+            return Ok(Vec::new());
         }
+        action_transaction(session, |session| run_script_steps(session, &steps))
+            .map_err(ScriptError::Runtime)
+    });
+    match outcome {
+        Ok(changed) => {
+            record_script(session, &id, tick, happening, Ok(()), run.asked_turn);
+            chain.push(id);
+            for name in changed {
+                run_triggers(session, tick, &Happening::Var(name), depth + 1, chain);
+            }
+            chain.pop();
+            // A script that ran whole and asked for a turn (`request_turn()`) makes a move
+            // of the world's own: in a world that steps on its input the next step gives
+            // the tick (`Sim::note_move`, `docs/design/turns.md`). Deterministic, as the
+            // script is, so a replay asks at the same tick.
+            if run.asked_turn
+                && let Some(sim) = session.live_mut()
+            {
+                sim.note_move();
+            }
+        }
+        Err(error) => record_script(session, &id, tick, happening, Err(error), false),
     }
 }
 
@@ -1294,46 +1283,260 @@ fn substitute(
     Ok(Value::Object(out))
 }
 
-/// Runs a trigger's commands as one transaction on the running world. On success the names
-/// of the variables they changed; on failure the world is as before and the error names the
-/// step.
-fn run_actions(
-    session: &mut Session,
-    evaluator: &mut Option<Evaluator>,
-    trigger: &Trigger,
-    tick: u64,
-    who: Option<EntityId>,
-    target: Option<EntityId>,
-    report: Option<&Keyed>,
-) -> Result<Vec<String>, String> {
-    action_transaction(session, |session| {
-        run_steps(session, evaluator, trigger, tick, who, target, report)
-    })
+/// What a trigger or a script changed is one transaction on the running world: what it finds
+/// is kept here, to put back should one of its commands fail.
+#[derive(Clone)]
+struct Before {
+    /// On the heap: triggers nest [`MAX_TRIGGER_DEPTH`] deep on one stack.
+    live: Option<Box<Sim>>,
+    messages: Vec<Message>,
+    pending: Vec<String>,
+}
+
+impl Before {
+    fn keep(session: &mut Session) -> Before {
+        Before {
+            live: session.live().cloned().map(Box::new),
+            messages: session.play().messages.clone(),
+            pending: std::mem::take(&mut session.play_mut().pending_vars),
+        }
+    }
+
+    /// The transaction ended with `outcome`. On success the names of the variables it
+    /// changed, each once; on failure the world is as before and the error is the one given.
+    fn end(
+        self,
+        session: &mut Session,
+        outcome: Result<(), String>,
+    ) -> Result<Vec<String>, String> {
+        let changed = std::mem::replace(&mut session.play_mut().pending_vars, self.pending);
+        match outcome {
+            Ok(()) => {
+                let mut seen = BTreeSet::new();
+                Ok(changed
+                    .into_iter()
+                    .filter(|name| seen.insert(name.clone()))
+                    .collect())
+            }
+            Err(why) => {
+                session.restore_live(self.live.map(|live| *live));
+                session.play_mut().messages = self.messages;
+                Err(why)
+            }
+        }
+    }
 }
 
 fn action_transaction(
     session: &mut Session,
     actions: impl FnOnce(&mut Session) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
-    let saved_live = session.live().cloned();
-    let saved_messages = session.play().messages.clone();
-    let saved_pending = std::mem::take(&mut session.play_mut().pending_vars);
+    let before = Before::keep(session);
     let outcome = actions(session);
-    let changed = std::mem::replace(&mut session.play_mut().pending_vars, saved_pending);
-    match outcome {
-        Ok(()) => {
-            let mut seen = BTreeSet::new();
-            Ok(changed
-                .into_iter()
-                .filter(|name| seen.insert(name.clone()))
-                .collect())
+    before.end(session, outcome)
+}
+
+/// What the triggers of one pass are fired for.
+pub(crate) struct Pass<'a> {
+    pub(crate) tick: u64,
+    pub(crate) happening: &'a Happening,
+    /// How deep the pass is nested in the triggers that fired it.
+    pub(crate) depth: usize,
+    /// The words of a `report` event, for a step's `$report`; `None` for any other event.
+    pub(crate) report: Option<&'a Keyed>,
+}
+
+/// A trigger that fires, one command at a time: whoever fires it may let go of the thread
+/// between two of them, as the start of a run does ([`crate::starting`]), and it comes to the
+/// same.
+#[derive(Clone)]
+pub(crate) struct Firing {
+    trigger: Trigger,
+    who: Option<EntityId>,
+    target: Option<EntityId>,
+    before: Before,
+    /// How many of its commands ran.
+    ran: usize,
+    /// What became of them, once the last ran or one failed.
+    outcome: Option<Result<(), String>>,
+}
+
+impl Firing {
+    /// The trigger `id` begins to fire; `None` when it does not (it is gone or turned off, the
+    /// event is not its own, its condition does not hold), with what went wrong recorded.
+    pub(crate) fn begin(
+        session: &mut Session,
+        evaluator: &mut Option<Evaluator>,
+        pass: &Pass<'_>,
+        id: &str,
+        chain: &[String],
+    ) -> Option<Box<Firing>> {
+        let (tick, happening) = (pass.tick, pass.happening);
+        // Read again: an earlier trigger may have changed, disabled or removed this one.
+        let world = session.live().map(Sim::world)?;
+        let trigger = world.trigger(id).filter(|t| t.enabled).cloned()?;
+        let (who, target) = match matches(world, &trigger.when, happening) {
+            Ok(pair) => pair?,
+            Err(why) => {
+                record_fired(session, id, tick, happening, Err(why));
+                return None;
+            }
+        };
+        if let Some(condition) = &trigger.condition {
+            match crate::expr::holds(session, world, evaluator, id, condition, who, target) {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(why) => {
+                    record_fired(session, id, tick, happening, Err(why));
+                    return None;
+                }
+            }
         }
-        Err(why) => {
-            session.restore_live(saved_live);
-            session.play_mut().messages = saved_messages;
-            Err(why)
+        if pass.depth >= MAX_TRIGGER_DEPTH {
+            let mut names = chain.to_vec();
+            names.push(id.to_string());
+            let why = format!(
+                "not run: triggers fired by triggers nest at most {MAX_TRIGGER_DEPTH} deep; \
+                 the chain is {}",
+                names.join(" > ")
+            );
+            record_fired(session, id, tick, happening, Err(why));
+            return None;
+        }
+        Some(Box::new(Firing {
+            trigger,
+            who,
+            target,
+            before: Before::keep(session),
+            ran: 0,
+            outcome: None,
+        }))
+    }
+
+    /// Runs its next command; whether it was the last (or one failed): then [`Self::end`].
+    pub(crate) fn step(
+        &mut self,
+        session: &mut Session,
+        evaluator: &mut Option<Evaluator>,
+        pass: &Pass<'_>,
+    ) -> bool {
+        if self.outcome.is_some() {
+            return true;
+        }
+        if let Some(step) = self.trigger.actions.get(self.ran) {
+            let at = format!(
+                "step {} (`{}`)",
+                self.ran + 1,
+                crate::spec::excerpt(&step.command)
+            );
+            if let Err(why) = self.run_step(session, evaluator, pass, step, &at) {
+                self.outcome = Some(Err(why));
+                return true;
+            }
+            self.ran += 1;
+        }
+        if self.ran < self.trigger.actions.len() {
+            return false;
+        }
+        self.outcome = Some(if self.trigger.once {
+            disable(session, &self.trigger.id)
+        } else {
+            Ok(())
+        });
+        true
+    }
+
+    /// Everything ran: what became of it is recorded, and the triggers that wait for the
+    /// variables it changed run, nested.
+    pub(crate) fn end(
+        self: Box<Self>,
+        session: &mut Session,
+        pass: &Pass<'_>,
+        chain: &mut Vec<String>,
+    ) {
+        let Firing {
+            trigger: Trigger { id, .. },
+            before,
+            outcome,
+            ..
+        } = *self;
+        let (tick, happening) = (pass.tick, pass.happening);
+        match before.end(session, outcome.unwrap_or(Ok(()))) {
+            Ok(changed) => {
+                record_fired(session, &id, tick, happening, Ok(()));
+                chain.push(id);
+                for name in changed {
+                    run_triggers(session, tick, &Happening::Var(name), pass.depth + 1, chain);
+                }
+                chain.pop();
+            }
+            Err(why) => record_fired(session, &id, tick, happening, Err(why)),
         }
     }
+
+    /// Runs one command of the trigger; the error names it (`at`).
+    fn run_step(
+        &self,
+        session: &mut Session,
+        evaluator: &mut Option<Evaluator>,
+        pass: &Pass<'_>,
+        step: &Step,
+        at: &str,
+    ) -> Result<(), String> {
+        let (trigger, who, target) = (&self.trigger, self.who, self.target);
+        let event = trigger.when.event();
+        let scope = session.spec(&step.command).map(|s| s.scope);
+        // The spec is needed whole only when a parameter is an expression.
+        let has_expression = step
+            .params
+            .as_object()
+            .is_some_and(|m| m.values().any(crate::expr::is_expression));
+        match scope {
+            None => {
+                return Err(format!("{at}: unknown command"));
+            }
+            Some(Scope::World) => {}
+            Some(_) if runs_in_a_trigger(&step.command) => {}
+            Some(other) => {
+                return Err(format!(
+                    "{at}: a {} command; a trigger runs world commands, {MESSAGE_COMMAND} and \
+                     the timer commands",
+                    other.name()
+                ));
+            }
+        }
+        let mut params = substitute(&step.params, who, target, event, pass.report)
+            .map_err(|why| format!("{at}: {why}"))?;
+        let spec = has_expression
+            .then(|| session.spec(&step.command).cloned())
+            .flatten();
+        if let Some(spec) = &spec {
+            let where_ = format!("trigger `{}`, {at}", trigger.id);
+            params =
+                crate::expr::fill_params(session, evaluator, &where_, spec, params, who, target)?;
+        }
+        if step.command == MESSAGE_COMMAND {
+            params = fill_message(session, &trigger.id, pass.tick, params, who, target);
+        }
+        session
+            .run(&step.command, &params)
+            .map_err(|e| format!("{at}: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Turns off the `once` trigger `id`, which ran.
+fn disable(session: &mut Session, id: &str) -> Result<(), String> {
+    let Some(sim) = session.live_mut() else {
+        return Ok(());
+    };
+    let mut world = sim.world().clone();
+    if let Some(t) = world.triggers.iter_mut().find(|t| t.id == id) {
+        t.enabled = false;
+        sim.replace_world(world)
+            .map_err(|e| format!("disabling the trigger after it ran: {e}"))?;
+    }
+    Ok(())
 }
 
 /// The start of a variable placeholder in a message.
@@ -1433,69 +1636,6 @@ fn fill_message(
         }
     }
     Value::Object(map)
-}
-
-fn run_steps(
-    session: &mut Session,
-    evaluator: &mut Option<Evaluator>,
-    trigger: &Trigger,
-    tick: u64,
-    who: Option<EntityId>,
-    target: Option<EntityId>,
-    report: Option<&Keyed>,
-) -> Result<(), String> {
-    let event = trigger.when.event();
-    for (i, step) in trigger.actions.iter().enumerate() {
-        let n = i + 1;
-        let at = format!("step {n} (`{}`)", crate::spec::excerpt(&step.command));
-        let scope = session.spec(&step.command).map(|s| s.scope);
-        // The spec is needed whole only when a parameter is an expression.
-        let has_expression = step
-            .params
-            .as_object()
-            .is_some_and(|m| m.values().any(crate::expr::is_expression));
-        match scope {
-            None => {
-                return Err(format!("{at}: unknown command"));
-            }
-            Some(Scope::World) => {}
-            Some(_) if runs_in_a_trigger(&step.command) => {}
-            Some(other) => {
-                return Err(format!(
-                    "{at}: a {} command; a trigger runs world commands, {MESSAGE_COMMAND} and \
-                     the timer commands",
-                    other.name()
-                ));
-            }
-        }
-        let mut params = substitute(&step.params, who, target, event, report)
-            .map_err(|why| format!("{at}: {why}"))?;
-        let spec = has_expression
-            .then(|| session.spec(&step.command).cloned())
-            .flatten();
-        if let Some(spec) = &spec {
-            let where_ = format!("trigger `{}`, {at}", trigger.id);
-            params =
-                crate::expr::fill_params(session, evaluator, &where_, spec, params, who, target)?;
-        }
-        if step.command == MESSAGE_COMMAND {
-            params = fill_message(session, &trigger.id, tick, params, who, target);
-        }
-        session
-            .run(&step.command, &params)
-            .map_err(|e| format!("{at}: {e}"))?;
-    }
-    if trigger.once
-        && let Some(sim) = session.live_mut()
-    {
-        let mut world = sim.world().clone();
-        if let Some(t) = world.triggers.iter_mut().find(|t| t.id == trigger.id) {
-            t.enabled = false;
-            sim.replace_world(world)
-                .map_err(|e| format!("disabling the trigger after it ran: {e}"))?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

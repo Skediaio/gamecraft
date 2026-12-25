@@ -81,8 +81,17 @@ whole.
   surface's normal: **sparks** where the surface's material is `hard` (steel, concrete,
   masonry), **dust** on a soft material and on the ground when the terrain names none, or
   whatever the material's `effect` says. A round that went through a wall raises one where it
-  went in and one where it came out. A wound is another topic: a hit on a character, or on a
-  plate over one of its zones, raises nothing.
+  went in and one where it came out. A hit on a zone of a vehicle is one of these: the zone
+  names no material, so it is the vehicle's own (`material` component), else dust.
+- **A hit on a character** (since 2026-12-25) raises a **small dark puff** where the round first
+  met the body: the `dust` preset, made small, dark and short (`impact_body`: 12 particles of
+  3 to 16 cm that live 0.2 to 0.5 s), one a round however many zones it goes through. A plate
+  it wears that is `hard` gives sparks, or what the plate's material says. The character's own
+  `material` component changes it (the material's `effect`; it does nothing to how a round goes
+  through a body) or switches it off (`"none"`), a prefab's for everyone made of it. What a
+  hit raises on the character a picture looks out of is not in that picture
+  (`Session::effect_runs_without`): it would stand before the eye, and the HUD tells the player
+  that he is hit. The holes in his own body are left out with it (`placed_marks_without`).
 - **A glancing round** (`ricochet` event; since 2026-12-07). A round that bounces off a
   surface raises a **short burst at the glancing point**, turned along the way it flies on
   (its `direction`; a direction that is not usable is up), turned further off the surface as
@@ -254,21 +263,22 @@ any order. The state hash does not move: nothing of an effect is simulation stat
   `out/effects-splash-before.png`, `out/effects-splash.png`,
   `out/effects-ricochet-before.png`, `out/effects-ricochet.png`): through the window's frame
   path, the splash changes the pixels round the surface point and the glancing burst those
-  round the glancing point, far more than in a patch elsewhere; the window's own puff draws
-  neither.
+  round the glancing point, far more than in a patch elsewhere.
+- `apps/gamecraft/tests/offscreen.rs` (GPU): a hit on a man 4 m ahead changes the picture there
+  and leaves no orange in it; the picture through the eyes of the one who is struck is the calm
+  one.
 - `gamecraft-world`'s tests: a component is a rate, a material's may be a burst, the errors
   name the field and the nearest valid value, the wind the particles follow blows from
   where it comes, and the presets of packs are resolved, listed and checked as the engine's.
 
-## The window's puffs
+## The window draws no hit of its own
 
-Until 2026-12-07 the window drew every `hit` event itself as an emissive puff
-(`gamecraft_render::effects::Impact`, kept a second: `IMPACT_LIFE_S`), above the particle
-burst the engine raised at the same place. Now a hit is drawn once: where the engine raises a
-burst (a projectile's hit on anything but a body, a glancing round, a splash) the window's
-puff stays out of it, and the puff is kept for what raises no burst: a hit on a character's
-body or on a plate over one of its zones, and the contact of a rigid body (`BodyHit`, told
-apart by `impulse_ns`).
+Until 2026-12-07 the window drew every `hit` event itself as an emissive ball, a stand-in from
+before the particles, above the burst the engine raised at the same place; until 2026-12-25 it
+still did so for what raised no burst: a hit on a character's body or on any zone, a vehicle's
+too, and the contact of a rigid body. A player who was hit had a flat orange ball of 30 cm
+before his eyes for a second. The ball is gone: every hit shows by the burst the engine raises
+(above), the same in the window and in a picture.
 
 ## Left out, open
 

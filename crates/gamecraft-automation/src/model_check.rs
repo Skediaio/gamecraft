@@ -6,7 +6,8 @@
 //! model on a character standing on flat ground, through the same path as `view.render`;
 //! without a renderer the answer says the picture was skipped. With `vehicle` (the `vehicle`
 //! component the model is for) the file is checked against the glTF conventions of a
-//! vehicle's model too ([`vehicle_shape`]), as `asset.import` does with the same parameter.
+//! vehicle's model too ([`vehicle_shape`]), as `asset.import` does with the same parameter. With
+//! `body` (a character's model) the file is checked as a weapon in that character's hands.
 
 use crate::commands::{host_spec, strip_owner};
 use crate::fields::{Fields, describe, shorten};
@@ -14,7 +15,7 @@ use crate::host::{CameraRequest, Host, RenderRequest};
 use gamecraft_engine::{CommandSpec, ParamType as T, param};
 use gamecraft_project::model_check::{self, VehicleShape};
 use gamecraft_project::retarget::LIST_SUFFIX;
-use gamecraft_project::rig_check::JOINT_MAP_SUFFIX;
+use gamecraft_project::rig_check::{JOINT_MAP_SUFFIX, Verdict};
 use gamecraft_world::limits::{VEHICLE_SEATS_MAX, VEHICLE_WHEELS_MAX};
 use serde_json::{Value, json};
 
@@ -42,9 +43,24 @@ const VEHICLE_FIELDS: [&str; 18] = [
     "zones",
     "sound",
 ];
-const SEAT_FIELDS: [&str; 14] = [
-    "id", "role", "position", "exit", "yaw_deg", "camera", "eye", "door", "weapons", "posture",
-    "cushion", "feet", "mount", "controls",
+const SEAT_FIELDS: [&str; 17] = [
+    "id",
+    "role",
+    "position",
+    "exit",
+    "yaw_deg",
+    "camera",
+    "eye",
+    "door",
+    "weapons",
+    "posture",
+    "cushion",
+    "feet",
+    "clip",
+    "hands",
+    "steering_wheel",
+    "mount",
+    "controls",
 ];
 
 /// The command's id.
@@ -132,6 +148,17 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                  verdict is `drawn_with_problems`; a model without the vehicle's nodes is still \
                  a model. Left out, nothing of the kind is checked.",
             ),
+            param(
+                "body",
+                T::String,
+                "The model file of a character that is to hold this one as a weapon, inside the \
+                 read root. The clips the weapon's `extras.gamecraft.hold` names for the body's \
+                 reload (`reload_clip`, `reload_empty_clip`), the joints of its arms and of the \
+                 fingers the weapon closes, and the sockets the hands go to are then checked \
+                 (design/held-weapon.md, *Hands on a weapon*): what is missing is a sentence in \
+                 `problems` and in `reload.problems`, and the verdict is `drawn_with_problems`. \
+                 Left out, nothing of the kind is checked.",
+            ),
         ],
         "{file, verdict, readable, triangles, bounds, nodes, nodes_total, sockets, clips, lod, \
          skins, materials: [{name, textures, alpha, glass, texture_transform?: {offset, \
@@ -139,7 +166,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
          approximated, left_out, \
          required}, joint_map, problems, notes, vehicle?: {wheels: [{index, wheel, hub}], \
          seats: [{id, seat, camera}], colliders, problems, notes}, clip_list?: {clips, \
-         problems}, picture?: {mime, base64 | \
+         problems}, reload?: {body, clips: [{name, empty, found, left_hand}], problems, \
+         notes}, picture?: {mime, base64 | \
          path, bytes, width, height, camera, problems} | {skipped}}",
         json!({"path": "examples/characters/mannequin.glb"}),
     )]
@@ -259,7 +287,7 @@ pub(crate) fn vehicle_shape(command: &str, p: &Fields) -> Result<Option<VehicleS
 }
 
 impl Host {
-    /// `model.check {path, picture?, picture_path?, width?, height?, vehicle?}`.
+    /// `model.check {path, picture?, picture_path?, width?, height?, vehicle?, body?}`.
     pub(crate) fn model_check(&mut self, p: &Fields) -> Result<Value, String> {
         let given = p.required_str("path").map_err(strip_owner)?;
         let picture = p.bool("picture").map_err(strip_owner)?.unwrap_or(false);
@@ -302,6 +330,32 @@ impl Host {
             model.clips.as_deref(),
             given,
         );
+        // As a weapon in the hands of the character `body` names.
+        if let Some(given) = p.str("body").map_err(strip_owner)? {
+            let body = self
+                .read_model_files(given)
+                .map_err(|e| e.replace("`path`", "`body`"))?;
+            let resource = |rel: &str| -> Option<Vec<u8>> {
+                let mut files = body.files.iter();
+                files
+                    .find(|(path, _)| path == rel)
+                    .map(|(_, bytes)| bytes.clone())
+            };
+            let holder = model_check::check_with_clips(
+                &body.bytes,
+                &resource,
+                body.map.as_deref(),
+                body.clips.as_deref(),
+                given,
+            );
+            let reload = model_check::reload_check(&report, &holder);
+            if !reload.problems.is_empty() && report.verdict == Verdict::Ok {
+                report.verdict = Verdict::DrawnWithProblems;
+            }
+            report.problems.extend(reload.problems.iter().cloned());
+            report.notes.extend(reload.notes.iter().cloned());
+            report.reload = Some(reload);
+        }
         let mut out = report.to_json();
         if picture && let Some(object) = out.as_object_mut() {
             let (mut drawn, png) = self.model_picture(&model, &report, (width, height));
@@ -519,6 +573,7 @@ impl Host {
             natural: None,
             hidden: None,
             aiming: false,
+            playing: false,
             aim_zoom: 1.0,
             reload: None,
             down: None,
@@ -533,6 +588,7 @@ impl Host {
             downs: Vec::new(),
             plays: Vec::new(),
             bodies: Vec::new(),
+            gaits: Default::default(),
             wheels: Vec::new(),
             mounts: Vec::new(),
             ruts: None,
@@ -716,7 +772,9 @@ mod tests {
             "yaw_deg": 180.0,
             "camera": {"mode": "fixed", "position": [0.0, 2.0, 3.0], "look_at": [0.0, 0.5, -8.0]},
             "eye": [0.0, 1.2, 0.0], "door": false, "weapons": false,
-            "cushion": [0.4, 0.5, 0.2], "feet": [0.4, 0.1, -0.3],
+            "cushion": [0.4, 0.5, 0.2], "feet": [0.4, 0.1, -0.3], "clip": "ring_sit",
+            "hands": {"left": {"at": [0.3, 1.1, -0.1], "on": "cradle"}},
+            "steering_wheel": {"at": [0.4, 0.8, -0.2], "axis": [0.0, 0.0, 1.0]},
             "mount": {"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.1, 0.2],
                       "muzzle": [0.0, 1.2, -0.8], "launcher": {}},
             "controls": [{"actuator": 3, "axis": "boom_up"}]

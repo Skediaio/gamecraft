@@ -1039,3 +1039,116 @@ fn a_model_covers_only_the_files_in_its_own_folder() {
     );
     assert_eq!(check_assets(&top).unwrap().len(), 1);
 }
+
+/// An image under a font's licence is a font's: whatever other field of a component names it is
+/// refused by its name, in an entity and in a prefab. Only a held view's `font` may.
+#[test]
+fn an_image_under_a_font_licence_is_refused_wherever_a_component_names_it() {
+    use gamecraft_project::assets::check_font_uses;
+    use gamecraft_world::{Component, EntityDraft, World};
+    use serde_json::json;
+    const OFL: &str = "digits.png";
+    let mount = |view: serde_json::Value| json!([{"socket": "top", "asset": "sight.glb", "held_view": view}]);
+    let overlay = mount(json!({"zoom": 2, "overlay": OFL}));
+    let font = mount(json!({"zoom": 2, "font": {"image": OFL, "chars": "0123456789"}}));
+    let needle = mount(
+        json!({"zoom": 2, "needle": {"image": OFL, "centre": [0.5, 0.5],
+        "radius": 0.1, "turns_with": "heading"}}),
+    );
+    let model = |mounts: &serde_json::Value| {
+        json!({"type": "model", "asset": "a.glb",
+        "attachments": mounts})
+    };
+    let slot = |mounts: &serde_json::Value| {
+        json!({"type": "weapons", "slots": [{"name": "rifle",
+        "launcher": {}, "model": "a.glb", "attachments": mounts}]})
+    };
+    let road = |more: serde_json::Value| {
+        let mut road = json!({"type": "road", "points": [[0, 0], [10, 0]]});
+        for (key, value) in more.as_object().unwrap() {
+            road[key] = value.clone();
+        }
+        road
+    };
+    let cases = [
+        (
+            json!({"type": "decal", "image": OFL, "size_m": [1, 1]}),
+            Some("decal.image"),
+        ),
+        (
+            model(&overlay),
+            Some("model.attachments[].held_view.overlay"),
+        ),
+        (
+            model(&needle),
+            Some("model.attachments[].held_view.needle.image"),
+        ),
+        (model(&font), None),
+        (
+            slot(&overlay),
+            Some("weapons.slots[].attachments[].held_view.overlay"),
+        ),
+        (slot(&font), None),
+        (
+            road(json!({"material": {"base": OFL}})),
+            Some("road.material.base"),
+        ),
+        (
+            road(json!({"material": {"base": "a.png", "normal": OFL}})),
+            Some("road.material.normal"),
+        ),
+        (
+            road(json!({"flatten": {"shoulder_m": 2, "wall": {"above_m": 0.5,
+                "material": {"base": OFL}}}})),
+            Some("road.flatten.wall.material.base"),
+        ),
+        (
+            road(json!({"markings": [{"kind": "arrow"}]})),
+            Some("road.markings[].kind"),
+        ),
+        (
+            json!({"type": "sprite", "sheet": "town", "size_m": [1, 1]}),
+            Some("sprite.sheet"),
+        ),
+        (json!({"type": "item", "icon": OFL}), Some("item.icon")),
+    ];
+    let mut wrong = Vec::new();
+    for (component, field) in cases {
+        let component: Component = serde_json::from_value(component).unwrap();
+        for in_prefab in [false, true] {
+            let mut world = World::new("fonts", 1);
+            world.sheets.insert(
+                "town".into(),
+                serde_json::from_value(json!({"image": OFL, "grid": [1, 1]})).unwrap(),
+            );
+            world.set_marking_catalog(vec![
+                serde_json::from_value(json!({"id": "arrow", "image": OFL, "width_m": 0.5}))
+                    .unwrap(),
+            ]);
+            if in_prefab {
+                let mut prefab: gamecraft_world::Prefab =
+                    serde_json::from_value(json!({"id": "thing", "components": []})).unwrap();
+                prefab.components.push(component.clone());
+                world.prefabs.push(prefab);
+            } else {
+                world
+                    .add_entity(EntityDraft {
+                        name: "Thing".into(),
+                        components: vec![component.clone()],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap();
+            }
+            let got = check_font_uses(&world, |path| path == OFL).map_err(|e| e.to_string());
+            let right = match (field, &got) {
+                (None, Ok(())) => true,
+                (Some(field), Err(why)) => why.contains(&format!("`{field}`")) && why.contains(OFL),
+                _ => false,
+            };
+            if !right {
+                wrong.push(format!("{field:?}, in a prefab: {in_prefab}: {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

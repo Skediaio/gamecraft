@@ -18,6 +18,7 @@ use crate::{GridHeights, Heightmap, WorldError};
 use gamecraft_math::noise::fbm2;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 /// Frequency ratio between successive noise octaves.
 const NOISE_LACUNARITY: f64 = 2.0;
@@ -26,8 +27,17 @@ const NOISE_LACUNARITY: f64 = 2.0;
 /// original until one of them changes it (then that one copies it: copy on write). The
 /// window copies the world every frame, and the terrain's edits and rules are lists of
 /// strings and numbers that nothing changes meanwhile. It reads and writes like a `Vec`.
-#[derive(Clone, Debug, PartialEq)]
+/// So are the prefabs, the triggers and the scripts of a world (2026-12-23). Two lists that
+/// are one are equal without a look at what they hold: a world is compared with its copy as
+/// often as it is copied.
+#[derive(Clone, Debug)]
 pub struct Shared<T: Clone>(std::sync::Arc<Vec<T>>);
+
+impl<T: Clone + PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Shared<T>) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
 
 impl<T: Clone + Serialize> Serialize for Shared<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -565,6 +575,7 @@ impl Terrain {
             heights,
             layers: 0,
             weights: Vec::new(),
+            tops: Tops::default(),
         };
         if !self.layers.is_empty() {
             field.layers = self.layers.len();
@@ -705,6 +716,58 @@ pub struct HeightField {
     layers: usize,
     /// Per sample the weights of up to eight layers, summing to 255; empty without layers.
     weights: Vec<[u8; WEIGHT_SLOTS]>,
+    /// How high the ground reaches, block by block: what [`HeightField::raycast`] asks first.
+    tops: Tops,
+}
+
+/// Cells along a side of a block of [`Tops`].
+const TOP_CELLS: usize = 16;
+
+/// How far above the highest ground under it a line must pass to be let through without a look
+/// at the cells, metres: far more than the rounding of a height.
+const TOP_MARGIN_M: f64 = 0.001;
+
+/// For every block of [`TOP_CELLS`] by [`TOP_CELLS`] cells a height no sample of it is above,
+/// row-major; worked out at the first ray. A sample that is written raises its blocks and never
+/// lowers them. It follows from the heights and only saves work, so two fields are the same
+/// whatever it holds.
+#[derive(Clone, Debug, Default)]
+struct Tops(OnceLock<Vec<f32>>);
+
+impl PartialEq for Tops {
+    fn eq(&self, _: &Tops) -> bool {
+        true
+    }
+}
+
+/// The blocks along one axis that hold sample `i`: one, or two on their shared edge.
+fn top_blocks(i: usize) -> std::ops::RangeInclusive<usize> {
+    i.saturating_sub(1) / TOP_CELLS..=i / TOP_CELLS
+}
+
+impl Tops {
+    /// The sample (`col`, `row`) of a field `cols` wide is `height` now.
+    fn raise(&mut self, cols: usize, col: usize, row: usize, height: f32) {
+        if let Some(tops) = self.0.get_mut() {
+            raise_blocks(tops, cols, col, row, height);
+        }
+    }
+}
+
+/// Blocks along x of a field `cols` samples wide.
+fn tops_wide(cols: usize) -> usize {
+    cols / TOP_CELLS + 1
+}
+
+/// Lifts the blocks that hold the sample (`col`, `row`) to at least `height`.
+fn raise_blocks(tops: &mut [f32], cols: usize, col: usize, row: usize, height: f32) {
+    for block_row in top_blocks(row) {
+        for block_col in top_blocks(col) {
+            if let Some(top) = tops.get_mut(block_row * tops_wide(cols) + block_col) {
+                *top = top.max(height);
+            }
+        }
+    }
 }
 
 /// Where a point falls in the grid: its cell and its position inside it, 0 to 1 per axis.
@@ -848,6 +911,7 @@ impl HeightField {
         for ((c, r), v) in rect_samples(rect).zip(values) {
             if let Some(slot) = self.heights.get_mut(r * cols + c) {
                 *slot = *v as f32;
+                self.tops.raise(cols, c, r, *v as f32);
             }
         }
     }
@@ -861,6 +925,7 @@ impl HeightField {
                 other.sample(c, r),
             ) {
                 *slot = v;
+                self.tops.raise(self.cols, c, r, v);
             }
             if self.weights.len() == self.heights.len()
                 && let (Some(slot), Some(v)) = (
@@ -882,6 +947,7 @@ impl HeightField {
         let index = row.checked_mul(self.cols).and_then(|i| i.checked_add(col));
         if let Some(slot) = index.and_then(|i| self.heights.get_mut(i)) {
             *slot = height as f32;
+            self.tops.raise(self.cols, col, row, height as f32);
         }
     }
 
@@ -1004,6 +1070,7 @@ impl HeightField {
             } else {
                 vec![[0u8; WEIGHT_SLOTS]; n]
             },
+            tops: Tops::default(),
         }
     }
 
@@ -1012,6 +1079,55 @@ impl HeightField {
         let mut it = self.heights.iter().copied();
         let first = it.next().unwrap_or(0.0);
         it.fold((first, first), |(lo, hi), h| (lo.min(h), hi.max(h)))
+    }
+
+    /// Whether the segment between two points over the field stays above all the ground under
+    /// it by the blocks of [`Tops`]: then no ray along it meets the ground. `false` says
+    /// nothing.
+    fn passes_over(&self, [from, to]: [[f64; 3]; 2]) -> bool {
+        let tops = self.tops.0.get_or_init(|| {
+            let blocks = tops_wide(self.cols) * tops_wide(self.rows);
+            let mut tops = vec![f32::NEG_INFINITY; blocks];
+            for (i, height) in self.heights.iter().enumerate() {
+                raise_blocks(&mut tops, self.cols, i % self.cols, i / self.cols, *height);
+            }
+            tops
+        });
+        // The block column (or row) under a coordinate; the far edge belongs to the last cell.
+        let block = |v: f64, min: f64, samples: usize| {
+            let cell = ((v - min) / self.cell_m).max(0.0) as usize;
+            cell.min(samples.saturating_sub(2)) / TOP_CELLS
+        };
+        let wide = tops_wide(self.cols);
+        let run = (to[0] - from[0]).abs().max((to[2] - from[2]).abs());
+        // Pieces no longer than a block, each against every block its ends span.
+        let pieces = (run / (self.cell_m * TOP_CELLS as f64)).ceil().max(1.0);
+        if pieces.is_nan() || pieces > TERRAIN_MAX_SAMPLES_PER_SIDE as f64 {
+            return false;
+        }
+        let point = |k: f64| {
+            let share = k / pieces;
+            [0, 1, 2].map(|axis: usize| match (from.get(axis), to.get(axis)) {
+                (Some(a), Some(b)) => a + (b - a) * share,
+                _ => f64::NAN,
+            })
+        };
+        // A coordinate on a grid line may round to either side of it.
+        let slack = self.cell_m * 1e-6;
+        (0..pieces as usize).all(|k| {
+            let ([ax, ay, az], [bx, by, bz]) = (point(k as f64), point(k as f64 + 1.0));
+            let low = ay.min(by) - TOP_MARGIN_M;
+            let cols = block(ax.min(bx) - slack, self.min[0], self.cols)
+                ..=block(ax.max(bx) + slack, self.min[0], self.cols);
+            let rows = block(az.min(bz) - slack, self.min[1], self.rows)
+                ..=block(az.max(bz) + slack, self.min[1], self.rows);
+            rows.into_iter().all(|row| {
+                cols.clone().all(|col| {
+                    tops.get(row * wide + col)
+                        .is_some_and(|top| low > f64::from(*top))
+                })
+            })
+        })
     }
 
     /// Locates world `x`, `z` in the grid; `None` outside it or for non-finite input.
@@ -1154,6 +1270,11 @@ impl HeightField {
             }
         }
         if !t0.is_finite() || !t1.is_finite() || t0 > t1 {
+            return None;
+        }
+
+        let at = |t: f64| [ox + t * dx, oy + t * dy, oz + t * dz];
+        if self.passes_over([at(t0), at(t1)]) {
             return None;
         }
 
@@ -1311,6 +1432,71 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The look at the blocks first changes no answer: over hills, through them and dug and
+    /// heaped up since, a ray meets the ground where it does cell by cell.
+    #[test]
+    fn a_ray_that_passes_over_the_blocks_misses_the_ground() {
+        let mut rng = gamecraft_math::Rng::new(3);
+        let mut field = flat(512.0, 2.0, 0);
+        for row in 0..field.rows() {
+            for col in 0..field.cols() {
+                let (x, z) = (col as f64 / 23.0, row as f64 / 31.0);
+                field.set_sample(col, row, 12.0 * (x.fract() - 0.5) * (z.fract() - 0.5));
+            }
+        }
+        // A field whose blocks say nothing walks every cell.
+        let blind = |field: &HeightField| {
+            let mut blind = field.clone();
+            let blocks = tops_wide(field.cols) * tops_wide(field.rows);
+            blind.tops = Tops(OnceLock::from(vec![f32::INFINITY; blocks]));
+            blind
+        };
+        let (mut over, mut hits) = (0, 0);
+        for round in 0..4 {
+            // Written after the blocks were made: a hill higher than any, and a hole.
+            for _ in 0..20 {
+                let (col, row) = (rng.range(0.0, 256.9), rng.range(0.0, 256.9));
+                let height = rng.range(-20.0, 20.0) * f64::from(round);
+                field.set_sample(col as usize, row as usize, height);
+            }
+            let walked = blind(&field);
+            for i in 0..2000 {
+                let near = |v: f64, by: f64, rng: &mut gamecraft_math::Rng| v + rng.range(-by, by);
+                let from = [
+                    near(0.0, 280.0, &mut rng),
+                    rng.range(-2.0, 12.0),
+                    near(0.0, 280.0, &mut rng),
+                ];
+                let dir = match i % 8 {
+                    0 => [0.0, -1.0, 0.0],
+                    1 => [1.0, 0.0, 0.0],
+                    2 => [0.0, 0.0, -1.0],
+                    3 => [1.0, 0.0, 1.0],
+                    _ => [
+                        rng.range(-1.0, 1.0),
+                        rng.range(-0.05, 0.05),
+                        rng.range(-1.0, 1.0),
+                    ],
+                };
+                let max_m = rng.range(1.0, 400.0);
+                let hit = field.raycast(from, dir, max_m);
+                assert_eq!(
+                    hit,
+                    walked.raycast(from, dir, max_m),
+                    "{from:?} {dir:?} {max_m}"
+                );
+                hits += usize::from(hit.is_some());
+                let to = [0, 1, 2].map(|k: usize| from[k] + dir[k] * max_m.min(50.0));
+                let inside = |p: [f64; 3]| p[0].abs() < 256.0 && p[2].abs() < 256.0;
+                over += usize::from(inside(from) && inside(to) && field.passes_over([from, to]));
+            }
+        }
+        assert!(
+            hits > 1000 && over > 1000,
+            "{hits} hits, {over} passed over"
+        );
     }
 
     /// A flat field of `size_m` metres in cells of `cell_m`, from `-size_m / 2`, with

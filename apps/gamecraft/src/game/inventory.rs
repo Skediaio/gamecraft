@@ -75,8 +75,8 @@ impl Game {
 
     /// The `inventory` key: opens the player's screen on the ground within reach, or closes it.
     pub(super) fn inventory_pressed(&mut self) {
-        // The start menu stays while nothing plays (`game/menu.rs`).
-        if self.showing_start() {
+        // The start menu stays (`game/menu.rs`).
+        if self.start_menu_stays() {
             return;
         }
         if self.inventory_open() {
@@ -219,13 +219,17 @@ impl Game {
                 return true;
             }
             // A click; the second on the same item soon after is a double click.
-            let now = self.clock_s;
+            // The shortest the time between the two can have been: a slow frame parts no
+            // double click.
+            let seen = self.controls.seen();
+            let from_s = self.clock_s + seen.from_ms / 1000.0;
+            let to_s = self.clock_s + seen.to_ms / 1000.0;
             match self.inventory.click {
-                Some((item, at_s)) if item == drag.item && now - at_s <= DOUBLE_CLICK_S => {
+                Some((item, at_s)) if item == drag.item && from_s - at_s <= DOUBLE_CLICK_S => {
                     self.inventory.click = None;
                     self.inventory_op(&ScreenOp::Activate { item: drag.item });
                 }
-                _ => self.inventory.click = Some((drag.item, now)),
+                _ => self.inventory.click = Some((drag.item, to_s)),
             }
             return true;
         }

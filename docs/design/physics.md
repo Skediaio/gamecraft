@@ -358,8 +358,9 @@ What is built:
   A handbrake held is no reason to stay awake; a brake pedal is. Nor is the parking brake,
   while it holds the vehicle where it stands (`docs/design/vehicle-dynamics.md`, *The parking
   brake*): one past its locked tyres' grip slides, however slowly it sets off, and never sleeps.
-  The brake puts such a vehicle back each tick, which the library takes for a change and
-  begins its wait anew; so the engine counts that wait itself, as long as the library's.
+  A vehicle at rest is put back each tick, which the library takes for a change and
+  begins its wait anew; so the engine counts a parked one's wait itself, as long as the
+  library's.
 - **An actuator that holds wakes nothing.** One that goes somewhere (an axis given, or a
   target further off than `ACTUATOR_ARRIVED_DEG`, half a degree, or `ACTUATOR_ARRIVED_M`)
   wakes its chain when its motor is told; one that holds its place is told without waking.
@@ -1004,43 +1005,52 @@ speed of the document or an actuator that goes where input sends it.
   curve, so it arrives without swinging past and back, which a load near its limit would
   make of a stop asked in one tick. And no more than it can stop from: from speed *v* it needs
   *v*² / (2 *a*) of the way for an acceleration *a* it can hold, a fifth held in reserve
-  (`BRAKE_MARGIN`). What it can hold is its ramp's acceleration, or less once it showed less
-  at its limit: at its limit while it changes its speed toward its target (coming up to
-  speed, or slowing down), the change it managed is kept, half the last step's and half what
-  was kept, never taken under its speed in two seconds (a floor that only keeps a joint from
-  being asked a crawl). A slewing ring of 1000 N·m under a long arm comes up to its speed
-  over a second and, gravity helping it none, needs as long to stop: asked the curve alone it
-  swung 9 degrees past its target and rang (measured 2026-12-20); it is now asked to slow
-  down in time and never passes its target by half a degree. **The ramp.** The speed asked of
-  the joint then moves from the last one asked by at most the actuator's acceleration over a
-  tick, up and down alike: `accel_dps2` (`accel_mps2`) of the joint, or twice its speed when
-  the joint gives none (`ACTUATOR_RAMP_S`: half a second to it). Before the ramp the command
-  was a step and the motor gave its whole torque until the joint was within a creep of it, so
-  a 100 kg bucket was at full speed in a tick and a crate on it was thrown when the arm's
-  joints were ordered together (the `hydraulics` scene, 2026-12-20); two joints with the same
-  speed and acceleration ordered together now move alike from the first tick, and a bucket
-  counter-rotating against its boom stays level. The library's motor is force-based on the joint's axis
-  with that speed as its target and the actuator's limit as its maximum; its damping is the
-  limit over a *creep speed* (half a degree a second for a hinge, a millimetre a second for a
-  slider), so it gives its whole torque at that much speed error. The motor is a spring on the
-  speed error with a finite gain (about a hundred times the inertia it drives, in newton-metres
-  per radian per second), so under a load the joint trails the speed it is asked by the load
-  over that gain: about 4 degrees a second of 30 under half the limit. The simulation measures
-  that droop each tick (what was asked, less what moved) and adds its running estimate to
-  every speed it asks from then on, so the actuator moves at its speed and rests at its target
-  whatever it carries; stalled, nothing can be told and the estimate drains. At the target the
-  speed asked is the droop alone, and the motor carries the load without saturating (the drift
-  oracle: less than 0.1 degree in 3 s under 43 % of the limit); above the limit the motor
-  saturates and the load has its way. `stalled` is read once it has pushed at its limit for 15
-  ticks in a row (a quarter of a second) without gaining a creep's worth on its target: a
-  heavy swing that is still coming up to speed under all it has comes closer every tick and
-  is not stalled (a boom of the sim's tests with 5000 N·m under its 4414 comes up to speed at
-  its limit for half a second, slower than its ramp, and is not stalled); a jib that yields
-  under its load is. The joint is asked again whenever the ramp carried the speed asked, and
-  else only when it changes by more than a quarter of the creep speed, so a joint at rest is
-  left alone and its bodies may sleep (a ramp slower than that band would never move: the
-  joint was told only outside the band, and stayed where it was; found 2026-12-21 with a ramp
-  of 6 degrees a second squared).
+  (`BRAKE_MARGIN`). What it can hold is its ramp's acceleration, or its limit over the inertia
+  of all that hangs from the joint where that is less (`Physics::driven_inertia`, since
+  2026-12-24), or less once it showed less at its limit: at its limit while it changes its
+  speed toward its target (coming up to speed, or slowing down), the change it managed is kept,
+  half the last step's and half what was kept, never taken under its speed in two seconds (a
+  floor that only keeps a joint from being asked a crawl). A slewing ring of 1000 N·m under a
+  long arm comes up to its speed over a second and, gravity helping it none, needs as long to
+  stop: asked the curve alone it swung 9 degrees past its target and rang (measured
+  2026-12-20); it is now asked to slow down in time and never passes its target by half a
+  degree. What it showed is not enough alone: a joint that comes up to speed while its base
+  gives way under it shows more than it has. An excavator's ring with a full bucket went 1 to 4
+  degrees past its order on a base that does not give, and up to 18 on its tyres. **Where the
+  two meet:** close to its target the joint is asked the straight run, `error / (6 dt)`, from
+  the point where that asks the same braking as the stop: before 2026-12-24 it was handed over
+  at twice that. The same ring now stops within 0.03 degrees of its order on a base that does
+  not give, with its arm in or out, and sooner. On its tyres, its arm out, the machine rocks
+  and takes it 4 degrees past (`design/vehicle-dynamics.md`, *What a push moves*). **The
+  ramp.** The speed asked of the joint then moves from the last one asked by at most the
+  actuator's acceleration over a tick, up and down alike: `accel_dps2` (`accel_mps2`) of the
+  joint, or twice its speed when the joint gives none (`ACTUATOR_RAMP_S`: half a second to it).
+  Before the ramp the command was a step and the motor gave its whole torque until the joint
+  was within a creep of it, so a 100 kg bucket was at full speed in a tick and a crate on it
+  was thrown when the arm's joints were ordered together (the `hydraulics` scene, 2026-12-20);
+  two joints with the same speed and acceleration ordered together now move alike from the
+  first tick, and a bucket counter-rotating against its boom stays level. The library's motor
+  is force-based on the joint's axis with that speed as its target and the actuator's limit as
+  its maximum; its damping is the limit over a *creep speed* (half a degree a second for a
+  hinge, a millimetre a second for a slider), so it gives its whole torque at that much speed
+  error. The motor is a spring on the speed error with a finite gain (about a hundred times the
+  inertia it drives, in newton-metres per radian per second), so under a load the joint trails
+  the speed it is asked by the load over that gain: about 4 degrees a second of 30 under half
+  the limit. The simulation measures that droop each tick (what was asked, less what moved) and
+  adds its running estimate to every speed it asks from then on, so the actuator moves at its
+  speed and rests at its target whatever it carries; stalled, nothing can be told and the
+  estimate drains. At the target the speed asked is the droop alone, and the motor carries the
+  load without saturating (the drift oracle: less than 0.1 degree in 3 s under 43 % of the
+  limit); above the limit the motor saturates and the load has its way. `stalled` is read once
+  it has pushed at its limit for 15 ticks in a row (a quarter of a second) without gaining a
+  creep's worth on its target: a heavy swing that is still coming up to speed under all it has
+  comes closer every tick and is not stalled (a boom of the sim's tests with 5000 N·m under its
+  4414 comes up to speed at its limit for half a second, slower than its ramp, and is not
+  stalled); a jib that yields under its load is. The joint is asked again whenever the ramp
+  carried the speed asked, and else only when it changes by more than a quarter of the creep
+  speed, so a joint at rest is left alone and its bodies may sleep (a ramp slower than that
+  band would never move: the joint was told only outside the band, and stayed where it was;
+  found 2026-12-21 with a ramp of 6 degrees a second squared).
 - **What drives it.** Two ways, summed and clamped to -1 to 1. (1) `sim.input` by the id of the
   body the actuator hangs from: `axes: {<actuator>: -1..1}`, held, moves the target at the
   actuator's speed every tick; `targets: {<actuator>: deg | m}` sends it there now, within the
@@ -1117,7 +1127,11 @@ speed of the document or an actuator that goes where input sends it.
   comes in (2.8 for a moment as the arm wakes at the ring's start, back within a second),
   and `body.assembly` carries the crate through all three. Before the ramp the same orders
   threw the crate (2026-12-20).
-- **Open.** A kept world's actuators start again at 0 where the bodies then stand (as every
+- **Open.** On a base that does not give, an arm of three driven joints with a full bucket
+  does not come to rest: its stick sways 0.35 to 0.5 degrees to either side of its order, twice
+  a second, for as long as it is watched (measured 2026-12-24, the same before that day's
+  changes; the cause is not traced). On its own tyres it rests within 0.03 degrees.
+  A kept world's actuators start again at 0 where the bodies then stand (as every
   joint's zero pose is not in the document). The soil a tool on an actuator's body meets is
   *Tools on bodies* below (2026-12-21), with what was found there about a hinge under a load
   near its limit. And a limitation of the library's
@@ -1171,16 +1185,25 @@ bodies are stepped.
   already lowered to the edge. Above it nothing is cut, every actuated joint that moves the
   edge along the way is told to hold (its motor's target 0, its commanded speed 0, so the
   actuator's controller does not drive it on), and the tool is *stalled* after a quarter of a
-  second. **The ground's push is not put on the body** when its chain's drives move it: they
-  are told to hold or to go on. A steady force on a joint driven to a speed is not taken well
-  by the solver's velocity motors: a push of nine tenths of a slider's limit against a 50 kg
-  body on it (450 kN of 500 kN) drove the body *forward* at 7 m/s, the motor reading exactly
-  the push (measured 2026-12-21); a tenth under the limit, an equilibrium nothing holds, made
-  the edge creep back and forth. Gravity's own kick is 0.04 m/s a substep on any body and is
-  taken; 37 m/s is not. A chain no drive moves along the way is pushed back with the
-  resistance, or what stops the chain in a tick from its speed (at least 1 m/s when it stands
-  on a free slider), whichever is less: a blade that falls into the ground is stopped by its
-  momentum, a blade carried by a machine loads the machine.
+  second. **What the ground gives back** (since 2026-12-24): the edge is held back by the
+  resistance where the tool is held, and where something else than its own drives carries it
+  in (a blade that falls or is driven, a bucket whose machine tips over). A chain whose own
+  drives cut is not held back; they are taken to have the push.
+  `Physics::resist_at` is dry resistance over one step: against the way the edge *really*
+  moves (its drives may be asked another), and at most what stops it. The library solves it
+  with the joints, as a motor to rest between the world and the edge with that much force, for
+  what stops an edge depends on the whole chain: a bucket free on its pin gives way to a push
+  that hardly slows its machine.
+
+  Before, it was a force, at most what stopped the *whole chain* in a tick, along the way the
+  drives were asked, and none at all on a held tool. That threw machines: an excavator of 25 t
+  that tipped over its front wheels with 2.25 t in its bucket got up to 1.6 MN on the lip of a
+  bucket that weighs 3.5 t, downwards while its drives lifted, and won 1.5 MJ in six ticks
+  (its bucket went from -10 to 92 degrees against its limit) and 2.7 to 48.6 m of height. Now
+  it wins 3 kJ, which is within the reading, and stands on its bucket until it rolls back onto
+  its wheels. A steady force on a joint driven to a speed goes wrong the same way: nine tenths
+  of a slider's limit against a 50 kg body on it drove the body *forward* at 7 m/s (measured
+  2026-12-21).
 - **The load's mass** is an additional mass on the body (`Physics::weigh`, the library's
   `set_additional_mass`, which scales the inertia with it): the assembly is heavier by it and
   a joint above carries it (a hinge reads a hanging bucket's load to the newton-metre while
@@ -1188,7 +1211,7 @@ bodies are stepped.
   every tick a tool's load changes; a body that carries nothing is never touched (set to 0
   on every body at a take-over, it moved the pins of `bodies-600-ticks`: the library makes
   a body's mass properties whole again, and a world of bodies that roll is not bit for bit
-  the same after it). A force at a point over one step is `Physics::push_at` (the push back above).
+  the same after it). What holds a point back over one step is `Physics::resist_at` (above).
 - **The hash.** What each tool keeps and the soil layer are hashed under a mark of the
   tool's own, only while there is one.
 - **Found on the way, and open** (for the actuators' owner; all with a boom of 300 kg hinged
@@ -1470,7 +1493,10 @@ them: off they are nothing, on they are refused, by name, where there is nothing
     `steer_deg` and `spin_deg`). What the wheel hangs in, a steering knuckle or the lower
     end of a spring, is `hub_<i>`: a node at the same origin (under `wheel_<i>` or beside
     it), turned by the steer and never spun. A hub is optional: a wheel without one steers
-    and spins as one. A wheel without its node is drawn as a plain wheel of the component
+    and spins as one. Everything under either node goes with it, at any depth, parts with
+    levels of detail of their own included (`rim_0` over `rim_0_LOD0..2`); a part under both
+    goes with the nearer. Either may be there as its levels alone (`wheel_0_LOD0..2`). A wheel
+    without its node is drawn as a plain wheel of the component
     wheel's radius (the width is the picture's: a share of the radius, since the component
     has no width).
   - **Seats and cameras** are sockets, in the notation every model uses for them
@@ -1487,7 +1513,9 @@ them: off they are nothing, on they are refused, by name, where there is nothing
     socket that looks like one and is none (`wheel_fl`, `Wheel_1`, `wheel_4` for four wheels,
     `socket_seat_gunner` when nobody sits there) is a problem naming the nearest valid name
     (`wheel_0`, `wheel_1`, `wheel_3`, `socket_seat_driver`); a missing hub, a missing camera
-    socket and a model without collision nodes are notes. With `model.check` the verdict is
+    socket and a model without collision nodes are notes. A node with a mesh under a wheel or
+    a hub that is not drawn with it is a problem too, named with the reason: it hangs under one
+    level of detail and is drawn at none, its mesh has no triangle, or it is bound to a skin. With `model.check` the verdict is
     `drawn_with_problems` while there is any problem. A model without the vehicle's nodes is
     still a model: never refused for it, imported as it is, and drawn with cylinders for
     wheels. The report's `vehicle` lists what was found, wheel by wheel and seat by seat.
@@ -1506,10 +1534,12 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   the wheels' items follow between syncs, as a cable's ends do. `crate::wheels` is the
   GPU-free half (the frames, with their tests); a wheel that has no node of its own is
   [`crate::mesh::wheel`]: a tyre three fifths of its radius wide, a dark well, five spokes
-  and a hub cap, one item for all such wheels of the world. A vehicle's model has its wheel
-  and hub nodes drawn where the wheels are, and in the entity's own row they are left out
-  (as a loose part's node is), so nothing is drawn twice: at rest the picture is the plain
-  model's. A model that was resident before its entity became a vehicle is read again with
+  and a hub cap, one item for all such wheels of the world. The wheel and hub nodes of a
+  vehicle's model are moved in the entity's own row, as a clip moves a door's node, with
+  everything under them (since 2026-12-23: before, an item of its own drew the first node of
+  the name and what hung beside it was drawn by nothing, `decisions.md`), so nothing is drawn
+  twice, a wheel is at the level of detail of its vehicle, and at rest the picture is the
+  plain model's. A model that was resident before its entity became a vehicle is read again with
   the nodes as parts. The wheels are not merged into the far levels: far away, a vehicle
   with a shape is its box and one with a model rests on the wheels its file has. Proven by
   `gamecraft-render`'s `tests/wheels.rs` on a GPU (steered, spun by a spoke's share and half
@@ -1787,9 +1817,11 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   its input's `fire` fires nothing (`Sim::may_use_own_weapon`, read where a shot would leave),
   `aiming` is no aim (nothing is steadied for a shot that cannot leave, and no breath is held),
   a `zero_adjust` moves no zero, and `sim.fire` is refused naming the seat. The weapon stays
-  held as it was, and where the character has a pose the picture draws it lowered
-  (`weapon_down` with `by` `seat`: the toggle's pose, up the moment it stands;
-  `held-weapon.md`); a reload, a switch of slot and a fire mode were never a seated character's
+  held as it was in the simulation (`weapon_down` with `by` `seat`, up the moment it stands),
+  and since 2026-12-25 a picture and the window draw **nothing in the hands**: a slot's model is
+  where it is stowed, a weapon mounted on the hand is left out
+  (`gamecraft_automation::empty_handed`, as for hands on the vehicle; until then it was drawn
+  lowered, upright before the eyes of a driver); a reload, a switch of slot and a fire mode were never a seated character's
   to begin with. Nothing of it is simulation state or an event, and nothing new is hashed:
   who sits where is hashed as before, and a seat that says nothing of `weapons` is the text it
   always was, so every hash of every world written before the field exists is as it was (the
@@ -1876,6 +1908,25 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   defaults, written only when given, refused by name), the sim's `seat_poses` (the eye over the
   cushion and a shot leaving from it, a standing gunner's eye at standing height over the
   floor, a plain seat as before) and the render crate's `seated` (below).
+- **A clip of its own, hands on the vehicle and a steering wheel (2026-12-23).** A seat may
+  name the clip of its occupant's model that poses it (`clip`), where its palms go (`hands`:
+  `left` and `right`, each a point `at` in the entity's own frame with every part at rest and
+  the part `on` which it is carried: `vehicle`, the default, `ring` or `cradle` of the seat's
+  `mount`, or `steering_wheel`), and the steering wheel (`steering_wheel`: `at` its centre,
+  `axis` out of it towards the driver, `turn_deg` its turn at full lock, 360, and the `node` of
+  the model that turns). A point is at most 4 m from `position`; one on a part the seat does
+  not have is refused, naming the field. `Sim::seat_place` says where the points are now, in
+  the occupant's own frame. They are the picture's alone: nothing of them is simulated or
+  hashed, and they are written only when given.
+  `{"id": "gunner", "role": "gunner", "position": [0, 0.6, 0.4], "exit": [1.6, 0, 0.4],
+  "posture": "stand", "hands": {"left": {"at": [-0.12, 1.95, -0.1], "on": "cradle"}, "right":
+  {"at": [0.12, 1.95, -0.1], "on": "cradle"}}, "mount": {...}}`.
+- **What the simulation uses for a standing gunner (2026-12-23).** The body the picture draws: a
+  standing capsule over the floor at `position`, its height the character's, its eyes a standing
+  body's. What of it is over the vehicle is hit, seen and aimed at there; what is inside is
+  covered by the vehicle's own collider and armour. `clip` and `hands` do not move that body, so
+  a clip that crouches or leans is drawn so and hit as standing. Proven by the sim's
+  `seat_poses`: rays and a round at the legs, the chest and the head.
 - **What a seated body sees, is seen from and hears from (2026-12-09).** The eyes of the one
   in a seat are one point, `Sim::eye`: the seat's `eye`, else over its `cushion` by
   `seated_eye_rise`, else a standing body's over the seat's base. Every reader of a

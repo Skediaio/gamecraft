@@ -475,3 +475,79 @@ fn a_lens_declares_what_it_is_as_a_telescope_and_what_is_broken_is_left_out() {
         "{warnings}"
     );
 }
+
+/// A socket says how the fingers close round it, a hold which clips of the body reload the
+/// weapon; what is broken is said by its field and left to the engine.
+#[test]
+fn a_weapon_says_how_the_fingers_close_and_which_clips_reload_it() {
+    let model = |hold: serde_json::Value, fingers: serde_json::Value| {
+        Model::new(
+            &[Mesh(1)],
+            vec![
+                Node::new("rifle", Some(0))
+                    .children(&[1, 2])
+                    .extras(json!({"gamecraft": {"hold": hold}})),
+                Node::new("socket_handguard", None)
+                    .at(0.0, 0.1, -0.3)
+                    .extras(json!({"gamecraft": {"fingers": fingers}})),
+                Node::new("socket_grip_r", None),
+            ],
+            &[0],
+        )
+        .inspect()
+        .unwrap()
+    };
+    let s = model(
+        json!({"reload_clip": "reload_rifle", "reload_empty_clip": "reload_rifle_empty"}),
+        json!({"thumb": [10, 15.5, 10], "index": [40, 50, 30]}),
+    );
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    assert_eq!(s.held.fingers.keys().collect::<Vec<_>>(), ["handguard"]);
+    let fingers = s.held.fingers["handguard"];
+    assert_eq!(
+        fingers.deg,
+        [
+            Some([10.0, 15.5, 10.0]),
+            Some([40.0, 50.0, 30.0]),
+            None,
+            None,
+            None
+        ]
+    );
+    assert_eq!(s.held.reload_clip_of(false), Some("reload_rifle"));
+    assert_eq!(s.held.reload_clip_of(true), Some("reload_rifle_empty"));
+    assert!(s.held.is_valid() && !s.held.is_empty());
+
+    // One clip is for both.
+    let s = model(json!({"reload_clip": "r"}), json!({"ring": [0, 0, 0]}));
+    assert_eq!(s.held.reload_clip_of(true), Some("r"));
+
+    let s = model(
+        json!({"reload_clip": 3, "reload_empty_clip": " "}),
+        json!({"thumb": [10, 15], "index": [40, 500, 30], "toe": [1, 2, 3], "pinky": [5, 5, 5]}),
+    );
+    assert_eq!(s.held.reload_clip_of(true), None);
+    assert_eq!(
+        s.held.fingers["handguard"].deg,
+        [None, None, None, None, Some([5.0; 3])]
+    );
+    let warnings = s.warnings().join("\n");
+    for said in [
+        "hold.reload_clip is 3, not the name of a clip",
+        "hold.reload_empty_clip is \" \", not the name of a clip",
+        "fingers.thumb is [10,15], not 3 numbers of degrees",
+        "fingers.index is [40,500,30], not 3 numbers of degrees (knuckle, middle, tip), each \
+         from -45 to 120",
+        "fingers.toe is [1,2,3], not a finger (`thumb`, `index`, `middle`, `ring`, `pinky`)",
+    ] {
+        assert!(warnings.contains(said), "{said} in {warnings}");
+    }
+    assert_eq!(s.warnings().len(), 5, "{warnings}");
+    let s = model(json!({}), json!("closed"));
+    assert!(s.held.fingers.is_empty());
+    assert!(
+        s.warnings()
+            .join("")
+            .contains("fingers is \"closed\", not an object")
+    );
+}

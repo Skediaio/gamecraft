@@ -321,3 +321,54 @@ fn a_group_is_tags_an_order_can_name_and_keeps_a_formation_and_a_stance() {
         &["formation", "blob"],
     );
 }
+
+#[test]
+fn an_order_to_stay_low_is_a_tag_beside_the_stance_and_goes_with_it() {
+    let mut s = field();
+    let tags = |s: &Session| {
+        s.current_world()
+            .entity(EntityId(A))
+            .unwrap()
+            .tags()
+            .to_vec()
+    };
+    let r = ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": "A", "order": "hold", "stance": "crouch", "stay_low": true}),
+    );
+    assert_eq!(r["ordered"][0]["stay_low"], true, "{r}");
+    assert_eq!(tags(&s), ["squad", "stance:crouch", "stay_low"]);
+    // A stance ordered without it is the one at rest and in cover only.
+    let r = ok(
+        &mut s,
+        "gm.group",
+        json!({"entity": "A", "stance": "prone"}),
+    );
+    assert!(r["grouped"][0].get("stay_low").is_none(), "{r}");
+    assert_eq!(tags(&s), ["squad", "stance:prone"]);
+    let r = ok(
+        &mut s,
+        "gm.group",
+        json!({"entity": "A", "stance": "prone", "stay_low": true}),
+    );
+    assert_eq!(r["grouped"][0]["stay_low"], true, "{r}");
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": "A", "order": "hold", "stance": "stand"}),
+    );
+    assert_eq!(tags(&s), ["squad"]);
+    for (command, params) in [
+        (
+            "gm.order",
+            json!({"entity": "A", "order": "hold", "stay_low": true}),
+        ),
+        (
+            "gm.group",
+            json!({"entity": "A", "stance": "stand", "stay_low": true}),
+        ),
+    ] {
+        refuse(&mut s, command, params, &["`stay_low`", "`stance`"]);
+    }
+}

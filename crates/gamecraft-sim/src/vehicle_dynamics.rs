@@ -550,6 +550,75 @@ pub struct Chassis {
     /// The moment of that force about the copy's centre of mass, newton-metres in the world:
     /// a load behind the middle presses the rear struts more.
     pub load_torque: V3,
+    /// How the chassis goes and answers what the wheels give it where a joint leaves some of
+    /// what it carries a way to go: `mass` and `inverse_inertia` are what the wheels carry,
+    /// this is what their forces move. `None` where all of it moves as one body.
+    pub gives: Option<Gives>,
+}
+
+/// How a chassis with jointed bodies answers a force and a torque at the copy's centre of
+/// mass, as rows on the world axes (the inverse of its articulated inertia), and how it goes
+/// without them: under the weight of all of it and what its joints and bodies do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gives {
+    /// What answers a push: the mass matrix, its slide first and its turn after.
+    pub weighs: [[f64; 6]; 6],
+    /// The angular acceleration a torque gives.
+    pub turn_of_torque: [[f64; 3]; 3],
+    /// The angular acceleration a force gives.
+    pub turn_of_force: [[f64; 3]; 3],
+    /// The acceleration of the centre a torque gives.
+    pub slide_of_torque: [[f64; 3]; 3],
+    /// The acceleration of the centre a force gives.
+    pub slide_of_force: [[f64; 3]; 3],
+    /// The angular acceleration without the wheels.
+    pub turning: V3,
+    /// The acceleration of the centre without the wheels.
+    pub going: V3,
+}
+
+impl Gives {
+    /// How the centre goes and how it turns, a second, with what the wheels give it. What
+    /// rests on it is in how it goes without them.
+    fn gains(&self, force: V3, torque: V3) -> (V3, V3) {
+        let (going, turning) = self.of_push(force, torque);
+        (add(self.going, going), add(self.turning, turning))
+    }
+
+    /// What a force through the centre and a torque give: how the centre goes, how it turns.
+    pub fn of_push(&self, force: V3, torque: V3) -> (V3, V3) {
+        (
+            add(
+                mat_vec(self.slide_of_force, force),
+                mat_vec(self.slide_of_torque, torque),
+            ),
+            add(
+                mat_vec(self.turn_of_force, force),
+                mat_vec(self.turn_of_torque, torque),
+            ),
+        )
+    }
+}
+
+/// The mass matrix of one body about its centre of mass, its slide first and its turn after;
+/// `None` where its inertia has no inverse.
+fn weighs_as_one(mass: f64, inverse_inertia: [[f64; 3]; 3]) -> Option<[[f64; 6]; 6]> {
+    let inertia = mat_inverse(inverse_inertia)?;
+    let mut weighs = [[0.0; 6]; 6];
+    for (i, row) in weighs.iter_mut().enumerate() {
+        for (j, slot) in row.iter_mut().enumerate() {
+            *slot = match (i, j) {
+                (0..3, 0..3) if i == j => mass,
+                (3..6, 3..6) => inertia
+                    .get(i - 3)
+                    .and_then(|row| row.get(j - 3))
+                    .copied()
+                    .unwrap_or(0.0),
+                _ => 0.0,
+            };
+        }
+    }
+    Some(weighs)
 }
 
 impl Chassis {
@@ -634,6 +703,35 @@ pub struct Dynamics {
     /// the left: the steering's state while the tyres' moment moves it; 0 while the block's
     /// rate moves it, and without a block.
     pub steer_rate_rad_s: f64,
+    /// Where the copy of the chassis ended the last tick, while a brake holds a tyre: what
+    /// the body moved besides, by a joint's drive or a push the copy knows nothing of, winds
+    /// the held tyres at the next ([`VehicleModel::step_driven`]). Nothing while no brake
+    /// holds a tyre.
+    pub place: Option<Place>,
+}
+
+/// Where a chassis stands: its own centre of mass and its rotation, in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub position: V3,
+    pub rotation: [f64; 4],
+}
+
+impl Place {
+    /// How far the body at `now` is from this place at the point `at` of it, metres, and
+    /// nothing under what a body that stands still moves in `dt` ([`PLACE_STILL_MPS`]).
+    fn missed(&self, now: &Place, at: V3, dt: f64) -> V3 {
+        let turned = rotation_between(self.rotation, now.rotation);
+        let by = add(
+            sub(now.position, self.position),
+            cross(turned, sub(at, now.position)),
+        );
+        if by.iter().all(|c| c.is_finite()) && norm(by) >= PLACE_STILL_MPS * dt {
+            by
+        } else {
+            V3::default()
+        }
+    }
 }
 
 /// What one wheel did in a tick. The forces are means over the tick; the places are the end
@@ -853,6 +951,7 @@ pub fn library_landing(
     let mut w = chassis.angular;
     let mut p = chassis.position;
     let mut q = chassis.rotation;
+    let answered = chassis.gives.map(|gives| gives.gains(force, torque));
     // What rests on the body pushes the library's body through its contacts, as it pushed
     // the copy ([`Chassis::load`]).
     let (force, torque) = if chassis.loaded() {
@@ -861,9 +960,14 @@ pub fn library_landing(
         (force, torque)
     };
     for _ in 0..substeps {
-        let acceleration = add(scale(force, inv_mass), gravity);
-        v = add(v, scale(acceleration, h));
-        w = add(w, scale(mat_vec(chassis.inverse_inertia, torque), h));
+        if let Some((going, turning)) = answered {
+            v = add(v, scale(going, h));
+            w = add(w, scale(turning, h));
+        } else {
+            let acceleration = add(scale(force, inv_mass), gravity);
+            v = add(v, scale(acceleration, h));
+            w = add(w, scale(mat_vec(chassis.inverse_inertia, torque), h));
+        }
         p = add(p, scale(v, h));
         if let Some(turn) = integrate(q, w, h) {
             q = turn;
@@ -1593,6 +1697,181 @@ pub const LOCKED_SLIDE_MIN_MPS: f64 = 0.5;
 /// and with it a force that differs from the spring's in the last bit, every tick: enough
 /// for a car that holds on its handbrake to the bit to drift.
 pub const LOCKED_SLIDE_STILL_MPS: f64 = 1.0e-4;
+/// How slowly a body must go, metres per second, for where it stands to be where its held
+/// tyres left it ([`Place`]): what a body at rest may creep, which the round-off of a tick
+/// must not wind into its tyres.
+pub const PLACE_STILL_MPS: f64 = 3.0e-6;
+/// How much of what a held tyre can store, a share of its adhesion limit in both directions
+/// together, it stores and keeps: up to here the rubber of a wheel its brake holds sticks to
+/// the ground it stands on, and however it rocks there it comes back to its place. At nine
+/// tenths of the limit the tyre gives all but a few percent of its peak
+/// ([`ADHESION_SLIP_SHARE`]). From here to the limit the contact comes to slide
+/// ([`held_renewal`]).
+pub const HELD_STICKS_SHARE: f64 = 0.9;
+
+/// How much a wheel's brake holds it in its place, 0 to 1: 1 for a rim and a contact that
+/// stand still. It passes to nothing by a smooth step as the rim comes to turn at
+/// [`LOCKED_RIM_SHARE`] of its contact's speed, and by another as the contact comes to slide
+/// at [`LOCKED_SLIDE_MIN_MPS`], the step by which a locked wheel's slide sets in
+/// ([`locked_share`]). It is nothing, exactly, for a wheel nothing brakes and for a vehicle
+/// that brakes at speed, whose tyres are stepped as those of one that rolls.
+fn held_share(brake_torque_nm: f64, slip: &ContactSlip) -> f64 {
+    if !(brake_torque_nm.is_finite()
+        && brake_torque_nm > 0.0
+        && slip.rim_mps.is_finite()
+        && slip.speed_mps.is_finite())
+    {
+        return 0.0;
+    }
+    let stands = 1.0 - smooth_step(slip.speed_mps / LOCKED_SLIDE_MIN_MPS);
+    if slip.rim_mps == 0.0 {
+        return stands;
+    }
+    if slip.speed_mps <= 0.0 {
+        return 0.0;
+    }
+    stands * (1.0 - smooth_step(slip.rim_mps.abs() / (LOCKED_RIM_SHARE * slip.speed_mps)))
+}
+
+/// How much of its contact's motion renews the contact of a tyre whose brake holds it by
+/// `held` ([`held_share`]), 0 to 1, with the slip it has stored as a share of its adhesion
+/// limit in each direction. A tyre that rolls lays fresh rubber on fresh ground, all of it;
+/// one that is held stands on the rubber it stood on and renews nothing while it sticks, up
+/// to [`HELD_STICKS_SHARE`] of what it can store, and all of it once it slides. The
+/// elasto-plastic friction of the literature, whose bristles do not drift under a load that
+/// shakes (Dupont, Hayward, Armstrong & Altpeter 2002, *Single state elastoplastic friction
+/// models*); a slip that relaxed with every motion walked down a slope as the vehicle rocked.
+fn held_renewal(held: f64, stored_shares: [f64; 2]) -> f64 {
+    let [x, y] = stored_shares;
+    let wound = (x * x + y * y).sqrt();
+    let sticks = 1.0 - smooth_step((wound - HELD_STICKS_SHARE) / (1.0 - HELD_STICKS_SHARE));
+    1.0 - held * sticks
+}
+
+/// A stored slip as a share of the most the tyre stores: all of it for a tyre that stores
+/// nothing.
+fn stored_share(stored: f64, limit: f64) -> f64 {
+    if limit.is_finite() && limit > 0.0 && stored.is_finite() {
+        (stored / limit).abs().min(1.0)
+    } else {
+        1.0
+    }
+}
+
+/// What a held tyre's contact answers the copy's motion with in a substep, in one direction
+/// along the ground ([`hold_back`]).
+#[derive(Clone, Copy, Debug)]
+struct Grips {
+    /// Where it grips, from the copy's centre of mass, and the direction, of length 1.
+    arm: V3,
+    along: V3,
+    /// How fast the contact moves that way over the ground at the start of the substep, and
+    /// how fast the ground itself does, metres per second.
+    speed_mps: f64,
+    ground_mps: f64,
+    /// Its damping, newtons per metre per second, which its force already has at that speed.
+    damping: f64,
+    /// Its spring, newtons per metre of the contact's way.
+    spring: f64,
+}
+
+/// What the held tyres `grips` give besides the force they had at the start of a substep of
+/// `h` seconds, so that their springs and dampers are those of its end: the force and the
+/// torque on the copy, which goes at `v` and `w` and would go at `v_free` and `w_free` after
+/// the substep without it. The backward step of a linear spring and damper on one body, six
+/// equations in one go, whatever holds it at how many wheels: a stiff tyre under a heavy
+/// machine, stepped from the start of each substep, was given more than it lost and rocked
+/// for ever. Nothing where the equations have no answer.
+fn hold_back(
+    grips: &[Grips],
+    weighs: Option<[[f64; 6]; 6]>,
+    [v_free, w_free]: [V3; 2],
+    h: f64,
+) -> (V3, V3) {
+    let nothing = (V3::default(), V3::default());
+    let Some(weighs) = weighs.filter(|_| !grips.is_empty()) else {
+        return nothing;
+    };
+    // The rows of `(M + h J' D J) x = -h J' g`, with `x` how the substep's end changes, `D`
+    // the damping and what the spring winds in the substep, and `g` what the free motion
+    // would have changed of the forces.
+    let mut rows = [[0.0; 7]; 6];
+    for (row, weighs) in rows.iter_mut().zip(weighs) {
+        for (slot, weighs) in row.iter_mut().zip(weighs) {
+            *slot = weighs;
+        }
+    }
+    let of = |grip: &Grips| {
+        let [x, y, z] = grip.along;
+        let [a, b, c] = cross(grip.arm, grip.along);
+        [x, y, z, a, b, c]
+    };
+    let at =
+        |grip: &Grips, v: V3, w: V3| dot(add(v, cross(w, grip.arm)), grip.along) - grip.ground_mps;
+    for grip in grips {
+        let way = of(grip);
+        let end = grip.damping + h * grip.spring;
+        let free = at(grip, v_free, w_free);
+        let missed = grip.damping * (free - grip.speed_mps) + h * grip.spring * free;
+        for (row, a) in rows.iter_mut().zip(way) {
+            for (slot, b) in row.iter_mut().zip(way) {
+                *slot += h * end * a * b;
+            }
+            if let Some(slot) = row.last_mut() {
+                *slot -= h * missed * a;
+            }
+        }
+    }
+    let Some([x, y, z, a, b, c]) = solved(rows) else {
+        return nothing;
+    };
+    let (v_end, w_end) = (add(v_free, [x, y, z]), add(w_free, [a, b, c]));
+    let (mut force, mut torque) = nothing;
+    for grip in grips {
+        let end = at(grip, v_end, w_end);
+        let gives = -(grip.damping * (end - grip.speed_mps) + h * grip.spring * end);
+        let gives = scale(grip.along, gives);
+        add_to(&mut force, gives);
+        add_to(&mut torque, cross(grip.arm, gives));
+    }
+    if force.iter().chain(&torque).all(|c| c.is_finite()) {
+        (force, torque)
+    } else {
+        nothing
+    }
+}
+
+/// Six equations solved by elimination, each row its six factors and its right side: the
+/// matrix is a mass with springs on it, positive definite, so no row needs to be exchanged.
+/// `None` for one that is not.
+fn solved(mut rows: [[f64; 7]; 6]) -> Option<[f64; 6]> {
+    for k in 0..6 {
+        let pivot = *rows.get(k)?;
+        let on = *pivot.get(k)?;
+        if !(on.is_finite() && on > 0.0) {
+            return None;
+        }
+        for row in rows.iter_mut().skip(k + 1) {
+            let share = row.get(k)? / on;
+            for (slot, above) in row.iter_mut().zip(pivot).skip(k) {
+                *slot -= share * above;
+            }
+        }
+    }
+    let mut out = [0.0; 6];
+    for k in (0..6).rev() {
+        let row = rows.get(k)?;
+        let known: f64 = row
+            .iter()
+            .zip(out)
+            .skip(k + 1)
+            .map(|(factor, value)| factor * value)
+            .sum();
+        *out.get_mut(k)? = (row.last()? - known) / row.get(k)?;
+    }
+    Some(out)
+}
+
 /// How fast a wheel follows the sinkage the ground answers with at most, metres per second: a
 /// wheel dropped on mud does not step down by its whole rut at once, and a wheel that comes
 /// out of a rut climbs at the same pace (`vehicle-dynamics-research.md`, *4.6*). How much of
@@ -2459,6 +2738,7 @@ impl VehicleModel {
             drivetrain: self.drivetrain.as_ref().map(DrivetrainModel::new_state),
             steer_rad: 0.0,
             steer_rate_rad_s: 0.0,
+            place: None,
         }
     }
 
@@ -2973,6 +3253,14 @@ impl VehicleModel {
         {
             return Err(DynamicsError::NotFinite);
         }
+        // Where the body stands against where the copy left it at the last tick.
+        let own_place = |p: V3, q: [f64; 4]| Place {
+            position: add(p, rotate(q, chassis.offset)),
+            rotation: q,
+        };
+        let stands = own_place(chassis.position, q0);
+        let mut left = state.place.take();
+        let mut holds = false;
         // The copy.
         let loaded = chassis.loaded();
         let mut p = chassis.position;
@@ -3427,6 +3715,12 @@ impl VehicleModel {
             // band's shear is wound there after the copy's step, from the velocity that
             // moved it (`BandWound`).
             let mut band_planes: Vec<Option<(V3, V3, V3)>> = vec![None; count];
+            // The tyres a brake holds: how much, and where each touches with its axle and
+            // rolling direction. Their springs are stepped at the end of the substep
+            // ([`hold_back`]) and wound with what moved the body; a wheel that nothing holds
+            // is stepped to the bit as ever.
+            let mut held_planes: Vec<Option<(f64, V3, V3, V3)>> = vec![None; count];
+            let mut grips_held: Vec<Grips> = Vec::new();
             // The steering the driver has let go of is moved by the tyres below, a substep
             // at a time: its wheels point where it stands now, and what they give adds up.
             let (released, steering_rad, steering_rate) = match self.steering {
@@ -3439,7 +3733,7 @@ impl VehicleModel {
                     placing.get(i).copied(),
                     sums.get_mut(i),
                     asks.get(i),
-                    state.wheels.get(i),
+                    state.wheels.get_mut(i),
                 ) else {
                     return Err(DynamicsError::Mismatch);
                 };
@@ -3517,6 +3811,39 @@ impl VehicleModel {
                             rim_mps: dynamic.spin_rad_s * arm,
                             speed_mps: (forward_mps * forward_mps + side_mps * side_mps).sqrt(),
                         };
+                        // How much its brake holds it, and at the start of a tick how far the
+                        // body moved it besides what the copy knew.
+                        let by_brake = if band.is_none() {
+                            held_share(ask.brake_force_n * arm + ask.brake_torque_nm, &slip)
+                        } else {
+                            0.0
+                        };
+                        if by_brake > 0.0
+                            && let Some(left) = left
+                        {
+                            let by = left.missed(&stands, contact, dt);
+                            let wound = |stored: f64, along: V3, relaxation_m: f64, slides: f64| {
+                                let most = (ADHESION_SLIP_SHARE * slides).abs();
+                                let next = stored - by_brake * dot(by, along) / relaxation_m;
+                                if next.is_finite() && most.is_finite() {
+                                    next.clamp(-most, most)
+                                } else {
+                                    stored
+                                }
+                            };
+                            dynamic.slip_longitudinal = wound(
+                                dynamic.slip_longitudinal,
+                                forward,
+                                LONGITUDINAL_RELAXATION_M,
+                                grip.longitudinal_curve(load).linear_slip(),
+                            );
+                            dynamic.slip_lateral = wound(
+                                dynamic.slip_lateral,
+                                axle,
+                                grip.relaxation_length_m,
+                                grip.lateral_curve(load).linear_slip(),
+                            );
+                        }
                         // Where the soil gives way before the rubber does, a sliding contact
                         // shears it: its thrust grows with the slip to the soil's full
                         // strength, not to the share of its peak the tyre's curve leaves a
@@ -3558,6 +3885,50 @@ impl VehicleModel {
                             && let Some(slot) = band_planes.get_mut(i)
                         {
                             *slot = Some((contact, axle, forward));
+                        }
+                        if by_brake > 0.0 {
+                            if let Some(slot) = held_planes.get_mut(i) {
+                                *slot = Some((by_brake, contact, axle, forward));
+                            }
+                            // Within the friction ellipse the force is the curve's at the
+                            // stored slip and its damping; outside it, the share of both.
+                            let within = if gave.asked > 1.0 {
+                                by_brake / gave.asked
+                            } else {
+                                by_brake
+                            };
+                            let damping = GripModel::slip_damping(slip.speed_mps);
+                            for (way, speed_mps, sticks, curve, stored, relaxation_m) in [
+                                (
+                                    forward,
+                                    slip.forward_mps,
+                                    gave.adhesion_longitudinal,
+                                    grip.longitudinal_curve(load),
+                                    dynamic.slip_longitudinal,
+                                    LONGITUDINAL_RELAXATION_M,
+                                ),
+                                (
+                                    axle,
+                                    slip.side_mps,
+                                    gave.adhesion_lateral,
+                                    grip.lateral_curve(load),
+                                    dynamic.slip_lateral,
+                                    grip.relaxation_length_m,
+                                ),
+                            ] {
+                                let share = within * sticks;
+                                let spring = curve.slope(stored).max(0.0) / relaxation_m;
+                                if share > 0.0 && spring.is_finite() {
+                                    grips_held.push(Grips {
+                                        arm: arm_v,
+                                        along: way,
+                                        speed_mps,
+                                        ground_mps: dot(add(v, cross(w, arm_v)), way) - speed_mps,
+                                        damping: share * damping,
+                                        spring: share * spring,
+                                    });
+                                }
+                            }
                         }
                         // The tyre's moment about its steering axis from its pneumatic trail:
                         // what turns a steering the driver has let go of back towards
@@ -3619,6 +3990,8 @@ impl VehicleModel {
                 sums_i.kept += gave.kept * h;
                 sums_i.asked = sums_i.asked.max(gave.asked);
             }
+            // What the body moved besides is wound once, at the start of the tick.
+            left = None;
             // A steering the driver has let go of takes a substep under the moment of its
             // tyres ([`SteeringModel::after`]). Held, or without the block, it stays where the
             // adapter put it.
@@ -3805,6 +4178,8 @@ impl VehicleModel {
                         dynamic.slip_longitudinal = 0.0;
                         dynamic.slip_lateral = 0.0;
                     }
+                } else if on_ground && held_planes.get(i).is_some_and(Option::is_some) {
+                    // Wound after the copy's step, with the velocity that moved it.
                 } else if on_ground {
                     let s_x = spin * arm - slip.forward_mps;
                     dynamic.slip_longitudinal = stored_slip(
@@ -3840,8 +4215,13 @@ impl VehicleModel {
             } else {
                 (force, torque)
             };
-            let a_c = scale(add(pushed, scale(gravity, chassis.mass)), inv_mass);
-            let alpha = mat_vec(chassis.inverse_inertia, turned);
+            let (a_c, alpha) = match &chassis.gives {
+                Some(gives) => gives.gains(force, torque),
+                None => (
+                    scale(add(pushed, scale(gravity, chassis.mass)), inv_mass),
+                    mat_vec(chassis.inverse_inertia, turned),
+                ),
+            };
             // The dampers of the wheels with a tyre, solved for the end of the substep, and
             // every wheel's share of the tick.
             for (i, wheel) in self.wheels.iter().enumerate() {
@@ -4012,6 +4392,31 @@ impl VehicleModel {
                 let spins: Vec<f64> = state.wheels.iter().map(|d| d.spin_rad_s).collect();
                 model.settle(drivetrain, &spins, h, &mut drivetrain_sums);
             }
+            // What the held tyres give at the end of the substep besides what they gave at
+            // its start.
+            if !grips_held.is_empty() {
+                let free = match &chassis.gives {
+                    Some(gives) => {
+                        let (going, turning) = gives.gains(force, torque);
+                        [add(v, scale(going, h)), add(w, scale(turning, h))]
+                    }
+                    None => {
+                        let pushed = add(force, chassis.load);
+                        let turned = add(torque, chassis.load_torque);
+                        let total = add(pushed, scale(gravity, chassis.mass));
+                        [
+                            add(v, scale(total, h * inv_mass)),
+                            add(w, scale(mat_vec(chassis.inverse_inertia, turned), h)),
+                        ]
+                    }
+                };
+                let weighs = chassis.gives.map(|gives| gives.weighs);
+                let weighs =
+                    weighs.or_else(|| weighs_as_one(chassis.mass, chassis.inverse_inertia));
+                let (more, turns) = hold_back(&grips_held, weighs, free, h);
+                add_to(&mut force, more);
+                add_to(&mut torque, turns);
+            }
             // The copy's step: what the wheels gave it and its weight.
             // What rests on it, too; the library's body feels that through its contacts, so
             // the copy gives back only what the wheels gave.
@@ -4020,9 +4425,19 @@ impl VehicleModel {
             } else {
                 (force, torque)
             };
-            let total = add(pushed, scale(gravity, chassis.mass));
-            let v_new = add(v, scale(total, h * inv_mass));
-            let w_new = add(w, scale(mat_vec(chassis.inverse_inertia, turned), h));
+            let (v_new, w_new) = match &chassis.gives {
+                Some(gives) => {
+                    let (going, turning) = gives.gains(force, torque);
+                    (add(v, scale(going, h)), add(w, scale(turning, h)))
+                }
+                None => {
+                    let total = add(pushed, scale(gravity, chassis.mass));
+                    (
+                        add(v, scale(total, h * inv_mass)),
+                        add(w, scale(mat_vec(chassis.inverse_inertia, turned), h)),
+                    )
+                }
+            };
             p = add(p, scale(v_new, h));
             let Some(q_new) = integrate(q, w_new, h) else {
                 return Err(DynamicsError::NotFinite);
@@ -4083,8 +4498,63 @@ impl VehicleModel {
                     wound.limits[1],
                 );
             }
+            // A held tyre winds with the velocity that carried the body through the substep,
+            // by as much as it is held, and with the substep's first by the rest, as a tyre
+            // that rolls does; and it renews only what is not stuck ([`held_renewal`]).
+            holds = held_planes.iter().any(Option::is_some);
+            for (i, held) in held_planes.iter().enumerate() {
+                let Some((by_brake, contact, axle, forward)) = *held else {
+                    continue;
+                };
+                let (Some(dynamic), Some(ask), Some(wheel), Some((_, arm, slip, gave))) = (
+                    state.wheels.get_mut(i),
+                    asks.get(i),
+                    self.wheels.get(i),
+                    grips.get(i).copied().flatten(),
+                ) else {
+                    return Err(DynamicsError::Mismatch);
+                };
+                let mut v_c = add(v, cross(w, sub(contact, p)));
+                if let Some(on) = ask.on {
+                    v_c = sub(
+                        v_c,
+                        add(on.velocity, cross(on.angular, sub(contact, on.position))),
+                    );
+                }
+                let over = |start: f64, end: f64| start + (end - start) * by_brake;
+                let forward_mps = over(slip.forward_mps, dot(v_c, forward));
+                let side_mps = over(slip.side_mps, dot(v_c, axle));
+                let limits = [gave.store_limit_longitudinal, gave.store_limit_lateral];
+                let renews = held_renewal(
+                    by_brake,
+                    [
+                        stored_share(dynamic.slip_longitudinal, limits[0]),
+                        stored_share(dynamic.slip_lateral, limits[1]),
+                    ],
+                ) * slip.speed_mps;
+                dynamic.slip_longitudinal = stored_slip(
+                    dynamic.slip_longitudinal,
+                    dynamic.spin_rad_s * arm - forward_mps,
+                    renews,
+                    LONGITUDINAL_RELAXATION_M,
+                    h,
+                    limits[0],
+                );
+                dynamic.slip_lateral = stored_slip(
+                    dynamic.slip_lateral,
+                    -side_mps,
+                    renews,
+                    wheel.grip.relaxation_length_m,
+                    h,
+                    limits[1],
+                );
+            }
             add_to(&mut force_sum, scale(force, h));
             add_to(&mut torque_sum, scale(torque, h));
+        }
+        // Where the copy leaves the body, while a brake holds a tyre.
+        if holds {
+            state.place = Some(own_place(p, q));
         }
         // The readings: the forces as means over the tick, the places as the tick ended them.
         let mut wheels = Vec::with_capacity(count);
@@ -4559,6 +5029,7 @@ mod tests {
             ],
             offset: [0.0; 3],
             load: [0.0; 3],
+            gives: None,
             load_torque: [0.0; 3],
         }
     }
@@ -6001,6 +6472,141 @@ mod grip_tests {
     /// The grip of a model's only wheel.
     fn grip_of(model: &VehicleModel) -> GripModel {
         model.wheels.first().map(|wheel| wheel.grip).unwrap()
+    }
+
+    #[test]
+    fn a_brake_holds_a_wheel_by_how_little_its_rim_turns() {
+        let slip = |rim_mps: f64, speed_mps: f64| ContactSlip {
+            forward_mps: speed_mps,
+            side_mps: 0.0,
+            rim_mps,
+            speed_mps,
+        };
+        assert_eq!(held_share(100.0, &slip(0.0, 0.0)), 1.0);
+        // Half of what lets go of it, a slide or a turn: the middle of the smooth step.
+        assert!((held_share(100.0, &slip(0.0, 0.25)) - 0.5).abs() < 1.0e-12);
+        assert!((held_share(100.0, &slip(1.25e-5, 1.0e-4)) - 0.5).abs() < 1.0e-6);
+        // A locked wheel that slides at speed, a braked one that rolls and any wheel nothing
+        // brakes: not at all, exactly.
+        assert_eq!(held_share(100.0, &slip(0.0, 0.5)), 0.0);
+        assert_eq!(held_share(100.0, &slip(0.0, 3.0)), 0.0);
+        assert_eq!(held_share(100.0, &slip(0.1, 0.1)), 0.0);
+        assert_eq!(held_share(0.0, &slip(0.0, 0.0)), 0.0);
+        assert_eq!(held_share(f64::NAN, &slip(0.0, 0.0)), 0.0);
+        assert_eq!(held_share(100.0, &slip(f64::NAN, 1.0)), 0.0);
+        assert_eq!(held_share(100.0, &slip(1.0, 0.0)), 0.0);
+        // One that is not held renews all its contact; one that is, nothing while it sticks
+        // and all of it at its limit.
+        assert_eq!(held_renewal(0.0, [0.1, 0.1]), 1.0);
+        assert_eq!(held_renewal(1.0, [0.6, 0.6]), 0.0);
+        assert_eq!(held_renewal(1.0, [1.0, 0.0]), 1.0);
+        let between = held_renewal(1.0, [0.95, 0.0]);
+        assert!((between - 0.5).abs() < 1.0e-9, "{between}");
+        assert_eq!(stored_share(-0.03, 0.06), 0.5);
+        assert_eq!(stored_share(0.01, 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_held_tyre_steps_its_spring_backward_and_never_gains() {
+        // One spring under a mass that slides along it: the backward Euler step in closed
+        // form, `v' = (v + h f / m) / (1 + h c / m + h^2 k / m)` where `f` leaves the damper out.
+        let (mass, damping, spring, h) = (28_000.0, 10_000.0, 1.1e8, 1.0 / 960.0);
+        let mut inverse_inertia = [[0.0; 3]; 3];
+        for (i, row) in inverse_inertia.iter_mut().enumerate() {
+            row[i] = 1.0 / 50_000.0;
+        }
+        let (mut x, mut v) = (0.001_f64, 0.0_f64);
+        let energy = |x: f64, v: f64| 0.5 * spring * x * x + 0.5 * mass * v * v;
+        let start = energy(x, v);
+        let mut before = start;
+        for _ in 0..960 {
+            let f = -spring * x - damping * v;
+            let grip = Grips {
+                arm: [0.0; 3],
+                along: [1.0, 0.0, 0.0],
+                speed_mps: v,
+                ground_mps: 0.0,
+                damping,
+                spring,
+            };
+            let free = [[v + h * f / mass, 0.0, 0.0], [0.0; 3]];
+            let (more, turns) = hold_back(&[grip], weighs_as_one(mass, inverse_inertia), free, h);
+            assert_eq!(turns, [0.0; 3]);
+            let closed =
+                (v - h * spring * x / mass) / (1.0 + h * damping / mass + h * h * spring / mass);
+            let next = v + h * (f + more[0]) / mass;
+            assert!((next - closed).abs() < 1.0e-12, "{next} for {closed}");
+            v = next;
+            x += h * v;
+            let now = energy(x, v);
+            assert!(now <= before, "it gained: {before} to {now}");
+            before = now;
+        }
+        // What a backward step takes from a spring a second is `h k / m`, and the damper `c / m`.
+        let closed = start * (-(h * spring + damping) / mass).pexp();
+        assert!(
+            (before / closed - 1.0).abs() < 0.05,
+            "{before} for {closed}"
+        );
+        // Two tyres of a pair across a turn, on ground that moves with the body: nothing.
+        let pair = [-1.0, 1.0].map(|side| Grips {
+            arm: [side, 0.0, 0.0],
+            along: [0.0, 0.0, 1.0],
+            speed_mps: 0.0,
+            ground_mps: 0.0,
+            damping,
+            spring,
+        });
+        let (force, torque) = hold_back(
+            &pair,
+            weighs_as_one(mass, inverse_inertia),
+            [[0.0; 3], [0.0, 0.1, 0.0]],
+            h,
+        );
+        assert!(
+            norm(force) < 1.0e-6 && torque[1] < 0.0,
+            "{force:?} {torque:?}"
+        );
+        // What cannot be solved adds nothing.
+        let nothing = ([0.0; 3], [0.0; 3]);
+        assert_eq!(
+            hold_back(&[], weighs_as_one(mass, inverse_inertia), [[1.0; 3]; 2], h),
+            nothing
+        );
+        assert_eq!(
+            hold_back(&pair, weighs_as_one(mass, [[0.0; 3]; 3]), [[1.0; 3]; 2], h),
+            nothing
+        );
+        assert_eq!(
+            hold_back(
+                &pair,
+                weighs_as_one(f64::NAN, inverse_inertia),
+                [[1.0; 3]; 2],
+                h
+            ),
+            nothing
+        );
+    }
+
+    #[test]
+    fn what_the_body_moved_besides_is_read_at_the_contact() {
+        let place = |x: f64, turn: f64| Place {
+            position: [x, 1.0, 0.0],
+            rotation: [0.0, (turn / 2.0).psin(), 0.0, (turn / 2.0).pcos()],
+        };
+        // A turn of a thousandth about the up moves a contact two metres ahead sideways.
+        let by = place(0.0, 0.0).missed(&place(0.001, 0.001), [0.001, 0.0, -2.0], 0.016);
+        assert!((by[0] - (0.001 - 0.002)).abs() < 1.0e-9, "{by:?}");
+        // A body at rest creeps less than this, and it winds nothing.
+        let still = PLACE_STILL_MPS * 0.016 * 0.9;
+        assert_eq!(
+            place(0.0, 0.0).missed(&place(still, 0.0), [0.0; 3], 0.016),
+            [0.0; 3]
+        );
+        assert_eq!(
+            place(0.0, 0.0).missed(&place(f64::NAN, 0.0), [0.0; 3], 0.016),
+            [0.0; 3]
+        );
     }
 
     #[test]

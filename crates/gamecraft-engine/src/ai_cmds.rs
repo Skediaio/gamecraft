@@ -492,8 +492,12 @@ fn inspect_spec() -> CommandSpec {
          knowledge of every enemy it noticed (0 to 1, whether it sees it now, where it last \
          knew it to be, and where the knowledge came from: `from` is the member of its team \
          that told it, null while it knows it by itself), the cover it chose (the point, the \
-         corners on the way, its peek point, its protection from the threats, its concealment \
-         by the plants, what it does there, and behind a hedge or a fallen trunk its `source` \
+         corners on the way, its peek point, its protection from the threats, as the query weighed it and as sight finds it \
+         once it is down there, its concealment \
+         by the plants, what it does there (`phase`), which of the threats it knows see it now, \
+         each from where it was last known (`seen_by`), and why it moves or stays (`why`: \
+         to_cover, step_back, pause, suppressed, no_rounds, wounded, no_peek, in_leaves, \
+         nothing_hides_it, step_out or at_peek), and behind a hedge or a fallen trunk its `source` \
          and the `stance` it goes down into there) and, for a patrol, its mode: `calm` (it walks \
          its route), `wary` (it walks at its pace, pauses at the corners and looks towards \
          the last shot it heard, `noise`, or the enemy it last knew) or `alert` (it left its \
@@ -502,7 +506,9 @@ fn inspect_spec() -> CommandSpec {
          null for the engine's own), the one it runs or would run (`id`; the engine's own \
          when the one it names cannot be run: `refused` says why) and, while playing, its \
          state with the doing, what the last step was fed and what it found odd \
-         (`design/state-machines.md`); `drive` is its order to drive while it has one \
+         (`design/state-machines.md`); `waits_for_cover_since` is there only while it waits its \
+         turn to search for cover: the tick it asked in, when the searches of a tick were used \
+         up; `drive` is its order to drive while it has one \
          (ai.drive). While editing, the running parts are null; a character \
          without a behaviour has `behaviour` null (`design/ai.md`).",
         vec![param("entity", T::Entity, "The character: its id or name.").required()],
@@ -510,11 +516,11 @@ fn inspect_spec() -> CommandSpec {
          {reaction_s, spot_time_s, aim_error_mrad} | null, state: {state, ...} | null, \
          alertness, stress, knowledge: [{entity, name, knowledge, seen, last_known, from, \
          since_tick}], cover: {point, via, peek, protection, concealment, score, phase, \
-         left_s, source?, stance?} | null, patrol: {mode, pause_left_s, noise} | null, \
+         left_s, seen_by, why, source?, stance?} | null, patrol: {mode, pause_left_s, noise} | null, \
          squad: {id, name, leader, role, rank} | null, graph: {named, id, own, state: {id, \
          doing, time_s, since_s}, fed: \
          {name: value}, problems, refused} | null, drive: {to, speed_mps, arrived, gave_up, \
-         since_tick, distance_m, vehicle, seat} | null, taken_over}",
+         since_tick, distance_m, vehicle, seat} | null, waits_for_cover_since?, taken_over}",
         json!({"entity": "Scout"}),
     )
     .query()
@@ -577,6 +583,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             gamecraft_sim::CoverPhase::Hide { left_s } => ("hide", left_s),
             gamecraft_sim::CoverPhase::Peek { left_s } => ("peek", left_s),
         };
+        let now = sim.and_then(|s| s.cover_now(id));
         // Where the cover comes from and the stance it needs are said where they are not the
         // ones every cover always had (a shape, standing), so that the text of every other
         // cover is the one it was.
@@ -593,6 +600,11 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let Some(object) = value.as_object_mut() else {
             return value;
         };
+        if let Some(now) = &now {
+            let seen_by: Vec<u64> = now.seen_by.iter().map(|t| t.0).collect();
+            object.insert("seen_by".into(), json!(seen_by));
+            object.insert("why".into(), json!(now.why.name()));
+        }
         if matches!(
             c.at.source,
             cover::CoverSource::Hedge | cover::CoverSource::Trunk
@@ -614,7 +626,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         }),
         _ => Value::Null,
     };
-    Ok(json!({
+    let mut answer = json!({
         "id": id.0,
         "name": e.name,
         "team": team_of(e),
@@ -631,7 +643,14 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "graph": behaviour.map(|b| graph_json(session, sim, id, b)),
         "drive": sim.map_or(Value::Null, |s| drive_json(s, id)),
         "taken_over": sim.is_some_and(|s| s.is_taken_over(id)),
-    }))
+    });
+    // Said only while it waits, so that the text of every other answer is the one it was.
+    if let Some(since) = ai.and_then(|a| a.cover_waits_since)
+        && let Some(object) = answer.as_object_mut()
+    {
+        object.insert("waits_for_cover_since".into(), json!(since));
+    }
+    Ok(answer)
 }
 
 /// The order that drives `id`, as `ai.inspect` shows it: where to, how fast, how it goes,

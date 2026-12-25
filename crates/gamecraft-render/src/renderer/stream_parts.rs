@@ -141,7 +141,8 @@ pub(super) fn whole_over_the_view(e: &Entity, moved: &BTreeSet<EntityId>) -> boo
     walks(e)
         || pictures_only(e)
         || e.cable().is_some()
-        || e.vehicle().is_some_and(|v| !v.wheels.is_empty())
+        || e.vehicle()
+            .is_some_and(|v| !v.wheels.is_empty() || v.seats.iter().any(|s| s.mount.is_some()))
         || rolls(e, moved)
 }
 
@@ -1209,7 +1210,7 @@ impl WorldRenderer {
         settle_blocks(&mut self.renderer, &mut cells, &mut blocks);
         self.built.hlod = cells;
         self.built.horizon = blocks;
-        self.wheel_nodes(common);
+        self.find_carriers(common);
         // The meshes the roads uploaded are counted by the scene's own build, as any mesh's.
         self.built.uploaded.saturating_add(far_bytes)
     }

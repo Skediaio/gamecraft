@@ -8,7 +8,7 @@ use crate::cables;
 use crate::camera::{self, Planes};
 use crate::culling::{self, LodDistance};
 use crate::decals::{self, DecalKey};
-use crate::effects::{self, Effects, Segment};
+use crate::effects::{self, Effects, OwnTracer, Segment};
 use crate::foot_ik::FootGround;
 use crate::glow;
 use crate::held::{self, Carried, Hands, Held, Mount};
@@ -30,6 +30,7 @@ use crate::playback::{self, Clip, Cycle, NodePlay, Play, Playback, Shot};
 use crate::plays;
 use crate::pose::Motion;
 use crate::reload::ReloadPose;
+use crate::reload_clip;
 use crate::reticle;
 use crate::rig::{BodyMotion, CharacterRig};
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
@@ -45,13 +46,13 @@ use crate::terrain_surface::{self, LayerDetails, LayerImages};
 use crate::wheels::WheelPose;
 use crate::{
     Build, BuildTimings, Camera, CameraView, FrameStats, FrameTimings, HlodStats, LevelCount,
-    ModelStats, Quality, RenderError, WaterStats,
+    LiveTuning, ModelStats, PoseTimings, Quality, RenderError, WaterStats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
     PICTURE_MAX_HEIGHT, PICTURE_MAX_WIDTH, PICTURE_MIN_SIDE, Picture, PictureRequest, PictureStats,
 };
-use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
+use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, Portable, deg_to_rad};
 use gamecraft_project::ViewLook;
 use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
@@ -75,6 +76,7 @@ use web_time::Instant;
 
 pub(crate) mod far_cache;
 mod ground;
+mod move_models;
 pub(crate) mod plant_files;
 pub(crate) mod prepare;
 mod stream_parts;
@@ -158,8 +160,6 @@ const SHADOW_MAX_M: f64 = 3000.0;
 /// The share of the sun's glow in the haze by day (VisionCraft's `studio.rs`).
 const SUN_GLOW: f64 = 0.5;
 
-/// How bright an impact puff glows, cd/m2 per unit of its emissive colour.
-const PUFF_EMISSIVE_STRENGTH: f32 = 6_000.0;
 /// A glTF emissive colour of 1 glows with this luminance, cd/m2 (glTF gives no unit; this is a
 /// lit panel's, bright at dusk and readable by day).
 pub(crate) const GLTF_EMISSIVE_CD_M2: f32 = 1_000.0;
@@ -195,7 +195,10 @@ const POSE_DT_MAX_S: f64 = 0.25;
 #[cfg(not(target_arch = "wasm32"))]
 pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let _timer = picture_log::scope("adapter", None);
-    pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
+    let gpu = pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)?;
+    // The renderers made on this device share their pipelines (`pipeline_share`).
+    crate::pipeline_share::adopt_device(&gpu.0);
+    Ok(gpu)
 }
 
 /// The items impact marks are drawn with: the holes' disc, the scuffs' lighter one (the same
@@ -325,10 +328,10 @@ struct Built {
     /// plain cylinders ([`crate::wheels`]), when the world has any: its instances are placed
     /// again before every frame and picture ([`WorldRenderer::place_wheels`]).
     wheel_cylinders: Option<WheelItem>,
-    /// The items that draw the nodes `wheel_<i>` and `hub_<i>` of the models of vehicles,
-    /// where the files have them, as the simulation has those wheels
+    /// Per model a vehicle shows, the nodes the simulation moves (`wheel_<i>`, `hub_<i>`, a
+    /// mount's ring and cradle) and which parts of the model's rows hang under them
     /// ([`WorldRenderer::place_wheels`]).
-    wheel_nodes: Vec<NodeItem>,
+    carriers: Vec<Carrier>,
     /// The model items, for the count of what a frame drew ([`WorldRenderer::render`]).
     models: Vec<ModelItem>,
     /// The rows among [`Built::models`] whose asset declares reticles
@@ -383,6 +386,14 @@ struct Built {
     /// The heaps of the loads of soil this build draws ([`Scene::loads`]): one on a body the
     /// simulation moves is placed again at every sync ([`WorldRenderer::move_shapes`]).
     loads: Vec<Heap>,
+    /// The magenta boxes that stand in for the models of entities that are no characters and
+    /// whose file cannot be drawn ([`Scene::models`]), one item: one on a body the simulation
+    /// moves follows it ([`WorldRenderer::move_models`]).
+    stand_ins: Option<move_models::StandIns>,
+    /// Where the models of the entities the simulation moves are among the rows
+    /// ([`Built::models`]) and the stand-ins: made at the first sync after a build
+    /// ([`WorldRenderer::move_models`]), gone with the rows.
+    followers: Option<move_models::Followers>,
 }
 
 /// What one item of the prisms draws ([`Built::prisms`]): its mesh, and the entities merged
@@ -461,8 +472,8 @@ struct GlowItem {
 /// One glow of an item: placed again at every sync while its entity walks.
 struct PlacedGlow {
     id: EntityId,
-    /// The entity is a character that walks (no shape or plant with it): it moves without a
-    /// rebuild, and so does its glow.
+    /// The entity is a character that walks (no shape or plant with it) or what the
+    /// simulation moves ([`rolls`]): it moves without a rebuild, and so does its glow.
     walks: bool,
 }
 
@@ -471,8 +482,8 @@ struct PlacedGlow {
 struct PlacedDecal {
     id: EntityId,
     placed: decals::Placed,
-    /// The entity is a character that walks (no shape or plant with it): it moves without a
-    /// rebuild, and so does its decal.
+    /// The entity is a character that walks (no shape or plant with it) or what the
+    /// simulation moves ([`rolls`]): it moves without a rebuild, and so does its decal.
     walks: bool,
 }
 
@@ -488,10 +499,9 @@ fn place_decals_of(lists: &mut Lists<'_>, built: &mut Built, eye: DVec3) {
                 instances.push(decals::matrix(&p.placed, lift));
             }
         }
-        if instances != group.instances {
-            lists.set_instances(group.item, &instances);
-            group.instances = instances;
-        }
+        // A decal that followed its entity, or whose lift changed, where it is in the list;
+        // the list whole when it is another list or one left its ground cell.
+        lists.place(group.item, &mut group.instances, &instances);
     }
 }
 
@@ -544,25 +554,51 @@ pub(crate) fn moved_by_the_simulation(world: &World) -> BTreeSet<EntityId> {
     moved
 }
 
-/// Whether `e` is moved by the simulation ([`moved_by_the_simulation`]) and draws nothing in
-/// its own place but a shape with a unit mesh (a box, a sphere or a cylinder): the item's
-/// instance follows it between builds ([`WorldRenderer::move_shapes`]), so where it stands is
-/// not of the scene's key and it takes no part in a cell's far level ([`HlodPlan::of`]), as a
-/// character does not. Anything else it draws (a model, a prism, a plant, a decal) is built
-/// where it stood, so it is built again when it moves, as before.
+/// Whether `e` of `world` is one the simulation moves ([`moved_by_the_simulation`]), asked of
+/// this entity alone: it has a `body`, or what it hangs on has, up the same number of links.
+/// Work in proportion to the chain, not to the world.
+pub(crate) fn moved_one(world: &World, e: &Entity) -> bool {
+    if e.body().is_some() {
+        return true;
+    }
+    let mut at = e.parent;
+    for _ in 0..=gamecraft_world::limits::MAX_HIERARCHY_DEPTH {
+        let Some(parent) = at.and_then(|id| world.entity(id)) else {
+            return false;
+        };
+        if parent.body().is_some() {
+            return true;
+        }
+        at = parent.parent;
+    }
+    false
+}
+
+/// Whether what `e` draws in its own place follows it between builds: it is moved by the
+/// simulation ([`moved_by_the_simulation`]) and draws a shape with a unit mesh (a box, a sphere
+/// or a cylinder: [`WorldRenderer::move_shapes`]), a model with what is mounted on it
+/// ([`WorldRenderer::move_models`]), the wheels of a vehicle
+/// ([`WorldRenderer::place_wheels`]), a decal, a glow or a sprite ([`WorldRenderer::move_decals`],
+/// [`WorldRenderer::move_glows`], [`WorldRenderer::move_sprites`]), and nothing that is built
+/// where it stands. Where it stands is then not of the scene's key and it takes no part in a
+/// cell's far level ([`HlodPlan::of`]), as a character does not: a body that came to rest is
+/// in no merged cell either, so it does not go into one and out again. A character follows by
+/// its own way ([`walks`]); a prism, a plant, a road, a water, a cable and a tile map are built
+/// where the entity stood, so an entity with one of them is built again when it moves.
 pub(crate) fn rolls(e: &Entity, moved: &BTreeSet<EntityId>) -> bool {
-    moved.contains(&e.id)
-        && e.visible_shape()
-            .is_some_and(|s| s.kind != ShapeKind::Prism)
+    moved.contains(&e.id) && rolls_when_moved(e)
+}
+
+/// [`rolls`] for an entity the simulation moves: what it draws is nothing that is built where
+/// it stands.
+fn rolls_when_moved(e: &Entity) -> bool {
+    draws(e)
         && e.character().is_none()
-        && e.model().is_none()
+        && e.visible_shape().is_none_or(|s| s.kind != ShapeKind::Prism)
         && e.standing_plant().is_none()
         && e.road().is_none()
         && e.water().is_none()
         && e.cable().is_none()
-        && e.decal().is_none()
-        && e.visible_glow().is_none()
-        && e.sprite().is_none()
         && e.tile_map().is_none()
 }
 
@@ -1801,6 +1837,41 @@ impl CharacterGroup {
 }
 
 impl CharacterGroup {
+    /// Where the renderer keeps each instance of the list that differs in `now`, in every item
+    /// that has it, with what to write there: for a list as long as the one held whose moved
+    /// instances all stay in their ground cells ([`move_models::stays`]), so that each can be
+    /// written in its place and no list is given. A plain item has the whole list; a skinned
+    /// one has the instances of its level, in the list's order ([`send_at_level`]). `None`
+    /// when a list must be given instead: an instance left its cell or is not finite, the
+    /// skinned items still wait for their list (`resend`), or an item does not hold what the
+    /// levels say (a wearer that was not posed, a group not posed yet).
+    fn places_of_moved(&self, now: &[Mat4]) -> Option<Vec<(vc::ItemId, u32, Mat4)>> {
+        if self.resend || !move_models::stays(&self.instances, now) {
+            return None;
+        }
+        let n = now.len();
+        let mut places = Vec::new();
+        for item in &self.items {
+            // The instances of the list the item has, in its order: all of them, or those of
+            // its level as the levels were when its list was given.
+            let listed = match item.skin {
+                None => (0..n).collect(),
+                Some(_) if self.skin_levels.len() != n => return None,
+                Some(s) => skinned_lod::at_level(&self.skin_levels, s.level),
+            };
+            if item.order.len() != listed.len() {
+                return None;
+            }
+            for (index, at) in item.order.iter().zip(listed) {
+                let (before, to) = (self.instances.get(at)?, now.get(at)?);
+                if before != to {
+                    places.push((item.item, *index, *to));
+                }
+            }
+        }
+        Some(places)
+    }
+
     /// The group's instance list for `world`: every entry the list keeps, each where it
     /// stands now ([`mount_pose`]); told apart are the entries it leaves out, by their place
     /// among the ids. Left out is a hidden character's own model (which would fill a view
@@ -1836,8 +1907,14 @@ impl CharacterGroup {
                 left_out.push(at);
                 continue;
             }
-            let first_person_slot =
-                Some(*id) == hidden && mount.slot() == Some(hands_of(hands, e).held());
+            let in_hands = hands_of(hands, e);
+            // A weapon mounted on the body's own hand is out of hands that are empty, as a
+            // slot's is (it is stowed: [`mount_pose`]).
+            if in_hands.is_empty() && held::is_mounted_weapon(e, mount) {
+                left_out.push(at);
+                continue;
+            }
+            let first_person_slot = Some(*id) == hidden && mount.slot() == Some(in_hands.held());
             let pose = if self.on_skeleton || first_person_slot {
                 // Gear on the skeleton stands in the wearer's frame, whatever it is mounted on.
                 Some(character_pose(e, self.body))
@@ -1884,6 +1961,10 @@ struct ModelItem {
     /// The items the row draws with when it is a static row (empty for the row that only
     /// counts a character group, whose items are the group's).
     items: Vec<RowItem>,
+    /// Where the model of each instance of a static row sits on its entity, as `ids` orders
+    /// them: what places it again when the simulation moves the entity
+    /// ([`WorldRenderer::move_models`]). Empty for the row of a character group.
+    mounts: Vec<Mount>,
     /// The item's instances, as last handed to the renderer.
     instances: Vec<Mat4>,
     /// Triangles each level submits per instance, finest first (the moving parts' included).
@@ -1923,6 +2004,11 @@ struct ModelKey {
     /// of its own. `None` without an override (attachments always: their root's override is not
     /// theirs).
     emissive: Option<([u32; 3], u64)>,
+    /// The simulation moves these entities and their models follow them ([`rolls`]): an item
+    /// of their own, so that one that moves is written among the few that move and not among
+    /// the thousands of the same model that stand still, whose list, bounds and shadow caches
+    /// stay ([`WorldRenderer::move_models`]).
+    follows: bool,
 }
 
 /// What makes one model item of an asset: what decides its levels ([`ModelKey`]), the nodes
@@ -2347,7 +2433,7 @@ fn hold_kit(
     hands: &BTreeMap<EntityId, Hands>,
     skeleton: &crate::pose::Skeleton,
     models: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-) -> Option<(HoldKit, Option<String>)> {
+) -> Option<(HoldKit, String, Option<String>)> {
     let model = e.model()?;
     let carried = held::carried_in(world, e, Some(hands_of(hands, e).held()))?;
     let (socket_name, rel) = mount_socket(world, e, &carried.weapon, hands)?;
@@ -2389,8 +2475,24 @@ fn hold_kit(
         .get(asset)
         .and_then(|m| m.as_ref().ok())
         .map(|m| Vec3::new(0.0, 0.5 * sight.y, m.bounds.1.z));
+    // How the weapon says it is held: the palm on its parts and the fingers at each place.
+    let said = world.model_held(asset).map(|held| &held.fingers);
+    let fingers = |socket: &str| {
+        said.and_then(|by| by.get(socket))
+            .copied()
+            .unwrap_or_default()
+    };
+    let grips = hold::Grips {
+        magazine: frame(hold::MAGAZINE_GRIP_SOCKET),
+        handle: frame(hold::HANDLE_GRIP_SOCKET),
+        right_fingers: fingers(hold::GRIP_SOCKET),
+        handguard_fingers: fingers(hold::HANDGUARD_SOCKET),
+        magazine_fingers: fingers(hold::MAGAZINE_GRIP_SOCKET),
+        handle_fingers: fingers(hold::HANDLE_GRIP_SOCKET),
+    };
     Some((
         HoldKit {
+            grips,
             in_hand: rest.inverse() * rel.as_mat4() * grip.inverse(),
             grip,
             handguard,
@@ -2401,8 +2503,54 @@ fn hold_kit(
             handle: frame(crate::reload::HANDLE_SOCKET),
             butt,
         },
+        asset.to_string(),
         note,
     ))
+}
+
+/// The weapon model the character `e` holds in the slot `slot`, and the clip of its own body
+/// it names for a reload that was `empty` or not; `None` for one that names none.
+fn reload_clip_in(world: &World, e: &Entity, slot: Option<usize>, empty: bool) -> Option<String> {
+    let carried = held::carried_in(world, e, slot)?;
+    let asset = weapon_asset(e, &carried.weapon)?;
+    Some(world.model_held(asset)?.reload_clip_of(empty)?.to_string())
+}
+
+/// The magazine's node of the weapon the entity holds: the one its launcher's `drops` names,
+/// else the agreed name.
+fn magazine_node(world: Option<&World>, entity: EntityId) -> String {
+    world
+        .and_then(|w| {
+            w.entity(entity)
+                .and_then(|e| crate::held_item::launcher_of(w, e))
+        })
+        .and_then(|launcher| launcher.drops.as_ref())
+        .map(|d| d.node.as_str())
+        .filter(|node| !node.is_empty())
+        .unwrap_or(crate::reload::MAGAZINE_NODE)
+        .to_string()
+}
+
+/// The name of the entity, or its id when it has none.
+fn name_of(world: Option<&World>, id: EntityId) -> String {
+    world
+        .and_then(|w| w.entity(id))
+        .map(|e| e.name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| id.0.to_string())
+}
+
+/// The names of a model's clips in a sentence.
+fn clips_listed(animation: Option<&model::Animation>) -> String {
+    let mut names: Vec<&str> = animation
+        .map(|a| a.clips.iter().map(|c| c.name.as_str()).collect())
+        .unwrap_or_default();
+    names.sort_unstable();
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    }
 }
 
 /// Where each drawn level of a row ends, metres, as the skinned levels are chosen by
@@ -2460,18 +2608,58 @@ fn send_at_level(
     }
 }
 
+/// The steering wheels of `vehicle`'s seats that name a node of its model, each node once.
+fn steering_nodes(
+    vehicle: &gamecraft_world::Vehicle,
+) -> Vec<(&gamecraft_world::SteeringWheel, &str)> {
+    let mut out: Vec<(&gamecraft_world::SteeringWheel, &str)> = Vec::new();
+    for wheel in vehicle
+        .seats
+        .iter()
+        .filter_map(|s| s.steering_wheel.as_ref())
+    {
+        if let Some(node) = wheel.node.as_deref()
+            && !out.iter().any(|(_, had)| *had == node)
+        {
+            out.push((wheel, node));
+        }
+    }
+    out
+}
+
+/// The turn of a steering wheel by `deg` degrees about its axis through its centre, in the
+/// vehicle's own frame: where [`gamecraft_world::SteeringWheel::carried`] puts each point.
+fn steering_frame(wheel: &gamecraft_world::SteeringWheel, deg: f64) -> DMat4 {
+    let to = |p: [f64; 3]| DVec3::from_array(wheel.carried(deg, p));
+    let [x, y, z] = wheel.at;
+    let at = DVec3::from_array(wheel.at);
+    DMat4::from_cols(
+        (to([x + 1.0, y, z]) - at).extend(0.0),
+        (to([x, y + 1.0, z]) - at).extend(0.0),
+        (to([x, y, z + 1.0]) - at).extend(0.0),
+        at.extend(1.0),
+    ) * DMat4::from_translation(-at)
+}
+
+/// Puts `value` in `map` for `id`, or takes what is there out for `None`.
+fn keep<T>(map: &mut BTreeMap<EntityId, T>, id: EntityId, value: Option<T>) {
+    match value {
+        Some(value) => {
+            map.insert(id, value);
+        }
+        None => {
+            map.remove(&id);
+        }
+    }
+}
+
 /// The motion to pose the character `id` of the last synced `world` with: what the host hands
 /// over of its body ([`WorldRenderer::set_bodies`]) under its measures and facing; standing
 /// tall and still for a character the host says nothing of, or that the world no longer has.
-fn motion_of(
-    world: Option<&World>,
-    id: EntityId,
-    bodies: &BTreeMap<EntityId, BodyMotion>,
-) -> Motion {
+fn motion_of(world: Option<&World>, id: EntityId, body: BodyMotion) -> Motion {
     let Some(e) = world.and_then(|w| w.entity(id)) else {
         return Motion::default();
     };
-    let body = bodies.get(&id).copied().unwrap_or_default();
     e.character()
         .map_or(Motion::default(), |c| body.motion(c, e.rotation_y_deg))
 }
@@ -2920,12 +3108,36 @@ impl GeometryKey {
         self.same_inputs(world, heights, assets)
             && changed.iter().all(|&id| {
                 let kept = self.entities.binary_search_by_key(&id, |k| k.id).ok();
-                match (kept.and_then(|i| self.entities.get(i)), world.entity(id)) {
-                    (Some(k), Some(e)) => draws(e) && k.is(e),
-                    (None, Some(e)) => !draws(e),
-                    (Some(_), None) => false,
-                    (None, None) => true,
-                }
+                same_drawn(kept.and_then(|i| self.entities.get(i)), world.entity(id))
+            })
+    }
+
+    /// What [`Self::matches_changed`] says of `world` for a key made of `before` with the
+    /// height field's grid `shape` and the same assets, without making the key: the inputs
+    /// are compared world with world, and of `before` only the `changed` entities are looked
+    /// at, each as the key would have kept it ([`Self::of_shape`]). Work in proportion to
+    /// `changed`, where the key costs a walk over the world and a copy of all it draws.
+    fn same_but_for(
+        before: &World,
+        shape: Option<FieldShape>,
+        world: &World,
+        heights: Option<&HeightField>,
+        changed: &[EntityId],
+    ) -> bool {
+        before.terrain == world.terrain
+            && shape == heights.map(FieldShape::of)
+            && before.sheets == world.sheets
+            && before.soil == world.soil
+            && before.soils == world.soils
+            && changed.iter().all(|&id| {
+                let kept = before.entity(id).and_then(|e| {
+                    let mut drawn = DrawnEntity::of(e)?;
+                    if rolls_when_moved(e) && moved_one(before, e) {
+                        drawn.pose = None;
+                    }
+                    Some(drawn)
+                });
+                same_drawn(kept.as_ref(), world.entity(id))
             })
     }
 
@@ -2939,6 +3151,47 @@ impl GeometryKey {
             .iter()
             .all(|k| drawn.next().is_some_and(|e| k.is(e)))
             && drawn.next().is_none()
+    }
+}
+
+/// Whether the entity a key kept as `kept` (`None`: it drew nothing, or was not there) and
+/// the entity `now` of another world (`None`: it is gone) draw the same.
+fn same_drawn(kept: Option<&DrawnEntity>, now: Option<&Entity>) -> bool {
+    match (kept, now) {
+        (Some(k), Some(e)) => draws(e) && k.is(e),
+        (None, Some(e)) => !draws(e),
+        (Some(_), None) => false,
+        (None, None) => true,
+    }
+}
+
+/// Brings the ids of the vehicles up to date with `world` ([`WorldRenderer::vehicles`]): for
+/// the `changed` entities only, or from every entity when there is no change list or no set
+/// yet.
+fn update_vehicles(
+    set: &mut Option<BTreeSet<EntityId>>,
+    world: &World,
+    changed: Option<&[EntityId]>,
+) {
+    match (set.as_mut(), changed) {
+        (Some(set), Some(changed)) => {
+            for &id in changed {
+                if world.entity(id).is_some_and(|e| e.vehicle().is_some()) {
+                    set.insert(id);
+                } else {
+                    set.remove(&id);
+                }
+            }
+        }
+        _ => {
+            *set = Some(
+                world
+                    .entities()
+                    .filter(|e| e.vehicle().is_some())
+                    .map(|e| e.id)
+                    .collect(),
+            );
+        }
     }
 }
 
@@ -3131,7 +3384,15 @@ pub struct WorldRenderer {
     /// ([`give_instances`], [`WorldRenderer::instance_lists`]): each is a scene change
     /// to it, so a count for tests and measurements (AGENTS.md rule 18). Shared with the
     /// methods that borrow the renderer and the scene apart.
-    instance_lists: Arc<AtomicU64>,
+    /// With it, how many instances that follow the simulation were written in their place,
+    /// where a whole list would have been given ([`move_models::place_list`],
+    /// [`WorldRenderer::instance_writes`]).
+    instance_lists: Arc<ListCounts>,
+    /// The entities of the mounted world that are vehicles, kept level with it by every sync
+    /// from the entities that changed, as the lights are ([`update_vehicles`]): what a frame
+    /// places the wheels and the mounts of ([`WorldRenderer::place_wheels`]) without walking
+    /// the world. `None` before the first sync.
+    vehicles: Option<BTreeSet<EntityId>>,
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
     environment: Option<(Environment, bool)>,
     /// The lights handed to the renderer at the last sync.
@@ -3205,6 +3466,9 @@ pub struct WorldRenderer {
     sea_level: Option<f64>,
     /// How many times the scene's geometry was built.
     rebuilds: u64,
+    /// How many instances of models followed the bodies the simulation moves, placed again
+    /// between builds ([`WorldRenderer::move_models`]).
+    model_moves: u64,
     units: Option<UnitMeshes>,
     /// The unit wheel ([`mesh::wheel`]) on the GPU, when it could be uploaded: without it the
     /// wheels of a vehicle that have no node of their own are not drawn.
@@ -3246,11 +3510,6 @@ pub struct WorldRenderer {
     /// be made yet may now be able to.
     layers_stale: bool,
     built: Built,
-    /// The item of impact puffs and its material (kept for the renderer's life), when the
-    /// sphere mesh could be uploaded.
-    puffs: Option<vc::ItemId>,
-    /// The puffs' instances now, so an unchanged frame uploads nothing.
-    puff_instances: Vec<Mat4>,
     /// The items of the holes and the dust of impact marks ([`crate::marks`]), kept for the
     /// renderer's life, when the shape meshes could be uploaded.
     mark_items: Option<MarkItems>,
@@ -3325,11 +3584,22 @@ pub struct WorldRenderer {
     carrying: BTreeMap<EntityId, (gamecraft_sim::Carry, f32)>,
     /// The reloads under way, by entity ([`Self::set_reloads`]).
     reloads: BTreeMap<EntityId, ReloadPose>,
+    /// The reload each body plays by a clip of its own, or played last, by entity
+    /// ([`crate::reload_clip`]).
+    recent_reloads: BTreeMap<EntityId, Option<reload_clip::Recent>>,
+    /// What the clips of the last frame or picture did to the weapons, by entity.
+    reloaded: BTreeMap<EntityId, reload_clip::Reloaded>,
     /// The clip each character plays by name, by entity ([`Self::set_plays`]).
     plays: BTreeMap<EntityId, plays::ClipPlay>,
     /// What the water drew of each character in the frames before, so that a change of pose
     /// in it is eased ([`crate::swim`]).
     waters: BTreeMap<EntityId, crate::swim::WaterState>,
+    /// How each character moved tick by tick, for a host without frames, and the clock of
+    /// the last of those ticks ([`Self::set_gaits`]); `None` for a window.
+    gaits: Option<(f64, BTreeMap<EntityId, gamecraft_engine::GaitTrack>)>,
+    /// What those ticks left of a body, by entity and model ([`crate::gait`]): worked out
+    /// once for the poses of a picture.
+    eased: BTreeMap<(EntityId, String), crate::gait::Eased>,
     /// How far each character's weapon is down, by entity ([`Self::set_down`]).
     downs: BTreeMap<EntityId, hold::Down>,
     /// The pose each character down and alive was last drawn lying in, by entity: what it
@@ -3368,6 +3638,9 @@ pub struct WorldRenderer {
     /// the first time a part of it is loose, freed with the scene at the next build
     /// ([`Self::place_loose`]).
     loose_items: Vec<NodeItem>,
+    /// The nodes that came loose of a model that was resident without them as parts of their
+    /// own ([`Self::bring_part`]), as `held_separable` lists them.
+    loose_separable: Vec<(String, Vec<String>)>,
     /// The clock of the picture before, for how far a character's clips ran.
     last_time_s: Option<f64>,
     /// The moon of the last environment set ([`light::moon_light`]): `None` below the horizon.
@@ -3422,6 +3695,8 @@ pub struct WorldRenderer {
     quality: Quality,
     /// The live frames' shadow filter over the preset's; `None` the preset's own.
     shadow_filter: Option<ShadowFilter>,
+    /// What the player lays over the live quality.
+    tuning: LiveTuning,
     /// The world's word on ambient occlusion (`Environment::ambient_occlusion`) at the last
     /// sync, over the live quality's own; `None` the quality's. A picture without the
     /// occlusion is the only still VisionCraft draws with a quality of its own (`still`).
@@ -3434,6 +3709,8 @@ pub struct WorldRenderer {
     timings: FrameTimings,
     /// Where the time of the last whole build went ([`Self::last_build_timings`]).
     build_timings: BuildTimings,
+    /// Where the time of the last live frame's pose went ([`Self::last_pose_timings`]).
+    pose_timings: PoseTimings,
     /// A whole build being prepared in slices ([`prepare`]): the plants still to make.
     preparation: Option<prepare::Preparation>,
     /// The materials of plain colours (a shape's, near or far; a character's body; the
@@ -3546,9 +3823,8 @@ impl StreamingCounts {
 }
 
 /// The item that draws one node of a model apart from its row, and the instances it had at
-/// the last frame: the loose parts of the node ([`crate::parts::LoosePart`]), or a wheel of a
-/// vehicle as the simulation has it ([`WorldRenderer::place_wheels`]). Made the first time it
-/// is needed, with the node's mesh at every level of detail the model draws, and freed with
+/// the last frame: the loose parts of the node ([`crate::parts::LoosePart`]). Made the first
+/// time it is needed, with the node's mesh at every level of detail the model draws, and freed with
 /// the scene at the next build ([`WorldRenderer::node_item`]).
 struct NodeItem {
     asset: String,
@@ -3556,11 +3832,87 @@ struct NodeItem {
     /// World space from the node's own axes, as the model rests: an instance is the loose
     /// part's frame ([`crate::parts::LoosePart::frame`]) after it.
     from_node: DMat4,
-    /// The node's rest turn: its rest matrix with its place left out. A wheel's node is drawn
-    /// scaled and turned by it after the wheel's frame ([`crate::wheels::node_frame`]).
-    axes: DMat4,
+    /// What the node is scaled by, as the model rests.
+    scale: DVec3,
     item: vc::ItemId,
     instances: Vec<Mat4>,
+}
+
+/// The nodes of a vehicle's model that the simulation moves, and what hangs under each: read
+/// once per build, so that a frame places a vehicle's parts without a look at the file's nodes.
+struct Carrier {
+    asset: String,
+    /// The nodes the model's vehicles name that the file has.
+    nodes: Vec<CarrierNode>,
+    /// By the node a row's item moves with ([`RowItem::mover`]): the nodes (indices into
+    /// `nodes`) it is or hangs under, at any depth, the nearest first.
+    under: BTreeMap<usize, Vec<usize>>,
+}
+
+/// One node of a [`Carrier`].
+struct CarrierNode {
+    /// Its base name, as the vehicle names it.
+    name: String,
+    /// The node's own frame from model space, as the model rests.
+    from_node: DMat4,
+    /// The node's rest turn: its rest matrix with its place left out
+    /// ([`crate::wheels::node_frame`]).
+    axes: DMat4,
+}
+
+impl Carrier {
+    /// The nodes `names` of the model `asset`, by base name. Of the nodes of one name (a node
+    /// and its levels of detail) the outermost is the one that moves.
+    fn of(asset: String, names: &BTreeSet<String>, animation: &model::Animation) -> Carrier {
+        let base = |i: usize| animation.names.get(i).map(|name| parts::base_name(name));
+        let space = animation.rig.rest_space();
+        let mut nodes: Vec<CarrierNode> = Vec::new();
+        for at in 0..animation.names.len() {
+            let Some(name) = base(at).filter(|name| names.contains(*name)) else {
+                continue;
+            };
+            if nodes.iter().any(|node| node.name == name)
+                || animation.up_from(at).skip(1).any(|i| base(i) == Some(name))
+            {
+                continue;
+            }
+            let rest = space.get(at).copied().unwrap_or(Mat4::IDENTITY);
+            let rest = DMat4::from_cols_array(&rest.to_cols_array().map(f64::from));
+            nodes.push(CarrierNode {
+                name: name.to_owned(),
+                from_node: rest.inverse(),
+                axes: rest_axes(rest),
+            });
+        }
+        let mut under = BTreeMap::new();
+        for &mover in animation.animated.union(&animation.separable) {
+            let mut over: Vec<usize> = animation
+                .up_from(mover)
+                .filter_map(|i| {
+                    let name = base(i)?;
+                    nodes.iter().position(|node| node.name == name)
+                })
+                .collect();
+            // A node and its level are one name.
+            over.dedup();
+            if !over.is_empty() {
+                under.insert(mover, over);
+            }
+        }
+        Carrier {
+            asset,
+            nodes,
+            under,
+        }
+    }
+
+    /// The node `name` (a base name) and its place among [`Self::nodes`].
+    fn node(&self, name: &str) -> Option<(usize, &CarrierNode)> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .find(|(_, node)| node.name == name)
+    }
 }
 
 /// The asset of the weapon `entity` carries at `mount` ([`Mount`]): its own model's, the
@@ -3897,6 +4249,28 @@ impl WorldRenderer {
         Self::start(device, queue, vc::Quality::LOW)
     }
 
+    /// A renderer that draws live frames at `quality` with the sun's shadow filter
+    /// `shadow_filter` over the quality's own (`None`: the quality's), as a window does: the
+    /// same as [`WorldRenderer::new`] followed by [`WorldRenderer::set_quality`] and
+    /// [`WorldRenderer::set_shadow_filter`], with the scene's pipelines made once, for the
+    /// shaders and the sample count the live frames are drawn with. A live frame uses the
+    /// full shaders at every quality (`live_quality`) and `new` makes the pipelines of the
+    /// fast ones, so a renderer made with `new` and then told its quality compiled every
+    /// pipeline of the scene a second time and kept both sets
+    /// ([`WorldRenderer::pipeline_families`] says 2 there and 1 here).
+    pub fn new_live(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        quality: Quality,
+        shadow_filter: Option<ShadowFilter>,
+    ) -> WorldRenderer {
+        let mut renderer = Self::start(device, queue, live_quality(quality, shadow_filter, None));
+        renderer.quality = quality;
+        renderer.shadow_filter = shadow_filter;
+        renderer.apply_quality();
+        renderer
+    }
+
     /// A renderer that only makes pictures, as the CLI's `serve` and the picture tests: the
     /// same as [`WorldRenderer::new`], with the scene's pipelines made for the quality a
     /// picture is drawn at. A picture is always drawn at the highest quality, and a renderer
@@ -3919,7 +4293,13 @@ impl WorldRenderer {
         // another one, a change of quality makes that set beside it and keeps this one for a
         // change back: every pipeline twice, for as long as the renderer lives (close to
         // 700 MB a set on the software adapter; `docs/decisions.md`, 2026-12-03).
-        let mut renderer = vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start);
+        // The pipelines come from the device's handle: compiled by the first renderer that
+        // needs them, found by every one after it. A device with no handle (`pipeline_share`
+        // says which) has a renderer that compiles for itself.
+        let mut renderer = match crate::pipeline_share::of(&device) {
+            Some(share) => vc::Renderer::with_shared(&device, &queue, OUTPUT_FORMAT, start, &share),
+            None => vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start),
+        };
         renderer.resize(LIVE_SIZE.0, LIVE_SIZE.1);
         let blit = Blit::new(&device);
         renderer.set_quality(start);
@@ -3968,16 +4348,6 @@ impl WorldRenderer {
         };
         let terrain_material = renderer.add_material(&vc::Material::default());
         let pond_material = renderer.add_material(&crate::water::pond_material());
-        let puffs = units.map(|u| {
-            let material = renderer.add_material(&vc::Material {
-                base_color: [0.9, 0.4, 0.1, 1.0],
-                roughness: 1.0,
-                emissive: effects::IMPACT_EMISSIVE,
-                emissive_strength: PUFF_EMISSIVE_STRENGTH,
-                ..Default::default()
-            });
-            renderer.add_lod_item(&[(u.sphere, material, f32::INFINITY)], &[])
-        });
         let mark_items = units.map(|u| {
             let matte = |rgb: [f32; 3]| vc::Material {
                 base_color: [rgb[0], rgb[1], rgb[2], 1.0],
@@ -4110,8 +4480,10 @@ impl WorldRenderer {
             ground: None,
             sea_level: None,
             rebuilds: 0,
+            model_moves: 0,
             quality: Quality::Low,
             shadow_filter: None,
+            tuning: LiveTuning::default(),
             ambient_occlusion: None,
             units,
             wheel_meshes,
@@ -4129,8 +4501,6 @@ impl WorldRenderer {
             layer_details: LayerDetails::new(),
             layers_stale: false,
             built: Built::default(),
-            puffs,
-            puff_instances: Vec::new(),
             mark_items,
             hole_instances: Vec::new(),
             scuff_instances: Vec::new(),
@@ -4168,8 +4538,12 @@ impl WorldRenderer {
             raised: BTreeMap::new(),
             carrying: BTreeMap::new(),
             reloads: BTreeMap::new(),
+            recent_reloads: BTreeMap::new(),
+            reloaded: BTreeMap::new(),
             plays: BTreeMap::new(),
             waters: BTreeMap::new(),
+            gaits: None,
+            eased: BTreeMap::new(),
             downs: BTreeMap::new(),
             lying: BTreeMap::new(),
             rising: BTreeMap::new(),
@@ -4182,6 +4556,7 @@ impl WorldRenderer {
             loose: Vec::new(),
             out: BTreeMap::new(),
             loose_items: Vec::new(),
+            loose_separable: Vec::new(),
             held_frame: None,
             view_eye: DVec3::ZERO,
             handovers: BTreeMap::new(),
@@ -4191,6 +4566,7 @@ impl WorldRenderer {
             adapted: None,
             timings: FrameTimings::default(),
             build_timings: BuildTimings::default(),
+            pose_timings: PoseTimings::default(),
             preparation: None,
             asset_files: BTreeMap::new(),
             fonts: None,
@@ -4216,7 +4592,8 @@ impl WorldRenderer {
             stream_parts: None,
             plant_meshes: PlantMeshes::default(),
             uploads: UploadCounts::default(),
-            instance_lists: Arc::new(AtomicU64::new(0)),
+            instance_lists: Arc::new(ListCounts::default()),
+            vehicles: None,
             ground_rebuilds: 0,
             ground_drawn: GroundDrawn::default(),
             hlod_builds: 0,
@@ -4260,6 +4637,8 @@ impl WorldRenderer {
         // the world without them (borrowed as it is when no item sits in a slot), with the
         // item a character holds mounted on its hand ([`crate::held_item`]).
         self.held_separable = crate::held_item::separable(world);
+        self.held_separable
+            .extend(self.loose_separable.iter().cloned());
         let mounted = &*crate::held_item::mounted(world, world.without_stowed());
         // What differs from the last synced world, listed without visiting the entities the two
         // share: in a normal frame the characters that moved. `None` when every entity has to
@@ -4311,13 +4690,21 @@ impl WorldRenderer {
         let build = match self.foretold.as_ref() {
             None => Build::Scene,
             Some(before) => {
-                let key = GeometryKey::of_shape(before, self.foretold_shape, self.assets_revision);
                 let changed = mounted.changed_entities_since(before);
+                // The key of the world before is made only when every entity has to be
+                // looked at; a frame of play looks at the entities that changed.
                 let unchanged = match changed.as_deref() {
-                    Some(list) => {
-                        key.matches_changed(&mounted, heights, self.assets_revision, list)
+                    Some(list) => GeometryKey::same_but_for(
+                        before,
+                        self.foretold_shape,
+                        &mounted,
+                        heights,
+                        list,
+                    ),
+                    None => {
+                        GeometryKey::of_shape(before, self.foretold_shape, self.assets_revision)
+                            .matches(&mounted, heights, self.assets_revision)
                     }
-                    None => key.matches(&mounted, heights, self.assets_revision),
                 };
                 if unchanged {
                     Build::Nothing
@@ -4432,6 +4819,7 @@ impl WorldRenderer {
         changed: Option<&[EntityId]>,
         budgeted: bool,
     ) -> Vec<String> {
+        update_vehicles(&mut self.vehicles, source, changed);
         let mut spot_map = self.light_spots.take();
         let spots_changed = match changed {
             Some(changed) if !self.lamps_changed.is_empty() => {
@@ -4514,6 +4902,10 @@ impl WorldRenderer {
             Some(changed) => key.matches_changed(world, heights, self.assets_revision, changed),
             None => key.matches(world, heights, self.assets_revision),
         });
+        // What this sync builds: nothing yet, and nothing in a sync that finds no change (the
+        // last build's time stood here until the next build, in every frame between).
+        self.timings.build_ms = 0.0;
+        self.timings.plants_ms = 0.0;
         if unchanged {
             self.move_characters(world);
             self.move_cables(world);
@@ -4522,6 +4914,10 @@ impl WorldRenderer {
             // (`renderer/stream_parts.rs`): a whole build makes them, and a change of the
             // resident cells with the world as it was adds the parts of the cells that came
             // in and drops those of the cells that left.
+            // What plays of each character's locomotion goes on over the build: only the items
+            // that draw it are new. (Until 2026-12-23 each build put every gait back at the
+            // start of its stride.)
+            let playing = self.take_locomotion();
             // The cells a live frame brought in by its budgets, built by the sync after the
             // frame ([`Self::stream_at`]): its change is the frame's.
             let budgeted = budgeted || self.stream_budgeted;
@@ -4546,8 +4942,6 @@ impl WorldRenderer {
                     .is_none_or(|list| Self::standing_changed(source, before, list));
             // What the build took, apart from the looking over that found it due.
             let build_clock = Instant::now();
-            self.timings.build_ms = 0.0;
-            self.timings.plants_ms = 0.0;
             // A change of the moved ground alone redraws the chunks it touched, where they
             // stand (`renderer/ground.rs`); any other change builds the scene as before.
             let ground = scene_inputs
@@ -4585,6 +4979,7 @@ impl WorldRenderer {
                 self.rebuilds += 1;
             }
             self.stream_budgeted = false;
+            self.give_locomotion(playing);
             self.synced = Some(GeometryKey::of(world, heights, self.assets_revision));
             self.move_characters(world);
             self.move_cables(world);
@@ -4594,6 +4989,7 @@ impl WorldRenderer {
             self.refresh_tiles(world, changed);
         }
         self.move_shapes(source);
+        self.move_models(source, changed);
         self.move_decals(world);
         self.move_glows(world);
         self.move_sprites(world);
@@ -4637,7 +5033,9 @@ impl WorldRenderer {
         self.preparation = None;
         self.foretold = None;
         self.foretold_shape = None;
+        self.loose_separable.clear();
         self.light_spots = None;
+        self.vehicles = None;
         self.lamps.clear();
         self.lamp_look = None;
         self.lamps_changed.clear();
@@ -4649,6 +5047,49 @@ impl WorldRenderer {
         // Nothing plays in a world that is closed: another opened starts at rest.
         self.playback.clear();
         self.posed.clear();
+        self.take_locomotion();
+        self.gaits = None;
+        self.eased.clear();
+        self.recent_reloads.clear();
+        self.reloaded.clear();
+    }
+
+    /// What plays of each character's locomotion, by entity and model, out of the groups that
+    /// draw them, which are left with new ones ([`Self::give_locomotion`]).
+    fn take_locomotion(&mut self) -> BTreeMap<(EntityId, String), LocomotionState> {
+        let models = &self.built.models;
+        let mut playing = BTreeMap::new();
+        for group in &mut self.built.characters {
+            let Some(row) = group.model.and_then(|i| models.get(i)) else {
+                continue;
+            };
+            for (id, state) in group.ids.iter().zip(&mut group.locomotion) {
+                let state = std::mem::take(state);
+                if state.state().is_some() {
+                    playing.entry((*id, row.asset.clone())).or_insert(state);
+                }
+            }
+        }
+        playing
+    }
+
+    /// Hands what [`Self::take_locomotion`] took to the groups that draw those characters on
+    /// that model now. A model that was read again has other clips: its locomotion starts anew
+    /// at the next step, as with any other machine.
+    fn give_locomotion(&mut self, mut playing: BTreeMap<(EntityId, String), LocomotionState>) {
+        // What was worked out from the ticks may be of clips that were read again.
+        self.eased.clear();
+        let models = &self.built.models;
+        for group in &mut self.built.characters {
+            let Some(row) = group.model.and_then(|i| models.get(i)) else {
+                continue;
+            };
+            for (id, state) in group.ids.iter().zip(&mut group.locomotion) {
+                if let Some(played) = playing.remove(&(*id, row.asset.clone())) {
+                    *state = played;
+                }
+            }
+        }
     }
 
     /// Streams cells near the viewer from now on (`docs/design/streaming.md`): the scene
@@ -4917,6 +5358,12 @@ impl WorldRenderer {
     /// font a screen can be written in (with the reason). The engine's fonts are used then.
     pub fn font_problems(&self) -> &[String] {
         &self.font_problems
+    }
+
+    /// What the last frame could not draw of the interface: the HUD, a screen, or the loading
+    /// screen ([`WorldRenderer::draw_loading`]).
+    pub fn ui_problems(&self) -> &[String] {
+        &self.ui_problems
     }
 
     /// Gives the interface the fonts named ([`WorldRenderer::set_fonts`]) from the files
@@ -6000,23 +6447,11 @@ impl WorldRenderer {
 
     /// Hands the renderer what is in flight and what just hit: tracers become thin bright
     /// streaks (overlay lines, hidden behind terrain and shapes, as the reticles' dots are)
-    /// and impacts small glowing puffs that swell and shrink away. Replaces the last effects;
-    /// empty ones clear them. Cheap enough for every frame; no rebuild.
+    /// and impacts marks on what they hit ([`crate::marks`]); the burst of a hit is a run of
+    /// particles ([`Self::set_particles`]). Replaces the last effects; empty ones clear them.
+    /// Cheap enough for every frame; no rebuild.
     pub fn set_effects(&mut self, effects: &Effects) {
         self.effects = effects.clone();
-        self.place_tracers();
-        let instances: Vec<Mat4> = effects
-            .impacts
-            .iter()
-            .filter_map(effects::impact_puff)
-            .map(|(centre, radius)| effects::puff_matrix(centre, radius))
-            .collect();
-        if let Some(item) = self.puffs
-            && instances != self.puff_instances
-        {
-            give_instances(&self.instance_lists, &mut self.renderer, item, &instances);
-            self.puff_instances = instances;
-        }
     }
 
     /// The dust of the marks of the last effects: every puff a quad facing the camera (`view`
@@ -6137,19 +6572,30 @@ impl WorldRenderer {
 
     /// Draws the tracers of the last effects: those of the view's own projectiles
     /// ([`Effects::own_tracers`]) from the muzzle of the weapon as drawn this frame, coming
-    /// onto their true path ([`effects::converge`]), the rest where the simulation has them.
-    /// With no weapon held there is no drawn muzzle, and every streak is the true one.
-    fn place_tracers(&mut self) {
+    /// onto their true path ([`effects::converge`]), those that left a weapon another
+    /// character holds ([`Effects::launches`]) from that one's ([`Self::drawn_muzzle`]) alike,
+    /// the rest where the simulation has them. With no weapon drawn there is no drawn muzzle,
+    /// and the streak is the true one.
+    fn place_tracers(&mut self, time_s: f64) {
         let drawn = self.held_muzzle;
         let own = self.effects.own_tracers.iter().map(|o| match drawn {
             Some(muzzle) => effects::converge(o, muzzle),
             None => o.tracer,
         });
-        self.tracer_lines = self
-            .effects
-            .tracers
-            .iter()
-            .copied()
+        let mut tracers = self.effects.tracers.clone();
+        for launch in &self.effects.launches {
+            if let Some(tracer) = tracers.get_mut(launch.tracer)
+                && let Some(muzzle) = self.drawn_muzzle(launch.shooter, time_s)
+            {
+                let named = OwnTracer {
+                    tracer: *tracer,
+                    launch: launch.at,
+                };
+                *tracer = effects::converge(&named, muzzle);
+            }
+        }
+        self.tracer_lines = tracers
+            .into_iter()
             .chain(own)
             .flat_map(|t| effects::tracer_segments(&t))
             .flat_map(|s| line_pair(&s))
@@ -6280,7 +6726,6 @@ impl WorldRenderer {
         let kick_of = |entity: EntityId| -> Mat4 {
             playback
                 .recoils()
-                .iter()
                 .find(|r| r.entity == entity)
                 .map_or(Mat4::IDENTITY, |r| {
                     let (pitch, back) = playback::recoil_offset(time_s - r.start_s);
@@ -6592,9 +7037,36 @@ impl WorldRenderer {
         self.apply_quality();
     }
 
-    /// Hands the renderer its live quality: the preset with the shadow filter over it.
+    /// What the player's own settings lay over the quality of the live frames from now on
+    /// ([`LiveTuning`]); a number out of its range counts as the nearest one in it.
+    pub fn set_live_tuning(&mut self, tuning: LiveTuning) {
+        self.tuning = tuning;
+        self.apply_quality();
+    }
+
+    /// The renderer's quality of the live frames: the preset, the shadow filter over it, and
+    /// what the player asked for.
+    fn live(&self) -> vc::Quality {
+        tuned(
+            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion),
+            &self.tuning,
+            self.shadow_filter.is_some(),
+        )
+    }
+
+    /// How many times as far the player's setting draws the live frames.
+    fn draw_distance(&self) -> f32 {
+        let times = self.tuning.draw_distance;
+        if times.is_finite() {
+            times.clamp(0.5, 2.0) as f32
+        } else {
+            1.0
+        }
+    }
+
+    /// Hands the renderer its live quality ([`Self::live`]).
     fn apply_quality(&mut self) {
-        let quality = live_quality(self.quality, self.shadow_filter, self.ambient_occlusion);
+        let quality = self.live();
         self.lod_scale = quality_lod_scale(&quality);
         self.renderer.set_quality(quality);
     }
@@ -6694,26 +7166,43 @@ impl WorldRenderer {
         let camera = &camera_view.camera;
         // The cells round the eye, a frame's budget of them ([`Self::stream_at`]).
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
+        // Where the pose's time goes ([`PoseTimings`]): a clock read between its parts.
+        let mut parts = PoseTimings::default();
+        let mut clock = Lap::start();
+        let mut lap = || clock.take();
         self.stream_at(camera.position, camera_view.look(aspect), false, None);
-        let cascades =
-            live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
-        // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
-        let field = Self::view_field_scale(camera_view);
+        parts.stream_ms = lap();
+        let cascades = self.live().cascades;
+        // The field of the view scales every distance of detail ([`Self::view_field_scale`]),
+        // and so does the player's draw distance.
+        let field = Self::view_field_scale(camera_view) * self.draw_distance();
         self.renderer.set_view_distance(field);
         let lod_scale = self.lod_scale * field;
         let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
+        parts.aim_ms = lap();
         self.restore_poses();
+        parts.restore_ms = lap();
         self.place_held(camera, time_s);
-        self.place_tracers();
+        parts.held_ms = lap();
         let lod_distance = LodDistance::for_projection(proj, eye);
         let bone_frames = self.skin(time_s, lod_distance, lod_scale);
+        parts.skin_ms = lap();
         self.pose(time_s);
-        self.restore_bone_frames(bone_frames);
+        // The wheels are placed at the end of it and say their own time.
+        parts.wheels_ms = self.pose_timings.wheels_ms;
+        parts.clips_ms = (lap() - parts.wheels_ms).max(0.0);
+        // Where the weapons are drawn: before the lists have their own frames back.
+        self.place_tracers(time_s);
         self.show_flashes(time_s, view, eye);
+        self.restore_bone_frames(bone_frames);
+        parts.other_ms = lap();
         self.place_far_cells(lod_distance, lod_scale, false);
+        parts.far_ms = lap();
         self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
         self.set_stars();
         self.adapt_exposure(DVec3::from_array(camera.position), time_s);
+        parts.other_ms += lap();
+        self.pose_timings = parts;
         Ok((view, proj, eye))
     }
 
@@ -6907,23 +7396,29 @@ impl WorldRenderer {
         if self.built.shapes.iter().all(|group| group.ids.is_empty()) {
             return;
         }
-        let moved = moved_by_the_simulation(world);
-        if moved.is_empty() {
-            return;
-        }
+        // Who the simulation moves is looked up once a build, not once a sync
+        // ([`move_models::Followers`]).
+        self.index_followers(world);
         let Self {
             renderer,
             built,
             instance_lists,
             ..
         } = self;
+        let Some(moved) = built.followers.as_ref().map(move_models::Followers::moved) else {
+            return;
+        };
+        if moved.is_empty() {
+            return;
+        }
         for group in &mut built.shapes {
             let ShapeGroup {
                 item,
                 ids,
                 instances,
             } = group;
-            let mut changed = false;
+            // The group's list as it is now: made only when one of its bodies moved.
+            let mut placed: Option<Vec<Mat4>> = None;
             for (at, id) in ids.iter().enumerate() {
                 if !moved.contains(id) {
                     continue;
@@ -6933,15 +7428,16 @@ impl WorldRenderer {
                     continue;
                 };
                 let now = placement_of(e, shape_size(e, shape));
-                if let Some(at) = instances.get_mut(at)
-                    && *at != now
+                if instances.get(at).is_some_and(|before| *before != now)
+                    && let Some(at) = placed.get_or_insert_with(|| instances.clone()).get_mut(at)
                 {
                     *at = now;
-                    changed = true;
                 }
             }
-            if changed {
-                give_instances(instance_lists, renderer, *item, instances);
+            // Each that moved where it is in the list, or the list whole when one left its
+            // ground cell ([`move_models::place_list`]).
+            if let Some(placed) = placed {
+                move_models::place_list(instance_lists, renderer, *item, instances, &placed);
             }
         }
         for heap in &mut built.loads {
@@ -6953,8 +7449,9 @@ impl WorldRenderer {
             };
             let now = placement_of(e, [1.0; 3]);
             if heap.at != now {
+                let mut held = vec![heap.at];
+                move_models::place_list(instance_lists, renderer, heap.item, &mut held, &[now]);
                 heap.at = now;
-                give_instances(instance_lists, renderer, heap.item, &[now]);
             }
         }
     }
@@ -7036,7 +7533,25 @@ impl WorldRenderer {
         } = &mut self.built;
         for group in characters {
             let (instances, left_out) = group.placed_in(world, hidden, &self.hands, &hidden_joints);
-            if instances != group.instances || left_out != group.left_out {
+            // The list is the one the items hold but for instances that moved within their
+            // ground cells: each is written where every item has it, and no list is given
+            // (`renderer/move_models.rs`; `docs/decisions.md`, 2026-12-24).
+            if left_out == group.left_out
+                && instances != group.instances
+                && let Some(places) = group.places_of_moved(&instances)
+            {
+                for (item, index, now) in places {
+                    self.renderer.set_instance(item, index as usize, now);
+                    self.instance_lists.writes.fetch_add(1, Ordering::Relaxed);
+                    // What a play moved of it is put back from where it is now.
+                    self.posed
+                        .retain(|(moved, at, _)| !(*moved == item && *at == index));
+                }
+                if let Some(row) = group.model.and_then(|i| models.get_mut(i)) {
+                    row.instances.clone_from(&instances);
+                }
+                group.instances = instances;
+            } else if instances != group.instances || left_out != group.left_out {
                 // Every item of the row at rest again, each instance where the list has it
                 // now; what a play moved is put back from there.
                 let order = vc::Renderer::instance_order(&instances);
@@ -7092,6 +7607,21 @@ impl WorldRenderer {
     /// not skinned on the canonical skeleton draws the same with any of it.
     pub fn set_bodies(&mut self, bodies: BTreeMap<EntityId, BodyMotion>) {
         self.bodies = bodies;
+    }
+
+    /// How each character moved, tick by tick, up to the clock `at_s` seconds, for a host that
+    /// takes pictures without frames between them ([`gamecraft_engine::Session::gaits`],
+    /// `docs/design/animation.md`, *The gait follows the tick*): what eases of a body (where
+    /// it is in its stride, how far its weapon is raised, how it lies in the water) and how
+    /// fast it turns then follow from those ticks, and not from which pictures were taken
+    /// before. A picture later than `at_s` runs on from there, by a quarter of a second at the
+    /// most. `None`, as at first: a window, whose frames are the history.
+    pub fn set_gaits(
+        &mut self,
+        gaits: Option<(f64, BTreeMap<EntityId, gamecraft_engine::GaitTrack>)>,
+    ) {
+        self.gaits = gaits;
+        self.eased.clear();
     }
 
     /// The ground under the characters' feet for the frames and pictures to come
@@ -7280,6 +7810,21 @@ impl WorldRenderer {
         Ok(())
     }
 
+    /// The entities the scene draws as characters, in id order, each once: those
+    /// [`Self::character_feet`] may know the feet of. For a host that asks for each one's
+    /// feet without walking over the world.
+    pub fn drawn_characters(&self) -> Vec<EntityId> {
+        let mut ids: Vec<EntityId> = self
+            .built
+            .characters
+            .iter()
+            .flat_map(|group| group.ids.iter().copied())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// Where the feet of the character `entity` stood in the last frame or picture, in world
     /// axes: the ankle of each leg in the order of its skeleton's roles
     /// ([`pose::Roles::legs`], a canonical body's left first), as the body was drawn. For
@@ -7436,9 +7981,13 @@ impl WorldRenderer {
             hidden,
             raised,
             reloads,
+            recent_reloads,
+            reloaded,
             plays,
             downs,
             waters,
+            gaits,
+            eased,
             holds,
             lying,
             rising,
@@ -7498,8 +8047,48 @@ impl WorldRenderer {
                     body.velocity.get(1).copied().unwrap_or(0.0) as f32,
                     down,
                 );
+                // Without frames between its pictures, what eases of the body and how fast
+                // it turns are what its ticks left ([`crate::gait`]), and the time that
+                // passed is what the picture is past the last of them.
+                let mut turned = body;
+                let mut dt = dt;
+                let mut got_up = false;
+                if let Some((at_s, tracks)) = gaits.as_ref()
+                    && let Some(track) = tracks.get(id)
+                {
+                    let past = eased
+                        .entry((*id, row.asset.clone()))
+                        .or_insert_with(|| crate::gait::run(track, rig.locomotion.as_ref(), clips));
+                    dt = (time_s - at_s).clamp(0.0, POSE_DT_MAX_S);
+                    turned.turn_rate_deg = past.turn_rate_deg;
+                    got_up = past.down && !down;
+                    if let Some(state) = group.locomotion.get_mut(at) {
+                        *state = past.locomotion.clone();
+                    }
+                    keep(raised, *id, past.raised);
+                    keep(carrying, *id, past.carrying);
+                    keep(waters, *id, past.water.clone());
+                    // The reload it had last, if the clip of it still fades out.
+                    let last = track.reloads.back().and_then(|last| {
+                        let w = world?;
+                        let clip = reload_clip_in(w, w.entity(*id)?, last.slot, last.reload.empty)?;
+                        let over = at_s - last.tick as f64 * gamecraft_sim::DT;
+                        Some(reload_clip::Recent {
+                            clip,
+                            phase: reload_clip::Phase {
+                                reload: ReloadPose {
+                                    done: last.reload.done,
+                                    empty: last.reload.empty,
+                                    total_s: last.reload.total_s,
+                                },
+                                over_s: Some(over.max(0.0)),
+                            },
+                        })
+                    });
+                    recent_reloads.insert(*id, last);
+                }
                 let played = waters.entry(*id).or_default().step(water, clips, dt);
-                let host = motion_of(world, *id, bodies);
+                let host = motion_of(world, *id, turned);
                 let motion = if body.swimming && down {
                     crate::swim::carried(host)
                 } else {
@@ -7527,16 +8116,57 @@ impl WorldRenderer {
                 // still after the revive) blended the body to the prone pose it is leaving.
                 let starts_rising = showing == downpose::Showing::Rises && !rising.contains_key(id);
                 let mut stepped: Option<crate::locomotion::State> = None;
+                let mut made_for: Option<crate::locomotion::MadeFor> = None;
+                // The clip its seat names for it, of this body's model ([`crate::seated`]).
+                let seat_clip = body
+                    .place
+                    .filter(|_| seated)
+                    .and_then(|place| {
+                        let vehicle = world?.entity(place.vehicle)?;
+                        let seat = vehicle.vehicle()?.seats.get(place.index)?;
+                        Some((vehicle, seat.id.as_str(), seat.clip.as_deref()?))
+                    })
+                    .and_then(|(vehicle, seat, name)| {
+                        let clip = clips.iter().find(|c| c.name == name);
+                        if clip.is_none() {
+                            let note = format!(
+                                "Seat \"{seat}\" of `{}` poses its occupant by the clip \
+                                 \"{name}\", which the model `{}` does not hold: the engine's own \
+                                 pose is drawn",
+                                if vehicle.name.is_empty() {
+                                    vehicle.id.0.to_string()
+                                } else {
+                                    vehicle.name.clone()
+                                },
+                                row.asset
+                            );
+                            if !notes.contains(&note) {
+                                notes.push(note);
+                            }
+                        }
+                        clip
+                    });
+                let asked = crate::seated::Asked::of(
+                    body.place.as_ref().filter(|_| seated),
+                    seat_clip.is_some(),
+                );
                 let mut drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
                     (Some(set), Some(state)) if !seated => {
-                        if starts_rising {
+                        if (starts_rising && gaits.is_none()) || got_up {
                             state.restart();
                         }
                         let pose = state.step(set, &rig.skeleton, &motion, playing);
                         stepped = Some(pose.state);
+                        made_for = Some(pose.made_for);
                         pose.drawn
                     }
-                    _ => rig.skeleton.stance(&rig.stance, &motion),
+                    _ => match seat_clip {
+                        Some(clip) => {
+                            let pose = crate::pose::Pose::looped(&rig.skeleton.rig, clip, time_s);
+                            rig.skeleton.in_posture(&pose, &motion)
+                        }
+                        None => rig.skeleton.stance(&rig.stance, &motion),
+                    },
                 };
                 // The get-up as the pack's clip plays it ([`crate::getup`]): a body that comes
                 // up to its feet (the locomotion's band is standing), out of a seat and of the
@@ -7631,12 +8261,26 @@ impl WorldRenderer {
                         &motion,
                     );
                 }
+                // The viewer's own body on its way between two stances goes with the eye it is
+                // seen through ([`crate::eye_follow`]). Only that one: every other body is
+                // drawn as its clips have it. One that gets up is posed by its get-up.
+                if *hidden == Some(*id)
+                    && let Some(made_for) = made_for
+                    && !in_water
+                    && !down
+                    && showing == downpose::Showing::AsItIs
+                    && let Some(c) = world.and_then(|w| w.entity(*id)?.character())
+                {
+                    let reach = gamecraft_sim::stance::Stance::Prone.posture().reach(c);
+                    rig.skeleton
+                        .follow_eye(&mut drawn, &motion, made_for, reach as f32);
+                }
                 // The pose of a seat, made from the skeleton ([`Skeleton::sits`](crate::pose::Skeleton::sits)).
                 if seated
                     && let Some(e) = world.and_then(|w| w.entity(*id))
                     && !e.is_down()
                 {
-                    rig.skeleton.sits(&mut drawn, &motion);
+                    rig.skeleton.sits_as(&mut drawn, &motion, &asked);
                 }
                 // A body in its hands ([`crate::carry`]): the wrists go onto it where the
                 // simulation holds it, over the legs' clip, blended in and out over
@@ -7682,6 +8326,27 @@ impl WorldRenderer {
                         rig.skeleton.carries(&mut drawn, &carry, weight, &motion);
                     }
                 }
+                // A reload its body plays by a clip of its own ([`crate::reload_clip`]), the
+                // one under way or the last while it fades out.
+                let recent = {
+                    let now = reloads.get(id).and_then(|r| {
+                        let w = world?;
+                        let e = w.entity(*id)?;
+                        let slot = Some(hands_of(hands, e).held());
+                        Some(reload_clip::Recent {
+                            clip: reload_clip_in(w, e, slot, r.empty)?,
+                            phase: reload_clip::Phase {
+                                reload: *r,
+                                over_s: None,
+                            },
+                        })
+                    });
+                    if now.is_none() && !recent_reloads.contains_key(id) {
+                        None
+                    } else {
+                        reload_clip::step(recent_reloads.entry(*id).or_default(), now, dt)
+                    }
+                };
                 // A character that holds a weapon in its right hand holds it (not one that is
                 // down): at the hip, or at the shoulder while its input aims, tilted while it
                 // reloads and low while its weapon is down. The one the first person is seen
@@ -7692,8 +8357,44 @@ impl WorldRenderer {
                     && let Some(e) = w.entity(*id)
                     && corrects
                     && !e.is_down()
-                    && let Some((kit, note)) = hold_kit(w, e, hands, &rig.skeleton, models)
+                    && !asked.holds()
+                    && let Some((kit, asset, note)) = hold_kit(w, e, hands, &rig.skeleton, models)
                 {
+                    // The clip of the body, if its model holds it and it does not lie: one
+                    // without it reloads the engine's own way.
+                    let by_clip = recent.and_then(|recent| {
+                        let animation = m.animation.as_ref();
+                        let clip = animation.and_then(|a| a.clips.get(a.clip(&recent.clip)?));
+                        let fault = match clip {
+                            Some(clip) if rig.skeleton.can_reload_by(clip) => {
+                                let lies = crate::locomotion::Band::of_upright(motion.upright)
+                                    == crate::locomotion::Band::Prone;
+                                return (!lies).then_some((clip, recent));
+                            }
+                            Some(_) => "moves no joint of its upper body".to_string(),
+                            None => format!(
+                                "is not in its model `{}`, whose clips are: {}",
+                                row.asset,
+                                clips_listed(animation)
+                            ),
+                        };
+                        let note = format!(
+                            "`{}` reloads `{asset}`, whose file names the clip \"{}\" for its \
+                             body; it {fault}; the engine's own reload is drawn",
+                            name_of(world, *id),
+                            recent.clip,
+                        );
+                        if !notes.contains(&note) {
+                            notes.push(note);
+                        }
+                        None
+                    });
+                    // What the hold under it does of a reload: nothing while the clip plays it.
+                    let own_reload = reloads.get(id).map(|r| hold::Reload {
+                        done: r.done as f32,
+                        empty: r.empty,
+                    });
+                    let asked_reload = own_reload.filter(|_| by_clip.is_none());
                     if let Some(note) = note
                         && !notes.contains(&note)
                     {
@@ -7716,18 +8417,14 @@ impl WorldRenderer {
                                 lowered: held.down as f32,
                                 run: held.run as f32,
                             };
-                            let reload = reloads
-                                .get(id)
-                                .map(|r| hold::Reload {
-                                    done: r.done as f32,
-                                    empty: r.empty,
-                                })
-                                .or_else(|| {
-                                    held.reload.map(|done| hold::Reload {
+                            let reload = asked_reload.or_else(|| {
+                                held.reload
+                                    .filter(|_| by_clip.is_none())
+                                    .map(|done| hold::Reload {
                                         done: done as f32,
                                         empty: false,
                                     })
-                                });
+                            });
                             rig.skeleton.hold_given(
                                 &mut drawn,
                                 &motion,
@@ -7746,15 +8443,34 @@ impl WorldRenderer {
                             None => f32::from(target),
                         };
                         raised.insert(*id, amount);
-                        let reload = reloads.get(id).map(|r| hold::Reload {
-                            done: r.done as f32,
-                            empty: r.empty,
-                        });
                         let down = downs.get(id).copied().unwrap_or(hold::Down::UP);
                         rig.skeleton
-                            .hold(&mut drawn, &motion, &kit, amount, reload, down)
+                            .hold(&mut drawn, &motion, &kit, amount, asked_reload, down)
                     };
-                    if let Some(report) = report {
+                    if let Some(mut report) = report {
+                        if let Some((clip, recent)) = by_clip {
+                            let animation = m.animation.as_ref();
+                            let spans = animation
+                                .and_then(|a| a.hands.get(&clip.name))
+                                .map_or(&[][..], Vec::as_slice);
+                            let weapon = models
+                                .get(&asset)
+                                .and_then(|m| m.as_ref().ok()?.animation.as_ref())
+                                .and_then(|a| {
+                                    let node = magazine_node(world, *id);
+                                    reload_clip::Parts::of(a, &recent.phase.reload, &node)
+                                });
+                            report.reloaded = rig.skeleton.reloads(
+                                &mut drawn,
+                                &kit,
+                                clip,
+                                spans,
+                                recent.phase,
+                                weapon,
+                                *hidden == Some(*id),
+                            );
+                            report.reload = own_reload;
+                        }
                         held_now.insert(*id, report);
                     }
                 }
@@ -7770,32 +8486,13 @@ impl WorldRenderer {
                         }
                         None => {
                             // Said once per model and clip, with what the model does hold.
-                            let mut names: Vec<&str> = m
-                                .animation
-                                .as_ref()
-                                .map(|a| a.clips.iter().map(|c| c.name.as_str()).collect())
-                                .unwrap_or_default();
-                            names.sort_unstable();
-                            let who = world.and_then(|w| w.entity(*id)).map_or_else(
-                                || id.0.to_string(),
-                                |e| {
-                                    if e.name.is_empty() {
-                                        id.0.to_string()
-                                    } else {
-                                        e.name.clone()
-                                    }
-                                },
-                            );
                             let note = format!(
-                                "`{who}` plays the clip \"{}\", which its model `{}` does not \
+                                "`{}` plays the clip \"{}\", which its model `{}` does not \
                                  hold; its clips are: {}",
+                                name_of(world, *id),
                                 play.clip,
                                 row.asset,
-                                if names.is_empty() {
-                                    "none".to_string()
-                                } else {
-                                    names.join(", ")
-                                }
+                                clips_listed(m.animation.as_ref())
                             );
                             if !notes.contains(&note) {
                                 notes.push(note);
@@ -8327,6 +9024,11 @@ impl WorldRenderer {
         raised.retain(|id, _| held_now.contains_key(id));
         // A character gone from the picture takes its carry with it.
         carrying.retain(|id, _| bodies.contains_key(id));
+        recent_reloads.retain(|id, last| last.is_some() && bodies.contains_key(id));
+        *reloaded = held_now
+            .iter()
+            .filter_map(|(id, report)| Some((*id, report.reloaded?)))
+            .collect();
         // What is kept of a character down and alive, and of one getting up, goes with the
         // character.
         lying.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());
@@ -8375,15 +9077,15 @@ impl WorldRenderer {
     /// A launcher's shot, as the simulation reports it: from `at_s` on the clock every model
     /// of `entity` that has a clip for the shot plays it (its own model and its attachments;
     /// `fire`, `reload_empty` or `reload`, `dry`, `selector_<mode>` for a change of fire mode,
-    /// as [`Clip::name`] chooses), a shot kicks
-    /// what fired it ([`Self::recoil_deg`]) and lights a muzzle flash at `muzzle`; when
-    /// `entity` is the hidden character of a view through its eyes, its flash shows at its
-    /// held weapon's muzzle instead, small, and with no muzzle known its light alone. Nothing
-    /// changes for a model without the clip. With `cycle`, the launcher's numbers, the clip is
-    /// fitted to the simulation's duration ([`playback::fit`]): a shot's cycle ends at
-    /// `rate_s`, a reload at `reload_s`; without it plays as authored. The frames from `at_s`
-    /// on show it until the clip ends, and a picture at `at_s` shows the same as a live frame
-    /// then.
+    /// as [`Clip::name`] chooses), a shot kicks what fired it ([`Self::recoil_deg`]) and
+    /// lights a muzzle flash: at the muzzle of the weapon a character holds, as it is drawn,
+    /// and at `muzzle` for anything else and for a weapon whose muzzle is not known. When
+    /// `entity` is the hidden character of a view through its eyes its flash is small, and
+    /// with no muzzle known its light alone. Nothing changes for a model without the clip.
+    /// With `cycle`, the launcher's numbers, the clip is fitted to the simulation's duration
+    /// ([`playback::fit`]): a shot's cycle ends at `rate_s`, a reload at `reload_s`; without
+    /// it plays as authored. The frames from `at_s` on show it until the clip ends, and a
+    /// picture at `at_s` shows the same as a live frame then.
     pub fn shot(
         &mut self,
         entity: EntityId,
@@ -8392,22 +9094,58 @@ impl WorldRenderer {
         muzzle: [f64; 3],
         cycle: Option<Cycle>,
     ) {
+        self.shot_by(entity, shot, at_s, muzzle, cycle, false);
+    }
+
+    /// [`Self::shot`] of the mount of the vehicle's seat `entity` sits on: `muzzle` is the
+    /// mount's, and its flash shows there in every view, also through the eyes of `entity`,
+    /// whatever weapon it holds or none. What `entity` holds plays no clip and is not kicked;
+    /// its view springs ([`Self::recoil_deg`]).
+    pub fn mount_shot(
+        &mut self,
+        entity: EntityId,
+        shot: Shot,
+        at_s: f64,
+        muzzle: [f64; 3],
+        cycle: Option<Cycle>,
+    ) {
+        self.shot_by(entity, shot, at_s, muzzle, cycle, true);
+    }
+
+    /// Both of them.
+    fn shot_by(
+        &mut self,
+        entity: EntityId,
+        shot: Shot,
+        at_s: f64,
+        muzzle: [f64; 3],
+        cycle: Option<Cycle>,
+        mount: bool,
+    ) {
         if !at_s.is_finite() || !muzzle.iter().all(|v| v.is_finite()) {
             return;
         }
-        self.play(Play {
-            entity,
-            clip: Clip::of(shot),
-            start_s: at_s,
-            fit_s: shot.fit(cycle),
-            looped: false,
-        });
+        // A mount's shot is not one of the weapon its gunner holds: no clip of that plays.
+        if !mount {
+            self.play(Play {
+                entity,
+                clip: Clip::of(shot),
+                start_s: at_s,
+                fit_s: shot.fit(cycle),
+                looped: false,
+            });
+        }
         if shot == Shot::Fire {
-            self.playback.recoil(entity, at_s);
-            let mut flash = playback::Flash::muzzle(at_s, muzzle);
-            // The flash of a weapon held in the first person shows at its muzzle, wherever
-            // the weapon is held then.
-            flash.held = (Some(entity) == self.hidden).then_some(entity);
+            if mount {
+                self.playback.mount_recoil(entity, at_s);
+            } else {
+                self.playback.recoil(entity, at_s);
+            }
+            let mut flash = playback::Flash::muzzle(at_s, muzzle).of_shot(entity);
+            // The flash of a held weapon shows at its muzzle, wherever the weapon is drawn
+            // then; a mount's at the mount's.
+            flash.held = Some(entity);
+            flash.mount = mount;
             self.playback.flash(flash);
         }
     }
@@ -8797,26 +9535,43 @@ impl WorldRenderer {
         self.hold_parts(time_s);
         self.hide_out();
         self.place_loose();
+        let wheels_clock = Instant::now();
         self.place_wheels();
+        self.pose_timings.wheels_ms = elapsed_ms(wheels_clock);
     }
 
     /// Places the wheels of every vehicle before the frame or the picture: as the simulation
     /// last said of them ([`Self::set_wheels`]), else as the document has them. A wheel whose
-    /// model has the node for it (`wheel_<i>`) is that node, drawn where the wheel is, turned
-    /// by its steer and spun by its rolling; its hub (`hub_<i>`) is turned with it; in the
-    /// entity's own row both are left out for it, as a loose part's node is, until the next
-    /// frame puts them back ([`Self::restore_poses`]). A wheel without a node is a plain
-    /// cylinder, unless the model has the node and cannot part with it: then what it draws at
-    /// rest stays. An unchanged set uploads nothing.
+    /// model has the node for it (`wheel_<i>`) is that node with everything under it, moved
+    /// in the entity's own row as a clip moves a door's node: where the wheel is, turned by
+    /// its steer and spun by its rolling, at the level of detail of the rest of the vehicle;
+    /// its hub (`hub_<i>`) is turned with it and not spun. A part under both goes with the
+    /// nearer one. The next frame puts them back first ([`Self::restore_poses`]). A wheel
+    /// without a node is a plain cylinder, unless the model has the node and cannot part with
+    /// it: then what it draws at rest stays. The ring mounts of the seats, their `ring` and
+    /// `cradle` nodes, and the steering wheels the seats name are moved the same way
+    /// (`crate::mounts`).
     fn place_wheels(&mut self) {
         let Some(world) = self.last_world.take() else {
             return;
         };
         let count = self.instance_lists.clone();
+        // The vehicles of the world: those the syncs know of ([`update_vehicles`]), looked up
+        // one by one; the world walked only when no sync listed them.
+        let vehicles: Vec<&Entity> = match &self.vehicles {
+            Some(ids) => ids.iter().filter_map(|id| world.entity(*id)).collect(),
+            None => world.entities().filter(|e| e.vehicle().is_some()).collect(),
+        };
+        let vehicles_of = || vehicles.iter().copied();
+        let wheeled: Vec<_> = vehicles_of()
+            .filter_map(crate::wheels::vehicle_of)
+            .collect();
+        let mounted: Vec<_> = vehicles_of()
+            .filter_map(crate::mounts::vehicle_of)
+            .collect();
         let Self {
             renderer,
             built,
-            models,
             wheels,
             mounts,
             posed,
@@ -8824,175 +9579,160 @@ impl WorldRenderer {
             ..
         } = self;
         let mut cylinders: Vec<Mat4> = Vec::new();
-        let mut groups: BTreeMap<(String, String), Vec<Mat4>> = BTreeMap::new();
-        let mut left_out: Vec<(EntityId, Vec<String>)> = Vec::new();
-        // Per vehicle with a drawn mount: its frame in the world and the turn of each mount node
-        // in its own frame, for the parts under such a node that its item does not draw.
-        let mut carried: BTreeMap<EntityId, (DMat4, Vec<(String, DMat4)>)> = BTreeMap::new();
-        for vehicle in crate::wheels::vehicles_of(&world) {
+        // Per vehicle whose model has a node the simulation moves: the model's carrier, and
+        // where each of its nodes puts what hangs under it, the world from model space.
+        let mut moved: BTreeMap<EntityId, (&Carrier, Vec<Option<DMat4>>)> = BTreeMap::new();
+        let carriers = &built.carriers;
+        let carrier_of = |model: Option<&Model>| {
+            let asset = &model?.asset;
+            carriers.iter().find(|carrier| carrier.asset == *asset)
+        };
+        for vehicle in wheeled {
             let Some(e) = world.entity(vehicle.entity) else {
                 continue;
             };
             let poses = wheels.get(&vehicle.entity);
-            let mut hidden = Vec::new();
-            let model = vehicle.model.as_ref().and_then(|m| {
-                models
-                    .get(&m.asset)
-                    .and_then(|m| m.as_ref().ok())
-                    .map(|resident| (m, resident))
-            });
+            let carrier = carrier_of(vehicle.model.as_ref());
+            let size = vehicle
+                .model
+                .as_ref()
+                .map_or([1.0; 3], |m| model_size(e, m));
+            let mut places = vec![None; carrier.map_or(0, |c| c.nodes.len())];
             for (index, wheel) in vehicle.wheels.iter().enumerate() {
                 let pose = poses
                     .and_then(|p| p.get(index).copied())
                     .unwrap_or_else(|| WheelPose::at_rest(wheel))
                     .settled(wheel);
-                let wheel_node = gamecraft_world::vehicle_nodes::wheel_node(index);
-                let hub_node = gamecraft_world::vehicle_nodes::hub_node(index);
-                let mut drawn = false;
-                let mut stuck = false;
-                if let Some((m, resident)) = &model {
-                    for (frame, node) in [
-                        (crate::wheels::wheel_frame(wheel, &pose), &wheel_node),
-                        (crate::wheels::hub_frame(wheel, &pose), &hub_node),
-                    ] {
-                        if let Some(item) = built
-                            .wheel_nodes
-                            .iter()
-                            .find(|i| i.asset == m.asset && i.node == *node)
-                        {
-                            groups
-                                .entry((m.asset.clone(), node.clone()))
-                                .or_default()
-                                .push(
-                                    crate::wheels::node_frame(
-                                        e,
-                                        frame,
-                                        model_size(e, m),
-                                        item.from_node,
-                                        item.axes,
-                                    )
-                                    .as_mat4(),
-                                );
-                            hidden.push(node.clone());
-                            drawn |= *node == wheel_node;
-                        }
+                let mut place = |name: &str, frame: DMat4| {
+                    let Some((at, node)) = carrier.and_then(|c| c.node(name)) else {
+                        return false;
+                    };
+                    if let Some(slot) = places.get_mut(at) {
+                        *slot = Some(crate::wheels::node_frame(
+                            e,
+                            frame,
+                            size,
+                            node.from_node,
+                            node.axes,
+                        ));
                     }
-                    // The file has the wheel's node but the model cannot part with it (it was
-                    // in the world as a plain model before it was a vehicle's): what it draws
-                    // at rest stays, and no cylinder is put over it.
-                    stuck = !drawn
-                        && resident
-                            .animation
-                            .as_ref()
-                            .is_some_and(|a| node_of(a, &wheel_node).is_some());
-                }
-                if !drawn && !stuck {
+                    true
+                };
+                place(
+                    &gamecraft_world::vehicle_nodes::hub_node(index),
+                    crate::wheels::hub_frame(wheel, &pose),
+                );
+                let has_node = place(
+                    &gamecraft_world::vehicle_nodes::wheel_node(index),
+                    crate::wheels::wheel_frame(wheel, &pose),
+                );
+                if !has_node {
                     cylinders.push(crate::wheels::cylinder_frame(e, wheel, &pose).as_mat4());
                 }
             }
-            if !hidden.is_empty() {
-                left_out.push((vehicle.entity, hidden));
+            if let Some(carrier) = carrier {
+                moved.insert(vehicle.entity, (carrier, places));
             }
         }
-        // The ring mounts of the seats: their `ring` and `cradle` nodes where the file has
-        // them, turned as the simulation has them (`crate::mounts`); a mount at its rest
-        // draws its nodes as the row would. The node's triangles and those of every node
-        // under it that no other part moves are its mover's (`model::Animation::mover_of`).
-        for vehicle in crate::mounts::vehicles_of(&world) {
-            let Some(e) = world.entity(vehicle.entity) else {
+        // The steering wheels the seats name, turned with the wheels they steer: about their
+        // own axis, as the hands on them go ([`gamecraft_world::SteeringWheel`]); a turn in the
+        // entity's own frame, as a mount's below.
+        for e in vehicles {
+            let (Some(vehicle), Some(model)) = (e.vehicle(), e.visible_model()) else {
                 continue;
             };
-            let Some(model) = vehicle.model.as_ref().and_then(|m| {
-                models
-                    .get(&m.asset)
-                    .and_then(|m| m.as_ref().ok())
-                    .map(|resident| (m, resident))
-            }) else {
+            let named = steering_nodes(vehicle);
+            if named.is_empty() {
+                continue;
+            }
+            let Some(carrier) = carrier_of(Some(model)) else {
                 continue;
             };
-            let mut hidden = Vec::new();
-            let mut turns = Vec::new();
+            let steer_deg = vehicle
+                .wheels
+                .iter()
+                .position(|w| w.steer)
+                .and_then(|index| wheels.get(&e.id)?.get(index))
+                .map_or(0.0, |pose| pose.steer_deg);
+            let (_, places) = moved
+                .entry(e.id)
+                .or_insert_with(|| (carrier, vec![None; carrier.nodes.len()]));
+            let scale = DMat4::from_scale(DVec3::from_array(model_size(e, model)));
+            for (wheel, node) in named {
+                if let Some((at, _)) = carrier.node(node)
+                    && let Some(slot) = places.get_mut(at)
+                {
+                    let deg = wheel.turned_deg(steer_deg, vehicle.max_steer_deg);
+                    let turn = steering_frame(wheel, deg);
+                    *slot = Some(crate::wheels::entity_frame(e) * turn * scale);
+                }
+            }
+        }
+        // The ring mounts of the seats, turned as the simulation has them: a turn in the
+        // entity's own frame, so at its rest a mount is where the row has it.
+        for vehicle in mounted {
+            let (Some(e), Some(model)) = (world.entity(vehicle.entity), &vehicle.model) else {
+                continue;
+            };
+            let Some(carrier) = carrier_of(Some(model)) else {
+                continue;
+            };
+            let (_, places) = moved
+                .entry(vehicle.entity)
+                .or_insert_with(|| (carrier, vec![None; carrier.nodes.len()]));
+            let scale = DMat4::from_scale(DVec3::from_array(model_size(e, model)));
             for (index, mount) in vehicle.mounts.iter().enumerate() {
                 let pose = mounts
                     .get(&vehicle.entity)
                     .and_then(|p| p.get(index).copied())
                     .unwrap_or(MountPose::AT_REST)
                     .sane();
-                for (turn, node) in [
-                    (crate::mounts::ring_frame(mount, &pose), mount.ring.as_str()),
-                    (
-                        crate::mounts::cradle_frame(mount, &pose),
-                        mount.cradle.as_str(),
-                    ),
+                for (name, turn) in [
+                    (&mount.ring, crate::mounts::ring_frame(mount, &pose)),
+                    (&mount.cradle, crate::mounts::cradle_frame(mount, &pose)),
                 ] {
-                    if let Some(item) = built
-                        .wheel_nodes
-                        .iter()
-                        .find(|i| i.asset == model.0.asset && i.node == node)
+                    if let Some((at, _)) = carrier.node(name)
+                        && let Some(slot) = places.get_mut(at)
                     {
-                        // The node's parts are in model space, brought into the node's own
-                        // frame by `from_node`: the node's origin, turned about the trunnion,
-                        // puts them back where the file has them at rest, and turned with the
-                        // ring and the cradle otherwise, whatever the node's origin is.
-                        let origin = item.from_node.inverse().transform_point3(DVec3::ZERO);
-                        let frame = turn * DMat4::from_translation(origin);
-                        groups
-                            .entry((model.0.asset.clone(), node.to_owned()))
-                            .or_default()
-                            .push(
-                                crate::wheels::node_frame(
-                                    e,
-                                    frame,
-                                    model_size(e, model.0),
-                                    item.from_node,
-                                    item.axes,
-                                )
-                                .as_mat4(),
-                            );
-                        hidden.push(node.to_owned());
-                        turns.push((node.to_owned(), turn));
+                        *slot = Some(crate::wheels::entity_frame(e) * turn * scale);
                     }
                 }
             }
-            if !hidden.is_empty() {
-                left_out.push((vehicle.entity, hidden));
-                carried.insert(vehicle.entity, (crate::wheels::entity_frame(e), turns));
-            }
         }
-        // The wheels' nodes out of the entities' own rows. A part under a mount's node that
-        // the node's item does not draw (what the ring's node carries beside a level of its
-        // own: a shield, a pintle, the ring's drive) turns with the node instead, in the row.
-        for (entity, nodes) in &left_out {
+        // Every part of the vehicle's own row goes with the nearest node over it that moves.
+        for (entity, (carrier, places)) in &moved {
             for row in built.rows_of(
                 *entity,
                 true,
                 true,
                 picture_slot(Some(&world), hands, *entity),
             ) {
-                let Some(Ok(m)) = models.get(row.asset) else {
+                if row.asset != carrier.asset {
                     continue;
-                };
+                }
                 for item in row.items {
-                    let Some(mover) = mover_of(m, item) else {
+                    let Some(now) = item
+                        .mover
+                        .and_then(|mover| carrier.under.get(&mover))
+                        .and_then(|over| {
+                            over.iter()
+                                .find_map(|&at| places.get(at).copied().flatten())
+                        })
+                        .map(|place| place.as_mat4())
+                        .filter(|place| place.is_finite())
+                    else {
                         continue;
                     };
-                    if !mover_is(m, mover, nodes) {
-                        continue;
-                    }
                     let (Some(&index), Some(&rest)) =
                         (item.order.get(row.at), row.instances.get(row.at))
                     else {
                         continue;
                     };
-                    let turned = carried.get(entity).and_then(|(frame, turns)| {
-                        carried_turn(m, mover, nodes, turns)
-                            .map(|turn| (*frame * turn * frame.inverse()).as_mat4() * rest)
-                    });
-                    let now = turned
-                        .filter(|t| t.is_finite())
-                        .unwrap_or_else(|| rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)));
-                    renderer.set_instance(item.item, index as usize, now);
-                    posed.push((item.item, index, rest));
+                    if now != rest {
+                        renderer.set_instance(item.item, index as usize, now);
+                        count.writes.fetch_add(1, Ordering::Relaxed);
+                        posed.push((item.item, index, rest));
+                    }
                 }
             }
         }
@@ -9002,29 +9742,11 @@ impl WorldRenderer {
         } else {
             &cylinders
         };
-        if let Some(item) = &mut built.wheel_cylinders
-            && item.instances != wanted
-        {
-            Lists {
-                count: &count,
-                renderer: &mut *renderer,
-            }
-            .set_instances(item.item, wanted);
-            item.instances = wanted.to_vec();
-        }
-        // The nodes' items: one per (asset, node), made at the build.
-        for item in &mut built.wheel_nodes {
-            let now = groups
-                .get(&(item.asset.clone(), item.node.clone()))
-                .map_or(&[][..], Vec::as_slice);
-            if item.instances != now {
-                Lists {
-                    count: &count,
-                    renderer: &mut *renderer,
-                }
-                .set_instances(item.item, now);
-                item.instances = now.to_vec();
-            }
+        // A wheel that turned or rolled on is written where it is in its item's list; the
+        // list is given whole when the wheels are others or one left its ground cell
+        // ([`move_models::place_list`]).
+        if let Some(item) = &mut built.wheel_cylinders {
+            move_models::place_list(&count, renderer, item.item, &mut item.instances, wanted);
         }
         self.last_world = Some(world);
     }
@@ -9044,6 +9766,7 @@ impl WorldRenderer {
             playback: _,
             posed,
             reloads,
+            reloaded,
             reload_offsets,
             hands,
             last_world,
@@ -9051,6 +9774,8 @@ impl WorldRenderer {
         } = self;
         reload_offsets.clear();
         for (entity, reload) in reloads {
+            // What the body's own clip has the parts do, when it plays the reload.
+            let by_body = reloaded.get(entity);
             for row in built.rows_of(
                 *entity,
                 true,
@@ -9072,47 +9797,44 @@ impl WorldRenderer {
                         };
                         let fit = playback::fit(f64::from(clip.duration), Some(reload.total_s));
                         let since = reload.done * reload.total_s;
+                        // In step with the body's clip: at the same share of the reload.
+                        let at = match by_body {
+                            Some(body) => body.done * f64::from(clip.duration),
+                            None => fit.clip_time(since),
+                        };
                         if since.is_finite() && since >= 0.0 {
                             pose_row(
                                 renderer,
                                 row,
                                 &m.movers,
-                                Some((&animation.rig, clip, fit.clip_time(since), false)),
+                                Some((&animation.rig, clip, at, false)),
                                 None,
                                 posed,
                             );
                         }
                     }
                     None => {
-                        // The magazine's node: the one the launcher's `drops` names, else the
-                        // agreed name.
-                        let magazine = last_world
-                            .as_ref()
-                            .and_then(|w| {
-                                w.entity(*entity)
-                                    .and_then(|e| crate::held_item::launcher_of(w, e))
-                            })
-                            .and_then(|launcher| launcher.drops.as_ref())
-                            .map(|d| d.node.as_str())
-                            .filter(|node| !node.is_empty())
-                            .unwrap_or(crate::reload::MAGAZINE_NODE);
-                        let phase = crate::reload::pose_at(reload.done as f32, reload.empty);
-                        for (base, offset) in [
-                            (magazine, phase.magazine_offset()),
-                            (crate::reload::HANDLE_NODE, phase.handle_offset()),
+                        let magazine = magazine_node(last_world.as_ref(), *entity);
+                        let [out, pulled] = match by_body.and_then(|body| body.parts) {
+                            Some(parts) => [parts.magazine, parts.handle],
+                            None => {
+                                let phase =
+                                    crate::reload::pose_at(reload.done as f32, reload.empty);
+                                [phase.magazine_offset(), phase.handle_offset()]
+                                    .map(Mat4::from_translation)
+                            }
+                        };
+                        for (base, moved) in [
+                            (magazine.as_str(), out),
+                            (crate::reload::HANDLE_NODE, pulled),
                         ] {
-                            let Some(node) = node_of(animation, base) else {
+                            let Some(node) = animation.node_of(base) else {
                                 continue;
                             };
-                            if offset.length_squared() <= 0.0 {
-                                continue;
+                            if pose_row_node(renderer, row, node, moved, posed) {
+                                reload_offsets
+                                    .insert((*entity, base.to_owned()), moved.w_axis.truncate());
                             }
-                            reload_offsets.insert((*entity, base.to_owned()), offset);
-                            let mut space = animation.rig.rest_space();
-                            if let Some(at) = space.get_mut(node) {
-                                *at = Mat4::from_translation(offset) * *at;
-                            }
-                            pose_row_space(renderer, row, &m.movers, node, &space, posed);
                         }
                     }
                 }
@@ -9162,7 +9884,7 @@ impl WorldRenderer {
                     else {
                         continue;
                     };
-                    let Some(node) = node_of(animation, &part.node) else {
+                    let Some(node) = animation.node_of(&part.node) else {
                         continue;
                     };
                     let switch_play = row.slot.and_then(|slot| {
@@ -9330,9 +10052,15 @@ impl WorldRenderer {
                 .loose_items
                 .iter()
                 .any(|i| &i.asset == asset && &i.node == node);
-            if !made && let Some(item) = self.node_item(asset, node) {
-                self.loose_items.push(item);
+            if made {
+                continue;
             }
+            let mut item = self.node_item(asset, node);
+            if item.is_none() {
+                self.bring_part(asset, node);
+                item = self.node_item(asset, node);
+            }
+            self.loose_items.extend(item);
         }
         for ((asset, node), frames) in groups {
             let Some(item) = self
@@ -9342,7 +10070,13 @@ impl WorldRenderer {
             else {
                 continue;
             };
-            let from_node = item.from_node;
+            // A part's pose is a place and a turn: what its node is scaled by is put back, as
+            // `from_node` takes it out.
+            let from_node = if item.scale.abs_diff_eq(DVec3::ONE, 1e-5) {
+                item.from_node
+            } else {
+                DMat4::from_scale(item.scale) * item.from_node
+            };
             let instances: Vec<Mat4> = frames
                 .iter()
                 .map(|frame| (*frame * from_node).as_mat4())
@@ -9355,6 +10089,48 @@ impl WorldRenderer {
                     &instances,
                 );
                 item.instances = instances;
+            }
+        }
+    }
+
+    /// Has the model `asset` resident with its node `node` as a part of its own, for a loose
+    /// part of it that [`Self::node_item`] cannot draw yet. A round's case is a model no entity shows. The build of a scene that names
+    /// the round uploads it ([`upload_missing`]); one the scene does not name (the round is in a
+    /// stowed magazine, or its catalog came later) is uploaded here, once, when its first case
+    /// flies. A model that is drawn already, whole, is read again with the node apart by the
+    /// next sync, which builds the scene for it once.
+    fn bring_part(&mut self, asset: &str, node: &str) {
+        match self.models.get(asset) {
+            Some(Ok(m)) if !m.separable.iter().any(|n| n == node) => {
+                let part = (asset.to_string(), vec![node.to_string()]);
+                if !self.loose_separable.contains(&part) {
+                    self.loose_separable.push(part);
+                    self.synced = None;
+                }
+            }
+            Some(_) => {}
+            None => {
+                let mut parts = self
+                    .last_world
+                    .as_ref()
+                    .and_then(|world| separable_of(world, &self.held_separable).remove(asset))
+                    .unwrap_or_default();
+                if !parts.iter().any(|n| n == node) {
+                    parts.push(node.to_string());
+                }
+                let made = upload_model(
+                    &mut self.renderer,
+                    asset,
+                    &self.asset_files,
+                    &mut self.model_textures,
+                    &parts,
+                    &self.models_ahead,
+                );
+                self.models_ahead.models.remove(asset);
+                if made.is_ok() {
+                    self.model_uploads += 1;
+                }
+                self.models.insert(asset.to_string(), made);
             }
         }
     }
@@ -9438,7 +10214,7 @@ impl WorldRenderer {
     fn node_item(&mut self, asset: &str, node: &str) -> Option<NodeItem> {
         let m = self.models.get(asset)?.as_ref().ok()?;
         let animation = m.animation.as_ref()?;
-        let index = node_of(animation, node)?;
+        let index = animation.node_of(node)?;
         let mover = m.movers.iter().find(|mover| mover.node == index)?;
         let distances = LodDistances::resolve(
             m.read.levels,
@@ -9463,6 +10239,7 @@ impl WorldRenderer {
         if !from_node.is_finite() {
             return None;
         }
+        let (scale, _, _) = rest.to_scale_rotation_translation();
         let item = self.renderer.add_lod_item(&drawn, &[]);
         self.renderer.set_item_cull_fade(item, MODEL_CULL_FADE);
         self.built.items.push(item);
@@ -9470,18 +10247,54 @@ impl WorldRenderer {
             asset: asset.to_string(),
             node: node.to_string(),
             from_node,
-            axes: rest_axes(rest),
+            scale,
             item,
             instances: Vec::new(),
         })
     }
 
+    /// The muzzle of the weapon the character `entity` holds, world metres, where this frame
+    /// draws the weapon: in the first person where the view holds it ([`Self::held_muzzle`]),
+    /// else on the frame of its model in the hand, with the kick of its latest shot. Asked
+    /// while the lists have the bones' frames ([`Self::skin`]). `None` for a character that
+    /// holds no weapon with a muzzle, one that is not drawn, and anything but a character.
+    fn drawn_muzzle(&self, entity: EntityId, time_s: f64) -> Option<[f64; 3]> {
+        if self.hidden == Some(entity) {
+            return self.held_muzzle;
+        }
+        let world = self.last_world.as_ref()?;
+        let e = world.entity(entity)?;
+        let carried = held::carried_in(world, e, Some(hands_of(&self.hands, e).held()))?;
+        let muzzle = DVec3::from_array(carried.muzzle_m?);
+        let (group, at) = self.built.characters.iter().find_map(|group| {
+            let at = group
+                .ids
+                .iter()
+                .zip(&group.mounts)
+                .position(|(&id, mount)| id == entity && *mount == carried.weapon)?;
+            Some((group, group.listed_at(at)?))
+        })?;
+        let frame = group.instances.get(at)?.as_dmat4();
+        // Only a weapon with parts that move is kicked ([`Built::rows_of`]).
+        let (pitch, back) = if group.items.iter().any(|item| item.mover.is_some()) {
+            self.playback.recoil_of(entity, time_s)
+        } else {
+            (0.0, 0.0)
+        };
+        let kick = DMat4::from_rotation_x(deg_to_rad(pitch))
+            * DMat4::from_translation(DVec3::new(0.0, 0.0, back));
+        let at = (frame * kick).transform_point3(muzzle);
+        at.is_finite().then(|| at.to_array())
+    }
+
     /// The flashes that show at `time_s` from `view`, taken by `eye`: their lights beside
     /// the world's (set again when they change), and a glowing quad at each muzzle, turned to
-    /// the camera. The flash of the held weapon is at that weapon's muzzle, wherever it is
-    /// held this frame, and small as the engine's quad looks from
-    /// [`playback::FLASH_HELD_DISTANCE_M`] ([`playback::Flash::quad_m`]); with no muzzle
-    /// known it is where the simulation named it and has no quad, its light only.
+    /// the camera. The flash of a weapon a character holds is at that weapon's muzzle as this
+    /// frame draws it ([`Self::drawn_muzzle`]), or where the simulation named it with no
+    /// muzzle known. That of the view's own weapon is small, as the engine's quad looks from
+    /// [`playback::FLASH_HELD_DISTANCE_M`] ([`playback::Flash::quad_m`]), and has no quad
+    /// without a muzzle, its light only. The flash of the mount the view's character serves
+    /// is at the mount's muzzle, as small.
     fn show_flashes(&mut self, time_s: f64, view: Mat4, eye: Vec3) {
         self.place_dust(view);
         let showing: Vec<&playback::Flash> = self
@@ -9491,22 +10304,27 @@ impl WorldRenderer {
             .filter(|f| f.shows_at(time_s))
             .collect();
         let mut lights: Vec<vc::Light> = self.spots.iter().map(vc_light).collect();
-        let (hidden, muzzle) = (self.hidden, self.held_muzzle);
+        let hidden = self.hidden;
         // Where each showing flash is, and how wide its quad is (`None`: no quad). A flash of
-        // the held weapon shows at the weapon's muzzle when it is known, and is small there;
-        // without a muzzle it is at the point the simulation named and has no quad at all.
+        // a held weapon shows at the weapon's muzzle when it is known, else at the point the
+        // simulation named; that of the view's own weapon is small, and has no quad at all
+        // without a muzzle.
         let placed: Vec<(DVec3, Option<f32>)> = showing
             .iter()
             .map(|f| {
                 let named = DVec3::from_array(f.position.map(f64::from));
                 let own = f.held.filter(|e| Some(*e) == hidden);
-                match own.and(muzzle) {
-                    Some(m) => {
-                        let m = DVec3::from_array(m);
-                        (m, f.quad_m(true, (m.as_vec3() - eye).length()))
-                    }
-                    None => (named, f.quad_m(own.is_some(), 0.0)),
+                if own.is_some() && f.mount {
+                    let distance = (named.as_vec3() - eye).length();
+                    return (named, f.quad_m(true, distance));
                 }
+                let muzzle = f
+                    .held
+                    .filter(|_| !f.mount)
+                    .and_then(|entity| self.drawn_muzzle(entity, time_s))
+                    .map(DVec3::from_array);
+                let distance = muzzle.map_or(0.0, |m| (m.as_vec3() - eye).length());
+                (muzzle.unwrap_or(named), f.quad_m(own.is_some(), distance))
             })
             .collect();
         lights.extend(showing.iter().zip(&placed).map(|(f, (at, _))| vc::Light {
@@ -9529,8 +10347,11 @@ impl WorldRenderer {
         let instances: Vec<Mat4> = showing
             .iter()
             .zip(placed.iter().copied())
-            .filter_map(|(_, (at, width))| {
+            .filter_map(|(flash, (at, width))| {
                 let s = width?;
+                let (sin, cos) = f64::from(flash.turn_rad).psin_cos();
+                let (sin, cos) = (sin as f32, cos as f32);
+                let (right, up) = (right * cos + up * sin, up * cos - right * sin);
                 Some(Mat4::from_cols(
                     (right * s).extend(0.0),
                     (up * s).extend(0.0),
@@ -9802,28 +10623,35 @@ impl WorldRenderer {
     /// without a rebuild); called by every sync. An item whose entities all stand still
     /// uploads nothing.
     fn move_glows(&mut self, world: &World) {
-        let mut uploads: Vec<(vc::ItemId, Vec<Mat4>)> = Vec::new();
-        for group in &mut self.built.glows {
+        let Self {
+            built,
+            renderer,
+            instance_lists,
+            ..
+        } = self;
+        for group in &mut built.glows {
             if !group.placed.iter().any(|p| p.walks) {
                 continue;
             }
             let mut instances = Vec::with_capacity(group.placed.len());
-            let mut changed = false;
             for (p, before) in group.placed.iter().zip(&group.instances) {
                 let now = world
                     .entity(p.id)
                     .and_then(|e| e.visible_glow().and_then(|g| glow::matrix(e, g)))
                     .unwrap_or(*before);
-                changed |= now != *before;
                 instances.push(now);
             }
-            if changed {
-                group.instances = instances.clone();
-                uploads.push((group.item, instances));
+            // Each that moved where it is in the list, or the list whole when one left its
+            // ground cell ([`move_models::place_list`]); nothing when none moved.
+            if instances.len() == group.instances.len() {
+                move_models::place_list(
+                    instance_lists,
+                    renderer,
+                    group.item,
+                    &mut group.instances,
+                    &instances,
+                );
             }
-        }
-        for (item, instances) in uploads {
-            give_instances(&self.instance_lists, &mut self.renderer, item, &instances);
         }
     }
 
@@ -9941,12 +10769,13 @@ impl WorldRenderer {
         );
         self.restore_poses();
         self.place_held(&camera.camera, request.time_s);
-        self.place_tracers();
         let lod_distance = LodDistance::for_projection(proj, eye);
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.pose(request.time_s);
-        self.restore_bone_frames(bone_frames);
+        // Where the weapons are drawn: before the lists have their own frames back.
+        self.place_tracers(request.time_s);
         self.show_flashes(request.time_s, view, eye);
+        self.restore_bone_frames(bone_frames);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(lod_distance, field, true);
         self.place_reticle_dots(camera, aspect, height, request.time_s);
@@ -9997,6 +10826,7 @@ impl WorldRenderer {
                 instances: u64::from(stats.instances),
                 forward_triangles,
                 models,
+                detail_scale: field,
                 hlod,
                 water,
                 water_areas: self.water_areas,
@@ -10090,7 +10920,7 @@ impl WorldRenderer {
     /// side the camera came from.
     pub fn count_models(&self, camera: &Camera, aspect: f64) -> Vec<ModelStats> {
         let (view, proj, eye) = camera.matrices(aspect, self.planes(camera));
-        let field = Self::view_field_scale(&CameraView::from(*camera));
+        let field = Self::view_field_scale(&CameraView::from(*camera)) * self.draw_distance();
         self.account(proj * view, eye.into(), self.lod_scale * field)
     }
 
@@ -10125,11 +10955,20 @@ impl WorldRenderer {
         self.renderer.stats().texture_breakdown
     }
 
-    /// How many times the scene's pipelines were compiled since the renderer was made: once
-    /// for a new renderer, once more for each other shading a change of the live quality
-    /// asked for. A count for tests and measurements.
+    /// How many times this renderer compiled the scene's pipelines: once for the first
+    /// renderer of a device, once more for each other shading a change of the live quality
+    /// asked for, and 0 for a renderer that found them compiled by an earlier one of its
+    /// device (`pipeline_share`). A count for tests and measurements.
     pub fn pipeline_builds(&self) -> u32 {
         self.renderer.pipeline_builds()
+    }
+
+    /// How many families of scene pipelines this renderer holds, compiled by it or found: 1
+    /// for a renderer that kept the shaders it was made for, one more for each other shading
+    /// a change of the live quality left beside them (close to 700 MB a family on a software
+    /// adapter). What [`WorldRenderer::pipeline_builds`] said before pipelines were shared.
+    pub fn pipeline_families(&self) -> usize {
+        self.renderer.pipeline_sets()
     }
 
     /// What the far levels drew through the view projection. For a perspective view a cell
@@ -10265,13 +11104,40 @@ impl WorldRenderer {
     /// tests and measurements: a frame in which nothing was built and nobody moved gives
     /// none, and a walking character or a turning wheel gives none either.
     pub fn instance_lists(&self) -> u64 {
-        self.instance_lists.load(Ordering::Relaxed)
+        self.instance_lists.lists.load(Ordering::Relaxed)
     }
 
     /// What the last sync and the last live frame took, in milliseconds ([`FrameTimings`]):
     /// for a window's frame line and `view.stats`. Zeros before any.
     pub fn last_timings(&self) -> FrameTimings {
         self.timings
+    }
+
+    /// How many instances that follow the simulation were written in their place since the
+    /// renderer was made (the model of a body that moved, a wheel that rolled on), where a
+    /// whole list would have been given: each costs the bounds of its own item and the shadow
+    /// maps its shadow can be seen in, and leaves every other list, its bounds and its shadow
+    /// caches as they were. A count for tests and measurements ([`Self::instance_lists`] for
+    /// the lists given whole).
+    pub fn instance_writes(&self) -> u64 {
+        self.instance_lists.writes.load(Ordering::Relaxed)
+    }
+
+    /// Where the time of the last live frame's pose went ([`PoseTimings`]). Zeros before any.
+    pub fn last_pose_timings(&self) -> PoseTimings {
+        self.pose_timings
+    }
+
+    /// How many of the sun's shadow maps the frame or picture drawn last drew again: a
+    /// count for tests and measurements. A frame in which nothing of the scene changed and
+    /// nothing moved in a map's reach draws none of the cached ones again; an instance list
+    /// given whole ([`Self::instance_lists`]) has every one drawn again.
+    pub fn shadow_maps_drawn(&self) -> usize {
+        self.renderer
+            .shadow_cascades_drawn()
+            .iter()
+            .filter(|drawn| **drawn)
+            .count()
     }
 
     /// How many terrain chunks were uploaded since the renderer was made: a count for tests
@@ -10303,11 +11169,10 @@ impl WorldRenderer {
     }
 
     /// How many draw items the renderer holds (terrain chunks, shape groups, characters,
-    /// plants, not the impact puffs' own): for tests that a sync leaves nothing behind.
+    /// plants, not the marks' own): for tests that a sync leaves nothing behind.
     pub fn item_count(&self) -> usize {
         self.renderer.item_count().saturating_sub(
-            usize::from(self.puffs.is_some())
-                + usize::from(self.flash_quad.is_some())
+            usize::from(self.flash_quad.is_some())
                 + self
                     .mark_items
                     .as_ref()
@@ -10724,7 +11589,7 @@ impl WorldRenderer {
             self.colour_materials.remove(&color);
             self.renderer.remove_material(id);
         }
-        self.wheel_nodes(world);
+        self.find_carriers(world);
         // A glowing variant no far level shows any more goes with this build too.
         let stale: Vec<GlowKey> = self
             .glow_materials
@@ -10788,45 +11653,49 @@ impl WorldRenderer {
         self.problems = problems;
     }
 
-    /// The items that draw the wheels of the vehicles' models as the simulation has them
-    /// ([`Self::place_wheels`]): for every wheel of every vehicle with a model, the item of
-    /// its `wheel_<i>` and of its `hub_<i>` where the file has the node (a part of the model
-    /// since the upload read it so, [`separable_of`]), each made once. A wheel without its
-    /// node is drawn as a plain cylinder. The ring mounts of the seats' `ring` and `cradle`
-    /// nodes are made here too (`crate::mounts`).
-    fn wheel_nodes(&mut self, world: &World) {
-        let want = |this: &mut Self, asset: &str, node: &str| {
-            let had = this
-                .built
-                .wheel_nodes
-                .iter()
-                .any(|i| i.asset == asset && i.node == node);
-            if !had && let Some(item) = this.node_item(asset, node) {
-                this.built.wheel_nodes.push(item);
-            }
-        };
+    /// Finds, in the models the vehicles show, the nodes the simulation moves
+    /// ([`Self::place_wheels`]): every wheel's `wheel_<i>` and `hub_<i>`, every seat
+    /// mount's `ring` and `cradle` and every steering wheel a seat names, with the parts that hang under them (parts of the model
+    /// since the upload read it so, [`separable_of`]).
+    fn find_carriers(&mut self, world: &World) {
+        let mut wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for vehicle in crate::wheels::vehicles_of(world) {
-            let Some(model) = &vehicle.model else {
+            let Some(model) = vehicle.model else {
                 continue;
             };
+            let names = wanted.entry(model.asset).or_default();
             for index in 0..vehicle.wheels.len() {
-                for node in [
-                    gamecraft_world::vehicle_nodes::wheel_node(index),
-                    gamecraft_world::vehicle_nodes::hub_node(index),
-                ] {
-                    want(self, &model.asset, &node);
-                }
+                names.insert(gamecraft_world::vehicle_nodes::wheel_node(index));
+                names.insert(gamecraft_world::vehicle_nodes::hub_node(index));
             }
         }
         for vehicle in crate::mounts::vehicles_of(world) {
-            let Some(model) = &vehicle.model else {
+            let Some(model) = vehicle.model else {
                 continue;
             };
-            for mount in &vehicle.mounts {
-                want(self, &model.asset, &mount.ring);
-                want(self, &model.asset, &mount.cradle);
+            let names = wanted.entry(model.asset).or_default();
+            for mount in vehicle.mounts {
+                names.insert(mount.ring);
+                names.insert(mount.cradle);
             }
         }
+        for e in world.entities() {
+            let (Some(vehicle), Some(model)) = (e.vehicle(), e.visible_model()) else {
+                continue;
+            };
+            for (_, node) in steering_nodes(vehicle) {
+                let names = wanted.entry(model.asset.clone()).or_default();
+                names.insert(node.to_owned());
+            }
+        }
+        self.built.carriers = wanted
+            .into_iter()
+            .filter_map(|(asset, names)| {
+                let model = self.models.get(&asset)?.as_ref().ok()?;
+                let animation = model.animation.as_ref()?;
+                Some(Carrier::of(asset, &names, animation))
+            })
+            .collect();
     }
 
     /// How many far levels were built since the renderer was made, one per cell: a cell's
@@ -11212,6 +12081,7 @@ fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<Strin
                     nodes.push(mount.ring.clone());
                     nodes.push(mount.cradle.clone());
                 }
+                nodes.extend(seat.steering_wheel.as_ref().and_then(|w| w.node.clone()));
             }
         }
         if let Some(launcher) = e.launcher() {
@@ -11233,6 +12103,10 @@ fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<Strin
         for asset in assets {
             top_round(&mut out, asset);
         }
+    }
+    // A round's own case comes loose of its own model.
+    for (asset, nodes) in round_cases(world) {
+        out.entry(asset).or_default().extend(nodes);
     }
     // The nodes a reload by hand moves, where the file has them: the magazine's and the
     // charging handle's ([`crate::reload`]), for a weapon without a clip for it.
@@ -11360,14 +12234,29 @@ fn missing_room(
     room
 }
 
+/// The models of the spent cases of the rounds `world`'s entities fire and hold
+/// ([`gamecraft_world::named::visit_cases`]), each with the nodes that come loose of it.
+fn round_cases(world: &World) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for component in world.entities().flat_map(|e| &e.components) {
+        gamecraft_world::named::visit_cases(world, component, &mut |_, case, ejected| {
+            let nodes = out.entry(case.asset.clone()).or_default();
+            nodes.extend(case.node.as_deref().or(ejected).map(str::to_string));
+        });
+    }
+    out
+}
+
 /// Uploads every model the world shows that is not resident yet (one upload per asset, and
 /// again after its files change), its images as shared textures of `textures`, and builds how
 /// each is drawn with the nodes hidden by the mounts on it ([`ResidentModel::shown`]), once per
 /// set of names. A model with `visible: false` is not shown: its asset is uploaded by the
-/// rebuild that shows it. Before the first upload, the room of all of them is asked for once
-/// ([`missing_room`]; VisionCraft's `Renderer::reserve_meshes`), so that no arena of the
-/// renderer grows by copy while a world opens; `reserved` tells what was asked for. Returns a
-/// sentence for each set of nodes that could not be hidden (they are drawn then).
+/// rebuild that shows it. The cases of the rounds the world names ([`round_cases`]) go with
+/// them, though no entity shows one: a shot throws it at once. Before the first upload, the
+/// room of all of them is asked for once ([`missing_room`]; VisionCraft's
+/// `Renderer::reserve_meshes`), so that no arena of the renderer grows by copy while a world
+/// opens; `reserved` tells what was asked for. Returns a sentence for each set of nodes that
+/// could not be hidden (they are drawn then).
 // The held items' nodes are one more input of the uploads, beside the world they are not in.
 #[allow(clippy::too_many_arguments)]
 fn upload_missing(
@@ -11417,6 +12306,9 @@ fn upload_missing(
                 }
             }
         }
+    }
+    for asset in round_cases(world).into_keys() {
+        wanted.entry(asset).or_default().insert(Vec::new());
     }
     let separable = separable_of(world, held);
     let mut problems = Vec::new();
@@ -12113,22 +13005,24 @@ fn pose_row_in_space(
     }
 }
 
-/// Puts the items of `row` that move with the animated node `node` where the rig's nodes at
-/// `space` have it (the rest with the node moved); the other items as they are.
-fn pose_row_space(
+/// Puts the parts of the row that move with the animated node `node` where `moved`, a
+/// displacement in the model's own axes, takes them from their rest. Whether any was put
+/// elsewhere: what the picture then shows.
+fn pose_row_node(
     r: &mut vc::Renderer,
     row: RowRef<'_>,
-    movers: &[Mover],
     node: usize,
-    space: &[Mat4],
+    moved: Mat4,
     posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
-) {
+) -> bool {
     let Some(&rest) = row.instances.get(row.at) else {
-        return;
+        return false;
     };
-    let Some(mover) = movers.iter().find(|m| m.node == node) else {
-        return;
-    };
+    let matrix = rest * moved;
+    if !matrix.is_finite() || matrix == rest {
+        return false;
+    }
+    let mut any = false;
     for item in row.items {
         if item.mover != Some(node) {
             continue;
@@ -12136,12 +13030,11 @@ fn pose_row_space(
         let Some(&index) = item.order.get(row.at) else {
             continue;
         };
-        let matrix = rest * mover.motion(space);
-        if matrix.is_finite() && matrix != rest {
-            r.set_instance(item.item, index as usize, matrix);
-            posed.push((item.item, index, rest));
-        }
+        r.set_instance(item.item, index as usize, matrix);
+        posed.push((item.item, index, rest));
+        any = true;
     }
+    any
 }
 
 fn switch_clip(switch: held::Switch) -> (&'static str, f64) {
@@ -12155,17 +13048,6 @@ fn switch_clip(switch: held::Switch) -> (&'static str, f64) {
 /// How big the instance of a node that is out still is, as a share of the model's: small
 /// enough that nothing of it shows (the renderer wants an affine matrix, so not zero).
 const OUT_SCALE: f32 = 1e-5;
-
-/// The node of `animation` whose base name is `base` ([`crate::parts::base_name`]): the first
-/// one, in the file's order; `None` when the file has none.
-fn node_of(animation: &model::Animation, base: &str) -> Option<usize> {
-    (0..animation.names.len()).find(|&i| {
-        animation
-            .names
-            .get(i)
-            .is_some_and(|name| parts::base_name(name) == base)
-    })
-}
 
 /// Whether a play of `entity` live at `time_s` has a channel on the node `node` of
 /// `animation`: the clip of the play, in this model, keys the node and is not over (a clip
@@ -12195,45 +13077,16 @@ pub(crate) fn playing_node(
     })
 }
 
-/// The mover an item's parts move with, among the model's; `None` for the parts at rest, a
-/// skinned prim, or a mover the model has not (a variant that leaves its node out).
-/// A node's rest turn: its rest matrix with its place left out ([`WorldRenderer::node_item`]).
+/// A node's rest turn: its rest matrix with its place left out ([`CarrierNode::axes`]).
 fn rest_axes(rest: DMat4) -> DMat4 {
     DMat4::from_cols(rest.x_axis, rest.y_axis, rest.z_axis, glam::DVec4::W)
 }
 
+/// The mover an item's parts move with, among the model's; `None` for the parts at rest, a
+/// skinned prim, or a mover the model has not (a variant that leaves its node out).
 fn mover_of<'a>(m: &'a ResidentModel, item: &RowItem) -> Option<&'a Mover> {
     let node = item.mover?;
     m.movers.iter().find(|mover| mover.node == node)
-}
-
-/// The turn, in the entity's own frame, of a mover under a mount's node that the node's own
-/// item does not draw ([`WorldRenderer::node_item`] takes the first node of the name): the
-/// turn of the nearest node of `turns` it hangs under, itself first. `None` for the mover a
-/// node's item draws, and for one under no node of `turns` (it is left out, as before).
-fn carried_turn(
-    m: &ResidentModel,
-    mover: &Mover,
-    nodes: &[String],
-    turns: &[(String, DMat4)],
-) -> Option<DMat4> {
-    let animation = m.animation.as_ref()?;
-    if nodes
-        .iter()
-        .any(|name| node_of(animation, name) == Some(mover.node))
-    {
-        return None;
-    }
-    std::iter::once(mover.node)
-        .chain(mover.chain.iter().rev().copied())
-        .find_map(|i| {
-            let name = animation.names.get(i)?;
-            let base = parts::base_name(name);
-            turns
-                .iter()
-                .find(|(node, _)| node == base)
-                .map(|(_, turn)| *turn)
-        })
 }
 
 /// Whether a mover draws a node among `nodes` (by base name): its own node, or a node under
@@ -12322,15 +13175,24 @@ const FLASH_EMISSIVE_STRENGTH: f32 = 50_000.0;
 /// orange of the image.
 const FLASH_SPRITE_EMISSIVE_STRENGTH: f32 = 1_000_000.0;
 
+/// The counts of how the renderer was given instances since the host's renderer was made:
+/// the lists given whole ([`WorldRenderer::instance_lists`]) and the instances written in
+/// their place ([`WorldRenderer::instance_writes`]).
+#[derive(Default)]
+struct ListCounts {
+    lists: AtomicU64,
+    writes: AtomicU64,
+}
+
 /// An item's instance list whole ([`vc::Renderer::set_instances`]), counted in `lists`: a
 /// scene change to the renderer, so what a frame gives is counted, not guessed.
 fn give_instances(
-    lists: &AtomicU64,
+    lists: &ListCounts,
     renderer: &mut vc::Renderer,
     item: vc::ItemId,
     instances: &[Mat4],
 ) {
-    lists.fetch_add(1, Ordering::Relaxed);
+    lists.lists.fetch_add(1, Ordering::Relaxed);
     renderer.set_instances(item, instances);
 }
 
@@ -12338,7 +13200,7 @@ fn give_instances(
 /// host's renderer was made ([`WorldRenderer::instance_lists`]): what a function that walks
 /// the scene with needs to give an item's instances whole and count it.
 struct Lists<'a> {
-    count: &'a AtomicU64,
+    count: &'a ListCounts,
     renderer: &'a mut vc::Renderer,
 }
 
@@ -12346,6 +13208,12 @@ impl Lists<'_> {
     /// An item's instance list whole, counted ([`give_instances`]).
     fn set_instances(&mut self, item: vc::ItemId, instances: &[Mat4]) {
         give_instances(self.count, self.renderer, item, instances);
+    }
+
+    /// The list `held` of an item made `now`: each instance that moved written where it is,
+    /// or the list whole ([`move_models::place_list`]).
+    fn place(&mut self, item: vc::ItemId, held: &mut Vec<Mat4>, now: &[Mat4]) {
+        move_models::place_list(self.count, self.renderer, item, held, now);
     }
 
     /// The same for a skinned item's instances with their palettes
@@ -12356,7 +13224,7 @@ impl Lists<'_> {
         instances: &[Mat4],
         palettes: &[&[Mat4]],
     ) -> Result<(), String> {
-        self.count.fetch_add(1, Ordering::Relaxed);
+        self.count.lists.fetch_add(1, Ordering::Relaxed);
         self.renderer
             .set_skinned_instances(item, instances, palettes)
     }
@@ -12423,6 +13291,29 @@ pub(crate) fn live_quality(
         ..preset
     };
     with_ambient_occlusion(preset, quality, word)
+}
+
+/// `quality` with what a player lays over it ([`LiveTuning`]). The shadows' own filter goes
+/// with their level unless one `is_filtered` by hand.
+pub(crate) fn tuned(
+    mut quality: vc::Quality,
+    tuning: &LiveTuning,
+    is_filtered: bool,
+) -> vc::Quality {
+    if let Some(scale) = tuning.render_scale.filter(|s| s.is_finite()) {
+        quality.render_scale = scale.clamp(0.5, 1.0) as f32;
+    }
+    if let Some(level) = tuning.shadows {
+        (quality.shadow_resolution, quality.cascades) = match level {
+            Quality::Low => (1024, 2),
+            Quality::Medium => (2048, 3),
+            Quality::High => (2048, 4),
+        };
+        if !is_filtered {
+            quality.shadow_filter = live_quality(level, None, None).shadow_filter;
+        }
+    }
+    quality
 }
 
 /// `quality` with the ambient occlusion of frames at GameCraft's `at` under the world's
@@ -12518,7 +13409,7 @@ fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.shapes.clear();
     built.cables.clear();
     built.wheel_cylinders = None;
-    built.wheel_nodes.clear();
+    built.carriers.clear();
     built.models.clear();
     // The rows that declared reticles are gone with the rows: kept, each rebuild would count
     // a red dot once more (its dot drawn as many times, `tests/slots.rs`).
@@ -12526,6 +13417,8 @@ fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.decals.clear();
     built.marking_items = 0;
     built.loads.clear();
+    built.stand_ins = None;
+    built.followers = None;
     built.glows.clear();
     built.sprites.clear();
     built.sprite_list.clear();
@@ -14398,6 +15291,9 @@ impl Scene<'_> {
         followed: Option<EntityId>,
         plan: &HlodPlan,
     ) {
+        // Who the simulation moves: their models are in items of their own
+        // ([`ModelKey::follows`]).
+        let moved = moved_by_the_simulation(world);
         // Every model shown, by asset: the entities' own models and their attachments.
         let mut by_asset: BTreeMap<String, Vec<Source<'_>>> = BTreeMap::new();
         for e in world.entities() {
@@ -14458,6 +15354,7 @@ impl Scene<'_> {
             }
         }
         let mut missing: Vec<Mat4> = Vec::new();
+        let mut missing_of: Vec<(EntityId, Mount)> = Vec::new();
         let mut missing_characters: Vec<Source<'_>> = Vec::new();
         for (asset, entities) in by_asset {
             let Some(Ok(m)) = resident.get(&asset) else {
@@ -14490,17 +15387,12 @@ impl Scene<'_> {
                     }
                     // A small magenta box where the model would stand: at the entity, or on
                     // its socket, where the engine places the attachment.
-                    let stand_in = if s.mount.is_own() {
-                        let size = MISSING_MODEL_SIZE_M * model.scale;
-                        placement_of(e, e.scale.times([size; 3]))
-                    } else {
-                        let Some(at) = static_pose(world, e, model, &s.mount, &BTreeMap::new())
-                        else {
-                            continue;
-                        };
-                        at * Mat4::from_scale(Vec3::splat(MISSING_MODEL_SIZE_M as f32))
+                    let Some(stand_in) = move_models::stand_in_pose(world, e, model, &s.mount)
+                    else {
+                        continue;
                     };
                     missing.push(stand_in);
+                    missing_of.push((e.id, s.mount.clone()));
                 }
                 continue;
             };
@@ -14596,6 +15488,7 @@ impl Scene<'_> {
                         .then_some(model.emissive)
                         .flatten()
                         .map(|glow| (glow.color.map(f32::to_bits), glow.strength.to_bits())),
+                    follows: rolls(e, &moved),
                 };
                 // What the mounts on the model hide, and what gear skinned on the skeleton
                 // that the entity wears hides of its body (declared in the gear's file).
@@ -14797,6 +15690,7 @@ impl Scene<'_> {
                     );
                     if let Some(row) = self.built.models.get_mut(before) {
                         row.items = items;
+                        row.mounts = statics.iter().map(|s| s.mount.clone()).collect();
                     }
                 }
                 if !characters.is_empty() {
@@ -14900,7 +15794,12 @@ impl Scene<'_> {
         let Some(units) = units else { return };
         if !missing.is_empty() {
             let material = self.color(MISSING_MODEL_COLOR);
-            self.add_item(&[(units.cube, material)], &missing);
+            let item = self.add_item(&[(units.cube, material)], &missing);
+            self.built.stand_ins = Some(move_models::StandIns {
+                item,
+                of: missing_of,
+                instances: missing,
+            });
         }
         if !missing_characters.is_empty() {
             let material = self.color(MISSING_MODEL_COLOR);
@@ -15035,6 +15934,7 @@ impl Scene<'_> {
             own_until_m,
             ids: ids.to_vec(),
             items: Vec::new(),
+            mounts: Vec::new(),
             instances,
             triangles: levels.iter().map(|l| l.triangles).collect(),
             covered: covered.to_vec(),
@@ -15351,6 +16251,8 @@ impl Scene<'_> {
     ) {
         let mut groups: BTreeMap<DecalKey, (Vec<PlacedDecal>, f64)> = BTreeMap::new();
         let mut shown_by: BTreeMap<&str, usize> = BTreeMap::new();
+        // The bodies the simulation moves, looked up when the first decal is met.
+        let mut moved: Option<BTreeSet<EntityId>> = None;
         for e in world.entities() {
             let Some(d) = e.decal() else { continue };
             match decals::place(e, d) {
@@ -15359,10 +16261,11 @@ impl Scene<'_> {
                     let drawn = decals::draw_distance_m(placed.width_m, placed.height_m);
                     let (list, until) = groups.entry(DecalKey::of(d)).or_default();
                     *until = until.max(drawn);
+                    let moved = moved.get_or_insert_with(|| moved_by_the_simulation(world));
                     list.push(PlacedDecal {
                         id: e.id,
                         placed,
-                        walks: walks(e),
+                        walks: walks(e) || rolls(e, moved),
                     });
                 }
                 None => self.problems.push(format!(
@@ -15559,6 +16462,8 @@ impl Scene<'_> {
     /// drawn as the plain glow, and one problem line says so.
     fn glows(&mut self, world: &World, rooms: &mut RoomAtlases) {
         let mut groups: BTreeMap<glow::Key, GlowGroup> = BTreeMap::new();
+        // The bodies the simulation moves, looked up when the first glow is met.
+        let mut moved: Option<BTreeSet<EntityId>> = None;
         for e in world.entities() {
             let Some(g) = e.visible_glow() else { continue };
             match glow::matrix(e, g) {
@@ -15569,10 +16474,11 @@ impl Scene<'_> {
                         placed: Vec::new(),
                     });
                     group.names.push(format!("{} (\"{}\")", e.id, e.name));
+                    let moved = moved.get_or_insert_with(|| moved_by_the_simulation(world));
                     group.placed.push((
                         PlacedGlow {
                             id: e.id,
-                            walks: walks(e),
+                            walks: walks(e) || rolls(e, moved),
                         },
                         at,
                     ));
@@ -15855,7 +16761,9 @@ mod tests {
         assert!(!moved.contains(&chimney), "a child of what stands still");
         assert_eq!(moved.len(), 3);
         // The body's own shape rolls; a child without a shape draws nothing in its own
-        // place; a body with a model beside its shape is built where it stands, as before.
+        // place; a body with a model beside its shape rolls too, since 2026-12-23 (its rows
+        // follow it: `renderer/move_models.rs`); with a plant beside it, it is built where it
+        // stands, as before.
         assert!(rolls(world.entity(crate_).unwrap(), &moved));
         assert!(!rolls(world.entity(lid).unwrap(), &moved));
         assert!(!rolls(world.entity(wall).unwrap(), &moved));
@@ -15868,9 +16776,24 @@ mod tests {
                 Component::Body(gamecraft_world::Body::of_mass(10.0)),
             ],
         );
+        let potted = add(
+            &mut world,
+            "Potted",
+            vec![
+                Component::Model(gamecraft_world::Model::of("pot.glb")),
+                Component::Body(gamecraft_world::Body::of_mass(10.0)),
+            ],
+        );
+        // Put there as it is: what the world would say of a plant on a body is not the point.
+        let plant: Component =
+            serde_json::from_value(serde_json::json!({"type": "plant", "species": "oak"})).unwrap();
+        world.entity_mut(potted).unwrap().components.push(plant);
         let moved = moved_by_the_simulation(&world);
         assert!(moved.contains(&statue));
-        assert!(!rolls(world.entity(statue).unwrap(), &moved));
+        assert!(rolls(world.entity(statue).unwrap(), &moved));
+        assert!(moved.contains(&potted));
+        assert!(world.entity(potted).unwrap().standing_plant().is_some());
+        assert!(!rolls(world.entity(potted).unwrap(), &moved));
     }
 
     /// Spoilbank's site: flat ground 400 m across at 2 m cells, with a road along x through
@@ -16505,6 +17428,126 @@ mod tests {
         assert!(agrees(&key, &world, &more));
         // Other terrain or other assets are other geometry whatever changed.
         assert!(!key.matches_changed(&world, None, 1, &[]));
+    }
+
+    /// A foretelling looks at the entities that changed and makes no key of the world before
+    /// ([`GeometryKey::same_but_for`]): it says what that key says, for a walker, a body that
+    /// rolls, what hangs on a body, a box that moves, comes, goes dark or changes, another
+    /// terrain and another field, and it walks over the entities of neither world.
+    #[test]
+    fn a_foretelling_by_the_change_list_says_what_the_key_of_the_world_before_says() {
+        use gamecraft_world::entity_walk_places;
+        let (mut before, walker) = town(40);
+        let boxes: Vec<EntityId> = before.entities().map(|e| e.id).take(4).collect();
+        let (still, rolling, carrier, dark) = (boxes[0], boxes[1], boxes[2], boxes[3]);
+        for id in [rolling, carrier] {
+            before
+                .entity_mut(id)
+                .unwrap()
+                .set_component(Component::Body(gamecraft_world::Body::of_mass(10.0)));
+        }
+        let hung = before
+            .add_entity_under(
+                EntityDraft {
+                    name: "Hung".into(),
+                    // Below a body a child holds no collider.
+                    components: vec![Component::Shape(Shape {
+                        solid: false,
+                        ..Shape::default()
+                    })],
+                    ..EntityDraft::default()
+                },
+                carrier,
+            )
+            .unwrap();
+        // What the key of the world before says of `world`, and whether the foretelling's
+        // comparison says the same without a walk.
+        let check = |world: &World, what: &str| -> bool {
+            let changed = world.changed_entities_since(&before).unwrap();
+            let by_key =
+                GeometryKey::of_shape(&before, None, 0).matches_changed(world, None, 0, &changed);
+            let walks = entity_walk_places();
+            let by_list = GeometryKey::same_but_for(&before, None, world, None, &changed);
+            let walked = gamecraft_world::entity_walk_places_since(&walks);
+            assert!(walked.is_empty(), "{what}: walked {walked:#?}");
+            assert_eq!(by_list, by_key, "{what}");
+            by_list
+        };
+        let edited = |edit: &dyn Fn(&mut World)| {
+            let mut world = before.clone();
+            edit(&mut world);
+            world
+        };
+        let step = |id: EntityId| {
+            edited(&|w: &mut World| w.entity_mut(id).unwrap().position = [3.0, 2.0, 1.0])
+        };
+        assert!(check(&before.clone(), "nothing changed"));
+        assert!(check(&step(walker), "a walker walks"));
+        assert!(check(&step(rolling), "a body rolls"));
+        assert!(check(&step(hung), "what hangs on a body goes with it"));
+        assert!(!check(&step(still), "a box that stands is built again"));
+        assert!(!check(
+            &edited(&|w: &mut World| {
+                w.entity_mut(dark)
+                    .unwrap()
+                    .set_component(Component::Shape(Shape {
+                        visible: false,
+                        ..Shape::default()
+                    }));
+            }),
+            "a box hidden"
+        ));
+        assert!(!check(
+            &edited(&|w: &mut World| {
+                w.entity_mut(rolling)
+                    .unwrap()
+                    .set_component(Component::Shape(Shape {
+                        color: [1.0, 0.0, 0.0],
+                        ..Shape::default()
+                    }));
+            }),
+            "a body recoloured"
+        ));
+        assert!(check(
+            &edited(&|w: &mut World| {
+                w.add_entity(EntityDraft::default()).unwrap();
+            }),
+            "an entity that draws nothing comes"
+        ));
+        assert!(!check(
+            &edited(&|w: &mut World| {
+                w.add_entity(EntityDraft {
+                    components: vec![Component::Shape(Shape::default())],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            }),
+            "a box comes"
+        ));
+        assert!(!check(
+            &edited(&|w: &mut World| w.terrain = Some(Terrain::default())),
+            "another terrain"
+        ));
+        // Another grid of the height field is other geometry, as the key says it.
+        let field = Terrain::default().build().unwrap();
+        assert!(!GeometryKey::same_but_for(
+            &before,
+            None,
+            &before,
+            Some(&field),
+            &[]
+        ));
+        assert!(!GeometryKey::of_shape(&before, None, 0).matches_changed(
+            &before,
+            Some(&field),
+            0,
+            &[]
+        ));
+        // One entity asked alone is moved when the walk over all says so.
+        let moved = moved_by_the_simulation(&before);
+        for e in before.entities() {
+            assert_eq!(moved_one(&before, e), moved.contains(&e.id), "{}", e.name);
+        }
     }
 
     #[test]

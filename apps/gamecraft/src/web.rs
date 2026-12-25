@@ -1,6 +1,7 @@
 //! The browser's side: the page's query, fetching a world with its models and the tiles of
 //! its heightmap, the console and the page's status card (`index.html`).
 
+use crate::files_bar;
 use gamecraft_engine::example_world;
 use gamecraft_world::World;
 use wasm_bindgen::{JsCast, JsValue};
@@ -16,6 +17,15 @@ pub fn set_title(title: &str) {
     if let Some(document) = web_sys::window().and_then(|w| w.document()) {
         document.set_title(title);
     }
+}
+
+/// How long ago the page's event that is being handled happened, milliseconds, by the event's
+/// own time: a page that draws a slow frame hears of a key only after it. `None` outside an
+/// event's handling.
+pub fn event_age_ms() -> Option<f64> {
+    let window = web_sys::window()?;
+    let event = window.event().dyn_into::<web_sys::Event>().ok()?;
+    Some(window.performance()?.now() - event.time_stamp())
 }
 
 /// Where the page keeps the user's own controls overrides (`docs/design/controls.md`).
@@ -84,6 +94,12 @@ thread_local! {
     /// its menus (`menus/<id>.json`).
     static BUNDLE_INTERFACE: std::cell::RefCell<(Option<gamecraft_project::hud::HudSpec>, Vec<String>)> =
         const { std::cell::RefCell::new((None, Vec::new())) };
+    /// The manifest and the catalogs of the bundled game, as its marker names them.
+    static BUNDLE_CATALOGS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// The file of measurements of the bundled game, as its marker names it.
+    static BUNDLE_MEASURED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The languages of the bundled game's interface, as its marker names them ([`load_world`]).
@@ -160,6 +176,17 @@ pub fn hud(text: &str) {
             call("gcHud", &[text]);
         }
     });
+}
+
+/// Shows the page's line of keys at its foot, or hides it: an open menu has its Back and Quit
+/// there, and a loading screen its bar. The page is told again only when it changes.
+pub fn keys(shown: bool) {
+    thread_local! {
+        static SHOWN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+    if SHOWN.replace(Some(shown)) != Some(shown) {
+        call("gcKeys", &[if shown { "on" } else { "" }]);
+    }
 }
 
 /// Tells the page what the game is in the network session (`?net=`): `window.__gcNet` holds
@@ -542,8 +569,65 @@ pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
         .ok_or_else(|| format!("the world {url} is not text"))
 }
 
-/// Fetches `url` as bytes.
+/// Fetches `url` as bytes: a step of the page's bar while it opens ([`files_bar`]).
 async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let bytes = fetch(url).await;
+    files_bar::came();
+    bytes
+}
+
+/// Shows the bar of the files the page fetches before its window opens, in the page's card:
+/// those `world` and the bundled game's marker name. Gives how many `world` names, for
+/// [`expect_named`].
+pub fn begin_files(world: &World) -> usize {
+    let named = named_by(world);
+    let (hud, menus) = BUNDLE_INTERFACE.with_borrow(|(hud, menus)| {
+        (
+            hud.as_ref().map_or(0, |hud| hud.profiles.len()),
+            menus.len(),
+        )
+    });
+    let fonts = bundle_fonts().map_or(0, |(_, title)| 1 + usize::from(title.is_some()));
+    let measured = usize::from(BUNDLE_MEASURED.with_borrow(Option::is_some));
+    let catalogs = BUNDLE_CATALOGS.with_borrow(Vec::len);
+    let languages = bundle_languages().len();
+    let beside = hud + menus + fonts + measured + catalogs + languages;
+    let words = files_bar::words(&player_languages());
+    files_bar::begin(named + beside, move |bar| {
+        let text = format!("{words} {} / {}", bar.done, bar.total);
+        call("gcFiles", &[&text, &bar.fraction.to_string()]);
+    });
+    named
+}
+
+/// The languages of the player before there is a game to ask, the first one first: the
+/// address's, the one the page kept, the browser's.
+fn player_languages() -> Vec<String> {
+    let kept = local_storage_get(SETTINGS_KEY)
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|settings| settings.get("lang")?.as_str().map(str::to_owned));
+    let tags = [query("lang"), kept, navigator_language()];
+    tags.into_iter().flatten().collect()
+}
+
+/// The files `world` names beyond the `before` it named when the bar began
+/// ([`begin_files`]): the catalogs it was given since name some (a round its case).
+pub fn expect_named(world: &World, before: usize) {
+    files_bar::expect(named_by(world).saturating_sub(before));
+}
+
+/// How many files of its assets `world` names; none are fetched for a page without assets.
+fn named_by(world: &World) -> usize {
+    if assets_base().is_none() {
+        return 0;
+    }
+    let tracks = world.audio.iter().flat_map(|audio| &audio.music);
+    let music: usize = tracks.map(|track| track.files.len()).sum();
+    crate::late::Wanted::of_world(world).paths().len() + music
+}
+
+/// Fetches `url` as bytes, for [`fetch_bytes`].
+async fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("the page has no window")?;
     let response = JsFuture::from(window.fetch_with_str(url))
         .await
@@ -586,67 +670,65 @@ fn assets_base() -> Option<String> {
     })
 }
 
-/// Fetches the files of every model `world` shows, its attachments included (a `.gltf` with the
-/// files it refers to, and the textures of the pack's store a `.glb` or a `.gltf` refers to by
-/// `../textures/...`, each once) from [`assets_base`], through [`crate::assets::load`], which
-/// also measures each model and gives `world` their bounding boxes, collision parts and
-/// sockets, as a native host does from a project (so solid models collide in the browser too).
-/// A model that cannot be fetched or read is told on the console and left out: the renderer
-/// draws its stand-in.
-pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
-    let used: std::collections::BTreeSet<String> = world
-        .entities()
-        .flat_map(|e| {
-            let models = e.model().into_iter().flat_map(|m| {
-                std::iter::once(m.asset.clone()).chain(
-                    gamecraft_world::attachments::shown(m)
-                        .into_iter()
-                        .map(|a| a.asset.clone()),
-                )
-            });
-            let slots = e
-                .weapons()
-                .into_iter()
-                .flat_map(|w| w.slots.iter().filter_map(|s| s.model.clone()));
-            models.chain(slots)
-        })
-        .collect();
-    let Some(base) = assets_base().filter(|_| !used.is_empty()) else {
-        return Vec::new();
+/// Fetches the files `world` names ([`crate::late::Wanted::of_world`]: its models with
+/// attachments, gear, weapon slots and the cases of its rounds, its images, and its prefabs',
+/// placed or not) from [`assets_base`]: the models through [`crate::assets::load`], which also
+/// fetches the files each refers to (a `.gltf`'s, and the textures of the pack's store by
+/// `../textures/...`, each once), measures each model and gives `world` their bounding boxes,
+/// collision parts and sockets, as a native host does from a project (so solid models collide
+/// in the browser too). A file that cannot be fetched or read is told on the console and left
+/// out: the renderer draws its stand-in. Gives the files, and what fetches those that `world`
+/// comes to name while it plays ([`fetch_late`]): `None` for a page without assets.
+pub async fn load_assets(
+    world: &mut World,
+) -> (Vec<(String, Vec<u8>)>, Option<crate::late::LateFiles>) {
+    let Some(base) = assets_base() else {
+        return (Vec::new(), None);
     };
     let base = base.as_str();
-    let loaded = crate::assets::load(used, |path: String| async move {
+    let wanted = crate::late::Wanted::of_world(world);
+    let late = crate::late::LateFiles::new(wanted.paths());
+    let loaded = crate::assets::load(wanted.models, |path: String| async move {
         fetch_bytes(&format!("{base}{path}")).await
     })
     .await;
     for (asset, why) in &loaded.failed {
         console(&format!("The model {asset} is not loaded: {why}"));
     }
-    world.set_model_bounds(loaded.bounds);
-    world.set_model_parts(loaded.parts, loaded.materials);
-    world.set_model_hulls(loaded.hulls);
-    world.set_model_meshes(loaded.meshes);
-    world.set_model_defaults(loaded.defaults);
-    world.set_model_sockets(loaded.sockets);
-    world.set_model_holds(loaded.held);
-    world.set_model_nodes(loaded.nodes);
-    world.set_model_clips(loaded.clips);
+    // First what the export measured of the models that the game names only while it is
+    // played: they come late, and must collide from the first tick as on a native host.
+    let mut measured = load_measurements().await;
+    measured.extend(loaded.measured);
+    measured.give(world);
     let mut files = loaded.files;
-    // The images of the views of their own the attachments declare (an overlay, a compass
-    // card, a font), fetched beside the models and handed to the renderer the same way.
-    let images: std::collections::BTreeSet<String> = world
-        .entities()
-        .filter_map(|e| e.model())
-        .flat_map(|m| gamecraft_world::held_view::views_of(m))
-        .flat_map(|view| view.images().map(str::to_string))
-        .collect();
-    files.extend(load_images(images).await);
-    files
+    files.extend(load_images(wanted.images).await);
+    (files, Some(late))
+}
+
+/// The measurements the bundled game's marker names ([`gamecraft_world::ModelMeasurements`]),
+/// from beside the world file; none when it names none or they cannot be had, which is told on
+/// the console.
+async fn load_measurements() -> gamecraft_world::ModelMeasurements {
+    let Some(path) = BUNDLE_MEASURED.with_borrow(Clone::clone) else {
+        return Default::default();
+    };
+    let base = crate::heightmap::world_folder(&world_url().unwrap_or_default());
+    let read = fetch_bytes(&format!("{base}{path}"))
+        .await
+        .and_then(|bytes| {
+            gamecraft_world::ModelMeasurements::from_bytes(&bytes).map_err(|why| why.to_string())
+        });
+    read.unwrap_or_else(|why| {
+        console(&format!(
+            "The models that come while the game runs collide with nothing: {why}"
+        ));
+        Default::default()
+    })
 }
 
 /// Fetches `images` (paths inside `assets/`) from [`assets_base`], for the view
-/// ([`crate::Game::provide_assets`]): those of a bundled game's HUD and menus, and of what a
-/// world's models declare. One that cannot be fetched is told on the console and left out.
+/// ([`crate::Game::provide_assets`]): those of a bundled game's HUD and menus, and those a
+/// world names. One that cannot be fetched is told on the console and left out.
 pub async fn load_images(images: impl IntoIterator<Item = String>) -> Vec<(String, Vec<u8>)> {
     let mut files = Vec::new();
     let Some(base) = assets_base() else {
@@ -659,6 +741,23 @@ pub async fn load_images(images: impl IntoIterator<Item = String>) -> Vec<(Strin
         }
     }
     files
+}
+
+/// Where the answers to the asks of a running page wait for its next frame, by ask.
+pub type Arrived = std::rc::Rc<std::cell::RefCell<Vec<(u64, crate::late::Fetched)>>>;
+
+/// Fetches what ask `number` of a running page wants, while its frames go on; what came is put
+/// in `arrived`.
+pub fn fetch_late(number: u64, wanted: crate::late::Wanted, arrived: Arrived) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let base = assets_base().unwrap_or_default();
+        let base = base.as_str();
+        let fetched = crate::late::fetch(wanted, |path: String| async move {
+            fetch_bytes(&format!("{base}{path}")).await
+        })
+        .await;
+        arrived.borrow_mut().push((number, fetched));
+    });
 }
 
 /// Fetches the fonts of the bundled game's interface ([`bundle_fonts`]) from beside the world
@@ -720,6 +819,35 @@ pub async fn load_bundle_interface() -> Option<(
         Err(why) => {
             console(&format!(
                 "The HUD and the menus of the bundled game are not loaded: {why}"
+            ));
+            None
+        }
+    }
+}
+
+/// The catalogs of the bundled game, as its marker names them, fetched from beside the world
+/// file ([`crate::bundled::Catalogs`]). `None` when the bundle names none, or when one cannot
+/// be fetched or read: that is told on the console, and the page has none of them.
+pub async fn load_bundle_catalogs() -> Option<crate::bundled::Catalogs> {
+    let paths = BUNDLE_CATALOGS.with_borrow(Clone::clone);
+    if paths.is_empty() {
+        return None;
+    }
+    let base = crate::heightmap::world_folder(&world_url().unwrap_or_default());
+    let read = async {
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let bytes = fetch_bytes(&format!("{base}{path}")).await?;
+            let text = String::from_utf8(bytes).map_err(|why| format!("{path}: {why}"))?;
+            files.push((path, text));
+        }
+        crate::bundled::Catalogs::read(files)
+    };
+    match read.await {
+        Ok(catalogs) => Some(catalogs),
+        Err(why) => {
+            console(&format!(
+                "The catalogs of the bundled game are not loaded: {why}"
             ));
             None
         }
@@ -804,7 +932,7 @@ pub async fn load_music(world: &World) -> Vec<(String, Vec<u8>)> {
     };
     let mut files = Vec::new();
     for path in audio.music.iter().flat_map(|t| t.files.iter()) {
-        match fetch_bytes(&format!("{base}{path}")).await {
+        match fetch_bytes(&crate::assets::url(&base, path)).await {
             Ok(bytes) => files.push((path.clone(), bytes)),
             Err(why) => console(&format!("The music {path} is not loaded: {why}")),
         }
@@ -837,6 +965,7 @@ pub async fn load_sounds() -> Option<(gamecraft_project::Sounds, Vec<(String, Ve
     };
     let folder = url.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut files = Vec::new();
+    files_bar::expect(manifest.sounds.paths().len());
     for path in manifest.sounds.paths() {
         let file_url = if folder.is_empty() {
             path.to_owned()
@@ -866,6 +995,8 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
                 BUNDLE_SOUNDS
                     .with_borrow_mut(|kept| *kept = bundled.game.sounds().map(str::to_owned));
                 BUNDLE_LANGS.with_borrow_mut(|kept| *kept = bundled.game.languages.clone());
+                BUNDLE_CATALOGS.with_borrow_mut(|kept| *kept = bundled.game.catalogs.clone());
+                BUNDLE_MEASURED.with_borrow_mut(|kept| *kept = bundled.game.measured.clone());
                 BUNDLE_INTERFACE.with_borrow_mut(|kept| {
                     *kept = (bundled.game.hud.clone(), bundled.game.menus.clone());
                 });

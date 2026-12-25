@@ -709,13 +709,15 @@ impl Sim {
             }
             state.settings = settings;
             if let Some(fired) = fired {
-                self.record(
-                    gunner,
-                    self.tick.saturating_add(1),
+                self.record_shots(crate::Shots {
+                    entity: gunner,
+                    tick: self.tick.saturating_add(1),
                     fired,
-                    aim.muzzle,
-                    round.clone(),
-                );
+                    point: aim.muzzle,
+                    selector: None,
+                    round: round.clone(),
+                    mount: true,
+                });
                 let source = self.world.entity(gunner).and_then(|entity| {
                     self.shot_source(entity, launcher, aim.muzzle, round.as_deref())
                 });
@@ -737,13 +739,15 @@ impl Sim {
             } else if wants && state.magazine.left == 0 {
                 // Pulled on an empty magazine: said once per pull, while it lasts.
                 if self.dry_pulled.insert(gunner) {
-                    self.record(
-                        gunner,
-                        self.tick.saturating_add(1),
-                        Fired::DRY,
-                        aim.muzzle,
-                        None,
-                    );
+                    self.record_shots(crate::Shots {
+                        entity: gunner,
+                        tick: self.tick.saturating_add(1),
+                        fired: Fired::DRY,
+                        point: aim.muzzle,
+                        selector: None,
+                        round: None,
+                        mount: true,
+                    });
                 }
             } else {
                 self.dry_pulled.remove(&gunner);

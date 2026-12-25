@@ -58,9 +58,13 @@ fn sync_the_walks(session: &mut Session) {
     let Some(sim) = session.live() else {
         return;
     };
+    // Asked of the characters with a behaviour, which the simulation names
+    // ([`Sim::brains`]: one for every character with a `behaviour`, kept level with the
+    // world at every take-over), not of a walk over the world for them.
+    let world = sim.world();
     let asked: Vec<EntityId> = sim
-        .world()
-        .entities()
+        .brains()
+        .filter_map(|(id, _)| world.entity(id))
         .filter(|e| e.character().is_some() && asks(e.behaviour()))
         .map(|e| e.id)
         .collect();

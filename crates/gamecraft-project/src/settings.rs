@@ -10,8 +10,10 @@
 
 use crate::locale::{canonical_tag, is_language_tag};
 use crate::palette::Palette;
+use crate::player::{PlayerSetting, PlayerValue};
 use gamecraft_world::format::{Format, with_unknown_key_hint};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// The smallest and the largest text size: a share of the interface's own size.
 pub const UI_SCALE_RANGE: [f64; 2] = [0.75, 2.0];
@@ -49,6 +51,9 @@ pub struct Settings {
     pub palette: Palette,
     /// No screen shake or camera kick the engine adds for effect; the simulation is untouched.
     pub reduce_motion: bool,
+    /// The settings of the view, the mouse and the picture the player chose, by setting; one
+    /// left out is the world's or the host's own ([`crate::player`]).
+    pub player: BTreeMap<PlayerSetting, PlayerValue>,
 }
 
 impl Default for Settings {
@@ -59,8 +64,17 @@ impl Default for Settings {
             ui_scale: DEFAULT_UI_SCALE,
             palette: Palette::Default,
             reduce_motion: false,
+            player: BTreeMap::new(),
         }
     }
+}
+
+/// The names of every setting, in the order an error lists them.
+pub fn setting_names() -> String {
+    let mut names = vec!["lang", "ui_scale", "palette", "reduce_motion"];
+    names.extend(PlayerSetting::ALL.map(PlayerSetting::name));
+    let last = names.pop().unwrap_or_default();
+    format!("{} and {last}", names.join(", "))
 }
 
 /// A text size from text (the command line's `--ui-scale`, the page's `?ui_scale=`): a number
@@ -206,10 +220,15 @@ impl Settings {
                         .ok_or_else(|| "reduce_motion must be true or false".to_string())?;
                 }
                 other => {
-                    return Err(format!(
-                        "{other} is not a setting; the settings are lang, ui_scale, palette \
-                         and reduce_motion"
-                    ));
+                    let Some(setting) = PlayerSetting::parse(other) else {
+                        return Err(format!(
+                            "{other} is not a setting; the settings are {}",
+                            setting_names()
+                        ));
+                    };
+                    if !v.is_null() {
+                        out.player.insert(setting, setting.read(v)?);
+                    }
                 }
             }
         }
@@ -237,19 +256,29 @@ impl Settings {
         if self.reduce_motion {
             map.insert("reduce_motion".into(), Value::Bool(true));
         }
+        for (setting, value) in &self.player {
+            map.insert(setting.name().into(), value.to_json());
+        }
         serde_json::to_string_pretty(&Value::Object(map))
             .unwrap_or_else(|_| format!("{{\"{SETTINGS_KEY}\": {SETTINGS_VERSION}}}"))
             + "\n"
     }
 
-    /// The settings as `ui.state` reports them.
+    /// The settings as `ui.state` reports them: null for one the player did not choose.
     pub fn to_json(&self) -> Value {
-        serde_json::json!({
-            "lang": self.lang,
-            "ui_scale": self.ui_scale,
-            "palette": self.palette.name(),
-            "reduce_motion": self.reduce_motion,
-        })
+        let mut map = Map::new();
+        map.insert("lang".into(), serde_json::json!(self.lang));
+        map.insert("ui_scale".into(), serde_json::json!(self.ui_scale));
+        map.insert("palette".into(), Value::from(self.palette.name()));
+        map.insert("reduce_motion".into(), Value::Bool(self.reduce_motion));
+        for setting in PlayerSetting::ALL {
+            let chosen = self.player.get(&setting);
+            map.insert(
+                setting.name().into(),
+                chosen.map_or(Value::Null, PlayerValue::to_json),
+            );
+        }
+        Value::Object(map)
     }
 
     /// Sets the language (`None`: the system's); the error names `lang`.
@@ -289,7 +318,7 @@ impl Settings {
 }
 
 /// A number as JSON writes it: whole without a fraction.
-fn json_number(n: f64) -> Value {
+pub(crate) fn json_number(n: f64) -> Value {
     if n.fract() == 0.0 {
         Value::from(n as i64)
     } else {

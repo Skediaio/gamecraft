@@ -174,18 +174,64 @@ pub struct SeatReport {
     pub feet_miss_m: Vec<f32>,
 }
 
+/// What a seat asks of the pose beside how it is sat on ([`Seat`]), as the document has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Asked {
+    /// The pose is a clip of the body's own model (a seat's `clip`): the hips go to the
+    /// cushion of a seat that has one and the feet to its foot point, and nothing else is
+    /// changed.
+    pub clip: bool,
+    /// Where each palm goes, the left one first, metres over the entity's base in the model's
+    /// axes (a seat's `hands`); `None`: where the pose has it.
+    pub hands: [Option<Vec3>; 2],
+}
+
+impl Asked {
+    /// The hands of a seat's place ([`gamecraft_sim::SeatPlace::hands`]), a point that is not
+    /// finite or further than [`FIT_REACH_M`] left out.
+    pub fn of(place: Option<&gamecraft_sim::SeatPlace>, clip: bool) -> Asked {
+        let point = |p: [f64; 3]| {
+            let v = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
+            (v.is_finite() && v.length() <= FIT_REACH_M).then_some(v)
+        };
+        Asked {
+            clip,
+            hands: place.map_or([None; 2], |p| p.hands.map(|h| h.and_then(point))),
+        }
+    }
+
+    /// Whether a hand is asked anywhere: then the body holds no weapon of its own.
+    pub fn holds(&self) -> bool {
+        self.hands.iter().any(Option::is_some)
+    }
+}
+
+/// How far the wrist stays short of the point the palm holds, metres at the character's size,
+/// along the arm: from the wrist to the middle of a closed hand.
+pub const GRIP_WRIST_M: f32 = 0.08;
+
 impl Skeleton {
+    /// The seated pose for `motion` in a seat that asks nothing more ([`Self::sits_as`]).
+    pub fn sits(&self, drawn: &mut StancePose, motion: &Motion) -> bool {
+        self.sits_as(drawn, motion, &Asked::default())
+    }
+
     /// The seated pose for `motion`: nothing when the host does not seat it
     /// ([`Seat::None`]) or seats it standing ([`Seat::Stand`]), and `false`. Otherwise the
     /// pelvis comes down over the feet the stance planted (onto the cushion of a fitted seat,
     /// [`Seat::Fitted`]) and the legs fold under it to the feet, the hands go where the seat
-    /// asks, and what was done is in `drawn.report.seat`. A body without legs is left as it is: nothing to
-    /// sit on.
-    pub fn sits(&self, drawn: &mut StancePose, motion: &Motion) -> bool {
+    /// asks, and what was done is in `drawn.report.seat`. A body without legs is left as it
+    /// is: nothing to sit on. `asked` is what the seat says beside: a pose that is a clip of
+    /// the model's keeps its legs and its trunk, and hands that hold points of the vehicle go
+    /// there, a standing body's too.
+    pub fn sits_as(&self, drawn: &mut StancePose, motion: &Motion, asked: &Asked) -> bool {
         let m = motion.sane();
         drawn.report.seat = None;
         let (wheel, fit) = match m.seat {
-            Seat::None | Seat::Stand => return false,
+            Seat::None => return false,
+            // It stands as it is; only its hands go anywhere.
+            Seat::Stand if !asked.holds() => return false,
+            Seat::Stand => (false, None),
             Seat::Lap => (false, None),
             Seat::Wheel => (true, None),
             // A fit whose numbers cannot be sat on is sat on as a seat of today.
@@ -225,9 +271,13 @@ impl Skeleton {
                 };
                 (f, flat)
             });
+        // The pose stands as it is but for the hands: a standing body's, a clip's.
+        let as_posed = asked.clip || m.seat == Seat::Stand;
+        let to_model = drawn.fit.inverse();
         // How far the body moves (model units), and where each ankle goes in the space the
         // legs are solved in (the rig's, moved by that much).
         let (shift, planted) = match fit {
+            None if as_posed => (Vec3::ZERO, Vec::new()),
             None => {
                 // How far the pelvis comes down: the least that puts every hip over its
                 // ankle at the share of its shin, so that no shin is stretched.
@@ -263,6 +313,8 @@ impl Skeleton {
                 (Vec3::new(0.0, -drop, 0.0), planted)
             }
             Some(fit) => match self.fitted(&legs, &globals, &rest, drawn.fit, ahead, fit) {
+                // A clip's legs are its own, unless the seat says where the feet rest.
+                Some((shift, _)) if as_posed && fit.feet.is_none() => (shift, Vec::new()),
                 Some(fitted) => fitted,
                 None => return false,
             },
@@ -305,6 +357,29 @@ impl Skeleton {
         let mut hands_miss_m = Vec::with_capacity(arms.len());
         for (i, [upper, lower, hand]) in arms.iter().enumerate() {
             let side = if i == 0 { -1.0 } else { 1.0 };
+            // A point the seat names: the palm there, the wrist short of it along the arm.
+            if let Some(palm) = asked.hands.get(i).copied().flatten()
+                && to_model.is_finite()
+            {
+                let palm = to_model.transform_point3(palm);
+                let shoulder = origin(&globals, *upper) + down;
+                let along = (palm - shoulder).normalize_or_zero();
+                let miss = self.reach_arm(
+                    [*upper, *lower, *hand],
+                    palm - along * (GRIP_WRIST_M / scale),
+                    Vec3::new(side * 0.6, -1.0, 0.3),
+                    down,
+                    self.hand_along(*hand, *lower, along, &globals),
+                    &mut drawn.pose.locals,
+                    &globals,
+                );
+                hands_miss_m.push(if miss.is_finite() { miss * scale } else { 0.0 });
+                continue;
+            }
+            if as_posed {
+                hands_miss_m.push(0.0);
+                continue;
+            }
             let target = if wheel {
                 hips + Vec3::new(
                     side * GRIP_ASIDE_SHARE * WHEEL_RADIUS_M,
@@ -362,6 +437,15 @@ impl Skeleton {
         drawn.report.head_miss_m = head_miss_m;
         drawn.report.eye_miss_m = eye_miss_m;
         true
+    }
+
+    /// The turn of a hand that takes hold at the end of a straight reach: as the pose has it
+    /// on its forearm, turned the least that lays the forearm's line along `along` (a
+    /// direction in the rig's space). `None` when the line has no length.
+    fn hand_along(&self, hand: usize, lower: usize, along: Vec3, globals: &[Mat4]) -> Option<Quat> {
+        let line = (origin(globals, hand) - origin(globals, lower)).normalize_or_zero();
+        (line != Vec3::ZERO && along != Vec3::ZERO && line.is_finite() && along.is_finite())
+            .then(|| Quat::from_rotation_arc(line, along) * rotation_of(matrix(globals, hand)))
     }
 
     /// What a fitted seat asks of the legs ([`Seat::Fitted`]): how far the body moves so that

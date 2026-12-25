@@ -55,6 +55,9 @@ game-master = ["dep:gamecraft-gm"]
 native-gamepad = ["dep:gilrs"]
 # Sound through the default output device natively (docs/decisions.md, *Sound output*).
 native-audio = ["dep:cpal"]
+# Stage marks in a tick that a measurement can time (`gamecraft_sim::profile`): off, a mark
+# is nothing. For `tests/frameasks_bench.rs`, which says where the tick of a frame goes.
+profile = ["gamecraft-engine/profile"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { workspace = true }
@@ -75,6 +78,8 @@ web-sys = { workspace = true, features = [
     "Location",
     # The browser's own language, the interface's when the player chose none.
     "Navigator",
+    # When a key or a button was pressed, by the page's own clock.
+    "Performance",
     "Request",
     "RequestInit",
     "Response",

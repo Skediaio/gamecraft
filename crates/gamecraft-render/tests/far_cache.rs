@@ -15,7 +15,7 @@
 
 use gamecraft_render::{
     Camera, FarCacheStats, FarLevelFiles, FrameStats, Picture, PictureRequest, Quality,
-    WorldRenderer, headless_gpu,
+    WorldRenderer, headless_gpu, pipeline_share_stats,
 };
 use gamecraft_world::{Component, EntityDraft, Model, Shape, ShapeKind, World};
 use std::cell::Cell;
@@ -172,6 +172,14 @@ fn town() -> World {
 /// A renderer that knows the crate.
 fn renderer(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
     let mut r = WorldRenderer::new(device, queue);
+    r.provide_asset("models/crate.glb", CRATE.to_vec());
+    r
+}
+
+/// [`renderer`] for live frames at the highest quality, its pipelines made once for them
+/// (`WorldRenderer::new_live`).
+fn live_renderer(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
+    let mut r = WorldRenderer::new_live(device, queue, Quality::High, None);
     r.provide_asset("models/crate.glb", CRATE.to_vec());
     r
 }
@@ -428,9 +436,85 @@ fn a_new_renderer_compiles_its_pipelines_once() {
     };
     let r = renderer(device, queue);
     assert_eq!(
-        r.pipeline_builds(),
+        r.pipeline_families(),
         1,
         "made for the quality the renderer starts with, none for another shading kept beside \n         them: on a software adapter a set of pipelines holds close to 700 MB"
+    );
+}
+
+#[test]
+fn a_renderer_made_for_live_frames_compiles_its_pipelines_once() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let eye = Camera {
+        position: [0.0, 20.0, 40.0],
+        target: [0.0, 0.0, 0.0],
+        fov_y_deg: 60.0,
+    };
+    for quality in [Quality::Medium, Quality::High] {
+        let mut r = WorldRenderer::new_live(device.clone(), queue.clone(), quality, None);
+        r.resize(64, 36);
+        assert_eq!(r.sync(&World::new("empty", 1), None), Vec::<String>::new());
+        let target = target(&device);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        r.draw(&eye, 0.0, &target, &mut encoder).unwrap();
+        queue.submit([encoder.finish()]);
+        assert_eq!(
+            r.pipeline_families(),
+            1,
+            "{quality:?}: the pipelines are made for the shaders a live frame is drawn with, \
+             and a frame makes no second set"
+        );
+        // One renderer alive at a time.
+        drop(r);
+    }
+    // A renderer made with `new` and told its quality after has two sets: the fast shaders'
+    // pipelines of `new`, and the full shaders' of every live quality beside them.
+}
+
+/// The pipelines belong to the device, not to a renderer: the second renderer on it compiles
+/// none, live or for pictures, while the first lives and after it is gone.
+#[test]
+fn a_second_renderer_on_the_device_compiles_no_pipelines() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let picture_of = |r: &mut WorldRenderer| {
+        assert_eq!(r.sync(&World::new("empty", 1), None), Vec::<String>::new());
+        picture(r, FAR)
+    };
+    let live = || WorldRenderer::new_live(device.clone(), queue.clone(), Quality::Medium, None);
+    let stills = || WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    // Whatever the tests before this one left: the first of each kind makes sure of its own.
+    let first_live = live();
+    let mut first_stills = stills();
+    let first_picture = picture_of(&mut first_stills);
+    let compiled = pipeline_share_stats(&device).compiled;
+    assert!(compiled >= 2, "a scene set and a sampled one at least");
+
+    let second_live = live();
+    let mut second_stills = stills();
+    let second_picture = picture_of(&mut second_stills);
+    assert_eq!(
+        (
+            second_live.pipeline_builds(),
+            second_stills.pipeline_builds()
+        ),
+        (0, 0),
+        "found what the first ones compiled"
+    );
+    assert_eq!(second_live.pipeline_families(), 1, "and holds one family");
+    assert_eq!(second_picture.rgba, first_picture.rgba, "the same picture");
+    drop((first_live, first_stills, second_live, second_stills));
+    let mut third_stills = stills();
+    let third_picture = picture_of(&mut third_stills);
+    assert_eq!(live().pipeline_builds(), 0, "kept for the next renderer");
+    assert_eq!(third_picture.rgba, first_picture.rgba);
+    assert_eq!(
+        pipeline_share_stats(&device).compiled,
+        compiled,
+        "no set was compiled after the first renderers"
     );
 }
 
@@ -478,8 +562,7 @@ fn a_live_frame_loads_a_cached_block_instead_of_merging_it() {
             })
             .collect()
     };
-    let mut r_plain = renderer(device.clone(), queue.clone());
-    r_plain.set_quality(Quality::High);
+    let mut r_plain = live_renderer(device.clone(), queue.clone());
     r_plain.resize(64, 36);
     assert_eq!(r_plain.sync(&w, None), Vec::<String>::new());
     let plain: Vec<FrameStats> = frames(&mut r_plain);
@@ -489,8 +572,7 @@ fn a_live_frame_loads_a_cached_block_instead_of_merging_it() {
     // Cold: the cells at the sync, the four blocks in the first frames.
     let dir = TempDir::new("live");
     let (folder, _) = Folder::make(dir.path(), true);
-    let mut r_cold = renderer(device.clone(), queue.clone());
-    r_cold.set_quality(Quality::High);
+    let mut r_cold = live_renderer(device.clone(), queue.clone());
     r_cold.resize(64, 36);
     r_cold.set_far_level_cache(Some(folder));
     assert_eq!(r_cold.sync(&w, None), Vec::<String>::new());
@@ -509,8 +591,7 @@ fn a_live_frame_loads_a_cached_block_instead_of_merging_it() {
     // Warm: the cells at the sync, the four blocks loaded in the frames that first take them
     // over: the same triangles in every frame.
     let (folder, _) = Folder::make(dir.path(), true);
-    let mut r_warm = renderer(device.clone(), queue.clone());
-    r_warm.set_quality(Quality::High);
+    let mut r_warm = live_renderer(device.clone(), queue.clone());
     r_warm.resize(64, 36);
     r_warm.set_far_level_cache(Some(folder));
     assert_eq!(r_warm.sync(&w, None), Vec::<String>::new());

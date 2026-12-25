@@ -10,7 +10,9 @@ use crate::input::{Action, Controls, Key};
 use crate::notices::{Notices, shown_to};
 use crate::pose::{self, Pose, Poses};
 use crate::rig;
-use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer};
+use gamecraft_engine::controls::{
+    ActionMap, DOUBLE_TAP_MS, HOLD_MS, Input, LONG_PRESS_MS, Layer, Seen,
+};
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward, yaw_of};
 use gamecraft_project::menu::MenuOp;
@@ -1369,6 +1371,222 @@ fn stance_cycle_uses_one_key_for_taps_and_holds() {
     gesture(&mut c, false, "crouch");
     gesture(&mut c, true, "prone"); // crouch -> prone
     gesture(&mut c, false, "crouch"); // prone -> crouch
+}
+
+/// C as the one key of the stance: tapped it crouches, held it lies down.
+fn one_stance_key() -> Controls {
+    let mut map = ActionMap::defaults();
+    map.set_pack(
+        Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["KeyC"]}}"#)
+            .unwrap(),
+    );
+    Controls::with_map(0.0, Arc::new(map))
+}
+
+/// What the one stance key asked for: C went down at `down_ms` and up `held_ms` later, in a
+/// window whose frames take `frame_ms`. As the platform does it: what happened during a frame
+/// is handed over once that frame is done, before the next one begins, and each frame gives
+/// the simulation a tick. `dated` says whether the events carry their own time.
+fn stance_asked_at(frame_ms: f64, down_ms: f64, held_ms: f64, dated: bool) -> Option<&'static str> {
+    let mut c = one_stance_key();
+    let events = [(down_ms, true), (down_ms + held_ms, false)];
+    let mut asked = None;
+    for frame in 1..20 {
+        let (begun, now) = (f64::from(frame - 1) * frame_ms, f64::from(frame) * frame_ms);
+        for (at, pressed) in events {
+            if at > begun && at <= now {
+                c.happened(Seen::handed_over(now - begun, dated.then_some(now - at)));
+                c.input(Input::KeyC, pressed);
+            }
+        }
+        c.advance_ms(frame_ms);
+        asked = asked.or(c.record().stance);
+        c.ticked();
+    }
+    asked
+}
+
+#[test]
+fn a_press_is_a_tap_or_a_hold_by_its_own_time_however_long_a_frame_takes() {
+    // From a play test at 7 to 10 frames a second: short taps of the stance key lay the
+    // character down, for a press counted from the frame before it.
+    for frame_ms in [16.0, 100.0, 140.0, 170.0] {
+        for dated in [false, true] {
+            for step in 1..=20 {
+                let down_ms = frame_ms * f64::from(step) / 20.0;
+                for held_ms in [40.0, 120.0, 190.0] {
+                    assert_eq!(
+                        stance_asked_at(frame_ms, down_ms, held_ms, dated),
+                        Some("crouch"),
+                        "frames of {frame_ms} ms, down at {down_ms} for {held_ms} ms, \
+                         dated: {dated}"
+                    );
+                }
+                // A hold is one as soon as the events say so; undated, once the frames can
+                // tell: at most a frame to hear of the press and one to hear of the release.
+                let held_ms = if dated {
+                    HOLD_MS + 5.0
+                } else {
+                    HOLD_MS + 2.0 * frame_ms + 5.0
+                };
+                assert_eq!(
+                    stance_asked_at(frame_ms, down_ms, held_ms, dated),
+                    Some("prone"),
+                    "frames of {frame_ms} ms, down at {down_ms} for {held_ms} ms, dated: {dated}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_press_and_its_release_within_one_frame_are_not_lost() {
+    // The trigger: a click shorter than the frame fires a shot, once.
+    let mut c = Controls::new(0.0);
+    c.advance_ms(140.0);
+    c.happened(Seen::handed_over(140.0, None));
+    c.input(Input::MouseLeft, true);
+    c.input(Input::MouseLeft, false);
+    c.advance_ms(140.0);
+    assert!(c.record().fire, "the click reaches the frame's tick");
+    c.ticked();
+    assert!(!c.record().fire, "one tick");
+    // A click made while the game is paused, or on a menu over it, is no shot afterwards.
+    let mut game = Game::new(example_world());
+    game.frame(DT);
+    for screen in [Key::Pause, Key::Release] {
+        game.key(screen, true);
+        game.key(screen, false);
+        game.input(Input::MouseLeft, true);
+        game.input(Input::MouseLeft, false);
+        game.key(screen, true);
+        game.key(screen, false);
+        // Less than a tick: the record the next one will run with is stored.
+        game.frame(DT / 4.0);
+        assert_eq!(stored_input(&mut game)["fire"], json!(false), "{screen:?}");
+        game.frame(DT);
+    }
+    game.input(Input::MouseLeft, true);
+    game.input(Input::MouseLeft, false);
+    game.frame(DT / 4.0);
+    assert_eq!(
+        stored_input(&mut game)["fire"],
+        json!(true),
+        "a click is a shot"
+    );
+    // A hold that began and ended within a long frame, by the events' own time.
+    let mut c = one_stance_key();
+    c.happened(Seen::at(10.0));
+    c.input(Input::KeyC, true);
+    c.happened(Seen::at(10.0 + HOLD_MS));
+    c.input(Input::KeyC, false);
+    c.advance_ms(300.0);
+    assert_eq!(c.record().stance, Some("prone"));
+    // Two taps within one frame are a double tap (Alt latches the free look), and two that
+    // the events date too far apart are not.
+    for (gap_ms, latched) in [(DOUBLE_TAP_MS - 20.0, true), (DOUBLE_TAP_MS + 20.0, false)] {
+        let mut c = Controls::new(0.0);
+        for down_ms in [10.0, 10.0 + gap_ms] {
+            c.happened(Seen::at(down_ms));
+            c.input(Input::AltLeft, true);
+            c.happened(Seen::at(down_ms + 40.0));
+            c.input(Input::AltLeft, false);
+        }
+        c.advance_ms(500.0);
+        let yaw = c.yaw_deg();
+        c.look(100.0, 0.0);
+        assert_eq!(close(c.yaw_deg(), yaw, 1e-9), latched, "{gap_ms} ms apart");
+    }
+}
+
+#[test]
+fn two_taps_are_a_double_tap_at_long_frames_too() {
+    // 200 ms apart at 170 ms frames, wherever they fall: the frames that hear of them are up
+    // to two apart, 340 ms.
+    let frame_ms = 170.0;
+    for step in 1..=20 {
+        let first = frame_ms * f64::from(step) / 20.0;
+        let mut c = Controls::new(0.0);
+        for frame in 1..6 {
+            let (begun, now) = (f64::from(frame - 1) * frame_ms, f64::from(frame) * frame_ms);
+            for (at, pressed) in [
+                (first, true),
+                (first + 60.0, false),
+                (first + 200.0, true),
+                (first + 260.0, false),
+            ] {
+                if at > begun && at <= now {
+                    c.happened(Seen::handed_over(now - begun, None));
+                    c.input(Input::AltLeft, pressed);
+                }
+            }
+            c.advance_ms(frame_ms);
+            c.ticked();
+        }
+        let yaw = c.yaw_deg();
+        c.look(100.0, 0.0);
+        assert!(close(c.yaw_deg(), yaw, 1e-9), "first tap at {first} ms");
+    }
+}
+
+#[test]
+fn a_pad_s_buttons_keep_their_order_and_their_time_within_a_frame() {
+    use crate::pad::{PadState, PadStep};
+    let step = |state: PadState, age_ms: f64| PadStep {
+        state,
+        age_ms: Some(age_ms),
+    };
+    let south = PadState {
+        south: true,
+        ..PadState::default()
+    };
+    let now = PadStep::default();
+    let start = PadState {
+        start: true,
+        ..PadState::default()
+    };
+    // One button for the stance: a tap crouches, a hold lies down.
+    let mut game = Game::new(example_world());
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["PadSouth"], "jump": []}}"#
+            .to_string(),
+    ));
+    game.frame(DT);
+    game.pad_steps(
+        &[step(south, 130.0), step(PadState::default(), 10.0), now],
+        0.14,
+    );
+    game.frame(0.14);
+    assert_eq!(stored_input(&mut game)["stance"], "crouch", "120 ms: a tap");
+    game.pad_steps(
+        &[step(south, 230.0), step(PadState::default(), 10.0), now],
+        0.25,
+    );
+    game.frame(0.25);
+    assert_eq!(stored_input(&mut game)["stance"], "prone", "220 ms: a hold");
+    // Down and up within a frame, the pad at rest again when it is read: not lost.
+    let _ = game.take_notices();
+    game.pad_steps(
+        &[step(start, 90.0), step(PadState::default(), 30.0), now],
+        0.14,
+    );
+    assert!(game.take_notices().iter().any(|line| line == "Paused"));
+    // The trigger pulled meanwhile fires nothing once the game goes on; pulled then, it does.
+    let pulled = PadState {
+        right_trigger: 1.0,
+        ..PadState::default()
+    };
+    let pull = [step(pulled, 90.0), step(PadState::default(), 30.0), now];
+    game.pad_steps(&pull, 0.14);
+    game.pad_steps(
+        &[step(start, 90.0), step(PadState::default(), 30.0), now],
+        0.14,
+    );
+    game.frame(DT / 4.0);
+    assert_eq!(stored_input(&mut game)["fire"], json!(false));
+    game.pad_steps(&pull, 0.14);
+    game.frame(DT / 4.0);
+    assert_eq!(stored_input(&mut game)["fire"], json!(true));
 }
 
 #[test]
@@ -3019,12 +3237,11 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
     game.fire(true);
     // Level, due north: the wall line 60 m ahead stops the shot.
-    let (mut tracers, mut impacts, mut bursts) = (0, 0, 0);
+    let (mut tracers, mut bursts) = (0, 0);
     for _ in 0..240 {
         game.frame(DT);
         let effects = game.effects();
         tracers = tracers.max(effects.tracers.len() + effects.own_tracers.len());
-        impacts = impacts.max(effects.impacts.len());
         // What the engine raises where the round hit: the burst of the hit, drawn once.
         let particles = game
             .session_mut()
@@ -3058,12 +3275,9 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     let state = game.session_mut().run("sim.state", &json!({})).unwrap();
     assert_eq!(state["inputs"][0]["fire"], json!(false));
     assert!(tracers >= 1, "a tracer was in the air");
-    // The wall is nobody's body: the engine's burst draws the hit and the window's own puff
-    // stays out of it (before the engine raised bursts there, the window drew every hit as a
-    // puff of its own).
+    // The engine's burst draws the hit; the window has no puff of its own.
     assert!(bursts >= 1, "the engine raised a burst where the shot hit");
-    assert_eq!(impacts, 0, "the same hit is not drawn twice");
-    // A second after the last hit the puffs are gone; a restart clears at once.
+    // A restart clears at once.
     game.restart();
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
 }
@@ -3292,6 +3506,36 @@ fn a_walk_reads_no_file_on_a_frame_and_hands_over_what_a_read_on_the_spot_does()
     let read: Vec<&str> = ahead.iter().map(|m| m.path()).collect();
     assert_eq!(read, ["models/crate.glb", "models/fence.glb"]);
     assert!(game.take_assets().is_empty(), "handed over once");
+}
+
+/// A weapon given while the window plays: its model, which only the slot names, reaches the
+/// view through the window's reader, by a picture on demand and by the live frames alike.
+#[test]
+fn a_weapon_given_while_playing_reaches_the_view() {
+    let tmp = pack_with_a_world_file("late-weapon");
+    let file = tmp.join("demo/loose.gamecraft");
+    let give = json!({"id": 1, "method": "engine.execute", "params": {
+        "command": "entity.set_component",
+        "params": {"id": "Walker", "component": {"type": "weapons", "slots": [
+            {"name": "rifle", "launcher": {}, "model": "models/fence.glb"}]}}}})
+    .to_string();
+    for live in [false, true] {
+        let mut game = Game::from_world_file(&file, None, &play()).unwrap();
+        game.frame(1.0 / 60.0);
+        let first: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
+        assert_eq!(first, ["models/crate.glb"]);
+        let reply: Value = serde_json::from_str(&game.control(&give).unwrap()).unwrap();
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+        let mut given = Vec::new();
+        if live {
+            game.frame(1.0 / 60.0);
+            given.extend(game.poll_assets());
+        }
+        given.extend(game.take_assets());
+        let paths: Vec<&str> = given.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["models/fence.glb"], "live: {live}");
+        assert_eq!(game.frames_that_read_files(), 0, "no frame read a file");
+    }
 }
 
 #[test]
@@ -3874,6 +4118,119 @@ fn a_window_frame_walks_no_entity_however_big_the_world() {
             );
         }
         assert_eq!(game.player_searches(), 1, "the player was looked for once");
+    }
+}
+
+/// A window asks with every frame which assets it must hand its renderer. What the prefabs
+/// show is read once, and again only when a prefab or a sheet changed: a frame in which the
+/// player walks reads no prefab, however many the packs hold. Each frame read them all.
+#[test]
+fn a_window_frame_reads_no_prefab_for_the_assets_it_shows() {
+    let mut world = town(40);
+    for i in 0..50 {
+        world
+            .put_prefab(
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("hut-{i}"),
+                    "name": format!("Hut {i}"),
+                    "components": [{"type": "model", "asset": "models/hall.glb"}],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let reads = gamecraft_automation::prefab_asset_reads;
+    let before = reads();
+    let mut game = Game::new(world);
+    game.key(Key::Forward, true);
+    frames(&mut game, 3);
+    let _ = game.take_assets();
+    assert!(
+        reads() > before,
+        "the prefabs were read for the first frame"
+    );
+    let before = reads();
+    for _ in 0..10 {
+        game.frame(DT);
+        let _ = game.take_assets();
+    }
+    assert_eq!(
+        reads() - before,
+        0,
+        "ten frames read the world's 50 prefabs for the assets they show"
+    );
+}
+
+/// A window's frame copies the world several times (the world as shown, the world the assets
+/// were last handed over for, the world its navigation was made for) and compares it as
+/// often; none of it writes or reads what the host measured of the model assets, here 60 000
+/// collision triangles, whether the player walks or stands. A copy of a world that copied
+/// them wrote them all, several times a frame, and a frame in which nobody moved compared
+/// them all.
+#[test]
+fn a_window_frame_copies_and_reads_nothing_the_host_measured() {
+    use gamecraft_world::{ModelMesh, ModelMeshes, TriMesh};
+    let mut world = town(400);
+    let triangles = 60_000_u32;
+    let positions = (0..triangles + 2)
+        .map(|i| {
+            [
+                f64::from(i % 64) * 0.1,
+                f64::from(i % 2),
+                f64::from(i / 64) * 0.1,
+            ]
+        })
+        .collect();
+    let indices = (0..triangles).flat_map(|i| [i, i + 1, i + 2]).collect();
+    world.set_model_meshes(BTreeMap::from([(
+        "models/hall.glb".to_string(),
+        ModelMeshes {
+            meshes: vec![ModelMesh {
+                name: "Hall".into(),
+                material: None,
+                mesh: TriMesh::new(positions, indices),
+            }],
+            notes: Vec::new(),
+        },
+    )]));
+    let bytes = world.measured().bytes();
+    assert!(bytes > 60_000 * 12, "{bytes} bytes handed over");
+    let mut game = Game::new(world);
+    // The first frames settle: the hand-over of assets takes its baseline once.
+    frames(&mut game, 3);
+    let _ = game.take_assets();
+    assert_eq!(
+        game.session().current_world().measured().bytes(),
+        bytes,
+        "the running world has what the document was handed"
+    );
+    for walking in [true, false] {
+        game.key(Key::Forward, walking);
+        frames(&mut game, 2);
+        let _ = game.take_assets();
+        let copies = gamecraft_world::world_copies();
+        let written = gamecraft_world::measured_bytes_written();
+        let compared = gamecraft_world::measured_bytes_compared();
+        for _ in 0..10 {
+            game.frame(DT);
+            let _ = game.take_assets();
+            let shown = game.display_world();
+            let _ = game.camera(1.5);
+            drop(shown);
+        }
+        assert!(
+            gamecraft_world::world_copies() - copies >= 10,
+            "a frame shows a copy of the world"
+        );
+        assert_eq!(
+            (
+                gamecraft_world::measured_bytes_written() - written,
+                gamecraft_world::measured_bytes_compared() - compared
+            ),
+            (0, 0),
+            "ten frames (walking: {walking}) wrote and read what the host measured \
+             ({bytes} bytes handed over)"
+        );
     }
 }
 
@@ -5330,6 +5687,142 @@ fn the_worlds_zones_and_mix_settings_reach_the_sound() {
     assert_eq!(zones.environment_at([0.0; 3]), "open");
 }
 
+/// The zones the window keeps are those a build from the world shown gives, whatever changed
+/// in it: a zone moved, resized, added, taken away, the environment outside them, and what
+/// is no zone. And while nothing that is a zone changes, the world is not walked for them.
+#[test]
+fn the_kept_zones_are_the_worlds_after_every_change_and_cost_no_walk_without_one() {
+    let (mut game, _gun) = layered_street([0.0, 0.0, -300.0]);
+    // Looked at again at the latest every thirtieth frame: 31 frames after each change.
+    let settle = |game: &mut Game, what: &str| {
+        for _ in 0..31 {
+            game.frame(DT);
+            game.zones();
+        }
+        let fresh = crate::audio::Zones::build(game.session().current_world());
+        assert_eq!(*game.zones(), fresh, "after {what}");
+    };
+    let run = |game: &mut Game, command: &str, params: Value| {
+        game.session_mut().run(command, &params).unwrap();
+    };
+    settle(&mut game, "the start");
+    assert_eq!(game.zones().len(), 1);
+    // Nothing that is a zone changes: the ticks alone, a variable set, the player moved by a
+    // command. The zones stand, and the world is not walked for them.
+    let unbuilt = |game: &mut Game, what: &str| {
+        let before = gamecraft_world::entity_walk_places();
+        for _ in 0..62 {
+            game.frame(DT);
+            game.zones();
+        }
+        let walked: Vec<_> = gamecraft_world::entity_walk_places_since(&before)
+            .into_iter()
+            .filter(|(place, _)| place.contains("zones.rs"))
+            .collect();
+        assert!(
+            walked.is_empty(),
+            "the zones were built again after {what}: {walked:?}"
+        );
+        let fresh = crate::audio::Zones::build(game.session().current_world());
+        assert_eq!(*game.zones(), fresh, "after {what}");
+    };
+    unbuilt(&mut game, "the ticks alone");
+    run(&mut game, "var.set", json!({"name": "lit", "value": 2}));
+    unbuilt(&mut game, "a variable");
+    run(
+        &mut game,
+        "entity.set",
+        json!({"id": 1, "position": [3.0, 0.0, 0.0]}),
+    );
+    unbuilt(&mut game, "the player moved by a command");
+    // A zone moves, changes, comes, goes; the environment outside them changes.
+    run(
+        &mut game,
+        "entity.set",
+        json!({"id": 3, "position": [40.0, 0.0, -300.0]}),
+    );
+    settle(&mut game, "a zone moved");
+    assert_eq!(game.zones().environment_at([40.0, 1.0, -300.0]), "street");
+    assert_eq!(game.zones().environment_at([0.0, 1.0, -300.0]), "open");
+    run(
+        &mut game,
+        "entity.set_component",
+        json!({"id": 3, "component": {"type": "audio_zone", "size": [20.0, 20.0],
+            "height_m": 8.0, "environment": "yard"}}),
+    );
+    settle(&mut game, "a zone changed");
+    assert_eq!(game.zones().environment_at([48.0, 1.0, -300.0]), "yard");
+    run(
+        &mut game,
+        "entity.add",
+        json!({"name": "Hall", "position": [100.0, 0.0, 0.0], "components": [
+            {"type": "audio_zone", "size": [6.0, 6.0], "height_m": 8.0, "environment": "hall"}]}),
+    );
+    settle(&mut game, "a zone added");
+    assert_eq!(game.zones().len(), 2);
+    run(
+        &mut game,
+        "entity.set_component",
+        json!({"id": 2, "component": {"type": "audio_zone", "size": [4.0, 4.0],
+            "height_m": 3.0, "environment": "nest"}}),
+    );
+    settle(&mut game, "an entity became a zone");
+    assert_eq!(game.zones().len(), 3);
+    run(
+        &mut game,
+        "entity.remove_component",
+        json!({"id": 2, "type": "audio_zone"}),
+    );
+    settle(&mut game, "an entity stopped being a zone");
+    run(&mut game, "entity.remove", json!({"id": 3}));
+    settle(&mut game, "a zone removed");
+    assert_eq!(game.zones().len(), 1);
+}
+
+/// A game begun again hears and shows nothing of the game before: the zones it kept, and the
+/// list of the entities with a standing effect, are those of the world the start gives.
+#[test]
+fn a_game_begun_again_keeps_no_zone_and_no_effect_of_the_one_before() {
+    let (mut game, _gun) = layered_street([0.0, 0.0, -300.0]);
+    let frames = |game: &mut Game| {
+        for _ in 0..31 {
+            game.frame(DT);
+            game.zones();
+        }
+    };
+    let standing = |game: &Game| game.session().effects().runs().len();
+    // Begun again once at first, so that the two games compared begin alike.
+    game.restart();
+    frames(&mut game);
+    let (hash, zones) = (state_hash(&game), game.zones().clone());
+    assert_eq!((zones.len(), standing(&game)), (1, 0));
+    for (command, params) in [
+        ("entity.remove", json!({"id": 3})),
+        (
+            "entity.add",
+            json!({"name": "Hall", "position": [100.0, 0.0, 0.0], "components": [
+                {"type": "audio_zone", "size": [6.0, 6.0], "height_m": 8.0,
+                 "environment": "hall"},
+                {"type": "effect", "preset": "smoke"}]}),
+        ),
+    ] {
+        game.session_mut().run(command, &params).unwrap();
+    }
+    frames(&mut game);
+    assert_eq!((game.zones().len(), standing(&game)), (1, 1));
+    assert_eq!(game.zones().environment_at([100.0, 1.0, 0.0]), "hall");
+    game.restart();
+    frames(&mut game);
+    assert_eq!(*game.zones(), zones, "the zones of the world as it starts");
+    assert_eq!(standing(&game), 0, "no smoke of the game before");
+    assert_eq!(state_hash(&game), hash, "the same game");
+}
+
+/// The hash of what plays.
+fn state_hash(game: &Game) -> String {
+    game.session().live().unwrap().state_hash().to_string()
+}
+
 #[test]
 fn the_player_hears_its_own_shot_with_the_first_person_layer() {
     let (mut game, _gun) = layered_street([0.0, 0.0, -300.0]);
@@ -6589,6 +7082,35 @@ fn press_left(game: &mut Game) {
 }
 
 #[test]
+fn a_double_click_on_an_item_is_one_at_long_frames_too() {
+    // The two clicks end 350 ms apart, within the 400 ms of a double click; at 170 ms frames
+    // the window hears of them up to 510 ms apart.
+    let (mut game, scout, _, bolt) = split_game();
+    let _ = game.inventory_frame(1280, 720);
+    let row = game
+        .inventory_placed()
+        .unwrap()
+        .item_area(bolt)
+        .unwrap()
+        .centre();
+    point_at(&mut game, row);
+    let hands = |game: &mut Game| {
+        let slots = execute(game, "inventory.get", json!({"entity": scout.0}));
+        slots["slots"][1]["items"].as_array().unwrap().len()
+    };
+    assert_eq!(hands(&mut game), 1);
+    game.happened(Seen::handed_over(170.0, None));
+    press_left(&mut game);
+    for _ in 0..3 {
+        game.frame(0.17);
+    }
+    game.happened(Seen::handed_over(170.0, None));
+    press_left(&mut game);
+    frames(&mut game, 8);
+    assert_eq!(hands(&mut game), 0, "sent to the other pane");
+}
+
+#[test]
 fn a_stack_splits_from_the_screen_by_the_key_shift_and_the_entry_s_buttons() {
     let (mut game, scout, rounds, bolt) = split_game();
     assert!(game.inventory_open());
@@ -7516,30 +8038,24 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         .area;
     game.menu_click(at(jump.centre()));
     assert_eq!(game.menu_rebinding().as_deref(), Some("jump"));
-    // A mouse button is a key too. One another action has is refused with a sentence, shown
-    // on the menu, and the wait goes on; a free key is bound.
+    // A mouse button is a key too. One another action has is asked about, on the menu; "another
+    // key" goes on waiting, and a free key is bound.
     let pressed = game
         .menu_press(Input::MouseRight)
         .expect("the button was the rebind's");
-    assert_eq!(pressed["ok"], json!(false), "{pressed}");
-    assert!(
-        pressed["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("`MouseRight` is bound to `"),
-        "{pressed}"
+    assert_eq!(pressed["asked"]["key"], json!("MouseRight"), "{pressed}");
+    assert_eq!(game.menu_rebinding(), None, "the question first");
+    assert_eq!(
+        game.menu_state()["confirm"]["clash"],
+        pressed["asked"],
+        "the menu asks"
     );
+    let dialog = game.menu_placed().unwrap();
+    click(&mut game, dialog.row("confirm_no").unwrap().area.centre());
     assert_eq!(
         game.menu_rebinding().as_deref(),
         Some("jump"),
         "still waiting"
-    );
-    assert!(
-        game.menu_state()["refusal"]
-            .as_str()
-            .unwrap()
-            .starts_with("`MouseRight` is bound to `"),
-        "the menu shows why"
     );
     game.input(Input::MouseRight, false);
     let pressed = game
@@ -7648,11 +8164,13 @@ fn the_key_lists_of_the_controls_are_whole_at_every_text_size_up_to_150_percent(
                                 action.id
                             );
                         }
+                        // A line that ends with the separator goes on with the next key, one
+                        // without it with the next word of the same key.
                         let joined = lines
                             .iter()
-                            .map(|line| line.text.trim_end_matches(" /").trim_end())
+                            .map(|line| line.text.as_str())
                             .collect::<Vec<&str>>()
-                            .join(" / ");
+                            .join(" ");
                         if scale <= 1.5 {
                             assert_eq!(
                                 joined, whole,
@@ -7684,11 +8202,11 @@ fn the_key_lists_of_the_controls_are_whole_at_every_text_size_up_to_150_percent(
                         }
                         if lines.len() > 1 {
                             keys_wrapped += 1;
+                            // The lines read on as the list does: a line that does not end
+                            // with the separator goes on with the next word of its key.
+                            let read = joined.trim_end_matches('\u{2026}').trim_end_matches(" /");
                             assert!(
-                                lines
-                                    .iter()
-                                    .take(lines.len() - 1)
-                                    .all(|line| line.text.ends_with(" /")),
+                                whole.starts_with(read),
                                 "{lang} {size:?} {scale} {}: {lines:?}",
                                 action.id
                             );
@@ -7959,9 +8477,9 @@ fn a_data_menu_saves_and_loads_by_slot_and_the_quick_save_is_a_slot_of_the_same_
 }
 
 /// The wheel scrolls any column that does not fit, as it does the bindings: eight groups of
-/// five buttons under a heading each, too tall at 150 % in 1280 x 720. One notch goes three
-/// blocks down, the last notch reaches the last block, and a notch up comes back; a menu
-/// that fits does not move.
+/// five buttons under a heading each, too tall at 150 % in 1280 x 720. The notches go past every
+/// button, the last one reaches the last block, and a notch up comes back; a menu that fits
+/// does not move.
 #[test]
 fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back() {
     use gamecraft_project::menu::Menu;
@@ -8022,10 +8540,19 @@ fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back(
         drawn_down.last() != drawn.last() && !drawn_down.contains(&"b0".to_string()),
         "{drawn_down:?}"
     );
-    // Notches to the end: the last block is in view.
+    // Notches to the end: the last block is in view, and every button was on the way.
+    let mut seen: std::collections::BTreeSet<String> =
+        drawn.iter().chain(&drawn_down).cloned().collect();
     for _ in 0..40 {
         game.wheel(false);
+        let placed = game.menu_placed().unwrap();
+        seen.extend(placed.elements.iter().map(|e| e.id.clone()));
     }
+    let missed: Vec<String> = (0..40)
+        .map(|n| format!("b{n}"))
+        .filter(|id| !seen.contains(id))
+        .collect();
+    assert!(missed.is_empty(), "the wheel went past {missed:?}");
     let end = game.menu_placed().unwrap();
     let drawn_end: Vec<String> = end
         .elements
@@ -8083,17 +8610,14 @@ fn the_window_finds_the_ground_under_a_foot() {
         z: f64,
     ) -> Option<GroundUnderFoot> {
         let layers = LayerTable::of(world);
-        ground_under(
-            world,
-            heights,
-            None,
-            &layers,
-            world.entity(stander).unwrap(),
-            &[[x as f32, y as f32, z as f32]],
-        )
-        .feet
-        .into_iter()
-        .next()?
+        let ankles = [[x as f32, y as f32, z as f32]];
+        let e = world.entity(stander).unwrap();
+        let by_walk = ground_under(world, heights, None, &layers, e, &ankles);
+        // Through the index, as the window asks (`Game::feet_ground`): the same ground.
+        let index = gamecraft_sim::SpatialIndex::build(world);
+        let by_index = ground_under(world, heights, Some(&index), &layers, e, &ankles);
+        assert_eq!(by_index, by_walk, "the foot at {x}, {y}, {z}");
+        by_walk.feet.into_iter().next()?
     }
 
     let slope = 20.0_f64.to_radians();
@@ -8628,7 +9152,7 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
     game.input(Input::KeyW, false);
     game.frame(DT);
     // While a rebind waits for its key, F9 is the rebind's: it is `quick_load`'s key, so the
-    // menu refuses it, says why and goes on waiting, and nothing is loaded.
+    // menu asks what to do with it, and nothing is loaded.
     escape(&mut game);
     let _ = game.menu_frame(1280, 720);
     let placed = game.menu_placed().unwrap();
@@ -8643,15 +9167,26 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
     let tick = game.session().live().unwrap().tick();
     game.input(Input::F9, true);
     game.input(Input::F9, false);
-    assert_eq!(
-        game.menu_rebinding().as_deref(),
-        Some("run"),
-        "F9 was the rebind's, and was refused"
-    );
     assert_eq!(game.session().live().unwrap().tick(), tick, "no quick load");
     let state = game.menu_state();
-    let refusal = state["refusal"].as_str().unwrap_or_default();
-    assert!(refusal.contains("`quick_load`"), "{state}");
+    let asked = &state["confirm"]["clash"];
+    assert_eq!(asked["action"], json!("run"), "{state}");
+    assert_eq!(asked["with"], json!(["quick_load"]), "{state}");
+    // Its third button takes the key off the other action: from then on it runs, and loads
+    // nothing.
+    let dialog = game.menu_placed().unwrap();
+    click(&mut game, dialog.row("confirm_only").unwrap().area.centre());
+    assert_eq!(game.menu_state()["confirm"], json!(null));
+    assert_eq!(game.menu_rebinding(), None);
+    assert!(game.host().controls().conflicts().is_empty());
+    let keys = |game: &Game, id: &str| {
+        let listed = game.host().controls().listed();
+        let of_id = listed.into_iter().filter(|l| l.action.id == id);
+        let bound = of_id.flat_map(|l| l.bindings);
+        bound.map(|(b, _)| b.input).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&game, "run"), [Input::F9]);
+    assert!(!keys(&game, "quick_load").contains(&Input::F9));
     assert!(game.menu_open());
 }
 
@@ -8973,6 +9508,55 @@ fn f_takes_the_nearest_free_seat_with_a_door_r_and_t_change_seats_and_f_gets_out
         )
         .unwrap_err();
     assert!(refused.to_string().contains("has no door"), "{refused}");
+}
+
+/// The shots of the mount a gunner serves are told as the mount's, and its rounds are drawn
+/// where they fly in the first person too, not from the muzzle of what the gunner holds.
+#[test]
+fn a_mount_s_shots_are_the_mount_s_and_its_rounds_fly_from_its_own_muzzle() {
+    let world = car_world_seats(
+        None,
+        vec![
+            json!({"id": "gunner", "role": "gunner", "position": [0.0, 1.3, 0.6],
+                   "exit": [0.0, 1.3, 0.6],
+                   "mount": {"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.8, 0.2],
+                             "muzzle": [0.0, 1.8, -0.9],
+                             "launcher": {"muzzle_velocity_mps": 100, "dispersion_mrad": 0}}}),
+        ],
+    );
+    let mut game = Game::open(world, &play()).unwrap();
+    if game.view() != ViewMode::FirstPerson {
+        game.key(Key::ToggleView, true);
+        game.key(Key::ToggleView, false);
+    }
+    for _ in 0..10 {
+        game.frame(DT);
+    }
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car", "seat": "gunner"}),
+        )
+        .unwrap();
+    game.frame(DT);
+    assert_eq!(seated(&mut game)["active_weapon"], "mount");
+    assert!(game.take_shots().is_empty(), "nothing before a shot");
+    game.fire(true);
+    for _ in 0..30 {
+        game.frame(DT);
+        let effects = game.effects();
+        if effects.own_tracers.is_empty() && effects.tracers.is_empty() {
+            continue;
+        }
+        let shots = game.take_shots();
+        assert!(
+            !shots.is_empty() && shots.iter().all(|s| s.mount),
+            "{shots:?}"
+        );
+        assert!(effects.own_tracers.is_empty(), "{effects:?}");
+        return;
+    }
+    panic!("the mount fired nothing: {}", seated(&mut game));
 }
 
 #[test]
@@ -9348,6 +9932,230 @@ fn a_seats_eye_is_the_first_person_camera_and_the_third_person_orbits_the_vehicl
     );
 }
 
+/// The first person of a seated player is where the simulation has its eyes, whatever the seat:
+/// one that names them, one with a cushion, one served standing, with a mount or without, with a
+/// camera block or without; while the vehicle stands and while it moves; after a change of seats; and standing again once out.
+#[test]
+fn a_seated_player_sees_from_its_seat_in_every_seat_of_a_vehicle_with_a_mount() {
+    let block = json!({"mode": "first_person", "fov_deg": 80});
+    let mount = json!({"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.8, 0.2],
+                       "muzzle": [0.0, 1.8, -0.9], "launcher": {}});
+    let mut world = car_world_seats(
+        None,
+        vec![
+            json!({"id": "eyed", "role": "passenger", "position": [0.4, 0.1, -0.5], "exit": [2.0, 0.0, 0.0],
+                   "eye": [0.4, 0.9, -0.5], "weapons": false}),
+            json!({"id": "eyed_block", "role": "passenger", "position": [0.4, 0.1, 0.5], "exit": [2.0, 0.0, 0.0],
+                   "eye": [0.4, 0.9, 0.5], "camera": block}),
+            json!({"id": "cushioned", "role": "passenger", "position": [-0.4, 0.1, 0.5], "exit": [2.0, 0.0, 0.0],
+                   "cushion": [-0.4, 0.4, 0.5]}),
+            json!({"id": "cushioned_block", "role": "passenger", "position": [-0.4, 0.1, 1.0], "exit": [2.0, 0.0, 0.0],
+                   "cushion": [-0.4, 0.4, 1.0], "camera": block}),
+            json!({"id": "gunner", "role": "gunner", "position": [0.0, 0.7, 0.4], "exit": [2.0, 0.0, 0.0],
+                   "eye": [0.0, 1.9, 0.4], "mount": mount}),
+            json!({"id": "plain", "role": "passenger", "position": [0.0, 0.1, 1.5], "exit": [2.0, 0.0, 0.0]}),
+        ],
+    );
+    world
+        .entity_mut(EntityId(1))
+        .and_then(|car| car.vehicle_mut())
+        .unwrap()
+        .seats[0]
+        .eye = Some([-0.4, 0.9, -0.5]);
+    let first_person = || {
+        let start = Start {
+            view: Some(ViewMode::FirstPerson),
+            ..play()
+        };
+        let mut game = Game::open(world.clone(), &start).unwrap();
+        game.set_fov(Some(63.0));
+        for _ in 0..30 {
+            game.frame(DT);
+        }
+        game
+    };
+    // How far the window's camera is from the simulation's eyes.
+    let off = |game: &Game| {
+        let sim = game.session().live().unwrap();
+        let eye = sim.eye(game.player().unwrap()).unwrap();
+        let at = game.camera(1.5).position;
+        (0..3).map(|k| (at[k] - eye[k]).abs()).fold(0.0, f64::max)
+    };
+    let mut wrong = Vec::new();
+    for seat in [
+        "driver",
+        "eyed",
+        "eyed_block",
+        "cushioned",
+        "cushioned_block",
+        "gunner",
+        "plain",
+    ] {
+        let mut game = first_person();
+        let params = json!({"entity": "Driver", "vehicle": "Car", "seat": seat});
+        game.session_mut().run("vehicle.enter", &params).unwrap();
+        for _ in 0..5 {
+            game.frame(DT);
+        }
+        let window = off(&game);
+        println!("{seat}: the window {window:.3} m off the eyes");
+        if window > 1e-3 {
+            wrong.push(format!("{seat}: {window:.3} m"));
+        }
+        // The seat's block gives its own field of view; without one it is the player's.
+        let fov = game.camera(1.5).fov_y_deg;
+        let own = if seat.ends_with("block") { 80.0 } else { 63.0 };
+        if !close(fov, own, 1e-9) {
+            wrong.push(format!("{seat}: {fov} degrees"));
+        }
+    }
+    // From one seat to another and out.
+    let mut game = first_person();
+    for seat in ["driver", "eyed", "cushioned", "driver"] {
+        let params = json!({"entity": "Driver", "vehicle": "Car", "seat": seat});
+        game.session_mut().run("vehicle.enter", &params).unwrap();
+        game.frame(DT);
+        game.frame(DT);
+        if off(&game) > 1e-3 {
+            wrong.push(format!("changed to {seat}: {:.3} m", off(&game)));
+        }
+        game.session_mut()
+            .run("vehicle.exit", &json!({"entity": "Driver"}))
+            .unwrap();
+        for _ in 0..30 {
+            game.frame(DT);
+        }
+        let sim = game.session().live().unwrap();
+        assert!(sim.seated(game.player().unwrap()).is_none(), "out");
+        if off(&game) > 1e-3 {
+            wrong.push(format!("out of {seat}: {:.3} m", off(&game)));
+        }
+    }
+    // Driven: between two ticks the camera is at most a tick's way from the eyes of the last one.
+    let mut game = first_person();
+    let params = json!({"entity": "Driver", "vehicle": "Car"});
+    game.session_mut().run("vehicle.enter", &params).unwrap();
+    game.frame(DT);
+    game.input(Input::KeyW, true);
+    let mut worst: f64 = 0.0;
+    for _ in 0..90 {
+        game.frame(DT * 0.7);
+        worst = worst.max(off(&game));
+    }
+    println!("driven: at most {worst:.3} m off");
+    if worst > 0.15 {
+        wrong.push(format!("driven: {worst:.3} m"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A world where a shooter 100 m to the north fires at the player, who has the health to stay
+/// up, playing in `view`.
+fn under_fire(view: ViewMode) -> Game {
+    let mut session = gamecraft_engine::Session::new(World::new("fire", 9));
+    let mut run = |command: &str, params: Value| session.run(command, &params).unwrap();
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Player", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Shooter", "at": [0, -100], "components": [
+            {"type": "character"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "dispersion_mrad": 0}]}),
+    );
+    let start = Start {
+        view: Some(view),
+        ..play()
+    };
+    let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+    game.frame(DT);
+    game.session_mut()
+        .run(
+            "sim.input",
+            &json!({"entity": "Shooter", "face": [0, 0], "pitch_deg": -0.1, "fire": true}),
+        )
+        .unwrap();
+    game
+}
+
+/// What strikes the player shows nothing before its own eyes: neither the burst the engine
+/// raises on a body nor the hole, which stays on that body and hung in the view as a black dot
+/// from the first hit on. From outside both are shown as anybody's.
+#[test]
+fn what_strikes_the_player_shows_nothing_before_its_own_eyes() {
+    for view in [ViewMode::FirstPerson, ViewMode::ThirdPerson] {
+        let mut game = under_fire(view);
+        let (mut raised, mut shown, mut marks) = (0, 0, 0);
+        for _ in 0..60 {
+            game.frame(DT);
+            raised = raised.max(game.session().effect_runs().len());
+            shown = shown.max(game.particle_runs().0.len());
+            marks = marks.max(game.effects().marks.len());
+        }
+        let player = game.player().unwrap();
+        let left = game
+            .session()
+            .current_world()
+            .entity(player)
+            .and_then(|e| e.health())
+            .unwrap()
+            .current;
+        println!("{view:?}: {raised} raised, {shown} shown, {marks} marks; health {left}");
+        assert!(left < 1_000_000.0, "the player is struck");
+        assert!(raised > 0, "a hit on a body raises its burst");
+        let outside = view == ViewMode::ThirdPerson;
+        assert_eq!((shown > 0, marks > 0), (outside, outside), "{view:?}");
+    }
+}
+
+/// The points of a seat's `fixed` camera are the vehicle's own, as the seat's `eye` is: a
+/// mirror stays on its car where the car goes and turns as it turns.
+#[test]
+fn a_seats_fixed_camera_stands_in_the_frame_of_its_vehicle() {
+    let points = json!({"mode": "fixed", "position": [0.9, 1.0, -0.6], "look_at": [0.9, 0.8, 9.4]});
+    let angles = json!({"mode": "fixed", "position": [0.9, 1.0, -0.6], "yaw_deg": 180,
+                        "pitch_deg": -10});
+    for block in [points, angles] {
+        for yaw in [0.0, 90.0] {
+            let mut world = car_world(Some(block.clone()));
+            world.entity_mut(EntityId(1)).unwrap().rotation_y_deg = yaw;
+            let mut game = Game::open(world, &play()).unwrap();
+            for _ in 0..30 {
+                game.frame(DT);
+            }
+            game.session_mut()
+                .run(
+                    "vehicle.enter",
+                    &json!({"entity": "Driver", "vehicle": "Car"}),
+                )
+                .unwrap();
+            game.frame(DT);
+            game.frame(DT);
+            let world = game.session().current_world();
+            let car = world.entity(EntityId(1)).unwrap();
+            let turn: gamecraft_math::DQuat = car.orientation().quaternion();
+            let from = gamecraft_math::DVec3::from_array(car.position);
+            let camera = game.camera(1.5);
+            let local =
+                |p: [f64; 3]| turn.inverse() * (gamecraft_math::DVec3::from_array(p) - from);
+            let (eye, target) = (local(camera.position), local(camera.target));
+            let ahead = (target - eye).normalize();
+            println!("{yaw}: the eye {eye:?}, ahead {ahead:?} in the car's frame");
+            assert!(
+                (eye - gamecraft_math::DVec3::new(0.9, 1.0, -0.6)).length() < 1e-3,
+                "{eye:?}"
+            );
+            assert!(ahead.z > 0.98 && ahead.x.abs() < 1e-3, "back: {ahead:?}");
+        }
+    }
+}
+
 // ---- worlds played in turns: the window's frame loop (docs/design/turns.md) ----
 
 /// The tick of the window's simulation.
@@ -9674,6 +10482,75 @@ fn a_text_field_of_a_data_menu_is_typed_into_in_the_window_and_read_by_a_button(
     assert_eq!(name.placeholder, None);
 }
 
+// ----------------------------------------------------------------- a menu's tabs (2026-12-23)
+
+/// Q and E, Page Up and Page Down and the pad's shoulders go from tab to tab, a click on one
+/// opens it, and Escape leaves the menu from any of them. A key bound to another action goes
+/// by its binding, and without tabs the keys are nobody's.
+#[test]
+fn the_tabs_of_a_menu_open_by_their_keys_the_pad_and_a_click() {
+    use std::sync::Arc;
+    let (mut game, _, _, _) = looting_game();
+    let screen = |id: &str| {
+        json!({"id": id, "title": "Settings", "tab": id, "columns": [{"items": [
+            {"kind": "button", "id": format!("go-{id}"), "text": "Go", "act": {"op": "resume"}}
+        ]}]})
+    };
+    let text = json!({"gamecraft_menu": 1, "id": "options", "tabs": true,
+        "screens": [screen("one"), screen("two"), screen("three")]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "t",
+        &[Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "options.json").unwrap(),
+        )],
+    );
+    game.host_mut().session_mut().set_menus(catalog);
+    escape(&mut game);
+    execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "open", "menu": "options"}),
+    );
+    let on = |game: &mut Game| game.menu_state()["screen"].as_str().unwrap().to_string();
+    for (input, opens) in [
+        (Input::KeyE, "two"),
+        (Input::PageDown, "three"),
+        (Input::PadRightTrigger, "one"),
+        (Input::KeyQ, "three"),
+        (Input::PageUp, "two"),
+        (Input::PadLeftTrigger, "one"),
+    ] {
+        game.input(input, true);
+        game.input(input, false);
+        assert_eq!(on(&mut game), opens, "{input:?}");
+    }
+    // Rebound, the key is the one it is bound to.
+    execute(
+        &mut game,
+        "input.bind",
+        json!({"action": "menu_tab_next", "binding": "KeyT", "replace": true}),
+    );
+    game.input(Input::KeyE, true);
+    game.input(Input::KeyE, false);
+    assert_eq!(on(&mut game), "one");
+    game.input(Input::KeyT, true);
+    game.input(Input::KeyT, false);
+    assert_eq!(on(&mut game), "two");
+    // A click on the third.
+    let _ = game.menu_frame(1280, 720);
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    answered(game.menu_click(at(placed.tabs[2].area.centre())));
+    assert_eq!(on(&mut game), "three");
+    // Escape leaves the menu for the one it was opened from, whatever tabs were looked at.
+    escape(&mut game);
+    assert_eq!(game.menu_state()["menu"], json!("pause"));
+    escape(&mut game);
+    assert!(!game.menu_open());
+}
+
 // ------------------------------------------------------------- a menu's feedback (2026-12-22)
 
 /// The keys move a ring over the rows of the open menu and Enter presses the selected one:
@@ -9836,4 +10713,109 @@ fn a_row_that_loads_a_saved_game_says_a_load_begins_before_it_runs() {
         "said under the row: {state}"
     );
     assert_eq!(state["result"]["ok"], json!(false));
+}
+
+// ---- the player's settings of the view and the mouse -------------------------------------------------
+
+/// The heading and the tilt the mouse gives for `look`, after `settings`, aimed or not.
+fn looked(settings: Value, aimed: bool) -> (f64, f64) {
+    let mut game = Game::new(patrol(View::default()));
+    game.key(Key::ToggleView, true);
+    execute(&mut game, "ui.setting", settings);
+    if aimed {
+        game.aim(true);
+        game.frame(DT);
+        game.aim(false);
+        for _ in 0..60 {
+            game.frame(DT);
+        }
+    }
+    let (yaw, pitch) = (game.controls().yaw_deg(), game.controls().pitch_deg());
+    game.look(100.0, 40.0);
+    (
+        (game.controls().yaw_deg() - yaw + 180.0).rem_euclid(360.0) - 180.0,
+        game.controls().pitch_deg() - pitch,
+    )
+}
+
+#[test]
+fn the_mouse_s_sensitivity_and_inversion_count_before_the_input_is_written() {
+    let plain = looked(json!({"mouse_sensitivity": 1}), false);
+    assert!(
+        close(plain.0, -12.0, 1e-9) && close(plain.1, -4.8, 1e-9),
+        "{plain:?}"
+    );
+    let fast = looked(json!({"mouse_sensitivity": 1.5}), false);
+    assert!(
+        close(fast.0, -18.0, 1e-9) && close(fast.1, -7.2, 1e-9),
+        "{fast:?}"
+    );
+    let inverted = looked(json!({"invert_look": true}), false);
+    assert!(
+        close(inverted.0, -12.0, 1e-9) && close(inverted.1, 4.8, 1e-9),
+        "{inverted:?}"
+    );
+    // Aimed, the factor of the aim is over the mouse's own; not aimed, it is not there.
+    let aimed = looked(
+        json!({"mouse_sensitivity": 1.5, "aim_sensitivity": 0.5}),
+        true,
+    );
+    assert!(close(aimed.0, -9.0, 1e-6), "{aimed:?}");
+    let not_aimed = looked(
+        json!({"mouse_sensitivity": 1.5, "aim_sensitivity": 0.5}),
+        false,
+    );
+    assert!(close(not_aimed.0, -18.0, 1e-9), "{not_aimed:?}");
+}
+
+/// Twice the sensitivity over half the way of the mouse is the same input: the simulation
+/// cannot tell the two apart, so it ends on the same hash.
+#[test]
+fn a_faster_mouse_over_less_way_plays_the_same_game() {
+    let play = |settings: Value, dx: f64| {
+        let mut game = Game::new(patrol(View::default()));
+        execute(&mut game, "ui.setting", settings);
+        for _ in 0..30 {
+            game.look(dx, 0.0);
+            game.frame(DT);
+        }
+        execute(&mut game, "sim.state", json!({}))["hash"].clone()
+    };
+    let slow = play(json!({"mouse_sensitivity": 1}), 20.0);
+    assert!(!slow.is_null());
+    assert_eq!(slow, play(json!({"mouse_sensitivity": 2}), 10.0));
+    assert_ne!(slow, play(json!({"mouse_sensitivity": 2}), 20.0));
+}
+
+#[test]
+fn the_player_s_field_of_view_and_person_follow_the_settings_while_it_runs() {
+    let mut game = Game::new(patrol(View::default()));
+    execute(&mut game, "ui.setting", json!({"fov": 90, "view": "first"}));
+    game.frame(DT);
+    assert_eq!(game.fov_y_deg(), 90.0);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    // The key still switches the view for the moment; a start begins in the player's own.
+    game.key(Key::ToggleView, true);
+    game.frame(DT);
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    game.key(Key::Restart, true);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    execute(&mut game, "ui.setting", json!({"fov": null}));
+    assert_eq!(game.fov_y_deg(), View::default().fov_y_deg);
+    // What the command line asked for lies over the file for the run, until the player
+    // changes that setting.
+    let ask = Start {
+        fov: Some(80.0),
+        menu: false,
+        ..Start::default()
+    };
+    let mut game = Game::open(patrol(View::default()), &ask).unwrap();
+    assert_eq!(game.fov_y_deg(), 80.0);
+    assert_eq!(
+        execute(&mut game, "ui.state", json!({}))["result"]["settings"]["fov"],
+        Value::Null,
+        "the flag is not the player's kept setting"
+    );
+    execute(&mut game, "ui.setting", json!({"fov": 100}));
+    assert_eq!(game.fov_y_deg(), 100.0);
 }

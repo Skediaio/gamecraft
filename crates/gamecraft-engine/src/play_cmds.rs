@@ -132,7 +132,9 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      it took; what its shots leave along; only while it has a launcher to act and any sway: \
      `design/ballistics.md`, *The sway of the sight line*), kick_mrad?: [up, side] (how far the \
      shots of a launcher with `recoil` kicked its aim, positive up and to the left; only while \
-     any is left: `design/ballistics.md`, *Recoil*), lamp_on?: boolean (only while it carries a light), \
+     any is left: `design/ballistics.md`, *Recoil*), rested?: boolean (whether its weapon is \
+     rested, so that its shots kick and its sight line wanders by the shares of its launcher's \
+     `rest`; only while the launcher has one: `design/ballistics.md`, *A rested weapon*), lamp_on?: boolean (only while it carries a light), \
      actions?: {name: value} (the actions a pack declares that are on), weapons?: {active, \
      switching_s?, slots: [{name, rounds}]} (the weapons it carries, `design/held-weapon.md`, \
      *Carried in slots*: the slot in its hands, the switch under way while one is, and the \
@@ -493,6 +495,13 @@ fn characters(sim: &Sim) -> Vec<Value> {
                     fields.insert("sway_mrad".to_owned(), json!([sway[0], sway[1]]));
                 }
             }
+            // Whether its weapon is rested, only while its launcher has a rest.
+            if sim.mount_at(id).is_none()
+                && sim.launcher_of(id).is_some_and(|l| l.rest.is_some())
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert("rested".to_owned(), json!(sim.rested(id).is_some()));
+            }
             if let Some(kick) = sim.kick(id)
                 && let Value::Object(fields) = &mut listed
             {
@@ -790,6 +799,19 @@ fn start_spec() -> CommandSpec {
 }
 
 fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
+    crate::starting::whole(session)
+}
+
+/// What `sim.start` says of the world it began with, before anything that waits for the start.
+#[derive(Clone)]
+pub(crate) struct Begun {
+    characters: Vec<u64>,
+    bodies: Vec<u64>,
+}
+
+/// The first part of `sim.start`: the simulation of the document, before the triggers and the
+/// scripts that wait for the start ([`crate::starting`]).
+pub(crate) fn begin(session: &mut Session) -> Result<Begun, CommandError> {
     if session.is_playing() {
         return Err(failed(
             "a simulation is already running; stop it first with sim.stop",
@@ -807,13 +829,19 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     // The graphs the packs gave: a behaviour that names one it cannot run keeps the engine's
     // own, said in the problems of this answer.
     let _ = sim.set_behaviour_graphs(graphs);
-    let ids: Vec<u64> = sim.bodies().map(|(id, _)| id.0).collect();
-    let rigid: Vec<u64> = sim.rigid_bodies().map(|b| b.id.0).collect();
+    let begun = Begun {
+        characters: sim.bodies().map(|(id, _)| id.0).collect(),
+        bodies: sim.rigid_bodies().map(|b| b.id.0).collect(),
+    };
     session.start_live(sim, world);
     // The vehicles' engines at tick 0: one running from the first tick starts here.
     session.engines_tick();
     triggers::begin_report(session);
-    triggers::happen(session, 0, Happening::Start)?;
+    Ok(begun)
+}
+
+/// The last part of `sim.start`, once everything that waits for the start ran: its answer.
+pub(crate) fn finish(session: &mut Session, begun: Begun) -> Result<Value, CommandError> {
     let report = triggers::take_report(session);
     // The behaviours that walk the navigation mesh get their routes before the first tick.
     crate::walk::sync_walks(session);
@@ -831,8 +859,8 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     let mut result = Map::new();
     result.insert("tick".into(), json!(sim.tick()));
     result.insert("hash".into(), json!(hash(sim)));
-    result.insert("characters".into(), json!(ids));
-    result.insert("bodies".into(), json!(rigid));
+    result.insert("characters".into(), json!(begun.characters));
+    result.insert("bodies".into(), json!(begun.bodies));
     put_problems(&mut result, sim);
     report.into_answer(&mut result);
     Ok(Value::Object(result))
@@ -935,7 +963,7 @@ fn step_spec() -> CommandSpec {
             "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, bodies: [{BODY_DOC}], \
              problems: [sentences], problems_omitted?, projectiles: [{PROJECTILE_DOC}], \
              shots: [{{entity, tick, at_s, point, shot: [fire?, reload?, dry?, selector?], \
-             mode?, round?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
+             mode?, round?, mount?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
              timer?, projectile?, shooter?, point?, normal?, speed_mps?, energy_j?, material?, \
              depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?, medium?, \
              script?, error?}}], fired: [{{trigger or script, tick, event, ok, error?, turn?}}]}}"
@@ -1244,6 +1272,7 @@ pub(crate) fn step_one_tick(
             .play_mut()
             .note_shots(&fired, tick as f64 * gamecraft_sim::DT);
         shots.extend(fired);
+        session.note_gaits();
     }
     gamecraft_sim::profile::mark("engine: marks, effects, HUD notes");
     for event in events {
@@ -1319,6 +1348,7 @@ fn undo(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // journal's end is the restored state's, as `record` writes it after this command.
     session.play_mut().pending_vars.clear();
     session.play_mut().script_operations = None;
+    session.take_gaits_back();
     let mut result = Map::new();
     result.insert("tick".into(), json!(tick));
     result.insert("hash".into(), json!(hash));
@@ -1329,7 +1359,8 @@ fn undo(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
 
 /// What the launchers did in the steps, for the picture: a weapon's clips, a flash, a kick,
 /// the fire mode its selector lever moved to (`selector`, with `mode`) and the ammunition
-/// each shot named (`round`). Never part of the state hash.
+/// each shot named (`round`), and `mount` (true) for a shot of the mount of the seat `entity`
+/// sits on. Never part of the state hash.
 fn shots_json(shots: &[gamecraft_sim::Shots]) -> Vec<Value> {
     shots
         .iter()
@@ -1364,6 +1395,12 @@ fn shots_json(shots: &[gamecraft_sim::Shots]) -> Vec<Value> {
                 && let Some(object) = row.as_object_mut()
             {
                 object.insert("round".into(), json!(round));
+            }
+            // The mount of its seat fired, not its own weapon.
+            if s.mount
+                && let Some(object) = row.as_object_mut()
+            {
+                object.insert("mount".into(), json!(true));
             }
             row
         })

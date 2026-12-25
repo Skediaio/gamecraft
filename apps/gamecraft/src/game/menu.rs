@@ -29,7 +29,9 @@
 //! closes the menu and starts the simulation; Escape and the keys of the other screens leave
 //! the start menu where it is while nothing plays; Quit closes the window. F5 plays too. A
 //! pack's own start menu closes by the condition it opens on once its Play's command changed
-//! the world: the game begins when the menu is gone and nothing plays ([`Game::menu_act`]).
+//! the world. Such a command is for the game that begins: the simulation starts first and the
+//! command changes the running world (2026-12-24), so the rules that wait for what it changed
+//! run, and the document is not touched ([`Game::menu_act`]).
 //!
 //! **A button's move.** A `command` button whose `act` says `move: true` is the move of a
 //! world played in turns (`docs/design/turns.md`): the host sends `sim.step {ticks: 1, move:
@@ -38,9 +40,11 @@
 //! keeps that tick as it keeps its own.
 
 use super::Game;
-use gamecraft_engine::controls::Input;
-use gamecraft_project::menu::{ElementKind, MenuOp, MenuView, Nav, PAUSE_ID, Target};
-use gamecraft_render::menu::{EguiMeasure, FrameLook, MenuFrame, Placed, place};
+use gamecraft_engine::controls::{Input, Modifiers};
+use gamecraft_project::menu::{
+    ElementKind, MenuCommand, MenuOp, MenuView, Nav, PAUSE_ID, TabTo, Target,
+};
+use gamecraft_render::menu::{EguiMeasure, FrameLook, MenuFrame, Placed, TabHit, place};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -60,6 +64,11 @@ const LOADING_COMMANDS: [&str; 5] = [
 /// How far one notch of the wheel scrolls the bindings list, in rows.
 pub const WHEEL_ROWS: i64 = 3;
 
+/// How often the menu files of the open packs are looked at for a change, in seconds
+/// (`docs/design/ui.md`, *See what you write*; 2026-12-23).
+#[cfg(not(target_arch = "wasm32"))]
+const MENU_FILES_S: f64 = 0.5;
+
 /// The engine's start menu (`docs/design/ui.md`, *The engine's menus*): a window opens on it
 /// and the simulation waits for Play.
 pub const START_ID: &str = "start";
@@ -73,7 +82,7 @@ pub(super) struct Menu {
     /// The picture's size in pixels as the renderer last drew the menu.
     picture: [f64; 2],
     /// The slider whose button is held, and the volume last asked for it.
-    dragging: Option<(String, f64)>,
+    dragging: Option<(String, MenuOp)>,
     /// The renderer's fonts, with which the rows are measured for the hit test (the layout
     /// wraps a long label, so the window must measure as the picture does).
     measure: EguiMeasure,
@@ -88,6 +97,11 @@ pub(super) struct Menu {
     shown_at: f64,
     /// The number of the notice shown, and the clock when it was first shown.
     notice: (u64, f64),
+    /// The clock when the menu files were last looked at ([`Host::poll_menu_files`]).
+    ///
+    /// [`Host::poll_menu_files`]: gamecraft_automation::Host::poll_menu_files
+    #[cfg(not(target_arch = "wasm32"))]
+    files_at: f64,
     /// The cues of sound the menus played (their pack's event names), newest last.
     played: Vec<String>,
     /// What the last load a menu began says it loads ([`Game::loading_begins`]).
@@ -114,16 +128,23 @@ impl Game {
         self.session().menu_open()
     }
 
-    /// Whether the open menu makes the game wait: its file says `pause` (a game's own start,
-    /// pause and game-over screens), and the window holds the simulation's ticks until it
-    /// closes.
-    pub fn menu_waits(&self) -> bool {
-        self.menu_open() && self.session().menu_pauses()
+    /// Whether the page's line of keys at its foot shows: not over a menu, whose Back and Quit
+    /// stand there, nor while the game starts.
+    pub fn keys_line_shows(&self) -> bool {
+        !self.menu_open() && !self.beginning()
     }
 
-    /// Takes the request to play again from a document (`ui.act` with `restart`): `true` once
-    /// for each; the window restarts as its own restart does.
-    pub fn take_restart(&mut self) -> bool {
+    /// Whether the open menu makes the game wait: its file says `pause` (a game's own start,
+    /// pause and game-over screens), and the window holds the simulation's ticks until it
+    /// closes. The start menu always does, and so does a menu opened from it.
+    pub fn menu_waits(&self) -> bool {
+        self.menu_open()
+            && (self.session().menu_pauses() || self.session().menu_open_or_behind(START_ID))
+    }
+
+    /// Takes the request to play again from a document (`ui.act` with `restart`), once for
+    /// each: the commands for the new world. The window restarts with [`Game::restart_then`].
+    pub fn take_restart(&mut self) -> Option<Vec<MenuCommand>> {
         self.session_mut().take_restart()
     }
 
@@ -246,6 +267,22 @@ impl Game {
                 .is_some_and(|(menu, _)| menu == START_ID)
     }
 
+    /// Whether the start menu stays where Escape, the inventory's key and the map's would
+    /// replace it: while nothing plays, and over a running world (a `restart` that asks again)
+    /// when it opened by its own condition, which only its rows end.
+    pub(super) fn start_menu_stays(&self) -> bool {
+        let session = self.session();
+        self.showing_start()
+            || (!self.net.busy()
+                && session
+                    .open_menu()
+                    .is_some_and(|(menu, _)| menu == START_ID)
+                && session
+                    .menus()
+                    .get(START_ID)
+                    .is_some_and(|entry| entry.menu.opens.is_some()))
+    }
+
     /// Shows the start menu where the simulation would start ([`Start::menu`]). Whether it
     /// opened: a project without a menu `start` cannot have it open, and starts at once.
     pub(super) fn show_start_menu(&mut self) -> bool {
@@ -270,14 +307,15 @@ impl Game {
         }
     }
 
-    /// Escape: closes the open menu, or opens the pause menu. The start menu stays while
-    /// nothing plays: Play or Quit ends it.
+    /// Escape: closes the open menu, or opens the pause menu. The start menu stays
+    /// ([`Game::start_menu_stays`]): Play or Quit ends it.
     pub(super) fn menu_pressed(&mut self) {
         // An open confirm dialog is called off first (2026-12-22).
         if self.session().menu_confirming().is_some() {
             self.menu_op(&MenuOp::Confirm {
                 yes: false,
                 defer: false,
+                take: false,
             })
             .ok();
             return;
@@ -287,7 +325,7 @@ impl Game {
             self.menu_op(&MenuOp::Back).ok();
             return;
         }
-        if self.showing_start() {
+        if self.start_menu_stays() {
             return;
         }
         if self.menu_open() {
@@ -345,6 +383,39 @@ impl Game {
         true
     }
 
+    /// A key or a pad button bound to a menu's tabs (`menu_tab_prev`, `menu_tab_next`: Q, E,
+    /// Page Up, Page Down and the pad's shoulders by default) while the open screen is a tab
+    /// and no field, rebind nor confirm dialog takes it: the tab beside the open one. Whether
+    /// the menu took it; a release is never taken.
+    pub(super) fn menu_tab_key(&mut self, input: Input, pressed: bool) -> bool {
+        if !pressed
+            || !self.session().menu_on_tab()
+            || self.menu_rebinding().is_some()
+            || self.menu_typing()
+            || self.session().menu_confirming().is_some()
+        {
+            return false;
+        }
+        let down = |keys: [Input; 2]| keys.into_iter().any(|key| self.key_held(key));
+        let held = Modifiers {
+            ctrl: down([Input::ControlLeft, Input::ControlRight]),
+            shift: down([Input::ShiftLeft, Input::ShiftRight]),
+            alt: down([Input::AltLeft, Input::AltRight]),
+        };
+        let to = [
+            ("menu_tab_prev", TabTo::Prev),
+            ("menu_tab_next", TabTo::Next),
+        ]
+        .into_iter()
+        .find(|(action, _)| self.host.controls().is_press_of(action, input, held))
+        .map(|(_, to)| to);
+        let Some(to) = to else {
+            return false;
+        };
+        self.menu_op(&MenuOp::Tab { to }).ok();
+        true
+    }
+
     /// The cursor moved: where it is, in the window's logical pixels and its size. On a
     /// slider whose button is held, the volume follows the pointer.
     pub(super) fn menu_cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
@@ -390,27 +461,35 @@ impl Game {
         Some(view.confirm_card().unwrap_or(view))
     }
 
-    /// The slider that is held, if any, takes the volume at the pointer (a change of a
-    /// hundredth at least).
+    /// The slider that is held, if any, takes the volume or the value at the pointer (a change
+    /// of a step at least).
     fn menu_drag(&mut self) {
-        let Some((bus, last)) = self.menu.dragging.clone() else {
+        let Some((held, last)) = self.menu.dragging.clone() else {
             return;
         };
         let Some(at) = self.menu_cursor_px() else {
             return;
         };
-        let Some(volume) = self
-            .menu_placed()
-            .and_then(|placed| placed.slider_volume(&bus, [at[0] as f32, at[1] as f32]))
-        else {
+        let Some(op) = self.menu_hit_view().and_then(|view| {
+            let share = self
+                .place_view(&view)?
+                .slider_volume(&held, [at[0] as f32, at[1] as f32])?;
+            view.columns
+                .iter()
+                .flatten()
+                .chain(&view.foot)
+                .find(|e| {
+                    e.kind == ElementKind::Slider && e.rows.first().is_some_and(|r| r.id == held)
+                })?
+                .slide_to(share)
+        }) else {
             return;
         };
-        let volume = (volume * 100.0).round() / 100.0;
-        if (volume - last).abs() < 0.005 {
+        if op == last {
             return;
         }
-        self.menu.dragging = Some((bus.clone(), volume));
-        self.menu_op(&MenuOp::Volume { bus, volume }).ok();
+        self.menu.dragging = Some((held, op.clone()));
+        self.menu_op(&op).ok();
     }
 
     /// The key or button pressed while a rebind waits: bound to the waiting action, and taken
@@ -479,6 +558,15 @@ impl Game {
         }
         let view = self.menu_hit_view()?;
         let placed = self.place_view(&view)?;
+        // The row of tabs: the tab clicked, or the one beside the open one for an arrow.
+        if let Some(tab) = placed.tab_at([at[0] as f32, at[1] as f32]) {
+            let to = match tab {
+                TabHit::Before => TabTo::Prev,
+                TabHit::After => TabTo::Next,
+                TabHit::Tab(i) => TabTo::Screen(view.tabs.get(i)?.screen.clone()),
+            };
+            return Some(self.menu_op(&MenuOp::Tab { to }));
+        }
         // Off every row the click is still the menu's: nothing happens, nobody else reads it.
         let hit = placed.hit([at[0] as f32, at[1] as f32]);
         let Some(hit) = hit else {
@@ -488,21 +576,33 @@ impl Game {
         let row = drawn.rows.get(hit.row)?;
         let element = view.element(&drawn.id)?;
         // The confirm dialog's answer: yes waits a frame, drawn busy, as a press does.
-        if view.confirm.is_none() && view.screen.ends_with(".confirm") {
-            let yes = drawn.id == "confirm_yes";
-            let answer = self.menu_op(&MenuOp::Confirm { yes, defer: yes });
+        if view.is_question() {
+            let take = drawn.id == "confirm_only";
+            let yes = take || drawn.id == "confirm_yes";
+            let answer = self.menu_op(&MenuOp::Confirm {
+                yes,
+                defer: yes,
+                take,
+            });
             return Some(if wait {
                 answer
             } else {
                 self.menu_settle().unwrap_or(answer)
             });
         }
-        let act = if element.kind == ElementKind::Slider {
-            let bus = element.bus.clone()?;
-            let volume = placed.slider_volume(&bus, [at[0] as f32, at[1] as f32])?;
-            let volume = (volume * 100.0).round() / 100.0;
-            self.menu.dragging = Some((bus.clone(), volume));
-            MenuOp::Volume { bus, volume }.to_value()
+        let act = if element.disabled && element.kind == ElementKind::Slider {
+            // One that cannot be moved here: the press says why.
+            MenuOp::Activate {
+                element: Some(drawn.id.clone()),
+                row: row.index,
+                defer: true,
+            }
+            .to_value()
+        } else if element.kind == ElementKind::Slider {
+            let share = placed.slider_volume(&row.id, [at[0] as f32, at[1] as f32])?;
+            let op = element.slide_to(share)?;
+            self.menu.dragging = Some((row.id.clone(), op.clone()));
+            op.to_value()
         } else if element.kind == ElementKind::Bindings
             && self.menu_rebinding().as_deref() == Some(row.id.as_str())
         {
@@ -555,8 +655,40 @@ impl Game {
         // plays, as Play does: every peer starts from tick 0 of the same world, and the
         // engine refuses net.open and net.join while nothing plays.
         let started_for_peers = at_start && !self.session().is_playing() && opens_peers(act);
-        if started_for_peers {
-            self.start();
+        // A row of the start menu, or of a menu opened from it, that changes the world chooses
+        // for the game that begins: the simulation starts first and the running world is
+        // changed, as on a host without a window. On the document the change would be the
+        // developer's (it would outlive the game, and a `restart` would not ask again), and no
+        // rule waits for a change of the document. A row that loads a world is none of these.
+        let started_to_choose = !self.session().is_playing()
+            && self.session().menu_open_or_behind(START_ID)
+            && self.changes_world(act);
+        // `resume` on the start menu is its Play: the menu closes and the game begins.
+        let plays = at_start
+            && !self.session().is_playing()
+            && act.get("op").and_then(Value::as_str) == Some("resume");
+        if plays || started_to_choose && self.slices {
+            if plays {
+                self.session_mut().ui_close();
+                self.begin_start(None);
+                self.refresh_controls();
+                self.player_stale = true;
+            } else {
+                // The row runs once the start is over (`game/starting.rs`).
+                self.begin_start(Some(act));
+            }
+            let mut answer = self.menu_state();
+            if let Value::Object(map) = &mut answer {
+                map.insert("sent".into(), json!([]));
+            }
+            return Ok(answer);
+        }
+        if started_for_peers || started_to_choose {
+            let failed = self.start();
+            if started_to_choose && let Some(why) = failed {
+                self.session_mut().menu_refusal(Some(why.clone()));
+                return Err(why);
+            }
         }
         // A press of a declared action for the character this window plays: in its next
         // record, as a tap of the action's key is (the host's own `sim.input` would be
@@ -568,13 +700,19 @@ impl Game {
         let was_serving = self.serving();
         let was_joined = self.net.joined();
         let was_peering = self.peering();
+        let waited = !self.session().is_playing();
         let answer = self.host.execute("ui.act", &Value::Object(act.clone()));
+        // A press the host ran itself began the game (`activate` without `defer`).
+        if waited && self.session().is_playing() && self.session().resume_revision() == resume {
+            self.started();
+        }
         // What the network commands did to the window itself (`game/net.rs`), as a control
         // line's do: a peer steps for the others, whatever menu was open.
         self.net_command_ran(was_serving, was_joined, was_peering);
         // The session's button was refused (a name left empty, a relay nobody runs): the world
         // waits again as before the press, the start menu on its screen with the refusal.
-        if started_for_peers && !self.peering() && refused(&answer) {
+        // So it does when the row's change was refused.
+        if (started_for_peers && !self.peering() || started_to_choose) && refused(&answer) {
             self.unstart();
         }
         if self.session().resume_revision() != resume {
@@ -584,12 +722,9 @@ impl Game {
         if let Err(why) = &answer {
             self.told.push(format!("The menu: {why}"));
         }
-        // Play on the start menu starts the simulation once the menu closed and nothing
-        // plays: `resume` closes the engine's, and a pack's own start menu closes by the
-        // condition it opens on once its Play's command changed the world (`var.set`), as
-        // `game/menu.rs` of the engine says; until then nothing plays.
+        // The start menu closed and nothing plays: the game begins.
         if at_start && !self.menu_open() && !self.session().is_playing() {
-            self.start();
+            self.begin_start(None);
         }
         // A button whose command is a move of a world played in turns (`move: true` in its
         // `act`): the host sent the step, so its tick is kept as the window keeps its own
@@ -617,10 +752,31 @@ impl Game {
         answer
     }
 
+    /// The row `act` of the start menu, now that the simulation started for it: ended again
+    /// when the row is refused.
+    pub(super) fn menu_act_started(&mut self, act: &Map<String, Value>) -> Result<Value, String> {
+        let answer = self.menu_act(act);
+        if refused(&answer) {
+            self.unstart();
+        }
+        answer
+    }
+
+    /// Whether a menu button's `act` is a command that changes the world.
+    fn changes_world(&self, act: &Map<String, Value>) -> bool {
+        act.get("op").and_then(Value::as_str) == Some("command")
+            && act
+                .get("command")
+                .and_then(Value::as_str)
+                .and_then(|command| self.session().spec(command))
+                .is_some_and(|spec| spec.scope == gamecraft_engine::Scope::World)
+    }
+
     /// One notch of the wheel while a menu is open: the bindings list moves [`WHEEL_ROWS`]
     /// rows (up: towards its top), and no further than the row that puts its last row at the
     /// bottom of the list, or than the scroll that brings each column's last block into view
-    /// where they do not all fit ([`Placed::scroll_max`]); one counter serves both. The
+    /// where they do not all fit ([`Placed::scroll_max`]); one counter serves both. A
+    /// column of more than two pages moves by one block ([`Placed::blockwise`]). The
     /// pace's axis does not step meanwhile.
     pub(super) fn menu_wheel(&mut self, up: bool) {
         let Some(placed) = self.menu_placed() else {
@@ -630,12 +786,8 @@ impl Game {
         let scroll = i64::from(self.host.session().menu_scroll_pos());
         // Past what anything takes the scroll counts for nothing: it starts from there.
         let now = scroll.min(max);
-        let to = if up {
-            now - WHEEL_ROWS
-        } else {
-            now + WHEEL_ROWS
-        }
-        .clamp(0, max);
+        let step = if placed.blockwise { 1 } else { WHEEL_ROWS };
+        let to = if up { now - step } else { now + step }.clamp(0, max);
         if to != scroll {
             self.menu_op(&MenuOp::Scroll { by: to - scroll }).ok();
         }
@@ -717,6 +869,11 @@ impl Game {
             self.menu.busy_drawn = false;
             self.menu_settle();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if (self.clock_s - self.menu.files_at).abs() >= MENU_FILES_S {
+            self.menu.files_at = self.clock_s;
+            self.host.poll_menu_files();
+        }
         self.play_menu_cues();
     }
 
@@ -740,7 +897,10 @@ impl Game {
             // Nothing loads: no loading screen, and the menu says why under its row.
             self.menu.loads = self.menu.loads.saturating_sub(1);
         }
-        self.host.menu_press_end(&target, begun, &answer);
+        // A row that waits for the start is not over ([`Game::press_waits`]).
+        if let Some(begun) = self.press_waits(&target, begun) {
+            self.host.menu_press_end(&target, begun, &answer);
+        }
         Some(answer)
     }
 
@@ -866,18 +1026,17 @@ fn refused(answer: &Result<Value, String>) -> bool {
     }
 }
 
-/// Whether a menu button's `act` opens or joins a session of peers: a command `net.open`, or
-/// `net.join` with a seat or a peers count (a `net.join` with a `url` alone joins a server as a
-/// client, which needs nothing playing here).
+/// Whether a menu button's `act` opens or joins a session of peers
+/// ([`gamecraft_automation::opens_peers`]).
 fn opens_peers(act: &Map<String, Value>) -> bool {
-    if act.get("op").and_then(Value::as_str) != Some("command") {
-        return false;
-    }
-    let params = act.get("params").and_then(Value::as_object);
-    let has = |name: &str| params.is_some_and(|p| p.contains_key(name));
-    match act.get("command").and_then(Value::as_str) {
-        Some("net.open") => true,
-        Some("net.join") => has("seat") || has("peers"),
-        _ => false,
-    }
+    act.get("op").and_then(Value::as_str) == Some("command")
+        && act
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| {
+                gamecraft_automation::opens_peers(
+                    command,
+                    act.get("params").unwrap_or(&Value::Null),
+                )
+            })
 }

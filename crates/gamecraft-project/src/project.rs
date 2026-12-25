@@ -2,6 +2,7 @@
 //! came from, so that a changed world is written back to the files it belongs to.
 
 use crate::assets::{License, PackAsset, check_assets, check_font_uses, font_only_error};
+use crate::catalogs::PackCatalogs;
 use crate::cells::{Cell, cell_path, check_cell_size};
 use crate::effects::EffectCatalog;
 use crate::fields::{PROJECT_KEYS, WORLD_FORMAT, WORLD_KEYS, diff, world_fields};
@@ -91,6 +92,8 @@ pub struct PackInfo {
     pub hud_texts: Vec<String>,
     /// The pack's layout of the inventory screen (`ui/inventory.json`), parsed.
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
+    /// The text of that file, as it was read.
+    pub inventory_text: Option<String>,
     /// The pack's language files (`lang/<bcp47>.json`), parsed: a tag to its texts.
     pub locale: BTreeMap<String, crate::locale::Table>,
     /// The state machines the pack gives (`graphs/<id>.json`), by id, with the removals
@@ -357,6 +360,10 @@ pub struct PacksLayered {
     /// sentences of the files that could not be read ([`Project::loading_catalog`] gives an
     /// open project's).
     pub loading: crate::loading::Catalog,
+    /// The other catalogs of the packs: the rounds, the kinds of road marking, the state
+    /// machines, the layout of the inventory screen, the map sheets and the fonts
+    /// ([`Project::catalogs`] gives an open project's).
+    pub catalogs: PackCatalogs,
 }
 
 /// The assets of the project whose root pack is `root`, without loading any world
@@ -383,11 +390,18 @@ pub fn pack_layer(
     let order = dependency_order(root, &manifests)?;
     let mut checked = Vec::with_capacity(order.len());
     let mut locale = Vec::with_capacity(order.len());
+    let mut fonts = None;
     for id in &order {
         let source = packs
             .get(id)
             .ok_or_else(|| ProjectError::new(format!("the pack `{id}` is missing")))?;
-        checked.push((id.as_str(), source.location.as_str(), check_assets(source)?));
+        let assets = check_assets(source)?;
+        if let Some(spec) = manifests.get(id).and_then(|m| m.fonts.as_ref()) {
+            let (files, binary) = (&source.assets, &source.binary);
+            let resolved = crate::fonts::resolve(spec, &assets, files, binary, &source.location)?;
+            fonts = Some(resolved);
+        }
+        checked.push((id.as_str(), source.location.as_str(), assets));
         locale.push(crate::locale::pack_tables(&source.files, &source.location)?);
     }
     // The interface the packs give: their HUD profiles and their menus, layered as a
@@ -411,13 +425,7 @@ pub fn pack_layer(
             .map(|(menu, _)| menu)
             .collect();
         menus.add_pack(id, &given);
-        let screens: Vec<(String, String)> = source
-            .files
-            .iter()
-            .filter(|(path, _)| path.starts_with(&format!("{}/", crate::loading::LOADING_DIR)))
-            .map(|(path, text)| (path.clone(), text.clone()))
-            .collect();
-        loading.add_pack(id, &screens);
+        loading.add_pack(id, &crate::bundle::loading_files(source));
     }
     hud.check_default("pack.json")?;
     let menus = menus.linked();
@@ -440,6 +448,13 @@ pub fn pack_layer(
         });
         paths.push(assets.iter().map(|a| a.path.clone()).collect());
     }
+    let given = order
+        .iter()
+        .filter_map(|id| Some((manifests.get(id)?, packs.get(id)?)));
+    let catalogs = PackCatalogs {
+        fonts,
+        ..PackCatalogs::of_packs(given)?
+    };
     Ok(PacksLayered {
         assets,
         sounds: SoundCatalog::layer(&sounds, &paths)?,
@@ -448,6 +463,7 @@ pub fn pack_layer(
         hud,
         menus,
         loading,
+        catalogs,
     })
 }
 
@@ -637,6 +653,7 @@ impl Project {
                     hud: p.hud.clone(),
                     hud_texts: p.hud_texts.clone(),
                     inventory_ui: p.inventory_ui.clone(),
+                    inventory_text: p.inventory_text.clone(),
                     locale: p.locale.clone(),
                     graphs: p.graphs.clone(),
                     menus: p.menus.clone(),
@@ -694,7 +711,12 @@ impl Project {
             .values()
             .any(|a| a.asset.record.license == License::Ofl)
         {
-            check_font_uses(&world, |path| {
+            // The packs' rounds and marking kinds name files too, and `world` gets them from
+            // the host, later.
+            let mut named = world.clone();
+            named.set_ammo_catalog(project.ammo_catalog());
+            named.set_marking_catalog(project.marking_catalog());
+            check_font_uses(&named, |path| {
                 project
                     .assets
                     .get(path)
@@ -761,6 +783,7 @@ impl Project {
                 hud: Vec::new(),
                 hud_texts: Vec::new(),
                 inventory_ui: None,
+                inventory_text: None,
                 locale: BTreeMap::new(),
                 graphs: BTreeMap::new(),
                 menus: Vec::new(),
@@ -837,16 +860,7 @@ impl Project {
     /// stands in for one of an earlier pack with the same id, as an asset does. What a
     /// simulation is handed as the world's catalog ([`gamecraft_world::World::set_ammo_catalog`]).
     pub fn ammo_catalog(&self) -> Vec<gamecraft_world::Ammo> {
-        let mut out: Vec<gamecraft_world::Ammo> = Vec::new();
-        for pack in &self.packs {
-            for ammo in &pack.ammo_catalog.ammo {
-                match out.iter_mut().find(|a| a.id == ammo.id) {
-                    Some(earlier) => *earlier = ammo.clone(),
-                    None => out.push(ammo.clone()),
-                }
-            }
-        }
-        out
+        crate::catalogs::rounds(self.packs.iter().map(|pack| &pack.ammo_catalog))
     }
 
     /// The round `id` of the project's ammunition catalog ([`Self::ammo_catalog`]).
@@ -862,16 +876,7 @@ impl Project {
     /// handed as the world's catalog ([`gamecraft_world::World::set_marking_catalog`]); the
     /// engine's own kinds stay behind it.
     pub fn marking_catalog(&self) -> Vec<gamecraft_world::MarkingKind> {
-        let mut out: Vec<gamecraft_world::MarkingKind> = Vec::new();
-        for pack in &self.packs {
-            for kind in &pack.marking_catalog.markings {
-                match out.iter_mut().find(|k| k.id == kind.id) {
-                    Some(earlier) => *earlier = kind.clone(),
-                    None => out.push(kind.clone()),
-                }
-            }
-        }
-        out
+        crate::catalogs::markings_layered(self.packs.iter().map(|pack| &pack.marking_catalog))
     }
 
     /// The kind `id` of the project's marking catalog ([`Self::marking_catalog`]), the
@@ -911,27 +916,27 @@ impl Project {
     /// (`docs/design/state-machines.md`). Without the engine's own `locomotion`
     /// ([`crate::graphs::builtin_locomotion`]), which a host adds. By id.
     pub fn graphs(&self) -> Vec<crate::graphs::GraphOf> {
-        let mut out: BTreeMap<String, crate::graphs::GraphOf> = BTreeMap::new();
-        for pack in &self.packs {
-            for (id, entry) in &pack.graphs {
-                match entry {
-                    crate::graphs::GraphEntry::Machine(machine) => {
-                        out.insert(
-                            id.clone(),
-                            crate::graphs::GraphOf {
-                                id: id.clone(),
-                                pack: Some(pack.manifest.id.clone()),
-                                machine: std::sync::Arc::clone(machine),
-                            },
-                        );
-                    }
-                    crate::graphs::GraphEntry::Removed => {
-                        out.remove(id);
-                    }
-                }
-            }
+        crate::catalogs::graphs_layered(
+            self.packs
+                .iter()
+                .map(|pack| (pack.manifest.id.as_str(), &pack.graphs)),
+        )
+    }
+
+    /// Every catalog of the packs, layered: what a host keeps of an open project as it does
+    /// of the pack a world file found ([`PacksLayered::catalogs`]).
+    pub fn catalogs(&self) -> PackCatalogs {
+        let sheets = self.maps().into_iter();
+        PackCatalogs {
+            ammo: self.ammo_catalog(),
+            markings: self.marking_catalog(),
+            graphs: self.graphs(),
+            inventory: self.inventory_layout(),
+            maps: sheets
+                .map(|(name, sheet)| (name.to_string(), sheet.clone()))
+                .collect(),
+            fonts: self.fonts().cloned(),
         }
-        out.into_values().collect()
     }
 
     /// The machine `id`: a pack's ([`Self::graphs`]), else the engine's own `locomotion`.

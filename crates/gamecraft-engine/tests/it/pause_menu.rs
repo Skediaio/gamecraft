@@ -261,14 +261,14 @@ fn a_game_s_menus_open_by_a_variable_make_the_game_wait_and_its_button_plays_aga
     );
     assert_eq!(state["columns"][0][1]["act"], json!({"op": "restart"}));
     // Play again is asked, and taken once; the engine leaves the restart to its host.
-    assert!(!s.take_restart());
-    s.menu_ask_restart();
+    assert_eq!(s.take_restart(), None);
+    s.menu_ask_restart(Vec::new());
     assert_eq!(
         s.run("ui.state", &json!({})).unwrap()["restart"],
         json!(true)
     );
-    assert!(s.take_restart());
-    assert!(!s.take_restart(), "asked once");
+    assert_eq!(s.take_restart(), Some(Vec::new()));
+    assert_eq!(s.take_restart(), None, "asked once");
     // Played away from: the screen closes when its condition stops holding.
     s.run("var.set", &json!({"name": "phase", "value": 1}))
         .unwrap();

@@ -21,7 +21,7 @@ use gamecraft_render::keyframes::{Channel, Clip, Interpolation, Path, Trs};
 use gamecraft_render::locomotion::{
     Band, CRAWL, CROUCH_IDLE, CROUCH_WALK, ClipInfo, DIRECTIONS, FADE_S, IDLE, IDLE_SPEED_MPS,
     JUMP, LAND, LocomotionClips, LocomotionPose, LocomotionState, Mode, PRONE_IDLE, RATE_MAX,
-    RATE_MIN, RUN, Source, State, TURN_LEFT, TURN_RIGHT, WALK, Weight,
+    RATE_MIN, RUN, SPRINT, Source, State, TURN_LEFT, TURN_RIGHT, WALK, Weight,
 };
 use gamecraft_render::pose::{Motion, Pose, Skeleton};
 use gamecraft_sim::perception::MOVING_SPEED_MPS;
@@ -1134,7 +1134,7 @@ fn the_host_s_numbers_follow_the_simulation_and_it_never_hears() {
                 turn_rate_deg: Motion::turn_rate(yaw as f32, yaw_before as f32, DT as f32),
                 grounded: body.grounded,
                 run: running,
-
+                aiming: false,
                 seat: gamecraft_render::seated::Seat::None,
             };
             yaw_before = yaw;
@@ -1341,4 +1341,159 @@ fn counts_of_a_step() {
         sk.len()
     );
     assert!(alone < 4000.0 && fading < 8000.0, "{alone} {fading}");
+}
+
+/// A pack's graph may have a gait for a raised weapon: `aiming` is a parameter of the graph,
+/// and a state with a condition on it plays while the input holds it, at the simulation's
+/// speed over the clip's own. The engine's own graph declares the parameter and plays the same
+/// with it either way.
+#[test]
+fn a_packs_graph_has_a_gait_for_aiming() {
+    let mut text: serde_json::Value =
+        serde_json::from_str(gamecraft_project::builtin_locomotion_text()).unwrap();
+    text["states"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "aim_walk", "clip": "aim_walk", "fallback": ["walk"], "last_resort": "none",
+            "rate": "speed_over_declared", "band": "stand"
+        }));
+    text["transitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "from": "*", "to": "aim_walk", "priority": 5, "when": [
+                {"param": "aiming", "op": "==", "value": true},
+                {"param": "speed_mps", "op": ">=", "value": 0.05},
+                {"param": "upright", "op": ">=", "value": 0.725}
+            ]
+        }));
+    let machine =
+        gamecraft_world::statemachine::Machine::parse(&text.to_string(), "aimed").unwrap();
+    let sk = common::skeleton();
+    let mut clips = common::clips();
+    clips.extend(locomotion_clips());
+    let mut aimed = walk();
+    aimed.name = "aim_walk".to_string();
+    clips.push(aimed);
+    let mut info = clip_infos(&clips);
+    info.push((
+        "aim_walk".to_string(),
+        ClipInfo {
+            speed_mps: Some(1.0),
+            ..ClipInfo::default()
+        },
+    ));
+    let stance = stance_clips(&sk.rig, &common::clips());
+    let pack = LocomotionClips::from_clips_with(&sk, &stance, &clips, &info, &machine);
+    let own = LocomotionClips::from_clips(&sk, &stance, &clips, &info);
+    let playing = |set: &LocomotionClips, aiming: bool| {
+        let mut locomotion = LocomotionState::default();
+        let motion = Motion {
+            aiming,
+            ..moving(1.2)
+        };
+        let out = locomotion.step(set, &sk, &motion, DT_TEST);
+        let report = locomotion.report(set).unwrap();
+        let clip = report.layers.last().unwrap().clip.clone().unwrap();
+        (clip, out.rate, bits(&out.palette(&sk)))
+    };
+    let (clip, rate, _) = playing(&pack, true);
+    assert_eq!(clip, "aim_walk");
+    assert!((rate - 1.2).abs() < 1e-6, "{rate}");
+    let (clip, rate, _) = playing(&pack, false);
+    assert_eq!(clip, WALK);
+    assert!((rate - 1.2 / WALK_SPEED).abs() < 1e-6, "{rate}");
+    assert_eq!(playing(&own, true), playing(&own, false));
+}
+
+/// A file with a `sprint` clip runs with a stride of its own from 4 m/s, down to 3.5 once it
+/// does, and with its `run` below; the foot on the ground goes back as fast as the body goes
+/// on, at every speed it plays at. A file without the clip runs as it always did and says
+/// nothing of it.
+#[test]
+fn a_sprint_has_its_own_pace_and_its_foot_stays_put() {
+    let sk = common::skeleton();
+    let mut clips = common::clips();
+    clips.extend(locomotion_clips());
+    let mut info = clip_infos(&clips);
+    let stance = stance_clips(&sk.rig, &common::clips());
+    let without = LocomotionClips::from_clips(&sk, &stance, &clips, &info);
+    clips.push(common::sprint());
+    info.push((
+        SPRINT.to_string(),
+        ClipInfo {
+            speed_mps: Some(common::SPRINT_SPEED),
+            ..ClipInfo::default()
+        },
+    ));
+    let with = LocomotionClips::from_clips(&sk, &stance, &clips, &info);
+    assert!(with.sentences().is_empty(), "{:?}", with.sentences());
+    assert!(without.sentences().is_empty(), "{:?}", without.sentences());
+    let running = |speed_mps: f32| Motion {
+        run: true,
+        ..moving(speed_mps)
+    };
+    let mode = |set: &LocomotionClips, speeds: &[f32]| {
+        let mut locomotion = LocomotionState::default();
+        let mut last = None;
+        for &speed in speeds {
+            last = Some(
+                locomotion
+                    .step(set, &sk, &running(speed), DT_TEST)
+                    .state
+                    .mode,
+            );
+        }
+        last.unwrap()
+    };
+    assert_eq!(mode(&with, &[3.9]), Mode::Run);
+    assert_eq!(mode(&with, &[4.0]), Mode::Sprint);
+    assert_eq!(mode(&with, &[4.0, 3.6]), Mode::Sprint);
+    assert_eq!(mode(&with, &[4.0, 3.6, 3.4]), Mode::Run);
+    assert_eq!(mode(&with, &[4.0, 3.4, 3.6]), Mode::Run);
+    assert_eq!(mode(&without, &[5.0]), Mode::Run);
+    let mut walking = LocomotionState::default();
+    let out = walking.step(&with, &sk, &moving(5.0), DT_TEST);
+    assert_eq!(out.state.mode, Mode::Move, "it runs only when asked to");
+
+    let feet = [sk.joint("foot_l").unwrap(), sk.joint("foot_r").unwrap()];
+    let ground = {
+        // The rig's matrices are one a node, the skeleton's one a joint.
+        let g = sk.rig.rest_space();
+        feet.map(|f| g[sk.node(Some(f)).unwrap()].transform_point3(Vec3::ZERO).y)
+    };
+    for speed in [4.0, 5.0, 5.5, 7.0] {
+        let mut locomotion = LocomotionState::default();
+        let dt = 1.0 / 480.0;
+        let (mut before, mut planted, mut worst) = (None, 0, 0.0f32);
+        for _ in 0..960 {
+            let out = locomotion.step(&with, &sk, &running(speed), dt);
+            assert!((out.rate - speed / common::SPRINT_SPEED).abs() < 1e-5);
+            let g = sk.globals(&out.drawn.pose);
+            let now = feet.map(|f| g[f].transform_point3(Vec3::ZERO));
+            let phase = (out.time_s / f64::from(common::SPRINT_PERIOD)) as f32;
+            // Which feet are on the ground, a little inside the keys it lands and leaves at.
+            let down = [0.0, 0.5].map(|offset| {
+                let p = (phase + offset).rem_euclid(1.0);
+                p > 0.005 && p < common::SPRINT_DUTY - 0.005
+            });
+            if let Some((was, was_down)) = before {
+                let (was, was_down): ([Vec3; 2], [bool; 2]) = (was, was_down);
+                for k in 0..2 {
+                    if down[k] && was_down[k] {
+                        assert!((now[k].y - ground[k]).abs() < 0.01, "{}", now[k].y);
+                        // Back is +z: the foot stays put when it goes back at the speed.
+                        let slide = (now[k].z - was[k].z) / dt as f32 - speed;
+                        worst = worst.max(slide.abs());
+                        planted += 1;
+                    }
+                }
+            }
+            before = Some((now, down));
+        }
+        eprintln!("{speed} m/s: {planted} planted steps, the foot slides {worst:.3} m/s at most");
+        assert!(planted > 200, "{planted}");
+        assert!(worst < 0.08 * speed, "{speed} m/s: slides {worst} m/s");
+    }
 }

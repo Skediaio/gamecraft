@@ -225,7 +225,7 @@ mod tests {
         ScopeFrame {
             lens,
             eye_relief_m: relief,
-            camera: Camera::first_person_from(DVec3::ZERO, 0.0),
+            camera: Camera::first_person_from(DVec3::ZERO, 0.0, 0.0),
             sight: DVec3::NEG_Z,
             magnified: false,
         }

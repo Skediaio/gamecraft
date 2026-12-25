@@ -32,7 +32,7 @@
 use crate::keyframes::{self, Clip, Path, Rig};
 use crate::pose::{
     Motion, POSE_CROUCH_UPRIGHT, POSE_MISS_WARN_M, POSE_PRONE_UPRIGHT, POSE_STAND_UPRIGHT, Pose,
-    Skeleton, StanceClips, StancePose,
+    Skeleton, StanceClips, StancePose, lying, origin,
 };
 use gamecraft_math::{Portable, rad_to_deg, wrap_deg_signed, yaw_forward};
 use gamecraft_world::EntityId;
@@ -47,6 +47,9 @@ use std::sync::Arc;
 pub const IDLE: &str = "idle";
 pub const WALK: &str = "walk";
 pub const RUN: &str = "run";
+/// A run faster than the plain one (from [`SPRINT_MPS`]), optional: without the clip the run
+/// plays at every speed.
+pub const SPRINT: &str = "sprint";
 pub const CROUCH_IDLE: &str = "crouch_idle";
 pub const CROUCH_WALK: &str = "crouch_walk";
 pub const PRONE_IDLE: &str = "prone_idle";
@@ -66,6 +69,7 @@ pub const UPRIGHT: &str = "upright";
 pub const LEAN: &str = "lean";
 pub const GROUNDED: &str = "grounded";
 pub const RUN_FLAG: &str = "run";
+pub const AIMING: &str = "aiming";
 
 /// The eight-direction variants of a moving clip: the suffix of the clip's name and where it
 /// moves towards, in degrees from the facing (0 ahead, positive counter-clockwise, so 90 is
@@ -99,6 +103,11 @@ pub const IDLE_SPEED_MPS: f32 = 0.05;
 /// in one tick, so the host hands a turn rate over a few ticks.
 pub const TURN_RATE_DPS: f32 = 60.0;
 pub const TURN_STOP_DPS: f32 = 30.0;
+/// A character that runs at this speed or faster, metres per second, sprints when its file
+/// holds the clip, and goes on until it runs slower than [`SPRINT_STOP_MPS`]: two transitions
+/// of the built-in graph with these thresholds.
+pub const SPRINT_MPS: f32 = 4.0;
+pub const SPRINT_STOP_MPS: f32 = 3.5;
 /// How many states may still be fading out at once; the oldest is dropped beyond, its share
 /// spread over the others ([`gamecraft_world::statemachine::MAX_LAYERS`]).
 pub const MAX_LAYERS: usize = graph::MAX_LAYERS;
@@ -191,6 +200,8 @@ pub enum Mode {
     Move,
     /// Moving at its running speed: `run`, standing only.
     Run,
+    /// Running fast, with a clip of its own: `sprint`, standing only.
+    Sprint,
     /// Turning in place to the left.
     TurnLeft,
     /// Turning in place to the right.
@@ -210,6 +221,7 @@ impl Mode {
             Mode::Idle => "idle",
             Mode::Move => "walk",
             Mode::Run => "run",
+            Mode::Sprint => "sprint",
             Mode::TurnLeft => "turn left",
             Mode::TurnRight => "turn right",
             Mode::Air => "jump",
@@ -259,6 +271,7 @@ impl State {
             IDLE => Some(State::new(Band::Stand, Mode::Idle)),
             WALK => Some(State::new(Band::Stand, Mode::Move)),
             RUN => Some(State::new(Band::Stand, Mode::Run)),
+            SPRINT => Some(State::new(Band::Stand, Mode::Sprint)),
             CROUCH_IDLE => Some(State::new(Band::Crouch, Mode::Idle)),
             CROUCH_WALK => Some(State::new(Band::Crouch, Mode::Move)),
             PRONE_IDLE => Some(State::new(Band::Prone, Mode::Idle)),
@@ -277,6 +290,7 @@ impl State {
             (Band::Stand, Mode::Idle) => Some(IDLE),
             (Band::Stand, Mode::Move) => Some(WALK),
             (Band::Stand, Mode::Run) => Some(RUN),
+            (Band::Stand, Mode::Sprint) => Some(SPRINT),
             (Band::Crouch, Mode::Idle) => Some(CROUCH_IDLE),
             (Band::Crouch, Mode::Move) => Some(CROUCH_WALK),
             (Band::Prone, Mode::Idle) => Some(PRONE_IDLE),
@@ -443,6 +457,7 @@ pub fn locomotion_params(machine: &Machine, m: &Motion) -> Params {
     p.set_number(machine, LEAN, f64::from(m.lean));
     p.set_flag(machine, GROUNDED, m.grounded);
     p.set_flag(machine, RUN_FLAG, m.run);
+    p.set_flag(machine, AIMING, m.aiming);
     p
 }
 
@@ -1325,6 +1340,41 @@ impl LocomotionState {
         self.step_with(set, skeleton, motion, &[], dt_s)
     }
 
+    /// One step of the machine alone, no pose taken: a tick that is not drawn
+    /// ([`crate::gait`]).
+    pub(crate) fn run(&mut self, set: &LocomotionClips, motion: &Motion, dt_s: f64) {
+        self.advance(set, &motion.sane(), &[], dt_s);
+    }
+
+    /// Runs the machine for `dt_s` on a sane motion ([`Self::step_with`]): what plays now.
+    fn advance(
+        &mut self,
+        set: &LocomotionClips,
+        m: &Motion,
+        extra: &[(&str, graph::Value)],
+        dt_s: f64,
+    ) -> Active {
+        if !self
+            .machine
+            .as_ref()
+            .is_some_and(|mine| Arc::ptr_eq(mine, &set.machine))
+        {
+            *self = LocomotionState {
+                machine: Some(Arc::clone(&set.machine)),
+                ..LocomotionState::default()
+            };
+        }
+        let mut params = set.params_of(m);
+        for (name, value) in extra {
+            params.set(&set.machine, name, *value);
+        }
+        let player = Player { set, motion: m };
+        let active = self.instance.step(&set.machine, &player, &params, dt_s);
+        self.last = Some(set.state_at(active.current().unwrap_or(0)));
+        self.params = Some(params);
+        active
+    }
+
     /// [`Self::step`] with values for parameters of a pack's graph the motion does not carry
     /// (`wounded`, say), set by name over what the motion gives; a name the machine does not
     /// declare changes nothing.
@@ -1337,28 +1387,13 @@ impl LocomotionState {
         dt_s: f64,
     ) -> LocomotionPose {
         let m = motion.sane();
-        if !self
-            .machine
-            .as_ref()
-            .is_some_and(|mine| Arc::ptr_eq(mine, &set.machine))
-        {
-            *self = LocomotionState {
-                machine: Some(Arc::clone(&set.machine)),
-                ..LocomotionState::default()
-            };
-        }
-        let mut params = set.params_of(&m);
-        for (name, value) in extra {
-            params.set(&set.machine, name, *value);
-        }
-        let player = Player { set, motion: &m };
-        let active = self.instance.step(&set.machine, &player, &params, dt_s);
+        let active = self.advance(set, &m, extra, dt_s);
         let current = active.current().unwrap_or(0);
-        self.last = Some(set.state_at(current));
 
         // What each state that counts plays; the pose, blended oldest first.
         let mut weights: Vec<Weight> = Vec::new();
         let mut pose: Option<Pose> = None;
+        let mut layers: Vec<Made> = Vec::with_capacity(active.layers.len());
         let mut mixed = 0.0f32;
         for layer in &active.layers {
             if layer.share <= 0.0 {
@@ -1372,6 +1407,21 @@ impl LocomotionState {
                 });
             }
             let next = set.pose_at(&skeleton.rig, layer.state, layer.time_s, &blend, &m);
+            // The posture its clip was made for; the stance pose is made for this one.
+            let band = match set.slots.get(layer.state) {
+                Some(Slot::Family(f)) => set.families.get(*f).map(|f| f.band),
+                _ => None,
+            };
+            let (upright, lies) = band.map_or_else(
+                || (m.upright, lying_share(m.upright)),
+                |band| (band.upright(), f32::from(band == Band::Prone)),
+            );
+            layers.push(Made {
+                upright,
+                lying: lies,
+                share: layer.share,
+                holds: Holds::of(skeleton, &next),
+            });
             let total = mixed + layer.share;
             pose = Some(match pose {
                 None => next,
@@ -1387,6 +1437,12 @@ impl LocomotionState {
             mixed = total;
         }
         let pose = pose.unwrap_or_else(|| Pose::rest(&skeleton.rig));
+        // One pose alone is the blend.
+        let blend = match layers.as_slice() {
+            [one] => one.holds,
+            _ => Holds::of(skeleton, &pose),
+        };
+        let made_for = MadeFor::of(&layers, blend);
         let drawn = skeleton.in_posture(&pose, &m);
 
         // What the state now plays.
@@ -1403,11 +1459,11 @@ impl LocomotionState {
             .map_or(1.0, |l| set.blend_at(l.state, &m).rate);
         let state = set.state_at(current);
         self.active = Some(active);
-        self.params = Some(params);
         self.shown = Some((rate, fading));
         LocomotionPose {
             drawn,
             weights,
+            made_for,
             state,
             rate,
             time_s,
@@ -1424,6 +1480,9 @@ pub struct LocomotionPose {
     pub drawn: StancePose,
     /// What was blended, over every clip that plays now ([`Source`]): sums to one.
     pub weights: Vec<Weight>,
+    /// The posture the clips that play were made for, by their shares: what is drawn is this
+    /// one, wherever the simulation's posture is on its way ([`Skeleton::follow_eye`]).
+    pub made_for: MadeFor,
     /// The state now.
     pub state: State,
     /// How fast its clips play against their own rate.
@@ -1433,6 +1492,97 @@ pub struct LocomotionPose {
     /// How far the crossfade into the state has come, 0 to 1, while more than one state
     /// still plays; `None` once it is alone.
     pub fading: Option<f32>,
+}
+
+/// The posture a blend of clips was made for. A clip is made for one notch of the ladder, its
+/// band's ([`Band::upright`]), and stands at that height whatever the simulation's posture is;
+/// the stance pose is made for the posture itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MadeFor {
+    /// The upright share.
+    pub upright: f32,
+    /// How far of the reach of a body that lies the poses do not have themselves, 0 to 1: a
+    /// pose that lies has its eyes put at the reach by how far its pelvis lies
+    /// ([`Skeleton::in_posture`]).
+    pub short: f32,
+    /// How far the pelvis of the blend is from lying: 1 upright, 0 flat on the ground.
+    pub stands: f32,
+    /// How far the eye of the blend is from the line between the eyes of the poses blended,
+    /// the model's units: two stances blended joint by joint swing the head through an arc.
+    /// Zero while everything that plays is made for one stance.
+    pub off: Vec3,
+}
+
+/// One pose of a blend: the posture it was made for, how much it counts, and what it has.
+struct Made {
+    upright: f32,
+    /// How far that posture lies, as the simulation counts it (`Posture::lying`).
+    lying: f32,
+    share: f32,
+    holds: Holds,
+}
+
+/// How far a posture lies, 0 to 1, as the simulation counts it (`Posture::lying`).
+fn lying_share(upright: f32) -> f32 {
+    let posture = gamecraft_sim::stance::Posture {
+        upright: f64::from(upright),
+        ..Default::default()
+    };
+    posture.lying() as f32
+}
+
+/// Where a pose has its eye by itself, without the reach, and how far its pelvis is from
+/// lying.
+#[derive(Clone, Copy)]
+struct Holds {
+    eye: Vec3,
+    stands: f32,
+}
+
+impl Holds {
+    fn of(skeleton: &Skeleton, pose: &Pose) -> Holds {
+        let globals = skeleton.rig.space(&pose.locals);
+        let stands = 1.0 - lying(&globals, skeleton.node(skeleton.roles.hips));
+        let at = skeleton
+            .node(skeleton.roles.eye)
+            .map_or(Vec3::ZERO, |eye| origin(&globals, eye));
+        Holds {
+            eye: Vec3::new(at.x, at.y, stands * at.z),
+            stands,
+        }
+    }
+}
+
+impl MadeFor {
+    /// What the poses of `layers` were made for, blended by their shares into one that has
+    /// `blend`.
+    fn of(layers: &[Made], blend: Holds) -> MadeFor {
+        let total: f32 = layers.iter().map(|l| l.share).sum();
+        let mut out = MadeFor {
+            upright: 0.0,
+            short: 0.0,
+            stands: blend.stands,
+            off: Vec3::ZERO,
+        };
+        let Some(first) = layers.first().filter(|_| total > 0.0) else {
+            out.upright = POSE_STAND_UPRIGHT;
+            return out;
+        };
+        let one_stance = layers.iter().all(|l| l.upright == first.upright);
+        if one_stance {
+            out.upright = first.upright;
+            out.short = first.lying * blend.stands;
+            return out;
+        }
+        out.off = -blend.eye;
+        for l in layers {
+            let share = l.share / total;
+            out.upright += share * l.upright;
+            out.short += share * l.lying * l.holds.stands;
+            out.off += share * l.holds.eye;
+        }
+        out
+    }
 }
 
 impl LocomotionPose {
@@ -1643,9 +1793,9 @@ mod tests {
         );
     }
 
-    /// The built-in graph is the old one: every state's chain starts with its band's own clip,
-    /// the optional ones (turns, jump, land) have a single clip, only the idles end in the
-    /// stance pose, the eleven clips are distinct, and the thresholds are the constants
+    /// The built-in graph is the old one and, since 2026-12-23, the sprint: every state's chain
+    /// starts with its band's own clip, the optional ones (turns, jump, land, sprint) have a
+    /// single clip, only the idles end in the stance pose, the twelve clips are distinct, and the thresholds are the constants
     /// above, to the bit.
     #[test]
     fn the_builtin_graph_is_the_old_one() {
@@ -1659,7 +1809,7 @@ mod tests {
             assert_eq!(own.id(), Some(chain[0]), "{}", state.id);
             let optional = matches!(
                 own.mode,
-                Mode::Air | Mode::Land | Mode::TurnLeft | Mode::TurnRight
+                Mode::Air | Mode::Land | Mode::TurnLeft | Mode::TurnRight | Mode::Sprint
             );
             // Only the idles fall back to the stance pose: a gait, a turn, a jump or a
             // landing without a clip of its chain is never entered, as before.
@@ -1691,8 +1841,8 @@ mod tests {
         }
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 11, "eleven distinct clips");
-        assert_eq!(machine.states.len(), 11);
+        assert_eq!(names.len(), 12, "twelve distinct clips");
+        assert_eq!(machine.states.len(), 12);
         assert_eq!(State::LAND.name(), "land");
         assert_eq!(State::new(Band::Prone, Mode::Move).name(), "prone crawl");
         assert_eq!(State::new(Band::Crouch, Mode::Idle).name(), "crouch idle");
@@ -1725,6 +1875,16 @@ mod tests {
         };
         assert_eq!(turn(TURN_LEFT), f64::from(TURN_RATE_DPS));
         assert_eq!(turn(TURN_RIGHT), -f64::from(TURN_RATE_DPS));
+        let sprint = |from: &str| {
+            machine
+                .transitions
+                .iter()
+                .find(|t| t.to == SPRINT && t.from == from)
+                .and_then(|t| t.when.iter().find(|c| c.param == SPEED_MPS))
+                .and_then(|c| c.value.number())
+        };
+        assert_eq!(sprint(graph::ANY), Some(f64::from(SPRINT_MPS)));
+        assert_eq!(sprint(SPRINT), Some(f64::from(SPRINT_STOP_MPS)));
         assert_eq!(machine.fade_s, FADE_S);
     }
 }

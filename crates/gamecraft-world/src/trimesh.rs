@@ -16,6 +16,7 @@
 
 use crate::model::ModelBounds;
 use gamecraft_math::Orientation;
+use serde::{Deserialize, Serialize};
 
 /// Most triangles one collision mesh has for the `trimesh` collider: what a character's
 /// circle, a ray and a body test against in that mesh. A mesh with more is left out of the
@@ -27,7 +28,7 @@ pub const MAX_MESH_TRIANGLES: usize = 65_536;
 pub const MAX_MODEL_TRIANGLES: usize = 262_144;
 
 /// A triangle mesh: vertex positions and three indices per triangle.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TriMesh {
     /// Vertex positions, metres.
     pub positions: Vec<[f64; 3]>,

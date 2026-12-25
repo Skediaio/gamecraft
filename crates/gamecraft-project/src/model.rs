@@ -44,8 +44,8 @@ use gamecraft_math::DQuat;
 use gamecraft_world::hull::decimate;
 use gamecraft_world::trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 use gamecraft_world::{
-    ConvexHull, MAX_HULL_POINTS, MAX_MODEL_NODES, ModelBounds, ModelBox, ModelCollider, ModelHull,
-    ModelMesh, NodeBounds, NodePart, NodeParts, is_asset_path,
+    ConvexHull, MAX_HULL_POINTS, MAX_MODEL_NODES, ModelBounds, ModelBox, ModelClip, ModelCollider,
+    ModelHull, ModelHulls, ModelMesh, ModelMeshes, NodeBounds, NodePart, NodeParts, is_asset_path,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,6 +97,9 @@ pub struct ModelSummary {
     /// `hides` can name. A node without a name goes by its mesh's name; a node with neither
     /// is left out.
     pub nodes: Vec<String>,
+    /// The nodes with a mesh under a node named as a vehicle's wheel or hub that no picture
+    /// draws with it ([`crate::lod::left_of_wheels`]); empty for a model without such names.
+    pub left_of_wheels: Vec<crate::lod::LeftOfWheel>,
     /// The named nodes of the scene the walk reaches, by base name, each where the rest pose
     /// puts its finest level and with the box around everything drawn under it (its own
     /// triangles and those of the nodes below it, at every level of detail); an empty node
@@ -406,6 +409,51 @@ impl ModelSummary {
     /// The size the screen-size rule follows: the extent of the bounds across, metres.
     pub fn size_m(&self) -> f64 {
         crate::lod::size_across(self.bounds.min, self.bounds.max)
+    }
+
+    /// Adds what a world is handed of the model, as the asset `asset`, to `out`.
+    pub fn measured_into(&self, asset: &str, out: &mut gamecraft_world::ModelMeasurements) {
+        let Collider {
+            parts,
+            materials,
+            hulls,
+            hull_notes,
+            meshes,
+            mesh_notes,
+            ..
+        } = self.collider.clone();
+        let asset = || asset.to_string();
+        out.bounds.insert(asset(), self.bounds);
+        out.materials.insert(asset(), materials);
+        out.parts.insert(asset(), parts);
+        out.hulls.insert(
+            asset(),
+            ModelHulls {
+                hulls,
+                notes: hull_notes,
+            },
+        );
+        out.meshes.insert(
+            asset(),
+            ModelMeshes {
+                meshes,
+                notes: mesh_notes,
+            },
+        );
+        if let Some(collider) = &self.default_collider {
+            out.defaults.insert(asset(), collider.clone());
+        }
+        out.sockets.insert(asset(), self.sockets.clone());
+        if !self.held.is_empty() {
+            out.held.insert(asset(), self.held.clone());
+        }
+        out.nodes.insert(asset(), self.node_parts.clone());
+        let clips = self.animations.iter().map(|clip| ModelClip {
+            name: clip.name.clone(),
+            duration_s: clip.duration_s,
+            loops: clip.looped,
+        });
+        out.clips.insert(asset(), clips.collect());
     }
 
     /// The images of the pack its lenses' reticles name (their paths inside `assets/`), each
@@ -770,6 +818,11 @@ fn inspect_inner(
             None => lod::extend_bounds(world, positions, lo, hi),
         }
     };
+    let left_of_wheels = crate::lod::left_of_wheels(doc, &plan, &visits, |node, primitive| {
+        skeleton
+            .as_ref()
+            .is_some_and(|s| s.vertices_of(node, primitive).is_some())
+    });
     for visit in visits {
         let p = visit.primitive;
         let count_of = |n: u64| match p.mode() {
@@ -961,6 +1014,7 @@ fn inspect_inner(
         lod,
         lod_source: plan.source,
         nodes: crate::lod::node_names(doc),
+        left_of_wheels,
         node_parts: named.finish(),
         reticles: declared.reticles,
         unread: declared.unread,

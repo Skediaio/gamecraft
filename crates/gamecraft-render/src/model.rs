@@ -326,6 +326,9 @@ pub struct Animation {
     /// for a file that names none, names one of another kind than a string, or names a clip it
     /// has not (said in [`ModelData::warnings`]).
     pub autoplay: Option<usize>,
+    /// When the left hand holds which part of a weapon the body reloads, by clip
+    /// ([`gamecraft_project::skin::clip_hands_of`]): only the clips that say so.
+    pub hands: BTreeMap<String, Vec<skin::HandSpan>>,
 }
 
 impl Animation {
@@ -371,21 +374,27 @@ impl Animation {
     /// it is drawn under, or `None` when no clip moves anything above it and no separable part
     /// is there either.
     pub fn mover_of(&self, node: usize) -> Option<usize> {
-        let mut at = Some(node);
-        // Bounded: a file's node tree is walked once, loops included.
-        for _ in 0..=self.drawn_under.len() {
-            let i = at?;
-            if self.animated.contains(&i) || self.separable.contains(&i) {
-                return Some(i);
-            }
-            at = self.drawn_under.get(i).copied().flatten();
-        }
-        None
+        self.up_from(node)
+            .find(|i| self.animated.contains(i) || self.separable.contains(i))
+    }
+
+    /// `node` and the nodes it is drawn under, the nearest first, up to the root of the file.
+    pub fn up_from(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(node), |&i| self.drawn_under.get(i).copied().flatten())
+            // Bounded: a file's node tree is walked once, loops included.
+            .take(self.drawn_under.len().saturating_add(1))
     }
 
     /// The index of the clip named `name`.
     pub fn clip(&self, name: &str) -> Option<usize> {
         self.clips.iter().position(|c| c.name == name)
+    }
+
+    /// The node of the base name `base`: the first of its levels of detail.
+    pub(crate) fn node_of(&self, base: &str) -> Option<usize> {
+        self.names
+            .iter()
+            .position(|name| crate::parts::base_name(name) == base)
     }
 
     /// One channel for every level of a part: each clip channel on a coarser level of a part
@@ -505,7 +514,13 @@ where
         drawn_under: Vec::new(),
         plays: Vec::new(),
         autoplay: None,
+        hands: BTreeMap::new(),
     };
+    if let Some(root) = root {
+        let (hands, said) = skin::clip_hands_of(root);
+        animation.hands = hands;
+        warnings.extend(said);
+    }
     for (index, a) in doc.animations().enumerate() {
         let name = a.name().unwrap_or_default().trim();
         let name = if name.is_empty() {
@@ -1315,7 +1330,7 @@ pub fn parse_with_clips(
                 warnings.extend(said);
                 let info: Vec<(String, ClipInfo)> = captured
                     .iter()
-                    .map(|(clip, said)| (clip.name.clone(), *said))
+                    .map(|(clip, said, _)| (clip.name.clone(), *said))
                     .chain(skin::clip_extras(json).into_iter().map(|(name, said)| {
                         (
                             name,
@@ -1347,12 +1362,16 @@ pub fn parse_with_clips(
                 };
                 let clips: Vec<keyframes::Clip> = captured
                     .iter()
-                    .map(|(clip, _)| clip.clone())
+                    .map(|(clip, ..)| clip.clone())
                     .chain(animation.clips.iter().cloned())
                     .collect();
                 // The list's clips in front of the file's own, here too: what a host plays by
                 // name is the first of a name ([`Animation::clip`]), as it is for the rig.
                 animation.clips = clips.clone();
+                // The first of a name says what its hand holds, as it is the one that plays.
+                for (clip, _, spans) in captured.iter().rev() {
+                    animation.hands.insert(clip.name.clone(), spans.clone());
+                }
                 // The list's clips say nothing of how they play: as a clip of the file says
                 // nothing, by default.
                 animation.plays.splice(
@@ -1388,6 +1407,10 @@ pub fn parse_with_clips(
     Ok(out)
 }
 
+/// A clip of the list beside a model, what the list says of it, and when its left hand holds
+/// which part of a weapon.
+type ListedClip = (keyframes::Clip, ClipInfo, Vec<skin::HandSpan>);
+
 /// The clips the clip list beside the model gives, retargeted onto the model's own skeleton
 /// and keyed by the file's nodes: each with what it says of itself, in the list's order; and
 /// a sentence for what was not built. The skeleton is the file's nodes with the names the
@@ -1398,7 +1421,7 @@ fn clips_from_list(
     skin: &SkinData,
     names: &BTreeMap<String, String>,
     resource: &dyn Fn(&str) -> Option<Vec<u8>>,
-) -> (Vec<(keyframes::Clip, ClipInfo)>, Vec<String>) {
+) -> (Vec<ListedClip>, Vec<String>) {
     let Some(list) = list else {
         return (Vec::new(), Vec::new());
     };
@@ -1450,6 +1473,7 @@ fn clips_from_list(
                         looped: Some(clip.loop_),
                         get_up: recipe.get_up,
                     },
+                    recipe.left_hand,
                 ));
             }
             Err(why) => said.push(format!(

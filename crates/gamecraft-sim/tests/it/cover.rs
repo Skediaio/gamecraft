@@ -581,17 +581,22 @@ fn under_suppression_it_stays_down_until_it_recovers() {
         "it stays down: {c:?}"
     );
     assert!(!fired(&mut sim, guard), "nothing fired while suppressed");
-    // The fire stops: the stress recovers, and within a few seconds it peeks again.
+    // The fire stops: the stress recovers, and within ten seconds it peeks again and fires at
+    // the enemy it sees from there.
+    let mut up = false;
     for _ in 0..60 * 10 {
         sim.step(1);
+        let c = cover(&sim, guard).expect("still in cover");
+        if fired(&mut sim, guard) {
+            assert!(
+                matches!(c.phase, CoverPhase::Peek { .. }),
+                "it fires from its peek: {c:?}"
+            );
+            assert!(sim.sees(guard, blue));
+            up = true;
+        }
     }
-    let c = cover(&sim, guard).expect("still in cover");
-    assert!(
-        matches!(c.phase, CoverPhase::Peek { .. }),
-        "it peeks once it has recovered: {c:?}"
-    );
-    assert!(sim.sees(guard, blue));
-    assert!(fired(&mut sim, guard), "and fires");
+    assert!(up, "it peeks once it has recovered, and fires");
 }
 
 #[test]

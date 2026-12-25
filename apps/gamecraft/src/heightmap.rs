@@ -67,6 +67,7 @@ where
     let places: Vec<(i32, i32)> = (0..tz)
         .flat_map(|tz_i| (0..tx).map(move |tx_i| (tx_i as i32, tz_i as i32)))
         .collect();
+    crate::files_bar::expect(places.len());
     let answers = crate::limited::map(places.clone(), TILES_IN_FLIGHT, |place| {
         fetch(gamecraft_project::tile_path(place.0, place.1))
     })

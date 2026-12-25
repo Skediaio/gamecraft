@@ -954,6 +954,19 @@ pub struct Switch {
 }
 
 impl Hands {
+    /// No weapon in the hands: every slot is where it is stowed, and a weapon mounted on the
+    /// body's own hand is not drawn. For a character whose hands are on something else (a
+    /// seat's `hands`) or whose seat keeps its weapon quiet (`weapons: false`).
+    pub const EMPTY: Hands = Hands {
+        active: usize::MAX,
+        switching: None,
+    };
+
+    /// Whether nothing is in the hands ([`Self::EMPTY`]).
+    pub fn is_empty(&self) -> bool {
+        *self == Self::EMPTY
+    }
+
     /// On the document's word: slot `active` in the hands, switching nothing.
     pub const fn on_document(active: usize) -> Hands {
         Hands {
@@ -1078,8 +1091,12 @@ pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
 /// with what is mounted on it ([`gamecraft_world::WeaponSlot::attachments`]); a slot without a
 /// model holds what the character's own model mounts at the held socket (the slot's
 /// `held_socket`, else [`crate::held_item::HELD_SOCKET`]), as a `launcher` character's weapon is
-/// held, and nothing when nothing is mounted there.
+/// held, and nothing when nothing is mounted there. The slot of empty hands
+/// ([`Hands::EMPTY`]) is nothing whatever the character carries.
 pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option<Carried> {
+    if slot == Some(Hands::EMPTY.active) {
+        return None;
+    }
     let shown = crate::held_item::in_hands(world, entity);
     let entity = &*shown;
     let model = entity.model()?;
@@ -1118,6 +1135,30 @@ pub(crate) fn held_socket_of(slot: &gamecraft_world::WeaponSlot) -> &str {
     slot.held_socket
         .as_deref()
         .unwrap_or(crate::held_item::HELD_SOCKET)
+}
+
+/// Whether `mount` shows the weapon `entity` holds mounted on its own model, or what is mounted
+/// on that weapon: what is on its hand ([`crate::held_item::HELD_SOCKET`], where an item it holds
+/// is mounted too), at the held socket of a slot without a model, or, for a character with a
+/// plain `launcher`, its first attachment ([`carried_in`]).
+pub(crate) fn is_mounted_weapon(entity: &Entity, mount: &Mount) -> bool {
+    let Some(socket) = mount.path().first() else {
+        return false;
+    };
+    if socket == crate::held_item::HELD_SOCKET {
+        return true;
+    }
+    if let Some(weapons) = entity.weapons() {
+        return weapons
+            .slots
+            .iter()
+            .any(|slot| slot.model.is_none() && held_socket_of(slot) == socket);
+    }
+    entity.launcher().is_some()
+        && entity
+            .model()
+            .and_then(|model| model.attachments.first())
+            .is_some_and(|first| first.socket == *socket)
 }
 
 /// The weapon at `root` (a socket of the entity's model, with what is mounted below it): the
@@ -2690,6 +2731,7 @@ mod tests {
                     lens_m: None,
                     lens_focus: None,
                     lens: None,
+                    ..HeldModel::default()
                 },
             ),
             (
@@ -2707,6 +2749,7 @@ mod tests {
                         eye_relief_m: relief,
                         ..Lens::PLAIN
                     }),
+                    ..HeldModel::default()
                 },
             ),
         ])
@@ -2884,6 +2927,7 @@ mod tests {
                 eye_relief_m: Some(0.06),
                 ..Lens::PLAIN
             }),
+            ..HeldModel::default()
         };
         let (world, id) = soldier(
             Model::of(BODY),

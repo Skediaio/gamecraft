@@ -219,8 +219,9 @@ the same hash. The pace is hashed the same way, under its own mark.
 
 A behaviour keeps standing unless it is told otherwise: `gm.order {stance: "crouch" | "prone"}`
 puts a tag `stance:<name>` on each character, and the behaviour asks for that stance in every
-input it writes, walking, standing and fighting alike (`stand` takes the tag off; the tag can
-be set with the entity commands as well). An agent that takes a character over decides itself
+input it writes, walking, standing and in cover alike (`stand` takes the tag off; the tag can
+be set with the entity commands as well). On the way to a cover in contact it stands up and
+runs, unless the order says `stay_low: true` (`ai.md`, *The cycle*; since 2026-12-23). An agent that takes a character over decides itself
 (`sim.input`), and the order waits until `sim.release`.
 
 ## The picture

@@ -8,7 +8,10 @@
 //
 //   1. the seesaw: the page (seat 1) follows the scene's script (`?script=`) and holds at tick
 //      180 (`?ticks=180`), the native peer (seat 0) follows the other's; both must end on the
-//      scene's pinned hash `138825fe3854d3c8`, each confirmed through 180 by the other;
+//      hash of a session alone that steps the records they really gave (`join --log`), each
+//      confirmed through 180 by the other. A peer the machine holds up gives the empty record
+//      for the ticks it missed, and its round is another than its script's: only when neither
+//      missed a tick is that also the scene's pinned hash `138825fe3854d3c8`;
 //   2. the late join: a session of the native peer and a page that joins once its frames run
 //      is started by the native peer alone; the page replays the confirmed ticks, catches up
 //      and ends on the native peer's hash at tick 60, confirmed through 60.
@@ -26,7 +29,7 @@
 // Exits 1 when a check failed. --software-gpu is for a machine without a GPU (CI): Chromium
 // then draws everything with SwiftShader, a frame every second or two, so the page joins at
 // its twelfth frame at the latest and plays its ticks a few per frame.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -254,6 +257,31 @@ const pageErrors = scene => {
 };
 
 const PINNED = '138825fe3854d3c8';
+// The hash of a session alone (`serve`, the JSON lines) that steps the world `file` for `ticks`
+// ticks on the records of a peer's log, each given before the tick it was stepped on, as
+// `apps/gamecraft-cli/tests/common/peers.rs` does.
+const alone = (file, records, ticks) => {
+  const lines = [];
+  const say = (command, params) => lines.push(JSON.stringify({ id: lines.length + 1, method: 'engine.execute', params: { command, params } }));
+  say('sim.start', {});
+  let next = 0;
+  for (let tick = 1; tick <= ticks; tick++) {
+    for (; next < records.length && records[next].tick <= tick; next++) {
+      for (const { entity, input } of records[next].records) {
+        const { forward, right, run, jump, interact, pitch_deg, yaw_deg, face } = input;
+        const look = face ? { face: face.point } : { face: null, yaw_deg };
+        say('sim.input', { entity, forward, right, run, jump, interact, pitch_deg, ...look });
+      }
+    }
+    say('sim.step', { ticks: 1 });
+  }
+  say('sim.state', {});
+  const served = spawnSync(CLI, ['serve', '--file', path.join(DIR, file)], { input: `${lines.join('\n')}\n`, encoding: 'utf8', maxBuffer: 1 << 28 });
+  const replies = served.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const refused = replies.find(reply => !reply.ok);
+  if (refused || replies.length !== lines.length) throw new Error(`the session alone did not play the log: ${refused?.error ?? served.stderr}`);
+  return replies.at(-1).result.hash;
+};
 // What the page says the relay counted: empty when no bad frame, else the count.
 const badFrames = n => {
   const bad = n?.peer?.relay?.bad_frames;
@@ -265,12 +293,13 @@ const badFrames = n => {
   const seesaw = relay('seesaw.gamecraft', ['--delay', '3', '--jitter', '2', '--loss', '100', '--dup', '20', '--start-wait', '36000']);
   const url = await seesaw.url;
   log('relay at', url);
+  const sessionLog = path.join(OUT, 'relay-seesaw-log.json');
   // `--pace 2`: the native peer steps only while the page stands no more than two ticks
   // behind it. A peer that is behind the present by more than two ticks gives no input (it
   // catches up first), and a frame every two seconds beside a peer at sixty ticks a second is
   // behind for good: the page's script would never play. Two is the threshold itself: neither
   // peer is ever behind it, and the scene is the pinned one.
-  const peer = native(url, 'seesaw.gamecraft', ['--ticks', '180', '--settle', '3600', '--pace', '2', '--script', path.join(DIR, 'a.json')]);
+  const peer = native(url, 'seesaw.gamecraft', ['--ticks', '180', '--settle', '3600', '--pace', '2', '--script', path.join(DIR, 'a.json'), '--log', sessionLog]);
   await open(new URLSearchParams({
     world: `${origin}/seesaw.gamecraft`, relay: url, seat: '1', peers: '2', name: 'page',
     script: `${origin}/b.json`, ticks: '180',
@@ -290,7 +319,6 @@ const badFrames = n => {
     log('page:', JSON.stringify(n?.peer ? { tick: n.peer.tick, confirmed: n.peer.confirmed_tick, phase: n.peer.phase, rollbacks: n.peer.rollbacks, late: n.peer.late_inputs, note } : n));
   });
   check('the page played the seesaw to tick 180 as a peer and was confirmed through 180', !!done, JSON.stringify(done?.peer && { tick: done.peer.tick, confirmed: done.peer.confirmed_tick, start_tick: done.peer.start_tick, rollbacks: done.peer.rollbacks }));
-  check('the page ends on the pinned hash', done?.peer?.hash === PINNED, JSON.stringify(done?.peer?.hash));
   // The picture: a click locks the pointer, and the mouse turns the view (0.12 degrees a
   // pixel) a quarter turn to the left and down as far as the third person's camera goes, so
   // the plank lies across the picture from the page's peer to the other one, instead of
@@ -310,7 +338,13 @@ const badFrames = n => {
   check('the native peer ended by itself', left !== undefined && peer.exit === 0, `${peer.exit}: ${peer.err.split('\n').slice(-3).join(' | ')}`);
   const said = report(peer);
   log('native:', JSON.stringify(said).slice(0, 900));
-  check('the native peer ends on the pinned hash at tick 180', said.hash === PINNED && said.net?.tick === 180 && said.net?.confirmed_tick === 180 && said.ended === null,
+  const one = alone('seesaw.gamecraft', JSON.parse(fs.readFileSync(sessionLog, 'utf8')), 180);
+  check('both peers end on the hash of one session of the records they gave', done?.peer?.hash === one && said.hash === one,
+    JSON.stringify({ page: done?.peer?.hash, native: said.hash, alone: one }));
+  const missed = [said.net?.ungiven_ticks, done?.peer?.ungiven_ticks];
+  if (missed.every(ticks => ticks === 0)) check('no peer missed a tick: it is the pinned hash', one === PINNED, one);
+  else log(`the peers gave no input for ${JSON.stringify(missed)} ticks: the round is another than the scripts', and its pin is not asked`);
+  check('the native peer was confirmed through tick 180', said.net?.tick === 180 && said.net?.confirmed_tick === 180 && said.ended === null,
     JSON.stringify({ hash: said.hash, tick: said.net?.tick, confirmed: said.net?.confirmed_tick, ended: said.ended }));
   check('the relay seated both peers', /Peer 0 \(`peer0`\) is seated/.test(seesaw.err) && /Peer 1 \(`page`\) is seated/.test(seesaw.err), seesaw.err.split('\n').filter(l => /seated|starts/.test(l)).join(' | '));
   check('the relay counted no bad frame', badFrames(done) === '', badFrames(done));
