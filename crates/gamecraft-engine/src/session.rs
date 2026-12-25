@@ -856,7 +856,10 @@ impl Session {
     /// does, and both are brought up to date for the entities a change touched. Nothing of it
     /// is written into the document: `entity.get` and `world.inspect` answer the document's
     /// own pose, the closed one, as the door component says they do.
-    pub(crate) fn with_query_world<R>(&self, f: impl FnOnce(&World, &SpatialIndex) -> R) -> R {
+    ///
+    /// Public for a host that casts rays of its own for a picture (the window's feet on the
+    /// ground): it asks here, so it has the index whether a world plays or not.
+    pub fn with_query_world<R>(&self, f: impl FnOnce(&World, &SpatialIndex) -> R) -> R {
         match &self.live {
             Some(sim) => f(sim.world(), sim.index()),
             None => self.with_document_queries(|world, index| f(world, index)),
@@ -878,16 +881,20 @@ impl Session {
                 self.stale_marks,
             ))
         });
-        let kept = Arc::make_mut(kept);
-        if !kept.up_to_date(self) {
-            kept.follow(
-                &self.document,
-                Arc::clone(&plants),
-                self.revision,
-                self.stale_marks,
-            );
+        // Only what has to change is made the session's own: while it is the document's and
+        // has its index, a copy of the session that shares it keeps sharing it.
+        if !(kept.up_to_date(self) && kept.indexed) {
+            let kept = Arc::make_mut(kept);
+            if !kept.up_to_date(self) {
+                kept.follow(
+                    &self.document,
+                    Arc::clone(&plants),
+                    self.revision,
+                    self.stale_marks,
+                );
+            }
+            kept.build_index(&self.document, plants);
         }
-        kept.build_index(&self.document, plants);
         f(kept.read(&self.document), &kept.index)
     }
 

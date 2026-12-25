@@ -457,7 +457,7 @@ pub(crate) fn ground_under(
         gamecraft_sim::STEP_HEIGHT_M,
         e.position[1],
         |origin, max_m| {
-            let found = ray::cast_in(
+            let (found, looked_at) = ray::cast_counted(
                 world,
                 heights,
                 index,
@@ -465,10 +465,32 @@ pub(crate) fn ground_under(
                 [0.0, -1.0, 0.0],
                 max_m,
                 |id| collisions_pass_over(world, layers, e.id, id),
-            )?;
+            );
+            FOOT_RAYS.with(|rays| {
+                let (cast, entities) = rays.get();
+                rays.set((
+                    cast.saturating_add(1),
+                    entities.saturating_add(looked_at as u64),
+                ));
+            });
+            let found = found?;
             Some((found.hit.distance_m, found.hit.normal))
         },
     )
+}
+
+thread_local! {
+    /// The rays cast for the ground under feet on this thread, and the entities they looked
+    /// at ([`foot_rays`]).
+    static FOOT_RAYS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// The rays this thread cast for the ground under characters' feet ([`Game::feet_ground`])
+/// and the entities those rays looked at, since the thread began: the work, counted
+/// (AGENTS.md rule 18). A ray through the index looks at the entities near the foot; one
+/// without it looks at every entity of the world.
+pub fn foot_rays() -> (u64, u64) {
+    FOOT_RAYS.with(Cell::get)
 }
 
 /// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m
@@ -659,6 +681,9 @@ pub struct Game {
     /// The audio zones of the world shown: the revision of the view they were built at, how
     /// many frames ago, the entity count then, and the zones.
     zones: (Option<u64>, u32, usize, Zones),
+    /// The world the zones were built from, or were found to stand for since
+    /// ([`Zones::stand`]): what the next look compares the world shown with.
+    zones_of: Option<World>,
     /// The world's id counter and entity count at the last search: either moving means an
     /// entity was added or removed, whatever ran the command (a key, a control line, a
     /// trigger between two ticks, the session's own user).
@@ -1128,6 +1153,7 @@ impl Game {
                 0,
                 Zones::none(gamecraft_world::ENVIRONMENT_DEFAULT),
             ),
+            zones_of: None,
             assets: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             late: None,
@@ -2707,29 +2733,48 @@ impl Game {
     /// left out. The renderer never queries the simulation itself: this is the host's half.
     pub fn feet_ground(&self, renderer: &WorldRenderer) -> BTreeMap<EntityId, FootGround> {
         let session = self.session();
-        let (world, heights) = (session.current_world(), session.current_heights());
+        let heights = session.current_heights();
         let sim = session.live();
-        let stopped;
-        let layers = match sim {
-            Some(sim) => sim.layers(),
-            None => {
-                stopped = LayerTable::of(world);
-                &stopped
-            }
-        };
-        let index = sim.map(Sim::index);
-        world
-            .entities()
-            .filter_map(|e| {
+        // The world the queries read and its index, whether a world plays or not
+        // ([`gamecraft_engine::Session::with_query_world`]): a ray looks at what is near the
+        // foot. Until 2026-12-25 a world that did not play (a menu over its scene) had no
+        // index here, and every ray looked at every entity.
+        session.with_query_world(|world, index| {
+            let stopped;
+            let layers = match sim {
+                Some(sim) => sim.layers(),
+                None => {
+                    stopped = LayerTable::of(world);
+                    &stopped
+                }
+            };
+            let under = |e: &Entity| {
                 e.character()?;
                 let feet = renderer.character_feet(e.id)?;
                 let ankles: Vec<[f32; 3]> = feet.iter().map(|at| at.to_array()).collect();
                 Some((
                     e.id,
-                    ground_under(world, heights, index, layers, e, &ankles),
+                    ground_under(world, heights, Some(index), layers, e, &ankles),
                 ))
-            })
-            .collect()
+            };
+            match sim {
+                // While the world plays the simulation names its characters: they are
+                // asked, and no other entity is looked at for a foot it has not.
+                Some(sim) => sim
+                    .bodies()
+                    .filter_map(|(id, _)| world.entity(id))
+                    .filter_map(under)
+                    .collect(),
+                // While none plays the renderer names those it drew: the world is not
+                // walked for them.
+                None => renderer
+                    .drawn_characters()
+                    .into_iter()
+                    .filter_map(|id| world.entity(id))
+                    .filter_map(under)
+                    .collect(),
+            }
+        })
     }
 
     /// What the simulation has of the launchers' separable parts for the picture
@@ -3359,22 +3404,32 @@ impl Game {
         }
     }
 
-    /// The audio zones of the world shown: built again when the view changed and an entity
+    /// The audio zones of the world shown: looked at again when the view changed and an entity
     /// came or went, or every thirtieth frame a command may have moved one (the view's
-    /// revision moves with every step, and the world's entities are not walked per frame).
-    fn zones(&mut self) -> &Zones {
+    /// revision moves with every step), and built again when an entity that changed since is
+    /// a zone or was one ([`Zones::stand`]): the world's entities are walked for them only
+    /// then.
+    pub(crate) fn zones(&mut self) -> &Zones {
         let revision = self.session().view_revision();
         let count = self.session().current_world().entity_count();
         let (at, frames, built_count, _) = &mut self.zones;
         *frames = frames.saturating_add(1);
         let stale = *at != Some(revision);
         if stale && (*built_count != count || *frames >= 30) {
-            self.zones = (
-                Some(revision),
-                0,
-                count,
-                Zones::build(self.session().current_world()),
-            );
+            // Built again only when a zone may differ: the entities that changed since the
+            // zones were built say so, and the world is not walked for the zones it still has.
+            let world = self.session().current_world().clone();
+            let stand = self
+                .zones_of
+                .as_ref()
+                .is_some_and(|before| self.zones.3.stand(before, &world));
+            let zones = if stand {
+                std::mem::take(&mut self.zones.3)
+            } else {
+                Zones::build(&world)
+            };
+            self.zones_of = Some(world);
+            self.zones = (Some(revision), 0, count, zones);
             self.audio_from_world();
         }
         &self.zones.3

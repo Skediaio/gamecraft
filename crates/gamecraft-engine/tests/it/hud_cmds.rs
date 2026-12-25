@@ -970,3 +970,26 @@ fn a_vehicle_s_hud_survives_a_gone_occupant_an_empty_seat_list_and_no_character_
         "{hud}"
     );
 }
+
+/// What the HUD shows is asked at every frame, and so are the actions its prompts name: no
+/// profile's text is read for either, the built-in profile's neither.
+#[test]
+fn a_frame_of_the_hud_reads_no_profile_text() {
+    let mut s = range();
+    s.run("sim.start", &json!({})).unwrap();
+    let view = gamecraft_project::hud::ViewKind::First;
+    let first = s.hud_shown(None, None, view).unwrap();
+    let before = gamecraft_project::hud::profiles_parsed();
+    for _ in 0..10 {
+        // The actions the prompts name, asked for as a host does at every frame.
+        let _ = s.hud_key_actions();
+        let again = s.hud_shown(None, None, view).unwrap();
+        assert_eq!(again.shown, first.shown);
+        assert_eq!(again.profile, first.profile);
+    }
+    assert_eq!(
+        gamecraft_project::hud::profiles_parsed() - before,
+        0,
+        "ten frames of the HUD read profile texts"
+    );
+}

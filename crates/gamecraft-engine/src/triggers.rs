@@ -323,6 +323,8 @@ pub(crate) struct PlayLog {
     pub(crate) effects: crate::effects::EffectRing,
     /// Whether the running world changed since the standing emitters were last read.
     pub(crate) standing_dirty: bool,
+    /// The entities with a standing emitter, kept level with the running world.
+    pub(crate) standing: crate::effects::Standing,
     /// Messages showing.
     pub(crate) messages: Vec<Message>,
     /// The tick and operations spent by scripts in that tick.

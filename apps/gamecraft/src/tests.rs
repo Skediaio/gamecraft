@@ -5691,6 +5691,98 @@ fn the_worlds_zones_and_mix_settings_reach_the_sound() {
     assert_eq!(zones.environment_at([0.0; 3]), "open");
 }
 
+/// The zones the window keeps are those a build from the world shown gives, whatever changed
+/// in it: a zone moved, resized, added, taken away, the environment outside them, and what
+/// is no zone. And while nothing that is a zone changes, the world is not walked for them.
+#[test]
+fn the_kept_zones_are_the_worlds_after_every_change_and_cost_no_walk_without_one() {
+    let (mut game, _gun) = layered_street([0.0, 0.0, -300.0]);
+    // Looked at again at the latest every thirtieth frame: 31 frames after each change.
+    let settle = |game: &mut Game, what: &str| {
+        for _ in 0..31 {
+            game.frame(DT);
+            game.zones();
+        }
+        let fresh = crate::audio::Zones::build(game.session().current_world());
+        assert_eq!(*game.zones(), fresh, "after {what}");
+    };
+    let run = |game: &mut Game, command: &str, params: Value| {
+        game.session_mut().run(command, &params).unwrap();
+    };
+    settle(&mut game, "the start");
+    assert_eq!(game.zones().len(), 1);
+    // Nothing that is a zone changes: the ticks alone, a variable set, the player moved by a
+    // command. The zones stand, and the world is not walked for them.
+    let unbuilt = |game: &mut Game, what: &str| {
+        let before = gamecraft_world::entity_walk_places();
+        for _ in 0..62 {
+            game.frame(DT);
+            game.zones();
+        }
+        let walked: Vec<_> = gamecraft_world::entity_walk_places_since(&before)
+            .into_iter()
+            .filter(|(place, _)| place.contains("zones.rs"))
+            .collect();
+        assert!(
+            walked.is_empty(),
+            "the zones were built again after {what}: {walked:?}"
+        );
+        let fresh = crate::audio::Zones::build(game.session().current_world());
+        assert_eq!(*game.zones(), fresh, "after {what}");
+    };
+    unbuilt(&mut game, "the ticks alone");
+    run(&mut game, "var.set", json!({"name": "lit", "value": 2}));
+    unbuilt(&mut game, "a variable");
+    run(
+        &mut game,
+        "entity.set",
+        json!({"id": 1, "position": [3.0, 0.0, 0.0]}),
+    );
+    unbuilt(&mut game, "the player moved by a command");
+    // A zone moves, changes, comes, goes; the environment outside them changes.
+    run(
+        &mut game,
+        "entity.set",
+        json!({"id": 3, "position": [40.0, 0.0, -300.0]}),
+    );
+    settle(&mut game, "a zone moved");
+    assert_eq!(game.zones().environment_at([40.0, 1.0, -300.0]), "street");
+    assert_eq!(game.zones().environment_at([0.0, 1.0, -300.0]), "open");
+    run(
+        &mut game,
+        "entity.set_component",
+        json!({"id": 3, "component": {"type": "audio_zone", "size": [20.0, 20.0],
+            "height_m": 8.0, "environment": "yard"}}),
+    );
+    settle(&mut game, "a zone changed");
+    assert_eq!(game.zones().environment_at([48.0, 1.0, -300.0]), "yard");
+    run(
+        &mut game,
+        "entity.add",
+        json!({"name": "Hall", "position": [100.0, 0.0, 0.0], "components": [
+            {"type": "audio_zone", "size": [6.0, 6.0], "height_m": 8.0, "environment": "hall"}]}),
+    );
+    settle(&mut game, "a zone added");
+    assert_eq!(game.zones().len(), 2);
+    run(
+        &mut game,
+        "entity.set_component",
+        json!({"id": 2, "component": {"type": "audio_zone", "size": [4.0, 4.0],
+            "height_m": 3.0, "environment": "nest"}}),
+    );
+    settle(&mut game, "an entity became a zone");
+    assert_eq!(game.zones().len(), 3);
+    run(
+        &mut game,
+        "entity.remove_component",
+        json!({"id": 2, "type": "audio_zone"}),
+    );
+    settle(&mut game, "an entity stopped being a zone");
+    run(&mut game, "entity.remove", json!({"id": 3}));
+    settle(&mut game, "a zone removed");
+    assert_eq!(game.zones().len(), 1);
+}
+
 #[test]
 fn the_player_hears_its_own_shot_with_the_first_person_layer() {
     let (mut game, _gun) = layered_street([0.0, 0.0, -300.0]);
@@ -8478,17 +8570,14 @@ fn the_window_finds_the_ground_under_a_foot() {
         z: f64,
     ) -> Option<GroundUnderFoot> {
         let layers = LayerTable::of(world);
-        ground_under(
-            world,
-            heights,
-            None,
-            &layers,
-            world.entity(stander).unwrap(),
-            &[[x as f32, y as f32, z as f32]],
-        )
-        .feet
-        .into_iter()
-        .next()?
+        let ankles = [[x as f32, y as f32, z as f32]];
+        let e = world.entity(stander).unwrap();
+        let by_walk = ground_under(world, heights, None, &layers, e, &ankles);
+        // Through the index, as the window asks (`Game::feet_ground`): the same ground.
+        let index = gamecraft_sim::SpatialIndex::build(world);
+        let by_index = ground_under(world, heights, Some(&index), &layers, e, &ankles);
+        assert_eq!(by_index, by_walk, "the foot at {x}, {y}, {z}");
+        by_walk.feet.into_iter().next()?
     }
 
     let slope = 20.0_f64.to_radians();

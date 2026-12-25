@@ -1591,6 +1591,12 @@ pub struct Sim {
     /// slot in the hands acts ([`weapons`] docs), listed when the world is taken over as
     /// [`Sim::bodies`] names the characters.
     slotted: Derived<Vec<EntityId>>,
+    /// The entities of the running world a launcher can act for and that wear a model, in id
+    /// order: a launcher, a carrier of `weapons` or a character (who may hold a weapon item or
+    /// sit at a mount), each with a `model`. The only ones whose magazine can show a top round
+    /// ([`Sim::out_nodes`]), listed when the world is taken over as [`Sim::bodies`] names the
+    /// characters, so that a picture asks them and not every entity.
+    armed: Derived<Vec<EntityId>>,
     /// The characters of the running world whose `character` has a `swim` block, on or off,
     /// in id order: the ones [`Sim::state_hash`] writes the swimming of, so it never walks the
     /// world ([`water`], *Swimming*). Listed when the world is taken over, as [`Sim::bodies`]
@@ -2245,6 +2251,7 @@ impl Sim {
             dropped: Vec::new(),
             kit_events: Vec::new(),
             slotted: Derived::default(),
+            armed: Derived::default(),
             swimmers: Derived::default(),
             brains: BTreeMap::new(),
             graphs: behaviour::Graphs::default(),
@@ -2665,6 +2672,29 @@ impl Sim {
     /// round ([`Self::top_round`]; with the top round itself while the magazine is empty). A
     /// world without loose parts or top rounds has none.
     pub fn out_nodes(&self) -> BTreeMap<EntityId, Vec<String>> {
+        self.out_nodes_among(self.armed.iter().filter_map(|id| self.world.entity(*id)))
+    }
+
+    /// [`Sim::out_nodes`] asked of every entity of the world by a walk over it, as it was
+    /// asked before the simulation kept [`Sim::armed`]: the answer the kept list must give,
+    /// for the tests that hold the two equal after every way the world changes.
+    pub fn out_nodes_by_a_walk(&self) -> BTreeMap<EntityId, Vec<String>> {
+        self.out_nodes_among(self.world.entities())
+    }
+
+    /// The entities of the running world a launcher can act for and that wear a model, in id
+    /// order: a launcher, a carrier of `weapons` or a character, each with a `model`. Kept
+    /// level with the world at every take-over; the same entities in the same order as a
+    /// walk over the world for those components gives (AGENTS.md rule 18).
+    pub fn armed(&self) -> &[EntityId] {
+        &self.armed
+    }
+
+    /// [`Sim::out_nodes`] with the top rounds asked of `entities`.
+    fn out_nodes_among<'a>(
+        &'a self,
+        entities: impl Iterator<Item = &'a Entity>,
+    ) -> BTreeMap<EntityId, Vec<String>> {
         let mut out: BTreeMap<EntityId, Vec<String>> = BTreeMap::new();
         for part in self.loose.parts() {
             let ejects = self
@@ -2712,7 +2742,9 @@ impl Sim {
         // The magazine's visible top round shows the next round (*The round in the shot*):
         // of a model's `round_top.<ammo id>` variants the one of the next round stays and the
         // others go out; an empty magazine takes every variant and the top round itself out.
-        for entity in self.world.entities() {
+        // Asked of the entities a launcher can act for and that wear a model (`Sim::armed`
+        // lists them): no other has a magazine, or a model to show its top round on.
+        for entity in entities {
             let Some(magazine) = self.magazine_of(entity.id) else {
                 continue;
             };
@@ -8194,6 +8226,7 @@ impl Sim {
                 self.characters = Derived::default();
                 self.things = Derived::default();
                 self.slotted = Derived::default();
+                self.armed = Derived::default();
                 self.swimmers = Derived::default();
                 self.rigids = Derived::default();
                 self.joints = Derived::default();
@@ -8221,6 +8254,7 @@ impl Sim {
                         &mut self.characters,
                         &mut self.things,
                         &mut self.slotted,
+                        &mut self.armed,
                         &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
@@ -8273,6 +8307,7 @@ impl Sim {
                         &mut self.characters,
                         &mut self.things,
                         &mut self.slotted,
+                        &mut self.armed,
                         &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
@@ -8311,6 +8346,7 @@ impl Sim {
                             &mut self.characters,
                             &mut self.things,
                             &mut self.slotted,
+                            &mut self.armed,
                             &mut self.swimmers,
                             &mut self.rigids,
                             &mut self.healths,
@@ -11645,6 +11681,7 @@ fn gather(
     characters: &mut Derived<Vec<EntityId>>,
     things: &mut Derived<Vec<EntityId>>,
     slotted: &mut Derived<Vec<EntityId>>,
+    armed: &mut Derived<Vec<EntityId>>,
     swimmers: &mut Derived<Vec<EntityId>>,
     rigids: &mut Derived<Vec<EntityId>>,
     healths: &mut Derived<Vec<EntityId>>,
@@ -11673,6 +11710,13 @@ fn gather(
     }
     if perception::thing_kind(entity).is_some() {
         insert_sorted(things.own(), entity.id);
+    }
+    if entity.model().is_some()
+        && (entity.launcher().is_some()
+            || entity.weapons().is_some()
+            || entity.character().is_some())
+    {
+        insert_sorted(armed.own(), entity.id);
     }
     if entity.body().is_some() {
         insert_sorted(rigids.own(), entity.id);

@@ -985,6 +985,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    sheet, a round or a marking kind changed, not with every frame. Open: the hash itself, when
    asked (a journal that hashes every entry asks with every command); instances with children;
    the session's look for the characters told to walk.
+   **A frame in which nothing changed asks the world for nothing** (done 2026-12-25,
+   `decisions.md`): measured on the window's frame over the town and over the town with 60
+   armed soldiers. The stages of a frame are parts of it (they added up to 130 %). The
+   nodes out of the weapons' models are asked of the armed the simulation keeps, the ground
+   under the feet of its characters, the audio zones are built again when a zone changed,
+   the built-in HUD profile's text is read once, and the session's look for the characters
+   told to walk and for the standing emitters asks those it concerns. Counted: an idle
+   frame walked the entities 2.2 times and walks them never; a variable set on a running
+   world walked them twice and walks them never. Open: the world's own looks for what
+   refers to an entity that moves (1 walk) or goes (14), which want an index.
    **A tick with bodies that move does not walk the bodies** (done 2026-12-22,
    `decisions.md`): the town itself has no body that moves, and there a tick was cheap
    already; with four cars in it every tick went through the body of every house three
@@ -1001,7 +1011,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    the cars nothing changed: idle 1502 and 1496 ticks per second, twenty walking 1399 and
    1423. No hash moved. Open: the answer of `sim.step` is now the largest part of every
    tick (0.44 ms of 0.67 idle: some thirty fields per character, each tick), and four
-   cars' wheels cost 0.4 ms.
+   cars' wheels cost 0.4 ms. Since 2026-12-25 also the
+   question before the frame (the foretelling looks at the entities that changed: 3
+   walks a frame, now none) and a menu over its scene (the rays under the feet go through
+   the index of the document's queries: 108 360 entities looked at in 30 frames, now 30).
 
    **A picture of a document shows a door where it stands** (done 2026-12-22,
    `decisions.md`): since the paragraph above the queries met a door that stands open where
