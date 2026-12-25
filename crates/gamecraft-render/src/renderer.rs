@@ -74,6 +74,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use visioncraft_render as vc;
 use web_time::Instant;
 
+mod far_ahead;
 pub(crate) mod far_cache;
 mod ground;
 mod move_models;
@@ -311,6 +312,8 @@ struct TrackDrawn {
 #[derive(Default)]
 struct Built {
     items: Vec<vc::ItemId>,
+    /// How long its plants took, milliseconds, for a measurement ([`BuildTimings`]).
+    plants_ms: f64,
     meshes: Vec<vc::MeshId>,
     materials: Vec<vc::MaterialId>,
     textures: Vec<vc::TextureId>,
@@ -671,6 +674,11 @@ struct HlodBuilt {
     /// until then its item has no part, and its cells' merged meshes draw on. `None` for a
     /// cell, for a block that is made, and for one that cannot be (a problem says why).
     pending: Option<Pending>,
+    /// The parts of the item to be made of the meshes, until the build that stands it up
+    /// ([`Scene::far_levels`]).
+    parts: Vec<(vc::MeshId, vc::MaterialId, f32)>,
+    /// The bytes the meshes uploaded as.
+    bytes: u64,
 }
 
 impl HlodBuilt {
@@ -692,6 +700,8 @@ impl HlodBuilt {
             level: None,
             shown: false,
             pending: None,
+            parts: Vec::new(),
+            bytes: 0,
         }
     }
 }
@@ -1142,30 +1152,6 @@ fn cell_meshes(
     merge(&sources, resident, coarsest)
 }
 
-/// A far level's merged meshes on the GPU.
-struct Uploaded {
-    /// The one item of the merged meshes, every mesh a part; `None` when none could be
-    /// uploaded.
-    item: Option<vc::ItemId>,
-    /// The meshes to free with it.
-    meshes: Vec<vc::MeshId>,
-    /// The colours of the shapes' parts: what asks for their materials at every build.
-    colours: Vec<[u32; 3]>,
-    /// The glowing variants its model parts draw with: what asks for them at every build.
-    glows: Vec<GlowKey>,
-    /// The materials of its plant parts: what asks for them at every build.
-    plants: Vec<PlantPart>,
-    /// Triangles, all materials together; the plants' among them.
-    triangles: u64,
-    /// How many plant entities the meshes hold.
-    plant_count: usize,
-    plant_triangles: u64,
-    /// The box of every merged mesh, in world coordinates.
-    bounds: (Vec3, Vec3),
-    /// The bytes the merged meshes uploaded as.
-    bytes: u64,
-}
-
 /// The materials the far levels draw with that outlive a build, and the build that asks for
 /// them: the world's colours, the glowing variants of models' materials ([`GlowKey`]), the
 /// revision of the assets a variant is keyed by, and the species' textures and the materials
@@ -1224,20 +1210,21 @@ fn glow_material(
     Some(id)
 }
 
-/// Uploads the merged meshes of the far level at `at` and makes its one item of them, a part
-/// per mesh with triangles: the shapes' by colour, then the models' by material, then the
-/// plants' by species and material. The item is made without an instance: a frame gives it
-/// one where the level takes over ([`WorldRenderer::place_far_cells`]). A mesh that cannot be
-/// uploaded is missing, with a problem line; so is a model's part whose asset is not resident
-/// any more, and a plant's whose species the library does not know.
+/// Uploads the merged meshes of the far level at `at` into `made`, which has nothing yet, with
+/// the parts of its one item, a part per mesh with triangles: the shapes' by colour, then the
+/// models' by material, then the plants' by species and material. The caller makes the item
+/// ([`stand_up`]). A mesh that cannot be uploaded is missing, with a problem line; so is a
+/// model's part whose asset is not resident any more, and a plant's whose species the library
+/// does not know.
 fn upload_level(
     r: &mut vc::Renderer,
     kept: &mut KeptMaterials<'_>,
     problems: &mut Vec<String>,
     at: Cell,
+    mut made: HlodBuilt,
     meshes: CellMeshes,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-) -> Uploaded {
+) -> HlodBuilt {
     let KeptMaterials {
         colors,
         glows,
@@ -1253,20 +1240,8 @@ fn upload_level(
         plant_triangles,
         over: _,
     } = meshes;
-    let mut made = Uploaded {
-        item: None,
-        meshes: Vec::new(),
-        colours: Vec::new(),
-        glows: Vec::new(),
-        plants: Vec::new(),
-        triangles: 0,
-        plant_count,
-        plant_triangles,
-        bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-        bytes: 0,
-    };
-    // One level, the merged meshes: every part ends at the same distance.
-    let mut parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
+    made.plant_count = plant_count;
+    made.plant_triangles = plant_triangles;
     let meshes = colours
         .into_iter()
         .map(|(color, mesh)| (PartMaterial::Colour(color), mesh))
@@ -1349,7 +1324,8 @@ fn upload_level(
                 }
                 made.triangles += mesh.triangles();
                 made.meshes.push(id);
-                parts.push((id, material, FAR_M as f32));
+                // One level: every part ends at the same distance.
+                made.parts.push((id, material, FAR_M as f32));
             }
             Err(e) => problems.push(format!(
                 "A merged mesh of the far level of ({}, {}) could not be uploaded and is \
@@ -1358,11 +1334,31 @@ fn upload_level(
             )),
         }
     }
-    if !parts.is_empty() {
-        // Without an instance until a frame places it ([`WorldRenderer::place_far_cells`]).
-        made.item = Some(r.add_lod_item(&parts, &[]));
-    }
     made
+}
+
+/// Makes the one item of a far level's uploaded meshes, once: false when it stands already or
+/// no mesh could be uploaded. It has no instance: a frame gives it one where the level takes
+/// over ([`WorldRenderer::place_far_cells`]).
+fn stand_up(
+    r: &mut vc::Renderer,
+    cascades: Option<&shadows::Cascades>,
+    level: &mut HlodBuilt,
+) -> bool {
+    if level.parts.is_empty() {
+        return false;
+    }
+    let item = r.add_lod_item(&std::mem::take(&mut level.parts), &[]);
+    // Out of the cascades that end before the level takes over: before the item's first frame
+    // (VisionCraft keeps a cascade it has already drawn). Before any frame was drawn there are
+    // no splits yet; the next frame tells every far item. For a block the item is made in a
+    // frame, and the far items are told again only when the splits move
+    // ([`WorldRenderer::aim`]).
+    if let Some(cascades) = cascades {
+        r.set_item_shadow_cascades(item, cascades.first_for(level.near_m));
+    }
+    level.item = Some(item);
+    true
 }
 
 /// The material of a plain linear colour: the world's, made the first time a build asks for
@@ -3731,6 +3727,10 @@ pub struct WorldRenderer {
     pose_timings: PoseTimings,
     /// A whole build being prepared in slices ([`prepare`]): the plants still to make.
     preparation: Option<prepare::Preparation>,
+    /// The far levels made ahead of the next build, without their items, and what the uploads
+    /// of their models had to say (`renderer/far_ahead.rs`).
+    levels_ahead: BTreeMap<Cell, HlodBuilt>,
+    problems_ahead: Vec<String>,
     /// The materials of plain colours (a shape's, near or far; a character's body; the
     /// stand-in of a model that cannot be drawn), by the colour's bits: one per colour for
     /// the whole world, made the first time a build asks for it and kept while anything shows
@@ -4586,6 +4586,8 @@ impl WorldRenderer {
             build_timings: BuildTimings::default(),
             pose_timings: PoseTimings::default(),
             preparation: None,
+            levels_ahead: BTreeMap::new(),
+            problems_ahead: Vec::new(),
             asset_files: BTreeMap::new(),
             file_needs: pipelines::FileNeeds::default(),
             fonts: None,
@@ -11300,18 +11302,7 @@ impl WorldRenderer {
         // model in the world.
         let mut lap = Lap::start();
         self.build_timings = BuildTimings::default();
-        let separable = separable_of(world, &self.held_separable);
-        let stale: Vec<String> = self
-            .models
-            .iter()
-            .filter(|(asset, m)| {
-                let Ok(m) = m else { return false };
-                separable
-                    .get(*asset)
-                    .is_some_and(|nodes| nodes.iter().any(|n| !m.separable.contains(n)))
-            })
-            .map(|(asset, _)| asset.clone())
-            .collect();
+        let stale = self.models_to_read_again(world);
         for asset in stale {
             if let Some(Ok(m)) = self.models.remove(&asset) {
                 m.free(&mut self.renderer, &mut self.model_textures);
@@ -11319,7 +11310,8 @@ impl WorldRenderer {
         }
         // The models are uploaded before the far levels are planned: a cell's plan needs each
         // model's levels and coarsest geometry.
-        let hidden_problems = upload_missing(
+        let mut hidden_problems = std::mem::take(&mut self.problems_ahead);
+        hidden_problems.extend(upload_missing(
             &mut self.renderer,
             world,
             &self.held_separable,
@@ -11330,7 +11322,7 @@ impl WorldRenderer {
             &mut self.reserved_meshes,
             &mut 0,
             &mut self.models_ahead,
-        );
+        ));
         self.build_timings.models_ms = lap.take();
         // The number of this build: what says which colours are still shown at its end.
         let build = self.rebuilds.saturating_add(1);
@@ -11450,6 +11442,7 @@ impl WorldRenderer {
         );
         self.build_timings.prepare_ms = lap.take();
         let mut cells = std::mem::take(&mut self.built.hlod);
+        self.take_levels_ahead(&mut cells);
         let mut blocks = std::mem::take(&mut self.built.horizon);
         let mut scene = Scene {
             r: &mut self.renderer,
@@ -11735,7 +11728,6 @@ impl WorldRenderer {
         let Some(block) = built.horizon.get_mut(&cell) else {
             return;
         };
-        let near_m = block.near_m;
         let Some(pending) = block.pending.take() else {
             return;
         };
@@ -11764,18 +11756,7 @@ impl WorldRenderer {
             block.level = None;
             return;
         }
-        let Uploaded {
-            item,
-            meshes,
-            colours,
-            glows,
-            plants,
-            triangles,
-            plant_count,
-            plant_triangles,
-            bounds,
-            ..
-        } = upload_level(
+        let mut level = upload_level(
             renderer,
             &mut KeptMaterials {
                 colors: colour_materials,
@@ -11786,31 +11767,18 @@ impl WorldRenderer {
             },
             problems,
             cell,
+            HlodBuilt::empty(block.key, block.near_m, block.cells),
             meshes,
             models,
         );
-        // Out of the cascades that end before the block takes over, as a cell's level is told
-        // where it is made ([`Scene::far_levels`]): the far items are told again only when the
-        // splits move ([`WorldRenderer::aim`]), and this item is made in a frame in between.
-        if let Some(item) = item
-            && let Some(cascades) = cascades
-        {
-            renderer.set_item_shadow_cascades(item, cascades.first_for(near_m));
-        }
+        stand_up(renderer, cascades.as_ref(), &mut level);
         if let Some(old) = old {
             renderer.remove_item(old);
         }
         // Its level stays: the block takes over in this frame. Its item has no instance yet
         // and the block was never shown, so `shown` stays `false` until a frame places it.
-        block.item = item;
-        block.meshes = meshes;
-        block.colours = colours;
-        block.glows = glows;
-        block.plants = plants;
-        block.triangles = triangles;
-        block.plant_count = plant_count;
-        block.plant_triangles = plant_triangles;
-        block.bounds = bounds;
+        level.level = block.level;
+        *block = level;
     }
 }
 
@@ -15158,26 +15126,20 @@ impl Scene<'_> {
         for (cell, (cell_plan, members)) in planned {
             let key = cell_plan.key();
             // One kept as it was asks for its colours and its glowing variants again, so
-            // their materials stay.
-            let asked = kept
-                .get(cell)
-                .filter(|built| built.key == key)
-                .map(|built| {
-                    (
-                        built.colours.clone(),
-                        built.glows.clone(),
-                        built.plants.clone(),
-                    )
-                });
-            if let Some((colours, glows, plants)) = asked {
-                for color in colours {
+            // their materials stay. One made ahead has yet to stand up.
+            if let Some(level) = kept.get_mut(cell).filter(|level| level.key == key) {
+                for color in &level.colours {
                     self.color(color.map(f32::from_bits));
                 }
-                for glow in &glows {
+                for glow in &level.glows {
                     self.glow(resident, glow);
                 }
-                for part in &plants {
+                for part in &level.plants {
                     self.plant(part);
+                }
+                if stand_up(self.r, self.cascades.as_ref(), level) {
+                    *built += 1;
+                    *bytes = bytes.saturating_add(level.bytes);
                 }
                 continue;
             }
@@ -15207,18 +15169,7 @@ impl Scene<'_> {
                 ));
                 continue;
             }
-            let Uploaded {
-                item,
-                meshes,
-                colours,
-                glows,
-                plants,
-                triangles,
-                plant_count,
-                plant_triangles,
-                bounds,
-                bytes: uploaded_bytes,
-            } = upload_level(
+            let mut level = upload_level(
                 self.r,
                 &mut KeptMaterials {
                     colors: self.colors,
@@ -15229,42 +15180,15 @@ impl Scene<'_> {
                 },
                 self.problems,
                 *cell,
+                HlodBuilt::empty(key, cell_plan.near_m, cell_plan.cells),
                 meshes,
                 resident,
             );
-            // Out of the cascades that end before the level takes over: before the item's
-            // first frame (VisionCraft keeps a cascade it has already drawn). Before any
-            // frame was drawn there are no splits yet; the next frame tells every far item.
-            if let Some(item) = item
-                && let Some(cascades) = self.cascades
-            {
-                self.r
-                    .set_item_shadow_cascades(item, cascades.first_for(cell_plan.near_m));
-            }
-            if item.is_some() {
+            if stand_up(self.r, self.cascades.as_ref(), &mut level) {
                 *built += 1;
             }
-            *bytes = bytes.saturating_add(uploaded_bytes);
-            kept.insert(
-                *cell,
-                HlodBuilt {
-                    key,
-                    item,
-                    meshes,
-                    colours,
-                    glows,
-                    plants,
-                    triangles,
-                    plant_count,
-                    plant_triangles,
-                    bounds,
-                    near_m: cell_plan.near_m,
-                    cells: cell_plan.cells,
-                    level: None,
-                    shown: false,
-                    pending: None,
-                },
-            );
+            *bytes = bytes.saturating_add(level.bytes);
+            kept.insert(*cell, level);
         }
     }
 

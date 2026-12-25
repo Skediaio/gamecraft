@@ -22,6 +22,7 @@
 //! of the resident cells that are made.
 
 use super::WorldRenderer;
+use super::far_ahead::FarAhead;
 use super::plant_files::{self, PlantTextureStats, Want};
 use crate::plants::{self, SpeciesTextures};
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,16 +48,19 @@ pub enum PrepareStage {
     Plan,
     /// The plants whose own meshes are to be made, their farthest level with them.
     Plants,
+    /// The far levels of the cells are merged and uploaded.
+    FarLevels,
     /// Everything is made: the next sync builds the scene.
     Ready,
 }
 
-/// How far a preparation is: its stage, and how much of it is done out of how much.
+/// How far a preparation is: its stage, and how much of it is done out of how much. The count
+/// of the far levels is known once they are planned; until then it is nought of nought.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preparing {
     /// The stage.
     pub stage: PrepareStage,
-    /// How many plants of the stage are made.
+    /// How many plants or far levels of the stage are made.
     pub done: u64,
     /// Out of how many.
     pub total: u64,
@@ -89,7 +93,6 @@ enum Task {
 }
 
 /// The plants a preparation still has to make, and those that are being made.
-#[derive(Debug)]
 pub(crate) struct Preparation {
     /// What was not looked at yet, that of the plan's stage first.
     todo: std::vec::IntoIter<Task>,
@@ -97,6 +100,8 @@ pub(crate) struct Preparation {
     plants_total: u64,
     plan_done: u64,
     plants_done: u64,
+    /// The far levels, after the plants; `None` when they are made.
+    far: Option<FarAhead>,
     /// The threads that generate; `None` where there are none.
     #[cfg(not(target_arch = "wasm32"))]
     generators: Option<Generators>,
@@ -114,6 +119,9 @@ impl Preparation {
             (PrepareStage::Plan, self.plan_done, self.plan_total)
         } else if self.plants_done < self.plants_total {
             (PrepareStage::Plants, self.plants_done, self.plants_total)
+        } else if let Some(far) = &self.far {
+            let (done, total) = far.progress();
+            (PrepareStage::FarLevels, done, total)
         } else {
             (PrepareStage::Ready, 0, 0)
         };
@@ -131,8 +139,14 @@ impl Preparation {
         match stage {
             PrepareStage::Plan => self.plan_done += 1,
             PrepareStage::Plants => self.plants_done += 1,
-            PrepareStage::Ready => {}
+            PrepareStage::FarLevels | PrepareStage::Ready => {}
         }
+    }
+
+    /// No plant will come any more: what a thread could not make is left to the build.
+    fn leave_the_rest(&mut self) {
+        self.plan_done = self.plan_total;
+        self.plants_done = self.plants_total;
     }
 }
 
@@ -173,6 +187,7 @@ impl WorldRenderer {
             plants_total,
             plan_done: 0,
             plants_done: 0,
+            far: Some(FarAhead::Unplanned(world.clone())),
         };
         let report = preparation.report();
         self.preparation = Some(preparation);
@@ -182,15 +197,26 @@ impl WorldRenderer {
     /// Goes on with the preparation while `keep_going` says so, one step at least: each reads
     /// the kept files of one recipe and hands what they lack to the threads, or takes what a
     /// thread made (waited for no longer than [`PATIENCE`]). Without threads a step generates
-    /// one recipe itself. Ready when nothing was begun or everything is made.
+    /// one recipe itself. When the plants are there a step merges and uploads one far level
+    /// (`renderer/far_ahead.rs`). Ready when nothing was begun or everything is made.
     pub fn prepare_some(&mut self, keep_going: &mut dyn FnMut() -> bool) -> Preparing {
         let Some(mut preparation) = self.preparation.take() else {
             return Preparing::ready();
         };
         loop {
-            // What a thread could not make is left to the build, which generates it.
-            if !self.prepare_step(&mut preparation) {
-                return Preparing::ready();
+            match preparation.report().stage {
+                PrepareStage::Plan | PrepareStage::Plants => {
+                    if !self.prepare_step(&mut preparation) {
+                        preparation.leave_the_rest();
+                    }
+                }
+                PrepareStage::FarLevels => {
+                    preparation.far = preparation
+                        .far
+                        .take()
+                        .and_then(|far| self.far_ahead_step(far));
+                }
+                PrepareStage::Ready => return Preparing::ready(),
             }
             let report = preparation.report();
             if report.stage == PrepareStage::Ready {

@@ -8,6 +8,19 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: What a scene's build uploads is uploaded before it
+
+The frame that builds a scene drew the plants' textures, merged and uploaded the far levels, and
+then built: over a second on a page with the loading screen standing still.
+
+- **The textures and the far levels are made in the loading screen's slices**, a species or a
+  cell at a time, for as long as a slice lasts (`renderer/prepare.rs`, `renderer/far_ahead.rs`).
+- **The build makes its own plan and takes only what is of its content** (the key it keeps far
+  levels by from one build to the next). What does not match is freed and made as before, so what
+  is made ahead changes when the work is done and never what is drawn.
+- **Items are made by the build**, in its own order: ahead only the meshes are on the GPU.
+- **A build in parts says where its time went**, as a whole build does (`BuildTimings`).
+
 ### 2026-12-25: The first start of a game compiles its shaders under the loading screen
 
 A graphics driver compiles a scene's shaders once and keeps them on disk. The very first start of

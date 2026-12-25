@@ -189,7 +189,11 @@ fn a_preparation_keeps_its_plants_and_the_next_reads_them() {
         // Everything is held now: nothing to prepare.
         assert_eq!(r.begin_preparation(&world).stage, PrepareStage::Ready);
     }
-    assert_eq!(files.borrow().len(), levels + SPECIES);
+    // The far level of the grove's one cell is made ahead too, and kept in a file of its own.
+    let files = files.borrow();
+    let plants = files.keys().filter(|name| name.ends_with(".plant"));
+    assert_eq!(plants.count(), levels + SPECIES);
+    assert_eq!(files.len(), levels + SPECIES + 1);
 }
 
 /// Whether the machine generates without threads.
@@ -230,6 +234,9 @@ fn a_build_prepared_in_slices_draws_what_a_whole_build_draws() {
         "{threads} thread made the plants"
     );
 
+    // The far levels are on the GPU, and none of them is in the scene yet.
+    assert!(sliced.far_levels_ahead() > 0);
+
     // The build after it generates nothing: it is short.
     let generated = (sliced.plants_generated(), sliced.far_plants_generated());
     assert_eq!(sliced.sync(&world, None), problems);
@@ -238,6 +245,9 @@ fn a_build_prepared_in_slices_draws_what_a_whole_build_draws() {
         generated,
         "the build after the preparation generated plants"
     );
+
+    // Every level made ahead is the build's.
+    assert_eq!(sliced.far_levels_ahead(), 0);
 
     // The same counts and the same picture.
     assert_eq!(sliced.plants_generated(), whole.plants_generated());
@@ -302,8 +312,15 @@ fn a_streamed_preparation_makes_the_plants_of_the_cells_round_the_view() {
         (0, (PLANTS + SPECIES) as u64)
     );
     prepared(&mut sliced, begun);
+    assert!(sliced.far_levels_ahead() > 0);
     let generated = (sliced.plants_generated(), sliced.far_plants_generated());
     assert_eq!(sliced.sync(&world, None), problems);
+    assert_eq!(sliced.far_levels_ahead(), 0);
+    // A build in parts says where its time went, as a whole build does.
+    let took = sliced.last_build_timings();
+    for part in [took.plants_ms, took.far_ms, took.ground_ms, took.plan_ms] {
+        assert!(part > 0.0, "{took:?}");
+    }
     assert_eq!(
         (sliced.plants_generated(), sliced.far_plants_generated()),
         generated,

@@ -203,6 +203,7 @@ impl Loader {
         match p.stage {
             PrepareStage::Plan => self.report(Stage::Plan, p.done, p.total),
             PrepareStage::Plants => self.report(Stage::Plants, p.done, p.total),
+            PrepareStage::FarLevels => self.report(Stage::Scene, p.done, p.total),
             PrepareStage::Ready => {
                 self.report(Stage::Scene, 0, 0);
                 self.ready = true;
