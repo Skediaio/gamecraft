@@ -216,3 +216,74 @@ fn a_peer_that_joins_while_men_wait_their_turn_for_cover_stands_on_the_same_turn
         );
     }
 }
+
+/// Sixty men, twenty-seven of them and two walls placed by the triggers of the start: the start
+/// one command at a time and the start in one go give one fight, tick by tick, while men wait
+/// their turn for cover. What a man remembers of what blocked his last look is no state, and
+/// nothing of a half begun start stays in it.
+#[test]
+fn a_start_in_slices_gives_sixty_men_the_fight_of_a_start_in_one_go() {
+    let (mut world, mut reds, _) = fight();
+    // The twenty-seven, in the document first: their components are what the triggers give.
+    let mut placed = Vec::new();
+    for i in 0..27 {
+        let at = [-52.0 + 4.0 * f64::from(i), 14.0 + 3.0 * f64::from(i % 2)];
+        let id = soldier(&mut world, format!("late {i}"), at, 0.0, "red");
+        let e = world.entity(id).unwrap();
+        placed.push(json!({"command": "entity.add", "params": {"name": e.name,
+            "position": e.position, "components": e.components}}));
+        world.remove_entity(id).unwrap();
+    }
+    for x in [-20.0, 20.0] {
+        placed.push(
+            json!({"command": "entity.add", "params": {"name": format!("wall {x}"),
+            "position": [x, 0.0, 10.0], "components": [
+                {"type": "shape", "kind": "box", "size": [8.0, 1.2, 0.4]}]}}),
+        );
+    }
+    let session = || {
+        let mut s = Session::new(world.clone());
+        for (i, some) in placed.chunks(10).enumerate() {
+            s.run(
+                "trigger.add",
+                &json!({"id": format!("wave {i}"), "when": {"event": "start"}, "do": some}),
+            )
+            .unwrap();
+        }
+        s
+    };
+    let mut whole = session();
+    whole.run("sim.start", &Value::Null).unwrap();
+    let mut sliced = session();
+    sliced.start_begin().unwrap();
+    let mut slices = 0;
+    while sliced.start_some(&mut || false).is_none() {
+        slices += 1;
+        // What a window does between two slices: it asks of the world shown.
+        assert!(sliced.current_world().entity_count() > 0);
+    }
+    assert!(slices >= placed.len(), "{slices} slices");
+    let men = |s: &Session| {
+        let world = s.current_world();
+        world.entities().filter(|e| e.behaviour().is_some()).count()
+    };
+    assert_eq!((men(&whole), men(&sliced)), (60, 60));
+    reds.extend(
+        whole
+            .current_world()
+            .entities()
+            .filter(|e| e.name.starts_with("late "))
+            .map(|e| e.id),
+    );
+    let mut waited = 0;
+    for tick in 0..240 {
+        let hash = |s: &Session| s.live().unwrap().state_hash();
+        assert_eq!(hash(&sliced), hash(&whole), "tick {tick}");
+        assert_eq!(waiting(&sliced, &reds), waiting(&whole, &reds));
+        waited += waiting(&whole, &reds).len();
+        for s in [&mut whole, &mut sliced] {
+            s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+    }
+    assert!(waited > 0, "nobody waited his turn: the budget was not met");
+}

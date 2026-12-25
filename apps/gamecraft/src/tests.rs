@@ -5783,6 +5783,50 @@ fn the_kept_zones_are_the_worlds_after_every_change_and_cost_no_walk_without_one
     assert_eq!(game.zones().len(), 1);
 }
 
+/// A game begun again hears and shows nothing of the game before: the zones it kept, and the
+/// list of the entities with a standing effect, are those of the world the start gives.
+#[test]
+fn a_game_begun_again_keeps_no_zone_and_no_effect_of_the_one_before() {
+    let (mut game, _gun) = layered_street([0.0, 0.0, -300.0]);
+    let frames = |game: &mut Game| {
+        for _ in 0..31 {
+            game.frame(DT);
+            game.zones();
+        }
+    };
+    let standing = |game: &Game| game.session().effects().runs().len();
+    // Begun again once at first, so that the two games compared begin alike.
+    game.restart();
+    frames(&mut game);
+    let (hash, zones) = (state_hash(&game), game.zones().clone());
+    assert_eq!((zones.len(), standing(&game)), (1, 0));
+    for (command, params) in [
+        ("entity.remove", json!({"id": 3})),
+        (
+            "entity.add",
+            json!({"name": "Hall", "position": [100.0, 0.0, 0.0], "components": [
+                {"type": "audio_zone", "size": [6.0, 6.0], "height_m": 8.0,
+                 "environment": "hall"},
+                {"type": "effect", "preset": "smoke"}]}),
+        ),
+    ] {
+        game.session_mut().run(command, &params).unwrap();
+    }
+    frames(&mut game);
+    assert_eq!((game.zones().len(), standing(&game)), (1, 1));
+    assert_eq!(game.zones().environment_at([100.0, 1.0, 0.0]), "hall");
+    game.restart();
+    frames(&mut game);
+    assert_eq!(*game.zones(), zones, "the zones of the world as it starts");
+    assert_eq!(standing(&game), 0, "no smoke of the game before");
+    assert_eq!(state_hash(&game), hash, "the same game");
+}
+
+/// The hash of what plays.
+fn state_hash(game: &Game) -> String {
+    game.session().live().unwrap().state_hash().to_string()
+}
+
 #[test]
 fn the_player_hears_its_own_shot_with_the_first_person_layer() {
     let (mut game, _gun) = layered_street([0.0, 0.0, -300.0]);
