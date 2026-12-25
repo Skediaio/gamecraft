@@ -1850,13 +1850,8 @@ impl Game {
     /// What the scenario tells a joined window: the messages the server sent its seat over
     /// the state of the window's own (predicted) world, and its objectives.
     pub(super) fn read_net_notices(&mut self) {
-        let mut state = match self.session_mut().run("sim.state", &json!({"hash": false})) {
-            Ok(state) => state,
-            Err(e) => {
-                self.error(e.to_string());
-                Value::Null
-            }
-        };
+        // Only the messages are read of it ([`Game::read_notices`]).
+        let mut state = json!({});
         let own = self.own;
         let mut messages = match &*self.net.state.borrow() {
             State::Joined(joined) => joined.client.messages_json(own),

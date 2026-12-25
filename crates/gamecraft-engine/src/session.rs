@@ -2231,6 +2231,24 @@ impl Session {
         self.play_mut().take_shots()
     }
 
+    /// The messages showing now, as `sim.state` answers them in its `messages` (the same
+    /// JSON, made by the same code): all of them, or with `only` those for that character.
+    /// An empty list while nothing plays. For a host that tells its player what the scenario
+    /// shows at every frame: it reads this, and not the whole of `sim.state`, which says
+    /// every character, vehicle and body besides. It changes no state and no hash.
+    pub fn messages_showing(&self, only: Option<gamecraft_world::EntityId>) -> Value {
+        if self.live.is_none() {
+            return Value::Array(Vec::new());
+        }
+        crate::scenario_cmds::messages_json(self, only)
+    }
+
+    /// How many commands this session ran so far, the outermost and the nested: a count for
+    /// tests and measurements of what a host asks of it (AGENTS.md rule 18).
+    pub fn commands_run(&self) -> u64 {
+        self.runs
+    }
+
     /// The messages shown since the host last asked: those numbered above `after`, oldest
     /// first ([`crate::ShownMessage::seq`]; 0 for all still showing). A host that shows the
     /// players what the session shows elsewhere (a network server) calls it after each step
