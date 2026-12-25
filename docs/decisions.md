@@ -8,6 +8,20 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: The key to get in reaches a seat, not the middle of the vehicle
+
+`interact` measured reach and facing to the vehicle's middle and `vehicle.enter` to the seat, so
+at the cab of a truck 8 m long the key did nothing, and by a car the prompt could show where the
+press was refused. Both now measure to the nearest free seat with a door.
+
+- **Facing the middle still counts**, beside facing the seat: whoever got into a small car by
+  looking at it still does. Reach alone decides whether a seat can be taken.
+- **A full vehicle is nothing to interact with**: no prompt, where the press only gave a problem.
+- **A rule of the simulation changed**: a press that did nothing may now get in, so a recording
+  with such a press ends on another hash. A world without one hashes as before.
+- **An `interactable` of its own on a vehicle keeps its own reach**, from the middle, as its
+  author set it.
+
 ### 2026-12-25: A hit on a body raises a small dark puff of the engine's, and the window's ball is gone
 
 The emissive ball was a stand-in kept for "what raises no burst": bodies, zones and contacts.
