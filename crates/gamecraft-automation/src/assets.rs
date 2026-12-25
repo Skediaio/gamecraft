@@ -982,8 +982,14 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              models that refer to it, the roads that name it (`used_by_roads`) and the terrain \
              layers and the menus' files that do (`used_by_layers`, `used_by_menus`). And the assets the world refers to (its models, \
              its roads' and terrain layers' images and its decal and sheet images) that no pack \
-             has; one that only a terrain layer names has no entities.",
-            vec![],
+             has; one that only a terrain layer names has no entities. \
+             A large project's whole answer can be over the reply limit: `pack`, `kind`, `path` \
+             and `unused` list a part of it, `limit` and `after` a page (assets and textures \
+             together in the order of their paths; `total` counts what the filters take and \
+             `next` is the `after` of the next page, null on the last), and `short` leaves out \
+             of each asset its colliders, animations, nodes and levels. `missing` is on the \
+             first page, and only without `pack`, `kind` and `unused`.",
+            crate::asset_page::params(),
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, font: {glyphs, characters, units_per_em, outlines: \"truetype\" | \
              \"postscript\", tables} | null, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
@@ -1008,8 +1014,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              used_by, used_by_layers: [names], used_by_menus: [files]}], textures: [{path, \
              pack, bytes, license, author, source_url, title, changes, used_by: [models], \
              used_by_roads: [entities], used_by_layers: [names], used_by_menus: [files]}], \
-             missing: [{asset, entities}]}",
-            json!({}),
+             missing: [{asset, entities}], total, next: path | null}",
+            json!({"kind": "model", "short": true, "limit": 100}),
         ),
         host_spec(
             "asset.credits",
@@ -1465,8 +1471,10 @@ impl Host {
         }
     }
 
-    pub(crate) fn asset_list(&mut self) -> Result<Value, String> {
+    pub(crate) fn asset_list(&mut self, p: &Fields) -> Result<Value, String> {
+        let asked = crate::asset_page::Asked::of(p)?;
         let catalog = self.catalog()?;
+        asked.check_pack(catalog.values().map(|a| a.pack.as_str()))?;
         let uses = used(self.session.current_world());
         // Which models refer to which texture of the store (their files, as the gate lists
         // them), which roads name one, and which terrain layers name an image.
@@ -1500,10 +1508,23 @@ impl Host {
         }
         let mut assets: Vec<Value> = Vec::new();
         let mut textures: Vec<Value> = Vec::new();
-        for (path, a) in catalog {
+        // What the filters take, and the page of it: what is on no page is not worked out.
+        let is_used = |path: &str| {
+            uses.get(path).is_some_and(|ids| !ids.is_empty())
+                || users.contains_key(path)
+                || layers.contains_key(path)
+                || menus.contains_key(path)
+        };
+        let taken: Vec<&str> = catalog
+            .iter()
+            .filter(|(path, a)| asked.takes(path, a, || is_used(path)))
+            .map(|(path, _)| path.as_str())
+            .collect();
+        let (page, next) = asked.page(&taken);
+        for (path, a) in page.iter().filter_map(|p| catalog.get_key_value(*p)) {
             let r = &a.asset.record;
             if is_texture(path) {
-                textures.push(json!({
+                textures.push(asked.texture(json!({
                     "path": path,
                     "pack": a.pack,
                     "bytes": a.asset.bytes,
@@ -1516,7 +1537,7 @@ impl Host {
                     "used_by_roads": road_users.get(path.as_str()).cloned().unwrap_or_default(),
                     "used_by_layers": by_layers(path),
                     "used_by_menus": by_menus(path),
-                }));
+                })));
                 continue;
             }
             let (triangles, bounds, mut problem) = match &a.summary {
@@ -1548,7 +1569,7 @@ impl Host {
                 Some(Ok(s)) => Value::from(s.warnings()),
                 _ => Value::Null,
             };
-            assets.push(json!({
+            assets.push(asked.entry(json!({
                 "path": path,
                 "pack": a.pack,
                 "kind": a.asset.kind(),
@@ -1608,16 +1629,22 @@ impl Host {
                 "used_by": uses.get(path).map_or(0, Vec::len),
                 "used_by_layers": by_layers(path),
                 "used_by_menus": by_menus(path),
-            }));
+            })));
         }
         let missing: Vec<Value> = uses
             .iter()
-            .filter(|(path, _)| !catalog.contains_key(*path))
+            .filter(|(path, _)| !catalog.contains_key(*path) && asked.takes_missing(path))
             .map(|(path, ids)| {
                 json!({"asset": path, "entities": ids.iter().map(|id| id.0).collect::<Vec<_>>()})
             })
             .collect();
-        Ok(json!({"assets": assets, "textures": textures, "missing": missing}))
+        Ok(json!({
+            "assets": assets,
+            "textures": textures,
+            "missing": missing,
+            "total": taken.len(),
+            "next": next,
+        }))
     }
 
     pub(crate) fn asset_credits(&mut self) -> Result<Value, String> {

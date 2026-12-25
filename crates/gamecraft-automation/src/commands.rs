@@ -99,6 +99,36 @@ pub(crate) fn host_spec(
     s
 }
 
+/// What makes the answer of the host's command `id` smaller, as a sentence for a reply over the
+/// limit: the parameters it lists in parts with. `None` for a command that has no pages.
+fn smaller(id: &str) -> Option<String> {
+    let spec = host_specs().into_iter().find(|spec| spec.name == id)?;
+    let has = |name: &str| spec.params.iter().any(|p| p.name == name);
+    if !has("limit") {
+        return None;
+    }
+    const NARROWS: [&str; 7] = ["limit", "after", "short", "pack", "kind", "path", "unused"];
+    let names: Vec<String> = NARROWS
+        .into_iter()
+        .filter(|name| has(name))
+        .map(|name| format!("`{name}`"))
+        .collect();
+    Some(format!(
+        "ask {id} for less at a time with {}",
+        names.join(", ")
+    ))
+}
+
+/// How to get a reply that went over the limit: with the parameters of `command`, when it lists
+/// in parts.
+pub(crate) fn ask_for_less(command: Option<&str>) -> String {
+    command.and_then(smaller).unwrap_or_else(|| {
+        "ask for less at a time (a filter, a smaller limit, fewer batch steps, a smaller picture, \
+         a path)"
+            .to_string()
+    })
+}
+
 /// The host's own commands, in the shape of the engine's specs.
 pub(crate) fn host_specs() -> Vec<CommandSpec> {
     let specs = vec![
@@ -2060,7 +2090,7 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             "asset.reimport" => self.asset_reimport(p),
             #[cfg(not(target_arch = "wasm32"))]
-            "asset.list" => self.asset_list(),
+            "asset.list" => self.asset_list(p),
             #[cfg(not(target_arch = "wasm32"))]
             "model.check" => self.model_check(p),
             #[cfg(not(target_arch = "wasm32"))]

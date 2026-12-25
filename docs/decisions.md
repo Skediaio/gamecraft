@@ -14727,3 +14727,17 @@ rule 16 (any pack).
 
 Why: rule 4 (a menu and `ui.state` say whose a value is), rule 5 (the scaling is before the input
 record, so a replay knows nothing of it).
+
+### 2026-12-26: A listing over the reply limit is asked in parts
+
+- **Chosen.** `asset.list` takes filters, a page by the last path seen (`after`) and a short form;
+  without them it answers whole, as before. The error over the limit names the parameters of the
+  command that was asked.
+- **By path, not by an offset.** An asset imported or removed between two pages then moves no
+  other asset onto a page that was read or off one that was not.
+- **Not chosen.** A higher limit: the next project passes it too. Nor a page by default: a caller
+  that reads the first page as the whole would be wrong without a sign of it.
+- **Left as they are.** `asset.credits` gives a few hundred bytes an asset and a game shows its text
+  whole; `project.info` gives names and counts.
+
+Why: rule 4 (everything can be asked for, and an error says how).
