@@ -240,4 +240,5 @@ as before: its capsule, or its model standing.
 - The shoulders of a leaning body (its hit volume) are not stopped by a wall beside it, and
   the head end of a lying body is not a collider for movement: only the circle under its
   feet is pushed out of solids. The eye keeps its margin (above).
-- A character that is down keeps the posture it had; it does not drop to the ground.
+- A character that is down keeps the posture it had, and lies with it on its left side at once
+  (`ballistics.md`, *A body that is down is hit where it lies*); it does not fall.

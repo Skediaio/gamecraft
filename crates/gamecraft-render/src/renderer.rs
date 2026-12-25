@@ -17687,6 +17687,39 @@ mod tests {
         assert!(up.y.abs() < 1e-5, "the model's up lies flat: {up}");
     }
 
+    #[test]
+    fn a_body_that_is_down_is_met_where_it_is_drawn() {
+        // Every stance, a lean each way, any facing: the ends of the capsule the simulation
+        // says its body is are the ends of the drawn body's, put there by its transform.
+        let character = Character::default();
+        for (upright, lean, yaw_deg) in [
+            (1.0, 0.0, 0.0),
+            (1.0, 1.0, 30.0),
+            (0.55, -0.5, 145.0),
+            (0.2, 0.0, 90.0),
+            (0.1, 0.7, 250.0),
+        ] {
+            let posture = gamecraft_sim::Posture {
+                upright,
+                lean,
+                ..Default::default()
+            };
+            let at = [4.0, 1.0, -2.0];
+            let drawn = lying(at, yaw_deg, character.radius_m, 1.0);
+            // The body as it is posed, before the item's transform: at the origin, facing north.
+            let (a, b, _) = posture.capsule([0.0; 3], 0.0, &character);
+            let (met_a, met_b, _) = posture.body_capsule(at, yaw_deg, &character, true);
+            for (posed, met) in [(a, met_a), (b, met_b)] {
+                let seen = drawn.transform_point3(DVec3::from_array(posed).as_vec3());
+                let met = DVec3::from_array(met).as_vec3();
+                assert!(
+                    (seen - met).length() < 1e-5,
+                    "upright {upright}, lean {lean}, yaw {yaw_deg}: drawn {seen}, met {met}"
+                );
+            }
+        }
+    }
+
     /// A group of three characters' entries as a sync builds it: their poses as built
     /// (`poses`), every entry in the list at its place among the ids.
     fn group(ids: &[EntityId], paths: &[&[&str]], poses: &[Mat4]) -> CharacterGroup {

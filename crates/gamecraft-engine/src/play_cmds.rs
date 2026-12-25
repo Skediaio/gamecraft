@@ -987,6 +987,11 @@ fn note_marks(
 ) {
     let mut marks = std::mem::take(&mut session.play_mut().marks);
     if let Some(sim) = session.live() {
+        let fell = |id: EntityId| {
+            events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Down { target, .. } if target == id))
+        };
         for event in events {
             let id = match &event.kind {
                 EventKind::Hit { projectile, .. }
@@ -1017,6 +1022,7 @@ fn note_marks(
                                 .find(|(who, _)| *who == id)
                                 .map(|(_, posture)| *posture)
                         },
+                        fell(target),
                         target,
                         point,
                         normal,

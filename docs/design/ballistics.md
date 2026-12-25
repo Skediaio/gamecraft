@@ -2979,6 +2979,35 @@ world in one scene in three), with a share of the bodies dropped where they stan
 round and the next, every segment's first hit is the walk's, to the bit, and the walk tests
 every character but the one left out.
 
+## As built: a body that is down is hit where it lies (2026-12-25)
+
+The picture has always drawn a character at health 0 on its left side, its feet at its position
+(`animation.md`, *Down and alive, and getting up*); a round met the capsule of its last posture,
+upright.
+
+- **One turn** (`gamecraft-sim/src/stance.rs`, `on_its_side`): the capsule the posture gives
+  (standing, crouched, prone, leaning; a character that is down keeps the posture it had), turned
+  a quarter about the way the body faces and lifted by `radius_m`. It is the transform of the
+  picture; a test of the renderer holds the two together for every stance. A body of 1.8 m lies
+  from its feet to 1.8 m to the left of where it faced, 0.6 m high.
+- **Who reads it.** The rounds (`combat::impact`, the cells of the tick), the walk through the
+  zones and plates (`Frame::of_body`: the axes turn with the body, so the right leg is the upper
+  one), the marks on a body, `query.raycast`, `query.shape_cast` and `query.overlap`, and the
+  capsule the rigid bodies meet (`physics::CharacterCapsule`).
+- **A character falls at the end of the tick** (`Field::down`): the rounds of the tick that downs
+  it meet it standing, all of them, so the order of the rounds decides nothing. A broken leg still
+  puts the body on the ground at once (above).
+- **A mark of the round that downed it** is read in the frame of the standing body (`anchored`,
+  `fell`: the tick's events hold its `down`), and lies with the body from then on.
+- **Not asked.** Whether a wall, a slope or a door leaves the body room: it lies through them, as
+  it is drawn.
+
+Tests, red before green: `crates/gamecraft-sim/tests/it/down_capsule.rs`; engine
+`marks::tests::a_mark_on_a_body_that_is_down_lies_with_it`; renderer
+`a_body_that_is_down_is_met_where_it_is_drawn`. The property of the cells
+(`the_cells_give_the_first_hit_the_walk_gives_over_a_whole_tick`) has bodies that are down in
+its scenes.
+
 ## As built: an item is got out of its slot before it is used (2026-12-09)
 
 - `gamecraft-sim/src/treat.rs`: `Treatment.out_at_tick` (`started_tick` plus the slot's

@@ -306,6 +306,33 @@ impl Default for Posture {
     }
 }
 
+/// Where a `point` of the body of a character that is down lies: the body as its posture has it,
+/// with its feet at `position` and facing `yaw_deg`, turned a quarter about the way it faces on
+/// to its left side, and lifted by the character's `radius_m` so that the side rests on the
+/// ground. The picture draws the body by the same turn (`gamecraft-render`, `lying`), so a
+/// round meets it where it is seen.
+pub(crate) fn on_its_side(
+    position: [f64; 3],
+    yaw_deg: f64,
+    radius_m: f64,
+    point: [f64; 3],
+) -> [f64; 3] {
+    let [x, y, z] = position;
+    let [dx, dy, dz] = turned_on_its_side(yaw_deg, [point[0] - x, point[1] - y, point[2] - z]);
+    [x + dx, y + radius_m + dy, z + dz]
+}
+
+/// A `way` of a body that faces `yaw_deg` once the body lies on its left side
+/// ([`on_its_side`]): what was up points to its left, its right side to the sky, and the way
+/// it faced stays.
+pub(crate) fn turned_on_its_side(yaw_deg: f64, way: [f64; 3]) -> [f64; 3] {
+    let f = yaw_forward(yaw_deg);
+    let (rx, rz) = (-f.z, f.x);
+    let [x, up, z] = way;
+    let right = x * rx + z * rz;
+    [x - (right + up) * rx, right, z - (right + up) * rz]
+}
+
 impl Posture {
     /// Whether this is the default posture (standing tall, no lean, the head straight).
     pub fn is_default(&self) -> bool {
@@ -453,6 +480,24 @@ impl Posture {
             ],
             radius,
         )
+    }
+
+    /// The capsule of the body as it is in the world: [`Posture::capsule`], and of a character
+    /// that is `down` that capsule where it lies on its side ([`on_its_side`]). What a round,
+    /// the queries and the physics meet of a character.
+    pub fn body_capsule(
+        &self,
+        position: [f64; 3],
+        yaw_deg: f64,
+        character: &Character,
+        down: bool,
+    ) -> ([f64; 3], [f64; 3], f64) {
+        let (a, b, radius) = self.capsule(position, yaw_deg, character);
+        if !down {
+            return (a, b, radius);
+        }
+        let lay = |point| on_its_side(position, yaw_deg, character.radius_m, point);
+        (lay(a), lay(b), radius)
     }
 
     /// The share of its walking speed the character keeps at this posture (1 standing tall).
