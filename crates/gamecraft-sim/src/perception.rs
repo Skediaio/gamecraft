@@ -361,7 +361,7 @@ impl Sight<'_> {
         let mut stopped = moment.stopped.borrow_mut();
         let last = stopped.0.get(&(a, b)).and_then(|at| *at.get(line)?);
         let between = ray::Between {
-            skip: [a, b],
+            skip: &|id| id == a || id == b,
             everywhere: moment.standing(self.world, self.index).everywhere,
             last,
         };
