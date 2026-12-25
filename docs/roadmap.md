@@ -3384,9 +3384,11 @@ Later examples, each for what the first five do not test (the order follows the 
        co-op in the game itself, two to four players.
        *The machines stand (2026-12-24)*: the excavator is a real one's by its maker's page, all
        four stand on their wheels from the first second, and a crane sets up one that lies over
-       (`vehicle.right`). Still to do: the excavator leaves the haul road uphill with a full
-       bucket out to the side, a bucket deep in firm ground does not come out, the levelling job
-       pays at once (`decisions.md`), and the playthrough is to be recorded again.
+       (`vehicle.right`). *The site is won with them (2026-12-25)*: the recorded play does all
+       three jobs, the dozer's pass over the pad included; a bucket ordered up comes out of
+       ground it cannot cut; the HUD warns while the excavator drives with its arm out to the
+       side. Open: no soil is seen falling from a bucket or a body, and the excavator's seat is
+       on its undercarriage, so its driver's eyes do not turn with the house.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and

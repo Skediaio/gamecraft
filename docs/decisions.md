@@ -13933,9 +13933,18 @@ it stood nose down with its rear wheels off the ground. Both, and its balance, w
 - **The boom starts and stops softly** (15 degrees a second squared). Stopped within half a
   second, a full bucket on its way down over the side asked for 200 kN·m more than the machine
   has there and threw it over on level ground.
-- **The two wheels of a side turn as one** (`axles` paired by side, locked), as the ends of a
-  track do. Paired by axle, a full bucket out to the side on 20 degrees took the weight off a
-  wheel: it spun backwards and let the other three run, brakes on, to 4.7 m/s.
+- **The rear axle turns as one, the front one is limited-slip** (2026-12-25; before, the two
+  wheels of a side turned as one, as the ends of a track do). Measured on the haul road, on
+  20 degrees with a full bucket out to the side, and parked under its house's swings. A side
+  as one, or both axles locked: it scrubs through the bend, leaves the road with its arm to
+  the side and goes over; parked it turns 0.26 to 0.38 degrees. Both axles limited-slip: a
+  light wheel spins, the brakes do not win on the slope (4.6 m/s) and it stands still in the
+  bend. The rear one locked holds the slope (1.4 m/s, and stands under its brakes), climbs the
+  road with its arm along it, never went over, and turns 0.08 degrees parked.
+- **The arm along the machine.** Uphill with its arm out to the side it still leaves the
+  road's bend (4 m off its middle) and stands on the bank. No machine travels so: the start
+  screen says it, and the HUD warns while it rolls with its house more than 30 degrees off its
+  line, before or behind.
 - **It is still four hidden wheels, not tracks.** The engine's `tracks` feel an arm's swing a
   tick late and walk, and cannot pivot in place with a `drivetrain`: a later step.
 - **The crane.** By a machine that lies over (30 degrees) a key calls the crane; six seconds
@@ -13946,13 +13955,10 @@ it stood nose down with its rear wheels off the ground. Both, and its balance, w
   twice the limiter's speed and gave the braked wheels 750 N·m that the engine did not lose:
   the lock counts a brake's whole torque on a wheel the brake already holds. Seen only with an
   engine carried far past its limiter; no machine of the pack gets there now.
-- **Open, in the pack:** it still goes over on the haul road in one case. Uphill, a full bucket
-  out to the side and full brakes every few seconds, it steers too poorly for the bend,
-  leaves the 8 m road (4.4 m off its middle) and rolls over on the bank. And parked by its
-  driver it turns 0.26 degrees under its house's swings where its test allows 0.2: paired by
-  axle it turned under 0.1.
-- **Open: the levelling job pays at once.** The three heaps on the pad are 11 cm high, under
-  the 12 cm it allows, so it is done as it is taken.
+- **The levelling job is one.** Its three heaps lay 11 cm high, under the 12 cm it allows: it
+  paid as it was taken. They lie 22 cm high, and a test takes every job untouched and is
+  paid for none. The dozer that could not get over them before this day pushes them flat in one
+  pass, so the whole site is won in the recorded play.
 - **From the pack's earlier rounds** (2026-12-21 to 23): a rule may park a vehicle, and parks
   the excavator as the player sits down in it; there is no loader (the excavator digs and
   loads); the stockpile is a soil of its own; the dumper's body lies between its axles.
