@@ -1056,3 +1056,48 @@ fn the_ways_kept_answer_as_ways_measured_anew_after_every_kind_of_change() {
     ticks(&mut s, 1);
     kept_and_anew(&mut s, ear);
 }
+
+#[test]
+fn the_solids_of_a_vehicle_s_way_are_counted_wall_by_wall_and_cost_no_line_at_rest() {
+    // `solids` is what stands between the vehicle and the ear, whether its sound is heard
+    // there or not: none, one wall, two walls. What is heard is 6 dB less per wall, as it
+    // was.
+    let mut s = car_world(Some(sound("run")));
+    run(&mut s, "sim.start", json!({}));
+    ticks(&mut s, 30);
+    let open = car(state(&mut s, json!({})));
+    assert_eq!(open["solids"], 0, "{open}");
+    let wall = |s: &mut Session, name: &str, x: f64| {
+        run(
+            s,
+            "entity.add",
+            json!({"name": name, "position": [x, 0.0, 20.0], "components": [
+                {"type": "shape", "kind": "box", "size": [0.3, 4.0, 8.0]}]}),
+        );
+    };
+    wall(&mut s, "Wall", 2.5);
+    let one = car(state(&mut s, json!({})));
+    assert_eq!(one["solids"], 1, "{one}");
+    assert!((loudest(&open) - loudest(&one) - 6.0).abs() < 0.2, "{one}");
+    wall(&mut s, "Second wall", 3.5);
+    let two = car(state(&mut s, json!({})));
+    assert_eq!(two["solids"], 2, "{two}");
+    assert!((loudest(&open) - loudest(&two) - 12.0).abs() < 0.2, "{two}");
+    // Far enough for nothing to be heard, the walls are still counted.
+    let far = car(state(&mut s, json!({"at": [900.0, 1.65, 20.0]})));
+    assert_eq!(far["solids"], 2, "{far}");
+    assert!(loudest(&far) <= 40.0, "{far}");
+    // From a seat inside there is no way at all.
+    let inside = car(state(
+        &mut s,
+        json!({"at": [-0.4, 1.2, 19.5], "seated_in": "Car"}),
+    ));
+    assert_eq!(inside["solids"], 0, "{inside}");
+    // The count is one of the ways that are kept: asked again of a world at rest, no line.
+    let asked = state(&mut s, json!({}));
+    let before = gamecraft_sim::sound::ways_measured();
+    for _ in 0..10 {
+        assert_eq!(state(&mut s, json!({})), asked);
+    }
+    assert_eq!(gamecraft_sim::sound::ways_measured(), before);
+}

@@ -1133,3 +1133,51 @@ fn the_ways_kept_of_tools_and_actuators_answer_as_ways_measured_anew_through_a_d
     ticks(&mut s, 5);
     kept_and_anew(&mut s, "a tick after");
 }
+
+/// A column across the way from `point` to the listener of these tests, `share` of the way
+/// along, tall enough for any way between them.
+fn column(s: &mut Session, name: &str, point: &Value, share: f64) {
+    let ear = [8.0, 8.0];
+    let from = [point[0].as_f64().unwrap(), point[2].as_f64().unwrap()];
+    let x = from[0] + (ear[0] - from[0]) * share;
+    let z = from[1] + (ear[1] - from[1]) * share;
+    run(
+        s,
+        "entity.add",
+        json!({"name": name, "position": [x, -2.0, z], "components": [
+            {"type": "shape", "kind": "box", "size": [0.8, 12.0, 0.8]}]}),
+    );
+}
+
+/// The solids of `ask`'s way with no column, one and two in it: each column is one more, and
+/// asked again of a world at rest the count costs no line.
+fn counts_columns(s: &mut Session, ask: &dyn Fn(&mut Session) -> Value) {
+    let open = ask(s);
+    let base = open["solids"].as_u64().unwrap_or_else(|| panic!("{open}"));
+    assert!(number(&open, "distance_m") > 3.0, "{open}");
+    column(s, "Column", &open["point"], 0.5);
+    let one = ask(s);
+    assert_eq!(one["solids"], base + 1, "{one}");
+    column(s, "Second column", &open["point"], 0.75);
+    let two = ask(s);
+    assert_eq!(two["solids"], base + 2, "{two}");
+    let before = gamecraft_sim::sound::ways_measured();
+    for _ in 0..10 {
+        assert_eq!(ask(s)["solids"], base + 2);
+    }
+    assert_eq!(gamecraft_sim::sound::ways_measured(), before);
+}
+
+#[test]
+fn the_solids_of_a_tool_s_way_are_counted_column_by_column() {
+    let (mut s, ids) = dig_scene(true);
+    run(&mut s, "sim.start", json!({}));
+    counts_columns(&mut s, &|s| tool_state(s, ids[4]));
+}
+
+#[test]
+fn the_solids_of_an_actuator_s_way_are_counted_column_by_column() {
+    let (mut s, ids) = dig_scene(true);
+    run(&mut s, "sim.start", json!({}));
+    counts_columns(&mut s, &|s| actuator_state(s, ids[3]));
+}

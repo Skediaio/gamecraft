@@ -458,8 +458,7 @@ impl Place {
             return Some(0);
         }
         let ear = listener.at?;
-        let (_, solids) = ways.level_at(sim, self.point, ear, 0.0, &aside(listener, vehicle));
-        Some(solids)
+        Some(ways.solids(sim, self.point, ear, &aside(listener, vehicle)))
     }
 
     /// The level at the ear of a sound of `level_db` at 1 m from this place, and the solids

@@ -93,26 +93,41 @@ impl Ways {
         level_db: f64,
         aside: &[EntityId],
     ) -> (f64, usize) {
-        sim.sound_level_through(point, ear, level_db, || {
-            if self.ear != bits(ear) || self.kept.len() >= WAYS_KEPT_MOST {
-                self.kept.clear();
-                self.ear = bits(ear);
-            }
-            let from = bits(point);
-            if let Some(way) = self
-                .kept
-                .iter()
-                .find(|way| way.from == from && way.aside == aside)
-            {
-                return way.solids;
-            }
-            let solids = sim.sound_way(point, ear, |other| aside.contains(&other));
-            self.kept.push(Way {
-                from,
-                aside: aside.to_vec(),
-                solids,
-            });
-            solids
-        })
+        sim.sound_level_through(point, ear, level_db, || self.solids(sim, point, ear, aside))
+    }
+
+    /// How many solids the way from `point` to `ear` crosses, the bodies of `aside` not in
+    /// the way, whether a sound is heard at its end or not ([`Sim::sound_way`]): counted
+    /// once and kept. A way between points that are no numbers crosses nothing.
+    /// [`Ways::follow`] comes first.
+    pub(crate) fn solids(
+        &mut self,
+        sim: &Sim,
+        point: [f64; 3],
+        ear: [f64; 3],
+        aside: &[EntityId],
+    ) -> usize {
+        if !point.iter().chain(ear.iter()).all(|c| c.is_finite()) {
+            return 0;
+        }
+        if self.ear != bits(ear) || self.kept.len() >= WAYS_KEPT_MOST {
+            self.kept.clear();
+            self.ear = bits(ear);
+        }
+        let from = bits(point);
+        if let Some(way) = self
+            .kept
+            .iter()
+            .find(|way| way.from == from && way.aside == aside)
+        {
+            return way.solids;
+        }
+        let solids = sim.sound_way(point, ear, |other| aside.contains(&other));
+        self.kept.push(Way {
+            from,
+            aside: aside.to_vec(),
+            solids,
+        });
+        solids
     }
 }

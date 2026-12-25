@@ -240,8 +240,7 @@ impl Spot {
         aside: &[EntityId],
     ) -> Option<usize> {
         let ear = listener.at?;
-        let (_, solids) = ways.level_at(sim, self.point, ear, 0.0, aside);
-        Some(solids)
+        Some(ways.solids(sim, self.point, ear, aside))
     }
 
     /// The level at the ear of a sound of `level_db` at 1 m from this spot, and the solids
