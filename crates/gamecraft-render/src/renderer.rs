@@ -6576,7 +6576,7 @@ impl WorldRenderer {
     /// character holds ([`Effects::launches`]) from that one's ([`Self::drawn_muzzle`]) alike,
     /// the rest where the simulation has them. With no weapon drawn there is no drawn muzzle,
     /// and the streak is the true one.
-    fn place_tracers(&mut self, time_s: f64) {
+    fn place_tracers(&mut self, time_s: f64, seen: &effects::Seen) {
         let drawn = self.held_muzzle;
         let own = self.effects.own_tracers.iter().map(|o| match drawn {
             Some(muzzle) => effects::converge(o, muzzle),
@@ -6597,8 +6597,15 @@ impl WorldRenderer {
         self.tracer_lines = tracers
             .into_iter()
             .chain(own)
-            .flat_map(|t| effects::tracer_segments(&t))
-            .flat_map(|s| line_pair(&s))
+            .flat_map(|t| {
+                let plain = effects::tracer_segments(&t);
+                let fire = effects::fire_segments(&t, seen);
+                plain
+                    .iter()
+                    .flat_map(line_pair)
+                    .chain(fire.iter().flat_map(fading_pair))
+                    .collect::<Vec<_>>()
+            })
             .collect();
     }
 
@@ -7192,7 +7199,12 @@ impl WorldRenderer {
         parts.wheels_ms = self.pose_timings.wheels_ms;
         parts.clips_ms = (lap() - parts.wheels_ms).max(0.0);
         // Where the weapons are drawn: before the lists have their own frames back.
-        self.place_tracers(time_s);
+        let ev = self.adapted.map_or_else(
+            || self.exposure_target(DVec3::from_array(camera.position), None),
+            |(ev, _)| ev,
+        );
+        let seen = seen_from(proj, camera.position, self.size.1, ev);
+        self.place_tracers(time_s, &seen);
         self.show_flashes(time_s, view, eye);
         self.restore_bone_frames(bone_frames);
         parts.other_ms = lap();
@@ -10773,7 +10785,9 @@ impl WorldRenderer {
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.pose(request.time_s);
         // Where the weapons are drawn: before the lists have their own frames back.
-        self.place_tracers(request.time_s);
+        let ev = self.exposure_target(DVec3::from_array(camera.camera.position), request.exposure);
+        let seen = seen_from(proj, camera.camera.position, height, ev);
+        self.place_tracers(request.time_s, &seen);
         self.show_flashes(request.time_s, view, eye);
         self.restore_bone_frames(bone_frames);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
@@ -14475,6 +14489,29 @@ fn line_pair(s: &Segment) -> [vc::LineVertex; 2] {
         width: s.width_px,
     };
     [vertex(s.from), vertex(s.to)]
+}
+
+/// [`line_pair`] of a piece whose colour runs from its start's to its end's.
+fn fading_pair(t: &effects::Fading) -> [vc::LineVertex; 2] {
+    let [start, end] = line_pair(&t.start);
+    [
+        start,
+        vc::LineVertex {
+            color: t.end_rgba,
+            ..end
+        },
+    ]
+}
+
+/// What a round's fire is drawn against ([`effects::Seen`]) in a picture `height_px` tall from
+/// `eye` through the projection `proj`, exposed at `ev`.
+fn seen_from(proj: Mat4, eye: [f64; 3], height_px: u32, ev: f64) -> effects::Seen {
+    effects::Seen {
+        eye: DVec3::from_array(eye),
+        px_per_m: f64::from(proj.y_axis.y.abs()) * 0.5 * f64::from(height_px),
+        height_px,
+        ev,
+    }
 }
 
 /// One rebuild in progress.

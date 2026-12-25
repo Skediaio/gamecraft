@@ -496,10 +496,6 @@ pub fn foot_rays() -> (u64, u64) {
     FOOT_RAYS.with(Cell::get)
 }
 
-/// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m
-/// ([`gamecraft_sim::TRACER_STREAK_S`]).
-pub const TRACER_STREAK_S: f64 = gamecraft_sim::TRACER_STREAK_S;
-
 /// What a launcher did in a tick of the window's steps, for the renderer
 /// ([`gamecraft_render::WorldRenderer::shot`]) and the sound: the engine's note of the step
 /// ([`gamecraft_engine::Session::take_shots`]), the same a host without a window takes a
@@ -4133,16 +4129,14 @@ impl Game {
         let mut launches = Vec::new();
         let mut own_tracers = Vec::new();
         for p in sim.projectiles() {
-            let Some(streak) = p.streak(ahead, TRACER_STREAK_S) else {
+            let Some(streak) = p.streak(ahead) else {
                 continue;
             };
             let tracer = Tracer {
                 from: streak.from,
                 to: streak.to,
                 age_s: streak.age_s,
-                look: streak
-                    .color
-                    .map_or(TracerLook::DEFAULT, TracerLook::of_color),
+                look: TracerLook::of_round(streak.color, streak.width_m, streak.brightness_cd),
             };
             if own == Some(p.shooter) {
                 own_tracers.push(OwnTracer {

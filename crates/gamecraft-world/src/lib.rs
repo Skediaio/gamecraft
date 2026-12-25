@@ -224,7 +224,10 @@ pub mod hierarchy {
 #[cfg(test)]
 mod tests;
 
-pub use ammo::{Ammo, AmmoCase, AmmoMeta, AmmoRun, Fires, Tracer, round_at, validate_ammo_refs};
+pub use ammo::{
+    Ammo, AmmoCase, AmmoMeta, AmmoRun, Fires, TRACER_BRIGHTNESS_CD, TRACER_BRIGHTNESS_DEFAULT_CD,
+    TRACER_LENGTH_M, TRACER_WIDTH_DEFAULT_M, TRACER_WIDTH_M, Tracer, round_at, validate_ammo_refs,
+};
 pub use attachments::{
     Attachment, AttachmentCollider, BOX_ANGLE_NOISE_DEG, ColliderBox, Factors, LocalFrame,
     MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS,

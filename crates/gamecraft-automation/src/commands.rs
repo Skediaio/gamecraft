@@ -2765,7 +2765,7 @@ impl Host {
                     .iter()
                     .filter_map(|p| {
                         Some(StreakState {
-                            streak: p.streak(0.0, gamecraft_sim::TRACER_STREAK_S)?,
+                            streak: p.streak(0.0)?,
                             held_by: sim.mount_at(p.shooter).is_none().then_some(p.shooter),
                             launch: p.muzzle,
                         })

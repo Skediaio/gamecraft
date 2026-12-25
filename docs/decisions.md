@@ -8,6 +8,28 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A tracer is a burning point with a short tail, and its ammunition says how it looks
+
+A streak was 0.04 s of flight, even from end to end: 31 to 34 m in the first ticks, a core of 3
+pixels in a glow of 8 at any distance and hour. For two ticks it read as a beam from the muzzle
+to the horizon, and no game could change it.
+
+- **The default length is one tick's flight.** The line of a tracer is made by the eye, which
+  sums light over about a tenth of a second (Burr, *Motion smear*, Nature 1980); on a screen the
+  viewer's own eye does that over the frames. A frame that draws more than was flown since the
+  last one shows the smear twice. One tick is the shortest streak that leaves no gap between two
+  ticks seen from the side.
+- **A burning head, a fading tail.** The light comes from a small charge in the base of the
+  bullet; it is seen by day and is "very bright" at night (Wikipedia, *Tracer ammunition*). From
+  behind, the shooter sees that point and hardly any line.
+- **`length_m`, `width_m` and `brightness_cd` on the ammunition's `tracer`**, optional, so a card
+  without them reads and writes as before. Physical units, not pixels: the picture holds the
+  width between two bounds of pixels and sets the brightness against its exposure.
+- **The defaults of 0.03 m and 500 cd are estimates** of the right order, judged in pictures by
+  day, at dusk and at night. No public measurement was found.
+- **The halo is a stack of round spots at the head**, not a tapering line: the shader of the
+  lines takes a line's width from one end, so one that tapers is cut, worst seen end on.
+
 ### 2026-12-25: A hit on a body raises a small dark puff of the engine's, and the window's ball is gone
 
 The emissive ball was a stand-in kept for "what raises no burst": bodies, zones and contacts.
