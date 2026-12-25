@@ -22,6 +22,9 @@ in the cells it crossed, about 160 in a town, and worked out the nearest hit on 
   last. What stopped the same line the last time is tested first: the wall that hid a man a tick
   ago mostly still does. That memory only says where to begin, so it is no state: in no hash, and
   a copy of a simulation starts without it.
+- **The boxes of the characters are made once a tick**, at the first line, and serve the searches
+  for cover too (2026-12-25): a line of a search names what it meets first, but looks only at the
+  characters it may meet.
 - **Light, range and cone of view once a look**, not once a pair of men.
 - **The terrain is asked by blocks first.** A height field keeps, for every 16 by 16 cells, a
   height no sample is above; a ray that stays over all the blocks below it is done, any other
@@ -44,11 +47,13 @@ in ms, before and after:
 of seven runs of each tick of 10 s on a busy one.) In the town a line looks at one entity instead of 160.
 Two fights of 24 men over 192 seeds each end as they did, man for man.
 
-What is left still grows with the square of the men. Of the ticks in which men do search, 16 of
-206 take longer than 16 ms with sixty men in the town, and half of them when every man has a
-shape of his own: the search looks for the nearest hit and tests every character on each of its
-lines. Hilly ground, where the short cut helps less, and forests, where a clear line also asks
-the leaves, are not in the measurement.
+What is left still grows with the square of the men, and a tick in which many search can take
+longer than 16 ms: with sixty men in the town, each with a shape of his own, about 50 of 224 such
+ticks (106 before the searches had the boxes), the worst 33 ms (51 before). Half of such a tick
+beyond the rest is lines, half is asking whether a place is free of solids, which still looks at
+everything in the cells around the place and at every character. Hilly ground, where the short cut
+over the terrain helps less, and forests, where a clear line also asks the leaves, are not in the
+measurement.
 
 Why: work that is not needed goes before work is put off (rules 3 and 18).
 
