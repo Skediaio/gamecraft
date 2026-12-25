@@ -1937,8 +1937,9 @@ fn opponent(world: &mut World) -> EntityId {
 /// and the receiver are in front of it), and the middle of the view about the optic is as it
 /// was without the shot, where before the engine's quad of 0.35 m, 62 cm from the eye, filled
 /// everything about the optic. At the hip the muzzle is in view, lower right, and the flash
-/// is a small square about it. In the third person the same shot is the engine's quad where
-/// the simulation puts the muzzle, and so is another character's flash 10 m ahead. A
+/// is a small square about it. In the third person the same shot is the engine's quad at the
+/// muzzle, and another character's flash 10 m ahead is one at the muzzle its rifle is drawn
+/// with, not where the simulation names it. A
 /// character whose muzzle is not known shows no quad at all in the first person, whatever
 /// was held the frame before: at night, its light alone.
 #[test]
@@ -2038,8 +2039,12 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
         .find(|e| e.name == "Other")
         .unwrap()
         .id;
+    // The simulation names a point of its own; the flash is where the rifle is drawn: its
+    // `socket_muzzle` (52 mm up, 503.3 mm ahead) on the body's `socket_rifle` (1.5 m up,
+    // 0.1 m ahead), the body turned round.
     let muzzle = [3.0, 1.3, -9.7];
-    let at = projected(&camera(true), muzzle);
+    let drawn = [3.0, 1.5 + 0.052, -10.0 + 0.1 + 0.5033];
+    let at = projected(&camera(true), drawn);
     let rest = picture_of(&mut r, &scene, &aimed, camera(true), 6.0, |_| {});
     let firing = picture_of(&mut r, &scene, &aimed, camera(true), 7.0, |r| {
         r.shot(other, Shot::Fire, 7.0, muzzle, None)
