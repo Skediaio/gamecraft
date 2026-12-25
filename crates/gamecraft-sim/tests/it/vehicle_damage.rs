@@ -16,6 +16,7 @@
     clippy::indexing_slicing
 )]
 
+use gamecraft_math::Portable;
 use gamecraft_sim::{DT, Event, EventKind, Sim, VehicleInput};
 use gamecraft_world::{
     Body, Character, Component, EntityDraft, EntityId, Health, HitZones, Launcher, Shape,
@@ -843,4 +844,112 @@ fn the_same_shots_give_the_same_hash_and_a_whole_vehicle_hashes_as_one_without_z
         "the same drive, the same hash"
     );
     assert_eq!(at_with, at_without, "as one without zones, to the bit");
+}
+
+/// A crew zone called `name` over `x` (metres, from and to) and `z`, with `armour_mm` all
+/// round and no ricochet.
+fn walled(name: &str, x: [f64; 2], z: [f64; 2], armour_mm: f64) -> VehicleZone {
+    VehicleZone {
+        armour_mm,
+        ricochet_deg: 0.0,
+        health: 5000.0,
+        ..VehicleZone::boxed(
+            name,
+            [(x[0] + x[1]) / 2.0, 0.55, (z[0] + z[1]) / 2.0],
+            [x[1] - x[0], 0.9, z[1] - z[0]],
+        )
+    }
+    .with_part("crew")
+}
+
+/// What a heavy round does to a vehicle of `zones`, shot along x from its left (`from` -1) or
+/// its right (1), `yaw_off_deg` aside, through `z` at x = 0: the zones it met and what came of
+/// it.
+fn met(zones: Vec<VehicleZone>, from: f64, z: f64, yaw_off_deg: f64) -> Vec<(String, String)> {
+    let mut w = range();
+    vehicle(&mut w, "Truck", [0.0, START_Y, 0.0], zones, None);
+    let aside = 20.0 * from * yaw_off_deg.to_radians().ptan();
+    let gun = add_gun(&mut w, [20.0 * from, 0.0, z - aside], heavy(0.96, 0.0));
+    let mut sim = started(w);
+    shoot(&mut sim, gun, 90.0 * from + yaw_off_deg)
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::VehicleHit { zone, outcome, .. } => Some((zone, format!("{outcome:?}"))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A zone that touches another is met as one a millimetre off: a round that leaves a hollow
+/// zone of no armour through the face it shares with an armoured one is not inside that one
+/// yet, and pays its armour. From both sides, in both orders of the list, square and aslant,
+/// for armour that stops it and armour that does not, for a path along the very edge of the
+/// armoured zone, and wherever the shared face is: whether a round on it counted as inside hung
+/// on the rounding of the place.
+#[test]
+fn a_zone_that_touches_another_is_met_as_one_a_millimetre_off() {
+    let mut wrong = Vec::new();
+    for armour_mm in [6.0, 60.0] {
+        for (z, aside) in [(0.3, 0.0), (0.3, 1.0), (0.0, 0.0)] {
+            for from in [-1.0, 1.0] {
+                for armoured_first in [false, true] {
+                    for face in [0.0, 0.1, 0.3, -0.37, -0.7] {
+                        let shot = |gap: f64| {
+                            // The armoured one begins at z = 0: a path at z = 0 is along its edge.
+                            let mut zones = vec![
+                                walled("skin", [-1.0, face], [-1.0, 1.0], 0.0),
+                                walled("cab", [face + gap, 1.0], [0.0, 1.0], armour_mm),
+                            ];
+                            if armoured_first {
+                                zones.reverse();
+                            }
+                            met(zones, from, z, aside)
+                        };
+                        let (touching, apart) = (shot(0.0), shot(0.001));
+                        let case = format!(
+                            "{armour_mm} mm, z {z}, {aside} degrees aside, from {from}, \
+                             armoured first {armoured_first}, face at {face}"
+                        );
+                        if touching != apart {
+                            wrong.push(format!("{case}: {touching:?}, not {apart:?}"));
+                        }
+                        if z > 0.0 {
+                            let through = |zone: &str| (zone.to_string(), "Through".to_string());
+                            let stops = ("cab".to_string(), "Stops".to_string());
+                            let expected = match (armour_mm > 20.0, from < 0.0) {
+                                (true, true) => vec![through("skin"), stops],
+                                (true, false) => vec![stops],
+                                (false, true) => vec![through("skin"), through("cab")],
+                                (false, false) => vec![through("cab"), through("skin")],
+                            };
+                            assert_eq!(apart, expected, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An armoured zone inside a hollow one, flush with the face the round comes in by, is met
+/// too, whichever is first in the list.
+#[test]
+fn an_armoured_zone_flush_with_the_hollow_one_around_it_is_met() {
+    for armoured_first in [false, true] {
+        let mut zones = vec![
+            walled("skin", [-1.0, 1.0], [-1.0, 1.0], 0.0),
+            walled("cab", [-1.0, 0.5], [-0.5, 0.5], 60.0),
+        ];
+        if armoured_first {
+            zones.reverse();
+        }
+        let met = met(zones, -1.0, 0.3, 0.0);
+        println!("armoured first {armoured_first}: {met:?}");
+        assert_eq!(
+            met.last(),
+            Some(&("cab".to_string(), "Stops".to_string())),
+            "armoured first {armoured_first}: {met:?}"
+        );
+    }
 }
