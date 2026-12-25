@@ -8,6 +8,21 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A host without a window measures its pictures under the window's names
+
+`view.stats` was the window's alone, so a headless host (`gamecraft-cli serve`, `mcp`) could
+not say what a scene costs. Such a host has no frames of its own; what it draws are pictures
+(`view.render`), so **each picture of the world is a frame of its profile**, the same
+profile the window keeps (it moved to the render crate, `frame_profile`). The answer uses
+the window's names with the window's meaning. What a picture does not have is left out and
+named in `left_out`, never answered as 0: a 0 would read as a measurement. `encode` is among
+them: a picture's commands are not recorded apart from the GPU's work and the read of its
+pixels, so that whole is a stage of its own, `draw`, which only a picture has, and with a
+slow or a software GPU it is mostly the wait for the pixels. The stages a headless host
+measures as a window does are `sync`, `build`, `plants` and `pose`; the simulation's own
+time is `sim.step`'s to say. Not done: a frame drawn without the read (a live frame on a
+headless device), which would give `encode` and a frame time free of the wait.
+
 ### 2026-12-24: A frame in which nothing changed asks the world for nothing
 
 Measured first, on the window's frame over a town of 13,900 entities and over the same town
