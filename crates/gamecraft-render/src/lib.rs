@@ -201,6 +201,8 @@ pub const MAX_SPRITES: usize = visioncraft_render::MAX_SPRITES;
 /// the sun shadows').
 pub use gamecraft_project::streaming::{Streamer, StreamingReport, StreamingSettings};
 pub use mounts::MountPose;
+/// The version of the plant generator: what is kept of a plant is of use to this one only.
+pub use plants::GENERATOR_VERSION as PLANT_GENERATOR;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;

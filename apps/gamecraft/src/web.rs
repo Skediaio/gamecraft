@@ -120,7 +120,7 @@ pub fn canvas() -> Option<web_sys::HtmlCanvasElement> {
 }
 
 /// A JavaScript error as text.
-fn describe(e: &JsValue) -> String {
+pub(crate) fn describe(e: &JsValue) -> String {
     e.as_string()
         .or_else(|| {
             e.dyn_ref::<js_sys::Error>()

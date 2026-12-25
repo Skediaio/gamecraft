@@ -28,7 +28,7 @@ use visioncraft_flora as flora;
 /// not the library's: raise it whenever the VisionCraft pin moves to a commit whose
 /// `visioncraft-flora` generates other meshes for the same plant (`docs/development.md`), so
 /// every far level with plants merges again and no cooked file of the old recipe is loaded.
-pub(crate) const GENERATOR_VERSION: u64 = 1;
+pub const GENERATOR_VERSION: u64 = 1;
 
 /// What a plant part is drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

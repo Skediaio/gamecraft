@@ -196,7 +196,7 @@ impl WorldRenderer {
         } else {
             PrepareStage::Plan
         };
-        if let Some(files) = self.far_cache.folder() {
+        if let Some(files) = plant_files::folder(&mut self.plant_host, &mut self.far_cache) {
             self.plant_files.load(
                 &recipe,
                 &mut want,
@@ -266,7 +266,7 @@ impl WorldRenderer {
             levels,
             &mut self.coarsest,
             &mut self.plant_meshes,
-            self.far_cache.folder(),
+            plant_files::folder(&mut self.plant_host, &mut self.far_cache),
         );
     }
 

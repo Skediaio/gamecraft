@@ -1135,6 +1135,11 @@ impl ApplicationHandler for App {
                     // Before the game starts: the simulation needs the ground.
                     let ground = crate::web::load_heightmap(&mut world).await;
                     let mut gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
+                    // The plants this browser kept at an earlier visit, before the world is
+                    // built ([`crate::plant_shelf`]).
+                    if let Some(plants) = crate::web_plants::open(&world).await {
+                        gpu.view.keep_plants(plants);
+                    }
                     // The page streams its cells within a memory budget: a page has far less
                     // memory than a native host (`docs/design/streaming.md`, *The browser*).
                     // An eighth of what the browser says the device has, `?memory=<MiB>` over

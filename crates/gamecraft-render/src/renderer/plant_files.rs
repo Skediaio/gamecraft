@@ -29,10 +29,10 @@
 //! now, its lengths fit its bytes exactly, its numbers are finite, its parts are of distinct
 //! kinds in their order and every index points at a vertex. A file that is missing or names
 //! another plant or generator is no event: the plant is generated (and kept again). A damaged
-//! one is generated again and said of among the renderer's problems. The browser has no
-//! folder: nothing is kept there.
+//! one is generated again and said of among the renderer's problems. A page has no folder: its
+//! host keeps the same files in the browser ([`super::WorldRenderer::set_plant_files`]).
 
-use super::far_cache::{FarLevelFiles, Reader, Writer};
+use super::far_cache::{FarCache, FarLevelFiles, Reader, Writer};
 use crate::plants::{
     self, Coarsest, GENERATOR_VERSION, GeneratedPlant, Level, Levels, PartKind, PlantPart, Wanted,
 };
@@ -75,6 +75,18 @@ impl PlantCacheStats {
             "plant levels: {} loaded, {} generated, {} kept, {} damaged",
             self.loaded, self.generated, self.written, self.damaged
         )
+    }
+}
+
+/// Where the host keeps the plants: a place of their own (`host`), or the folder of the far
+/// levels.
+pub(super) fn folder<'a>(
+    host: &'a mut Option<Box<dyn FarLevelFiles>>,
+    far_levels: &'a mut FarCache,
+) -> Option<&'a mut (dyn FarLevelFiles + 'static)> {
+    match host {
+        Some(host) => Some(host.as_mut()),
+        None => far_levels.folder(),
     }
 }
 

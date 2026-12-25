@@ -564,6 +564,13 @@ renderer.
   finite, an index past its vertices) is generated again and said of. A large tree is about
   0.8 MB in its two files. `view.render`'s `stats.plants` says `{loaded, generated, written,
   damaged}`. `docs/decisions.md` has the format and the numbers.
+- **A page keeps its plants in the browser** (2026-12-25): the same files in one uncompressed
+  blob, a record of IndexedDB per page address, world and version of the plant generator,
+  read before the world is built and written after it. At most 64 MB: a world with more keeps
+  nothing, and the console says so once. No storage, a full one, a private window that refuses
+  it, one that does not answer in five seconds, a damaged record: the plants are generated,
+  never an error. Records of older generators are removed. The far levels are merged at every
+  visit, as before.
 - **Size.** The sample limit stays 2049 per side, which is what a 4 km terrain at 2 m and an 8
   km terrain at 4 m need (the limit already allowed both; nothing was lifted). Measured on the
   build server (one thread): a 4096 m terrain at 2 m (2049 x 2049, 256 tiles) with noise, a

@@ -34,6 +34,37 @@ shares a recipe's meshes among its plants had nothing to share.
 
 Why: rule 2 (the document says which trees stand), rule 3, rule 18 (counted before and after).
 
+### 2026-12-25: A page keeps its grown plants in the browser
+
+A project's folder keeps them natively (*The plants of a world are made ahead of a build*,
+below); a page has no folder and grew them at every visit.
+
+- **The same files, one blob** (`apps/gamecraft/src/plant_shelf.rs`): the files the folder would
+  hold behind a head that names them, uncompressed, one record of IndexedDB. Measured on
+  Spoilbank's 426 MB: a record per file is written in 2.5 s and read in 2.9 s, one blob in 0.9
+  and 0.7 s; gzip makes it 0.59 of the size and costs 17.6 s to write.
+- **The record's name** is the generator's version, the page's path and the world's name; which
+  recipes are in it, its head says (a file's name is the hash of its recipe and level). So a
+  world whose trees changed reads those it still has and grows only the others.
+- **At most 64 MB** (`MAX_KEPT_BYTES`). A world with more keeps nothing, and the console says so
+  once, with what helps (`variants`).
+- **Never a reason not to open**: no storage, a full one, a private window that refuses it, one
+  silent for five seconds, a damaged record or file: the plants are generated. Records of older
+  generators are removed after the build; those of newer ones stay, for another page of the same
+  address may run a newer engine.
+- **Read before the build, written after it.** The renderer asks for its files at once and a
+  browser answers later, so the record is read whole before the world is built, held outside the
+  module's memory (which never shrinks), and let go when the scene stands. What cells streamed in
+  later need is generated and not kept, as in a folder.
+- **The renderer takes a place for plants alone** (`WorldRenderer::set_plant_files`): the merged
+  far levels of a page are not kept, and with the folder's own door it would have hashed every
+  asset and encoded every level for nothing.
+- **An export carries no plants.** Spoilbank's 560 were a download of 243 MB; its 48 are 21 MB
+  that a page grows in a few seconds.
+
+Why: rule 2 (derived data, thrown away at will), *Never crash* (a record is input: checked,
+never trusted), rule 13 (the format stays the renderer's, the page only holds the bytes).
+
 ### 2026-12-24: The viewer's own body goes with the eye while its stance changes; nobody else's does
 
 In the first person the eye was inside the own body for up to half a second of a change of

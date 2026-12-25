@@ -68,6 +68,8 @@ pub mod limited;
 pub mod loading;
 pub mod notices;
 pub mod pad;
+/// The grown plants of a page's world, kept in the browser from one visit to the next.
+pub mod plant_shelf;
 pub mod pose;
 /// What the window's frames cost, stage by stage ([`view::GameView::stats`], `view.stats`).
 pub mod profile;
@@ -76,6 +78,8 @@ pub mod stream_budget;
 pub mod view;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
+mod web_plants;
 
 #[cfg(test)]
 mod tests;
