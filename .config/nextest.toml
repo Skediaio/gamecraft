@@ -79,6 +79,7 @@ binary_id(=gamecraft-render::shadow_in_the_air) |
 binary_id(=gamecraft-render::soil_chunks) |
 binary_id(=gamecraft-render::prism_dig) |
 binary_id(=gamecraft-render::plant_cache) |
+binary_id(=gamecraft-render::pipeline_share_devices) |
 binary_id(=gamecraft-render::plant_files) |
 binary_id(=gamecraft-render::loading_screen) |
 binary_id(=gamecraft-render::body_shapes) |

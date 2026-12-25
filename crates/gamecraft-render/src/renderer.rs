@@ -197,7 +197,10 @@ const POSE_DT_MAX_S: f64 = 0.25;
 #[cfg(not(target_arch = "wasm32"))]
 pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let _timer = picture_log::scope("adapter", None);
-    pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
+    let gpu = pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)?;
+    // The renderers made on this device share their pipelines (`pipeline_share`).
+    crate::pipeline_share::adopt_device(&gpu.0);
+    Ok(gpu)
 }
 
 /// The items impact marks are drawn with: the holes' disc, the scuffs' lighter one (the same
@@ -4255,7 +4258,7 @@ impl WorldRenderer {
     /// full shaders at every quality (`live_quality`) and `new` makes the pipelines of the
     /// fast ones, so a renderer made with `new` and then told its quality compiled every
     /// pipeline of the scene a second time and kept both sets
-    /// ([`WorldRenderer::pipeline_builds`] says 2 there and 1 here).
+    /// ([`WorldRenderer::pipeline_families`] says 2 there and 1 here).
     pub fn new_live(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -4291,7 +4294,13 @@ impl WorldRenderer {
         // another one, a change of quality makes that set beside it and keeps this one for a
         // change back: every pipeline twice, for as long as the renderer lives (close to
         // 700 MB a set on the software adapter; `docs/decisions.md`, 2026-12-03).
-        let mut renderer = vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start);
+        // The pipelines come from the device's handle: compiled by the first renderer that
+        // needs them, found by every one after it. A device with no handle (`pipeline_share`
+        // says which) has a renderer that compiles for itself.
+        let mut renderer = match crate::pipeline_share::of(&device) {
+            Some(share) => vc::Renderer::with_shared(&device, &queue, OUTPUT_FORMAT, start, &share),
+            None => vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start),
+        };
         renderer.resize(LIVE_SIZE.0, LIVE_SIZE.1);
         let blit = Blit::new(&device);
         renderer.set_quality(start);
@@ -10915,11 +10924,20 @@ impl WorldRenderer {
         self.renderer.stats().texture_breakdown
     }
 
-    /// How many times the scene's pipelines were compiled since the renderer was made: once
-    /// for a new renderer, once more for each other shading a change of the live quality
-    /// asked for. A count for tests and measurements.
+    /// How many times this renderer compiled the scene's pipelines: once for the first
+    /// renderer of a device, once more for each other shading a change of the live quality
+    /// asked for, and 0 for a renderer that found them compiled by an earlier one of its
+    /// device (`pipeline_share`). A count for tests and measurements.
     pub fn pipeline_builds(&self) -> u32 {
         self.renderer.pipeline_builds()
+    }
+
+    /// How many families of scene pipelines this renderer holds, compiled by it or found: 1
+    /// for a renderer that kept the shaders it was made for, one more for each other shading
+    /// a change of the live quality left beside them (close to 700 MB a family on a software
+    /// adapter). What [`WorldRenderer::pipeline_builds`] said before pipelines were shared.
+    pub fn pipeline_families(&self) -> usize {
+        self.renderer.pipeline_sets()
     }
 
     /// What the far levels drew through the view projection. For a perspective view a cell

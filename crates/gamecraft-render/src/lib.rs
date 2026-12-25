@@ -125,6 +125,7 @@ pub mod panel;
 pub mod particles;
 pub mod parts;
 mod picture_log;
+mod pipeline_share;
 mod plants;
 pub mod playback;
 pub mod plays;
@@ -186,6 +187,7 @@ pub use parts::{
     DrawnPart, HANDOVER_MAX_M, HANDOVER_S, Handover, HeldPart, LOOSE_DRAWN_MAX, LoosePart, Thrown,
     handover,
 };
+pub use pipeline_share::{PipelineShareStats, adopt_device, pipeline_share_stats};
 pub use playback::{
     Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot,
     ShotsDrawn, fit, recoil_offset, recoil_share,

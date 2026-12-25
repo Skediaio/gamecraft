@@ -243,7 +243,7 @@ fn a_walk_through_the_example_valley_in_both_views() {
         "a walk moves the character, it does not rebuild the scene"
     );
     assert_eq!(
-        view.pipeline_builds(),
+        view.pipeline_families(),
         1,
         "the view's pipelines are made once, for the shaders its frames are drawn with"
     );
@@ -1585,7 +1585,7 @@ fn a_streamer_nobody_placed_stands_at_the_first_frame_s_camera() {
     );
     assert!((1..=30).contains(&chunks), "{chunks} chunks");
     assert_eq!(
-        view.pipeline_builds(),
+        view.pipeline_families(),
         1,
         "at the lowest quality too the pipelines are made once"
     );
