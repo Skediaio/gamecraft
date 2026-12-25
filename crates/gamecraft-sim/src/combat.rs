@@ -185,9 +185,6 @@ pub struct Projectile {
     pub penetration: Option<Penetration>,
 }
 
-/// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
-pub const TRACER_STREAK_S: f64 = 0.04;
-
 /// The streak a picture draws of a projectile in flight: a short line behind its head.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Streak {
@@ -200,6 +197,10 @@ pub struct Streak {
     /// The colour of the round's tracer, linear RGB; `None` for the streak every projectile
     /// of a launcher that names no ammunition draws, in the picture's own colour.
     pub color: Option<[f64; 3]>,
+    /// How wide its fire is, metres ([`Tracer::width_m`] or its default).
+    pub width_m: f64,
+    /// How bright it burns, candela ([`Tracer::brightness_cd`] or its default).
+    pub brightness_cd: f64,
 }
 
 impl Projectile {
@@ -216,18 +217,23 @@ impl Projectile {
     }
 
     /// The streak a picture draws of it `ahead_s` seconds from its last tick (between two
-    /// ticks, as the characters are drawn), `streak_s` of flight long at most: the round's
-    /// tracer between its ignition and its burnout, measured in a straight line from the
-    /// muzzle; the ordinary streak of a shot the launcher named no round for; `None` for a
-    /// round without a tracer (nothing shows of it) and before its tracer ignites or after it
-    /// burnt out.
-    pub fn streak(&self, ahead_s: f64, streak_s: f64) -> Option<Streak> {
+    /// ticks, as the characters are drawn), as long as its tracer says ([`Tracer::length_m`])
+    /// and else what it flies in a tick: the round's tracer between its ignition and its
+    /// burnout, measured in a straight line from the muzzle; the ordinary streak of a shot the
+    /// launcher named no round for; `None` for a round without a tracer (nothing shows of it)
+    /// and before its tracer ignites or after it burnt out.
+    pub fn streak(&self, ahead_s: f64) -> Option<Streak> {
         let [px, py, pz] = self.position;
         let [vx, vy, vz] = self.velocity;
         let at = |t: f64| [px + vx * t, py + vy * t, pz + vz * t];
         let head = at(ahead_s);
         let age_s = self.age_s + ahead_s;
-        let shown = streak_s.min(age_s).max(0.0);
+        let own = self.tracer.as_ref();
+        let speed = (vx * vx + vy * vy + vz * vz).sqrt();
+        let shown = match own.and_then(|t| t.length_m) {
+            Some(length) if speed > 0.0 => length / speed,
+            _ => crate::DT,
+        };
         // A young round's streak reaches back to its birth: from the muzzle, exactly (the
         // round was faster then, so a line back along today's speed would stop short of it).
         let tail = if shown >= age_s {
@@ -235,15 +241,22 @@ impl Projectile {
         } else {
             at(ahead_s - shown)
         };
+        let streak = |from: [f64; 3], to: [f64; 3], color: Option<[f64; 3]>| Streak {
+            from,
+            to,
+            age_s,
+            color,
+            width_m: own
+                .and_then(|t| t.width_m)
+                .unwrap_or(gamecraft_world::TRACER_WIDTH_DEFAULT_M),
+            brightness_cd: own
+                .and_then(|t| t.brightness_cd)
+                .unwrap_or(gamecraft_world::TRACER_BRIGHTNESS_DEFAULT_CD),
+        };
         let tracer = match (&self.round, &self.tracer) {
             // A launcher's own shot: the streak every projectile drew before ammunition.
             (None, _) => {
-                return (tail != head).then_some(Streak {
-                    from: tail,
-                    to: head,
-                    age_s,
-                    color: None,
-                });
+                return (tail != head).then(|| streak(tail, head, None));
             }
             (Some(_), None) => return None,
             (Some(_), Some(tracer)) => tracer,
@@ -281,12 +294,7 @@ impl Projectile {
         } else {
             tail
         };
-        (from != to).then_some(Streak {
-            from,
-            to,
-            age_s,
-            color: Some(tracer.color),
-        })
+        (from != to).then(|| streak(from, to, Some(tracer.color)))
     }
 }
 
@@ -564,7 +572,7 @@ pub(crate) enum Round {
     /// The launcher's own projectile: it names no ammunition, or no round for this shot.
     Own,
     /// A projectile of the catalog: what it flies with, and the case it leaves.
-    Flies(Card, Option<AmmoCase>),
+    Flies(Box<Card>, Option<AmmoCase>),
     /// A blank: the report of a shot, nothing that flies. Its case is left all the same.
     Blank(Option<AmmoCase>),
     /// An inert round: the pull is dry, and the action cycles it out whole.
@@ -594,7 +602,7 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
             ) {
                 (Some(_), Some(mass_kg), Some(ballistic_coefficient)) => {
                     Round::Flies(
-                        Card {
+                        Box::new(Card {
                             // The round's number at this launcher's barrel.
                             muzzle_velocity_mps: launcher.muzzle_velocity_of(ammo),
                             mass_kg,
@@ -608,7 +616,7 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
                                 ammo.penetration_mm,
                                 ammo.penetration_ref_mps,
                             ),
-                        },
+                        }),
                         case,
                     )
                 }
@@ -627,7 +635,7 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
 pub fn card_at(world: &World, launcher: &Launcher, index: u32) -> Option<Card> {
     match round_of_at(world, launcher, index) {
         Round::Own => Some(Card::of(launcher)),
-        Round::Flies(card, _) => Some(card),
+        Round::Flies(card, _) => Some(*card),
         Round::Blank(_) | Round::Inert(_) | Round::Unknown(_) => None,
     }
 }

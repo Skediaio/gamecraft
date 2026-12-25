@@ -436,9 +436,10 @@ impl GpuPictures {
                     from: s.from,
                     to: s.to,
                     age_s: s.age_s,
-                    look: s.color.map_or(
-                        gamecraft_render::TracerLook::DEFAULT,
-                        gamecraft_render::TracerLook::of_color,
+                    look: gamecraft_render::TracerLook::of_round(
+                        s.color,
+                        s.width_m,
+                        s.brightness_cd,
                     ),
                 })
                 .collect(),

@@ -362,7 +362,7 @@ pub use clips::{
     MAX_CLIP_DURATION_S, MAX_CLIP_NAME_CHARS,
 };
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
-pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use combat::{Fired, Magazine, Projectile, Streak};
 pub use compaction::{
     Compaction, CompactionWork, HASH_MARK_COMPACTION,
     WRITE_EVERY_TICKS as COMPACTION_WRITE_EVERY_TICKS,

@@ -204,8 +204,7 @@ action; a launcher's `loadout` or `pattern` says in which order its magazine hol
 - **The picture.** A round with a `tracer` shows it from `ignite_m` to `burnout_m` from the
   muzzle, in its colour: `Projectile::streak` gives the line the picture draws between two
   ticks (the window, like its other tracers; `view.render`, in a still of a shot in flight),
-  the renderer draws a wide glow in the colour under a thin core lightened halfway to white,
-  so that it reads against a bright sky by day as well as over dark land at night. A
+  the renderer draws a burning head with a short tail (*How a tracer looks*, below). A
   projectile round without a tracer shows nothing; the shot of a launcher that names no round
   keeps the warm streak of before. The sound of a shot the shooter hears is the round's
   `sound_event` where it has one, else the launcher's.
@@ -227,6 +226,34 @@ action; a launcher's `loadout` or `pattern` says in which order its magazine hol
   without a card is refused by name, once; the tracer's streak runs from its ignition to its
   burnout. `gamecraft-sim` (`tests/parts.rs`): the case is the round's. `gamecraft-render`
   (`tests/tracers.rs`, a GPU): a still by day and one at night, with the numbers.
+
+### How a tracer looks
+
+A tracer is a burning point that leaves a tail in the eye, not a beam. Three optional fields of
+the `tracer` of a round's card say how it looks; nothing in the simulation reads them, so no
+state hash moves with them.
+
+| Field | Unit | Default | Bounds | What it is |
+|---|---|---|---|---|
+| `length_m` | metres | what the round flies in a tick (14 m at 850 m/s) | 0.1 to 200 | from the burning head to where the tail has faded away |
+| `width_m` | metres | 0.03 | 0.001 to 1 | how wide the fire is |
+| `brightness_cd` | candela | 500 | 0.1 to 1 000 000 | how bright it burns |
+
+A value outside its bounds is an error that names the field (`tracer.length_m`).
+
+- **Head and tail.** The first quarter of the streak burns, from a lightened core into the
+  tracer's colour; the rest fades to nothing.
+- **Metres, between two bounds of pixels.** The width follows the distance, but the core is
+  never thinner than 2 nor thicker than 6 pixels of a picture 720 high (more in a taller one):
+  a tracer a kilometre off is still seen, one that passes the eye is no bar.
+- **Brightness against the exposure.** The candela over the area the fire is drawn on give a
+  luminance, and how many doublings that is over what the exposure shows as white gives the
+  glow round the head (20 pixels at most) and how far the core goes to its lightened colour. So
+  the same round is a small point in its colour by day and has a halo at night.
+- **What hides it.** The glow is tested against the scene's depth as the rest is: ground or a
+  wall in front of its lower half cuts it there.
+- The streak of a launcher that names no round is drawn the same way, in the warm colour of
+  before, with the defaults.
 
 ## The barrel: the round's speed at the one that fires it
 
