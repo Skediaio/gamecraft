@@ -13652,9 +13652,10 @@ a game).
   for contact events are looked for only while something is remembered to touch (there is
   nothing to forget otherwise). The check of a change does not read the prefabs again when
   they are the list the world before had.
-- **A window reads the prefabs for their assets when a prefab or a sheet changed**
-  (`Host::wanted_assets`), not with every frame: with both as at the last hand-over every
-  asset they name was looked at then.
+- **A window reads the prefabs for their assets when a prefab, a sheet, a round or a marking
+  kind changed** (`gamecraft_world::named::Look::prefabs`), not with every frame: with all as at
+  the last hand-over every asset they name was looked at then. A round names its case's model
+  and a marking kind its image, so a catalog that changes has them read again too.
 - **Equal to the whole take-over, to the bit** (`take_over.rs`,
   `a_run_of_commands_of_every_kind_is_taken_over_as_the_whole_one`): a variable, a trigger
   added, switched and removed, an entity added, moved, set and removed, a model that

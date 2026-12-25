@@ -978,10 +978,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    a variable set, a trigger switched and an entity moved walk no entity and read no text
    for the hash, where each walked four times and read all of it. In a release build on the
    town: a take-over of one variable set 37.6 ms to 0.75 ms, a start with 60 trigger
-   commands 2.7 s to 0.41 s. A window reads the prefabs for their assets when a prefab or a
-   sheet changed, not with every frame. Open: the hash itself, when asked (a journal that
-   hashes every entry asks with every command); instances with children; the session's
-   look for the characters told to walk.
+   commands 2.7 s to 0.41 s. A window reads the prefabs for their assets when a prefab, a
+   sheet, a round or a marking kind changed, not with every frame. Open: the hash itself, when
+   asked (a journal that hashes every entry asks with every command); instances with children;
+   the session's look for the characters told to walk.
    **A tick with bodies that move does not walk the bodies** (done 2026-12-22,
    `decisions.md`): the town itself has no body that moves, and there a tick was cheap
    already; with four cars in it every tick went through the body of every house three
@@ -2744,6 +2744,11 @@ Pulled forward in part (2026-11-28, play tests):
   still in one of its stances, with `rested` in `sim.state` (`design/ballistics.md`);
   `component.list` names every field of a launcher and a character, held to the parser by a
   test. Open: a deliberate deployment of a bipod (`rest.deploy`), with an input and an arc.
+- ~~**The eye was inside the own body while the stance changed**~~: done 2026-12-24
+  (`design/held-weapon.md`, *The body in the first person*): the viewer's own body goes with the
+  eye until the new stance is reached, in a window and in a still. Open: a still through a
+  character's eyes never pitches, a look down shows no legs, and one foot leaves the ground for a
+  few ticks on the way up from a crouch.
 - ~~**A model, an image or a sound a game names while it plays is there**~~: done 2026-12-23
   (`design/streaming.md`; `decisions.md` of that date). What an entity names of a pack is said
   in one place, component by component, for the renderer, the browser's page, the export and the
@@ -2992,6 +2997,10 @@ the eye kept out of walls, falls and the reload's simulation (its picture is bei
   player and outside the hash; `bindings` shows a named set of actions, keys by their names in the
   player's language, an axis as its keys. Open: `plants` waits for a detail of its own in
   VisionCraft; no window mode was tried on a real display yet.
+- ~~**A start menu's row changes the game it begins**~~: done 2026-12-24 (`decisions.md`;
+  `docs/menus.md`). The simulation starts first and the row's command changes the running world,
+  so the document stays as it was; `restart` takes `then`, and Play again of the examples goes
+  straight into play. Open: the same row over a window's control socket.
 - ~~**Menus that explain themselves, with tabs and pictures**~~: done 2026-12-23
   (`design/ui.md`, *Tabs*, *What a row means*, *A row with its value*, *Pictures in a menu*,
   *See what you write*): a `help` on every row and where a screen shows it, a setting as one row
