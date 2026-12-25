@@ -328,7 +328,7 @@ so its first frame has them.
 seen the scene's shaders compiles them, a minute of one core on a small machine at the first start
 of a game. The window makes none of them before its first picture: the screen itself needs one
 small pipeline of the interface. The others are compiled from the first frame on, beside the other
-stages, on every thread of the machine but one; in a browser a slice a frame, and the next slice
+stages, on every thread of the machine but one; in a browser one at a time, the next
 when the browser's graphics process is through with the one before. The list is what the world can
 **come to need**, not what its first scene shows: what stands in it, and what its model files (those
 of prefabs that are not placed too), its water, the weather, effects and blended marks can bring.

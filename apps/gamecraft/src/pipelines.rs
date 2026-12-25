@@ -3,8 +3,9 @@
 //! a small machine, so the window compiles them on threads of its own while the loading
 //! screen shows, and counts them there ([`gamecraft_project::loading::Stage::Pipelines`]).
 //! What a file that comes while the game is played brings is compiled the same way, on one
-//! thread, and a pipeline that a frame needs before it is there is counted. In the browser there are no threads: a frame
-//! compiles for a slice of time, and the browser's own process works them off behind it.
+//! thread, and a pipeline that a frame needs before it is there is counted. In the browser there
+//! are no threads: a frame hands one pipeline to the browser's own process, and the next when
+//! that one is compiled.
 //!
 //! The driver compiles the first pipeline of a shader and finds the others in its cache, so
 //! two pipelines of one shader never compile at once. The threads belong to the window
@@ -18,7 +19,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use web_time::Instant;
 
-/// How long a frame compiles where there are no threads, milliseconds: one pipeline at least.
+/// How long a frame compiles natively where there are no threads, milliseconds: one pipeline at
+/// least. In a browser it is one pipeline ([`Compiler::slice`]).
 pub const SLICE_MS: f64 = 8.0;
 
 /// Most names of late pipelines that are told.
@@ -157,9 +159,10 @@ impl Compiler {
     }
 
     /// Where no thread compiles, a slice of it here: for [`SLICE_MS`], one pipeline at least.
-    /// A browser takes the call at once and compiles in the process that also draws the page,
-    /// so the next slice waits until that one is through: the page keeps moving, and what is
-    /// counted is compiled.
+    /// A browser takes the call at once and compiles in the process that also draws the page:
+    /// the clock says nothing there, so a slice is one pipeline, and the next waits until that
+    /// process is through with it. The page draws between any two, and what is counted is
+    /// compiled.
     pub fn slice(&mut self) {
         if !self.workers.is_empty() || !self.caught_up.load(Ordering::Acquire) {
             return;
@@ -170,7 +173,7 @@ impl Compiler {
             let made = compile(&job);
             locked(&self.shared).finished(job, made);
             self.behind = self.behind.saturating_add(1);
-            if clock.elapsed().as_secs_f64() * 1000.0 >= SLICE_MS {
+            if cfg!(target_arch = "wasm32") || clock.elapsed().as_secs_f64() * 1000.0 >= SLICE_MS {
                 break;
             }
         }
