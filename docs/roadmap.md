@@ -1016,7 +1016,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    a `sim.state` each frame (two commands a frame, now one), and the mixer keeps the line
    of a machine's sound to the ear while what it reads is the same (asked again of an
    unchanged world: as many lines again, now none). Open: machines on their wheels never
-   come to rest, so each tick rewrites their parts (41 entities in the bench's town).
+   come to rest, so each tick rewrites their parts (41 entities in the bench's town). And a
+   look-up by name (`World::find`, every command and script that names an entity) reads
+   the names the store keeps and follows what changed, where it walked over every entity:
+   in the town's 600 ticks the scripts walked 100 times, now never.
 
    **A picture of a document shows a door where it stands** (done 2026-12-22,
    `decisions.md`): since the paragraph above the queries met a door that stands open where

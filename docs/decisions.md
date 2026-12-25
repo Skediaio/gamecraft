@@ -100,6 +100,24 @@ large on the CPU side of an idle frame was not the picture:
   start of the command; with the soldiers 36 % comes after the last mark, 17 % is the
   answer of `sim.step` (every character, body and projectile as JSON at every step), 13 %
   the characters' movement and 10 % the start of the command.
+- **A name is looked up without a walk (2026-12-25).** `World::find` compared the name of
+  every entity, for every command that names one and every script that does, each tick.
+  The entity store now keeps who bears which name (`names.rs`: per named entity the hash
+  of its name as names are compared and its id, in 256 shared buckets; the names stay in
+  the entities, which decide) together with the root it was read from. A look-up brings it
+  up to date from what differs between that root and the store as it is, node by node as
+  `changes_since` does, so it costs what changed since the last look-up. Nothing tells
+  the names of a change, so no door can forget to: `World::entity_mut` hands out the
+  entity itself, and an entity changed through it is one whose node is no longer the
+  root's. The copies of a world share the names (a world is copied for every command and
+  every tick's scripts), each look-up starting where the last of any copy ended. The
+  first look-up walks once; a refusal still walks, to list what comes close; a blank
+  reference walks as before. Held to the walk it replaces by 1500 random changes of two
+  worlds copied from each other, with names that differ in case and spaces, blank names,
+  names several bear and ids that make one store the taller. Counted: 120 asks by name
+  in 60 ticks of a world of 400 walked 120 times, now once at most; in the town of
+  14 000 the scripts walked 100 times in 600 ticks, now never, and their stage of the
+  tick went from 0.59 to 0.21 ms. No answer changes, so no hash does.
 - **The tick of a world in which nothing happens (2026-12-25).** Split by stack samples
   in a town of 14 000 entities with five machines and one character, nobody at the
   controls. (1) Nearly half of the window's frame was a second command: the notices read
