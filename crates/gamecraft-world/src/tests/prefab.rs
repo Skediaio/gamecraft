@@ -369,14 +369,14 @@ fn validation_names_the_prefab_and_the_field() {
 }
 
 #[test]
-fn an_instance_keeps_every_component_type_of_its_prefab() {
+fn an_instance_may_lose_a_component_type_of_its_prefab() {
+    // Since 2026-12-26 the loss is kept as `removed_components` (tests/prefab_removed.rs);
+    // before, the world refused an instance without one of its prefab's types.
     let mut w = world();
     let a = w.spawn_prefab("soldier", Spawn::default()).unwrap();
     w.entity_mut(a.id).unwrap().remove_component("health");
-    let err = w.validate().unwrap_err().to_string();
-    assert!(err.contains(&format!("entity {}", a.id)), "{err}");
-    assert!(err.contains("health"), "{err}");
-    assert!(err.contains("\"soldier\""), "{err}");
+    w.validate().unwrap();
+    assert_eq!(w.removed_components_of(a.id), vec!["health".to_owned()]);
 }
 
 #[test]

@@ -145,13 +145,33 @@ impl Prefab {
     /// The overrides that turn this prefab into `components`: every component that differs
     /// from the prefab's of the same type, or whose type the prefab lacks, in their order.
     /// [`Prefab::effective`] of the answer gives `components` back when they hold every type
-    /// of the prefab.
+    /// of the prefab, and with [`Prefab::removed_of`] it does so when they do not.
     pub fn overrides_of(&self, components: &[Component]) -> Vec<Component> {
         components
             .iter()
             .filter(|c| self.component(c.kind()) != Some(*c))
             .cloned()
             .collect()
+    }
+
+    /// The component types of this prefab that `components` lack, in the prefab's order (since
+    /// 2026-12-26): what an instance had taken off it and the file keeps as
+    /// `removed_components`, so that a later change of the prefab does not bring them back.
+    pub fn removed_of(&self, components: &[Component]) -> Vec<String> {
+        self.components
+            .iter()
+            .filter(|c| components.iter().all(|e| e.kind() != c.kind()))
+            .map(|c| c.kind().to_owned())
+            .collect()
+    }
+
+    /// [`Self::effective`] of `overrides`, without the components whose types are in
+    /// `removed`: the components of an instance that replaced some of the prefab's, added
+    /// some, and lost some. A type in `removed` the prefab has not is nothing to take off.
+    pub fn without(&self, overrides: &[Component], removed: &[String]) -> Vec<Component> {
+        let mut out = self.effective(overrides);
+        out.retain(|c| !removed.iter().any(|kind| kind == c.kind()));
+        out
     }
 
     /// Checks the prefab on its own: its id and name, its components (valid, at most one of
@@ -196,6 +216,64 @@ impl Prefab {
         }
         Ok(())
     }
+}
+
+/// The `removed_components` of an instance of `prefab` (`overrides` are the instance's): each
+/// a component type, one the prefab has, named once and not also overridden; errors name
+/// `field` and the place in the list.
+pub(crate) fn check_removed(
+    removed: &[String],
+    overrides: &[Component],
+    prefab: &Prefab,
+    field: &str,
+) -> Result<(), WorldError> {
+    let ctx = Ctx::WORLD;
+    for (i, kind) in removed.iter().enumerate() {
+        let at = || format!("{field}[{i}]");
+        if !Component::KINDS.contains(&kind.as_str()) {
+            return Err(ctx.invalid(
+                at(),
+                format!("{kind:?}"),
+                format!("a component type, one of: {}", Component::KINDS.join(", ")),
+            ));
+        }
+        if prefab.component(kind).is_none() {
+            let has: Vec<&str> = prefab.components.iter().map(Component::kind).collect();
+            return Err(ctx.invalid(
+                at(),
+                format!("{kind:?}"),
+                format!(
+                    "a component type of prefab \"{}\": it has {}; leave `{field}` out for a \
+                     type the prefab has not",
+                    prefab.id,
+                    if has.is_empty() {
+                        "no components".to_owned()
+                    } else {
+                        has.join(", ")
+                    }
+                ),
+            ));
+        }
+        if removed.iter().take(i).any(|other| other == kind) {
+            return Err(ctx.invalid(
+                at(),
+                format!("{kind:?}"),
+                format!("{kind:?} twice: it names each component type once"),
+            ));
+        }
+        if overrides.iter().any(|o| o.kind() == kind) {
+            return Err(ctx.invalid(
+                at(),
+                format!("{kind:?}"),
+                format!(
+                    "a type that is not also in `overrides`: `{kind}` is overridden there; \
+                     leave the override out to remove the component, or leave `{field}` out to \
+                     keep it"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Every component valid, at most one of each type; errors name `field`.

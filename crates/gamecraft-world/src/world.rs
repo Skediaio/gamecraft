@@ -22,7 +22,7 @@ use crate::model::{
     Nodes,
 };
 use crate::network::Network;
-use crate::prefab::{check_components, place_child, relative, same_turn};
+use crate::prefab::{check_components, check_removed, place_child, relative, same_turn};
 use crate::runoff::Runoff;
 use crate::sides::{Relation, Sides};
 use crate::soil::{SoilEntry, SoilLayer};
@@ -374,6 +374,12 @@ pub struct EntityFile {
     /// What an instance replaces of its prefab's components.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<Vec<Component>>,
+    /// The component types the instance does not have though its prefab does (since
+    /// 2026-12-26): what `entity.remove_component` took off it, kept so that a later change
+    /// of the prefab does not bring them back. Only for an instance, each a type the prefab
+    /// has; written only when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_components: Option<Vec<String>>,
     /// An instance's children by prefab child (`null`: removed), when they are not the ids
     /// it was spawned with. Read only from a document with `derived_children` set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -386,12 +392,17 @@ pub struct EntityFile {
 impl EntityFile {
     /// The file form of `e`; `prefab` is the prefab it names, if it names one.
     fn of(e: &Entity, prefab: Option<&Prefab>) -> EntityFile {
-        let (components, overrides) = match prefab {
+        let (components, overrides, removed) = match prefab {
             Some(p) => {
                 let overrides = p.overrides_of(&e.components);
-                (None, (!overrides.is_empty()).then_some(overrides))
+                let removed = p.removed_of(&e.components);
+                (
+                    None,
+                    (!overrides.is_empty()).then_some(overrides),
+                    (!removed.is_empty()).then_some(removed),
+                )
             }
-            None => (Some(e.components.clone()), None),
+            None => (Some(e.components.clone()), None, None),
         };
         EntityFile {
             id: e.id,
@@ -406,6 +417,7 @@ impl EntityFile {
             layer: e.layer.clone(),
             components,
             overrides,
+            removed_components: removed,
             children: None,
             child_edits: None,
         }
@@ -433,7 +445,10 @@ impl EntityFile {
                     .ok_or_else(|| unknown_prefab(ctx, id, prefabs))?;
                 let overrides = self.overrides.unwrap_or_default();
                 check_components(&overrides, "overrides").map_err(|e| in_entity(e, self.id))?;
-                prefab.effective(&overrides)
+                let removed = self.removed_components.unwrap_or_default();
+                check_removed(&removed, &overrides, prefab, "removed_components")
+                    .map_err(|e| in_entity(e, self.id))?;
+                prefab.without(&overrides, &removed)
             }
             None => {
                 if self.overrides.is_some() {
@@ -442,6 +457,14 @@ impl EntityFile {
                         "given",
                         "overrides belong to an entity placed from a prefab; give `prefab`, \
                          or put the components in `components`",
+                    ));
+                }
+                if self.removed_components.is_some() {
+                    return Err(ctx.invalid(
+                        "removed_components",
+                        "given",
+                        "removed_components belong to an entity placed from a prefab; give \
+                         `prefab`, or leave the components out of `components`",
                     ));
                 }
                 self.components.unwrap_or_default()
@@ -2341,6 +2364,19 @@ impl World {
         }
     }
 
+    /// The component types entity `id` lacks though its prefab has them (since 2026-12-26):
+    /// what was taken off the instance, in the prefab's order (none for an entity without a
+    /// prefab, or one that does not exist).
+    pub fn removed_components_of(&self, id: EntityId) -> Vec<String> {
+        let Some(e) = self.entities.get(id) else {
+            return Vec::new();
+        };
+        match e.prefab.as_deref().and_then(|p| self.prefab(p)) {
+            Some(prefab) => prefab.removed_of(&e.components),
+            None => Vec::new(),
+        }
+    }
+
     /// Adds `prefab`, or replaces the prefab with its id. Replacing one changes its
     /// instances, wherever they are (prefabs inside prefabs too): each keeps its overrides
     /// (its components that differed from the old prefab) and takes the rest from the new
@@ -3184,26 +3220,14 @@ impl World {
                 ));
             }
         }
+        // An instance may lack a component type of its prefab (since 2026-12-26,
+        // `docs/design/journal.md`, *Prefabs*): the file keeps it as `removed_components`, and
+        // the entity's own checks above refused a component another one needs, as for any
+        // entity.
         if let Some(id) = &entity.prefab {
-            let prefab = prefabs
+            prefabs
                 .get(id.as_str())
                 .ok_or_else(|| unknown_prefab(ectx, id, &self.prefabs))?;
-            if let Some(missing) = prefab
-                .components
-                .iter()
-                .find(|c| entity.components.iter().all(|e| e.kind() != c.kind()))
-            {
-                return Err(ectx.invalid(
-                    "components",
-                    format!("without `{}`", missing.kind()),
-                    format!(
-                        "an entity placed from prefab \"{id}\" keeps every component type \
-                         of its prefab; override the `{}` instead of removing it, or \
-                         remove it from the prefab",
-                        missing.kind()
-                    ),
-                ));
-            }
         }
         self.check_parent(entity)?;
         Ok(())
