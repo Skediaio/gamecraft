@@ -59,7 +59,13 @@ most frames.
   again: for an item of thousands of instances of which one left its cell that is the work
   of the list, not of the one. (3) Posing is about 0.5 ms a soldier a frame on the test's
   machine whether he moves or not. (4) No time of a whole frame on a graphics card was
-  taken: the bench's machine has none.
+  taken: the bench's machine has none. (5) A parked vehicle still writes: the parts the
+  simulation moves (wheels, hubs, a mount's ring and cradle) are put back at the file's rest
+  and written where they are at every frame, moved or not, since they became items of the
+  vehicle's own row on 2026-12-23. The car of `tests/body_models.rs`, ten such parts, writes
+  600 instances in 60 frames at rest, with no build and no list. The test asks for that
+  number as it is, a fault and not a goal: it must become 0 when a part is written only where
+  its place changed. What it costs the shadow caches is not measured.
 
 ### 2026-12-25: Looking down, the viewer's own body stands under its own eye
 
