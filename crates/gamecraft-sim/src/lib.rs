@@ -254,6 +254,8 @@ use gamecraft_world::{
     WalkStyle, World,
 };
 pub use index::SpatialIndex;
+mod origin;
+pub use origin::LayerOrigin;
 use serde::{Deserialize, Serialize};
 
 use crate::bleed::Bleeding;
@@ -310,6 +312,7 @@ pub mod profile;
 mod queries;
 pub mod ray;
 pub mod reports;
+pub mod righting;
 mod runoff;
 mod ruts;
 mod seats;
@@ -361,7 +364,7 @@ pub use clips::{
     MAX_CLIP_DURATION_S, MAX_CLIP_NAME_CHARS,
 };
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
-pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use combat::{Fired, Magazine, Projectile, Streak};
 pub use compaction::{
     Compaction, CompactionWork, HASH_MARK_COMPACTION,
     WRITE_EVERY_TICKS as COMPACTION_WRITE_EVERY_TICKS,
@@ -402,10 +405,10 @@ pub use mounts::{HASH_MARK_MOUNTS, MountAim, MountAt, MountState};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
-    Actuator, AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse,
-    JointSpec, JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape, Strike, Touch,
-    VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
-    pedals,
+    Actuator, AntiRollSpec, Cast, CharacterCapsule, Drive, DrivetrainSpec, Dynamic, Frames, Groups,
+    Impulse, JointSpec, JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape,
+    Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec, WheelState, meet,
+    on_layers, pedals,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use runoff::{
@@ -433,8 +436,8 @@ pub use throw::{
     charge_ticks, direction, hand_point,
 };
 pub use tools::{
-    SIDES, TOOL_BODY_DUMP_TICKS, TOOL_CUT_CLEARANCE_M, TOOL_DUMP_GAP_M, TOOL_DUMP_STRIP_M,
-    TOOL_DUMP_TICKS, TOOL_HEAP_SKIRT_M, TOOL_SPILL_TICKS, ToolRead,
+    FallKind, SIDES, SoilFall, TOOL_BODY_DUMP_TICKS, TOOL_CUT_CLEARANCE_M, TOOL_DUMP_GAP_M,
+    TOOL_DUMP_STRIP_M, TOOL_DUMP_TICKS, TOOL_HEAP_SKIRT_M, TOOL_SPILL_TICKS, ToolRead,
 };
 pub use treat::{
     DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatPhase, TreatSite, Treating,
@@ -458,6 +461,20 @@ pub use zones::{BodySpot, Spot};
 use climb::Climb;
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
 pub use zones::Limbs;
+
+thread_local! {
+    /// How many times [`Sim::sees`] was asked on this thread ([`sees_asked`]).
+    static SEES_ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times a host asked whether one character sees another ([`Sim::sees`]) on this
+/// thread since it started: a measure for tests that assert an answer costs in proportion to
+/// what was asked for and not to the square of the characters (AGENTS.md rule 18). The
+/// simulation's own perception in a tick is not counted. It never affects a world and is not
+/// part of any state.
+pub fn sees_asked() -> u64 {
+    SEES_ASKED.with(std::cell::Cell::get)
+}
 
 /// Whether `entity` is a solid the physics gives a fixed collider: a `shape` with `solid`, or
 /// a `model` with collider boxes (once the host handed its parts over). Not a character, and
@@ -1967,6 +1984,8 @@ pub struct Sim {
     /// ground held it, its way and what it lets go, by entity, kept from one take-over to
     /// the next while the entity still has its tool.
     tools: BTreeMap<EntityId, tools::Kept>,
+    /// The soil that left the tools in the last tick ([`Sim::soil_falls`]). Not hashed.
+    soil_falls: Vec<SoilFall>,
     /// The presses of the three driver's buttons made between two ticks, by sender (a
     /// vehicle or a seated driver): a button that turned on as its stored input was replaced
     /// reaches the next tick whole, even when the input is replaced again, off, before a tick
@@ -2182,7 +2201,7 @@ impl Sim {
             walls_of: None,
             wall_roads: Derived::default(),
             feet_of: None,
-            ruts: Ruts::EMPTY,
+            ruts: Ruts::empty(),
             ruts_view: None,
             runoff: Runoff::empty(),
             compaction: Compaction::new(),
@@ -2318,6 +2337,7 @@ impl Sim {
             actuator_axes: BTreeMap::new(),
             tool_ids: Derived::default(),
             tools: BTreeMap::new(),
+            soil_falls: Vec::new(),
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
@@ -3956,7 +3976,10 @@ impl Sim {
         let found = cover::evaluate(
             &self.world,
             self.heights.as_deref(),
-            Some(&self.index),
+            Some(index::Standing {
+                index: &self.index,
+                everywhere: &self.index.standing_everywhere(&self.world),
+            }),
             &self.solids,
             &self.plants,
             ask,
@@ -3998,11 +4021,15 @@ impl Sim {
         let chest = self
             .posture_or_default(id)
             .chest(me.position, me.rotation_y_deg, character);
+        let standing = index::Standing {
+            index: &self.index,
+            everywhere: &self.index.standing_everywhere(&self.world),
+        };
         let seen: Vec<&cover::Threat> = threats
             .iter()
             .filter(|t| {
                 let heights = self.heights.as_deref();
-                cover::sees_body(&self.world, heights, &self.index, id, t, [eye, chest]).0
+                cover::sees_body(&self.world, heights, standing, id, t, [eye, chest]).0
             })
             .collect();
         let off = |to: [f64; 3]| {
@@ -4039,6 +4066,7 @@ impl Sim {
     /// Whether character `a` sees character `b` now ([`perception`]). False when either is not
     /// a character of the running world.
     pub fn sees(&self, a: EntityId, b: EntityId) -> bool {
+        SEES_ASKED.with(|asked| asked.set(asked.get().saturating_add(1)));
         match (self.world.entity(a), self.world.entity(b)) {
             (Some(a), Some(b)) => perception::sees(&self.sight(), a, b),
             _ => false,
@@ -4107,6 +4135,7 @@ impl Sim {
             who,
             &self.posture_or_default(id),
             &self.watch.interactables,
+            |vehicle, from| self.seat_to_enter(vehicle, from),
         )
     }
 
@@ -4251,6 +4280,7 @@ impl Sim {
             // Only a round in flight meets the zones: nothing is met while a shot is made.
             zoned: &[],
             plants: &self.plants,
+            down: &[],
         }
     }
 
@@ -4556,24 +4586,46 @@ impl Sim {
         level_db: f64,
         skip: impl Fn(EntityId) -> bool,
     ) -> (f64, usize) {
+        self.sound_level_through(point, ear, level_db, || self.sound_way(point, ear, skip))
+    }
+
+    /// [`Sim::sound_level_at`] with the solids in the way counted by `solids`, which is asked
+    /// only when the sound would be heard with nothing in the way: for a caller that keeps
+    /// the count of [`Sim::sound_way`] while the world is the one it was counted in. With
+    /// that count the answer is [`Sim::sound_level_at`]'s.
+    pub fn sound_level_through(
+        &self,
+        point: [f64; 3],
+        ear: [f64; 3],
+        level_db: f64,
+        solids: impl FnOnce() -> usize,
+    ) -> (f64, usize) {
         if !point.iter().chain(ear.iter()).all(|c| c.is_finite()) {
             return (f64::NEG_INFINITY, 0);
         }
-        let settings = self.world.sound.clone().unwrap_or_default();
-        let source = sound::SoundSource {
-            kind: sound::SoundKind::Signal,
-            source: EntityId(0),
-            point,
-            level_db,
-            tick: self.tick,
-            start_tick: self.tick,
-            until_tick: self.tick,
-            round: None,
-            surface: None,
-            event: None,
-            own_hears: true,
-        };
-        sound::level_at_ear(&self.field(), &source, &settings, ear, skip)
+        match self.world.sound.as_ref() {
+            Some(settings) => sound::level_through(point, level_db, settings, ear, solids),
+            None => sound::level_through(
+                point,
+                level_db,
+                &gamecraft_world::Sound::default(),
+                ear,
+                solids,
+            ),
+        }
+    }
+
+    /// How many solids the way from `point` to `ear` crosses, the entities `skip` names
+    /// aside ([`Sim::sound_level_at`]): a line through the world. It follows from the world
+    /// alone, so it holds for as long as the world is the same.
+    pub fn sound_way(
+        &self,
+        point: [f64; 3],
+        ear: [f64; 3],
+        skip: impl Fn(EntityId) -> bool,
+    ) -> usize {
+        sound::count_way();
+        sound::solids_between(&self.field(), point, ear, skip)
     }
 
     /// [`Sim::audible`], and with `window` the sounds that reach `at` within it, in the order
@@ -5771,6 +5823,13 @@ impl Sim {
         let mut tests = 0u64;
         // The vehicles with hit zones, once for every round of the tick.
         let zoned: Vec<EntityId> = self.physics.zoned().collect();
+        // Who lies on the ground for every round of the tick.
+        let down: Vec<EntityId> = self
+            .characters
+            .iter()
+            .copied()
+            .filter(|id| self.world.entity(*id).is_some_and(|e| e.is_down()))
+            .collect();
         // Where each round was at the start of the tick and where it came: its crack.
         let mut stretches = Vec::new();
         let listening = self.world.sound.is_some() || self.any_feels();
@@ -5785,6 +5844,7 @@ impl Sim {
                 &self.index,
                 &self.plants,
                 &self.characters,
+                &down,
                 &mut self.bodies,
                 &mut self.pending_downs,
                 &mut self.bleeds,
@@ -7824,6 +7884,7 @@ impl Sim {
                         who,
                         &self.posture_or_default(id),
                         &self.watch.interactables,
+                        |vehicle, from| self.seat_to_enter(vehicle, from),
                     )
                 {
                     // A door is worked by the press: it swings open or closed from the next
@@ -9211,9 +9272,7 @@ impl Sim {
             let groups = self.groups_of(entity);
             self.physics.place_character(
                 id,
-                entity.position,
-                character.radius_m,
-                body.posture.collider_height(character),
+                CharacterCapsule::of(entity, character, &body.posture),
                 groups,
             );
             // A body the layers keep from this character cannot be what it stands on.

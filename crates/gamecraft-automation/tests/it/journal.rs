@@ -11,6 +11,7 @@
 use crate::common;
 
 use common::*;
+use gamecraft_automation::Host;
 use gamecraft_engine::journal::Journal;
 use serde_json::json;
 
@@ -54,6 +55,39 @@ fn a_saved_journal_replays_to_the_same_hash() {
     assert!(e.contains(".json"), "{e}");
     let e = err(&mut h, "journal.save", json!({"path": "../out.json"}));
     assert!(e.contains(".."), "{e}");
+}
+
+/// The messages a host reads at every frame are `sim.state`'s after a save is loaded too
+/// ([`gamecraft_engine::Session::messages_showing`]).
+#[test]
+fn the_messages_showing_are_sim_state_s_after_a_load() {
+    let dir = TempDir::new("sim-save-messages");
+    let mut h = host_in(&dir);
+    h.set_data_dir(dir.join("data"));
+    ok(&mut h, "sim.start", json!({}));
+    ok(
+        &mut h,
+        "message.show",
+        json!({"text": "Before", "seconds": 60}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 3}));
+    ok(&mut h, "sim.save", json!({"path": "quick.json"}));
+    ok(
+        &mut h,
+        "message.show",
+        json!({"text": "After", "seconds": 60}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 3}));
+    let level = |h: &mut Host, what: &str| {
+        let showing = h.session().messages_showing(None);
+        let state = ok(h, "sim.state", json!({"hash": false}));
+        assert_eq!(showing, state["messages"], "{what}");
+        showing.as_array().unwrap().len()
+    };
+    let before = level(&mut h, "before the load");
+    ok(&mut h, "sim.load", json!({"path": "quick.json"}));
+    let after = level(&mut h, "after the load");
+    println!("messages showing: {before} before the load, {after} after it");
 }
 
 #[test]

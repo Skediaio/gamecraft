@@ -8,6 +8,485 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A cell left is a move
+
+The two entries below wrote an instance in its place while it stayed in its ground cell and
+gave the list whole when it left it, which is a change of the scene to the renderer: bounds
+of everything made again, every shadow cache dropped. A walker crosses a cell every few
+seconds, a wheel at 15 m/s twice a second, so a crowd or a convoy still changed the scene in
+most frames.
+
+- **A list one of whose instances left its cell is given as a move**
+  (`move_models::give_list`, `only_moved`): VisionCraft's `move_instances` and, for a skinned
+  item with its palettes, `move_skinned_instances` sort and cluster that item again and tell
+  the scene of a move only, so the other lists keep their bounds and no shadow cache is
+  dropped. For the rows of models (vehicles, their parts, what is mounted on them,
+  `place_list`), for the plain items of a character's group (gear, the weapon in a hand) and
+  for its skinned items (`Give::Move`, through `send_at_level`).
+- **A list is given whole** only when it is another list: longer or shorter (a character
+  comes, goes, is hidden or shown), other instances at a level of detail, a matrix that is
+  not finite, or a list that already waits as a change of the scene.
+- **The list of what a play moved is gone through once a sync** (`move_models::AtRest`). An
+  instance written in its place leaves the list of what a frame puts back; that was a pass
+  over the list for every place written. Sixty soldiers who shot have 660 entries in it
+  and 660 places written a sync, so 435,600 entries looked at a sync by that rule (worked
+  out, not counted before the change) and 660 now (`WorldRenderer::put_back_checks`,
+  `tests/char_move.rs`: 11 for one soldier, 660 for sixty).
+- **Counts.** A walker that leaves its cell, among 1, 20 or 60: 12 lists whole before, none
+  now and 12 as a move. The vehicle with its driver round its ring for 300 frames
+  (`tests/body_models.rs`): 600 lists whole on 2026-12-23, 309 on 2026-12-24, none now and
+  309 as a move.
+- **Pictures.** Four soldiers followed through five steps, one of them over the edge of his
+  cell on the way and back into it after, draw as a renderer that built the world whole where
+  they stand, to the pixel (`tests/char_move.rs`); so does the vehicle after its ring
+  (`tests/body_models.rs`). In VisionCraft a box that walks over a cell's edge in the cached
+  far cascade draws every frame as a full redraw does, byte for byte, which closes point (1)
+  of the entry below.
+- **The bench found a cost** (`tests/walkers_bench.rs`: 60 soldiers walking, whole live
+  frames, this change against the renderer of 2026-12-23 on the same VisionCraft, in turn,
+  five rounds). Written in place, the 660 instances of a frame were 660 writes to the
+  instance buffer, each a staging buffer of the queue's: the sync took 10.4 ms where giving
+  11 lists whole took 1.5 ms (medians of the rounds' medians). VisionCraft now writes what
+  moved in a frame once an item, as one range, when the frame is drawn; with that the sync
+  is 2.4 ms against 3.7 ms, which is no difference on a machine as loaded as the test's (its
+  load was 50 to 100, the rounds' medians ran from 1.2 to 5.3 ms). The whole frame there is
+  the software driver drawing, 5 to 10 s, and shows nothing either way; the shadow draws
+  are 66 a frame before and after, since nothing stands still in that world. What the change
+  saves shows where things stand round the walkers: their lists keep their bounds and the
+  shadow caches stay (`tests/body_rest.rs`, `tests/body_models.rs`, by count).
+- **Open.** (1) What a fight adds at every frame is still given whole (dust, flashes, holes,
+  loose parts): those lists grow and shrink. (2) A move sorts and clusters the whole item
+  again: for an item of thousands of instances of which one left its cell that is the work
+  of the list, not of the one. (3) Posing is about 0.5 ms a soldier a frame on the test's
+  machine whether he moves or not. (4) No time of a whole frame on a graphics card was
+  taken: the bench's machine has none. (5) A parked vehicle still writes: the parts the
+  simulation moves (wheels, hubs, a mount's ring and cradle) are put back at the file's rest
+  and written where they are at every frame, moved or not, since they became items of the
+  vehicle's own row on 2026-12-23. The car of `tests/body_models.rs`, ten such parts, writes
+  600 instances in 60 frames at rest, with no build and no list. The test asks for that
+  number as it is, a fault and not a goal: it must become 0 when a part is written only where
+  its place changed. What it costs the shadow caches is not measured.
+
+### 2026-12-25: Looking down, the viewer's own body stands under its own eye
+
+Crouched and looking 40 degrees down, a player saw his own chest: the view looks from over the
+character's place, and the crouch leans its head 0.41 m ahead of that.
+
+- **The body goes to the view, not the view to the body.** The simulation's eye is what a shot, a
+  wall and the network know; a picture must not move it.
+- **As far as its own eye, and no further**: there a head is, so the chest and what is worn on it
+  are seen as a person sees them. Further back would hide them, and no number per clip is needed.
+- **Only as the look goes down.** Level, nothing of the body is in the way, and in a crouch the
+  support hand would come 12 cm short of the weapon.
+- **Rejected: leaving out the trunk.** What the renderer does not draw casts no shadow, so the
+  player's own shadow would lose its trunk; and clothes in parts would need a rule each.
+
+### 2026-12-26: A cell's own items end by the switch that shows its merged mesh, not by a distance
+
+A cell's items ended by their own distances, a cell's diagonal (181 m) past where the merged mesh
+took over by the cell's. The quality of a live frame and the field of the view divided both, the
+diagonal too, and the cell stayed 181 m across: at medium quality the back of a cell was drawn by
+nothing over up to 90 m, at low up to 115. A picture is drawn at the highest quality and never
+showed it. A model with a distance in metres had the hole at every quality.
+
+- **One decision for both.** The far level's take-over (its merged box beyond the cell's
+  distance, with a metre of hysteresis) is told to the renderer per cell, and the cell's items
+  draw until then and not beyond, whatever their own distance to the eye. Never by neither, and
+  by both only for the sixteen frames in which the items dissolve; on the way back the merged
+  mesh stays until they have dissolved in. This replaces *No hole at a cell's corner* of the
+  entry of 2026-11-25. Its band in which both drew, and faces fought faintly, is gone.
+- **The box of what the cell holds** decides, as it did for the merged mesh: nothing nearer than
+  the take-over is ever coarse, a long wall that sticks out of its cell included.
+- **What it costs**, all passes, mean of 36 views each, with the things that were missing now
+  drawn. Ridgeback: 1359 draws before and 1238 after at low, 1566 and 1420 at medium, 2008 both at
+  high. Spoilbank: 1036 and 926, 1144 and 1090, 1749 and 1639. Skirmish: 130 both, 136 and 134,
+  144 both. Triangles at low and medium between 3 % fewer and 4 % more, at high at most 6 % fewer.
+- **Rejected: the diagonal in metres that nothing divides**, which closes the hole too: 12 to 32 %
+  more draws at low and 5 to 32 % at medium. **Rejected: a shorter band** (120 or 90 m) with an
+  earlier take-over: less, and a coarse copy inside the real things from 30 to 60 m on.
+- **A model that a distance in metres ends before the take-over stays gone**, as the entry of
+  2026-11-25 says and a mount already did: the merged mesh leaves it out, where until now it came
+  back at the take-over. It is still drawn on until there when it reaches it.
+- **The merged mesh casts a shadow from nearer on**: nothing else casts for the cell any more, so
+  its first cascade is chosen by the depth its distance has in a corner of the view.
+
+### 2026-12-26: The water layer steps over its cells in arrays and keeps what its faces find
+
+With the picture out of the way (*A running world's water is walked*, below), a full layer
+cost the simulation itself: 32,768 cells scattered over a world 8 km wide, as full rain on
+ground that takes none of it leaves them within seconds, took about 100 ms a step of the
+layer, every third tick, for as long as the water lay. Timed stage by stage, it was the map
+of cells and not the ground: the step asked the map for a cell by its index 255,488 times
+(each cell, each of its four neighbours, each cell twice more to share out and write back,
+each transfer) and read the ground at 78,848 faces to ground the layer holds no cell of.
+
+- **The step works on the cells in their order, as arrays.** It copies the cells out in the
+  order of their index, finds the four neighbours of each by one pass over that order (north
+  and south are the cells before and after; west and east by walking two columns side by
+  side together), does the flow on the copy and writes it back in one pass. The map is asked
+  only for the rain's visits and for the cells a step makes.
+- **What a face to unheld ground finds is kept with the cell**: the ground's height there,
+  or that it is off the terrain or under a water. It is let go for every cell when a world
+  is taken over (its ground, its square and its waters may be others) and for the cells
+  within one cell of ground that moved, and read again at the next step. It is derived: not
+  hashed, not written to a document or sent, and it makes no two layers unequal; a snapshot
+  takes it along as it is.
+- **Bit for bit.** The arithmetic and its order are what they were; no pinned hash moved.
+  `tests/it/runoff_pins.rs` folds the state hash of every tick and the ledger over rain,
+  run-off and drying on hills of asphalt and of grass with water leaving over the edges,
+  water areas that come and go in a world taken over, ground dug and filled beside and under
+  the water, and a snapshot put back, into numbers recorded with the step as it was.
+- **Counted** (the gate in the same file, a full layer of 32,768 cells and 104,960 faces):
+  255,488 lookups and 78,848 probes of the ground a step before; 256 lookups (the rain's
+  visits) and 0 probes after.
+- **Timed** on one build machine, same world, a test build: about 108 ms a step before,
+  about 10 ms after (median of 100 steps; a single step reached 42 ms on that shared
+  machine). The ticks between the steps cost nothing either way.
+- **One pass less.** The cells soak and dry in the copy before it is written back; only in
+  a step that made a cell are they written back first, so that the new cells soak and dry
+  at their places in the order, as they did.
+- **Not done here: cells that rest.** Nearly all of a full layer is water too thin to see or
+  to run: after 15 s of that rain 32,593 of the 32,768 cells hold 2 to 5 mm (water is drawn
+  from 5 mm) and they are gone about two minutes after the rain. Letting a cell at rest
+  sleep, or a film that cannot run leave the layer, would change results in worlds where
+  rain runs, and is a card of its own.
+
+### 2026-12-26: A release builds only once what it ships, and checks that
+
+- **`check-windows` is gone from the gate.** `build-windows` compiles the same two programs with the
+  same features on the same kind of runner, and `xtask` by running it, and `publish` needs it.
+- **The browser check plays a page of the release.** The gate built the window once more with Trunk
+  for it, a page nobody downloads. The `page` job takes the web zip of `skirmish` as `export-games`
+  made it, compares it with the sums, and plays it with the same two scripts. `skirmish` has plants
+  and streams its cells, as the check needs. Not checked on GitHub any more: that Trunk builds the
+  window, and the page with the example world in it, which is a developer's.
+- **The picture programs are built without debug information** (`cargo xtask gpu-build`), not stripped
+  after: with it the list was 47 GB, and the release of showcase.47 failed on a full disk.
+- **Artefacts are kept five days.** What is published is on the release page; the rest is for looking
+  into a run that failed. A test of `xtask` keeps every one under a week.
+
+Why: a commit is built and checked before it is tagged; a hosted runner's hour spent on doing a thing
+twice finds nothing the first did not.
+
+### 2026-12-25: A character that is down is met where it lies
+
+The picture lays a character that is down on its left side; the simulation kept its capsule
+upright over its feet. So a round through the body on the ground met nothing, and a round where
+nobody stood any more met a man nobody saw; `query.raycast` and the physics did the same.
+
+- **Chosen.** The body of the posture it had, turned a quarter on to its left side as the picture
+  turns it (`Posture::body_capsule`): what a round, its zones, plates and marks, the queries and
+  the rigid bodies meet. For every world, not behind a component: it was a fault.
+- **At the end of the tick.** A round that downs a character does not lay it down for the other
+  rounds of that tick: they meet it standing, whichever flies first.
+- **Not chosen.** Moving the picture to the capsule: nobody falls and stays upright. Asking the
+  ground, a wall or a door where the body can lie: that is the work of the falling body, and
+  replaces this pose (roadmap, M6).
+- **Unchanged.** Where a walker goes round a body, what a door closes on, where its eyes are and
+  what a blast reaches still read the upright body over its feet.
+
+Why: rule 4 (what is met is what is seen), rule 11 (red before green).
+
+### 2026-12-26: A running world's water is walked a bounded part at a frame, and made again only where it shows
+
+*The water on the ground is drawn tile by tile* (2026-12-25) made the tiles again a part at a
+sync, but still took a copy of the whole layer and cut it into tiles whenever the simulation
+handed another. A game measured the release before it at 7 frames a second once rain water
+stood, with no build of the scene. The case, counted (`tests/rain_cost.rs`, *a full layer
+under rain*): a flat world 8 km to a side whose ground takes no rain, full rain from dry, one
+who walks with the camera behind, a sync at every tick. The layer is at its cap of 32,768
+cells, all over the map, within seconds, and moves every third tick.
+
+Ninety seconds of it, 5,400 syncs, on the software adapter of a shared machine (the counts
+prove, the times illustrate):
+
+| | the release | tile by tile (2026-12-25) | walked (this) |
+|---|---|---|---|
+| cells of the layer looked at in one frame, at most | 32,768 | 32,768 | 379 |
+| tiles made in one frame, at most | the whole layer | 108 | 16 |
+| tiles made in 90 s | - | 150,114 | 15,004 |
+| sync, all 5,400 | 579,836 ms | 38,501 ms | 9,959 ms |
+| sync, median | 3.5 ms | 0.32 ms | 1.1 ms |
+| sync, worst | 1,964 ms | 90 ms | 23 ms |
+| sync at a step of the layer, once the films have run off | about 130 ms | about 13 ms | 1.1 ms |
+
+- **Walked, not handed over.** `WorldRenderer::follow_runoff` looks at the next tiles of the
+  layer each frame, found by lookups in it (`Runoff::read_between`), at most 2,048 cells and
+  64 tiles. No copy, no cut of the whole. The median is higher than before because the walk
+  goes on in every frame while the layer moves, where the copy came every third; no frame
+  carries the layer any more.
+- **A bound in tiles beside the bound in cells.** The films of a shower are tiles of a few
+  cells: 108 of them fitted in the 512 cells of one sync, each an upload and an item.
+- **Nearest the eye first.** The tiles that wait are made in the order of their distance
+  from the eye, the longer out of date first among equals: a film under the viewer's feet
+  that comes seconds late is seen.
+- **Only what shows.** A tile is made again when a depth in it moved by more than a
+  millimetre or a fiftieth of itself, a soak by more than a fiftieth, or a cell began or
+  ended to draw, measured against what the tile was made from. Once the first films had run
+  off, 47 tiles were made again at every step for depths that moved by micrometres; now
+  none is until one shows.
+- **Not built: a draw distance.** Tiles are drawn however far they are. In the case above
+  160 tiles draw once the films have run off, 5 of them within a kilometre of the walker and
+  30 within two; while the first films stand, thousands draw. A draw distance of a kilometre
+  would leave out 155 of the 160 and nearly all of the first thousands, which are what the
+  first fifteen seconds pay for (median 5.4 ms a sync). It changes what a far view over wet
+  ground shows, so it is the developer's to decide.
+- **Not part of this: the simulation's own step.** With the layer full, a tick that steps it
+  took 95 ms in the same run (median of 100; the other ticks 0.2 ms), and it steps for as
+  long as any cell holds water, also after the rain. That is the frame rate once the picture
+  is out of the way, and a card of its own.
+
+### 2026-12-25: The game master's badges read their rows a part at a frame, without who sees whom
+
+The window's game master asked `gm.overview` once a second for every character in view, to
+draw the badges. Each row of that answer lists the characters it sees, which asks the
+simulation's perception of every other character: the cost grew with the square of the
+characters, in one frame. No badge and no panel of the mode shows those lists. And twice a
+second the mode walked every entity of the world to find the characters (the scan of what is
+in view, the groups of the world panel).
+
+- **`gm.characters {ids, sees?}`** answers the overview's rows for the characters named and
+  nothing else of the overview, without `sees` unless asked. `gm.overview` answers as it did.
+  An id that is no character has no row and the answer does not say which it left out: a
+  list of what is missing would tell a seat what it may not know.
+- **The badges ask for the rows of the badges laid out** (at most 200), 16 at a frame
+  (`BADGE_ROWS_A_FRAME`), a round a second; before the first layout and after the picture
+  changed its size, for the characters in view. A row is at most as old as before: a second
+  and the frames its round takes.
+- **The selection's panel asks once** for its characters, where it asked the whole overview
+  once for each.
+- **The characters are the simulation's bodies while it plays,** each looked up, as the
+  engine's own game master commands find them: no walk over the entities.
+
+Counted by the mode's own frames over a crowd, 120 of them (two seconds), in
+`badges.rs` (*the frames over a crowd cost what is shown*), red before:
+
+| | 60 characters, before | after | 300 characters, before | after |
+|---|---|---|---|---|
+| Times perception was asked | 7,080 | 0 | 119,600 | 0 |
+| Walks over the entities | 4 | 0 | not run | 0 |
+| Rows read in one frame, at most | 60 | 16 | 200 | 16 |
+| Asks, rows | 2, 120 | 8, 120 | 2, 400 | 26, 400 |
+
+(The run before stopped at its first refusal, with 60. For 300 the column before is from one
+ask of the old kind counted in the same test, 200 rows and 59,800 questions to perception as
+the overview lists at most 200 characters, taken twice for the two seconds.)
+
+`view.stats` already says how many ticks a frame ran (`work.ticks`); the protocol now says
+that `tick` is the time of a frame and not of one tick.
+
+**Open.** The mode still lays the badges out at every frame for every character in view, and
+reads the world panel's overview (without rows) and the state hash once a second; none was
+counted as a cost that grows. Whether the game master's view is slow in a town for the
+picture's sake waits for figures from a played world.
+
+Why: rule 18 (work counted, in proportion to what is shown), rule 1 (the rows are a command,
+and the mode asks it as anyone would), rule 4 (nothing the mode reads is hidden from another
+host).
+
+### 2026-12-25: What a scene's build uploads is uploaded before it
+
+The frame that builds a scene drew the plants' textures, merged and uploaded the far levels, and
+then built: over a second on a page with the loading screen standing still.
+
+- **The textures and the far levels are made in the loading screen's slices**, a species or a
+  cell at a time, for as long as a slice lasts (`renderer/prepare.rs`, `renderer/far_ahead.rs`).
+- **The build makes its own plan and takes only what is of its content** (the key it keeps far
+  levels by from one build to the next). What does not match is freed and made as before, so what
+  is made ahead changes when the work is done and never what is drawn.
+- **Items are made by the build**, in its own order: ahead only the meshes are on the GPU.
+- **So are the models, the terrain layers, the road materials and the images**, one a step
+  (`renderer/uploads_ahead.rs`), also for a world without a plant: such a world skipped the
+  preparation, and one of 13 742 entities stood for 5.8 s in the frame that built it. That frame
+  takes 0.19 s now, 0.10 s with the files and the shaders kept (was 3.4 s). A step cannot be
+  split further than one thing: the longest are a road material (three large images, 0.25 to
+  0.43 s), what a dressed body is drawn without (0.1 to 0.2 s) and the largest models (0.14 to
+  0.2 s).
+- **A model with parts of its own is read once**, for the room it takes and for its upload: the
+  read a thread made ahead knows no parts.
+- **A world that is played is not put behind a loading screen for a new model**: only plants to
+  make are worth it, as before.
+- **A scene that is built gets one more frame under the screen**, and the menu that comes from
+  under it is whole at once: the first picture is the one that stays.
+- **A start in a world that is built is its own whole bar**, so bar and count say the same. A
+  build that follows all the same goes on from where that bar was and fills the rest: the bar
+  never moves back. A start last shown at 95 % leaves the build the last 5 %.
+- **Keys, the pointer and the pads are nobody's until the start's screen is gone**, for the build
+  that follows its commands as for the commands. Before, Escape during that build opened the pause
+  menu behind the screen, and the game began paused.
+- **A build in parts says where its time went**, as a whole build does (`BuildTimings`).
+
+### 2026-12-25: The first start of a game compiles its shaders under the loading screen
+
+A graphics driver compiles a scene's shaders once and keeps them on disk. The very first start of
+a game was a window with nothing in it for 65 to 85 s, and then one frame of the world that took
+up to 33 s; the first change to high quality was a frame of 45 to 89 s. Warm, all of it is under
+a second, so nobody who develops a game sees it and everybody who is given one does.
+
+- **A pipeline is compiled when it is first used**, no longer when a renderer is made, and the
+  renderer lists those its frames will need (VisionCraft's `Ahead`;
+  `WorldRenderer::pipelines_ahead`). The first picture needs only the interface's own.
+- **The window compiles the list under its loading screen**, on every thread of the machine but
+  one, as a stage with an honest count: compiled of listed. The list is what the world can come to
+  need, not what it first shows (`design/hud.md`, *Loading screens*): a pipeline made in the
+  middle of play is a frame of seconds, which is worse than a longer bar.
+- **Two pipelines of one shader never compile at once**: the driver finds the second in its cache
+  when the first is there, and would do the work twice otherwise.
+- **Nothing that stands in the world is ever left out of the picture.** A soldier, a vehicle or
+  a wall that is there and not drawn is a worse fault than a late frame, so a frame compiles what
+  the list missed; only smoke, rain and other particles wait. `view.stats` counts both.
+- **The blended shader shaded twice** and cost 20 s and 17 s in its two forms; shading once and
+  choosing afterwards halved both.
+- **wgpu's own pipeline cache is not used**: making one is `unsafe`, which this repository
+  forbids, and it would only help where the driver keeps no cache.
+- **Measured** natively on an integrated Intel GPU with eight threads, low quality, an empty
+  shader cache, three starts each of two example games: the first picture after 0.32 to 0.55 s
+  (was 65.7 to 84.5 s) and the world after 13.4 to 16.1 s (was 67.3 to 115.6 s). With the cache
+  there: 0.23 to 0.30 s and 1.0 to 1.2 s (was 0.43 to 0.97 s and 1.2 to 2.1 s). The first change
+  to high quality counts for 17 to 19 s and its longest frame is 0.1 s (was one frame of 45 to
+  89 s). Twelve example games played by their recorded inputs from an empty cache, at low and at
+  high, with a character, a model, smoke, sparks and rain added in play, needed no pipeline late.
+
+### 2026-12-25: The water on the ground is drawn tile by tile, a bounded part at a sync
+
+A play test of a pack on the release before *The models of bodies follow them* (2026-12-23)
+ran at 14 to 18 frames a second in rain, and for the ten minutes the ground dried after it,
+with one build of the scene a frame. Counted first, on a yard of two machines at rest and 24
+houses through 600 ticks of rain from dry and 600 of drying, a sync at every tick
+(`crates/gamecraft-render/tests/rain_cost.rs`; the software adapter of a shared machine, so
+the counts prove and the times illustrate):
+
+- **The build of the scene was the woken vehicle, and is gone.** The simulation steps a
+  resting vehicle again while the ground wets or dries or water runs under it (its tyres read
+  both), so its pose is written at 598 of 600 ticks of rain. Before 2026-12-23 a body that
+  draws a model was built where it stood, so each of those ticks built the scene: that is the
+  play test's count, and why a ground that wets and dries in a second made it go away. The
+  same yard counted on that release: 598 builds in 600 ticks of rain and 600 in 600 of
+  drying, 17 chunks and 89,600 triangles uploaded at each, and none when no body at rest
+  draws a model. Since
+  then the model follows its body: 0 builds of the scene and of the ground, 0 chunks and 0
+  triangles uploaded over the shower and the drying, with and without streamed cells; 22
+  instances written in their place a tick. The test keeps it at 0.
+- **What was left was the water layer, made whole at every step.** Under rain the simulation
+  hands another layer every third tick. It was one mesh for the water and one a band of
+  soaked ground, made again whole each time: every held cell read, with the ground under it.
+  A shower on asphalt holds 10,000 films too thin to draw after ten seconds, and a poured
+  puddle of 13 cells: 1,809,905 cells read in 600 ticks to draw the 13, 34 ms at each step.
+  And after a long shower every cell of the layer holds a puddle: 32,761 puddles took 460 ms
+  to make whole, at each step.
+
+So the layer is drawn in tiles (`renderer/water_layer.rs`, `design/run-water.md`, *Tile by
+tile*):
+
+- **Tiles of 16 cells, each one item,** made from its cells and the ring of cells around it:
+  a cell draws from itself and the eight beside it, so the tiles are the layer's meshes
+  triangle for triangle (a unit test compares them).
+- **Listed for what is drawn, signed by what is read.** A tile with no cell of 5 mm of water
+  or soaked to a tenth in it or beside it is not listed; a tile whose cells are those it was
+  made from is left alone, whatever the revision.
+- **A renderer of live frames makes at most 512 cells of out-of-date tiles a sync**
+  (`REDRAW_CELLS_PER_SYNC`), the longest out of date first, and looks at a layer handed
+  meanwhile once they are made. A running puddle is level at every sync, as it was; a full
+  layer is level within about a second, in which a puddle under rain rises a fiftieth of a
+  millimetre. A renderer that only makes pictures makes every tile at once. Chosen over a
+  step in time for the whole layer: that bounds how often the work is done and not how much,
+  and the full layer is one hitch of half a second however rarely it comes.
+- **The water over the soaked ground, by construction.** The renderer draws blended parts far
+  to near by the middle of their bounds, and the parts of one item in their order. Three
+  items of the whole layer put the water over the damp ground only because the middles of
+  their meshes lay that way; tiles as three items each did not (45,000 pixels of a picture of
+  drying ground differed). A tile is one item, the bands its first parts and the water its
+  last.
+- **A build of the scene and a change of the ruts leave the water drawn** and put its tiles
+  out of date, where they removed it and made it whole.
+- **The window hands the simulation's layer, and its view is asked for only when it moved
+  or is another layer** (`follow_runoff`). The view is a copy of every cell and was made at
+  every frame. The revision alone does not say it: a game begun again, another world, a save
+  loaded or a simulation put back is another layer that may stand at the very number with
+  other water. So a layer carries an origin beside its revision (`LayerOrigin`): its own
+  when it is made and when it is copied, shared only with its views; no state, equal in every
+  comparison, in no hash. A test hands a second simulation at the first's revision and gets
+  the second's water. The ruts of the run were compared by their revision alone in the same
+  way and carry the same token (`LayerOrigin`): a second layer of ruts at the first's
+  revision drew the first's cells, 2 where it holds 5, and draws its own.
+
+Measured, the old way timed in turns with the new in one run (its meshes alone, without
+their upload):
+
+| | made whole | tile by tile |
+|---|---|---|
+| Shower on asphalt, cells read in 600 ticks of rain | 1,809,905 | 58,915 |
+| the same, most cells read by one sync | 10,000 | 324 |
+| the same, time over 600 ticks, longest | 5.6 s, 34 ms | 0.69 s (the whole sync), 3.6 ms |
+| 600 ticks of drying after it, cells read | 802,424 | 30,236 |
+| Flood of 32,761 puddles that rises, cells read a sync | 32,761 | 540 at most |
+| the same, time a sync, longest | 460 ms, 490 ms | 6 ms, 18.5 ms |
+
+**The picture is the same to the pixel:** wet, soaked and drying ground from two cameras,
+seven pictures of 640 by 360 taken before and after, differ in no pixel, and a renderer that
+works a part at a sync ends on the picture of one that makes the layer at once. A frame's
+draws per pass, the items held and the time to encode a frame are the same after 41 builds
+of the scene as before them (the pinned VisionCraft).
+
+**Open.** The simulation keeps resting vehicles awake while the ground wets or dries, for ten
+minutes after a shower by default: their tick, and 22 instances a tick here. Whether a tyre
+at rest must follow the wetness is the simulation's to answer (it would move hashes).
+Looking at a full layer costs 16 ms on this machine (once a second under a flood; 2.3 ms for
+32,761 films with a puddle among them, at each step). `view.stats` does not say the water's
+work yet; the renderer counts it (`runoff_tiles_made`, `runoff_cells_read`,
+`runoff_triangles_uploaded`, `runoff_tiles_waiting`). The wet look of the ground itself is
+the rain's (`set_wet` from `environment.rain`), not the ground's wetness: it comes and goes
+with the shower at once, as before.
+
+Why: rule 18 (the work is counted, and in proportion to what is drawn), rule 17 (the
+pictures were looked at), rule 2 (the tiles are derived from the layer and made again at
+will).
+
+### 2026-12-25: A map opens without its sheet, and keeps its features' quads for a zoom
+
+A sheet of 8192 × 8192 pixels was read, halved into its mips and uploaded in the frame that
+opened the map, which held the window for a second. Its features were made into quads again at
+every frame, all of them, wherever the view was. What it does now is in `design/map.md`,
+*What a frame costs*; the choices:
+
+- **The loading screen does not wait for the sheet.** A player may not open the map for
+  minutes, and a map without its sheet is already of use: paper, features, grid and notes. So
+  the sheet has no stage and no share of the loading's fraction; its state is in `view.stats`.
+- **A thread for an image, joined by nobody.** It is told to stop when the image is let go and
+  ends at its next step. Joining it could hold a frame for the read of a whole JPEG, which is
+  what this is to prevent. It holds nothing but the image, and what it makes is the same
+  whoever makes it, so no result depends on its timing.
+- **A picture waits.** `view.render` shows the sheet or a problem, never the state of a read.
+- **Kept per feature, on the paper, not on the picture.** The quads are worked out with the
+  sheet's corner at the origin and moved to where the view has it, so a pan costs only what
+  comes into view, and a map panned to a place is, byte for byte, the map opened there.
+- **Rejected: a texture of the drawn features.** It would soften the strokes between zooms,
+  which *Strokes are sharp at every zoom* rules out, or be drawn again at each pan.
+- **The pixels of a sheet are not kept in memory** after the upload. Nothing reads them again,
+  and they were 256 MiB for such a sheet.
+
+### 2026-12-25: A tracer is a burning point with a short tail, and its ammunition says how it looks
+
+A streak was 0.04 s of flight, even from end to end: 31 to 34 m in the first ticks, a core of 3
+pixels in a glow of 8 at any distance and hour. For two ticks it read as a beam from the muzzle
+to the horizon, and no game could change it.
+
+- **The default length is one tick's flight.** The line of a tracer is made by the eye, which
+  sums light over about a tenth of a second (Burr, *Motion smear*, Nature 1980); on a screen the
+  viewer's own eye does that over the frames. A frame that draws more than was flown since the
+  last one shows the smear twice. One tick is the shortest streak that leaves no gap between two
+  ticks seen from the side.
+- **A burning head, a fading tail.** The light comes from a small charge in the base of the
+  bullet; it is seen by day and is "very bright" at night (Wikipedia, *Tracer ammunition*). From
+  behind, the shooter sees that point and hardly any line.
+- **`length_m`, `width_m` and `brightness_cd` on the ammunition's `tracer`**, optional, so a card
+  without them reads and writes as before. Physical units, not pixels: the picture holds the
+  width between two bounds of pixels and sets the brightness against its exposure.
+- **The defaults of 0.03 m and 500 cd are estimates** of the right order, judged in pictures by
+  day, at dusk and at night. No public measurement was found.
+- **The halo is a stack of round spots at the head**, not a tapering line: the shader of the
+  lines takes a line's width from one end, so one that tapers is cut, worst seen end on.
+
 ### 2026-12-25: The workflows name their Rust version
 
 Rust 1.101 came out while a pull request was being tested on 1.100: its clippy reads a lint
@@ -20,6 +499,207 @@ more strictly, and the pull request failed on code that nobody had changed since
   gate, state hashes included.
 - **Rejected: a `rust-toolchain.toml`.** It would bind everyone who builds the engine to one
   version; a recent stable Rust stays enough for them (`development.md`).
+
+### 2026-12-25: The key to get in reaches a seat, not the middle of the vehicle
+
+`interact` measured reach and facing to the vehicle's middle and `vehicle.enter` to the seat, so
+at the cab of a truck 8 m long the key did nothing, and by a car the prompt could show where the
+press was refused. Both now measure to the nearest free seat with a door.
+
+- **Facing the middle still counts**, beside facing the seat: whoever got into a small car by
+  looking at it still does. Reach alone decides whether a seat can be taken.
+- **A full vehicle is nothing to interact with**: no prompt, where the press only gave a problem.
+- **A rule of the simulation changed**: a press that did nothing may now get in, so a recording
+  with such a press ends on another hash. A world without one hashes as before.
+- **An `interactable` of its own on a vehicle keeps its own reach**, from the middle, as its
+  author set it.
+
+### 2026-12-24: An engine's limiter eases the clutch and never drives the wheels
+
+The clutch slips at its capacity from the faster side to the slower, bounded so that it never
+takes the engine over its limiter. Where a shift ended with the engine already past the limiter
+(a machine that ran down a slope in the gear before), that bound asked for a torque the other
+way: 6.5 kN·m from an *open* clutch, all of it onto the wheels. An excavator of 25 t on a slope
+of 20 degrees had its rims at 212 m/s a moment later and left at 16.7 m/s.
+
+- **The bound may only take away.** Between nothing and what the clutch gives of itself; an
+  engine past its limiter comes back by its own braking and its cut fuel. The machine now runs
+  down the same slope at 1.5 m/s.
+- **What hashes otherwise.** A world in which a vehicle's engine is carried past its limiter.
+
+Why: rule 11 (the unit test was red: torque through a clutch with no capacity), rule 16 (every
+vehicle with a `drivetrain`).
+
+### 2026-12-24: `vehicle.right` sets a vehicle back on its wheels, with what is jointed to it
+
+`body.teleport` moves one body: an excavator of five, set upright by it, left its arm behind.
+
+- **One command of the engine.** `vehicle.right {entity, yaw_deg?}` stands the vehicle on the
+  ground where it lies, or up to a few metres beside it where it would meet something, level
+  with the ground there, at rest, its actuators back at the pose the document gives them. It is
+  one of the commands a rule may send and a play records (`vehicle.park` was missing from that
+  list and is on it now). `docs/design/vehicle-dynamics.md`, *Righting*, has the rest.
+- **A game sets the price.** The engine asks nothing for it and does not say when it may be
+  used: Spoilbank's crane is a rule of the pack.
+
+Why: rules 1 and 5 (a way back an agent has too), rule 16 (a capability; the crane is a thing).
+
+### 2026-12-24: Spoilbank's machines are a real machine's by its maker's page; a crane sets one up
+
+The excavator started with its hull on the ground and its arm up to 0.7 m off its pins. Changed
+one at a time: with only the arm on its pins it still lay on its hull; with only the hull clear
+it stood nose down with its rear wheels off the ground. Both, and its balance, were wrong.
+
+- **The excavator** has the undercarriage, the clearance (47 cm), the masses, the arm (5.7 and
+  2.9 m), the bucket (1.3 m³), the travel speed and the swing torque (82 kN·m) of one real
+  machine of 24.6 t; `examples/spoilbank/README.md` names the page of every number. It tips
+  where the maker says it does. `mount()` counts the tyres' squash, and a test holds every
+  machine to it a second after the start: on all its wheels, nothing else touching, no joint a
+  centimetre off its pin.
+- **The boom starts and stops softly** (15 degrees a second squared). Stopped within half a
+  second, a full bucket on its way down over the side asked for 200 kN·m more than the machine
+  has there and threw it over on level ground.
+- **The rear axle turns as one, the front one is limited-slip** (2026-12-25; before, the two
+  wheels of a side turned as one, as the ends of a track do). Measured on the haul road, on
+  20 degrees with a full bucket out to the side, and parked under its house's swings. A side
+  as one, or both axles locked: it scrubs through the bend, leaves the road with its arm to
+  the side and goes over; parked it turns 0.26 to 0.38 degrees. Both axles limited-slip: a
+  light wheel spins, the brakes do not win on the slope (4.6 m/s) and it stands still in the
+  bend. The rear one locked holds the slope (1.4 m/s, and stands under its brakes), climbs the
+  road with its arm along it, never went over, and turns 0.08 degrees parked.
+- **The arm along the machine.** Uphill with its arm out to the side it still leaves the
+  road's bend (4 m off its middle) and stands on the bank. No machine travels so: the start
+  screen says it, and the HUD warns while it rolls with its house more than 30 degrees off its
+  line, before or behind.
+- **It is still four hidden wheels, not tracks.** The engine's `tracks` feel an arm's swing a
+  tick late and walk, and cannot pivot in place with a `drivetrain`: a later step.
+- **The crane.** By a machine that lies over (30 degrees) a key calls the crane; six seconds
+  later the machine stands, empty, and the crane has its €150 or what there is in cash: a
+  player with no money is not left with a machine on its side. It takes nothing where it
+  finds no room.
+- **Open, in the engine:** in that runaway the brakes did not win. The clutch stayed locked at
+  twice the limiter's speed and gave the braked wheels 750 N·m that the engine did not lose:
+  the lock counts a brake's whole torque on a wheel the brake already holds. Seen only with an
+  engine carried far past its limiter; no machine of the pack gets there now.
+- **The levelling job is one.** Its three heaps lay 11 cm high, under the 12 cm it allows: it
+  paid as it was taken. They lie 22 cm high, and a test takes every job untouched and is
+  paid for none. The dozer that could not get over them before this day pushes them flat in one
+  pass, so the whole site is won in the recorded play.
+- **From the pack's earlier rounds** (2026-12-21 to 23): a rule may park a vehicle, and parks
+  the excavator as the player sits down in it; there is no loader (the excavator digs and
+  loads); the stockpile is a soil of its own; the dumper's body lies between its axles.
+
+Why: rule 14 (facts of public pages; no maker is named in the game), rule 16.
+
+### 2026-12-24: A tool's way out of the ground is not held
+
+A tool is held where the ground's resistance is more than its drives can push with, and the
+resistance was the soil's over the edge's length by the depth the edge stood at, whichever way
+it went. A bucket half a metre deep in firm earth met 2 MN on its way *up* with 80 kN of boom:
+held, told to hold again every tick, it never came out, and settled deeper meanwhile. (Seen
+before: the pit's own gravel, 2026-12-21, for which Spoilbank's stockpile was given a softer
+soil.)
+
+- **Steeper than the plane the ground breaks along, it comes out.** Ground pushed along breaks
+  up to its surface along a plane of 45 degrees less half its angle of repose. A way steeper
+  than that lifts what lies on the tool and is not held; along the ground and less steep than
+  that nothing changed, and rock still stalls a bucket.
+- **What presses it down is still carried**, by a support that only pushes up
+  (`Physics::bear_at`). The first form held the bucket still on the ticks it sank, so it went
+  down one tick in two, metres in twenty seconds, under a machine that leaned on it.
+- **Not chosen.** The level share of the way as the depth's share: a boom lifts its bucket a
+  little forward too, and a third of 2 MN holds it as well.
+- **What hashes otherwise.** A world where a tool that its drives could not push on was asked up.
+- **An order, not a droop.** Some joint of the arm is given an axis (a key held), or has 2
+  degrees or more to go, the way that lifts the tool; a held arm gives about one under a
+  machine that leans on it.
+- **What a machine that lies on its bucket does.** `thrown`'s machine tips onto its full bucket
+  with its arm ordered in. It came back on its wheels by itself before, and only because its
+  arm, held, gave way from 30 and -60 degrees to -11 and -43 while the bucket sank 1.4 m into
+  firm ground: this fault. Now the arm stays where it is ordered and the machine lies on its
+  nose and its bucket. It still wins no energy that nothing gave it, by the same limits; the
+  test's last claim is another one. That rig is heavy at the front by design (a tenth of its
+  weight on the rear axle), so its boom ordered up turns the machine over its nose and not the
+  bucket out of the ground. What brings it back is its driver drawing the stick in: the arm
+  goes where it is ordered, the bucket comes out and the machine stands on its wheels. With
+  its arm out it has gone over its nose, and no order to its arm helps: a crane sets both
+  back (its bucket emptied, then `vehicle.right`; righted with its bucket full and its arm
+  level, as it was made, it tips over again). That a bucket ordered up comes out has a test of its own, on the same machine
+  standing on its wheels. A bucket stuck for good is worse than a machine that needs a crane.
+
+Why: rule 11 (red before: 40, 60 and 90 degrees up out of rock), rule 16 (any tool, any soil).
+
+### 2026-12-25: A wood is of a few different trees, as many as the game says
+
+A page that opens Spoilbank spent nearly all its wait on growing trees: `entity.scatter` gave
+every copy a seed of its own, so 560 trees were 560 recipes, 426 MB of meshes. A renderer that
+shares a recipe's meshes among its plants had nothing to share.
+
+- **`entity.scatter {variants: n}`** (1 to 256) gives each copy one of `n` seeds, counted from
+  the template's own, so several calls with one template share them. The copy still takes its one
+  number from the generator, so every place, turn and size is what it was. Left out, every copy
+  has a seed of its own, as before: no world and no hash moves by itself.
+- **Spoilbank and Ridgeback Run take 16 a species**: 48 recipes each instead of 560 and 660.
+  Their hashes moved because a plant's seed is in the state; the ends of every pinned script are
+  the same but for the hash, since a trunk follows the species, the growth and the size, never
+  the seed.
+- **Measured** in Chromium on a quiet desktop with an integrated Intel GPU (a load of 1.3 to 3),
+  old and new in turns, four rounds, from the address to the first picture of the world: 25.6 to
+  28.5 s before; 6.5 to 10.9 s now on a first visit, and 4.7 to 5.6 s on the next (*A page keeps
+  its grown plants in the browser*). Grown, the 48 are 36 MB.
+- **Twins** can stand near each other: of Spoilbank's 560 trees 8 have a twin as their nearest
+  neighbour, and three pairs within 10 m also stand within 30 degrees and a tenth of a size of
+  each other. None is seen as one in the stills made of the wood's edge, inside it and at the
+  closest pairs.
+- **How many is the game's to say**, not the engine's: the engine does not quietly share seeds.
+
+Why: rule 2 (the document says which trees stand), rule 3, rule 18 (counted before and after).
+
+### 2026-12-25: A page keeps its grown plants in the browser
+
+A project's folder keeps them natively (*The plants of a world are made ahead of a build*,
+below); a page has no folder and grew them at every visit.
+
+- **The same files, one blob** (`apps/gamecraft/src/plant_shelf.rs`): the files the folder would
+  hold behind a head that names them, uncompressed, one record of IndexedDB. Measured on
+  Spoilbank's 426 MB: a record per file is written in 2.5 s and read in 2.9 s, one blob in 0.9
+  and 0.7 s; gzip makes it 0.59 of the size and costs 17.6 s to write.
+- **The record's name** is the generator's version, the page's path and the world's name; which
+  recipes are in it, its head says (a file's name is the hash of its recipe and level). So a
+  world whose trees changed reads those it still has and grows only the others.
+- **At most 64 MB** (`MAX_KEPT_BYTES`). A world with more keeps nothing, and the console says so
+  once, with what helps (`variants`).
+- **Never a reason not to open**: no storage, a full one, a private window that refuses it, one
+  silent for five seconds, a damaged record or file: the plants are generated. Records of older
+  generators are removed after the build; those of newer ones stay, for another page of the same
+  address may run a newer engine.
+- **Read before the build, written after it.** The renderer asks for its files at once and a
+  browser answers later, so the record is read whole before the world is built, held outside the
+  module's memory (which never shrinks), and let go when the scene stands. What cells streamed in
+  later need is generated and not kept, as in a folder.
+- **The renderer takes a place for plants alone** (`WorldRenderer::set_plant_files`): the merged
+  far levels of a page are not kept, and with the folder's own door it would have hashed every
+  asset and encoded every level for nothing.
+- **An export carries no plants.** Spoilbank's 560 were a download of 243 MB; its 48 are 21 MB
+  that a page grows in a few seconds.
+
+Why: rule 2 (derived data, thrown away at will), *Never crash* (a record is input: checked,
+never trusted), rule 13 (the format stays the renderer's, the page only holds the bytes).
+
+### 2026-12-25: A host without a window measures its pictures under the window's names
+
+`view.stats` was the window's alone, so a headless host (`gamecraft-cli serve`, `mcp`) could
+not say what a scene costs. Such a host has no frames of its own; what it draws are pictures
+(`view.render`), so **each picture of the world is a frame of its profile**, the same
+profile the window keeps (it moved to the render crate, `frame_profile`). The answer uses
+the window's names with the window's meaning. What a picture does not have is left out and
+named in `left_out`, never answered as 0: a 0 would read as a measurement. `encode` is among
+them: a picture's commands are not recorded apart from the GPU's work and the read of its
+pixels, so that whole is a stage of its own, `draw`, which only a picture has, and with a
+slow or a software GPU it is mostly the wait for the pixels. The stages a headless host
+measures as a window does are `sync`, `build`, `plants` and `pose`; the simulation's own
+time is `sim.step`'s to say. Not done: a frame drawn without the read (a live frame on a
+headless device), which would give `encode` and a frame time free of the wait.
 
 ### 2026-12-25: A hit on a body raises a small dark puff of the engine's, and the window's ball is gone
 
@@ -118,6 +798,9 @@ in the cells it crossed, about 160 in a town, and worked out the nearest hit on 
   last. What stopped the same line the last time is tested first: the wall that hid a man a tick
   ago mostly still does. That memory only says where to begin, so it is no state: in no hash, and
   a copy of a simulation starts without it.
+- **The boxes of the characters are made once a tick**, at the first line, and serve the searches
+  for cover too (2026-12-25): a line of a search names what it meets first, but looks only at the
+  characters it may meet.
 - **Light, range and cone of view once a look**, not once a pair of men.
 - **The terrain is asked by blocks first.** A height field keeps, for every 16 by 16 cells, a
   height no sample is above; a ray that stays over all the blocks below it is done, any other
@@ -140,11 +823,18 @@ in ms, before and after:
 of seven runs of each tick of 10 s on a busy one.) In the town a line looks at one entity instead of 160.
 Two fights of 24 men over 192 seeds each end as they did, man for man.
 
-What is left still grows with the square of the men. Of the ticks in which men do search, 16 of
-206 take longer than 16 ms with sixty men in the town, and half of them when every man has a
-shape of his own: the search looks for the nearest hit and tests every character on each of its
-lines. Hilly ground, where the short cut helps less, and forests, where a clear line also asks
-the leaves, are not in the measurement.
+A search for cover asks the same way since 2026-12-25: whether a place is free of solids is asked
+only of what may meet the box a man fills there, and the peeks, the ways round a corner and
+"does it see me" stop at the first thing in the way. Only the line that must name what gives the
+cover still looks for the nearest.
+
+What is left still grows with the square of the men, and a tick in which many search can take
+longer than 16 ms. With sixty men in the town, each with a shape of his own, that was 107 and 135
+of 224 such ticks before that change and 42 and 70 after it, two runs of each in turns on a
+server busy with other work. In such a tick asking whether places are free went from about 6.6 ms
+to 1.5; the lines of the search take 6 to 8 ms and gained little, whom each man sees takes 3 and
+how they move 3. Hilly ground, where the short cut over the terrain helps less, and forests, where
+a clear line also asks the leaves, are not in the measurement.
 
 Why: work that is not needed goes before work is put off (rules 3 and 18).
 
@@ -271,6 +961,59 @@ large on the CPU side of an idle frame was not the picture:
   start of the command; with the soldiers 36 % comes after the last mark, 17 % is the
   answer of `sim.step` (every character, body and projectile as JSON at every step), 13 %
   the characters' movement and 10 % the start of the command.
+- **A name is looked up without a walk (2026-12-25).** `World::find` compared the name of
+  every entity, for every command that names one and every script that does, each tick.
+  The entity store now keeps who bears which name (`names.rs`: per named entity the hash
+  of its name as names are compared and its id, in 256 shared buckets; the names stay in
+  the entities, which decide) together with the root it was read from. A look-up brings it
+  up to date from what differs between that root and the store as it is, node by node as
+  `changes_since` does, so it costs what changed since the last look-up. Nothing tells
+  the names of a change, so no door can forget to: `World::entity_mut` hands out the
+  entity itself, and an entity changed through it is one whose node is no longer the
+  root's. The copies of a world share the names (a world is copied for every command and
+  every tick's scripts), each look-up starting where the last of any copy ended. The
+  first look-up walks once; a refusal still walks, to list what comes close; a blank
+  reference walks as before. Held to the walk it replaces by 1500 random changes of two
+  worlds copied from each other, with names that differ in case and spaces, blank names,
+  names several bear and ids that make one store the taller. Counted: 120 asks by name
+  in 60 ticks of a world of 400 walked 120 times, now once at most; in the town of
+  14 000 the scripts walked 100 times in 600 ticks, now never, and their stage of the
+  tick went from 0.59 to 0.21 ms. No answer changes, so no hash does.
+- **The tick of a world in which nothing happens (2026-12-25).** Split by stack samples
+  in a town of 14 000 entities with five machines and one character, nobody at the
+  controls. (1) Nearly half of the window's frame was a second command: the notices read
+  their messages out of a whole `sim.state` every frame (every character, body and
+  projectile as JSON, and the state hash). They now read the messages alone
+  (`Session::messages_showing`, the list `sim.state` gives, held to it by tests after a
+  start, two in one tick, one for a character, an expiry, a stop, a new start and a
+  load); a frame of play runs one command, `sim.step` (`Session::commands_run` counts).
+  Nothing else in the window or the control channel asks `sim.state` per frame. (2) The
+  mixer asked the same line through the world for every loop, every tyre and every
+  one-shot of a machine, every frame. The solids in the way are now counted once per line
+  and kept while what the line reads is the same (`sound_ways`: no entity changed, came
+  or went, what a host measured of the models is the same, the ground is the same field)
+  and the ear is the same; `gamecraft_sim::sound::ways_measured` counts the lines. A first
+  ask of a car measured 4 lines and measures 1 or 2; an ask again of a world that did not
+  change measured as many again and measures none. The answers are those of
+  `Sim::sound_level_at` with every way measured anew, held to it through a start, a stop,
+  a wall placed, moved and removed, another ear, a seat inside, a save and its load, a
+  new run, the machine removed, and a whole dig. In the town the frame still measures 8
+  lines (12 before), because that world is not at rest: (3) each tick rewrites 41
+  entities, the parts of the machines, which never come to rest on their wheels (they
+  move some hundredths of a millimetre a tick). Everything that follows what changes (the
+  scene, the index, these ways) follows them every tick. That is the physics' to settle
+  and moves hashes; it is open, as is the look-up of an entity by name in the scripts
+  (a walk over the entities for each, with the index of what refers to what). (4) The
+  quarter of the tick under the physics library's islands is, by the library's source,
+  its own checks of a build with debug assertions, which a release build has not: a test
+  build's time, not a player's (read, not yet measured in a release build). (5) The
+  `solids` an answer tells of a way were asked as the level of a sound of 0 dB, which is
+  heard nowhere, so they said 0 behind any wall. They are now the count of the way
+  itself, heard or not, from the ways that are kept: one wall 1, two walls 2, for
+  vehicles, tools and actuators; what is heard is as it was, and the town's frame
+  measures the 8 lines it did. The count is a command's: what the window mixes by every
+  frame (`Session::sounds_to_mix`) leaves `solids` null, so a machine out of earshot costs
+  it no line in a world that moves (ten frames with a car 900 m off: 0 lines). No hash moved: the pins natively and as wasm, and the replays.
 - **The question before the frame and the menu over its scene (2026-12-25).** Two more
   of the same kind, found by stack samples of a play test. (1) The window asks before
   every frame whether a scene is due (`GameView::load_step`, the renderer's `foretell`),
@@ -323,8 +1066,8 @@ an occupied moving vehicle, was a scene change to the renderer.
 - **Open.** (1) The pictures are stills, whose shadow maps are drawn for each picture: that
   a walker's shadow moves in a *cached* cascade of a live frame rests on the renderer's own
   rule for an instance written in place (the maps its old or new shadow reaches are made
-  stale), tested in VisionCraft, not on a picture here. (2) Cells left: as below, until
-  `move_instances`. (3) What a fight adds at every frame is still given whole: the lists of
+  stale), tested in VisionCraft, not on a picture here (*closed 2026-12-25, above*). (2)
+  Cells left: as below, until `move_instances` (*closed 2026-12-25, above*). (3) What a fight adds at every frame is still given whole: the lists of
   dust, flashes, holes and loose parts grow and shrink (`place_dust`, `show_flashes`,
   `place_holes`, `place_loose`). (4) Posing costs about 0.5 ms a soldier a frame on the
   test's machine whether he moves or not; that is the animation, not the lists.
@@ -443,7 +1186,7 @@ software driver: that draws, after these.
   list. VisionCraft's `move_instances` (branch `perf/move-instances`, tested there: the item
   sorted and clustered again, the scene told of a move only) makes that the cost of a move
   too; `place_list` calls it in place of the whole list once the engine is on that
-  revision. (3) The wheels' part is 0.3 to 0.5 ms a vehicle on the bench's machine: names
+  revision (*closed 2026-12-25, above*). (3) The wheels' part is 0.3 to 0.5 ms a vehicle on the bench's machine: names
   compared and lists made per wheel at every frame.
 
 ### 2026-12-23: The settings of the view, the mouse and the picture are the player's, by `ui.setting` and a menu; a host says what it cannot change
@@ -11333,6 +12076,31 @@ project was open.
   local storage, as before: it has no files. The command line's own file arguments (`--file`,
   `--from`, a journal's path) stay relative to the folder it runs in.
 
+### 2026-12-25: soil is seen falling, and the ground does not wait for it
+
+What left a bucket or a body was in the ground the same tick, and nothing was seen of its way.
+Now `Sim::soil_falls` says what left each tick and the host shows it as two runs of the effect
+ring, clods and dust (`docs/design/effects.md`, *Falling soil*).
+
+- **A reading, not an event.** Soil leaves a tool on many ticks in a row: an event a tick would
+  fill the scripts' queue and a journal's reader with what nobody asked for. A list that the
+  next step clears costs what was already computed, is in no hash, and `tool.inspect` shows it.
+- **The heap grows under the clods.** Volume that is in the air for half a second would be state:
+  hashed, saved, and to be kept by the conservation checks. The heap is about half a second
+  early, and the clods and the dust hide that.
+- **Runs of the ring, not bodies.** Rigid clods would be soil counted twice, and at a cubic
+  metre a second there are hundreds. The ring reaches the window, `view.render` and the page
+  already.
+- **By the soil, not by the tool.** A soil's `falls` and `dust` hold for every machine that
+  moves it; the default follows from the volume, the line, the height and the ground's colour,
+  so a world that says nothing gets it too.
+- **A share of the caps** (a quarter of the particles and of the runs): the ring lets go
+  of its oldest run when it is full, and that may be a world's own camp fire.
+- **Left out: its sound where it lands.** A tool's `sound` has a one-shot as it dumps and as it
+  spills; the soil's own, at the place it lands and as long as it falls, is a card.
+
+Why: rule 16 (any tool, any soil), rule 2 and 3 (nothing derived is stored, no hash moves).
+
 ## Open
 
 ### An exported game's languages (closed 2026-12-11)
@@ -14280,3 +15048,57 @@ inventory's layout, the images of reticles, and each model that only a command o
 
 Why: rule 2 (one reader, derived data checked), rule 4 (what an export cannot know is said),
 rule 16 (any pack).
+
+### 2026-12-26: The mouse follows the picture through a sight that magnifies
+
+- **Chosen.** Through a sight that magnifies, a pixel of the mouse moves the middle of the picture
+  by the same share of the screen as over plain sights: the turn is multiplied by the ratio of the
+  tangents of half the two fields. Before, a 4x sight turned as many degrees a pixel as the hip,
+  four times as fast across the picture. `optic_sensitivity` stays, as the player's factor over it.
+- **The measure is the plain aimed view,** not the hip's: a sight of 1x then turns exactly as plain
+  sights do, and a sight of 1.5x is not a step slower than its magnification says.
+- **Every view the player looks through is measured so:** a held item's raised view and a seat's own
+  first-person camera too, when they see less than the plain aimed view. A camera that only looks
+  on (the third person, a fixed or a following one) is left alone: the mouse aims nothing in it.
+- **Not chosen.** The degrees of the fields instead of their tangents: the picture is magnified
+  through the tangent, and the two would part at wide fields.
+- **A pack gives the defaults of the player's settings** (`settings` in `pack.json`). They stand
+  under the player's choice and over the host's and the engine's. They are read from the open
+  packs each time and never written into the player's file, so a game cannot leave its taste
+  behind in another. `fov` and `view` are left out: a world gives them already.
+- **Not chosen.** A game that writes the player's settings from a script: it cannot tell a value
+  of its own from one the player chose.
+
+Why: rule 4 (a menu and `ui.state` say whose a value is), rule 5 (the scaling is before the input
+record, so a replay knows nothing of it).
+
+### 2026-12-26: A listing over the reply limit is asked in parts
+
+- **Chosen.** `asset.list` takes filters, a page by the last path seen (`after`) and a short form;
+  without them it answers whole, as before. The error over the limit names the parameters of the
+  command that was asked.
+- **By path, not by an offset.** An asset imported or removed between two pages then moves no
+  other asset onto a page that was read or off one that was not.
+- **Not chosen.** A higher limit: the next project passes it too. Nor a page by default: a caller
+  that reads the first page as the whole would be wrong without a sign of it.
+- **Left as they are.** `asset.credits` gives a few hundred bytes an asset and a game shows its text
+  whole; `project.info` gives names and counts.
+
+Why: rule 4 (everything can be asked for, and an error says how).
+
+### 2026-12-26: A journal keeps the packs' state machines and markings
+
+- **Chosen.** A journal embeds the state machines and the kinds of road marking the packs gave, as it
+  does the ammunition and the effect presets, and a save carries them in its journal. A run plays on
+  what the packs said when it began. The format stays version 1: the fields are written only when
+  there is something in them, and an engine that does not know them refuses the file, as with `ammo`.
+- **Not chosen.** The host hands its graphs to the replay at a load: nothing to write, but a save of
+  yesterday then breaks when a pack is updated today, and a journal file could not be replayed alone.
+- **A loaded run stays on its graphs** also when the running world changes, which puts every behaviour
+  on its graph again: the graphs in force belong to the run, not to the session. Graphs that a host
+  changes while a run plays are taken at once, as before, and that run can no longer be saved.
+- **An older save** says nothing of graphs. It is played with the packs' present ones, so
+  that it goes on with them, and without any when that diverges, so that no save that loads today
+  stops loading.
+
+Why: rule 3 (a replay that ends on another hash is a bug), rule 2 (a save holds what cannot be derived).

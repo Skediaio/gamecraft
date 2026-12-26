@@ -35,10 +35,9 @@ use gamecraft_render::overlay::{
     BAR_GAP_PX, Badge, Glyph, Hue, Ink, NAME_LINE_OVER_CAPS, NameLine, Outline, OverlayFrame,
     PixelLine, Subject, WorldLine, grown, name_width_caps, overlaps,
 };
-use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, World};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Most characters' badges drawn, the most `gm.overview` lists; the rest is counted
 /// ([`Gm::not_marked`]).
@@ -70,8 +69,13 @@ pub const MAX_SCAN: usize = 4_000;
 pub const ANCHOR_ABOVE_M: f64 = 0.35;
 /// Most selected characters with a name line; beyond it only the hovered one has one.
 pub const MAX_NAMED_LINES: usize = 12;
-/// How often the characters in view are scanned again and `gm.overview` asked, seconds.
+/// How often the characters in view are scanned again and a round of their rows begins,
+/// seconds.
 pub const SCAN_S: f64 = PANEL_REFRESH_S;
+/// Most rows of characters the badges ask for in one frame: the rows of the badges laid out
+/// are read a part at a frame, so that no frame carries them all (AGENTS.md rule 18). At
+/// sixty frames a second the [`MAX_BADGES`] rows are read again within a quarter of a second.
+pub const BADGE_ROWS_A_FRAME: usize = 16;
 
 /// The plate's width over its height.
 const PLATE_ASPECT: f32 = 1.7;
@@ -104,8 +108,6 @@ pub(crate) struct Badges {
     in_view: Vec<EntityId>,
     /// The characters the scan did not look at, over [`MAX_SCAN`].
     unscanned: usize,
-    /// The farthest character in view from the camera, horizontally, metres.
-    reach_m: f64,
     /// The camera's height over the ground, as the steering keeps it: the band's edge.
     above_m: f64,
     /// The teams of the world, by name.
@@ -113,7 +115,7 @@ pub(crate) struct Badges {
     /// The groups of the world, by name.
     groups: Vec<Group>,
     scanned_at_s: Option<f64>,
-    /// The `gm.overview` rows by id, as last read.
+    /// The characters' rows by id (`gm.characters`), as last read.
     rows: BTreeMap<EntityId, Value>,
     /// The character the window plays: its side is the player's.
     player: Option<EntityId>,
@@ -121,8 +123,18 @@ pub(crate) struct Badges {
     hover: Option<Subject>,
     /// The frame as last laid out, for a click and a hover.
     frame: OverlayFrame,
-    /// How many `gm.overview` asks the badges made.
+    /// The characters whose rows the round under way has still to ask for, in id order.
+    pending: VecDeque<EntityId>,
+    /// When that round began: the next begins a second after it, once it is over.
+    round_at_s: Option<f64>,
+    /// Whether the next round names the characters in view and not those of the last
+    /// layout: the picture has another size, so the layout is of another picture.
+    round_of_view: bool,
+    /// How many asks the badges made.
     asks: u64,
+    /// How many rows of characters those asks were answered with, and the most in one frame.
+    rows_asked: u64,
+    most_rows_a_frame: usize,
 }
 
 impl Default for Badges {
@@ -131,7 +143,6 @@ impl Default for Badges {
             shown: true,
             in_view: Vec::new(),
             unscanned: 0,
-            reach_m: 0.0,
             above_m: 0.0,
             teams: Vec::new(),
             groups: Vec::new(),
@@ -140,7 +151,12 @@ impl Default for Badges {
             player: None,
             hover: None,
             frame: OverlayFrame::default(),
+            pending: VecDeque::new(),
+            round_at_s: None,
+            round_of_view: false,
             asks: 0,
+            rows_asked: 0,
+            most_rows_a_frame: 0,
         }
     }
 }
@@ -537,6 +553,10 @@ impl Gm {
     /// the second of the scan is up. Until the mode has a size nothing is in view.
     pub(crate) fn picture_resized(&mut self) {
         self.badges.scanned_at_s = None;
+        // The rows too: a round of the characters now in view begins at the next frame.
+        self.badges.pending.clear();
+        self.badges.round_at_s = None;
+        self.badges.round_of_view = true;
     }
 
     /// The badges as last laid out for a click: what the window drew before this frame.
@@ -550,10 +570,17 @@ impl Gm {
         self.badges.frame.not_marked
     }
 
-    /// How many `gm.overview` asks the badges made since the mode came on: one a second
-    /// while the camera is over characters (AGENTS.md rule 18).
+    /// How many asks for rows the badges made since the mode came on (`gm.characters`): one a
+    /// second while the camera is over a few characters, and over many as many more as it
+    /// takes to read their rows [`BADGE_ROWS_A_FRAME`] at a frame (AGENTS.md rule 18).
     pub fn overview_asks(&self) -> u64 {
         self.badges.asks
+    }
+
+    /// How many rows of characters the badges' asks were answered with since the mode came
+    /// on, and the most in one frame (at most [`BADGE_ROWS_A_FRAME`]).
+    pub fn badge_rows_asked(&self) -> (u64, usize) {
+        (self.badges.rows_asked, self.badges.most_rows_a_frame)
     }
 
     /// What the pointer rests on, if on a badge.
@@ -645,9 +672,9 @@ impl Gm {
             .is_none_or(|at| self.clock_s - at >= SCAN_S);
         if due {
             self.badges.scanned_at_s = Some(self.clock_s);
-            self.scan(ctx.session.current_world());
-            self.ask_overview(ctx);
+            self.scan(ctx.session);
         }
+        self.ask_rows(ctx);
         // The band's edge: the camera's height over the ground, as the steering keeps it.
         let eye = self.camera.position();
         self.badges.above_m = eye.y
@@ -665,19 +692,21 @@ impl Gm {
 
     /// Once a second: the characters whose badge's anchor is in the picture, in id order, at
     /// most [`MAX_SCAN`] looked at (the rest is counted); the teams and the groups of the
-    /// world; the farthest one from the camera, for the ask's reach.
-    fn scan(&mut self, world: &World) {
+    /// world.
+    ///
+    /// The characters are the simulation's bodies while it plays, each looked up: no walk
+    /// over the entities of a large world ([`crate::characters_of`]).
+    fn scan(&mut self, session: &gamecraft_engine::Session) {
+        let world = session.current_world();
         let camera = self.camera.camera();
         let size = self.size;
         let mut plants = BTreeMap::new();
         let mut in_view = Vec::new();
         let mut unscanned = 0usize;
-        let mut reach_m = 0.0f64;
         let mut teams: BTreeSet<String> = BTreeSet::new();
-        let eye = DVec3::from_array(camera.position);
         let mut seen = 0usize;
         let mut characters = Vec::new();
-        for entity in world.entities().filter(|e| e.character().is_some()) {
+        for entity in crate::characters_of(session) {
             if seen >= MAX_SCAN {
                 unscanned += 1;
                 continue;
@@ -700,12 +729,9 @@ impl Gm {
                 continue;
             }
             in_view.push(entity.id);
-            let (dx, dz) = (anchor.x - eye.x, anchor.z - eye.z);
-            reach_m = reach_m.max((dx * dx + dz * dz).sqrt());
         }
         self.badges.in_view = in_view;
         self.badges.unscanned = unscanned;
-        self.badges.reach_m = reach_m;
         self.badges.teams = teams.into_iter().collect();
         self.badges.groups = waypoints::groups(
             characters
@@ -715,28 +741,59 @@ impl Gm {
         );
     }
 
-    /// One `gm.overview {near, radius_m}` for every character in view: `near` the camera's
-    /// ground point, the radius the farthest one. A failing ask is told and keeps the rows
-    /// read before. Nothing is asked while nothing is in view.
-    fn ask_overview(&mut self, ctx: &mut Ctx<'_>) {
-        if self.badges.in_view.is_empty() {
-            self.badges.rows.clear();
-            return;
+    /// The rows of the characters whose badge is laid out, a part at a frame
+    /// (`gm.characters {ids}`, at most [`BADGE_ROWS_A_FRAME`] ids, without the lists of who
+    /// sees whom, which no badge shows). A round names the characters with a badge in the
+    /// last layout (before the first and after the picture changed its size, those in view,
+    /// up to [`MAX_BADGES`]) and begins once
+    /// the round before is over and [`SCAN_S`] passed since it began; the rows of characters
+    /// it no longer names are let go. A failing ask is told and keeps the rows read before.
+    /// Nothing is asked while nothing is in view.
+    fn ask_rows(&mut self, ctx: &mut Ctx<'_>) {
+        if self.badges.pending.is_empty() {
+            let due = self
+                .badges
+                .round_at_s
+                .is_none_or(|at| self.clock_s - at >= SCAN_S);
+            if !due {
+                return;
+            }
+            let mut ids: BTreeSet<EntityId> = if std::mem::take(&mut self.badges.round_of_view) {
+                BTreeSet::new()
+            } else {
+                self.badges
+                    .frame
+                    .badges
+                    .iter()
+                    .filter_map(|badge| match badge.subject {
+                        Subject::Character(id) => Some(EntityId(id)),
+                        Subject::Group(_) => None,
+                    })
+                    .collect()
+            };
+            if ids.is_empty() {
+                ids = self
+                    .badges
+                    .in_view
+                    .iter()
+                    .take(MAX_BADGES)
+                    .copied()
+                    .collect();
+            }
+            self.badges.rows.retain(|id, _| ids.contains(id));
+            if ids.is_empty() {
+                return;
+            }
+            self.badges.pending = ids.into_iter().collect();
+            self.badges.round_at_s = Some(self.clock_s);
         }
-        let eye = self.camera.position();
-        if !(eye.x.is_finite() && eye.z.is_finite()) {
-            return;
-        }
-        let radius_m = if self.badges.reach_m.is_finite() && self.badges.reach_m > 0.0 {
-            (self.badges.reach_m + 1.0).min(MAX_COORDINATE_M)
-        } else {
-            1.0
-        };
+        let take = self.badges.pending.len().min(BADGE_ROWS_A_FRAME);
+        let part: Vec<EntityId> = self.badges.pending.drain(..take).collect();
         self.badges.asks += 1;
-        let params = json!({ "near": [eye.x, eye.z], "radius_m": radius_m });
-        match ctx.session.run("gm.overview", &params) {
+        let params = json!({ "ids": part.iter().map(|id| id.0).collect::<Vec<u64>>() });
+        match ctx.session.run("gm.characters", &params) {
             Ok(answer) => {
-                let rows = answer
+                let mut rows: BTreeMap<EntityId, Value> = answer
                     .get("characters")
                     .and_then(Value::as_array)
                     .map(|list| {
@@ -745,10 +802,18 @@ impl Gm {
                                 let id = row.get("id").and_then(Value::as_u64)?;
                                 Some((EntityId(id), row.clone()))
                             })
-                            .collect::<BTreeMap<EntityId, Value>>()
+                            .collect()
                     })
                     .unwrap_or_default();
-                self.badges.rows = rows;
+                self.badges.rows_asked = self.badges.rows_asked.saturating_add(rows.len() as u64);
+                self.badges.most_rows_a_frame = self.badges.most_rows_a_frame.max(rows.len());
+                // One asked for that has no row is a character no more.
+                for id in part {
+                    match rows.remove(&id) {
+                        Some(row) => self.badges.rows.insert(id, row),
+                        None => self.badges.rows.remove(&id),
+                    };
+                }
             }
             Err(e) => self.tell(format!("Error: {e}")),
         }
@@ -1773,6 +1838,89 @@ mod tests {
         assert!(!gm.badges_shown());
         gm.show_badges(true);
         assert_eq!(overlay(&gm, &session).badges.len(), 14);
+    }
+
+    /// The field with `count` characters of two sides on it, 2 m apart in rows of twenty
+    /// round the middle, every tenth pair a group.
+    fn crowd(count: usize) -> World {
+        let mut world = World::new("Crowd", 1);
+        world.terrain = Some(Terrain {
+            size_m: 400.0,
+            cell_m: 1.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Default::default()
+        });
+        world.view.game_master = true;
+        for i in 0..count {
+            let (column, row) = ((i % 20) as f64, (i / 20) as f64);
+            let at = [column * 2.0 - 19.0, 0.0, row * 2.0 - 16.0];
+            let team = if i % 2 == 0 { "blue" } else { "red" };
+            let tags: &[&str] = if i % 10 < 2 { &["group:alpha"] } else { &[] };
+            world
+                .add_entity(character(&format!("Man {i}"), at, team, tags))
+                .unwrap();
+        }
+        world
+    }
+
+    /// The count gate (AGENTS.md rule 18): two seconds of the mode's frames over a crowd ask
+    /// the simulation's perception nothing, walk the entities of the world not once, and read
+    /// the rows of the badges laid out a bounded part at a frame; and every badge has its row.
+    #[test]
+    fn the_frames_over_a_crowd_cost_what_is_shown_and_not_the_square_of_the_characters() {
+        for count in [60, 300] {
+            let (mut gm, mut session) = up(crowd(count), 60.0);
+            let walks = gamecraft_world::entity_walks();
+            let sees = gamecraft_engine::sees_asked();
+            for _ in 0..120 {
+                tick(&mut gm, &mut session, 1.0 / 60.0);
+            }
+            let walks = gamecraft_world::entity_walks() - walks;
+            let sees = gamecraft_engine::sees_asked() - sees;
+            let (rows, most) = gm.badge_rows_asked();
+            let drawn: Vec<EntityId> = gm
+                .badge_frame()
+                .badges
+                .iter()
+                .filter_map(|badge| match badge.subject {
+                    Subject::Character(id) => Some(EntityId(id)),
+                    Subject::Group(_) => None,
+                })
+                .collect();
+            println!(
+                "COUNT {count} characters, {} in view, {} badges of characters, 120 frames: \
+                 {walks} walks over the entities, {sees} times perception asked, {} asks of \
+                 {rows} rows, {most} rows at most in one frame",
+                gm.badges.in_view.len(),
+                drawn.len(),
+                gm.overview_asks()
+            );
+            // What the badges asked once a second before 2026-12-25, for the record: one
+            // `gm.overview` of the characters in view, each row with who it sees.
+            let before = gamecraft_engine::sees_asked();
+            let whole = session
+                .run(
+                    "gm.overview",
+                    &json!({"near": [0.0, 0.0], "radius_m": 100.0}),
+                )
+                .unwrap();
+            println!(
+                "COUNT {count} characters: one gm.overview of them, as the badges asked once a \
+                 second: {} rows, {} times perception asked",
+                whole["characters"].as_array().unwrap().len(),
+                gamecraft_engine::sees_asked() - before
+            );
+            assert!(drawn.len() >= 50, "the crowd is in view: {}", drawn.len());
+            assert_eq!(sees, 0, "{count}: perception asked");
+            assert_eq!(walks, 0, "{count}: walks over the entities");
+            assert!(
+                most <= BADGE_ROWS_A_FRAME,
+                "{count}: {most} rows in one frame"
+            );
+            for id in &drawn {
+                assert!(gm.badges.rows.contains_key(id), "{count}: no row of {id:?}");
+            }
+        }
     }
 
     #[test]

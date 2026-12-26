@@ -79,6 +79,16 @@ fn ammo_round_trip_and_validation() {
     for (path, value, field) in [
         ("ignite_m", -1.0, r#"ammo "tracer".tracer.ignite_m"#),
         ("burnout_m", 10.0, r#"ammo "tracer".tracer.burnout_m"#),
+        ("length_m", 0.0, r#"ammo "tracer".tracer.length_m is 0"#),
+        ("length_m", 201.0, "from 0.1 to 200 metres"),
+        ("width_m", 2.0, r#"ammo "tracer".tracer.width_m is 2"#),
+        ("width_m", -1.0, "from 0.001 to 1 metres"),
+        (
+            "brightness_cd",
+            0.0,
+            r#"ammo "tracer".tracer.brightness_cd is 0"#,
+        ),
+        ("brightness_cd", 1e7, "from 0.1 to 1000000 candela"),
     ] {
         let mut bad = json.clone();
         bad["tracer"][path] = value.into();
@@ -256,6 +266,9 @@ fn a_projectile_round_needs_its_card_and_an_inert_one_takes_none() {
         color: [1.0, 0.2, 0.0],
         ignite_m: 10.0,
         burnout_m: 300.0,
+        length_m: None,
+        width_m: None,
+        brightness_cd: None,
     });
     let error = round.validate().unwrap_err().to_string();
     assert!(error.contains(r#"ammo "blank".tracer"#), "{error}");

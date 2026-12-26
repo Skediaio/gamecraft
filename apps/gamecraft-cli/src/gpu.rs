@@ -7,6 +7,7 @@ use gamecraft_automation::{
 };
 use gamecraft_project::streaming::{StreamingReport, StreamingSettings};
 use gamecraft_render::foot_ik::{FootGround, under_feet};
+use gamecraft_render::frame_profile::{self, Drawn, FrameProfile, SHADOW_PASS, Totals};
 use gamecraft_render::held::Held;
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
 use gamecraft_render::obstruct::{self, Ahead};
@@ -81,6 +82,10 @@ struct Gpu {
     assets_given: bool,
     /// The lamps and the look the renderer was last given (`RenderRequest`).
     lamps: Lamps,
+    /// What the pictures of a world cost and did, each a frame, for `view.stats` of a host
+    /// without a window ([`Pictures::stats`]), with the size of the last one.
+    profile: FrameProfile,
+    size: (u32, u32),
 }
 
 fn open_gpu() -> Result<Gpu, String> {
@@ -96,6 +101,8 @@ fn open_gpu() -> Result<Gpu, String> {
             hidden: None,
             assets_given: false,
             lamps: (BTreeMap::new(), None),
+            profile: FrameProfile::new(),
+            size: (0, 0),
         }),
         Err(RenderError::NoGpu(why)) => Err(format!(
             "no GPU was found ({why}); pictures need a GPU adapter or a software Vulkan \
@@ -121,6 +128,10 @@ impl GpuPictures {
             Ok(gpu) => gpu,
             Err(why) => return Err(why.clone()),
         };
+        // The picture is a frame of this host (`view.stats`): its first stage starts here.
+        let frame_clock = std::time::Instant::now();
+        let ms = |clock: std::time::Instant| clock.elapsed().as_secs_f64() * 1000.0;
+        *gpu.profile.stages() = Default::default();
         for (path, bytes) in self.pending.drain(..) {
             gpu.renderer.provide_asset(&path, bytes);
         }
@@ -425,9 +436,10 @@ impl GpuPictures {
                     from: s.from,
                     to: s.to,
                     age_s: s.age_s,
-                    look: s.color.map_or(
-                        gamecraft_render::TracerLook::DEFAULT,
-                        gamecraft_render::TracerLook::of_color,
+                    look: gamecraft_render::TracerLook::of_round(
+                        s.color,
+                        s.width_m,
+                        s.brightness_cd,
                     ),
                 })
                 .collect(),
@@ -621,7 +633,16 @@ impl GpuPictures {
             gpu.renderer.sync(world, heights);
             scene_ms = Some(clock.elapsed().as_secs_f64() * 1000.0);
             gpu.synced = Some(view_revision);
+            // The stages of the sync, as the renderer timed them and a window says them.
+            let timings = gpu.renderer.last_timings();
+            let stages = gpu.profile.stages();
+            stages.sync = timings.sync_ms;
+            stages.build = timings.build_ms;
+            stages.plants = timings.plants_ms;
         }
+        // The pose: the bodies posed once for their feet, the ground found under them, and
+        // the picture's own pose (`WorldRenderer::last_picture_ms`).
+        let pose_clock = std::time::Instant::now();
         // The ground under the characters' feet (`docs/design/animation.md`, *Feet on uneven
         // ground*): the bodies are posed once without drawing, which says where their feet
         // stood; the ground found under them, as `query.raycast` finds it, is handed over for
@@ -678,6 +699,7 @@ impl GpuPictures {
             }
             gpu.renderer.set_feet_ground(feet);
         }
+        let posed_ms = ms(pose_clock);
         if !draw {
             // The picture's clock and pose at this instant, with nothing drawn: the bodies,
             // their hands and what they hold are where the picture would show them.
@@ -709,6 +731,27 @@ impl GpuPictures {
                 heights,
             )
             .map_err(|e| e.to_string())?;
+        // The frame ends with its pixels read: what the host does with them after (the PNG,
+        // the answer) is no part of what the scene costs.
+        {
+            let (pose_ms, draw_ms) = gpu.renderer.last_picture_ms();
+            let stages = gpu.profile.stages();
+            stages.pose = posed_ms + pose_ms;
+            stages.draw = draw_ms;
+            gpu.profile.end(
+                ms(frame_clock),
+                0,
+                Totals::of(&gpu.renderer),
+                Drawn {
+                    instances: picture.stats.instances,
+                    triangles: picture.stats.triangles,
+                    shadow_draws: frame_profile::pass_draws(&gpu.renderer, SHADOW_PASS),
+                    calls: frame_profile::calls(&gpu.renderer),
+                    map_quads: gpu.renderer.map_counts().quads_drawn,
+                },
+            );
+            gpu.size = (picture.width, picture.height);
+        }
         let png =
             encode_png(&picture.rgba, picture.width, picture.height).map_err(|e| e.to_string())?;
         let stats = gpu.renderer.far_level_cache_stats();
@@ -961,6 +1004,33 @@ impl Pictures for GpuPictures {
 
     fn set_fonts(&mut self, body: Option<&str>, title: Option<&str>) {
         self.fonts = Some((body.map(str::to_string), title.map(str::to_string)));
+    }
+
+    fn stats(&mut self, reset: bool) -> Result<Value, String> {
+        const NONE_YET: &str = "view.stats: this host has no window and drew no picture of the \
+                                world since it started or last forgot them (`reset`); draw one \
+                                with view.render first (twice for a frame of a scene that \
+                                stands: the first picture builds it)";
+        let Some(Ok(gpu)) = self.gpu.as_mut() else {
+            return Err(NONE_YET.to_string());
+        };
+        let mut out = gpu
+            .profile
+            .picture_summary()
+            .ok_or_else(|| NONE_YET.to_string())?;
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("size".into(), json!([gpu.size.0, gpu.size.1]));
+            fields.insert("scene".into(), Totals::of(&gpu.renderer).to_json());
+            fields.insert(
+                "sheet_images".into(),
+                frame_profile::sheet_images(&gpu.renderer),
+            );
+            fields.insert("passes".into(), frame_profile::passes(&gpu.renderer));
+        }
+        if reset {
+            gpu.profile.reset();
+        }
+        Ok(out)
     }
 
     fn render(

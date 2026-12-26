@@ -807,6 +807,11 @@ fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
 /// `penetration-burst` ticks 60 and 120 and the events (the round that skips off the plate now
 /// comes down on the ground at tick 60: 18 events, not 17); in `material-live` the hashes with a
 /// turned round in flight and the events; in `hit-zones` the events alone (its states stand).
+/// Pinned again on 2026-12-25: a character that is down is met where it lies on its side, no
+/// longer as if it stood (`docs/decisions.md`). In `zeroed-shot` tick 200 alone: a round of the
+/// guard's at the enemy that is down flies on where it stopped at the upright body. In
+/// `hit-zones` the events alone, by their order (its states stand): the round at the plate goes
+/// before the one that downs its wearer, for after it the plate lies on the ground with him.
 #[test]
 fn materials_without_wear_hash_as_they_did() {
     let pinned: [(&str, &[&str]); 4] = [
@@ -824,7 +829,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 240",
                 "06bc7e23724b84ff",
                 "13 events",
-                "65ff7c294447e40b",
+                "9f9c7f5d4ae5f55e",
                 "limbs",
                 "11bc027cfafc60d1",
             ],
@@ -862,7 +867,7 @@ fn materials_without_wear_hash_as_they_did() {
                 "tick 140",
                 "b38182991f6d0d25",
                 "tick 200",
-                "aad88b5ea6bdb0eb",
+                "485e4f3c4d5f910e",
                 "tick 260",
                 "e829303242ca1f29",
                 "guard's first hit",
@@ -2058,10 +2063,14 @@ fn the_lamplighter_crash_script_loses() {
 /// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
 /// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
 /// speed is as before, to the bit.
-const RIDGEBACK_END_HASH: &str = "9bd83b97df30055c";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const RIDGEBACK_END_HASH: &str = "020705993ae48b08";
 /// After the script that puts the car on its roof, which runs to 14 s (the CLI test plays it
 /// to 13 s and the script's own steps go on to tick 840).
-const RIDGEBACK_ROOFED_HASH: &str = "5652571a49437cd9";
+/// Re-pinned 2026-12-25: its trees are of sixteen seeds a species (`entity.scatter`'s
+/// `variants`), and a plant's seed is hashed; the run is the same to the bit but for the seeds.
+const RIDGEBACK_ROOFED_HASH: &str = "c593c760918cfbdc";
 
 #[test]
 fn the_ridgeback_run_playthrough_is_won() {
@@ -2085,22 +2094,23 @@ fn the_ridgeback_run_roofed_script_loses() {
     assert_eq!(lost, "failed");
 }
 
-/// The state hash after Spoilbank's first job is hauled and paid (two loads of 3 m³ up the
-/// ring road) and 253 s in all, as the CLI test of the example pins the playthrough's end
-/// (`apps/gamecraft-cli/tests/spoilbank.rs`); its `haul.json` steps go on to tick 15170.
-/// Re-pinned 2026-12-23, the haul as paid as before: an order that drives plans its stop with
-/// the brake the vehicle has (`docs/design/ai.md`, *Driving*).
-/// Re-pinned 2026-12-23, first moved where a brake brings a vehicle to a stand or holds one
-/// there: a braked tyre holds its place (`docs/design/vehicle-dynamics.md`). What it does at
-/// speed is as before, to the bit.
-const SPOILBANK_HAUL_HASH: &str = "f60a93d421e89a55";
+/// The state hash after Spoilbank's first job is hauled and paid (six buckets dug into the
+/// dumper, driven up out of the pit and tipped at the crusher) and 185 s in all, as the CLI
+/// test of the example pins the playthrough's end (`apps/gamecraft-cli/tests/spoilbank.rs`);
+/// its `haul.json` steps go on to tick 12803. (2026-12-25, from `92ae6a7c1acc2599`: the boxes
+/// the tracks are drawn as cover their wheels; not solid, so every body ends as before and only
+/// the document's part of the hash moved.)
+/// Re-pinned 2026-12-25, from `0fcdcfe0f62e20a8`: its trees are of sixteen seeds a species
+/// (`entity.scatter`'s `variants`), and a plant's seed is hashed; the run is the same to the bit
+/// but for the seeds.
+const SPOILBANK_HAUL_HASH: &str = "cff76c3dd7c8e6dd";
 
 #[test]
 fn the_spoilbank_haul_is_paid() {
     let o = outcome("spoilbank-haul");
-    assert_eq!(o.hashes.len(), 253 + 1 + 1, "{:?}", labels(&o));
-    assert_eq!(o.hashes[253].0, "tick 15180");
-    assert_eq!(o.hashes[253].1, SPOILBANK_HAUL_HASH, "golden hash changed");
+    assert_eq!(o.hashes.len(), 215 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[215].0, "tick 12900");
+    assert_eq!(o.hashes[215].1, SPOILBANK_HAUL_HASH, "golden hash changed");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective haul");
     assert_eq!(won, "done");
@@ -3070,7 +3080,9 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
 /// refused by name, an order at a character 100 m ahead that brings the ring back, the
 /// cradle's limit refused by name, and a burst that hits the character. They move only when
 /// the Rapier version moves (the root `Cargo.toml`) or when the mount, the tick or the
-/// commands change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+/// commands change on purpose: re-pin them then, natively and in CI's `wasm-hash` job. The last
+/// three moved on 2026-12-25: the rounds of the burst after the one that downs the character fly
+/// over it where it lies, and no longer stop at an upright body.
 const RING_HASHES: [&str; 18] = [
     "c49a7f7f5af0b258",
     "beb04643c36070fc",
@@ -3087,9 +3099,9 @@ const RING_HASHES: [&str; 18] = [
     "aad8abf5c5ef9cc9",
     "aad8abf5c5ef9cc9",
     "49cc9d9d29818894",
-    "7d3d57efbe8f51b0",
-    "cf809d4738f41f96",
-    "6af18744b0d6396d",
+    "fe4c0c27a8665f5d",
+    "87f41d5a3fa52503",
+    "c7587f69efbb003b",
 ];
 
 /// The ring mount (`ring-mount`) hashes tick 0, the tick the gunner sat and the tick it

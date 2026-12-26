@@ -175,7 +175,7 @@
       "anchor": "top_left",
       "offset": [
         0.03,
-        0.085
+        0.105
       ],
       "size": 0.03,
       "when": {
@@ -212,7 +212,7 @@
       "anchor": "top_left",
       "offset": [
         0.03,
-        0.085
+        0.105
       ],
       "size": 0.03,
       "when": {
@@ -249,7 +249,7 @@
       "anchor": "top_left",
       "offset": [
         0.03,
-        0.085
+        0.105
       ],
       "size": 0.03,
       "when": {
@@ -288,7 +288,7 @@
         -0.03,
         -0.04
       ],
-      "size": 0.07,
+      "size": 0.055,
       "bind": "vehicle.speed_kmh",
       "when": {
         "all": [
@@ -323,7 +323,7 @@
       "anchor": "bottom_right",
       "offset": [
         -0.03,
-        -0.115
+        -0.145
       ],
       "size": 0.034,
       "bind": "vehicle.gear",
@@ -385,7 +385,7 @@
       "anchor": "bottom_right",
       "offset": [
         -0.03,
-        -0.16
+        -0.21
       ],
       "size": 0.012,
       "bind": "vehicle.engine_rpm",
@@ -437,9 +437,55 @@
             "value": 1
           },
           {
-            "bind": "var.machine",
-            "op": "!=",
-            "value": ""
+            "bind": "var.kind",
+            "op": "==",
+            "value": 1
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_bucket",
+        "args": {
+          "pct": {
+            "bind": "var.fill_pct"
+          },
+          "m3": {
+            "bind": "var.load_m3"
+          }
+        }
+      },
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_left",
+      "offset": [
+        0.03,
+        -0.04
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.kind",
+            "op": "==",
+            "value": 2
           }
         ]
       },
@@ -466,12 +512,98 @@
     },
     {
       "kind": "text",
+      "anchor": "bottom_left",
+      "offset": [
+        0.03,
+        -0.105
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.kind",
+            "op": "==",
+            "value": 2
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_tip",
+        "args": {
+          "deg": {
+            "bind": "var.tip_deg"
+          }
+        }
+      },
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_left",
+      "offset": [
+        0.03,
+        -0.04
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.kind",
+            "op": "==",
+            "value": 3
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_blade",
+        "args": {
+          "cm": {
+            "bind": "var.blade_cm"
+          }
+        }
+      },
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ]
+    },
+    {
+      "kind": "text",
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
+        -0.24
       ],
-      "size": 0.034,
+      "size": 0.03,
       "when": {
         "all": [
           {
@@ -507,9 +639,9 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
+        -0.24
       ],
-      "size": 0.034,
+      "size": 0.03,
       "when": {
         "all": [
           {
@@ -545,9 +677,9 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
+        -0.24
       ],
-      "size": 0.034,
+      "size": 0.03,
       "when": {
         "all": [
           {
@@ -583,45 +715,7 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.11
-      ],
-      "size": 0.034,
-      "when": {
-        "all": [
-          {
-            "bind": "var.phase",
-            "op": "==",
-            "value": 1
-          },
-          {
-            "bind": "var.hint",
-            "op": "==",
-            "value": 4
-          }
-        ]
-      },
-      "color": [
-        0.93,
-        0.95,
-        0.98,
-        0.85
-      ],
-      "format": {
-        "key": "sb.hint4"
-      },
-      "backing": [
-        0.08,
-        0.1,
-        0.16,
-        0.6
-      ]
-    },
-    {
-      "kind": "text",
-      "anchor": "bottom",
-      "offset": [
-        0.0,
-        -0.11
+        -0.24
       ],
       "size": 0.034,
       "when": {
@@ -639,13 +733,133 @@
         ]
       },
       "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hint5"
+      },
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.31
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.arm_out",
+            "op": "==",
+            "value": 1
+          }
+        ]
+      },
+      "color": [
         1.0,
         0.62,
         0.18,
         1
       ],
       "format": {
-        "key": "sb.hint5"
+        "key": "sb.hud_arm_out"
+      },
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.24
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.hint",
+            "op": "==",
+            "value": 6
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hint6",
+        "args": {
+          "machine": {
+            "bind": "var.over"
+          },
+          "price": 150
+        }
+      },
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.24
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.hint",
+            "op": "==",
+            "value": 7
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hint7"
       },
       "backing": [
         0.08,
@@ -659,7 +873,7 @@
       "anchor": "top",
       "offset": [
         0.0,
-        0.145
+        0.17
       ],
       "size": 0.03,
       "lines": 3,

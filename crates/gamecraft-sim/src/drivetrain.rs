@@ -29,9 +29,9 @@
 //!   turn slower than the engine's launch speed (where it pulls most), the clutch slips and
 //!   keeps the engine there: open until the engine is up to it, then passing what holds it
 //!   there, within its capacity. The wheels get the engine's pull from a standstill, so a
-//!   heavy vehicle starts on a hill; with the engine the faster side the clutch never carries
-//!   more than that capacity, and an engine over its limiter by its own throttle is the fuel
-//!   cut's to hold.
+//!   heavy vehicle starts on a hill. The clutch never carries more than that capacity, and an
+//!   engine over its limiter already, by its own throttle or by a shift, is the fuel cut's to
+//!   slow: its excess never drives the wheels.
 //! - **The gearbox** is one ratio at a time, with the final drive: -1 is reverse, 0 neutral, 1
 //!   and up the forward gears. A shift opens the clutch for the shift time, cuts the throttle
 //!   and changes the gear at half of it, and is rev-matched: over its second half the engine
@@ -942,24 +942,23 @@ impl DrivetrainModel {
         } else {
             (cap.copysign(d_omega), false)
         };
-        let slipping_before = !locked && rho != 0.0;
-        let uncapped = t_c;
-        let capped = if over > stall {
+        let bounded = if over > stall {
             stall
         } else {
             t_c.clamp(over, stall)
         };
-        if capped != t_c {
-            t_c = capped;
+        // The bound that keeps the engine under its limiter eases how hard the clutch holds
+        // the wheels back and no more: an engine over it already (a shift rev-matched to
+        // wheels that overrun it, its own throttle) is the fuel cut's to slow. Handed to the
+        // wheels, its excess was a spike past anything the clutch can hold.
+        let bounded = if bounded > t_c {
+            bounded.min(t_c.max(0.0))
+        } else {
+            bounded
+        };
+        if bounded != t_c {
+            t_c = bounded;
             locked = false;
-        }
-        // With the engine the faster side, the bound that keeps it under its limiter would
-        // have a slipping clutch brake an engine that revs past it under its own throttle,
-        // and hand that to the wheels as a spike, beyond what the clutch can hold: an
-        // engine over its limiter by its own throttle is the fuel cut's to hold. The bound
-        // that keeps it above its idle still stands.
-        if d_omega >= 0.0 && slipping_before && capped > uncapped {
-            t_c = uncapped;
         }
         // The torque to the wheels, shared over the axles; a limited-slip transfer case
         // moves part of it from the fastest axle to the slowest.
@@ -2290,6 +2289,65 @@ mod tests {
         assert!(!locked);
         assert_eq!(drive_nm, [0.0; 4]);
         assert_eq!(sums.clutch_torque_nm, 0.0);
+    }
+
+    /// An engine that turns past its limiter as the clutch closes (a shift down or up while
+    /// the wheels overrun it) never drives the wheels: open, the clutch carries nothing;
+    /// closed, it only holds back wheels that are the faster side, and never carries more
+    /// than its capacity. Spoilbank's excavator, on a slope of 20 degrees, had its tracks
+    /// spun up to 212 m/s by such a shift (2026-12-24).
+    #[test]
+    fn an_engine_past_its_limiter_never_drives_the_wheels() {
+        let model = default_model();
+        let rho = model.ratio(1);
+        for share in [0.0, 1.0] {
+            for engagement in [0.0, 0.5, 1.0] {
+                for (engine, input) in [(1.3, 1.3), (1.3, 1.35), (1.15, 1.6), (1.3, 1.2)] {
+                    let wheel = WheelLoad {
+                        spin_rad_s: input * LIMITER / rho,
+                        spin_damping: 1500.0,
+                        ..WHEEL
+                    };
+                    let mut state = DrivetrainState {
+                        engine_rad_s: engine * LIMITER,
+                        ..model.new_state()
+                    };
+                    let mut drive_nm = [0.0; 4];
+                    let mut final_spin = [None; 4];
+                    let mut sums = Sums::new(4);
+                    model
+                        .solve(
+                            &mut state,
+                            Held {
+                                engagement,
+                                share,
+                                power: 1.0,
+                            },
+                            &[WHEEL, WHEEL, wheel, wheel],
+                            H,
+                            &mut drive_nm,
+                            &mut final_spin,
+                            &mut sums,
+                        )
+                        .expect("the substep solves");
+                    let clutch = sums.clutch_torque_nm / H;
+                    let at = format!(
+                        "share {share}, engagement {engagement}, engine {engine}, wheels \
+                         {input}: {clutch} N m"
+                    );
+                    assert!(
+                        clutch.abs() <= engagement * model.clutch_torque_nm * (1.0 + 1.0e-9),
+                        "past the clutch's capacity: {at}"
+                    );
+                    if input >= engine {
+                        assert!(
+                            clutch <= 0.0,
+                            "the engine drives wheels that overrun it: {at}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

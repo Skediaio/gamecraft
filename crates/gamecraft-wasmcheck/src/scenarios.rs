@@ -135,14 +135,14 @@ const RIDGEBACK_ROOFED: &str = include_str!("../../../examples/ridgeback-run/los
 /// script that rolls the car steps to tick 840 by itself.
 const RIDGEBACK_END_S: u64 = 97;
 const RIDGEBACK_ROOFED_END_S: u64 = 14;
-/// The Spoilbank example, as committed: the quarry, its five machines and the rules' fourteen
-/// scripts; the first job hauled and paid: twice from the yard down the descent, a scoop at
-/// the stockpile, up the other side of the ring and a dump at the crusher.
+/// The Spoilbank example, as committed: the quarry, its four machines and the rules' scripts;
+/// the first job hauled and paid: the excavator digs six buckets out of the stockpile into
+/// the dumper, which is driven up out of the pit and tips its load at the crusher.
 const SPOILBANK_WORLD: &str = include_str!("../../../examples/spoilbank/world.gamecraft");
 const SPOILBANK_HAUL: &str = include_str!("../../../examples/spoilbank/haul.json");
-/// Spoilbank's haul is played to 253 s: its script's own steps go on to tick 15170, the tick
-/// after the second dump and the judge's.
-const SPOILBANK_HAUL_END_S: u64 = 253;
+/// Spoilbank's haul is played to 215 s: its script's own steps go on to tick 12803, the tick
+/// after the tip at the crusher and the judge's.
+const SPOILBANK_HAUL_END_S: u64 = 215;
 
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
@@ -572,9 +572,9 @@ pub fn ridgeback(hashes: &mut Hashes) -> Result<(), String> {
     )
 }
 
-/// Spoilbank's first job hauled and paid: the loader takes job 1 and drives twice down the
-/// descent, scoops at the stockpile, up the other side of the ring and dumps at the crusher;
-/// the job is done and paid, the same natively and as wasm.
+/// Spoilbank's first job hauled and paid: job 1 is taken, the excavator digs the stockpile
+/// into the dumper bucket by bucket, the dumper is driven up out of the pit and tips its load
+/// at the crusher; the job is done and paid, the same natively and as wasm.
 pub fn spoilbank_haul(hashes: &mut Hashes) -> Result<(), String> {
     prototype(
         hashes,
@@ -2751,12 +2751,12 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
                 run(&mut play.session, "sim.fire", &json!({"entity": leg}))?;
             }
             61 => {
-                // Through the thin helmet, into the head.
-                run(&mut play.session, "sim.fire", &json!({"entity": head}))?;
-            }
-            91 => {
                 // The ceramic plate stops it.
                 run(&mut play.session, "sim.fire", &json!({"entity": chest}))?;
+            }
+            91 => {
+                // Through the thin helmet, into the head: it goes down, so the plate went first.
+                run(&mut play.session, "sim.fire", &json!({"entity": head}))?;
             }
             100 => {
                 // From the side, through the right arm, the abdomen and the left arm.
@@ -7132,7 +7132,12 @@ pub fn plate_width(hashes: &mut Hashes) -> Result<(), String> {
             rotation_y_deg: 180.0,
             components: vec![
                 Component::Character(gamecraft_world::Character::default()),
-                Component::Health(gamecraft_world::Health::default()),
+                // Enough to stand through all four rounds: one that is down is not there.
+                Component::Health(gamecraft_world::Health {
+                    max: 1000.0,
+                    current: 1000.0,
+                    ..gamecraft_world::Health::default()
+                }),
                 Component::HitZones(gamecraft_world::HitZones::default()),
                 Component::Plates(gamecraft_world::Plates {
                     plates: vec![
@@ -15163,6 +15168,8 @@ pub fn tool_dig(hashes: &mut Hashes) -> Result<(), String> {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     let [slew, upper, boom, stick, bucket] = digger(&mut world)?;
@@ -15591,6 +15598,8 @@ pub fn dump_body(hashes: &mut Hashes) -> Result<(), String> {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     let [slew, upper, boom, stick, bucket] = digger(&mut world)?;
@@ -19881,6 +19890,8 @@ pub fn dig_coarse(hashes: &mut Hashes) -> Result<(), String> {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     let [slew, upper, boom, stick, bucket] = digger(&mut world)?;

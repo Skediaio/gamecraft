@@ -819,7 +819,7 @@ pub(crate) fn begin(session: &mut Session) -> Result<Begun, CommandError> {
     }
     needs_ground(session.document(), "a simulation can start")?;
     let world = session.document().clone();
-    let graphs = session.graphs.behaviour_graphs();
+    let graphs = crate::graph_cmds::behaviour_graphs(&session.pack_graphs());
     let mut sim = Sim::with_plants(
         world.clone(),
         session.document_ground_shared(),
@@ -987,6 +987,11 @@ fn note_marks(
 ) {
     let mut marks = std::mem::take(&mut session.play_mut().marks);
     if let Some(sim) = session.live() {
+        let fell = |id: EntityId| {
+            events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Down { target, .. } if target == id))
+        };
         for event in events {
             let id = match &event.kind {
                 EventKind::Hit { projectile, .. }
@@ -1017,6 +1022,7 @@ fn note_marks(
                                 .find(|(who, _)| *who == id)
                                 .map(|(_, posture)| *posture)
                         },
+                        fell(target),
                         target,
                         point,
                         normal,

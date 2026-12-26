@@ -185,9 +185,6 @@ pub struct Projectile {
     pub penetration: Option<Penetration>,
 }
 
-/// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
-pub const TRACER_STREAK_S: f64 = 0.04;
-
 /// The streak a picture draws of a projectile in flight: a short line behind its head.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Streak {
@@ -200,6 +197,10 @@ pub struct Streak {
     /// The colour of the round's tracer, linear RGB; `None` for the streak every projectile
     /// of a launcher that names no ammunition draws, in the picture's own colour.
     pub color: Option<[f64; 3]>,
+    /// How wide its fire is, metres ([`Tracer::width_m`] or its default).
+    pub width_m: f64,
+    /// How bright it burns, candela ([`Tracer::brightness_cd`] or its default).
+    pub brightness_cd: f64,
 }
 
 impl Projectile {
@@ -216,18 +217,23 @@ impl Projectile {
     }
 
     /// The streak a picture draws of it `ahead_s` seconds from its last tick (between two
-    /// ticks, as the characters are drawn), `streak_s` of flight long at most: the round's
-    /// tracer between its ignition and its burnout, measured in a straight line from the
-    /// muzzle; the ordinary streak of a shot the launcher named no round for; `None` for a
-    /// round without a tracer (nothing shows of it) and before its tracer ignites or after it
-    /// burnt out.
-    pub fn streak(&self, ahead_s: f64, streak_s: f64) -> Option<Streak> {
+    /// ticks, as the characters are drawn), as long as its tracer says ([`Tracer::length_m`])
+    /// and else what it flies in a tick: the round's tracer between its ignition and its
+    /// burnout, measured in a straight line from the muzzle; the ordinary streak of a shot the
+    /// launcher named no round for; `None` for a round without a tracer (nothing shows of it)
+    /// and before its tracer ignites or after it burnt out.
+    pub fn streak(&self, ahead_s: f64) -> Option<Streak> {
         let [px, py, pz] = self.position;
         let [vx, vy, vz] = self.velocity;
         let at = |t: f64| [px + vx * t, py + vy * t, pz + vz * t];
         let head = at(ahead_s);
         let age_s = self.age_s + ahead_s;
-        let shown = streak_s.min(age_s).max(0.0);
+        let own = self.tracer.as_ref();
+        let speed = (vx * vx + vy * vy + vz * vz).sqrt();
+        let shown = match own.and_then(|t| t.length_m) {
+            Some(length) if speed > 0.0 => length / speed,
+            _ => crate::DT,
+        };
         // A young round's streak reaches back to its birth: from the muzzle, exactly (the
         // round was faster then, so a line back along today's speed would stop short of it).
         let tail = if shown >= age_s {
@@ -235,15 +241,22 @@ impl Projectile {
         } else {
             at(ahead_s - shown)
         };
+        let streak = |from: [f64; 3], to: [f64; 3], color: Option<[f64; 3]>| Streak {
+            from,
+            to,
+            age_s,
+            color,
+            width_m: own
+                .and_then(|t| t.width_m)
+                .unwrap_or(gamecraft_world::TRACER_WIDTH_DEFAULT_M),
+            brightness_cd: own
+                .and_then(|t| t.brightness_cd)
+                .unwrap_or(gamecraft_world::TRACER_BRIGHTNESS_DEFAULT_CD),
+        };
         let tracer = match (&self.round, &self.tracer) {
             // A launcher's own shot: the streak every projectile drew before ammunition.
             (None, _) => {
-                return (tail != head).then_some(Streak {
-                    from: tail,
-                    to: head,
-                    age_s,
-                    color: None,
-                });
+                return (tail != head).then(|| streak(tail, head, None));
             }
             (Some(_), None) => return None,
             (Some(_), Some(tracer)) => tracer,
@@ -281,12 +294,7 @@ impl Projectile {
         } else {
             tail
         };
-        (from != to).then_some(Streak {
-            from,
-            to,
-            age_s,
-            color: Some(tracer.color),
-        })
+        (from != to).then(|| streak(from, to, Some(tracer.color)))
     }
 }
 
@@ -564,7 +572,7 @@ pub(crate) enum Round {
     /// The launcher's own projectile: it names no ammunition, or no round for this shot.
     Own,
     /// A projectile of the catalog: what it flies with, and the case it leaves.
-    Flies(Card, Option<AmmoCase>),
+    Flies(Box<Card>, Option<AmmoCase>),
     /// A blank: the report of a shot, nothing that flies. Its case is left all the same.
     Blank(Option<AmmoCase>),
     /// An inert round: the pull is dry, and the action cycles it out whole.
@@ -594,7 +602,7 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
             ) {
                 (Some(_), Some(mass_kg), Some(ballistic_coefficient)) => {
                     Round::Flies(
-                        Card {
+                        Box::new(Card {
                             // The round's number at this launcher's barrel.
                             muzzle_velocity_mps: launcher.muzzle_velocity_of(ammo),
                             mass_kg,
@@ -608,7 +616,7 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
                                 ammo.penetration_mm,
                                 ammo.penetration_ref_mps,
                             ),
-                        },
+                        }),
                         case,
                     )
                 }
@@ -627,7 +635,7 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
 pub fn card_at(world: &World, launcher: &Launcher, index: u32) -> Option<Card> {
     match round_of_at(world, launcher, index) {
         Round::Own => Some(Card::of(launcher)),
-        Round::Flies(card, _) => Some(card),
+        Round::Flies(card, _) => Some(*card),
         Round::Blank(_) | Round::Inert(_) | Round::Unknown(_) => None,
     }
 }
@@ -788,6 +796,10 @@ pub(crate) struct Field<'a> {
     /// a round meets of a standing plant that has one, health or no health ([`standing_trunk`]).
     /// Empty for a simulation on its own, whose rounds then pass through every plant.
     pub(crate) plants: &'a BTreeMap<String, PlantSpecies>,
+    /// The characters that were down when the tick's rounds set out, in id order: they lie on
+    /// their side ([`Posture::body_capsule`]). One that a round downs falls at the end of the
+    /// tick, so the other rounds of that tick meet it standing.
+    pub(crate) down: &'a [EntityId],
 }
 
 /// The trunk a round meets the entity `e` as, where it meets one at all: [`trunk_of`] for a
@@ -815,6 +827,12 @@ impl<'a> Field<'a> {
         self.bodies
             .get(&id)
             .map_or_else(Posture::default, |b| b.posture)
+    }
+
+    /// Whether the character `id` lies on its side for the rounds of this tick
+    /// ([`Field::down`]).
+    pub(crate) fn is_down(&self, id: EntityId) -> bool {
+        self.down.binary_search(&id).is_ok()
     }
 
     /// Where the character `e` hears from, its ear: where its posture puts its eye, over
@@ -1022,7 +1040,10 @@ pub(crate) fn impact<'f, 'c>(
             return;
         }
         *tests = tests.saturating_add(1);
-        let (a, b, radius) = field.posture(id).capsule(e.position, e.rotation_y_deg, c);
+        let (a, b, radius) =
+            field
+                .posture(id)
+                .body_capsule(e.position, e.rotation_y_deg, c, field.is_down(id));
         let Some(hit) = ray::ray_capsule(from, dir, a, b, radius) else {
             return;
         };
@@ -1228,7 +1249,8 @@ fn speed_of(v: [f64; 3]) -> f64 {
 /// bleeds into `bleeds` ([`crate::bleed`]); a character this flight downs loses the clock and,
 /// dead at once, the bleeding it had, or keeps it down and alive in `downs`
 /// ([`crate::incapacity`]); a hit on one that is down and alive finishes it when it hurts
-/// more than its block says. `bodies` are the characters' (their postures), `wear` the damage of
+/// more than its block says. `down` are the characters that lie on their side for this tick's
+/// rounds ([`Field::down`]), `bodies` are the characters' (their postures), `wear` the damage of
 /// the plates that wear ([`crate::wear`]). The vehicles with hit zones are `zoned`, in id
 /// order: a round meets their zones and not their chassis, and what it took off a zone goes
 /// into `zones` ([`crate::vehicle_damage`]). The characters are
@@ -1250,6 +1272,7 @@ pub(crate) fn fly(
     index: &SpatialIndex,
     plants: &BTreeMap<String, PlantSpecies>,
     characters: &[EntityId],
+    down: &[EntityId],
     bodies: &mut BTreeMap<EntityId, Body>,
     pending: &mut BTreeMap<EntityId, PendingDown>,
     bleeds: &mut BTreeMap<EntityId, Bleeding>,
@@ -1389,6 +1412,7 @@ pub(crate) fn fly(
                     bodies: &*bodies,
                     zoned,
                     plants,
+                    down,
                 },
                 cast,
                 p,
@@ -1745,7 +1769,7 @@ mod cells_tests {
     use crate::{Body, Posture};
     use gamecraft_math::{Portable, Rng, deg_to_rad};
     use gamecraft_world::{
-        Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World,
+        Character, Component, EntityDraft, EntityId, Health, Terrain, TerrainSource, World,
     };
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -1796,6 +1820,16 @@ mod cells_tests {
                     ..EntityDraft::default()
                 })
                 .unwrap();
+            // One in five was down before the tick: it lies on its side.
+            if rng.below(5) == 0 {
+                world
+                    .entity_mut(id)
+                    .unwrap()
+                    .set_component(Component::Health(Health {
+                        current: 0.0,
+                        ..Health::default()
+                    }));
+            }
             characters.push(id);
             bodies.insert(
                 id,
@@ -1851,6 +1885,11 @@ mod cells_tests {
             }
             let mut cells = CharacterCells::default();
             cells.rebuild(&world, &characters, &bodies);
+            let down: Vec<EntityId> = characters
+                .iter()
+                .copied()
+                .filter(|id| world.entity(*id).unwrap().is_down())
+                .collect();
             let mut on_the_ground_now = BTreeSet::new();
             for round in 0..3 {
                 // The tick goes on: between one round and the next, some of the bodies are
@@ -1906,6 +1945,7 @@ mod cells_tests {
                         bodies: &bodies,
                         zoned: &zoned,
                         plants: &no_plants,
+                        down: &down,
                     };
                     let (mut cells_tests, mut walk_tests) = (0u64, 0u64);
                     let hit = impact(

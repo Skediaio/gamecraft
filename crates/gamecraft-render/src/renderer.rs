@@ -18,7 +18,7 @@ use crate::hold::{self, HeldPose, HoldKit};
 use crate::keyframes;
 use crate::light;
 use crate::locomotion::{LocomotionReport, LocomotionState};
-use crate::map::{MapFrame, check_symbol_dimensions, quads_with_symbol_check};
+use crate::map_images::Pace;
 use crate::marks;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
@@ -61,27 +61,33 @@ use gamecraft_project::streaming::{StreamCost, Streamer, StreamingReport, Stream
 use gamecraft_world::attachments::{DrawDistance, Sockets, chain_scale, hidden_nodes, shown};
 use gamecraft_world::gear::Regions;
 use gamecraft_world::{
-    Cable, Character, Decal, DecalBlend, Emissive, Entity, EntityId, Environment, Glow,
-    HeightField, Model, Plant, Road, Scale, Shape, ShapeKind, Sheet, Sprite, Terrain, TerrainLayer,
-    TileMap, Vehicle, Water, WeaponSlot, World,
+    Cable, Character, Decal, DecalBlend, EARTH_COLOR, Emissive, Entity, EntityId, Environment,
+    Glow, HeightField, Model, Plant, Road, Scale, Shape, ShapeKind, Sheet, Sprite, Terrain,
+    TerrainLayer, TileMap, Vehicle, Water, WeaponSlot, World,
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use visioncraft_render as vc;
 use web_time::Instant;
 
+mod far_ahead;
 pub(crate) mod far_cache;
 mod ground;
+mod map_screen;
 mod move_models;
+pub(crate) mod pipelines;
 pub(crate) mod plant_files;
 pub(crate) mod prepare;
 mod stream_parts;
+mod uploads_ahead;
+mod water_layer;
 use ground::GroundDrawn;
 use stream_parts::{RoadKey, StreamParts, cell_cost_of};
+use water_layer::RunoffDrawn;
 
 use crate::downpose;
 use crate::picture_log;
@@ -106,7 +112,12 @@ const VISOR_COLOR: [f32; 3] = [0.02, 0.02, 0.025];
 /// The terrain layers' linear albedo: grass, bare earth, rock (`mesh::LAYER_*` order).
 const LAYER_COLORS: [[f32; 4]; mesh::TERRAIN_LAYERS] = [
     [0.075, 0.13, 0.035, 1.0],
-    [0.20, 0.15, 0.095, 1.0],
+    [
+        EARTH_COLOR[0] as f32,
+        EARTH_COLOR[1] as f32,
+        EARTH_COLOR[2] as f32,
+        1.0,
+    ],
     [0.28, 0.27, 0.25, 1.0],
 ];
 /// The endless ground plane's linear albedo: the grass layer, a shade darker (far land).
@@ -131,18 +142,11 @@ fn ground_color(layers: &[TerrainLayer]) -> [f32; 3] {
 /// Flat: a layer's images are not shown on it, as a layer whose images could not be read is
 /// drawn in its colour.
 pub(crate) fn soil_material(world: &World, soil: &str) -> vc::Material {
-    let layers: Option<&Terrain> = world.terrain.as_ref();
-    let worn = layers
-        .and_then(|t| t.layer_index(world.soil_wearing(soil)?))
-        .or(layers.map(|_| 0));
-    let earth = LAYER_COLORS
-        .get(mesh::LAYER_EARTH)
-        .map_or([0.20, 0.15, 0.095], |&[r, g, b, _]| [r, g, b]);
-    let (color, roughness) = match layers.and_then(|t| worn.and_then(|i| t.layers.get(i))) {
-        Some(layer) => (layer.color.map(|c| c as f32), layer.roughness as f32),
-        None => (earth, 0.9),
+    let (color, roughness) = match world.soil_look(soil) {
+        Some(layer) => (layer.color, layer.roughness as f32),
+        None => (EARTH_COLOR, 0.9),
     };
-    let [r, g, b] = color;
+    let [r, g, b] = color.map(|c| c as f32);
     vc::Material {
         base_color: [r, g, b, 1.0],
         roughness,
@@ -255,33 +259,13 @@ impl UnitMeshes {
     }
 }
 
-/// The water on the ground as the renderer has it ([`WorldRenderer::set_runoff`]).
-#[derive(Default)]
-struct RunoffDrawn {
-    /// The layer as the host last handed it: it is made again only when the host hands one of
-    /// another revision (the simulation's moves whenever water is given, flows, soaks or
-    /// dries).
-    seen: Option<Arc<gamecraft_sim::RunoffView>>,
-    /// The document's cells (`runoff.cells`: a pour where nobody played, a run a session
-    /// kept), drawn where the host hands no layer of a running world; made again when they
-    /// change ([`crate::runoff::document_view`]).
-    document: Option<Arc<gamecraft_sim::RunoffView>>,
-    /// The items that draw the water and the bands of damp ground, with their mesh and
-    /// material; made again when the layer changes and after every rebuild.
-    items: Vec<(vc::ItemId, vc::MeshId, vc::MaterialId)>,
-    /// How many cells the items draw as water, and how many as damp ground.
-    water_cells: usize,
-    damp_cells: usize,
-    /// Whether the items are out of date: the layer changed, or a rebuild freed the scene.
-    dirty: bool,
-}
-
 /// The ruts of the run as the renderer has them ([`WorldRenderer::set_ruts`]).
 #[derive(Default)]
 struct RutDrawn {
-    /// The revision of the simulation's layer the cells were read at: they are read again
-    /// only when it moved (a wheel pressed a cell, a rut sprang back whole).
-    seen: Option<u64>,
+    /// The simulation's layer the cells were read from and its revision then: they are read
+    /// again only when it moved (a wheel pressed a cell, a rut sprang back whole) or when the
+    /// layer handed is another one ([`gamecraft_sim::LayerOrigin`]).
+    seen: Option<(gamecraft_sim::LayerOrigin, u64)>,
     /// Each cell with how deep it is drawn there, metres.
     cells: Vec<([i64; 2], f64)>,
     /// The items that draw the bands, with their mesh and material; made again when the cells
@@ -310,6 +294,8 @@ struct TrackDrawn {
 #[derive(Default)]
 struct Built {
     items: Vec<vc::ItemId>,
+    /// How long its plants took, milliseconds, for a measurement ([`BuildTimings`]).
+    plants_ms: f64,
     meshes: Vec<vc::MeshId>,
     materials: Vec<vc::MaterialId>,
     textures: Vec<vc::TextureId>,
@@ -670,9 +656,22 @@ struct HlodBuilt {
     /// until then its item has no part, and its cells' merged meshes draw on. `None` for a
     /// cell, for a block that is made, and for one that cannot be (a problem says why).
     pending: Option<Pending>,
+    /// The parts of the item to be made of the meshes, until the build that stands it up
+    /// ([`Scene::far_levels`]).
+    parts: Vec<(vc::MeshId, vc::MaterialId, f32)>,
+    /// The bytes the meshes uploaded as.
+    bytes: u64,
+    /// Frames its merged meshes draw on after the cell's own items took over again: as long as
+    /// those dissolve in ([`WorldRenderer::place_far_cells`]).
+    leaving: u8,
 }
 
 impl HlodBuilt {
+    /// Whether it draws in the place of its cell's own items: from its take-over on.
+    fn stands_in(&self) -> bool {
+        self.item.is_some() && self.level.is_some_and(|level| level > 0)
+    }
+
     /// A far level with nothing on the GPU yet.
     fn empty(key: (Cell, u64, u64), near_m: f64, cells: usize) -> HlodBuilt {
         HlodBuilt {
@@ -691,6 +690,9 @@ impl HlodBuilt {
             level: None,
             shown: false,
             pending: None,
+            parts: Vec::new(),
+            bytes: 0,
+            leaving: 0,
         }
     }
 }
@@ -722,7 +724,7 @@ struct GlowMaterial {
 
 /// The plants of a build per (species, seed, growth bits, take-over bits): the instances of
 /// one generation, and the take-over distance.
-type PlantGroups = BTreeMap<(String, u64, u64, u64), (Vec<Mat4>, f64)>;
+type PlantGroups = BTreeMap<(String, u64, u64, u64, Option<vc::StandIn>), (Vec<Mat4>, f64)>;
 
 /// A species' textures and the materials of its plant parts (by the part's kind and the bits
 /// of its foliage tint), and the build that last asked for the species: a species nothing
@@ -736,6 +738,17 @@ struct PlantMaterials {
     /// The material of each (kind, foliage tint) asked for, made by [`plant_material`].
     materials: BTreeMap<(PartKind, [u32; 3]), vc::MaterialId>,
     build: u64,
+}
+
+impl PlantMaterials {
+    /// A species with these textures and no material yet, asked for by `build`.
+    fn of(textures: Option<PlantTextures>, build: u64) -> PlantMaterials {
+        PlantMaterials {
+            textures,
+            materials: BTreeMap::new(),
+            build,
+        }
+    }
 }
 
 /// What names such a variant: the asset, the place of the material among the asset's (what a
@@ -1014,16 +1027,33 @@ struct FarMount {
     scale: f64,
 }
 
+/// What the draw distance of a model comes from ([`HlodPlan::of`]): its asset, its scale, and
+/// the distances of its component.
+type EndKey = (String, u64, Vec<u64>, Option<u64>);
+
+/// What the far levels hold of the model entities of the world beyond the entities themselves.
+#[derive(Default)]
+struct FarModels {
+    /// Per entity, the mounts of its model that its cell's merged mesh shows with it (*A mount
+    /// in a far level*): those still drawn where the merged mesh takes over.
+    mounts: IdMap<Vec<FarMount>>,
+    /// The entities whose own model a distance in metres (the component's, the file's) ends
+    /// before the merged mesh takes over: no merged mesh holds the model or a mount on it, so
+    /// that it does not come back beyond where it was told to stop.
+    ended: HashSet<EntityId, BuildHasherDefault<IdHasher>>,
+}
+
 /// The static shapes, models and plants among `members` (the entities of a cell, or of a
 /// block of cells), placed; and how many vertices their unit meshes, coarsest levels and
 /// farthest levels hold, which is the work of merging them. A plant's farthest level is
 /// generated here the first time it is asked for (`coarsest`), for its count. The mounts of
-/// `mounts` are merged with their root, each where its own item draws it near.
+/// `models` are merged with their root, each where its own item draws it near; a model that
+/// ended before the take-over is left out.
 fn placed(
     members: &[EntityId],
     world: &World,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-    mounts: &IdMap<Vec<FarMount>>,
+    models: &FarModels,
     coarsest: &mut plants::Coarsest,
 ) -> (Vec<Placed>, usize) {
     let (box_v, sphere_v, cylinder_v) = (
@@ -1064,6 +1094,7 @@ fn placed(
                 };
             }
         } else if let Some(m) = e.model()
+            && !models.ended.contains(&e.id)
             && let Some(Ok(model)) = resident.get(&m.asset)
         {
             // What the mounts on the model hide is part of what a far level shows.
@@ -1080,12 +1111,12 @@ fn placed(
                     .map(|g| (g.color.map(f32::to_bits), g.strength.to_bits())),
             });
             vertices += level.iter().map(|p| p.positions.len()).sum::<usize>();
-            // The mounts the level merges with it ([`HlodPlan::mounts`]): each where its own
+            // The mounts the level merges with it ([`FarModels::mounts`]): each where its own
             // item draws it near (on the entity's frame where a socket of its chain was not
             // measured), merged as the model's own parts are, with the nodes the mounts on it
             // hide left out. A mount whose asset is not resident is no part, as its item is
             // no picture.
-            if let Some(mounts) = mounts.get(&e.id) {
+            if let Some(mounts) = models.mounts.get(&e.id) {
                 let sockets = world.all_model_sockets();
                 for mount in mounts {
                     let Some(Ok(mounted)) = resident.get(&mount.asset) else {
@@ -1123,35 +1154,11 @@ fn cell_meshes(
     members: &[EntityId],
     world: &World,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-    mounts: &IdMap<Vec<FarMount>>,
+    models: &FarModels,
     coarsest: &mut plants::Coarsest,
 ) -> CellMeshes {
-    let (sources, _) = placed(members, world, resident, mounts, coarsest);
+    let (sources, _) = placed(members, world, resident, models, coarsest);
     merge(&sources, resident, coarsest)
-}
-
-/// A far level's merged meshes on the GPU.
-struct Uploaded {
-    /// The one item of the merged meshes, every mesh a part; `None` when none could be
-    /// uploaded.
-    item: Option<vc::ItemId>,
-    /// The meshes to free with it.
-    meshes: Vec<vc::MeshId>,
-    /// The colours of the shapes' parts: what asks for their materials at every build.
-    colours: Vec<[u32; 3]>,
-    /// The glowing variants its model parts draw with: what asks for them at every build.
-    glows: Vec<GlowKey>,
-    /// The materials of its plant parts: what asks for them at every build.
-    plants: Vec<PlantPart>,
-    /// Triangles, all materials together; the plants' among them.
-    triangles: u64,
-    /// How many plant entities the meshes hold.
-    plant_count: usize,
-    plant_triangles: u64,
-    /// The box of every merged mesh, in world coordinates.
-    bounds: (Vec3, Vec3),
-    /// The bytes the merged meshes uploaded as.
-    bytes: u64,
 }
 
 /// The materials the far levels draw with that outlive a build, and the build that asks for
@@ -1212,20 +1219,21 @@ fn glow_material(
     Some(id)
 }
 
-/// Uploads the merged meshes of the far level at `at` and makes its one item of them, a part
-/// per mesh with triangles: the shapes' by colour, then the models' by material, then the
-/// plants' by species and material. The item is made without an instance: a frame gives it
-/// one where the level takes over ([`WorldRenderer::place_far_cells`]). A mesh that cannot be
-/// uploaded is missing, with a problem line; so is a model's part whose asset is not resident
-/// any more, and a plant's whose species the library does not know.
+/// Uploads the merged meshes of the far level at `at` into `made`, which has nothing yet, with
+/// the parts of its one item, a part per mesh with triangles: the shapes' by colour, then the
+/// models' by material, then the plants' by species and material. The caller makes the item
+/// ([`stand_up`]). A mesh that cannot be uploaded is missing, with a problem line; so is a
+/// model's part whose asset is not resident any more, and a plant's whose species the library
+/// does not know.
 fn upload_level(
     r: &mut vc::Renderer,
     kept: &mut KeptMaterials<'_>,
     problems: &mut Vec<String>,
     at: Cell,
+    mut made: HlodBuilt,
     meshes: CellMeshes,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-) -> Uploaded {
+) -> HlodBuilt {
     let KeptMaterials {
         colors,
         glows,
@@ -1241,20 +1249,8 @@ fn upload_level(
         plant_triangles,
         over: _,
     } = meshes;
-    let mut made = Uploaded {
-        item: None,
-        meshes: Vec::new(),
-        colours: Vec::new(),
-        glows: Vec::new(),
-        plants: Vec::new(),
-        triangles: 0,
-        plant_count,
-        plant_triangles,
-        bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-        bytes: 0,
-    };
-    // One level, the merged meshes: every part ends at the same distance.
-    let mut parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
+    made.plant_count = plant_count;
+    made.plant_triangles = plant_triangles;
     let meshes = colours
         .into_iter()
         .map(|(color, mesh)| (PartMaterial::Colour(color), mesh))
@@ -1337,7 +1333,8 @@ fn upload_level(
                 }
                 made.triangles += mesh.triangles();
                 made.meshes.push(id);
-                parts.push((id, material, FAR_M as f32));
+                // One level: every part ends at the same distance.
+                made.parts.push((id, material, FAR_M as f32));
             }
             Err(e) => problems.push(format!(
                 "A merged mesh of the far level of ({}, {}) could not be uploaded and is \
@@ -1346,11 +1343,28 @@ fn upload_level(
             )),
         }
     }
-    if !parts.is_empty() {
-        // Without an instance until a frame places it ([`WorldRenderer::place_far_cells`]).
-        made.item = Some(r.add_lod_item(&parts, &[]));
-    }
     made
+}
+
+/// Makes the one item of a far level's uploaded meshes, once: false when it stands already or
+/// no mesh could be uploaded. It has no instance: a frame gives it one where the level takes
+/// over ([`WorldRenderer::place_far_cells`]).
+fn stand_up(r: &mut vc::Renderer, first_cascade: Option<u8>, level: &mut HlodBuilt) -> bool {
+    if level.parts.is_empty() {
+        return false;
+    }
+    let item = r.add_lod_item(&std::mem::take(&mut level.parts), &[]);
+    // Out of the cascades before `first_cascade`, the first that ends where the level takes over
+    // or beyond (a cell's by [`shadows::Cascades::first_for_cell`], a block's by
+    // [`shadows::Cascades::first_for`]): before the item's first frame (VisionCraft keeps a
+    // cascade it has already drawn). Before any frame was drawn there are no splits yet; the
+    // next frame tells every far item. For a block the item is made in a frame, and the far
+    // items are told again only when the splits move ([`WorldRenderer::aim`]).
+    if let Some(first) = first_cascade {
+        r.set_item_shadow_cascades(item, first);
+    }
+    level.item = Some(item);
+    true
 }
 
 /// The material of a plain linear colour: the world's, made the first time a build asks for
@@ -1421,9 +1435,8 @@ struct HlodPlan {
     /// The blocks of the horizon level with merged meshes (those with at least one cell that
     /// has some), and the entities in each.
     blocks: BTreeMap<Cell, (CellPlan, Vec<EntityId>)>,
-    /// Per entity, the mounts of its model that its cell's merged mesh shows with it (*A mount
-    /// in a far level*): those still drawn where the merged mesh takes over.
-    mounts: IdMap<Vec<FarMount>>,
+    /// What the merged meshes hold of the models, and what they leave out.
+    models: FarModels,
 }
 
 /// A cell of the ground while the plan is made: what is gathered about it in one walk of the
@@ -1455,11 +1468,15 @@ impl HlodPlan {
             mesh::unit_cylinder().positions.len(),
         );
         // A model entity's own end: resolved once per asset, set of distances and scale.
-        let mut resolved: BTreeMap<(String, u64, Vec<u64>, Option<u64>), f64> = BTreeMap::new();
+        // And whether it is one given in metres ([`stops_in_metres`]).
+        let mut resolved: BTreeMap<EndKey, (f64, bool)> = BTreeMap::new();
         let sockets = world.all_model_sockets();
         let mut cells: BTreeMap<Cell, CellWork> = BTreeMap::new();
         let mut ends: IdMap<f64> = IdMap::default();
         let mut pending: IdMap<Vec<(FarMount, f64, usize)>> = IdMap::default();
+        // The models that end at a distance in metres: where, their vertices, and whether the
+        // entity has nothing but the model.
+        let mut in_metres: IdMap<(f64, usize, bool)> = IdMap::default();
         let moved = moved_by_the_simulation(world);
         for e in world.entities() {
             // Characters and the bodies the simulation moves: their items follow them; they
@@ -1516,15 +1533,16 @@ impl HlodPlan {
                         .collect(),
                     component.draw_m.map(f64::to_bits),
                 );
-                let end = *resolved.entry(key).or_insert_with(|| {
-                    LodDistances::resolve(
+                let (end, given) = *resolved.entry(key).or_insert_with(|| {
+                    let end = LodDistances::resolve(
                         model.read.levels,
                         model.size_m * scale,
                         model.read.file.as_ref(),
                         Some(&component),
                     )
                     .0
-                    .draw_m
+                    .draw_m;
+                    (end, stops_in_metres(model.read.file.as_ref(), &component))
                 });
                 content.model(e, m);
                 // What the mounts on it hide is part of what the cell shows.
@@ -1566,7 +1584,11 @@ impl HlodPlan {
                 if !mounts.is_empty() {
                     pending.insert(e.id, mounts);
                 }
-                Some((end, level.iter().map(|p| p.positions.len()).sum()))
+                let count = level.iter().map(|p| p.positions.len()).sum();
+                if given {
+                    in_metres.insert(e.id, (end, count, plant.is_none()));
+                }
+                Some((end, count))
             } else if let Some(shape) = e.visible_shape() {
                 content.shape(e, shape);
                 // A shape alone never gave way: the cell's plan says where it stops.
@@ -1610,7 +1632,7 @@ impl HlodPlan {
             ends,
             cells: BTreeMap::new(),
             blocks: BTreeMap::new(),
-            mounts: IdMap::default(),
+            models: FarModels::default(),
         };
         let mut counts: BTreeMap<Cell, usize> = BTreeMap::new();
         for (cell, work) in cells {
@@ -1618,17 +1640,36 @@ impl HlodPlan {
                 mut content,
                 vertices: mut count,
                 near,
-                members,
+                mut members,
             } = work;
+            // Never under the minimum: a cell's own items never end before it.
+            let near_m = near.max(NEAR_MIN_M);
+            // A model that a distance in metres ends before the take-over stays gone: the
+            // merged mesh does not hold it, and its own item ends where it was told to. The
+            // cell's content says which they are.
+            members.retain(|id| {
+                let Some(&(end, vertices_of, alone)) = in_metres.get(id) else {
+                    return true;
+                };
+                if end >= near_m {
+                    return true;
+                }
+                content.ended(*id);
+                count = count.saturating_sub(vertices_of);
+                pending.remove(id);
+                plan.models.ended.insert(*id);
+                if alone {
+                    plan.ends.remove(id);
+                }
+                !alone
+            });
             if members.is_empty() {
                 continue;
             }
-            // Never under the minimum: a cell's own items never end before it.
-            let near_m = near.max(NEAR_MIN_M);
             // The mounts still drawn at the take-over are merged with their roots and are
             // part of the cell's content: the merged mesh shows what the picture showed just
             // before. A mount that ended nearer (its own draw distance) is not put back far
-            // away, as its root's own item is not when a file ends it sooner.
+            // away, as its root is not when a file ends it sooner.
             let mut merged: IdMap<Vec<FarMount>> = IdMap::default();
             for &id in &members {
                 let Some(mounts) = pending.get(&id) else {
@@ -1662,8 +1703,8 @@ impl HlodPlan {
                 continue;
             }
             let hash = content.finish();
-            // Every member's own item ends where the merged mesh takes over (plus the margin
-            // `until_of`, where the item is built).
+            // Every member's own item ends where the merged mesh takes over (one switch
+            // for both, [`WorldRenderer::place_far_cells`]).
             for &id in &members {
                 if let Some(end) = plan.ends.get_mut(&id) {
                     *end = near_m;
@@ -1671,7 +1712,7 @@ impl HlodPlan {
             }
             counts.insert(cell, count);
             for (id, mounts) in merged {
-                plan.mounts.insert(id, mounts);
+                plan.models.mounts.insert(id, mounts);
             }
             plan.cells.insert(
                 cell,
@@ -1743,6 +1784,12 @@ impl HlodPlan {
     fn end_of(&self, id: EntityId) -> Option<f64> {
         self.ends.get(&id).copied()
     }
+
+    /// Where the merged mesh that holds the model of entity `id` takes over; `None` when no
+    /// merged mesh holds it.
+    fn model_near(&self, id: EntityId) -> Option<f64> {
+        self.end_of(id).filter(|_| !self.models.ended.contains(&id))
+    }
 }
 
 /// A block of the horizon level while the plan is made: the hash of its cells' content, its
@@ -1811,6 +1858,10 @@ struct CharacterGroup {
     /// The skinned items' instance list changed since the frame before posed them: matrices
     /// and palettes go together then ([`vc::Renderer::set_skinned_instances`]).
     resend: bool,
+    /// The list that waits (`resend`) differs from the one the items hold only by where its
+    /// instances are, one of them in another ground cell: the skinned items take it as a
+    /// move ([`vc::Renderer::move_skinned_instances`]), not as a change of the scene.
+    as_move: bool,
     /// The palette each character was last given, by its place among the ids and in the order
     /// of its skeleton's joints: what the renderer handed VisionCraft ([`Self::last_of`]),
     /// kept for a character the list leaves out too (what it carries is posed with it).
@@ -1976,8 +2027,12 @@ struct ModelItem {
     drawn: Vec<usize>,
     /// The box of every level's meshes, in the model's own axes.
     bounds: (Vec3, Vec3),
-    /// Where each level ends, metres; the last is the draw distance.
+    /// Where each level ends, metres; the last is the draw distance, or where the cell's merged
+    /// mesh takes over (`stand_in`).
     until_m: Vec<f64>,
+    /// Whose merged mesh draws in the place of its instances ([`stand_in`]); `None` when no
+    /// merged mesh does and its last level ends by distance.
+    stand_in: Option<vc::StandIn>,
 }
 
 /// What decides the levels of detail of the models an item draws. Entities that agree share
@@ -1996,9 +2051,10 @@ struct ModelKey {
     /// The item draws the character the camera follows, which is never culled by distance.
     followed: bool,
     /// Where the merged mesh of the cell these entities lie in takes over, as its bits (the
-    /// cell's near distance): the item's own instances end a cell's diagonal past it. The bits
-    /// of infinity when no merged mesh takes over.
+    /// cell's near distance). The bits of infinity when no merged mesh takes over.
     cell_near: u64,
+    /// The cell whose merged mesh that is ([`stand_in`]); `None` when none takes over.
+    stand_in: Option<vc::StandIn>,
     /// The emissive override of these entities' models, as its bits (the colour's three, then
     /// the strength's): an item's materials are one set, so an entity that glows has an item
     /// of its own. `None` without an override (attachments always: their root's override is not
@@ -2559,6 +2615,31 @@ fn ends_of(row: &ModelItem) -> Vec<f32> {
     row.until_m.iter().map(|&end| end as f32).collect()
 }
 
+/// How a skinned item is given what a frame posed ([`send_at_level`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Give {
+    /// The palettes alone, each in its place: the list is the one the item holds.
+    Palettes,
+    /// The list with its palettes, a change of the scene: other instances, or other levels.
+    Whole,
+    /// The list with its palettes as a move: the same instances, one in another ground cell.
+    Move,
+}
+
+impl Give {
+    /// How a group's skinned items are given this frame: its list waits (`resend`), as a
+    /// move or not, and `levels_changed` says the instances of each level are others.
+    fn of(group: &CharacterGroup, levels_changed: bool) -> Give {
+        if !group.resend && !levels_changed {
+            Give::Palettes
+        } else if group.as_move && !levels_changed {
+            Give::Move
+        } else {
+            Give::Whole
+        }
+    }
+}
+
 /// The palettes `given` (one per listed instance, `instances` in the same order) to the
 /// skinned item `item` of the level `level`, of the instances whose level `levels` says is
 /// that one: with their matrices when `resend` (the list or the levels changed since the
@@ -2575,7 +2656,7 @@ fn send_at_level(
     instances: &[Mat4],
     order: &[u32],
     given: &[Cow<'_, [Mat4]>],
-    resend: bool,
+    give: Give,
 ) -> Result<(usize, Option<Vec<u32>>), String> {
     let places = skinned_lod::at_level(levels, level);
     let whole = places.len() == instances.len() && places.len() == given.len();
@@ -2584,9 +2665,9 @@ fn send_at_level(
         if !whole && level != 0 {
             return Ok((0, None));
         }
-        if resend {
+        if give != Give::Palettes {
             return lists
-                .set_skinned_instances(item, instances, &as_slices(given))
+                .set_skinned_instances(item, instances, &as_slices(given), give)
                 .map(|_| (given.len(), Some(vc::Renderer::instance_order(instances))));
         }
         return send_palettes(lists.renderer, item, order, &as_slices(given)).map(|n| (n, None));
@@ -2595,13 +2676,13 @@ fn send_at_level(
         .iter()
         .filter_map(|&i| given.get(i).map(|c| &**c))
         .collect();
-    if resend {
+    if give != Give::Palettes {
         let at: Vec<Mat4> = places
             .iter()
             .filter_map(|&i| instances.get(i).copied())
             .collect();
         lists
-            .set_skinned_instances(item, &at, &mine)
+            .set_skinned_instances(item, &at, &mine, give)
             .map(|_| (mine.len(), Some(vc::Renderer::instance_order(&at))))
     } else {
         send_palettes(lists.renderer, item, order, &mine).map(|n| (n, None))
@@ -3305,8 +3386,6 @@ pub struct WorldRenderer {
     sprites: Sprites,
     /// The images the sprites show, decoded and uploaded once.
     sprite_textures: SpriteTextures,
-    /// Header-only preflight results for vector symbols.
-    map_symbol_headers: BTreeMap<String, Result<(), String>>,
     /// What to draw of a held item's view over every live frame and picture
     /// ([`WorldRenderer::set_held_view`]).
     held_view: Option<HeldViewFrame>,
@@ -3338,11 +3417,8 @@ pub struct WorldRenderer {
     /// sentence each (a menu's, the HUD's, a layer that was not painted); its first is
     /// `held_view_problem` when nothing else was.
     ui_problems: Vec<String>,
-    /// What to draw of the map screen over every live frame and picture
-    /// ([`WorldRenderer::set_map`]).
-    map: Option<MapFrame>,
-    /// What could not be drawn of the map in the last frame, one sentence per problem.
-    map_problems: Vec<String>,
+    /// The map screen over every live frame and picture ([`WorldRenderer::set_map`]).
+    map: map_screen::MapScreen,
     /// The live targets' size, pixels.
     size: (u32, u32),
     /// Streaming cells near the viewer (`docs/design/streaming.md`;
@@ -3451,6 +3527,9 @@ pub struct WorldRenderer {
     /// ([`Self::place_held`]): the viewer's own body is moved so that its right eye is it
     /// (`hold::Skeleton::hold_given`).
     view_eye: DVec3,
+    /// How far up that view looked, degrees ([`Self::place_held`]): as it looks down the
+    /// viewer's own body goes under its eye ([`crate::eye_follow`]).
+    view_pitch_deg: f32,
     /// The handover of each loose part of the hidden character, by the simulation's number of
     /// the part ([`parts::Handover`]): taken at the first frame the part is seen with its
     /// weapon held, kept until the part goes.
@@ -3651,6 +3730,9 @@ pub struct WorldRenderer {
     adapted: Option<(f64, f64)>,
     /// Asset files the host handed over, by path inside a pack's `assets/` folder.
     asset_files: BTreeMap<String, Vec<u8>>,
+    /// What the model files handed over can make the scene draw, all of them together
+    /// ([`WorldRenderer::pipelines_ahead`]).
+    file_needs: pipelines::FileNeeds,
     /// The fonts of the interface the host named ([`WorldRenderer::set_fonts`]): the body's
     /// and the titles', by path inside a pack's `assets/` folder.
     fonts: Option<(String, Option<String>)>,
@@ -3669,6 +3751,9 @@ pub struct WorldRenderer {
     far_cache: far_cache::FarCache,
     /// The plants made ahead of a build, and what became of their files ([`plant_files`]).
     plant_files: plant_files::PlantFiles,
+    /// Where the host keeps the plants when that is not with the far levels
+    /// ([`WorldRenderer::set_plant_files`]).
+    plant_host: Option<Box<dyn far_cache::FarLevelFiles>>,
     /// [`WorldRenderer::provide_asset`] calls so far.
     assets_revision: u64,
     /// The models uploaded, by asset path, kept from one rebuild to the next; or why one
@@ -3707,12 +3792,19 @@ pub struct WorldRenderer {
     /// What the last sync and the last live frame took, in parts
     /// ([`WorldRenderer::last_timings`]).
     timings: FrameTimings,
+    /// The last picture's pose and its drawing with the read of its pixels, milliseconds
+    /// ([`Self::last_picture_ms`]).
+    picture_ms: (f64, f64),
     /// Where the time of the last whole build went ([`Self::last_build_timings`]).
     build_timings: BuildTimings,
     /// Where the time of the last live frame's pose went ([`Self::last_pose_timings`]).
     pose_timings: PoseTimings,
     /// A whole build being prepared in slices ([`prepare`]): the plants still to make.
     preparation: Option<prepare::Preparation>,
+    /// The far levels made ahead of the next build, without their items, and what the uploads
+    /// of their models had to say (`renderer/far_ahead.rs`).
+    levels_ahead: BTreeMap<Cell, HlodBuilt>,
+    problems_ahead: Vec<String>,
     /// The materials of plain colours (a shape's, near or far; a character's body; the
     /// stand-in of a model that cannot be drawn), by the colour's bits: one per colour for
     /// the whole world, made the first time a build asks for it and kept while anything shows
@@ -4170,6 +4262,8 @@ struct RowSource<'a> {
     /// Where each level ends: by what decides the levels, and by the component, the file and
     /// the rule alone.
     ends: (Vec<f64>, Vec<f64>),
+    /// Whose merged mesh draws in its place ([`ModelItem::stand_in`]).
+    stand_in: Option<vc::StandIn>,
     /// An emissive override for the moving parts, with a slot per material of the asset for
     /// the variants it makes ([`Scene::glowing`]).
     glow: Option<(&'a Emissive, &'a mut [Option<vc::MaterialId>])>,
@@ -4183,7 +4277,8 @@ type CpuMesh = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>);
 
 /// The shape groups of a build, by (kind, colour, the take-over distance of the cell): the
 /// instances and how far the item draws.
-type ShapeGroups = BTreeMap<(u8, [u32; 3], u64), (ShapeKind, Vec<Mat4>, Vec<EntityId>, f64)>;
+type ShapeGroups =
+    BTreeMap<(u8, [u32; 3], u64, Option<vc::StandIn>), (ShapeKind, Vec<Mat4>, Vec<EntityId>, f64)>;
 
 /// One shape item: the entity of each of its instances, in the list's order, and the list as
 /// last handed to the renderer ([`WorldRenderer::move_shapes`]).
@@ -4243,8 +4338,8 @@ fn check_frame(camera_view: &CameraView, time_s: f64) -> Result<(), RenderError>
 
 impl WorldRenderer {
     /// A renderer on `device`, with the physical sky, the three terrain layers and the unit
-    /// shapes uploaded, and the default environment. Pipelines are compiled here, so this
-    /// takes a moment.
+    /// shapes uploaded, and the default environment. No pipeline is compiled here: each is when
+    /// a frame first uses it, or ahead ([`WorldRenderer::pipelines_ahead`]).
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
         Self::start(device, queue, vc::Quality::LOW)
     }
@@ -4444,7 +4539,6 @@ impl WorldRenderer {
         let mut world_renderer = WorldRenderer {
             sprites: Sprites::new(&device),
             sprite_textures: SpriteTextures::default(),
-            map_symbol_headers: BTreeMap::new(),
             held_view: None,
             hud: None,
             loading: None,
@@ -4456,8 +4550,7 @@ impl WorldRenderer {
             texts: Arc::new(gamecraft_project::locale::CatalogTexts::default()),
             held_view_problem: None,
             ui_problems: Vec::new(),
-            map: None,
-            map_problems: Vec::new(),
+            map: Default::default(),
             renderer,
             device,
             queue,
@@ -4559,16 +4652,21 @@ impl WorldRenderer {
             loose_separable: Vec::new(),
             held_frame: None,
             view_eye: DVec3::ZERO,
+            view_pitch_deg: 0.0,
             handovers: BTreeMap::new(),
             drawn: Vec::new(),
             last_time_s: None,
             moon: None,
             adapted: None,
             timings: FrameTimings::default(),
+            picture_ms: (0.0, 0.0),
             build_timings: BuildTimings::default(),
             pose_timings: PoseTimings::default(),
             preparation: None,
+            levels_ahead: BTreeMap::new(),
+            problems_ahead: Vec::new(),
             asset_files: BTreeMap::new(),
+            file_needs: pipelines::FileNeeds::default(),
             fonts: None,
             fonts_installed: None,
             fonts_at: 0,
@@ -4576,6 +4674,7 @@ impl WorldRenderer {
             font_notes: Vec::new(),
             far_cache: far_cache::FarCache::new(),
             plant_files: plant_files::PlantFiles::default(),
+            plant_host: None,
             assets_revision: 0,
             models: BTreeMap::new(),
             surfaces: BTreeMap::new(),
@@ -4995,7 +5094,7 @@ impl WorldRenderer {
         self.move_sprites(world);
         // The water the document keeps is drawn where the host handed no layer of a running
         // world: a pour where nobody played, a run a session kept.
-        if self.runoff.seen.is_none() {
+        if self.runoff.seen.is_none() && self.runoff.follow.is_none() {
             let kept = crate::runoff::document_view(source);
             let same = match (&self.runoff.document, &kept) {
                 (Some(a), Some(b)) => a.revision == b.revision,
@@ -5007,19 +5106,13 @@ impl WorldRenderer {
                 self.runoff.dirty = true;
             }
         }
-        if self.ruts.dirty || self.runoff.dirty {
+        if self.ruts.dirty || self.runoff.wants_work() {
             let mut problems = std::mem::take(&mut self.problems);
             let own = self.own_field.clone();
-            self.place_ruts(heights.or(own.as_deref()), &mut problems);
-            let roads: Vec<(&Entity, &Road)> = if self.runoff.dirty {
-                source
-                    .entities()
-                    .filter_map(|e| Some((e, e.road()?)))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            self.place_runoff(heights.or(own.as_deref()), &roads, &mut problems);
+            let field = heights.or(own.as_deref());
+            self.place_ruts(field, &mut problems);
+            // The water after the ruts: a tile made again is drawn over them.
+            self.place_runoff(source, field, &mut problems);
             self.problems = problems;
         }
         self.problems()
@@ -5159,6 +5252,25 @@ impl WorldRenderer {
         {
             self.stream_budgeted = false;
         }
+    }
+
+    /// Whether cells are streamed: [`Self::streaming`] says how, and costs a look at each.
+    pub fn is_streaming(&self) -> bool {
+        self.streaming.is_some()
+    }
+
+    /// The view stands at `eye` and the cells within `near_m` of it that are not resident come
+    /// in at the next sync, whatever a live frame's budget; the others as frames bring them
+    /// ([`Streamer::update_near`]). Says whether any came in.
+    pub fn bring_near(&mut self, eye: [f64; 3], near_m: f64) -> bool {
+        let brought = self
+            .streaming
+            .as_mut()
+            .is_some_and(|streamer| streamer.update_near(eye, near_m));
+        if brought {
+            self.stream_budgeted = false;
+        }
+        brought
     }
 
     /// What the streamer keeps and waits for, and what the last build kept of the world and
@@ -5307,7 +5419,7 @@ impl WorldRenderer {
             problems.push(first.clone());
         }
         problems.extend(self.ui_problems.iter().cloned());
-        problems.extend(self.map_problems.iter().cloned());
+        problems.extend(self.map.problems.iter().cloned());
         problems.extend(self.light_problem.iter().cloned());
         problems.extend(self.water_problems.iter().cloned());
         problems.extend(self.cable_problems.iter().cloned());
@@ -5448,6 +5560,8 @@ impl WorldRenderer {
     ) -> Result<(), RenderError> {
         let format = Blit::check_target(&self.device, target)?;
         let (width, height) = self.size;
+        // The sheet of the game's map is read and uploaded meanwhile ([`Self::expect_map`]).
+        self.advance_map(Pace::Frame { slice: true });
         let built = self.loading_ui(width, height);
         // The screen's own background covers the target; without a screen it is cleared.
         if built.is_none() {
@@ -5526,13 +5640,8 @@ impl WorldRenderer {
                 }
             };
             sprites::composite_still(
-                &sprites::Gpu {
-                    device: &self.device,
-                    queue: &self.queue,
-                    files: &self.asset_files,
-                },
+                (&self.device, &self.queue),
                 &mut self.sprites,
-                &mut self.sprite_textures,
                 (width, height),
                 &mut rgba,
                 &[],
@@ -5656,32 +5765,6 @@ impl WorldRenderer {
         self.held_view_problem.as_deref()
     }
 
-    /// What to draw of the map screen (`docs/design/map.md`) over every live frame
-    /// ([`WorldRenderer::draw`]) and every picture ([`WorldRenderer::render`]) from now on, or
-    /// `None` to draw nothing: the pack's sheet, its grid, the notes drawn in private, the
-    /// tools, the compass laid on it and the cursor's grid reference ([`crate::map`]), after
-    /// the world and after the held view (the window drops the held view when the map opens).
-    /// An image whose file was not handed over ([`WorldRenderer::provide_asset`]) is not
-    /// drawn and is a problem of the frames ([`WorldRenderer::map_problem`]).
-    pub fn set_map(&mut self, frame: Option<MapFrame>) {
-        self.map = frame;
-    }
-
-    /// What could not be drawn of the map in the last frame, as a sentence; `None` when
-    /// everything was, or nothing was to be drawn.
-    pub fn map_problem(&self) -> Option<&str> {
-        self.map_problems.first().map(String::as_str)
-    }
-
-    /// An image's pixels, read from the files handed over ([`WorldRenderer::provide_asset`])
-    /// the first time it is asked for and kept, as the sprites keep it: the window asks for
-    /// the sheet's before it lays the map out for a frame. `None` when the file was not
-    /// handed over or is not an image ([`WorldRenderer::map_problem`] says which once the
-    /// map was drawn).
-    pub fn image_size(&mut self, image: &str) -> Option<(u32, u32)> {
-        self.sprite_textures.size_of(image, &self.asset_files)
-    }
-
     /// The bytes of an asset file handed over ([`WorldRenderer::provide_asset`]), by its
     /// resolved path, or `None` when none were: what a window hands a renderer of its own
     /// before it draws with them.
@@ -5697,10 +5780,15 @@ impl WorldRenderer {
         self.ui.forget(path);
     }
 
-    /// The quads of the held view and then of the map on a picture of `width` x `height`
-    /// pixels (in the order to draw them) and, from the images' side, what of them cannot be
-    /// drawn.
-    fn overlays_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
+    /// The held view and then the map on a picture of `width` x `height` pixels (in the order
+    /// to draw them) and, from the images' side, what of the held view cannot be drawn. The
+    /// map's own images are taken along at `pace` first.
+    fn overlays_on(
+        &mut self,
+        width: u32,
+        height: u32,
+        pace: Pace,
+    ) -> (Vec<Arc<sprites::Batch>>, Vec<String>) {
         let (mut quads, mut held_problems) = self.held_view_on(width, height);
         // A telescopic sight the eye looks through: its reticle image and its eyepiece, under
         // everything else.
@@ -5726,10 +5814,24 @@ impl WorldRenderer {
                 &self.theme,
             ));
         }
-        let (map_quads, map_problems) = self.map_on(width, height);
-        self.map_problems = map_problems;
-        quads.extend(map_quads);
-        (quads, held_problems)
+        let mut batches = Vec::new();
+        if !quads.is_empty() {
+            batches.push(Arc::new(sprites::batch_of(
+                &quads,
+                width,
+                height,
+                &sprites::Gpu {
+                    device: &self.device,
+                    queue: &self.queue,
+                    files: &self.asset_files,
+                },
+                &self.sprites,
+                &mut self.sprite_textures,
+            )));
+        }
+        self.advance_map(pace);
+        batches.extend(self.map_on(width, height));
+        (batches, held_problems)
     }
 
     /// The HUD's widgets built as a frame of interface for a picture of `width` x `height`
@@ -5755,7 +5857,7 @@ impl WorldRenderer {
         if self.loading.is_some() {
             return self.loading_ui(width, height);
         }
-        if self.map.is_some() {
+        if self.map.frame.is_some() {
             return None;
         }
         let theme = self.theme;
@@ -5828,39 +5930,6 @@ impl WorldRenderer {
         Some((built, problems))
     }
 
-    /// The quads of the map on a picture of `width` x `height` pixels and, from the images'
-    /// side, what of them cannot be drawn (the first thing).
-    fn map_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
-        let Some(frame) = self.map.clone() else {
-            return (Vec::new(), Vec::new());
-        };
-        let files = &self.asset_files;
-        let textures = &mut self.sprite_textures;
-        let mut size_of = |image: &str| textures.size_of(image, files);
-        let headers = &mut self.map_symbol_headers;
-        let mut check_symbol = |image: &str| {
-            if let Some(result) = headers.get(image) {
-                return result.clone();
-            }
-            let bytes = files
-                .get(image)
-                .ok_or("its file was not handed to the renderer")?;
-            let result = model::image_dimensions(bytes).and_then(check_symbol_dimensions);
-            headers.insert(image.to_string(), result.clone());
-            result
-        };
-        let (quads, problems) = quads_with_symbol_check(
-            &frame,
-            [f64::from(width.max(1)), f64::from(height.max(1))],
-            &mut size_of,
-            &mut check_symbol,
-        );
-        let unreadable = quads
-            .iter()
-            .find_map(|quad| self.sprite_textures.problem(&quad.image));
-        (quads, problems.into_iter().chain(unreadable).collect())
-    }
-
     /// The quads of the held view on a picture of `width` x `height` pixels and, from the
     /// images' side, what of them cannot be drawn (the first thing).
     fn held_view_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
@@ -5891,21 +5960,11 @@ impl WorldRenderer {
         format: wgpu::TextureFormat,
     ) {
         let (width, height) = self.size;
-        let (quads, problems) = self.overlays_on(width, height);
-        let draws = sprites::draws(
-            &quads,
-            width,
-            height,
-            &sprites::Gpu {
-                device: &self.device,
-                queue: &self.queue,
-                files: &self.asset_files,
-            },
-            &self.sprites,
-            &mut self.sprite_textures,
-        );
+        // While the map is open the player waits for its sheet: a page works at it.
+        let slice = self.map.frame.is_some();
+        let (batches, problems) = self.overlays_on(width, height, Pace::Frame { slice });
         self.sprites
-            .record(&self.device, encoder, target, format, &draws);
+            .record(&self.device, encoder, target, format, &batches);
         let mut problems = problems;
         self.ui_problems.clear();
         if let Some((built, ui_problems)) = self.ui_frame_on(width, height) {
@@ -5927,8 +5986,7 @@ impl WorldRenderer {
     /// only).
     #[cfg(not(target_arch = "wasm32"))]
     fn composite_sprites(&mut self, width: u32, height: u32, rgba: &mut [u8]) {
-        let (quads, problems) = self.overlays_on(width, height);
-        let mut problems = problems;
+        let (batches, mut problems) = self.overlays_on(width, height, Pace::Whole);
         let ui = self.ui_frame_on(width, height);
         let mut built = None;
         self.ui_problems.clear();
@@ -5937,7 +5995,7 @@ impl WorldRenderer {
             self.ui_problems.extend(ui_problems);
             built = Some(frame);
         }
-        let problem = if quads.is_empty() && built.is_none() {
+        let problem = if batches.is_empty() && built.is_none() {
             problems.into_iter().next()
         } else {
             let mut paint_error: Option<String> = None;
@@ -5953,16 +6011,11 @@ impl WorldRenderer {
                 }
             };
             let result = sprites::composite_still(
-                &sprites::Gpu {
-                    device: &self.device,
-                    queue: &self.queue,
-                    files: &self.asset_files,
-                },
+                (&self.device, &self.queue),
                 &mut self.sprites,
-                &mut self.sprite_textures,
                 (width, height),
                 rgba,
-                &quads,
+                &batches,
                 Some(&mut over),
             );
             match (result, paint_error) {
@@ -6172,118 +6225,17 @@ impl WorldRenderer {
             }
             return;
         };
-        if self.ruts.seen == Some(ruts.revision()) {
-            return;
-        }
-        self.ruts.seen = Some(ruts.revision());
-        self.ruts.cells = ruts.read(tick).map(|rut| (rut.cell, rut.depth_m)).collect();
-        self.ruts.dirty = true;
-    }
-
-    /// Says what water stands on the ground and where it is soaked, for the next frame or
-    /// picture: the simulation's layer as it stands ([`gamecraft_sim::Sim::runoff_view`]), or
-    /// `None` when nothing stands. The layer is read again only when the host hands another
-    /// than it did (the simulation gives the same one until water is given, flows, soaks or
-    /// dries); then the water is made again as a translucent sheet over the height field and
-    /// the soaked ground as a darkening under it, at the next sync ([`crate::runoff`]). A
-    /// rebuild makes them again too, and frees the ones before.
-    pub fn set_runoff(&mut self, runoff: Option<Arc<gamecraft_sim::RunoffView>>) {
-        let same = match (&self.runoff.seen, &runoff) {
-            (Some(a), Some(b)) => a.revision == b.revision,
-            (None, None) => true,
-            _ => false,
-        };
+        // The same layer at the same revision; another layer at that number (a game begun
+        // again, a save loaded, a simulation put back) is read.
+        let same = self.ruts.seen.as_ref().is_some_and(|(origin, revision)| {
+            origin.is(ruts.origin()) && *revision == ruts.revision()
+        });
         if same {
             return;
         }
-        self.runoff.seen = runoff;
-        self.runoff.dirty = true;
-    }
-
-    /// How many cells the items of the last sync draw as water, and how many as damp ground.
-    pub fn runoff_cells_drawn(&self) -> (usize, usize) {
-        (self.runoff.water_cells, self.runoff.damp_cells)
-    }
-
-    /// How many items draw the water layer: one for the water, one per band of damp ground
-    /// that has a cell.
-    pub fn runoff_items(&self) -> usize {
-        self.runoff.items.len()
-    }
-
-    /// Removes the items of the water layer, their meshes and their materials: before a
-    /// rebuild frees the scene, and before the layer is made again.
-    fn clear_runoff(&mut self) {
-        for (item, mesh, material) in self.runoff.items.drain(..) {
-            self.renderer.remove_item(item);
-            self.renderer.remove_mesh(mesh);
-            self.renderer.remove_material(material);
-        }
-        self.runoff.water_cells = 0;
-        self.runoff.damp_cells = 0;
-        self.runoff.dirty = self.runoff.seen.is_some() || self.runoff.document.is_some();
-    }
-
-    /// Makes the items of the water layer when they are out of date and `field` is a height
-    /// field to lay them on; else they stay out of date until a sync brings one. An empty
-    /// layer draws nothing and is not out of date.
-    fn place_runoff(
-        &mut self,
-        field: Option<&HeightField>,
-        roads: &[(&Entity, &Road)],
-        problems: &mut Vec<String>,
-    ) {
-        if !self.runoff.dirty {
-            return;
-        }
-        self.clear_runoff();
-        self.runoff.dirty = false;
-        let Some(view) = self
-            .runoff
-            .seen
-            .as_deref()
-            .or(self.runoff.document.as_deref())
-            .filter(|v| !v.is_empty())
-        else {
-            return;
-        };
-        let Some(field) = field else {
-            self.runoff.dirty = true;
-            return;
-        };
-        let meshes = crate::runoff::meshes_over(view, field, roads);
-        self.runoff.water_cells = meshes.water_cells;
-        self.runoff.damp_cells = meshes.damp_cells;
-        let mut place = |mesh: &MeshData, material: vc::Material, what: String| {
-            if mesh.indices.is_empty() {
-                return;
-            }
-            match upload_mesh(&mut self.renderer, mesh) {
-                Ok(id) => {
-                    let material = self.renderer.add_material(&material);
-                    let item = self
-                        .renderer
-                        .add_lod_item(&[(id, material, f32::INFINITY)], &[Mat4::IDENTITY]);
-                    self.runoff.items.push((item, id, material));
-                }
-                Err(e) => problems.push(format!(
-                    "The {what} could not be uploaded, so it is not drawn: {e}."
-                )),
-            }
-        };
-        // The soaked ground first, the water over it.
-        for (band, mesh) in meshes.damp.iter().enumerate() {
-            place(
-                mesh,
-                crate::runoff::damp_material(band),
-                format!("band {band} of the soaked ground"),
-            );
-        }
-        place(
-            &meshes.water,
-            crate::runoff::water_material(),
-            "water on the ground".to_owned(),
-        );
+        self.ruts.seen = Some((ruts.origin().shared(), ruts.revision()));
+        self.ruts.cells = ruts.read(tick).map(|rut| (rut.cell, rut.depth_m)).collect();
+        self.ruts.dirty = true;
     }
 
     /// How many rut cells the items of the last sync draw.
@@ -6372,7 +6324,8 @@ impl WorldRenderer {
             return;
         }
         self.clear_ruts();
-        self.clear_runoff();
+        // The water is drawn after the ruts: its tiles are made again, after these.
+        self.unsettle_runoff();
         let Some(field) = field else {
             return;
         };
@@ -6576,7 +6529,7 @@ impl WorldRenderer {
     /// character holds ([`Effects::launches`]) from that one's ([`Self::drawn_muzzle`]) alike,
     /// the rest where the simulation has them. With no weapon drawn there is no drawn muzzle,
     /// and the streak is the true one.
-    fn place_tracers(&mut self, time_s: f64) {
+    fn place_tracers(&mut self, time_s: f64, seen: &effects::Seen) {
         let drawn = self.held_muzzle;
         let own = self.effects.own_tracers.iter().map(|o| match drawn {
             Some(muzzle) => effects::converge(o, muzzle),
@@ -6597,8 +6550,15 @@ impl WorldRenderer {
         self.tracer_lines = tracers
             .into_iter()
             .chain(own)
-            .flat_map(|t| effects::tracer_segments(&t))
-            .flat_map(|s| line_pair(&s))
+            .flat_map(|t| {
+                let plain = effects::tracer_segments(&t);
+                let fire = effects::fire_segments(&t, seen);
+                plain
+                    .iter()
+                    .flat_map(line_pair)
+                    .chain(fire.iter().flat_map(fading_pair))
+                    .collect::<Vec<_>>()
+            })
             .collect();
     }
 
@@ -6852,6 +6812,15 @@ impl WorldRenderer {
         self.plant_files.reset();
     }
 
+    /// Names where the host keeps the world's plants alone, over the folder of the far levels
+    /// ([`WorldRenderer::set_far_level_cache`]): the same files, asked for and handed over the
+    /// same way. A page keeps its plants in the browser and merges its far levels. The counts
+    /// of [`WorldRenderer::plant_cache_stats`] start again.
+    pub fn set_plant_files(&mut self, files: Option<Box<dyn far_cache::FarLevelFiles>>) {
+        self.plant_host = files;
+        self.plant_files.reset();
+    }
+
     /// What became of the cooked far levels since the host named its folder.
     pub fn far_level_cache_stats(&self) -> far_cache::FarCacheStats {
         self.far_cache.stats
@@ -6875,6 +6844,7 @@ impl WorldRenderer {
         if self.asset_files.get(path) == Some(&bytes) {
             return;
         }
+        self.file_needs.add(pipelines::FileNeeds::of(path, &bytes));
         self.asset_files.insert(path.to_string(), bytes);
         if let Some(bytes) = self.asset_files.get(path) {
             self.far_cache.file(path, bytes);
@@ -6946,7 +6916,7 @@ impl WorldRenderer {
         // And one a sprite shows (a held view's overlay, card or font).
         self.sprite_textures.forget(path);
         self.ui.forget(path);
-        self.map_symbol_headers.remove(path);
+        self.forget_map_file(path);
     }
 
     /// Hands over a model that was read ahead of the frames ([`read_model_ahead`]): the build
@@ -7163,6 +7133,9 @@ impl WorldRenderer {
         time_s: f64,
     ) -> Result<(Mat4, Mat4, Vec3), RenderError> {
         check_frame(camera_view, time_s)?;
+        // A renderer that draws live frames brings the water on the ground level a part at
+        // a sync (`renderer/water_layer.rs`).
+        self.runoff.live = true;
         let camera = &camera_view.camera;
         // The cells round the eye, a frame's budget of them ([`Self::stream_at`]).
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
@@ -7192,7 +7165,12 @@ impl WorldRenderer {
         parts.wheels_ms = self.pose_timings.wheels_ms;
         parts.clips_ms = (lap() - parts.wheels_ms).max(0.0);
         // Where the weapons are drawn: before the lists have their own frames back.
-        self.place_tracers(time_s);
+        let ev = self.adapted.map_or_else(
+            || self.exposure_target(DVec3::from_array(camera.position), None),
+            |(ev, _)| ev,
+        );
+        let seen = seen_from(proj, camera.position, self.size.1, ev);
+        self.place_tracers(time_s, &seen);
         self.show_flashes(time_s, view, eye);
         self.restore_bone_frames(bone_frames);
         parts.other_ms = lap();
@@ -7312,10 +7290,11 @@ impl WorldRenderer {
     /// the cascades from the first one beyond its take-over distance on.
     fn set_far_cascades(&mut self, cascades: shadows::Cascades) {
         let Built { hlod, horizon, .. } = &self.built;
-        for level in hlod.values().chain(horizon.values()) {
-            if let Some(item) = level.item {
-                self.renderer
-                    .set_item_shadow_cascades(item, cascades.first_for(level.near_m));
+        let cells = (hlod.values()).map(|cell| (cell.item, cascades.first_for_cell(cell.near_m)));
+        let blocks = (horizon.values()).map(|b| (b.item, cascades.first_for(b.near_m)));
+        for (item, first) in cells.chain(blocks) {
+            if let Some(item) = item {
+                self.renderer.set_item_shadow_cascades(item, first);
             }
         }
     }
@@ -7335,6 +7314,11 @@ impl WorldRenderer {
     /// picture needs; in a live frame the first and then as many as one frame's budget of
     /// vertices allows, the others in the frames after, their cells' merged meshes drawing
     /// meanwhile (the same triangles).
+    ///
+    /// The cell's own items end by this same decision, not by distances of their own: the
+    /// renderer is told the cells that took over (`set_stood_in`), so a thing is never drawn by
+    /// neither and by both only while the one dissolves into the other. A live frame therefore
+    /// keeps the merged meshes while the items that took over again dissolve in.
     fn place_far_cells(&mut self, distance: LodDistance, lod_scale: f32, settled: bool) {
         {
             let Self {
@@ -7368,6 +7352,11 @@ impl WorldRenderer {
             built: Built { hlod, horizon, .. },
             ..
         } = self;
+        renderer.set_stood_in(
+            hlod.values()
+                .filter(|cell| cell.stands_in())
+                .map(|cell| block_of(cell.key.0)),
+        );
         let mut lists = Lists {
             count: &self.instance_lists,
             renderer,
@@ -7381,7 +7370,7 @@ impl WorldRenderer {
             let taken_over = horizon
                 .get(&cell.key.0.block())
                 .is_some_and(|block| block.shown);
-            let shown = cell.level == Some(1) && !taken_over;
+            let shown = cell.leaving > 0 || cell.level == Some(1) && !taken_over;
             set_far_shown(&mut lists, cell, shown);
         }
     }
@@ -7531,6 +7520,9 @@ impl WorldRenderer {
         let Built {
             characters, models, ..
         } = &mut self.built;
+        // What is at rest again where it is now, of every group: it leaves the list of what
+        // a play moved (and a frame puts back) in one pass over it after the groups.
+        let mut at_rest = move_models::AtRest::default();
         for group in characters {
             let (instances, left_out) = group.placed_in(world, hidden, &self.hands, &hidden_joints);
             // The list is the one the items hold but for instances that moved within their
@@ -7543,9 +7535,7 @@ impl WorldRenderer {
                 for (item, index, now) in places {
                     self.renderer.set_instance(item, index as usize, now);
                     self.instance_lists.writes.fetch_add(1, Ordering::Relaxed);
-                    // What a play moved of it is put back from where it is now.
-                    self.posed
-                        .retain(|(moved, at, _)| !(*moved == item && *at == index));
+                    at_rest.place(item, index);
                 }
                 if let Some(row) = group.model.and_then(|i| models.get_mut(i)) {
                     row.instances.clone_from(&instances);
@@ -7555,20 +7545,28 @@ impl WorldRenderer {
                 // Every item of the row at rest again, each instance where the list has it
                 // now; what a play moved is put back from there.
                 let order = vc::Renderer::instance_order(&instances);
+                // The same instances, one of them in another ground cell: the list as a
+                // move, which keeps the other lists' bounds and the shadow caches. A list
+                // that already waits as a change of the scene stays one.
+                let as_move = left_out == group.left_out
+                    && (!group.resend || group.as_move)
+                    && move_models::only_moved(&group.instances, &instances);
                 for item in &group.items {
                     // A skinned item's instances go with their palettes, when the frame poses
                     // it ([`WorldRenderer::skin`]).
                     if item.skin.is_none() {
-                        give_instances(
+                        move_models::give_list(
                             &self.instance_lists,
                             &mut self.renderer,
                             item.item,
                             &instances,
+                            as_move,
                         );
                     }
-                    self.posed.retain(|(moved, _, _)| *moved != item.item);
+                    at_rest.item(item.item);
                 }
                 group.resend = true;
+                group.as_move = as_move;
                 for item in &mut group.items {
                     item.order.clone_from(&order);
                 }
@@ -7587,6 +7585,7 @@ impl WorldRenderer {
             }
             group.left_out = left_out;
         }
+        at_rest.leave(&mut self.posed, &self.instance_lists);
     }
 
     /// How many items the last build made skinned ([`vc::Renderer::add_skinned_item`]): one
@@ -7964,6 +7963,7 @@ impl WorldRenderer {
         // What the held view drew this frame: the viewer's own weapon, where it is.
         let (held_frame, held) = (self.held_frame, self.held);
         let view_eye = self.view_eye;
+        let view_pitch_deg = self.view_pitch_deg;
         // The picture of a magnified sight leaves the viewer's own body and what it wears
         // out of it with the weapon ([`crate::scope::ScopeFrame::magnified`]), as the last
         // placing of the held weapon ([`Self::place_held`]) decided: the body into a point
@@ -8274,6 +8274,9 @@ impl WorldRenderer {
                     let reach = gamecraft_sim::stance::Stance::Prone.posture().reach(c);
                     rig.skeleton
                         .follow_eye(&mut drawn, &motion, made_for, reach as f32);
+                    if !seated {
+                        rig.skeleton.under_eye(&mut drawn, &motion, view_pitch_deg);
+                    }
                 }
                 // The pose of a seat, made from the skeleton ([`Skeleton::sits`](crate::pose::Skeleton::sits)).
                 if seated
@@ -8638,6 +8641,7 @@ impl WorldRenderer {
                     listed.push(palette.as_slice());
                 }
             }
+            let give = Give::of(group, moved);
             for item in group.items.iter_mut().filter(|item| item.skin.is_some()) {
                 let Some(skin) = item.skin else {
                     continue;
@@ -8658,7 +8662,7 @@ impl WorldRenderer {
                     &group.instances,
                     &item.order,
                     &given,
-                    group.resend || moved,
+                    give,
                 ) {
                     Ok((_, Some(order))) => item.order = order,
                     Ok(_) => {}
@@ -8823,9 +8827,12 @@ impl WorldRenderer {
                             &group.instances,
                             &item.order,
                             given,
-                            group.resend || moved,
+                            Give::of(group, moved),
                         ),
-                        (None, _) if group.resend => {
+                        // A plain item of the group took the list where the group was moved
+                        // ([`WorldRenderer::move_characters`]): a list given as a move there
+                        // is not given whole here.
+                        (None, _) if group.resend && !group.as_move => {
                             Lists {
                                 count: &count,
                                 renderer: &mut *renderer,
@@ -9019,6 +9026,7 @@ impl WorldRenderer {
         }
         for group in &mut characters {
             group.resend = false;
+            group.as_move = false;
         }
         built.characters = characters;
         raised.retain(|id, _| held_now.contains_key(id));
@@ -9199,6 +9207,9 @@ impl WorldRenderer {
         // Nor looked through: the eyepiece of a lens is the view's own that looks through it
         // ([`Self::scope_frame`]), never the one the frame or picture before looked through.
         self.scope = None;
+        let eye = DVec3::from_array(camera.position);
+        let ahead = DVec3::from_array(camera.target) - eye;
+        self.view_pitch_deg = ahead.y.patan2(ahead.x.phypot(ahead.z)).to_degrees() as f32;
         let Some(mut held) = self.held else {
             return;
         };
@@ -9213,9 +9224,7 @@ impl WorldRenderer {
         let Some(carried) = self.carried.clone() else {
             return;
         };
-        let eye = DVec3::from_array(camera.position);
         self.view_eye = eye;
-        let ahead = DVec3::from_array(camera.target) - eye;
         // Aimed on the sight that is there: an optic's lens, else the weapon's own.
         let sight = gamecraft_world::held::Hold {
             sight_m: carried.sight_m,
@@ -10745,6 +10754,7 @@ impl WorldRenderer {
         let _timer = picture_log::scope("picture", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
+        let pose_clock = Instant::now();
         let (width, height) = (request.width, request.height);
         let look = camera.look(f64::from(width) / f64::from(height));
         if !self.stream_at(camera.camera.position, look, true, heights) && self.stream_outdated() {
@@ -10773,7 +10783,9 @@ impl WorldRenderer {
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.pose(request.time_s);
         // Where the weapons are drawn: before the lists have their own frames back.
-        self.place_tracers(request.time_s);
+        let ev = self.exposure_target(DVec3::from_array(camera.camera.position), request.exposure);
+        let seen = seen_from(proj, camera.camera.position, height, ev);
+        self.place_tracers(request.time_s, &seen);
         self.show_flashes(request.time_s, view, eye);
         self.restore_bone_frames(bone_frames);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
@@ -10796,11 +10808,14 @@ impl WorldRenderer {
         self.renderer.set_exposure(own);
         // A still or a photo with a skinned item draws with skinned pipelines of the picture's
         // own quality (VisionCraft v0.2.4): the live quality is not swapped around a picture.
+        let pose_ms = elapsed_ms(pose_clock);
+        let draw_clock = Instant::now();
         let rgba = self.still(width, height, view, proj, eye, request.shadow_filter);
         self.renderer.set_exposure(live);
         let mut rgba = rgba?;
         // The held view over the world, as a live frame draws it.
         self.composite_sprites(width, height, &mut rgba);
+        self.picture_ms = (pose_ms, elapsed_ms(draw_clock));
 
         let expected = (width as usize) * (height as usize) * 4;
         if rgba.len() != expected {
@@ -11037,17 +11052,37 @@ impl WorldRenderer {
     /// What each model item drew through the view projection, counted again by the renderer's
     /// rule ([`culling`]).
     fn account(&self, view_proj: Mat4, distance: LodDistance, lod_scale: f32) -> Vec<ModelStats> {
+        // The cells whose merged mesh draws in the place of their own items.
+        let stood_in: BTreeSet<(i32, i32)> = (self.built.hlod.values())
+            .filter(|cell| {
+                let ends = [cell.near_m as f32, FAR_M as f32];
+                cell.item.is_some()
+                    && culling::level_from(distance, cell.bounds, &ends, lod_scale, None) > 0
+            })
+            .map(|cell| block_of(cell.key.0))
+            .collect();
         self.model_items()
             .map(|item| {
-                let count = culling::count(
-                    &item.instances,
+                let (mut instances, mut until_m) =
+                    (Cow::from(&item.instances), item.until_m.clone());
+                if let Some(by) = item.stand_in {
+                    instances
+                        .to_mut()
+                        .retain(|at| !stood_in.contains(&stood_in_by(by, at)));
+                    if let Some(last) = until_m.last_mut() {
+                        *last = f64::INFINITY;
+                    }
+                }
+                let mut count = culling::count(
+                    &instances,
                     &item.triangles,
                     item.bounds,
-                    &item.until_m,
+                    &until_m,
                     view_proj,
                     distance,
                     lod_scale,
                 );
+                count.culled += item.instances.len().saturating_sub(instances.len());
                 // What the instances drawn leave out to a layer over them, before the counts
                 // are given to the levels.
                 let covered_triangles: u64 = count
@@ -11113,6 +11148,15 @@ impl WorldRenderer {
         self.timings
     }
 
+    /// What the last picture ([`Self::render_view_over`]) took, in milliseconds: its scene
+    /// posed for the view (the same work as [`FrameTimings::pose_ms`] of a live frame), and
+    /// its drawing: the commands recorded, the GPU's work on them and the read of its
+    /// pixels, which a picture waits for and a live frame does not. Zeros before any. For a
+    /// host without a window that says what its pictures cost (`view.stats`).
+    pub fn last_picture_ms(&self) -> (f64, f64) {
+        self.picture_ms
+    }
+
     /// How many instances that follow the simulation were written in their place since the
     /// renderer was made (the model of a body that moved, a wheel that rolled on), where a
     /// whole list would have been given: each costs the bounds of its own item and the shadow
@@ -11121,6 +11165,23 @@ impl WorldRenderer {
     /// the lists given whole).
     pub fn instance_writes(&self) -> u64 {
         self.instance_lists.writes.load(Ordering::Relaxed)
+    }
+
+    /// How many instance lists were given as a move since the renderer was made: the same
+    /// instances, one of them in another ground cell, so the item is sorted and clustered
+    /// again while every other list keeps its bounds and no shadow cache is dropped (where
+    /// [`Self::instance_lists`] counts the lists given whole, each a change of the scene). A
+    /// count for tests and measurements.
+    pub fn instance_list_moves(&self) -> u64 {
+        self.instance_lists.moves.load(Ordering::Relaxed)
+    }
+
+    /// How many entries of the list of what a play moved (put back at the next frame) were
+    /// looked at since the renderer was made, to drop those of instances written in their
+    /// place: the list is gone through once a sync, however many instances were written. A
+    /// count of work for tests and measurements.
+    pub fn put_back_checks(&self) -> u64 {
+        self.instance_lists.checks.load(Ordering::Relaxed)
     }
 
     /// Where the time of the last live frame's pose went ([`PoseTimings`]). Zeros before any.
@@ -11166,6 +11227,13 @@ impl WorldRenderer {
     /// tests (a cell that enters uploads its plants' meshes; one that stands keeps them).
     pub fn plant_mesh_uploads(&self) -> u64 {
         self.plant_meshes.uploads()
+    }
+
+    /// How many item slots the walks of the last picture or frame looked at, all its passes
+    /// together ([`vc::Renderer::item_slots_walked`]): it follows the items there are, so a
+    /// scene built again costs a frame what it cost before. A count of work for tests.
+    pub fn item_slots_walked(&self) -> u64 {
+        self.renderer.item_slots_walked()
     }
 
     /// How many draw items the renderer holds (terrain chunks, shape groups, characters,
@@ -11306,18 +11374,7 @@ impl WorldRenderer {
         // model in the world.
         let mut lap = Lap::start();
         self.build_timings = BuildTimings::default();
-        let separable = separable_of(world, &self.held_separable);
-        let stale: Vec<String> = self
-            .models
-            .iter()
-            .filter(|(asset, m)| {
-                let Ok(m) = m else { return false };
-                separable
-                    .get(*asset)
-                    .is_some_and(|nodes| nodes.iter().any(|n| !m.separable.contains(n)))
-            })
-            .map(|(asset, _)| asset.clone())
-            .collect();
+        let stale = self.models_to_read_again(world);
         for asset in stale {
             if let Some(Ok(m)) = self.models.remove(&asset) {
                 m.free(&mut self.renderer, &mut self.model_textures);
@@ -11325,7 +11382,8 @@ impl WorldRenderer {
         }
         // The models are uploaded before the far levels are planned: a cell's plan needs each
         // model's levels and coarsest geometry.
-        let hidden_problems = upload_missing(
+        let mut hidden_problems = std::mem::take(&mut self.problems_ahead);
+        hidden_problems.extend(upload_missing(
             &mut self.renderer,
             world,
             &self.held_separable,
@@ -11336,7 +11394,7 @@ impl WorldRenderer {
             &mut self.reserved_meshes,
             &mut 0,
             &mut self.models_ahead,
-        );
+        ));
         self.build_timings.models_ms = lap.take();
         // The number of this build: what says which colours are still shown at its end.
         let build = self.rebuilds.saturating_add(1);
@@ -11349,7 +11407,7 @@ impl WorldRenderer {
             true,
             &mut self.coarsest,
             &mut self.plant_meshes,
-            self.far_cache.folder(),
+            plant_files::folder(&mut self.plant_host, &mut self.far_cache),
         );
         let plants_ahead_ms = lap.take();
         let plan = HlodPlan::of(
@@ -11376,10 +11434,12 @@ impl WorldRenderer {
         // The tile maps of the build before: kept where all but the tiles is the same.
         let old_maps = std::mem::take(&mut self.built.tile_maps);
         // The ruts and the tracks are not of the scene's build, so the build does not free
-        // them: they go here and are made again below, on the new ground.
+        // them: they go here and are made again below, on the new ground. The water on the
+        // ground stays as it is drawn and is made again tile by tile by the sync
+        // (`renderer/water_layer.rs`).
         self.clear_ruts();
         self.clear_tracks();
-        self.clear_runoff();
+        self.unsettle_runoff();
         // The scene in parts, if cells were streamed: gone, as the world is drawn from one
         // build again. The generated plants and their meshes stay for this build
         // ([`PlantMeshes::settle`]): a build after a change of what stands generates and
@@ -11456,6 +11516,7 @@ impl WorldRenderer {
         );
         self.build_timings.prepare_ms = lap.take();
         let mut cells = std::mem::take(&mut self.built.hlod);
+        self.take_levels_ahead(&mut cells);
         let mut blocks = std::mem::take(&mut self.built.horizon);
         let mut scene = Scene {
             r: &mut self.renderer,
@@ -11530,7 +11591,7 @@ impl WorldRenderer {
             &mut cells,
             world,
             &self.models,
-            &plan.mounts,
+            &plan.models,
             &mut built,
             &mut 0,
             false,
@@ -11541,7 +11602,7 @@ impl WorldRenderer {
             &mut blocks,
             world,
             &self.models,
-            &plan.mounts,
+            &plan.models,
             &mut built,
             &mut 0,
             true,
@@ -11614,11 +11675,6 @@ impl WorldRenderer {
         let field = heights.or(own.as_deref());
         self.place_ruts(field, &mut problems);
         self.place_tracks(world, field, &mut problems);
-        let roads: Vec<(&Entity, &Road)> = world
-            .entities()
-            .filter_map(|e| Some((e, e.road()?)))
-            .collect();
-        self.place_runoff(field, &roads, &mut problems);
         // A species nothing shows any more goes with this build too: its materials and its
         // textures. A plant the world no longer has is not kept for the next build either.
         let stale: Vec<String> = self
@@ -11741,7 +11797,6 @@ impl WorldRenderer {
         let Some(block) = built.horizon.get_mut(&cell) else {
             return;
         };
-        let near_m = block.near_m;
         let Some(pending) = block.pending.take() else {
             return;
         };
@@ -11770,18 +11825,7 @@ impl WorldRenderer {
             block.level = None;
             return;
         }
-        let Uploaded {
-            item,
-            meshes,
-            colours,
-            glows,
-            plants,
-            triangles,
-            plant_count,
-            plant_triangles,
-            bounds,
-            ..
-        } = upload_level(
+        let mut level = upload_level(
             renderer,
             &mut KeptMaterials {
                 colors: colour_materials,
@@ -11792,31 +11836,19 @@ impl WorldRenderer {
             },
             problems,
             cell,
+            HlodBuilt::empty(block.key, block.near_m, block.cells),
             meshes,
             models,
         );
-        // Out of the cascades that end before the block takes over, as a cell's level is told
-        // where it is made ([`Scene::far_levels`]): the far items are told again only when the
-        // splits move ([`WorldRenderer::aim`]), and this item is made in a frame in between.
-        if let Some(item) = item
-            && let Some(cascades) = cascades
-        {
-            renderer.set_item_shadow_cascades(item, cascades.first_for(near_m));
-        }
+        let first = cascades.map(|c| c.first_for(level.near_m));
+        stand_up(renderer, first, &mut level);
         if let Some(old) = old {
             renderer.remove_item(old);
         }
         // Its level stays: the block takes over in this frame. Its item has no instance yet
         // and the block was never shown, so `shown` stays `false` until a frame places it.
-        block.item = item;
-        block.meshes = meshes;
-        block.colours = colours;
-        block.glows = glows;
-        block.plants = plants;
-        block.triangles = triangles;
-        block.plant_count = plant_count;
-        block.plant_triangles = plant_triangles;
-        block.bounds = bounds;
+        level.level = block.level;
+        *block = level;
     }
 }
 
@@ -11903,10 +11935,42 @@ fn layer_detail(
     }
 }
 
-/// Where a cell's own items draw until when its merged mesh takes over at `near`: a cell's
-/// diagonal past it, so that no cluster of the cell leaves a hole before it shows.
-fn until_of(near: f64) -> f64 {
-    near + hlod::CELL_M * 2f64.sqrt()
+/// Whether the draw distance of a model is one given in metres, by the component or else by the
+/// file, and not one that follows its size: what a file says to stop drawing is not drawn
+/// beyond it, by the model's own item or merged.
+fn stops_in_metres(file: Option<&LodOverride>, component: &LodOverride) -> bool {
+    component
+        .draw_m
+        .or_else(|| file.and_then(|f| f.draw_m))
+        .is_some_and(|d| d.is_finite() && d > 0.0)
+}
+
+/// A cell of the ground as the renderer names its blocks, which are the same 128 m
+/// ([`hlod::CELL_M`], `vc::BLOCK_M`).
+fn block_of(cell: Cell) -> (i32, i32) {
+    let of = |v: i64| i32::try_from(v.clamp(i32::MIN.into(), i32::MAX.into())).unwrap_or(0);
+    (of(cell.x), of(cell.z))
+}
+
+/// The block whose stand-in draws in the place of an instance, as the renderer finds it.
+fn stood_in_by(by: vc::StandIn, at: &Mat4) -> (i32, i32) {
+    let place = |v: f32| (v / vc::BLOCK_M).floor() as i32;
+    match by {
+        vc::StandIn::Placed => (place(at.w_axis.x), place(at.w_axis.z)),
+        vc::StandIn::Of(x, z) => (x, z),
+    }
+}
+
+/// Whose merged mesh draws in the place of the instance at `at` of entity `e`: that of
+/// the block the renderer finds it in, unless that is another (a mount that reaches over the
+/// border, a coordinate that rounds over it), which is said then.
+fn stand_in(e: &Entity, at: &Mat4) -> vc::StandIn {
+    let (x, z) = block_of(Cell::of(e.position[0], e.position[2]));
+    if stood_in_by(vc::StandIn::Placed, at) == (x, z) {
+        vc::StandIn::Placed
+    } else {
+        vc::StandIn::Of(x, z)
+    }
 }
 
 /// The nodes of the entity's own model that are not drawn: what the mounts on it hide, what
@@ -12205,30 +12269,45 @@ fn missing_room(
 ) -> MeshRoom {
     let mut room = MeshRoom::default();
     for (asset, sets) in wanted {
-        let parts = separable.get(asset).map_or(&[][..], Vec::as_slice);
+        room.add(asset_room(asset, sets, resident, files, separable, ahead));
+    }
+    room
+}
+
+/// The room of one asset of [`missing_room`], with the sets of nodes to leave out of it.
+fn asset_room(
+    asset: &str,
+    sets: &BTreeSet<Vec<String>>,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    files: &BTreeMap<String, Vec<u8>>,
+    separable: &BTreeMap<String, Vec<String>>,
+    ahead: &ModelsAhead,
+) -> MeshRoom {
+    let mut room = MeshRoom::default();
+    let parts = separable.get(asset).map_or(&[][..], Vec::as_slice);
+    let model = match resident.get(asset) {
         // A model that could not be read or uploaded is not tried again: nothing is uploaded.
-        if resident.get(asset).is_some_and(Result::is_err) {
+        Some(Err(_)) => return room,
+        Some(Ok(model)) => Some(model),
+        None => None,
+    };
+    // What a variant of the model draws with: the keys of its prims' materials.
+    let keys: BTreeSet<(usize, u8)> = match model {
+        Some(model) => model.prim_materials.keys().copied().collect(),
+        None => match ahead.read(asset, files, &[], parts) {
+            Ok((data, _)) => {
+                room.add(model_room(&data));
+                model_keys(&data)
+            }
+            Err(_) => return room,
+        },
+    };
+    for hidden in sets.iter().filter(|hidden| !hidden.is_empty()) {
+        if model.is_some_and(|model| model.variants.contains_key(hidden)) {
             continue;
         }
-        let model = resident.get(asset).and_then(|m| m.as_ref().ok());
-        // What a variant of the model draws with: the keys of its prims' materials.
-        let keys: BTreeSet<(usize, u8)> = match model {
-            Some(model) => model.prim_materials.keys().copied().collect(),
-            None => match ahead.read(asset, files, &[], parts) {
-                Ok((data, _)) => {
-                    room.add(model_room(&data));
-                    model_keys(&data)
-                }
-                Err(_) => continue,
-            },
-        };
-        for hidden in sets.iter().filter(|hidden| !hidden.is_empty()) {
-            if model.is_some_and(|model| model.variants.contains_key(hidden)) {
-                continue;
-            }
-            if let Ok((data, _)) = read_model(asset, files, hidden, parts) {
-                room.add(variant_room(&data, &keys));
-            }
+        if let Ok((data, _)) = read_model(asset, files, hidden, parts) {
+            room.add(variant_room(&data, &keys));
         }
     }
     room
@@ -12271,6 +12350,36 @@ fn upload_missing(
     bytes: &mut u64,
     ahead: &mut ModelsAhead,
 ) -> Vec<String> {
+    let wanted = wanted_models(world);
+    let sockets = world.all_model_sockets();
+    let separable = separable_of(world, held);
+    let mut problems = Vec::new();
+    // A model with parts of its own is read here once, for its room and for its upload.
+    for asset in wanted.keys().filter(|asset| !resident.contains_key(*asset)) {
+        if let Some(parts) = separable.get(asset) {
+            ahead.keep(asset, files, parts);
+        }
+    }
+    // Room for every mesh the uploads below take, asked for once before the first of them.
+    *reserved = None;
+    let room = missing_room(&wanted, resident, files, &separable, ahead);
+    if !room.is_empty() {
+        r.reserve_meshes(room.vertices, room.indices);
+        *reserved = Some(room);
+    }
+    for (asset, sets) in wanted {
+        problems.extend(upload_asset(
+            r, &asset, sets, &separable, resident, files, uploads, textures, bytes, ahead,
+        ));
+    }
+    for e in world.entities() {
+        upload_worn(r, e, sockets, resident, files, &mut problems, bytes);
+    }
+    problems
+}
+
+/// The models `world` shows: per asset, the sets of nodes to leave out of it.
+fn wanted_models(world: &World) -> BTreeMap<String, BTreeSet<Vec<String>>> {
     // Per asset, the sets of nodes to leave out: the empty set is the model as it is.
     let mut wanted: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
     let sockets = world.all_model_sockets();
@@ -12310,113 +12419,112 @@ fn upload_missing(
     for asset in round_cases(world).into_keys() {
         wanted.entry(asset).or_default().insert(Vec::new());
     }
-    let separable = separable_of(world, held);
+    wanted
+}
+
+/// Uploads the model `asset` where it is not resident, and builds how it is drawn without each
+/// of `sets`: the part of [`upload_missing`] that is one model's.
+#[allow(clippy::too_many_arguments)]
+fn upload_asset(
+    r: &mut vc::Renderer,
+    asset: &str,
+    sets: BTreeSet<Vec<String>>,
+    separable: &BTreeMap<String, Vec<String>>,
+    resident: &mut BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    files: &BTreeMap<String, Vec<u8>>,
+    uploads: &mut u64,
+    textures: &mut TextureCache,
+    bytes: &mut u64,
+    ahead: &mut ModelsAhead,
+) -> Vec<String> {
     let mut problems = Vec::new();
-    // Room for every mesh the uploads below take, asked for once before the first of them.
-    *reserved = None;
-    let room = missing_room(&wanted, resident, files, &separable, ahead);
-    if !room.is_empty() {
-        r.reserve_meshes(room.vertices, room.indices);
-        *reserved = Some(room);
+    if !resident.contains_key(asset) {
+        let parts = separable.get(asset).map_or(&[][..], Vec::as_slice);
+        let made = upload_model(r, asset, files, textures, parts, ahead);
+        // The read made ahead is spent: the model is on the GPU, or said why not.
+        ahead.models.remove(asset);
+        if let Ok(model) = &made {
+            *uploads += 1;
+            *bytes = bytes.saturating_add(model.bytes);
+        }
+        resident.insert(asset.to_string(), made);
     }
-    for (asset, sets) in wanted {
-        if !resident.contains_key(&asset) {
-            let parts = separable.get(&asset).map_or(&[][..], Vec::as_slice);
-            let made = upload_model(r, &asset, files, textures, parts, ahead);
-            // The read made ahead is spent: the model is on the GPU, or said why not.
-            ahead.models.remove(&asset);
-            if let Ok(model) = &made {
-                *uploads += 1;
-                *bytes = bytes.saturating_add(model.bytes);
-            }
-            resident.insert(asset.clone(), made);
-        }
-        let Some(Ok(model)) = resident.get_mut(&asset) else {
-            continue;
-        };
-        for hidden in sets {
-            if hidden.is_empty() || model.variants.contains_key(&hidden) {
-                continue;
-            }
-            let made = build_variant(model, r, &asset, files, &hidden, Regions::NONE);
-            if let Ok(variant) = &made {
-                *bytes = bytes.saturating_add(variant.bytes);
-            }
-            if let Err(why) = &made {
-                let names: Vec<String> = hidden.iter().map(|h| format!("`{h}`")).collect();
-                problems.push(format!(
-                    "Model `{asset}`: its nodes {} could not be left out ({why}); they are \
-                     drawn",
-                    names.join(", ")
-                ));
-            }
-            model.variants.insert(hidden, made);
-        }
-    }
-    // The body of a character that wears gear with `hides` is drawn without those nodes: the
-    // gear's own files are resident now, and name theirs. And since 2026-12-08, without the
-    // triangles of the regions its gear covers ([`own_regions`]), as each worn item is
-    // without those a layer over it covers ([`hidden_in`]): the variants of both are built
-    // here, where the files are.
-    for e in world.entities() {
-        let Some(m) = e.visible_model() else { continue };
-        if e.character().is_none() || m.wears.is_empty() {
+    let Some(Ok(model)) = resident.get_mut(asset) else {
+        return problems;
+    };
+    for hidden in sets {
+        if hidden.is_empty() || model.variants.contains_key(&hidden) {
             continue;
         }
-        let hidden = own_hidden(m, sockets, resident);
-        let regions = own_regions(m, resident);
-        if hidden.is_empty() && regions.is_empty() {
-            continue;
+        let made = build_variant(model, r, asset, files, &hidden, Regions::NONE);
+        if let Ok(variant) = &made {
+            *bytes = bytes.saturating_add(variant.bytes);
         }
-        let Some(Ok(model)) = resident.get_mut(&m.asset) else {
-            continue;
-        };
-        if !hidden.is_empty() && !model.variants.contains_key(&hidden) {
-            let made = build_variant(model, r, &m.asset, files, &hidden, Regions::NONE);
-            if let Ok(variant) = &made {
-                *bytes = bytes.saturating_add(variant.bytes);
-            }
-            if let Err(why) = &made {
-                problems.push(format!(
-                    "Model `{}`: its nodes could not be left out ({why}); they are drawn",
-                    m.asset
-                ));
-            }
-            model.variants.insert(hidden.clone(), made);
+        if let Err(why) = &made {
+            let names: Vec<String> = hidden.iter().map(|h| format!("`{h}`")).collect();
+            problems.push(format!(
+                "Model `{asset}`: its nodes {} could not be left out ({why}); they are \
+                 drawn",
+                names.join(", ")
+            ));
         }
-        if !regions.is_empty() {
-            build_covered(
-                model,
-                r,
-                &m.asset,
-                files,
-                &hidden,
-                regions,
-                &mut problems,
-                bytes,
-            );
-        }
-        for item in gamecraft_world::gear::resolve(&m.wears).items {
-            let regions = hidden_in(m, resident, item.index);
-            if regions.is_empty() {
-                continue;
-            }
-            let Some(Ok(model)) = resident.get_mut(item.mesh) else {
-                continue;
-            };
-            build_covered(
-                model,
-                r,
-                item.mesh,
-                files,
-                &[],
-                regions,
-                &mut problems,
-                bytes,
-            );
-        }
+        model.variants.insert(hidden, made);
     }
     problems
+}
+
+/// The body of a character that wears gear with `hides` is drawn without those nodes: the
+/// gear's own files are resident now, and name theirs. And since 2026-12-08, without the
+/// triangles of the regions its gear covers ([`own_regions`]), as each worn item is
+/// without those a layer over it covers ([`hidden_in`]): the variants of both are built
+/// here, where the files are.
+fn upload_worn(
+    r: &mut vc::Renderer,
+    e: &Entity,
+    sockets: &Sockets,
+    resident: &mut BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    files: &BTreeMap<String, Vec<u8>>,
+    problems: &mut Vec<String>,
+    bytes: &mut u64,
+) {
+    let Some(m) = e.visible_model() else { return };
+    if e.character().is_none() || m.wears.is_empty() {
+        return;
+    }
+    let hidden = own_hidden(m, sockets, resident);
+    let regions = own_regions(m, resident);
+    if hidden.is_empty() && regions.is_empty() {
+        return;
+    }
+    let Some(Ok(model)) = resident.get_mut(&m.asset) else {
+        return;
+    };
+    if !hidden.is_empty() && !model.variants.contains_key(&hidden) {
+        let made = build_variant(model, r, &m.asset, files, &hidden, Regions::NONE);
+        if let Ok(variant) = &made {
+            *bytes = bytes.saturating_add(variant.bytes);
+        }
+        if let Err(why) = &made {
+            problems.push(format!(
+                "Model `{}`: its nodes could not be left out ({why}); they are drawn",
+                m.asset
+            ));
+        }
+        model.variants.insert(hidden.clone(), made);
+    }
+    if !regions.is_empty() {
+        build_covered(model, r, &m.asset, files, &hidden, regions, problems, bytes);
+    }
+    for item in gamecraft_world::gear::resolve(&m.wears).items {
+        let regions = hidden_in(m, resident, item.index);
+        if regions.is_empty() {
+            continue;
+        }
+        let Some(Ok(model)) = resident.get_mut(item.mesh) else {
+            continue;
+        };
+        build_covered(model, r, item.mesh, files, &[], regions, problems, bytes);
+    }
 }
 
 /// Builds how `model` is drawn with the nodes `hidden` and the regions `regions` left out
@@ -12473,6 +12581,7 @@ fn place_far_level(
         return;
     }
     let current = if settled { None } else { item.level };
+    let stood_in = !settled && item.stands_in();
     item.level = Some(culling::level_from(
         distance,
         item.bounds,
@@ -12480,6 +12589,13 @@ fn place_far_level(
         lod_scale,
         current,
     ));
+    item.leaving = if settled || item.stands_in() {
+        0
+    } else if stood_in {
+        vc::FADE_FRAMES
+    } else {
+        item.leaving.saturating_sub(1)
+    };
 }
 
 /// Gives a far item its instance, or takes it, when that changed.
@@ -12500,6 +12616,17 @@ fn upload_surfaces(
     resident: &mut BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
     files: &BTreeMap<String, Vec<u8>>,
 ) {
+    for surface in wanted_surfaces(world) {
+        if resident.contains_key(&surface) {
+            continue;
+        }
+        let made = road_surface::upload(r, &surface, files);
+        resident.insert(surface, made);
+    }
+}
+
+/// The road materials `world` shows, one per look.
+fn wanted_surfaces(world: &World) -> BTreeSet<crate::roads::RoadSurface> {
     let mut wanted: BTreeSet<crate::roads::RoadSurface> = BTreeSet::new();
     for e in world.entities() {
         if let Some(road) = e.road() {
@@ -12513,13 +12640,7 @@ fn upload_surfaces(
             }
         }
     }
-    for surface in wanted {
-        if resident.contains_key(&surface) {
-            continue;
-        }
-        let made = road_surface::upload(r, &surface, files);
-        resident.insert(surface, made);
-    }
+    wanted
 }
 
 /// Uploads every image the world's decals and road markings show that is not resident yet
@@ -12532,35 +12653,40 @@ fn upload_decals(
     images: &mut BTreeMap<String, Result<ResidentImage, FailedImage>>,
     files: &BTreeMap<String, Vec<u8>>,
 ) {
-    // The images decals show, and whether one of them is tiled (the first tiled decal's
-    // repeat count stands for the image: the texture only needs to wrap or not).
-    let mut wanted: BTreeMap<&str, bool> = BTreeMap::new();
-    for e in world.entities() {
-        if let Some(d) = e.decal() {
-            let tiles = wanted.entry(d.image.as_str()).or_default();
-            *tiles |= DecalKey::of(d).repeats_image();
-        }
-    }
-    let markings: Vec<String> = crate::roads::marking_images(world).into_iter().collect();
-    for image in &markings {
-        wanted.entry(image.as_str()).or_insert(false);
-    }
-    for (image, repeat) in wanted {
-        match images.get(image) {
+    for (image, repeat) in wanted_decals(world) {
+        match images.get(&image) {
             // Resident as it must be: kept.
             Some(Ok(resident)) if resident.repeat == repeat => continue,
             // Resident another way: freed, and uploaded again below.
             Some(Ok(resident)) => {
                 let texture = resident.texture;
-                images.remove(image);
+                images.remove(&image);
                 r.remove_texture(texture);
             }
             // A failed upload is tried again only when its file changes (`forget_asset`).
             Some(Err(_)) => continue,
             None => {}
         }
-        images.insert(image.to_string(), upload_image(r, image, files, repeat));
+        let made = upload_image(r, &image, files, repeat);
+        images.insert(image, made);
     }
+}
+
+/// The images `world`'s decals and road markings show, and whether one of them is tiled (the
+/// first tiled decal's repeat count stands for the image: the texture only needs to wrap or
+/// not).
+fn wanted_decals(world: &World) -> BTreeMap<String, bool> {
+    let mut wanted: BTreeMap<String, bool> = BTreeMap::new();
+    for e in world.entities() {
+        if let Some(d) = e.decal() {
+            let tiles = wanted.entry(d.image.clone()).or_default();
+            *tiles |= DecalKey::of(d).repeats_image();
+        }
+    }
+    for image in crate::roads::marking_images(world) {
+        wanted.entry(image).or_insert(false);
+    }
+    wanted
 }
 
 /// Reads the image `path` from the handed-over `files` and uploads it as an sRGB texture
@@ -13182,6 +13308,11 @@ const FLASH_SPRITE_EMISSIVE_STRENGTH: f32 = 1_000_000.0;
 struct ListCounts {
     lists: AtomicU64,
     writes: AtomicU64,
+    /// Lists given as a move ([`WorldRenderer::instance_list_moves`]).
+    moves: AtomicU64,
+    /// Entries of the list of what to put back that were looked at for instances written in
+    /// place ([`WorldRenderer::put_back_checks`]).
+    checks: AtomicU64,
 }
 
 /// An item's instance list whole ([`vc::Renderer::set_instances`]), counted in `lists`: a
@@ -13217,13 +13348,21 @@ impl Lists<'_> {
     }
 
     /// The same for a skinned item's instances with their palettes
-    /// ([`vc::Renderer::set_skinned_instances`]).
+    /// ([`vc::Renderer::set_skinned_instances`]), or as a move
+    /// ([`vc::Renderer::move_skinned_instances`], [`Give::Move`]).
     fn set_skinned_instances(
         &mut self,
         item: vc::ItemId,
         instances: &[Mat4],
         palettes: &[&[Mat4]],
+        give: Give,
     ) -> Result<(), String> {
+        if give == Give::Move {
+            self.count.moves.fetch_add(1, Ordering::Relaxed);
+            return self
+                .renderer
+                .move_skinned_instances(item, instances, palettes);
+        }
         self.count.lists.fetch_add(1, Ordering::Relaxed);
         self.renderer
             .set_skinned_instances(item, instances, palettes)
@@ -13756,6 +13895,8 @@ pub struct ModelAhead {
     /// Every file the read asked for, by its path: its bytes as they were, `None` for one
     /// that was not there.
     seen: BTreeMap<String, Option<Vec<u8>>>,
+    /// The nodes it was read with apart ([`separable_of`]).
+    parts: Vec<String>,
     read: Result<(model::ModelData, Vec<String>), FailedModel>,
 }
 
@@ -13779,6 +13920,11 @@ impl ModelAhead {
 /// GPU and no renderer, so a host may call it on a thread of its own while frames are drawn
 /// (`docs/design/streaming.md`, *Reading off the frame*).
 pub fn read_model_ahead(path: &str, files: &BTreeMap<String, Vec<u8>>) -> ModelAhead {
+    read_ahead_with(path, files, &[])
+}
+
+/// [`read_model_ahead`] with the nodes `parts` apart.
+fn read_ahead_with(path: &str, files: &BTreeMap<String, Vec<u8>>, parts: &[String]) -> ModelAhead {
     let seen = std::cell::RefCell::new(BTreeMap::new());
     let read = read_model_from(
         path,
@@ -13790,11 +13936,12 @@ pub fn read_model_ahead(path: &str, files: &BTreeMap<String, Vec<u8>>) -> ModelA
             found
         },
         &[],
-        &[],
+        parts,
     );
     ModelAhead {
         path: path.to_string(),
         seen: seen.into_inner(),
+        parts: parts.to_vec(),
         read,
     }
 }
@@ -13816,7 +13963,7 @@ struct ModelsAhead {
 
 impl ModelsAhead {
     /// [`read_model`], from the read made ahead when there is one that saw `files` as they
-    /// are and read the model whole and with no node apart.
+    /// are and read the model whole and with the same nodes apart.
     fn read(
         &self,
         path: &str,
@@ -13825,8 +13972,8 @@ impl ModelsAhead {
         parts: &[String],
     ) -> Result<(model::ModelData, Vec<String>), FailedModel> {
         if hidden.is_empty()
-            && parts.is_empty()
             && let Some(ahead) = self.models.get(path)
+            && ahead.parts == parts
             && ahead.holds(files)
         {
             self.taken.set(self.taken.get().saturating_add(1));
@@ -13837,6 +13984,21 @@ impl ModelsAhead {
             self.made.set(self.made.get().saturating_add(1));
         }
         read_model(path, files, hidden, parts)
+    }
+
+    /// Reads the model `path` with the nodes `parts` apart and keeps the read, for the room it
+    /// takes and for its upload: a reader's threads know nothing of a world's parts. Nothing
+    /// where the read there is does.
+    fn keep(&mut self, path: &str, files: &BTreeMap<String, Vec<u8>>, parts: &[String]) {
+        let held = self.models.get(path);
+        if !files.contains_key(path)
+            || held.is_some_and(|ahead| ahead.parts == parts && ahead.holds(files))
+        {
+            return;
+        }
+        self.made.set(self.made.get().saturating_add(1));
+        self.models
+            .insert(path.to_string(), read_ahead_with(path, files, parts));
     }
 }
 
@@ -14477,6 +14639,29 @@ fn line_pair(s: &Segment) -> [vc::LineVertex; 2] {
     [vertex(s.from), vertex(s.to)]
 }
 
+/// [`line_pair`] of a piece whose colour runs from its start's to its end's.
+fn fading_pair(t: &effects::Fading) -> [vc::LineVertex; 2] {
+    let [start, end] = line_pair(&t.start);
+    [
+        start,
+        vc::LineVertex {
+            color: t.end_rgba,
+            ..end
+        },
+    ]
+}
+
+/// What a round's fire is drawn against ([`effects::Seen`]) in a picture `height_px` tall from
+/// `eye` through the projection `proj`, exposed at `ev`.
+fn seen_from(proj: Mat4, eye: [f64; 3], height_px: u32, ev: f64) -> effects::Seen {
+    effects::Seen {
+        eye: DVec3::from_array(eye),
+        px_per_m: f64::from(proj.y_axis.y.abs()) * 0.5 * f64::from(height_px),
+        height_px,
+        ev,
+    }
+}
+
 /// One rebuild in progress.
 struct Scene<'a> {
     r: &'a mut vc::Renderer,
@@ -14890,7 +15075,7 @@ impl Scene<'_> {
     /// Shapes: one item per (kind, colour), an instance per entity.
     fn shapes(&mut self, world: &World, units: UnitMeshes, plan: &HlodPlan) {
         // Per (kind, colour): the instances and, where a cell's merged mesh takes over, how
-        // far the item draws (a cell's diagonal past that); otherwise never.
+        // far that is; otherwise zero, and the item never ends.
         let mut groups: ShapeGroups = BTreeMap::new();
         for e in world.entities() {
             let Some(s) = e.visible_shape() else { continue };
@@ -14905,32 +15090,31 @@ impl Scene<'_> {
                 ShapeKind::Prism => 3,
             };
             // One item per take-over distance too: only where a cell's merged mesh takes
-            // over does the item end, a cell's diagonal past it.
+            // over does the item end, by the same switch.
             let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
+            let at = placement_of(e, shape_size(e, s));
+            let by = near.is_finite().then(|| stand_in(e, &at));
             let group = groups
-                .entry((order, s.color.map(f32::to_bits), near.to_bits()))
+                .entry((order, s.color.map(f32::to_bits), near.to_bits(), by))
                 .or_insert_with(|| {
                     (
                         s.kind,
                         Vec::new(),
                         Vec::new(),
-                        if near.is_finite() {
-                            until_of(near)
-                        } else {
-                            0.0
-                        },
+                        if near.is_finite() { near } else { 0.0 },
                     )
                 });
-            group.1.push(placement_of(e, shape_size(e, s)));
+            group.1.push(at);
             group.2.push(e.id);
         }
-        for ((_, color, _), (kind, instances, ids, until)) in groups {
+        for ((_, color, _, by), (kind, instances, ids, near)) in groups {
             let material = self.color(color.map(f32::from_bits));
-            if until > 0.0 {
+            if near > 0.0 {
                 let item = self
                     .r
-                    .add_lod_item(&[(units.of(kind), material, until as f32)], &instances);
+                    .add_lod_item(&[(units.of(kind), material, near as f32)], &instances);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+                self.r.set_item_stand_in(item, by);
                 self.built.items.push(item);
                 self.count_instances(instances.len());
             } else {
@@ -14987,8 +15171,8 @@ impl Scene<'_> {
 
     /// Prisms: one item per cell and colour, the walls and roofs of the cell's prisms merged
     /// in world coordinates ([`prism_surface`]), as a far level merges them: a prism has no
-    /// unit mesh to instance. Where the cell's far level takes over, the item draws until a
-    /// cell's diagonal past that; otherwise never. A mesh that could not take everything says
+    /// unit mesh to instance. Where the cell has a far level, the item draws until
+    /// that takes over; otherwise it never ends. A mesh that could not take everything says
     /// so, and the prisms over it are missing. An item with a prism on the ground is noted with
     /// what it merged ([`Built::prisms`]): a change of the ground makes its mesh again.
     fn prisms(&mut self, world: &World, ground: Option<&HeightField>, plan: &HlodPlan) {
@@ -15004,11 +15188,7 @@ impl Scene<'_> {
                 continue;
             }
             let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
-            let until = if near.is_finite() {
-                until_of(near)
-            } else {
-                0.0
-            };
+            let until = if near.is_finite() { near } else { 0.0 };
             let key = (
                 hlod::Cell::of(e.position[0], e.position[2]),
                 s.color.map(f32::to_bits),
@@ -15061,6 +15241,9 @@ impl Scene<'_> {
                     .r
                     .add_lod_item(&[(mesh, material, until as f32)], &[Mat4::IDENTITY]);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+                // Its mesh is in world coordinates: the renderer cannot tell its cell.
+                let (x, z) = block_of(cell);
+                self.r.set_item_stand_in(item, Some(vc::StandIn::Of(x, z)));
                 item
             } else {
                 self.r
@@ -15145,7 +15328,7 @@ impl Scene<'_> {
         kept: &mut BTreeMap<Cell, HlodBuilt>,
         world: &World,
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-        mounts: &IdMap<Vec<FarMount>>,
+        models: &FarModels,
         built: &mut usize,
         bytes: &mut u64,
         horizon: bool,
@@ -15163,27 +15346,23 @@ impl Scene<'_> {
         }
         for (cell, (cell_plan, members)) in planned {
             let key = cell_plan.key();
+            // Only a cell stands up here: a block's meshes are made in a frame.
+            let first = self.cascades.map(|c| c.first_for_cell(cell_plan.near_m));
             // One kept as it was asks for its colours and its glowing variants again, so
-            // their materials stay.
-            let asked = kept
-                .get(cell)
-                .filter(|built| built.key == key)
-                .map(|built| {
-                    (
-                        built.colours.clone(),
-                        built.glows.clone(),
-                        built.plants.clone(),
-                    )
-                });
-            if let Some((colours, glows, plants)) = asked {
-                for color in colours {
+            // their materials stay. One made ahead has yet to stand up.
+            if let Some(level) = kept.get_mut(cell).filter(|level| level.key == key) {
+                for color in &level.colours {
                     self.color(color.map(f32::from_bits));
                 }
-                for glow in &glows {
+                for glow in &level.glows {
                     self.glow(resident, glow);
                 }
-                for part in &plants {
+                for part in &level.plants {
                     self.plant(part);
+                }
+                if stand_up(self.r, first, level) {
+                    *built += 1;
+                    *bytes = bytes.saturating_add(level.bytes);
                 }
                 continue;
             }
@@ -15191,7 +15370,7 @@ impl Scene<'_> {
                 // A block's merged meshes are made the first frame it takes over
                 // ([`WorldRenderer::place_far_cells`]), not here: its item stays without a
                 // part until then.
-                let (sources, vertices) = placed(members, world, resident, mounts, self.coarsest);
+                let (sources, vertices) = placed(members, world, resident, models, self.coarsest);
                 let mut waiting = HlodBuilt::empty(key, cell_plan.near_m, cell_plan.cells);
                 waiting.pending = Some(Pending {
                     placed: sources,
@@ -15202,7 +15381,7 @@ impl Scene<'_> {
             }
             let meshes = self
                 .cache
-                .cell(*cell, members, world, resident, mounts, self.coarsest);
+                .cell(*cell, members, world, resident, models, self.coarsest);
             if meshes.over {
                 self.problems.push(format!(
                     "Cell ({}, {}) has no far level: its shapes, models and plants hold more than {} \
@@ -15213,18 +15392,7 @@ impl Scene<'_> {
                 ));
                 continue;
             }
-            let Uploaded {
-                item,
-                meshes,
-                colours,
-                glows,
-                plants,
-                triangles,
-                plant_count,
-                plant_triangles,
-                bounds,
-                bytes: uploaded_bytes,
-            } = upload_level(
+            let mut level = upload_level(
                 self.r,
                 &mut KeptMaterials {
                     colors: self.colors,
@@ -15235,42 +15403,15 @@ impl Scene<'_> {
                 },
                 self.problems,
                 *cell,
+                HlodBuilt::empty(key, cell_plan.near_m, cell_plan.cells),
                 meshes,
                 resident,
             );
-            // Out of the cascades that end before the level takes over: before the item's
-            // first frame (VisionCraft keeps a cascade it has already drawn). Before any
-            // frame was drawn there are no splits yet; the next frame tells every far item.
-            if let Some(item) = item
-                && let Some(cascades) = self.cascades
-            {
-                self.r
-                    .set_item_shadow_cascades(item, cascades.first_for(cell_plan.near_m));
-            }
-            if item.is_some() {
+            if stand_up(self.r, first, &mut level) {
                 *built += 1;
             }
-            *bytes = bytes.saturating_add(uploaded_bytes);
-            kept.insert(
-                *cell,
-                HlodBuilt {
-                    key,
-                    item,
-                    meshes,
-                    colours,
-                    glows,
-                    plants,
-                    triangles,
-                    plant_count,
-                    plant_triangles,
-                    bounds,
-                    near_m: cell_plan.near_m,
-                    cells: cell_plan.cells,
-                    level: None,
-                    shown: false,
-                    pending: None,
-                },
-            );
+            *bytes = bytes.saturating_add(level.bytes);
+            kept.insert(*cell, level);
         }
     }
 
@@ -15470,6 +15611,10 @@ impl Scene<'_> {
                         }
                     }
                 };
+                let near = plan.model_near(e.id);
+                let by = near
+                    .and_then(|_| static_pose(world, e, model, &s.mount, &BTreeMap::new()))
+                    .map(|at| stand_in(e, &at));
                 let key = ModelKey {
                     lod_distances_m: component
                         .switch_m
@@ -15481,7 +15626,8 @@ impl Scene<'_> {
                     scale: follows_scale(m.read.levels, m.read.file.as_ref(), Some(&component))
                         .then(|| scale_bucket(scale).to_bits()),
                     followed: Some(e.id) == followed && e.character().is_some(),
-                    cell_near: plan.end_of(e.id).unwrap_or(f64::INFINITY).to_bits(),
+                    cell_near: near.unwrap_or(f64::INFINITY).to_bits(),
+                    stand_in: by,
                     emissive: s
                         .mount
                         .is_own()
@@ -15563,34 +15709,26 @@ impl Scene<'_> {
                     }
                 }
                 // Where each level that draws ends; the last is the draw distance.
-                // Where the merged mesh of the cell these entities lie in takes over (the key
-                // says: one distance for the item): the item's instances draw until a cell's
-                // diagonal past it, so that no cluster of the cell leaves a hole before it
-                // shows. A distance given in metres (the component's, the file's) is kept
-                // where it is nearer: what the file says to stop drawing is not drawn.
-                let far_until = if key.followed {
-                    0.0
-                } else {
-                    if key.cell_near().is_finite() {
-                        until_of(key.cell_near())
-                    } else {
-                        0.0
-                    }
-                };
+                // Where the merged mesh of the cell these entities lie in holds the model, its
+                // instances draw until that mesh takes over, by the same switch
+                // ([`WorldRenderer::place_far_cells`]). It does not hold what a distance in
+                // metres (the component's, the file's, a mount's own) ends sooner: what the
+                // file says to stop drawing is not drawn.
                 let mut until_m = m.read.drawn_ends(&distances.ends_m());
                 let own_until_m = until_m.clone();
+                let near = key.cell_near();
+                let mut by = None;
                 if let Some(last) = until_m.last_mut()
-                    && far_until > 0.0
+                    && !key.followed
+                    && near.is_finite()
+                    && (*last >= near || !stops_in_metres(m.read.file.as_ref(), &component))
                 {
-                    if last.is_finite() {
-                        *last = if key.scale.is_some() {
-                            last.max(far_until)
-                        } else {
-                            last.min(far_until)
-                        };
+                    *last = if last.is_finite() {
+                        last.max(near)
                     } else {
-                        *last = far_until;
-                    }
+                        near
+                    };
+                    by = key.stand_in;
                 }
                 if let Some(last) = until_m.last_mut()
                     && key.followed
@@ -15682,6 +15820,7 @@ impl Scene<'_> {
                             movers,
                             skinned: &[],
                             ends: (until_m.clone(), own_until_m.clone()),
+                            stand_in: by,
                             glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
                             covered,
                         },
@@ -15767,6 +15906,7 @@ impl Scene<'_> {
                             movers,
                             skinned: &skinned,
                             ends: (until_m, own_until_m),
+                            stand_in: None,
                             glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
                             covered,
                         },
@@ -15783,6 +15923,7 @@ impl Scene<'_> {
                         model: Some(self.built.models.len().saturating_sub(1)),
                         locomotion: vec![LocomotionState::default(); count],
                         resend: false,
+                        as_move: false,
                         last: Vec::new(),
                         on_skeleton,
                         posed: vec![None; count],
@@ -15830,6 +15971,7 @@ impl Scene<'_> {
                 model: None,
                 locomotion: Vec::new(),
                 resend: false,
+                as_move: false,
                 last: Vec::new(),
                 on_skeleton: false,
                 posed: Vec::new(),
@@ -15886,12 +16028,13 @@ impl Scene<'_> {
             movers,
             skinned,
             ends: (until_m, own_until_m),
+            stand_in,
             mut glow,
             covered,
         } = source;
         let mut items = Vec::new();
         if !parts.is_empty() {
-            items.push(self.row_item(parts, &instances, None));
+            items.push(self.row_item(parts, &instances, None, stand_in));
         }
         // Each skinned prim an item of its own, with the row's instances and a palette of its
         // skin's size per instance ([`Scene::skinned_item`]).
@@ -15923,7 +16066,7 @@ impl Scene<'_> {
                 }
             }));
             if !moving.is_empty() {
-                items.push(self.row_item(&moving, &instances, Some(mover.node)));
+                items.push(self.row_item(&moving, &instances, Some(mover.node), stand_in));
             }
         }
         if !m.reticles.is_empty() {
@@ -15941,20 +16084,24 @@ impl Scene<'_> {
             drawn: m.read.drawn.clone(),
             bounds: m.bounds,
             until_m,
+            stand_in,
         });
         items
     }
 
     /// One item of a row with `parts` and the row's `instances`, drawn until its levels' ends
-    /// as every model item ([`Self::add_item`]); where the renderer put each instance is kept.
+    /// or until `by` draws in its place, as every model item ([`Self::add_item`]); where the
+    /// renderer put each instance is kept.
     fn row_item(
         &mut self,
         parts: &[(vc::MeshId, vc::MaterialId, f32)],
         instances: &[Mat4],
         mover: Option<usize>,
+        by: Option<vc::StandIn>,
     ) -> RowItem {
         let item = self.r.add_lod_item(parts, instances);
         self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+        self.r.set_item_stand_in(item, by);
         self.built.items.push(item);
         self.count_instances(instances.len());
         RowItem {
@@ -16128,6 +16275,7 @@ impl Scene<'_> {
                     model: None,
                     locomotion: Vec::new(),
                     resend: false,
+                    as_move: false,
                     last: Vec::new(),
                     on_skeleton: false,
                     posed: Vec::new(),
@@ -16139,8 +16287,8 @@ impl Scene<'_> {
 
     /// Plants: one generation and one item per distinct (species, seed, growth) and take-over
     /// distance; the species' textures and the materials of its parts once, the world's
-    /// ([`plant_part_material`]). Where the entity's cell has a far level the item ends a
-    /// cell's diagonal past the cell's take-over ([`until_of`]), as a shape's item does: the
+    /// ([`plant_part_material`]). Where the entity's cell has a far level the item ends
+    /// by the cell's take-over, as a shape's item does: the
     /// cell's merged meshes draw the plants on, at their farthest level. A plant of a cell
     /// without one (over the vertex cap) never ends by distance, as no plant did before the
     /// far levels merged them.
@@ -16163,18 +16311,21 @@ impl Scene<'_> {
                 continue;
             }
             let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
+            let at = placement_of(e, [e.scale.middle(); 3]);
+            let by = near.is_finite().then(|| stand_in(e, &at));
             groups
                 .entry((
                     p.species.clone(),
                     p.seed,
                     p.growth.to_bits(),
                     near.to_bits(),
+                    by,
                 ))
                 .or_insert_with(|| (Vec::new(), near))
                 .0
-                .push(placement_of(e, [e.scale.middle(); 3]));
+                .push(at);
         }
-        for ((species, seed, growth_bits, _), (instances, near)) in groups {
+        for ((species, seed, growth_bits, _, by), (instances, near)) in groups {
             let growth = f64::from_bits(growth_bits);
             let recipe = PlantRecipe {
                 species: species.clone(),
@@ -16220,10 +16371,11 @@ impl Scene<'_> {
             if near.is_finite() {
                 let lods: Vec<(vc::MeshId, vc::MaterialId, f32)> = parts
                     .iter()
-                    .map(|&(mesh, material)| (mesh, material, until_of(near) as f32))
+                    .map(|&(mesh, material)| (mesh, material, near as f32))
                     .collect();
                 let item = self.r.add_lod_item(&lods, &instances);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+                self.r.set_item_stand_in(item, by);
                 self.built.items.push(item);
                 self.count_instances(instances.len());
             } else {
@@ -16589,13 +16741,30 @@ fn upload_plant_textures(
     problems: &mut Vec<String>,
     species: &str,
 ) -> Option<PlantTextures> {
-    let Some(t) = plants::textures(species) else {
+    let Some(textures) = plants::textures(species) else {
         problems.push(format!(
             "The textures of plant species \"{species}\" could not be made, so it is not \
              drawn: the plant library does not know it."
         ));
         return None;
     };
+    match upload_textures(r, &textures) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            problems.push(format!(
+                "The textures of plant species \"{species}\" could not be uploaded, so it \
+                 is not drawn: {e}."
+            ));
+            None
+        }
+    }
+}
+
+/// Uploads the textures of a species.
+fn upload_textures(
+    r: &mut vc::Renderer,
+    t: &plants::SpeciesTextures,
+) -> Result<PlantTextures, String> {
     let mut upload = |image: &PlantImage, srgb: bool, repeat: bool| {
         r.add_texture(&vc::TextureDesc {
             width: image.width,
@@ -16609,27 +16778,15 @@ fn upload_plant_textures(
             repeat,
         })
     };
-    let made = (|| {
-        Ok::<_, String>(PlantTextures {
-            atlas: upload(&t.atlas, true, false)?,
-            atlas_normal: match &t.atlas_normal {
-                Some(n) => Some(upload(n, false, false)?),
-                None => None,
-            },
-            bark: upload(&t.bark, true, true)?,
-            bark_normal: upload(&t.bark_normal, false, true)?,
-        })
-    })();
-    match made {
-        Ok(t) => Some(t),
-        Err(e) => {
-            problems.push(format!(
-                "The textures of plant species \"{species}\" could not be uploaded, so it \
-                 is not drawn: {e}."
-            ));
-            None
-        }
-    }
+    Ok(PlantTextures {
+        atlas: upload(&t.atlas, true, false)?,
+        atlas_normal: match &t.atlas_normal {
+            Some(n) => Some(upload(n, false, false)?),
+            None => None,
+        },
+        bark: upload(&t.bark, true, true)?,
+        bark_normal: upload(&t.bark_normal, false, true)?,
+    })
 }
 
 /// The material of a plant's part: the species' textures and the materials of its parts are
@@ -16647,14 +16804,7 @@ fn plant_part_material(
 ) -> Option<vc::MaterialId> {
     if !species.contains_key(name) {
         let textures = upload_plant_textures(r, problems, name);
-        species.insert(
-            name.to_string(),
-            PlantMaterials {
-                textures,
-                materials: BTreeMap::new(),
-                build,
-            },
-        );
+        species.insert(name.to_string(), PlantMaterials::of(textures, build));
     }
     // Just inserted, so there.
     let kept = species.get_mut(name)?;
@@ -17687,6 +17837,39 @@ mod tests {
         assert!(up.y.abs() < 1e-5, "the model's up lies flat: {up}");
     }
 
+    #[test]
+    fn a_body_that_is_down_is_met_where_it_is_drawn() {
+        // Every stance, a lean each way, any facing: the ends of the capsule the simulation
+        // says its body is are the ends of the drawn body's, put there by its transform.
+        let character = Character::default();
+        for (upright, lean, yaw_deg) in [
+            (1.0, 0.0, 0.0),
+            (1.0, 1.0, 30.0),
+            (0.55, -0.5, 145.0),
+            (0.2, 0.0, 90.0),
+            (0.1, 0.7, 250.0),
+        ] {
+            let posture = gamecraft_sim::Posture {
+                upright,
+                lean,
+                ..Default::default()
+            };
+            let at = [4.0, 1.0, -2.0];
+            let drawn = lying(at, yaw_deg, character.radius_m, 1.0);
+            // The body as it is posed, before the item's transform: at the origin, facing north.
+            let (a, b, _) = posture.capsule([0.0; 3], 0.0, &character);
+            let (met_a, met_b, _) = posture.body_capsule(at, yaw_deg, &character, true);
+            for (posed, met) in [(a, met_a), (b, met_b)] {
+                let seen = drawn.transform_point3(DVec3::from_array(posed).as_vec3());
+                let met = DVec3::from_array(met).as_vec3();
+                assert!(
+                    (seen - met).length() < 1e-5,
+                    "upright {upright}, lean {lean}, yaw {yaw_deg}: drawn {seen}, met {met}"
+                );
+            }
+        }
+    }
+
     /// A group of three characters' entries as a sync builds it: their poses as built
     /// (`poses`), every entry in the list at its place among the ids.
     fn group(ids: &[EntityId], paths: &[&[&str]], poses: &[Mat4]) -> CharacterGroup {
@@ -17709,6 +17892,7 @@ mod tests {
             model: None,
             locomotion: Vec::new(),
             resend: false,
+            as_move: false,
             last: Vec::new(),
             on_skeleton: false,
             posed: Vec::new(),
@@ -18015,7 +18199,7 @@ mod tests {
             &members,
             &world,
             &resident,
-            &IdMap::default(),
+            &FarModels::default(),
             &mut plants::Coarsest::default(),
         );
         assert!(!meshes.over, "four boxes fit");
@@ -18109,7 +18293,13 @@ mod tests {
         assert_eq!(plan.end_of(odd), None);
         assert_eq!(plan.blocks.len(), 1, "and its block");
         // Merged: the planter's box by colour, the oak and the birch by species and material.
-        let meshes = cell_meshes(members, &world, &resident, &IdMap::default(), &mut coarsest);
+        let meshes = cell_meshes(
+            members,
+            &world,
+            &resident,
+            &FarModels::default(),
+            &mut coarsest,
+        );
         assert!(!meshes.over);
         assert_eq!(meshes.colours.len(), 1, "the planter's box");
         assert_eq!(meshes.plant_count, 2);
@@ -18122,7 +18312,13 @@ mod tests {
         assert!(meshes.plants.iter().all(|(_, m)| !m.indices.is_empty()));
         assert!(meshes.plant_triangles > 0 && meshes.plant_triangles < 1_000_000);
         // What the plan counted is what the merge pushed: the box's vertices and the plants'.
-        let (_, vertices) = placed(members, &world, &resident, &IdMap::default(), &mut coarsest);
+        let (_, vertices) = placed(
+            members,
+            &world,
+            &resident,
+            &FarModels::default(),
+            &mut coarsest,
+        );
         let pushed = meshes
             .colours
             .values()
@@ -18152,6 +18348,26 @@ mod tests {
         let (lone_plan, lone_members) = again.cells.get(&Cell::of(1000.0, 1000.0)).unwrap();
         assert_eq!(lone_members, &[lone]);
         assert_eq!(lone_plan.near_m, NEAR_MIN_M);
+    }
+
+    /// An instance is found by its place, and named where its place is over the border of the
+    /// cell of its entity: a mount's, or a coordinate that rounds to the border.
+    #[test]
+    fn an_instance_over_the_border_names_its_cell() {
+        let mut w = World::new("border", 1);
+        let id = w.add_entity(EntityDraft::default()).unwrap();
+        let mut e = w.entity(id).unwrap().clone();
+        for (x, at, want) in [
+            (5.0, 5.0, vc::StandIn::Placed),
+            (127.0, 129.0, vc::StandIn::Of(0, -1)),
+            (127.999_999_999, 128.0, vc::StandIn::Of(0, -1)),
+            (-0.5, -0.5, vc::StandIn::Placed),
+        ] {
+            e.position = [x, 0.0, -3.0];
+            let at = Mat4::from_translation(Vec3::new(at, 0.0, -3.0));
+            assert_eq!(super::stand_in(&e, &at), want, "{x}");
+        }
+        assert_eq!(f64::from(vc::BLOCK_M), hlod::CELL_M);
     }
 
     fn waiting(cell: Cell, level: Option<usize>, vertices: usize) -> (Cell, HlodBuilt) {
@@ -18253,7 +18469,7 @@ mod tests {
             )
         };
         let mut coarsest = plants::Coarsest::default();
-        let (sources, vertices) = placed(members, &world, &resident, &plan.mounts, &mut coarsest);
+        let (sources, vertices) = placed(members, &world, &resident, &plan.models, &mut coarsest);
         assert_eq!((sources.len(), vertices), (15, 15 * 24));
         let whole = merge(&sources, &resident, &mut coarsest);
         // Its cells in the plan's order, merged one by one and put after each other.
@@ -18261,7 +18477,7 @@ mod tests {
         for (cell, (_, members)) in &plan.cells {
             assert_eq!(cell.block(), block);
             for (color, merged) in
-                cell_meshes(members, &world, &resident, &plan.mounts, &mut coarsest).colours
+                cell_meshes(members, &world, &resident, &plan.models, &mut coarsest).colours
             {
                 let mine = cells.entry(color).or_default();
                 let base = u32::try_from(mine.positions.len()).unwrap();

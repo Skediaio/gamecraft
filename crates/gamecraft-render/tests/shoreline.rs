@@ -81,6 +81,7 @@ fn layer() -> RunoffView {
     cells.sort_by_key(|c| c.cell);
     RunoffView {
         cell_m: 4.0,
+        origin: Default::default(),
         revision: 1,
         cells: cells.into_boxed_slice(),
     }

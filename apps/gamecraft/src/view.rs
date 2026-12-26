@@ -128,9 +128,24 @@ pub struct GameView {
     /// What the page was last told of the streamer (`window.__gcStream`).
     #[cfg(target_arch = "wasm32")]
     stream_told: Option<StreamKey>,
+    /// The plants the browser keeps, until the world is built ([`Self::keep_plants`]).
+    #[cfg(target_arch = "wasm32")]
+    kept_plants: Option<crate::plant_shelf::KeptPlants<crate::web_plants::Browser>>,
     /// The loading going on ([`crate::loading`]): while it is, the frame does not bring the
     /// scene level with the world.
     pub(crate) loader: Option<crate::loading::Loader>,
+    /// Compiles the pipelines beside the frames ([`GameView::compile_beside`]); `None`, and a
+    /// frame compiles what it needs itself.
+    pub(crate) compiler: Option<crate::pipelines::Compiler>,
+    /// Whether a world was drawn since: until then nothing of it is, but whole.
+    pub(crate) world_shown: bool,
+    /// The quality changed since: the next frame of the world waits for all that it can come
+    /// to need at this one.
+    pub(crate) quality_changed: bool,
+    /// The files the renderer had when the pipelines of the world were last asked for.
+    pub(crate) asked_at: Option<u64>,
+    /// Where the first loading's bar begins ([`Self::loading_goes_on_from`]).
+    pub(crate) bar_so_far: Option<f64>,
     /// The last loading, as it ended: what `view.loading` says after it.
     pub(crate) last_loading: Option<crate::loading::Loader>,
     /// The loads the game's menus had begun when a frame last looked ([`Game::menu_loads`]).
@@ -144,13 +159,15 @@ impl GameView {
     /// The effects of the live frames from now on, and what the player's settings lay over
     /// them.
     pub fn set_live(&mut self, quality: Quality, tuning: LiveTuning) {
+        self.quality_changed = true;
         self.renderer.set_quality(quality);
         self.renderer.set_live_tuning(tuning);
     }
 
     /// A view on `device` with live frames of `quality` and, over the quality's own, the sun's
     /// shadow filter `shadow_filter` (`None`: the quality's), `width` x `height` pixels.
-    /// Compiles the renderer's pipelines, so this takes a moment.
+    /// Nothing is compiled yet: a pipeline is when a frame first needs it, unless the view is
+    /// told to do that beside its frames ([`GameView::compile_beside`]).
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -186,7 +203,14 @@ impl GameView {
             waited_ms: 0.0,
             #[cfg(target_arch = "wasm32")]
             stream_told: None,
+            #[cfg(target_arch = "wasm32")]
+            kept_plants: None,
             loader: None,
+            compiler: None,
+            world_shown: false,
+            quality_changed: false,
+            asked_at: None,
+            bar_so_far: None,
             last_loading: None,
             menu_loads: 0,
             given_up: None,
@@ -203,6 +227,17 @@ impl GameView {
     /// The renderer, for what a frame of loading asks of it ([`crate::loading`]).
     pub(crate) fn renderer_mut(&mut self) -> &mut WorldRenderer {
         &mut self.renderer
+    }
+
+    /// The world is built from the plants the browser kept, and what is generated is handed
+    /// back to it once it stands ([`crate::plant_shelf`]).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn keep_plants(
+        &mut self,
+        plants: crate::plant_shelf::KeptPlants<crate::web_plants::Browser>,
+    ) {
+        self.renderer.set_plant_files(Some(plants.files()));
+        self.kept_plants = Some(plants);
     }
 
     /// The size the frames are drawn at, pixels.
@@ -256,7 +291,8 @@ impl GameView {
     /// What the last frames cost, stage by stage, and the work they did: `view.stats` as the
     /// window answers it ([`FrameProfile::summary`]), with the size the frames are drawn at,
     /// the renderer's counters since it was made (`scene`), its passes of the last frame
-    /// (`passes`: draws and calls by pass group) and, when the device was made with timestamp
+    /// (`passes`: draws and calls by pass group), how many images of the map's sheet are on the
+    /// GPU and on their way there (`sheet_images`) and, when the device was made with timestamp
     /// queries, the GPU's own time by pass (`gpu_ms`; empty otherwise).
     pub fn stats(&self) -> serde_json::Value {
         use serde_json::Value;
@@ -267,19 +303,12 @@ impl GameView {
         let (width, height) = self.renderer.size();
         fields.insert("size".into(), serde_json::json!([width, height]));
         fields.insert("scene".into(), self.totals().to_json());
-        let passes: Vec<Value> = self
-            .renderer
-            .frame_pass_calls()
-            .into_iter()
-            .map(|(pass, calls)| {
-                serde_json::json!({
-                    "pass": pass,
-                    "calls": calls,
-                    "draws": self.pass_draws(pass),
-                })
-            })
-            .collect();
-        fields.insert("passes".into(), Value::Array(passes));
+        fields.insert(
+            "sheet_images".into(),
+            crate::profile::sheet_images(&self.renderer),
+        );
+        fields.insert("pipelines".into(), self.pipelines_json());
+        fields.insert("passes".into(), crate::profile::passes(&self.renderer));
         let gpu: Vec<Value> = self
             .renderer
             .frame_gpu_passes()
@@ -340,36 +369,15 @@ impl GameView {
         Drawn {
             instances: frame.instances,
             triangles: frame.triangles,
-            shadow_draws: self.pass_draws(SHADOW_PASS),
-            calls: u64::from(
-                self.renderer
-                    .frame_pass_calls()
-                    .iter()
-                    .map(|(_, calls)| calls)
-                    .sum::<u32>(),
-            ),
+            shadow_draws: crate::profile::pass_draws(&self.renderer, SHADOW_PASS),
+            calls: crate::profile::calls(&self.renderer),
+            map_quads: self.renderer.map_counts().quads_drawn,
         }
-    }
-
-    /// The draw calls of the last frame's passes named `pass`.
-    fn pass_draws(&self, pass: &str) -> u64 {
-        self.renderer
-            .frame_pass_draws()
-            .into_iter()
-            .find(|(name, _)| *name == pass)
-            .map_or(0, |(_, draws)| u64::from(draws))
     }
 
     /// The renderer's counters since it was made.
     fn totals(&self) -> Totals {
-        Totals {
-            rebuilds: self.renderer.rebuild_count(),
-            ground_rebuilds: self.renderer.ground_rebuild_count(),
-            chunks: self.renderer.terrain_chunk_uploads(),
-            triangles_uploaded: self.renderer.scene_triangles_uploaded(),
-            instance_lists: self.renderer.instance_lists(),
-            plants_generated: self.renderer.plants_generated(),
-        }
+        Totals::of(&self.renderer)
     }
 
     /// Streams the cells of the world within a memory budget of `memory_bytes`
@@ -555,6 +563,10 @@ impl GameView {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Vec<String>, RenderError> {
         let (camera, fresh, scene_ms, clock) = self.prepare(game)?;
+        if self.waits_for_pipelines(game) {
+            self.draw_loading(game, target, encoder)?;
+            return Ok(self.told(fresh, scene_ms, clock));
+        }
         self.eye = Some(camera.camera.position);
         self.renderer
             .draw_view(&camera, game.time_s(), target, encoder)?;
@@ -565,6 +577,13 @@ impl GameView {
             let stages = self.profile.stages();
             stages.pose = timings.pose_ms;
             stages.encode = timings.encode_ms;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.loader.is_none()
+            && self.renderer.rebuild_count() > 0
+            && let Some(plants) = self.kept_plants.take()
+        {
+            crate::web_plants::settle(plants);
         }
         Ok(self.told(fresh, scene_ms, clock))
     }
@@ -630,6 +649,7 @@ impl GameView {
         *self.profile.stages() = Stages::default();
         let world = game.display_world();
         self.take_far_cache(game);
+        self.renderer.expect_map(game.sheet_to_open());
         self.profile.stages().world = ms_since(frame_clock);
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
@@ -692,9 +712,10 @@ impl GameView {
         // Where the wheels of the run left ruts in soft ground, as the layer stands now.
         self.renderer
             .set_ruts(game.session().live().map(|sim| (sim.ruts(), sim.tick())));
-        // The water on the ground and where it is soaked, as the layer stands now.
+        // The water on the ground and where it is soaked, as the layer stands now: read
+        // again only when the layer moved or is another than the one last handed.
         self.renderer
-            .set_runoff(game.session().live().and_then(|sim| sim.runoff_view()));
+            .follow_runoff(game.session().live().map(|sim| sim.runoff()));
         let (lamps, look) = game.lamps();
         self.renderer.set_lamps(&lamps);
         self.renderer.set_lamp_look(look);
@@ -725,7 +746,7 @@ impl GameView {
         }
         // While the window loads ([`crate::loading`]) the scene stays as it was: the
         // preparation makes its plants in slices, and the frame after it builds.
-        let problems = if self.loader.is_some() {
+        let problems = if self.loader.as_ref().is_some_and(|l| !l.builds()) {
             self.problems.clone()
         } else {
             self.renderer.sync(&world, game.heights())

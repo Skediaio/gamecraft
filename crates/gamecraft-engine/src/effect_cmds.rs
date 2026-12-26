@@ -379,8 +379,11 @@ fn run_json_full(run: &Run, tick: u64) -> Value {
     if let Some(capped) = &run.capped {
         row.insert("capped".into(), json!(capped));
     }
-    if let Source::Standing(entity) | Source::Wheels(entity, _) | Source::Splash(entity) =
-        run.source
+    if let Source::Standing(entity)
+    | Source::Wheels(entity, _)
+    | Source::Splash(entity)
+    | Source::Soil(entity)
+    | Source::SoilDust(entity) = run.source
     {
         row.insert("entity".into(), json!(entity));
     }

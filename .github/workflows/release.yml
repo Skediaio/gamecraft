@@ -1,9 +1,9 @@
 name: release
 
-# A pushed tag `v*` is a release (docs/releasing.md), in six jobs:
+# A pushed tag `v*` is a release (docs/releasing.md), in seven jobs:
 #   verify  `cargo xtask release-check`: the tag is `v` and the manifest's version (or a
 #           pre-release of it), it is annotated, a release is on main; it writes the notes.
-#   gate    the gate of ci.yml (check, check-windows, gpu-tests shards, wasm-hash, deny), on the
+#   gate    the gate of ci.yml (check, gpu-tests shards, wasm-hash, native-audio, deny), on the
 #           tagged commit and without build caches; the job is done when all of those passed.
 #   build   gamecraft-cli and the gamecraft window for Linux x86_64, their AppImage, and
 #           SHA256SUMS over all of them. It runs beside the gate, not after it: it needs the
@@ -17,16 +17,21 @@ name: release
 #           every game of examples/exports.json around the binaries `build` made: a web zip
 #           and a Linux AppImage, the Windows zips of build-windows taken in, and SHA256SUMS
 #           written over all of it.
+#   page    one of those web zips, unpacked and played in headless Chrome: what a player
+#           downloads is what is checked, and the window is not built for it once more.
 #   publish all of it as one GitHub release, a pre-release when the tag has a hyphen. It needs
-#           the gate, the binaries of both systems and the games, so it runs only when the gate
-#           passed and everything before it was made: a tag never yields half a release, and a
-#           failed gate publishes nothing although the binaries were built.
+#           the gate, the binaries of both systems, the games and the page's check, so it runs
+#           only when the gate and that check passed and everything before it was made: a tag
+#           never yields half a release, and a failed gate publishes nothing although the
+#           binaries were built.
 #
 # The graph: verify -> gate; verify -> build; verify -> build-windows; build and build-windows
-# -> export-games; gate and export-games -> publish. The gate and the two builds run at the
+# -> export-games -> page; gate and page -> publish. The gate and the two builds run at the
 # same time.
 # A dispatch does the same on a pushed tag and, with the default `dry_run`, stops before
 # publishing: the binaries, the AppImage, the games and the notes are workflow artefacts then.
+# Every artefact is kept five days: what is published is on the release page, and the rest is
+# there to look into a run that failed.
 on:
   push:
     tags: ["v*"]
@@ -81,6 +86,7 @@ jobs:
           name: release-notes
           path: notes.md
           if-no-files-found: error
+          retention-days: 5
       - name: The tag, for the jobs after
         id: tag
         run: echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
@@ -151,6 +157,7 @@ jobs:
           name: gamecraft-${{ env.RELEASE_TAG }}
           path: dist/*
           if-no-files-found: error
+          retention-days: 5
 
   build-windows:
     # Beside the gate, like `build`: this job needs the verified tag only; export-games needs
@@ -203,6 +210,7 @@ jobs:
           name: gamecraft-${{ env.RELEASE_TAG }}-windows
           path: dist/*
           if-no-files-found: error
+          retention-days: 5
 
   export-games:
     # The binaries of `build` and the Windows zips of `build-windows`: the sums are written
@@ -288,9 +296,90 @@ jobs:
           name: gamecraft-${{ env.RELEASE_TAG }}-release
           path: dist/*
           if-no-files-found: error
+          retention-days: 5
+      # The page the next job plays, with the sums, apart: that job need not fetch the rest.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gamecraft-${{ env.RELEASE_TAG }}-page
+          path: |
+            dist/skirmish-${{ env.RELEASE_TAG }}-web.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 5
+
+  page:
+    # The web export of the first game of the list, as it is published: the check of the window in
+    # a browser (docs/roadmap.md, M1). Every web export of a release holds the same window, so
+    # one stands for the module and its page; the data of each game was checked by its export.
+    needs: [export-games]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PAGE_GAME: skirmish
+      PAGE_TITLE: Skirmish
+      # Chrome for Testing by version: the Chrome release the developer's Chromium is built from.
+      CHROME_VERSION: 157.0.8103.78
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gamecraft-${{ env.RELEASE_TAG }}-page
+          path: dist
+      - name: The page, as a player unpacks it
+        # Against the sums the release publishes: this is the very file.
+        run: |
+          (cd dist && sha256sum -c --ignore-missing SHA256SUMS)
+          unzip -q "dist/${PAGE_GAME}-${RELEASE_TAG}-web.zip" -d page
+      # Its libraries are on the image, which comes with Google Chrome; the binary's path is the
+      # step's output.
+      - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+        id: chrome
+        with:
+          chrome-version: ${{ env.CHROME_VERSION }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      # Lavapipe gives Chrome's GPU process a Vulkan device to start with: without any, Chrome
+      # offers no WebGPU and the page shows its error card. WebGPU itself runs on Chrome's own
+      # SwiftShader (smoke.mjs --software-gpu): with only lavapipe, Chrome offers no other
+      # software adapter, and it shows a WebGPU canvas only when compositing and GL run on
+      # SwiftShader too.
+      - name: Software Vulkan adapter (Chrome)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+      # 640x360, low quality and few frames: SwiftShader draws a frame every two seconds or so,
+      # and the walk is held long enough for its ten frames. `play` skips the start menu, which
+      # waits for Play: the smoke test walks and quick-saves a world that plays. `memory=64`
+      # gives the page a memory budget of 64 MiB in place of what it reads of the device, so
+      # the smoke test also checks that the page reads its budget back.
+      - name: The smoke test
+        run: >
+          node apps/gamecraft/browser-smoke/smoke.mjs
+          --dist "page/${PAGE_GAME}-${RELEASE_TAG}-web" --title "${PAGE_TITLE}"
+          --chrome "${{ steps.chrome.outputs.chrome-path }}"
+          --out page-pictures --size 640x360 --query "quality=low&play=1&memory=64" --software-gpu
+          --frames 20 --walk 120000 --timeout 900
+      # What the browser keeps of a world's plants, over seven visits of the same page.
+      - name: The kept plants
+        run: >
+          node apps/gamecraft/browser-smoke/plants-smoke.mjs
+          --dist "page/${PAGE_GAME}-${RELEASE_TAG}-web"
+          --chrome "${{ steps.chrome.outputs.chrome-path }}"
+          --size 640x360 --query "quality=low&play=1&memory=64" --software-gpu --timeout 300
+      # Also after a failed run: the pictures show what was drawn.
+      - name: The pictures of the page
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: page-pictures
+          path: page-pictures/*.png
+          if-no-files-found: warn
+          retention-days: 5
 
   publish:
-    needs: [gate, build, build-windows, export-games]
+    needs: [gate, build, build-windows, export-games, page]
     # A pushed tag publishes. A dispatch publishes only with dry_run false.
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     permissions:

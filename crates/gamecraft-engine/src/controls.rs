@@ -573,6 +573,10 @@ pub struct Binding {
     /// What an axis binding adds: +1 or -1 for a key, a factor for a stick, a step or a
     /// sensitivity for a relative axis (1 for a button).
     pub scale: f64,
+    /// The player's word that the key stays another action's too ("keep both"): the pack's or
+    /// the engine's binding of it does not give way ([`ActionMap::listed`]). It says something
+    /// in the user's layer alone.
+    pub shared: bool,
 }
 
 impl Binding {
@@ -583,6 +587,15 @@ impl Binding {
             modifiers: Modifiers::NONE,
             trigger: Trigger::Press,
             scale: 1.0,
+            shared: false,
+        }
+    }
+
+    /// The same binding, its key shared with the other actions that have it.
+    pub const fn sharing(self) -> Binding {
+        Binding {
+            shared: true,
+            ..self
         }
     }
 
@@ -619,14 +632,15 @@ impl Binding {
     /// The binding as a file writes it: the short form when it is a plain press (`KeyW`,
     /// `ctrl+WheelUp`), else an object with what differs from a plain press.
     pub fn to_json(&self) -> Value {
-        if self.trigger == Trigger::Press && self.scale == 1.0 {
+        if self.trigger == Trigger::Press && self.scale == 1.0 && !self.shared {
             return Value::String(self.input.written(self.modifiers));
         }
         self.describe(Source::Default, false)
     }
 
-    /// The binding as an object: `input`, `modifiers` (their names), and `trigger` or `scale`
-    /// when the action makes something of them. With `source`, where it came from.
+    /// The binding as an object: `input`, `modifiers` (their names), `trigger` or `scale`
+    /// when the action makes something of them, and `shared` when it is. With `source`, where
+    /// it came from.
     pub fn describe(&self, source: Source, with_source: bool) -> Value {
         let mut object = Map::new();
         object.insert("input".into(), Value::String(self.input.name().into()));
@@ -643,6 +657,9 @@ impl Binding {
         if self.scale != 1.0 || with_source {
             object.insert("scale".into(), Value::from(self.scale));
         }
+        if self.shared {
+            object.insert("shared".into(), Value::Bool(true));
+        }
         if with_source {
             object.insert("source".into(), Value::String(source.name().into()));
         }
@@ -653,20 +670,20 @@ impl Binding {
     /// object) for the action `id` of `kind`. The error says what is wrong, not where: the
     /// caller puts the entry's path in front.
     pub fn parse(id: &str, action_kind: Kind, value: &Value) -> Result<Binding, String> {
-        let (input_name, modifiers, trigger, scale) = match value {
-            Value::String(text) => (text.as_str(), None, None, None),
+        let (input_name, modifiers, trigger, scale, shared) = match value {
+            Value::String(text) => (text.as_str(), None, None, None, None),
             Value::Object(object) => {
                 for key in object.keys() {
-                    if !matches!(key.as_str(), "input" | "modifiers" | "trigger" | "scale") {
-                        let names = ["input", "modifiers", "trigger", "scale"];
+                    let names = ["input", "modifiers", "trigger", "scale", "shared"];
+                    if !names.contains(&key.as_str()) {
                         return Err(match nearest(key, names.into_iter()) {
                             Some(near) => format!(
                                 "unknown key `{key}`; did you mean `{near}`? A binding has \
-                                 input, modifiers, trigger and scale"
+                                 input, modifiers, trigger, scale and shared"
                             ),
                             None => format!(
-                                "unknown key `{key}`; a binding has input, modifiers, trigger \
-                                 and scale"
+                                "unknown key `{key}`; a binding has input, modifiers, trigger, \
+                                 scale and shared"
                             ),
                         });
                     }
@@ -680,6 +697,7 @@ impl Binding {
                     object.get("modifiers"),
                     object.get("trigger"),
                     object.get("scale"),
+                    object.get("shared"),
                 )
             }
             other => {
@@ -745,6 +763,11 @@ impl Binding {
                 )
             })?;
             binding.scale = number;
+        }
+        if let Some(shared) = shared.filter(|s| !s.is_null()) {
+            binding.shared = shared
+                .as_bool()
+                .ok_or_else(|| format!("`shared` is true or false, got {}", value_kind(shared)))?;
         }
         check_fits(id, action_kind, &binding)?;
         Ok(binding)
@@ -2648,13 +2671,36 @@ pub struct Listed {
     pub action: Action,
     /// Where its bindings come from.
     pub source: Source,
-    /// Its bindings, each with its source (the same as the list's).
+    /// Its bindings, each with its source (the same as the list's), without those that gave
+    /// way.
     pub bindings: Vec<(Binding, Source)>,
+    /// The bindings of a pack, a mode or the engine that do nothing now, because the player
+    /// chose their key for another action.
+    pub gave_way: Vec<GaveWay>,
+}
+
+/// A binding that gave way to the player's own choice of its key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GaveWay {
+    /// The binding.
+    pub binding: Binding,
+    /// The actions the player chose the key for, by id.
+    pub to: Vec<String>,
+}
+
+impl GaveWay {
+    /// As `input.actions` and `input.bind` give it.
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "input": self.binding.input.written(self.binding.modifiers),
+            "to": self.to,
+        })
+    }
 }
 
 impl Listed {
-    /// The listing as JSON: `{id, label, group, kind, output, owner, source, bindings: [...]}`.
-    /// `owner` is `engine` or `pack`: who declares the action.
+    /// The listing as JSON: `{id, label, group, kind, output, owner, source, bindings: [...],
+    /// gave_way: [...]}`. `owner` is `engine` or `pack`: who declares the action.
     pub fn to_json(&self) -> Value {
         serde_json::json!({
             "id": self.action.id,
@@ -2665,6 +2711,7 @@ impl Listed {
             "owner": self.action.owner.name(),
             "source": self.source.name(),
             "bindings": self.bindings.iter().map(|(b, s)| b.describe(*s, true)).collect::<Vec<_>>(),
+            "gave_way": self.gave_way.iter().map(GaveWay::to_json).collect::<Vec<_>>(),
         })
     }
 }
@@ -2674,7 +2721,8 @@ impl Listed {
 type Bound = Vec<(String, Source, Trigger)>;
 
 /// Two actions bound to the same input with the same modifiers: both act when it is pressed.
-/// Reported ([`ActionMap::conflicts`]), never resolved by overwriting one.
+/// Reported ([`ActionMap::conflicts`]): what is left once a key does what the player chose
+/// ([`ActionMap::listed`]), nothing of it is resolved by picking one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conflict {
     /// The input.
@@ -2708,8 +2756,12 @@ pub struct Change {
     pub source: Source,
     /// Whether anything changed.
     pub changed: bool,
-    /// Its bindings now, each with its source.
+    /// Its bindings now, each with its source, without those that gave way.
     pub bindings: Vec<(Binding, Source)>,
+    /// Its bindings that give way to the player's choice of their key for another action.
+    pub gave_way: Vec<GaveWay>,
+    /// The other actions that lose a key to one of this action's own.
+    pub took_from: Vec<String>,
     /// The conflicts of its bindings now.
     pub conflicts: Vec<Conflict>,
 }
@@ -2722,6 +2774,8 @@ impl Change {
             "changed": self.changed,
             "source": self.source.name(),
             "bindings": self.bindings.iter().map(|(b, s)| b.describe(*s, true)).collect::<Vec<_>>(),
+            "gave_way": self.gave_way.iter().map(GaveWay::to_json).collect::<Vec<_>>(),
+            "took_from": self.took_from,
             "conflicts": self.conflicts.iter().map(Conflict::to_json).collect::<Vec<_>>(),
         })
     }
@@ -2732,6 +2786,9 @@ impl Change {
 /// built-in defaults ([`ACTIONS`]). The first change to an action in the user layer starts
 /// from a copy of the list below it, so binding one key moves nothing else; `input.reset`
 /// gives the action back to the layers below.
+///
+/// A key does what the player chose for it: a binding of a pack, a mode or the engine on a key
+/// the player gave to another action gives way ([`ActionMap::listed`]).
 ///
 /// The engine's actions are always there. The ones the files declare ([`Decl`]) are known
 /// while their layer is: the user's file's and the packs' ([`ActionMap::action`],
@@ -2956,7 +3013,7 @@ impl ActionMap {
     /// else the first mouse one, else the first pad one (`KeyF` is `F`, `Digit3` is `3`,
     /// `Space` stays `Space`); `None` for an action with no binding or no such action.
     pub fn key_label(&self, action: &str) -> Option<String> {
-        let (bindings, _) = self.bindings(action)?;
+        let bindings = self.live_bindings(action);
         [Device::Keyboard, Device::Mouse, Device::Pad]
             .iter()
             .find_map(|device| bindings.iter().find(|b| b.input.device() == *device))
@@ -2972,10 +3029,8 @@ impl ActionMap {
     /// window that keeps a key to its own use (GameCraft's F3) and stays out of the game's
     /// way where a controls file binds that key.
     pub fn binds(&self, input: Input) -> bool {
-        let bound = |id: &str| {
-            self.bindings(id)
-                .is_some_and(|(bindings, _)| bindings.iter().any(|b| b.input == input))
-        };
+        // A key that gave way is the action's it gave way to.
+        let bound = |id: &str| self.bindings_of(id).0.iter().any(|b| b.input == input);
         ACTIONS.iter().any(|a| bound(&a.id)) || self.declared().iter().any(|a| bound(&a.id))
     }
 
@@ -3004,7 +3059,8 @@ impl ActionMap {
         actions
     }
 
-    /// The bindings of `action` and where they come from; `None` for no such action.
+    /// The bindings of `action` as its layer has them and where they come from; `None` for no
+    /// such action. Those that gave way are among them ([`ActionMap::live_bindings`]).
     pub fn bindings(&self, action: &str) -> Option<(&[Binding], Source)> {
         self.action(action)?;
         Some(self.bindings_of(action))
@@ -3046,32 +3102,96 @@ impl ActionMap {
     /// window asks for the actions of an open menu ([`is_menu_action`]), whose keys the game's
     /// controls never see.
     pub fn is_press_of(&self, action: &str, input: Input, held: Modifiers) -> bool {
-        self.bindings_of(action)
-            .0
+        self.live_bindings(action)
             .iter()
             .any(|b| b.input == input && held.contains(b.modifiers))
     }
 
+    /// The bindings of `action` that act: its layer's without those that gave way; none for no
+    /// such action.
+    pub fn live_bindings(&self, action: &str) -> Vec<Binding> {
+        let Some(action) = self.action(action) else {
+            return Vec::new();
+        };
+        let listed = self.listed_action(action, &self.chosen());
+        listed.bindings.into_iter().map(|(b, _)| b).collect()
+    }
+
+    /// The keys the player chose, each with the actions it was chosen for: the bindings of the
+    /// user's layer the layers below do not give their action already (the first change to an
+    /// action copies the list below it, and nobody chose those keys).
+    fn chosen(&self) -> BTreeMap<(Input, Modifiers), Vec<(Action, Binding)>> {
+        let mut out: BTreeMap<_, Vec<(Action, Binding)>> = BTreeMap::new();
+        for (id, list) in self.user.iter() {
+            // An action of a pack that is not open.
+            let Some(action) = self.action(id) else {
+                continue;
+            };
+            let below = self.below(id);
+            for binding in list.iter().filter(|b| !below.contains(b)) {
+                out.entry((binding.input, binding.modifiers))
+                    .or_default()
+                    .push((action.clone(), *binding));
+            }
+        }
+        out
+    }
+
+    /// `action` as it is listed: a binding the player did not choose gives way to one they did
+    /// choose for another action, where one press would act on both ([`both_act`], as the
+    /// conflicts are found), in the same part of the game ([`one_context`]), unless the player
+    /// shares the key ([`Binding::shared`]).
+    fn listed_action(
+        &self,
+        action: Action,
+        chosen: &BTreeMap<(Input, Modifiers), Vec<(Action, Binding)>>,
+    ) -> Listed {
+        let (list, source) = self.bindings_of(&action.id);
+        let mut bindings = Vec::new();
+        let mut gave_way = Vec::new();
+        for binding in list {
+            let at = chosen.get(&(binding.input, binding.modifiers));
+            let at = at.map_or(&[][..], Vec::as_slice);
+            let mine = (action.id.to_string(), source, binding.trigger);
+            let own = at.iter().any(|(a, b)| a.id == action.id && b == binding);
+            let to: Vec<String> = at
+                .iter()
+                .filter(|(other, theirs)| {
+                    let theirs_now = (other.id.to_string(), Source::User, theirs.trigger);
+                    !own && !theirs.shared
+                        && one_context(action.group, other.group)
+                        && both_act(&mine, &theirs_now)
+                })
+                .map(|(other, _)| other.id.to_string())
+                .collect();
+            if to.is_empty() {
+                bindings.push((*binding, source));
+            } else {
+                gave_way.push(GaveWay {
+                    binding: *binding,
+                    to,
+                });
+            }
+        }
+        Listed {
+            action,
+            source,
+            bindings,
+            gave_way,
+        }
+    }
+
     /// Every action with its bindings and their source: the engine's in the listing's order,
-    /// then the declared ones ([`ActionMap::declared`]).
+    /// then the declared ones ([`ActionMap::declared`]). A binding whose key the player chose
+    /// for another action is apart, under what gave way.
     pub fn listed(&self) -> Vec<Listed> {
-        let engine = ACTIONS.iter().map(|action| {
-            let (bindings, source) = self.bindings_of(action.id.as_ref());
-            Listed {
-                action: action.clone(),
-                source,
-                bindings: bindings.iter().map(|b| (*b, source)).collect(),
-            }
-        });
-        let declared = self.declared().into_iter().map(|action| {
-            let (bindings, source) = self.bindings_of(action.id.as_ref());
-            Listed {
-                source,
-                bindings: bindings.iter().map(|b| (*b, source)).collect(),
-                action,
-            }
-        });
-        engine.chain(declared).collect()
+        let chosen = self.chosen();
+        ACTIONS
+            .iter()
+            .cloned()
+            .chain(self.declared())
+            .map(|action| self.listed_action(action, &chosen))
+            .collect()
     }
 
     /// The conflicts of the map: every input with modifiers that two different actions are
@@ -3169,7 +3289,8 @@ impl ActionMap {
 
     /// Binds `binding` to `action` in the user layer: added to its list, or with `replace`
     /// the list itself. The list starts as a copy of the one below the first time the action
-    /// is touched. A binding that is already there changes nothing. The error names the
+    /// is touched. A binding that is already there changes nothing but whether its key is
+    /// shared. The error names the
     /// action, the binding and what is wrong with it.
     pub fn bind(
         &mut self,
@@ -3184,7 +3305,9 @@ impl ActionMap {
         let mut list = self.user_list(&id);
         if replace {
             list = vec![binding];
-        } else if !list.contains(&binding) {
+        } else if let Some(there) = list.iter_mut().find(|b| b.sharing() == binding.sharing()) {
+            *there = binding;
+        } else {
             if list.len() >= MAX_BINDINGS {
                 return Err(format!(
                     "`{id}` already has {} bindings, the most; unbind one first (input.unbind \
@@ -3268,13 +3391,25 @@ impl ActionMap {
 
     /// The answer for `a` as it is bound now.
     fn change(&self, a: Action, changed: bool) -> Change {
-        let (bindings, source) = self.bindings_of(a.id.as_ref());
         let id = a.id.to_string();
+        let mut listed = self.listed();
+        let took_from = listed
+            .iter()
+            .filter(|l| l.gave_way.iter().any(|g| g.to.contains(&id)))
+            .map(|l| l.action.id.to_string())
+            .collect();
+        listed.retain(|l| l.action.id == a.id);
+        let (source, bindings, gave_way) = listed.pop().map_or_else(
+            || (Source::Default, Vec::new(), Vec::new()),
+            |l| (l.source, l.bindings, l.gave_way),
+        );
         Change {
             action: a,
             source,
             changed,
-            bindings: bindings.iter().map(|b| (*b, source)).collect(),
+            bindings,
+            gave_way,
+            took_from,
             conflicts: self.conflicts_of(&id),
         }
     }
@@ -3285,6 +3420,15 @@ impl ActionMap {
 /// the one's or the other's by its time alone ([`shares_a_press`]).
 fn both_act(a: &(String, Source, Trigger), b: &(String, Source, Trigger)) -> bool {
     a.0 != b.0 && is_menu_action(&a.0) == is_menu_action(&b.0) && !shares_a_press(a.2, b.2)
+}
+
+/// Whether actions of the two groups act in one part of the game, so that a key the player gives
+/// one of them is taken from the other. Driving and the game master's mode are parts of their own:
+/// a key chosen for walking about does not take the handbrake off it, nor one chosen for the
+/// pedals the hand that opens a door. Such a pair stays a conflict, and is named.
+fn one_context(a: Group, b: Group) -> bool {
+    let apart = |group| matches!(group, Group::Vehicles | Group::GameMaster);
+    a == b || !(apart(a) || apart(b))
 }
 
 /// Whether `a` and `b` share their key because a mode of the engine means them to: its own
@@ -4099,7 +4243,7 @@ mod tests {
         let map = user(
             r#"{"gamecraft_controls": 1, "bindings": {
                 "stance_adjust": ["ctrl+WheelUp", {"input": "WheelDown", "modifiers": ["ctrl"], "scale": -1}],
-                "reload": ["WheelUp"]}}"#,
+                "reload": [{"input": "WheelUp", "shared": true}]}}"#,
         );
         let mut r = Resolver::new(&map);
         // Ctrl held: the notch is the stance's; nothing reloads and the pace hears nothing
@@ -4111,7 +4255,7 @@ mod tests {
         assert_eq!(r.take_relative("pace_adjust"), 0.0);
         r.button(Input::ControlLeft, false, 20.0);
         // Without Ctrl the plain wheel goes to reload (bound over the defaults) and to the
-        // pace (its default); the stance hears nothing.
+        // pace (its default, which the player keeps beside it); the stance hears nothing.
         r.wheel(Input::WheelUp, 30.0);
         assert_eq!(r.take_relative("stance_adjust"), 0.0);
         assert!(close(r.take_relative("pace_adjust"), 1.0));
@@ -4469,12 +4613,12 @@ mod tests {
         // is how one button does two things: not a conflict.
         let map = ActionMap::defaults();
         assert!(map.conflicts().is_empty(), "{:?}", map.conflicts());
-        // A third action on a plain press of the same button acts with each: the conflict
-        // names all three, as two plain bindings of other actions would.
-        let mut map = ActionMap::defaults();
-        map.set_user(
-            Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"reload": ["MouseRight"]}}"#)
-                .unwrap(),
+        // A third action on a plain press of the same button, which the player shares with
+        // them, acts with each: the conflict names all three, as two plain bindings of other
+        // actions would.
+        let map = user(
+            r#"{"gamecraft_controls": 1, "bindings": {
+                "reload": [{"input": "MouseRight", "shared": true}]}}"#,
         );
         let conflicts = map.conflicts();
         assert_eq!(conflicts.len(), 1, "{conflicts:?}");
@@ -4746,13 +4890,14 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_is_reported_not_overwritten() {
+    fn a_shared_key_is_a_conflict_that_is_reported_and_both_act() {
         let mut map = ActionMap::defaults();
-        // E interacts by default: leaning right on E is the user's choice, and is reported.
+        // E interacts by default: leaning right on E as well is the user's choice, and is
+        // reported.
         let change = map
-            .bind("lean_right", Binding::press(Input::KeyE), false)
+            .bind("lean_right", Binding::press(Input::KeyE).sharing(), false)
             .unwrap();
-        assert!(change.changed);
+        assert!(change.changed && change.took_from.is_empty());
         assert_eq!(change.conflicts.len(), 1);
         let conflict = &change.conflicts[0];
         assert_eq!(conflict.input, Input::KeyE);
@@ -4778,6 +4923,132 @@ mod tests {
             map.bindings("interact"),
             Some((&[Binding::press(Input::KeyF)][..], Source::User))
         );
+    }
+
+    /// A map as a game and its player leave it: the pack cycles the stance with C, and the
+    /// player's own file is `user`.
+    fn cycled_with_c(user: &str) -> ActionMap {
+        let mut map = ActionMap::defaults();
+        let pack = r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["KeyC", "KeyJ"]}}"#;
+        map.set_pack(Layer::parse(pack).unwrap());
+        map.set_user(Layer::parse(user).unwrap());
+        map
+    }
+
+    /// What a press of C turns on, of the crouch and the cycle.
+    fn on_c(map: &ActionMap) -> Vec<&'static str> {
+        let mut r = Resolver::new(map);
+        r.button(Input::KeyC, true, 0.0);
+        r.button(Input::KeyC, false, 80.0);
+        let on = |id: &&str| r.level(id);
+        ["crouch", "stance_cycle"].into_iter().filter(on).collect()
+    }
+
+    /// The case of the play test: the pack's stance cycle and the player's crouch on C.
+    #[test]
+    fn a_key_does_what_the_player_chose_and_the_pack_s_binding_of_it_gives_way() {
+        let player = r#"{"gamecraft_controls": 1, "bindings": {"crouch": ["KeyC"]}}"#;
+        let mut map = cycled_with_c(player);
+        assert_eq!(on_c(&map), ["crouch"]);
+        assert!(map.conflicts().is_empty() && map.clashes().is_empty());
+        // The list says so, and the cycle keeps its other key.
+        let row = |map: &ActionMap, id: &str| {
+            let of_id = |l: &Listed| l.action.id == id;
+            map.listed().into_iter().find(of_id).unwrap().to_json()
+        };
+        let cycle = row(&map, "stance_cycle");
+        assert_eq!(
+            cycle["gave_way"],
+            serde_json::json!([{"input": "KeyC", "to": ["crouch"]}])
+        );
+        assert_eq!(cycle["bindings"][0]["input"], "KeyJ");
+        assert_eq!(map.live_bindings("stance_cycle").len(), 1);
+        // Nothing was written over: without the player's choice the key is the pack's again.
+        map.reset(Some("crouch")).unwrap();
+        assert_eq!(on_c(&map), ["stance_cycle"]);
+        // Bound by a command it is the same, and the answer says what lost the key.
+        let c = Binding::press(Input::KeyC);
+        let change = map.bind("crouch", c, true).unwrap();
+        assert_eq!(change.took_from, ["stance_cycle"]);
+        assert_eq!(on_c(&map), ["crouch"]);
+        // Kept with both: they fight, as was asked, and it is reported. The file says it.
+        let change = map.bind("crouch", c.sharing(), true).unwrap();
+        assert!(change.changed && change.took_from.is_empty());
+        assert_eq!(change.conflicts.len(), 1);
+        assert_eq!(on_c(&map), ["crouch", "stance_cycle"]);
+        let again = cycled_with_c(&map.user().to_text());
+        assert_eq!(again.user(), map.user());
+        assert_eq!(on_c(&again), ["crouch", "stance_cycle"]);
+    }
+
+    /// Only a choice takes a key: a list the player touched has the keys of the layer below
+    /// too, and two choices of the player are both theirs.
+    #[test]
+    fn a_key_copied_from_below_takes_nothing_and_two_choices_both_act() {
+        // The player gave the cycle a key more; its C is still the pack's.
+        let mut map = cycled_with_c(
+            r#"{"gamecraft_controls": 1, "bindings": {"crouch": ["KeyC"],
+                "stance_cycle": ["KeyC", "KeyJ", "KeyN"]}}"#,
+        );
+        assert_eq!(on_c(&map), ["crouch"]);
+        assert_eq!(map.live_bindings("stance_cycle").len(), 2);
+        // A pack that binds both to C means both, whatever the player adds to one of them.
+        let both = r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["KeyC"], "crouch": ["KeyC"]}}"#;
+        map.set_pack(Layer::parse(both).unwrap());
+        map.set_user(Layer::new());
+        map.bind("crouch", Binding::press(Input::KeyN), false)
+            .unwrap();
+        assert_eq!(on_c(&map), ["crouch", "stance_cycle"]);
+        assert_eq!(map.conflicts().len(), 1);
+        // Two of the player's own choices: neither is older than the other.
+        let user =
+            r#"{"gamecraft_controls": 1, "bindings": {"crouch": ["KeyC"], "prone": ["KeyC"]}}"#;
+        let map = cycled_with_c(user);
+        assert_eq!(map.conflicts().len(), 1);
+        assert!(map.listed().iter().any(|l| {
+            l.gave_way
+                .first()
+                .is_some_and(|g| g.to == ["crouch", "prone"])
+        }));
+    }
+
+    /// A key gives way by the rule the conflicts are found by, within one part of the game.
+    #[test]
+    fn a_tap_beside_a_hold_and_the_keys_of_another_mode_do_not_give_way() {
+        let mut map = ActionMap::defaults();
+        let hold = Binding::trigger(Input::KeyC, Trigger::Hold);
+        let pack = r#"{"gamecraft_controls": 1, "bindings": {"reload": [{"input": "KeyC", "trigger": "tap"}]}}"#;
+        map.set_pack(Layer::parse(pack).unwrap());
+        assert!(
+            map.bind("hold_breath", hold, true)
+                .unwrap()
+                .took_from
+                .is_empty()
+        );
+        // Space jumps and is the handbrake in a driver's seat: crouching on it takes the
+        // jump, and the car still stops.
+        install_driving(&mut map, true);
+        let space = Binding::press(Input::Space);
+        let change = map.bind("crouch", space, true).unwrap();
+        assert_eq!(change.took_from, ["jump"]);
+        assert!(
+            map.live_bindings("handbrake")
+                .iter()
+                .any(|b| b.input == Input::Space)
+        );
+        // And a pedal on E leaves the hand on the door.
+        let e = Binding::press(Input::KeyE);
+        assert!(
+            map.bind("handbrake", e, false)
+                .unwrap()
+                .took_from
+                .is_empty()
+        );
+        assert!(map.live_bindings("interact").contains(&e));
+        // `shared` is true or false.
+        let bad = serde_json::json!({"input": "KeyC", "shared": "yes"});
+        let error = Binding::parse("crouch", Kind::Button, &bad).unwrap_err();
+        assert!(error.contains("`shared` is true or false"), "{error}");
     }
 
     #[test]

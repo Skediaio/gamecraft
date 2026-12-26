@@ -446,6 +446,40 @@ impl gamecraft_automation::Frame for StatsFrame {
     }
 }
 
+/// A host without a window that draws pictures answers `view.stats` from them
+/// ([`Pictures::stats`]): the command is enabled there, takes its `reset`, refuses a bad
+/// parameter by its name, and a window's frames go before the pictures when a host has both.
+#[test]
+fn view_stats_without_a_window_tells_of_the_pictures_the_host_drew() {
+    let (mut h, _seen) = host_with_pictures(host());
+    let reply = ask(
+        &mut h,
+        json!({"id": 1, "method": "engine.commands", "params": {"id": "view.stats"}}),
+    );
+    let entry = &reply["result"]["commands"][0];
+    assert_eq!(entry["enabled"], true, "{entry}");
+    ok(&mut h, "view.render", json!({"width": 64, "height": 36}));
+    let r = ok(&mut h, "view.stats", json!({}));
+    assert_eq!(r["frames_are"], "pictures", "{r}");
+    assert_eq!(r["frames"], 1, "{r}");
+    assert_eq!(r["reset_asked"], false, "{r}");
+    let r = ok(&mut h, "view.stats", json!({"reset": true}));
+    assert_eq!(r["reset_asked"], true, "{r}");
+    let error = err(&mut h, "view.stats", json!({"reset": 3}));
+    assert!(
+        error.contains("view.stats") && error.contains("`reset`"),
+        "{error}"
+    );
+    let error = err(&mut h, "view.stats", json!({"pictures": 2}));
+    assert!(error.contains("unknown parameter `pictures`"), "{error}");
+    // With a window too, the frames are the window's.
+    let (h, _seen) = host_with_pictures(host());
+    let mut h = h.with_frame(Box::new(StatsFrame { asked: Vec::new() }));
+    let r = ok(&mut h, "view.stats", json!({}));
+    assert_eq!(r["asked"], 1, "{r}");
+    assert_eq!(r.get("frames_are"), None, "{r}");
+}
+
 #[test]
 fn view_stats_is_the_window_s_and_only_a_window_has_it() {
     let mut h = host();

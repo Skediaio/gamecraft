@@ -1684,6 +1684,92 @@ mod combat {
         assert!(effects::tracer_segments(&t).is_empty());
     }
 
+    /// What a fire is seen against: 20 m off, in a picture 720 pixels tall.
+    fn seen(ev: f64) -> effects::Seen {
+        effects::Seen {
+            eye: glam::DVec3::new(0.0, 1.0, 20.0),
+            px_per_m: 514.0,
+            height_px: 720,
+            ev,
+        }
+    }
+
+    fn round(to_z: f64) -> Tracer {
+        Tracer {
+            from: [0.0, 1.0, to_z + 14.0],
+            to: [0.0, 1.0, to_z],
+            age_s: 0.0,
+            look: TracerLook::of_round(Some([1.0, 0.0, 0.0]), 0.03, 500.0),
+        }
+    }
+
+    /// A round's streak is a short burning head with a tail that fades to nothing, not an even
+    /// line: its last three quarters are dimmer than the head and end at no opacity.
+    #[test]
+    fn a_round_burns_at_its_head_and_its_tail_fades_away() {
+        let t = round(0.0);
+        assert!(effects::tracer_segments(&t).is_empty(), "no plain line");
+        assert!(effects::fire_segments(&tracer(0.0), &seen(15.0)).is_empty());
+        let pieces = effects::fire_segments(&t, &seen(15.0));
+        let core = pieces.last().unwrap();
+        assert_eq!(core.start.from, t.to, "the head");
+        assert_eq!(core.start.to, [0.0, 1.0, 3.5], "a quarter of the streak");
+        assert!(core.start.rgba[3] >= 150 && core.end_rgba[3] < core.start.rgba[3] / 2);
+        let tail = pieces.iter().find(|p| p.start.to == t.from).unwrap();
+        assert_eq!((tail.start.rgba, tail.end_rgba[3]), (core.end_rgba, 0));
+        assert!(
+            pieces.iter().any(|p| p.start.from == p.start.to),
+            "the glow is round, whichever way the round is seen from"
+        );
+        let mut broken = t;
+        broken.to[1] = f64::NAN;
+        assert!(effects::fire_segments(&broken, &seen(15.0)).is_empty());
+    }
+
+    /// Its width is metres between two bounds of pixels: far off it stays a point that is
+    /// seen, close by it is no bar. Its brightness against the exposure is its glow: by day
+    /// hardly wider than the core, at night several times it, and wider for a brighter one.
+    #[test]
+    fn a_fire_stays_a_point_and_glows_at_night() {
+        let core = |t: &Tracer, ev: f64| {
+            f64::from(
+                effects::fire_segments(t, &seen(ev))
+                    .last()
+                    .unwrap()
+                    .start
+                    .width_px,
+            )
+        };
+        let glow =
+            |t: &Tracer, ev: f64| f64::from(effects::fire_segments(t, &seen(ev))[0].start.width_px);
+        let [thin, thick] = effects::FIRE_CORE_PX;
+        assert_eq!(core(&round(-2000.0), 15.0), thin);
+        assert_eq!(core(&round(19.5), 15.0), thick);
+        let mut wide = round(0.0);
+        wide.look = TracerLook::of_round(None, 0.15, 500.0);
+        let between = core(&wide, 15.0);
+        assert!((between - 0.15 * 514.0 / 20.0).abs() < 1e-3, "{between}");
+        let t = round(-60.0);
+        let (day, night) = (glow(&t, 15.0), glow(&t, 2.0));
+        println!("the glow by day {day:.1} px, at night {night:.1} px");
+        assert!(day < 4.0 && night > 3.0 * day, "{day}, {night}");
+        let mut dim = t;
+        dim.look = TracerLook::of_round(None, 0.03, 5.0);
+        assert!(glow(&dim, 2.0) < night);
+        assert!(glow(&t, -20.0) <= effects::FIRE_GLOW_MAX_PX);
+        // A picture twice as tall draws it twice as large.
+        let tall = effects::Seen {
+            height_px: 1440,
+            px_per_m: 1028.0,
+            ..seen(15.0)
+        };
+        let twice = effects::fire_segments(&t, &tall);
+        assert_eq!(
+            f64::from(twice.last().unwrap().start.width_px),
+            2.0 * core(&t, 15.0)
+        );
+    }
+
     /// A round's tracer glows in its colour, over a core the colour lightened to white
     /// halfway: red reads as a pink-white line over red, green as a mint one over green. The
     /// default look is the warm streak every projectile drew before.

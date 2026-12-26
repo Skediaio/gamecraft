@@ -20,7 +20,7 @@
 //! functions also say where the ray leaves it ([`Cut`]), and [`strike_in`] says what the
 //! surface it met is made of ([`Strike`]).
 
-use crate::index::{Reach, SpatialIndex};
+use crate::index::{Reach, SpatialIndex, Standing};
 use gamecraft_math::Orientation;
 use gamecraft_world::{
     Entity, EntityId, HeightField, ModelPart, Road, Shape, ShapeKind, TriMesh, World,
@@ -1013,6 +1013,9 @@ pub type PlantCylinder = (f64, f64);
 struct Rules<'a> {
     skip: &'a dyn Fn(EntityId) -> bool,
     plants: &'a dyn Fn(&Entity) -> Option<PlantCylinder>,
+    /// The index as it is asked in this moment, where many rays are cast in it; it changes
+    /// what is looked at and never what is met.
+    standing: Option<Standing<'a>>,
 }
 
 /// No plant is hit: what the simulation's own rays pass.
@@ -1251,6 +1254,7 @@ pub fn cast(
         &Rules {
             skip: &skip,
             plants: &no_plants,
+            standing: None,
         },
     );
     found.map(Strike::into_found)
@@ -1291,6 +1295,7 @@ pub fn cast_counted(
         &Rules {
             skip: &skip,
             plants: &no_plants,
+            standing: None,
         },
     );
     (found.map(Strike::into_found), tested)
@@ -1338,6 +1343,7 @@ pub fn strike_in_with_plants<'w>(
         &Rules {
             skip: &skip,
             plants,
+            standing: None,
         },
     )
     .0
@@ -1354,7 +1360,11 @@ fn cast_among_indexed<'w>(
     max_m: f64,
     rules: &Rules<'_>,
 ) -> (Option<Strike<'w>>, usize) {
-    match index.and_then(|i| i.ray_candidates(origin, dir, max_m)) {
+    let candidates = match &rules.standing {
+        Some(standing) => standing.ray_candidates(origin, dir, max_m),
+        None => index.and_then(|i| i.ray_candidates(origin, dir, max_m)),
+    };
+    match candidates {
         Some(ids) => cast_among(
             world,
             heights,
@@ -1389,6 +1399,7 @@ pub fn cast_counted_with_plants(
         &Rules {
             skip: &nobody,
             plants,
+            standing: None,
         },
     );
     (found.map(Strike::into_found), tested)
@@ -1437,8 +1448,8 @@ pub fn line_of_sight_in(
 /// What stands between two points that stays the same for every line of one moment, and what
 /// stopped a line before: what [`is_blocked`] is told.
 pub(crate) struct Between<'a> {
-    /// The two that look at each other: no line between them stops at either.
-    pub(crate) skip: [EntityId; 2],
+    /// What the line does not stop at: the two that look at each other, first of all.
+    pub(crate) skip: &'a dyn Fn(EntityId) -> bool,
     /// The members the index finds everywhere, each with its box now
     /// ([`SpatialIndex::standing_everywhere`]).
     pub(crate) everywhere: &'a [(EntityId, Reach)],
@@ -1459,9 +1470,8 @@ pub(crate) fn is_blocked(
     between: &Between<'_>,
 ) -> (bool, Option<EntityId>, usize) {
     let whole_question = || {
-        let (sight, looked) = line_of_sight_counted(world, heights, Some(index), from, to, |id| {
-            between.skip.contains(&id)
-        });
+        let (sight, looked) =
+            line_of_sight_counted(world, heights, Some(index), from, to, between.skip);
         let blocked = sight.is_none_or(|s| s.blocked_by.is_some());
         (blocked, None, looked)
     };
@@ -1477,7 +1487,7 @@ pub(crate) fn is_blocked(
     // The roads lie on the ground together: cast against at the end, as one.
     let mut roads: Vec<(&Entity, &Road)> = Vec::new();
     let mut stops = |id: EntityId| {
-        if between.skip.contains(&id) || world.is_stowed(id) {
+        if (between.skip)(id) || world.is_stowed(id) {
             return false;
         }
         let Some(e) = world.entity(id) else {
@@ -1555,6 +1565,31 @@ fn stands_in(
     stands
 }
 
+/// [`line_of_sight_in`] among many lines of one moment: the same answer, without a look at
+/// every character ([`Standing`]).
+pub(crate) fn line_of_sight_standing(
+    world: &World,
+    heights: Option<&HeightField>,
+    standing: Option<Standing<'_>>,
+    from: [f64; 3],
+    to: [f64; 3],
+    skip: impl Fn(EntityId) -> bool,
+) -> Option<Sight> {
+    line_of_sight_in_rule(
+        world,
+        heights,
+        standing.map(|s| s.index),
+        from,
+        to,
+        &Rules {
+            skip: &skip,
+            plants: &no_plants,
+            standing,
+        },
+    )
+    .0
+}
+
 /// [`line_of_sight_in`], and how many entities were looked at in all.
 pub fn line_of_sight_counted(
     world: &World,
@@ -1573,6 +1608,7 @@ pub fn line_of_sight_counted(
         &Rules {
             skip: &skip,
             plants: &no_plants,
+            standing: None,
         },
     )
 }
@@ -1596,6 +1632,7 @@ pub fn line_of_sight_counted_with_plants(
         &Rules {
             skip: &nobody,
             plants,
+            standing: None,
         },
     )
 }

@@ -938,10 +938,7 @@ impl Controls {
         now.jump
             && !self.before.jump
             && (now.stance() != "stand"
-                || (self
-                    .map
-                    .bindings("stance_cycle")
-                    .is_some_and(|(bindings, _)| !bindings.is_empty())
+                || (!self.map.live_bindings("stance_cycle").is_empty()
                     && self.requested_stance != gamecraft_sim::stance::Stance::Stand))
     }
 

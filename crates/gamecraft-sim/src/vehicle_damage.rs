@@ -70,9 +70,11 @@ pub const COS_MIN: f64 = 0.02;
 /// The width of a wheel's cylinder, as a share of its radius, where the wheel's tyre names none
 /// (the picture's wheel is three fifths of its radius wide).
 pub const WHEEL_WIDTH_SHARE: f64 = 0.6;
-/// A difference in distance below this is the same place, metres: a round that starts on a
-/// face is inside the zone.
+/// A difference in distance below this is the same place, metres.
 pub const SAME_M: f64 = 1e-9;
+/// How far back along its path a round that seems to be inside a zone is looked at from, to
+/// see whether it only stands on the face it came to, metres.
+const LOOK_BACK_M: f64 = 1e-4;
 /// The label of the stream that turns a round through armour (forked from the world seed).
 pub const LABEL_ARMOUR: u64 = 0xA4D0_0004_A4D0_0004;
 
@@ -650,17 +652,52 @@ fn cut_of(
     ray::cut_box_oriented(origin, dir, centre, half, orientation)
 }
 
+/// The zones a round is inside of over one substep, by vehicle and place ([`next`]).
+pub(crate) type Inside = Vec<(EntityId, usize)>;
+
+/// The face by which the round at `pos` along the unit `dir` is only now coming into the zone
+/// `zone` of `entity`, its outward normal; `None` where it is inside already. A round that
+/// left a zone stands on the face it left by, and one that went into a zone is a hair past that
+/// face ([`SURFACE_SKIN_M`]): on or over a face another zone shares, it has not met that zone
+/// yet. One less than `within_m` past the face counts as on it.
+fn comes_in(
+    world: &World,
+    entity: &Entity,
+    zone: &VehicleZone,
+    pos: [f64; 3],
+    dir: [f64; 3],
+    within_m: f64,
+) -> Option<[f64; 3]> {
+    let entry = cut_of(world, entity, zone, ray::along(pos, dir, -LOOK_BACK_M), dir)?.hit;
+    // From inside there is no face to come in by.
+    if entry.distance_m <= SAME_M {
+        return None;
+    }
+    let normal = entry.normal;
+    let cos = -(dir[0] * normal[0] + dir[1] * normal[1] + dir[2] * normal[2]);
+    let depth_m = (LOOK_BACK_M - entry.distance_m) * cos;
+    (depth_m < within_m).then_some(normal)
+}
+
 /// The nearest face of a zone of a vehicle with zones ([`Field::zoned`]) the ray from `pos`
 /// along the unit `dir` meets within `remaining` metres: the face it enters a zone through, or
 /// the face it leaves a hollow zone through when it is inside one. Where two are as far, the
 /// vehicle with the lower id and then the lower zone. `None` where no zone is met that near.
+///
+/// `inside` holds the zones the round is in, kept over a substep: the caller adds each one it
+/// enters. At the start of the substep (`starts`) it is not known yet, and a zone the round is
+/// a hair inside of is one it went into at the end of the last.
 pub(crate) fn next<'a>(
     field: &Field<'a>,
     pos: [f64; 3],
     dir: [f64; 3],
     remaining: f64,
+    inside: &mut Inside,
+    starts: bool,
 ) -> Option<Face<'a>> {
     let mut best: Option<Face<'a>> = None;
+    let known = std::mem::take(inside);
+    let within_m = SURFACE_SKIN_M * if starts { 0.5 } else { 2.0 };
     for &id in field.zoned {
         let Some(entity) = field.world.entity(id) else {
             continue;
@@ -672,13 +709,25 @@ pub(crate) fn next<'a>(
             let Some(cut) = cut_of(field.world, entity, zone, pos, dir) else {
                 continue;
             };
-            let inside = cut.hit.distance_m <= SAME_M;
-            let (at_m, normal, leaving) = if inside {
-                (cut.exit.distance_m, cut.exit.normal, true)
-            } else {
+            let (at_m, normal, leaving) = if cut.hit.distance_m > SAME_M {
                 (cut.hit.distance_m, cut.hit.normal, false)
+            } else if cut.exit.distance_m <= SAME_M {
+                // It is on its way out of it already.
+                continue;
+            } else {
+                let entry = if known.contains(&(id, index)) {
+                    None
+                } else {
+                    comes_in(field.world, entity, zone, pos, dir, within_m)
+                };
+                if let Some(normal) = entry {
+                    (0.0, normal, false)
+                } else {
+                    inside.push((id, index));
+                    (cut.exit.distance_m, cut.exit.normal, true)
+                }
             };
-            if !(at_m > SAME_M && at_m <= remaining) {
+            if at_m.is_nan() || at_m > remaining {
                 continue;
             }
             if best.is_none_or(|face| at_m < face.at_m) {

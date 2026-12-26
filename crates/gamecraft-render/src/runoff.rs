@@ -113,6 +113,7 @@ fn empty_mesh() -> MeshData {
 /// The ground the layer is laid on: the height field, and the roads over it, whose surface
 /// stands where a road is ([`raycast_roads`]: the ground under it lifted by the road's offset,
 /// sunk in its ruts).
+#[derive(Clone, Copy)]
 pub struct Ground<'a> {
     /// The height field of the terrain as the host has it.
     pub field: &'a HeightField,
@@ -154,17 +155,32 @@ struct Held {
     wetness: f64,
 }
 
-/// The cells of `view` over `ground` that have a finite depth and soak and whose centre lies
-/// on the terrain, in the order of their index (the order [`surface_level`] looks cells up
-/// in). A cell's level is the ground under its centre as the host has it, plus its depth.
-fn held<'a>(view: &'a RunoffView, ground: &'a Ground<'_>) -> impl Iterator<Item = Held> + 'a {
-    let half = 0.5 * view.cell_m;
-    view.cells.iter().filter_map(move |cell| {
-        if !(cell.depth_m.is_finite() && cell.wetness.is_finite() && cell.depth_m >= 0.0) {
+/// Whether a cell says a depth and a soak that are numbers, the depth not under zero: one
+/// that does not is no cell of the layer to the picture.
+fn said(cell: &gamecraft_sim::RunoffViewCell) -> bool {
+    cell.depth_m.is_finite() && cell.wetness.is_finite() && cell.depth_m >= 0.0
+}
+
+/// The side of a layer's cells, metres.
+#[derive(Clone, Copy)]
+struct CellSize {
+    cell_m: f64,
+}
+
+/// The cells of `cells` over `ground` that have a finite depth and soak and whose centre lies
+/// on the terrain, in the order they are given. A cell's level is the ground under its centre as the host has it, plus its depth.
+fn held<'a>(
+    cells: &'a [gamecraft_sim::RunoffViewCell],
+    cell_m: f64,
+    ground: &'a Ground<'_>,
+) -> impl Iterator<Item = Held> + 'a {
+    let half = 0.5 * cell_m;
+    cells.iter().filter_map(move |cell| {
+        if !said(cell) {
             return None;
         }
-        let x = cell.cell[0] as f64 * view.cell_m + half;
-        let z = cell.cell[1] as f64 * view.cell_m + half;
+        let x = cell.cell[0] as f64 * cell_m + half;
+        let z = cell.cell[1] as f64 * cell_m + half;
         let centre = ground.height_at(x, z).filter(|h| h.is_finite())?;
         let depth = cell.depth_m;
         Some(Held {
@@ -777,7 +793,23 @@ pub fn meshes_over(
     roads: &[(&Entity, &Road)],
 ) -> RunoffMeshes {
     let ground = Ground { field, roads };
-    let mut cells: Vec<Held> = held(view, &ground).collect();
+    let cells: Vec<Held> = held(&view.cells, view.cell_m, &ground).collect();
+    meshes_where(cells, view.cell_m, &ground, &|_| true)
+}
+
+/// The part of a layer's meshes that the cells `mine` accepts draw: the water and the damp
+/// ground of each such cell, and the piece of shore that crosses it. `cells` are the layer's
+/// cells that say so and every cell beside one of them (a side or a corner): what a cell
+/// draws is read from itself and those eight, so the parts of a layer cut along any line
+/// are, together, the layer's meshes triangle for triangle ([`meshes_over`] accepts all).
+fn meshes_where(
+    mut cells: Vec<Held>,
+    cell_m: f64,
+    ground: &Ground<'_>,
+    mine: &dyn Fn([i64; 2]) -> bool,
+) -> RunoffMeshes {
+    let view = CellSize { cell_m };
+    let ground = *ground;
     cells.sort_by_key(|h| h.cell);
     let cells = cells.as_slice();
     let n = shore_divisions(view.cell_m);
@@ -797,6 +829,21 @@ pub fn meshes_over(
     for cell in cells {
         let wants_water = cell.depth_m >= DRAW_AT_M;
         let grid_nodes = nodes(cell.cell);
+        if !mine(cell.cell) {
+            // Another part's cell: only the shore it gives the cells beside it is of this one.
+            if wants_water {
+                for (k, step) in SIDES.iter().enumerate() {
+                    let next = [
+                        cell.cell[0].saturating_add(step[0]),
+                        cell.cell[1].saturating_add(step[1]),
+                    ];
+                    if mine(next) && !drawn(next) {
+                        ring.push((next, 1u8 << ((k + 2) % 4)));
+                    }
+                }
+            }
+            continue;
+        }
         if wants_water {
             water_cells += 1;
             let surface: [f64; 4] = grid_nodes.map(|node| surface_level(cells, node, cell.level));
@@ -887,6 +934,9 @@ pub fn meshes_over(
             next += 1;
         }
         at = next;
+        if !mine(cell) {
+            continue;
+        }
         // The ground under its centre, as a held cell would have it.
         let half = 0.5 * view.cell_m;
         let x = cell[0] as f64 * view.cell_m + half;
@@ -955,6 +1005,199 @@ pub fn meshes(view: &RunoffView, field: &HeightField) -> RunoffMeshes {
     meshes_over(view, field, &[])
 }
 
+/// The side of a tile of the layer, cells: the layer is drawn in square tiles of this many
+/// cells to a side, each with its own meshes, so water that moves in one place is made again
+/// there and nowhere else. Sixteen cells (64 m of the default 4 m cell): a puddle and its
+/// soaked rim are one tile or two, and a flooded map of the layer's 32,768 cells is some
+/// hundreds of tiles, of which a view meets a few dozen.
+pub const TILE_CELLS: i64 = 16;
+
+/// How many cells of out-of-date tiles a live frame's sync reads and makes again, at most
+/// (the tile that takes it past this is the last of that sync; one tile is always made). A
+/// puddle that runs is a few hundred cells and is level at every sync, as it was. Under a
+/// long shower every held cell changes at every step of the simulation, by a micrometre: the
+/// whole layer of 32,768 cells is then level again within 64 syncs, about a second, in which
+/// a puddle rises a fiftieth of a millimetre. Chosen by the count and by pictures
+/// (`tests/rain_cost.rs`): a picture taken while the tiles are brought level and the picture
+/// of the layer made whole differ in no pixel under rain, and a renderer that only makes
+/// pictures makes every tile at once.
+pub const REDRAW_CELLS_PER_SYNC: usize = 512;
+
+/// The most tiles a renderer that draws live frames makes again at one sync, beside the bound
+/// in cells ([`REDRAW_CELLS_PER_SYNC`]): each tile is an upload of its meshes and an item
+/// put in the place of another, whatever it holds, and the films of a shower are tiles of a
+/// few cells each, a hundred of them within the bound in cells.
+pub const REDRAW_TILES_PER_SYNC: usize = 16;
+
+/// The most cells of a running world's layer a renderer looks at in one frame to find which
+/// tiles draw and which changed ([`crate::WorldRenderer::follow_runoff`]); the tile it is
+/// looking at is looked at whole. A full layer of 32,768 cells is walked within sixteen
+/// frames, about a quarter of a second, whatever the simulation does to it meanwhile.
+pub const LOOK_CELLS_PER_SYNC: usize = 2048;
+
+/// The most tiles looked at in one frame, beside the bound in cells
+/// ([`LOOK_CELLS_PER_SYNC`]): finding a tile and reading it is a fixed number of lookups in
+/// the layer however few cells it holds.
+pub const LOOK_TILES_PER_SYNC: usize = 64;
+
+/// The tile a cell lies in. The tiles are centred on the layer's origin (cells -8 to 7 are
+/// tile 0), so water around the middle of a small world is one tile.
+pub fn tile_of(cell: [i64; 2]) -> [i64; 2] {
+    let half = TILE_CELLS / 2;
+    [
+        cell[0].saturating_add(half).div_euclid(TILE_CELLS),
+        cell[1].saturating_add(half).div_euclid(TILE_CELLS),
+    ]
+}
+
+/// A tile's part of a layer: what its meshes are made from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileCells {
+    /// A fingerprint of the cells: two tiles with one fingerprint draw the same.
+    pub signature: u64,
+    /// The layer's cells in the tile and the ring of cells around it (a cell draws what it
+    /// and the eight beside it say), in the order of their index.
+    pub cells: Vec<gamecraft_sim::RunoffViewCell>,
+}
+
+/// The layer `view` cut into its tiles ([`TILE_CELLS`]): the tiles in which something is
+/// drawn, each with the cells its meshes read. A cell draws when it holds water from
+/// [`DRAW_AT_M`] deep or is soaked to the first of [`DAMP_BANDS`], and then its eight
+/// neighbours may draw their share of its shore and its rim; a tile with no such cell in it
+/// or beside it draws nothing and is not listed, so the films of a shower on a road, which
+/// are most of a layer for minutes, cost one look each.
+pub fn tiles(view: &RunoffView) -> std::collections::BTreeMap<[i64; 2], TileCells> {
+    let damp_from = DAMP_BANDS.first().copied().unwrap_or(1.0);
+    // The tiles a cell is read by: its own, and those whose ring it lies in.
+    let readers = |cell: [i64; 2]| {
+        let low = tile_of([cell[0].saturating_sub(1), cell[1].saturating_sub(1)]);
+        let high = tile_of([cell[0].saturating_add(1), cell[1].saturating_add(1)]);
+        (low[0]..=high[0]).flat_map(move |x| (low[1]..=high[1]).map(move |z| [x, z]))
+    };
+    let mut tiles: std::collections::BTreeMap<[i64; 2], TileCells> =
+        std::collections::BTreeMap::new();
+    for cell in view.cells.iter().filter(|c| said(c)) {
+        if cell.depth_m >= DRAW_AT_M || cell.wetness >= damp_from {
+            for tile in readers(cell.cell) {
+                tiles.entry(tile).or_insert_with(|| TileCells {
+                    signature: 0,
+                    cells: Vec::new(),
+                });
+            }
+        }
+    }
+    if tiles.is_empty() {
+        return tiles;
+    }
+    for cell in view.cells.iter().filter(|c| said(c)) {
+        for tile in readers(cell.cell) {
+            if let Some(tile) = tiles.get_mut(&tile) {
+                tile.cells.push(*cell);
+            }
+        }
+    }
+    for tile in tiles.values_mut() {
+        tile.cells.sort_by_key(|c| c.cell);
+        tile.signature = signature(view.cell_m, &tile.cells);
+    }
+    tiles
+}
+
+/// The fingerprint of the cells a tile's meshes are made from, in the order of their index,
+/// on a layer of `cell_m` cells.
+fn signature(cell_m: f64, cells: &[gamecraft_sim::RunoffViewCell]) -> u64 {
+    let mut signature = 0xcbf2_9ce4_8422_2325_u64 ^ cell_m.to_bits();
+    for cell in cells {
+        for bits in [
+            cell.cell[0] as u64,
+            cell.cell[1] as u64,
+            cell.depth_m.to_bits(),
+            cell.wetness.to_bits(),
+        ] {
+            signature = (signature ^ bits).wrapping_mul(0x1000_0000_01b3);
+        }
+    }
+    signature
+}
+
+/// How far the depth of a cell of a layer that is followed may move from what its tile was
+/// made with before the tile is made again, metres: under a millimetre a sheet of water
+/// does not look another. Under rain every held cell moves at every step of the simulation,
+/// by micrometres.
+pub const REDRAW_DEPTH_M: f64 = 0.001;
+
+/// The same for deep water, as a share of the depth the tile was made with: the greater of
+/// the two bounds holds, so a pond half a metre deep is made again when it moved a
+/// centimetre.
+pub const REDRAW_DEPTH_SHARE: f64 = 0.02;
+
+/// How far the soak of a cell may move from what its tile was made with before the tile is
+/// made again, of the 0 to 1 it runs through: the darkening of soaked ground fades over the
+/// whole of a band ([`DAMP_BANDS`]).
+pub const REDRAW_WETNESS: f64 = 0.02;
+
+/// Whether the cells `now` of a tile would show another picture than the cells `drawn` it
+/// was made from: other cells, a cell that began or ended to draw as water
+/// ([`DRAW_AT_M`]) or went into another band of soaked ground ([`DAMP_BANDS`]), a depth that
+/// moved by more than [`REDRAW_DEPTH_M`] or [`REDRAW_DEPTH_SHARE`] of what was drawn, or a
+/// soak that moved by more than [`REDRAW_WETNESS`]. Measured against what was drawn, not
+/// against the step before, so that small steps add up until they show.
+pub fn shows(
+    drawn: &[gamecraft_sim::RunoffViewCell],
+    now: &[gamecraft_sim::RunoffViewCell],
+) -> bool {
+    let band = |wetness: f64| DAMP_BANDS.iter().filter(|from| wetness >= **from).count();
+    drawn.len() != now.len()
+        || drawn.iter().zip(now).any(|(was, is)| {
+            let depth_bound = REDRAW_DEPTH_M.max(REDRAW_DEPTH_SHARE * was.depth_m);
+            was.cell != is.cell
+                || (was.depth_m >= DRAW_AT_M) != (is.depth_m >= DRAW_AT_M)
+                || band(was.wetness) != band(is.wetness)
+                || (was.depth_m - is.depth_m).abs() > depth_bound
+                || (was.wetness - is.wetness).abs() > REDRAW_WETNESS
+        })
+}
+
+/// The first and the last index along one axis of the cells of the tile `tile` along it:
+/// [`TILE_CELLS`] cells, of which [`tile_of`] gives `tile`.
+pub fn tile_span(tile: i64) -> (i64, i64) {
+    let first = tile
+        .saturating_mul(TILE_CELLS)
+        .saturating_sub(TILE_CELLS / 2);
+    (first, first.saturating_add(TILE_CELLS - 1))
+}
+
+/// One tile's part of a layer of `cell_m` cells, from the cells its meshes read: those of
+/// the tile and of the ring of cells around it, in the order of their index. What [`tiles`]
+/// lists for the tile, signature for signature, found without the rest of the layer; `None`
+/// where no cell among them draws, as a tile [`tiles`] does not list.
+pub fn tile_cut(cell_m: f64, cells: Vec<gamecraft_sim::RunoffViewCell>) -> Option<TileCells> {
+    let damp_from = DAMP_BANDS.first().copied().unwrap_or(1.0);
+    let cells: Vec<gamecraft_sim::RunoffViewCell> = cells.into_iter().filter(said).collect();
+    cells
+        .iter()
+        .any(|cell| cell.depth_m >= DRAW_AT_M || cell.wetness >= damp_from)
+        .then(|| TileCells {
+            signature: signature(cell_m, &cells),
+            cells,
+        })
+}
+
+/// The meshes of the tile `tile` of a layer of `cell_m` cells, from its cells ([`tiles`]):
+/// what the cells of the tile draw. The tiles' meshes together are the layer's
+/// ([`meshes_over`]), triangle for triangle.
+pub fn tile_meshes(
+    tile: [i64; 2],
+    cells: &TileCells,
+    cell_m: f64,
+    field: &HeightField,
+    roads: &[(&Entity, &Road)],
+) -> RunoffMeshes {
+    let ground = Ground { field, roads };
+    let held: Vec<Held> = held(&cells.cells, cell_m, &ground).collect();
+    meshes_where(held, cell_m, &ground, &|cell| tile_of(cell) == tile)
+}
+
 /// The water the document keeps (`runoff.cells`), as [`meshes`] reads it: `None` where the
 /// document keeps none. The view's `level_m` is the depth (the renderer lays the water on the
 /// height field itself) and its `revision` is a fingerprint of the cells, so a renderer makes
@@ -984,6 +1227,7 @@ pub fn document_view(world: &World) -> Option<Arc<gamecraft_sim::RunoffView>> {
     }
     Some(Arc::new(RunoffView {
         cell_m: kept.cell_size(),
+        origin: Default::default(),
         revision,
         cells,
     }))
@@ -1047,9 +1291,53 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn small_steps_of_a_depth_add_up_until_they_show() {
+        let cell = |depth_m: f64, wetness: f64| RunoffViewCell {
+            cell: [3, 4],
+            level_m: depth_m,
+            depth_m,
+            wetness,
+        };
+        // A sheet 2 cm deep rising by 0.15 mm a step: no step shows against the one
+        // before, and the seventh shows against what was drawn.
+        let drawn = [cell(0.02, 0.3)];
+        let mut before = drawn;
+        let mut shown_at = None;
+        for step in 1..=20 {
+            let now = [cell(0.02 + 0.00015 * f64::from(step), 0.3)];
+            assert!(!shows(&before, &now), "one step does not show");
+            if shown_at.is_none() && shows(&drawn, &now) {
+                shown_at = Some(step);
+            }
+            before = now;
+        }
+        assert_eq!(shown_at, Some(7));
+        // Deep water moves by a share of its depth before it shows.
+        assert!(!shows(&[cell(0.5, 1.0)], &[cell(0.509, 1.0)]));
+        assert!(shows(&[cell(0.5, 1.0)], &[cell(0.511, 1.0)]));
+        // A cell that begins to draw, another band of soak, a soak that moved, another cell
+        // and another count of cells show, however little moved.
+        assert!(shows(
+            &[cell(DRAW_AT_M - 1e-6, 0.0)],
+            &[cell(DRAW_AT_M, 0.0)]
+        ));
+        assert!(shows(&[cell(0.0, 0.099)], &[cell(0.0, 0.1)]));
+        assert!(!shows(&[cell(0.0, 0.3)], &[cell(0.0, 0.319)]));
+        assert!(shows(&[cell(0.0, 0.3)], &[cell(0.0, 0.321)]));
+        let other = RunoffViewCell {
+            cell: [3, 5],
+            ..cell(0.02, 0.3)
+        };
+        assert!(shows(&drawn, &[other]));
+        assert!(shows(&drawn, &[cell(0.02, 0.3), other]));
+        assert!(!shows(&drawn, &drawn));
+    }
+
     fn view(cells: Vec<RunoffViewCell>) -> RunoffView {
         RunoffView {
             cell_m: 4.0,
+            origin: Default::default(),
             revision: 0,
             cells: cells.into_boxed_slice(),
         }
@@ -1403,6 +1691,7 @@ mod tests {
         cells.sort_by_key(|c| c.cell);
         RunoffView {
             cell_m: 4.0,
+            origin: Default::default(),
             revision: 0,
             cells: cells.into_boxed_slice(),
         }
@@ -1586,5 +1875,140 @@ mod tests {
                 .map(|m| m.indices.len() / 3)
                 .sum::<usize>()
         );
+    }
+    /// The triangles of a mesh, each as the bits of its corners, sorted: two meshes with the
+    /// same list draw the same.
+    fn triangles_of(meshes: &[&MeshData]) -> Vec<[[u32; 3]; 3]> {
+        let mut all = Vec::new();
+        for mesh in meshes {
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                all.push(tri.map(|i| mesh.positions[i as usize].map(f32::to_bits)));
+            }
+        }
+        all.sort_unstable();
+        all
+    }
+
+    /// A layer over rolling ground that crosses the tiles' borders on every side: ponds,
+    /// films, soaked and dry cells, scattered by a fixed sequence.
+    fn scattered() -> (HeightField, RunoffView) {
+        let field = meadow(|x, z| 0.002 * x * x - 0.0015 * z * z + 0.01 * x + 0.004 * x * z);
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut cells = Vec::new();
+        for ix in -15..15 {
+            for iz in -14..15 {
+                let kind = next();
+                let (depth_m, wetness) = if kind < 0.35 {
+                    continue;
+                } else if kind < 0.6 {
+                    (0.02 + 0.3 * next(), next())
+                } else if kind < 0.8 {
+                    (0.003 * next(), next())
+                } else {
+                    (0.0, next())
+                };
+                cells.push(cell(ix, iz, depth_m, wetness));
+            }
+        }
+        cells.sort_by_key(|c| c.cell);
+        let layer = RunoffView {
+            cell_m: 2.0,
+            origin: Default::default(),
+            revision: 0,
+            cells: cells.into_boxed_slice(),
+        };
+        (field, layer)
+    }
+
+    #[test]
+    fn the_tiles_of_a_layer_are_its_meshes_triangle_for_triangle() {
+        let (field, view) = scattered();
+        let whole = meshes(&view, &field);
+        assert!(whole.triangles() > 1000, "{} triangles", whole.triangles());
+        let cut = tiles(&view);
+        assert!(cut.len() >= 4, "{} tiles", cut.len());
+        let parts: Vec<RunoffMeshes> = cut
+            .iter()
+            .map(|(tile, cells)| tile_meshes(*tile, cells, view.cell_m, &field, &[]))
+            .collect();
+        assert_eq!(
+            triangles_of(&parts.iter().map(|p| &p.water).collect::<Vec<_>>()),
+            triangles_of(&[&whole.water]),
+            "the water"
+        );
+        for band in 0..DAMP_BANDS.len() {
+            assert_eq!(
+                triangles_of(&parts.iter().map(|p| &p.damp[band]).collect::<Vec<_>>()),
+                triangles_of(&[&whole.damp[band]]),
+                "band {band} of the soaked ground"
+            );
+        }
+        assert_eq!(
+            parts.iter().map(|p| p.water_cells).sum::<usize>(),
+            whole.water_cells
+        );
+        assert_eq!(
+            parts.iter().map(|p| p.damp_cells).sum::<usize>(),
+            whole.damp_cells
+        );
+        assert_eq!(
+            parts.iter().map(|p| p.shore_cells).sum::<usize>(),
+            whole.shore_cells
+        );
+    }
+
+    #[test]
+    fn a_tile_is_listed_for_what_is_drawn_in_it_and_signed_by_what_it_reads() {
+        // Films and dry ground alone draw nothing: no tile, however many cells.
+        let films: Vec<RunoffViewCell> = (-40..40)
+            .flat_map(|ix| (-40..40).map(move |iz| cell(ix, iz, 0.004, 0.05)))
+            .collect();
+        assert!(tiles(&view(films.clone())).is_empty());
+        // One puddle among them: its tile alone, with its cells and the ring round it.
+        let mut with = films;
+        with.push(cell(100, 100, 0.05, 0.0));
+        with.push(cell(-40, 3, 0.05, 0.0));
+        with.sort_by_key(|c| c.cell);
+        let cut = tiles(&view(with.clone()));
+        // The far puddle's tile; and the near one's, which lies on a tile's west edge and so
+        // has the tile beside it read it too.
+        let near = tile_of([-40, 3]);
+        assert_eq!(
+            cut.keys().copied().collect::<Vec<_>>(),
+            vec![[near[0] - 1, near[1]], near, tile_of([100, 100])]
+        );
+        assert_eq!(cut[&tile_of([100, 100])].cells.len(), 1);
+        let side = TILE_CELLS as usize;
+        assert!(cut[&near].cells.len() <= (side + 2) * (side + 2));
+        // A film that deepens far from the puddles changes no listed tile's fingerprint; one
+        // in a listed tile changes that tile's alone.
+        let mut far = with.clone();
+        for c in far.iter_mut().filter(|c| c.cell == [30, 30]) {
+            c.depth_m = 0.0045;
+        }
+        assert_eq!(tiles(&view(far)), cut);
+        let mut inside = with.clone();
+        for c in inside.iter_mut().filter(|c| c.cell == [-38, 5]) {
+            c.depth_m = 0.0045;
+        }
+        let moved = tiles(&view(inside));
+        assert_ne!(moved[&near].signature, cut[&near].signature);
+        assert_eq!(
+            moved[&tile_of([100, 100])].signature,
+            cut[&tile_of([100, 100])].signature
+        );
+        // A cell that says no number is no cell.
+        let mut bad = with;
+        bad.push(cell(100, 101, f64::NAN, 0.9));
+        bad.push(cell(i64::MAX, i64::MIN, 0.5, 0.9));
+        let cut = tiles(&view(bad));
+        assert_eq!(cut[&tile_of([100, 100])].cells.len(), 1);
+        assert!(cut.contains_key(&tile_of([i64::MAX, i64::MIN])));
     }
 }

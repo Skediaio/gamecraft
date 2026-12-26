@@ -332,7 +332,9 @@ added, swapped or taken off makes the level again (`attachment.add`, `.set`, `.r
 with a draw distance of its own that ends before the take-over is not put back far away: the
 merged mesh shows what the picture showed just before, and it is not drawn on towards that
 take-over either, it ends where its own distances say (a root's item whose distances are the
-rule's is drawn on until there). What a character carries is in no far level: a character moves,
+rule's is drawn on until there). Since 2026-12-26 the same holds for the root itself: a model
+whose draw distance is given in metres and ends before the take-over is in no merged mesh, and no
+mount on it is either. What a character carries is in no far level: a character moves,
 and its items follow it (`gamecraft-render`'s `attachment_far` test, with the still
 `attachment-far.png`).
 

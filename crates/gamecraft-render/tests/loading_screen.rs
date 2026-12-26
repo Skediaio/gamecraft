@@ -24,6 +24,7 @@
 
 use gamecraft_project::loading::{Stage, Tracker, builtin};
 use gamecraft_project::locale::Catalog as Langs;
+use gamecraft_project::streaming::StreamingSettings;
 use gamecraft_render::loading::{LoadingFrame, back_button};
 use gamecraft_render::theme::Theme;
 use gamecraft_render::{
@@ -41,6 +42,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Plants of three species, every one its own recipe.
 const PLANTS: usize = 18;
+/// Their species, the textures of each of which are made with them.
+const SPECIES: usize = 3;
 
 fn gpu() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
     static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
@@ -173,16 +176,24 @@ fn a_preparation_keeps_its_plants_and_the_next_reads_them() {
         let mut r = WorldRenderer::new(device.clone(), queue.clone());
         r.set_far_level_cache(Some(Box::new(Shelf(files.clone()))));
         let begun = r.begin_preparation(&world);
-        assert_eq!(begun.plants_total, PLANTS as u64);
+        assert_eq!(begun.plants_total, (PLANTS + SPECIES) as u64);
         prepared(&mut r, begun);
         let stats = r.plant_cache_stats();
         assert_eq!((stats.loaded, stats.generated), (loaded, generated));
         assert_eq!((stats.written, stats.damaged), (generated, 0));
+        // The textures of the species with them: drawn once, then read.
+        let drawn = if generated == 0 { 0 } else { SPECIES };
+        let textures = r.plant_texture_stats();
+        assert_eq!((textures.loaded, textures.drawn), (SPECIES - drawn, drawn));
         assert_eq!(r.preparation_threads() == 0, generated == 0 || one_core());
         // Everything is held now: nothing to prepare.
         assert_eq!(r.begin_preparation(&world).stage, PrepareStage::Ready);
     }
-    assert_eq!(files.borrow().len(), levels);
+    // The far level of the grove's one cell is made ahead too, and kept in a file of its own.
+    let files = files.borrow();
+    let plants = files.keys().filter(|name| name.ends_with(".plant"));
+    assert_eq!(plants.count(), levels + SPECIES);
+    assert_eq!(files.len(), levels + SPECIES + 1);
 }
 
 /// Whether the machine generates without threads.
@@ -207,7 +218,10 @@ fn a_build_prepared_in_slices_draws_what_a_whole_build_draws() {
     let mut sliced = WorldRenderer::new(device, queue);
     let begun = sliced.begin_preparation(&world);
     assert_eq!(begun.stage, PrepareStage::Plants);
-    assert_eq!((begun.plan_total, begun.plants_total), (0, PLANTS as u64));
+    assert_eq!(
+        (begun.plan_total, begun.plants_total),
+        (0, (PLANTS + SPECIES) as u64)
+    );
     let counts = prepared(&mut sliced, begun);
     assert!(
         counts.iter().filter(|done| **done < PLANTS as u64).count() > 2,
@@ -220,6 +234,9 @@ fn a_build_prepared_in_slices_draws_what_a_whole_build_draws() {
         "{threads} thread made the plants"
     );
 
+    // The far levels are on the GPU, and none of them is in the scene yet.
+    assert!(sliced.far_levels_ahead() > 0);
+
     // The build after it generates nothing: it is short.
     let generated = (sliced.plants_generated(), sliced.far_plants_generated());
     assert_eq!(sliced.sync(&world, None), problems);
@@ -228,6 +245,9 @@ fn a_build_prepared_in_slices_draws_what_a_whole_build_draws() {
         generated,
         "the build after the preparation generated plants"
     );
+
+    // Every level made ahead is the build's.
+    assert_eq!(sliced.far_levels_ahead(), 0);
 
     // The same counts and the same picture.
     assert_eq!(sliced.plants_generated(), whole.plants_generated());
@@ -245,6 +265,131 @@ fn a_build_prepared_in_slices_draws_what_a_whole_build_draws() {
     // A preparation of a world whose plants are all held is ready at once.
     let again = sliced.begin_preparation(&world);
     assert_eq!(again.stage, PrepareStage::Ready);
+}
+
+/// A world without a plant: its models and images are uploaded one a step, with a count, and the
+/// build uploads none of them and draws what a build at once draws.
+#[test]
+fn the_models_and_images_of_a_world_without_plants_are_uploaded_before_its_build() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let assets = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/assets-demo/assets/"
+    );
+    let mut world = grove();
+    let plants: Vec<_> = world.entities().map(|e| e.id).collect();
+    for id in plants {
+        world.remove_entity(id);
+    }
+    for (i, asset) in ["models/crate.glb", "models/fence.glb"].iter().enumerate() {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Model {i}"),
+                position: [12.0 + 5.0 * i as f64, 0.0, 20.0],
+                components: vec![Component::Model(gamecraft_world::Model::of(*asset))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let renderer = || {
+        let mut r = WorldRenderer::new(device.clone(), queue.clone());
+        for asset in ["models/crate.glb", "models/fence.glb"] {
+            r.provide_asset(asset, std::fs::read(format!("{assets}{asset}")).unwrap());
+        }
+        r
+    };
+    let mut whole = renderer();
+    let problems = whole.sync(&world, None);
+    let mut sliced = renderer();
+    let mut p = sliced.begin_preparation(&world);
+    assert_eq!((p.stage, p.total), (PrepareStage::Uploads, 0));
+    let mut done = Vec::new();
+    while p.stage != PrepareStage::Ready {
+        p = sliced.prepare_some(&mut || false);
+        done.push((p.done, p.total));
+    }
+    // Two models, read and then uploaded, one thing a call.
+    assert!(
+        done.starts_with(&[(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]),
+        "{done:?}"
+    );
+    let made = (sliced.model_uploads(), sliced.model_reads());
+    assert_eq!(made.0, 2);
+    assert_eq!(sliced.sync(&world, None), problems);
+    assert_eq!((sliced.model_uploads(), sliced.model_reads()), made);
+    assert!(picture(&mut sliced).rgba == picture(&mut whole).rgba);
+    // Nothing is left to upload, and in play nothing would have been waited for.
+    assert_eq!(sliced.begin_preparation(&world).stage, PrepareStage::Ready);
+    let mut played = renderer();
+    let begun = played.begin_preparation_in_play(&world);
+    assert_eq!(begun.stage, PrepareStage::Ready);
+}
+
+/// While cells are streamed the preparation is for the cells round the view: their plants are
+/// made, those that stand far away are not, and the build generates none.
+#[test]
+fn a_streamed_preparation_makes_the_plants_of_the_cells_round_the_view() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut world = grove();
+    for i in 0..4 {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Far plant {i}"),
+                position: [900.0 + 6.0 * f64::from(i), 0.0, 900.0],
+                components: vec![Component::Plant(Plant {
+                    species: "quercus-robur".into(),
+                    seed: 500 + i as u64,
+                    growth: 0.5,
+                    leaf_density_per_m: None,
+                    felled: None,
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let streamed = || {
+        let mut r = WorldRenderer::new(device.clone(), queue.clone());
+        r.set_streaming(StreamingSettings {
+            radius_m: 200.0,
+            band_m: 20.0,
+            cell_m: 100.0,
+            ..StreamingSettings::default()
+        })
+        .unwrap();
+        r.set_view_point([15.0, 8.0, 40.0]);
+        r
+    };
+    let mut whole = streamed();
+    let problems = whole.sync(&world, None);
+    let mut sliced = streamed();
+    let begun = sliced.begin_preparation(&world);
+    assert_eq!(
+        (begun.plan_total, begun.plants_total),
+        (0, (PLANTS + SPECIES) as u64)
+    );
+    prepared(&mut sliced, begun);
+    assert!(sliced.far_levels_ahead() > 0);
+    let generated = (sliced.plants_generated(), sliced.far_plants_generated());
+    assert_eq!(sliced.sync(&world, None), problems);
+    assert_eq!(sliced.far_levels_ahead(), 0);
+    // A build in parts says where its time went, as a whole build does.
+    let took = sliced.last_build_timings();
+    for part in [took.plants_ms, took.far_ms, took.ground_ms, took.plan_ms] {
+        assert!(part > 0.0, "{took:?}");
+    }
+    assert_eq!(
+        (sliced.plants_generated(), sliced.far_plants_generated()),
+        generated,
+        "the build after the preparation generated plants"
+    );
+    assert!(
+        picture(&mut sliced).rgba == picture(&mut whole).rgba,
+        "the sliced build draws another picture"
+    );
 }
 
 /// The pixel at `x`, `y`.

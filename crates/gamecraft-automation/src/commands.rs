@@ -99,6 +99,36 @@ pub(crate) fn host_spec(
     s
 }
 
+/// What makes the answer of the host's command `id` smaller, as a sentence for a reply over the
+/// limit: the parameters it lists in parts with. `None` for a command that has no pages.
+fn smaller(id: &str) -> Option<String> {
+    let spec = host_specs().into_iter().find(|spec| spec.name == id)?;
+    let has = |name: &str| spec.params.iter().any(|p| p.name == name);
+    if !has("limit") {
+        return None;
+    }
+    const NARROWS: [&str; 7] = ["limit", "after", "short", "pack", "kind", "path", "unused"];
+    let names: Vec<String> = NARROWS
+        .into_iter()
+        .filter(|name| has(name))
+        .map(|name| format!("`{name}`"))
+        .collect();
+    Some(format!(
+        "ask {id} for less at a time with {}",
+        names.join(", ")
+    ))
+}
+
+/// How to get a reply that went over the limit: with the parameters of `command`, when it lists
+/// in parts.
+pub(crate) fn ask_for_less(command: Option<&str>) -> String {
+    command.and_then(smaller).unwrap_or_else(|| {
+        "ask for less at a time (a filter, a smaller limit, fewer batch steps, a smaller picture, \
+         a path)"
+            .to_string()
+    })
+}
+
 /// The host's own commands, in the shape of the engine's specs.
 pub(crate) fn host_specs() -> Vec<CommandSpec> {
     let specs = vec![
@@ -236,8 +266,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      {screen?, stage?, done?, total?, fraction?, error?, title?, elapsed_s?}. \
                      `screen` is a loading screen's id (the project's `default` unless given: a \
                      pack's loading/default.json, else the engine's); `stage` one of connect, \
-                     snapshot, start, files, models, ground, plan, plants, scene, done (plants \
-                     unless given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
+                     snapshot, start, files, models, ground, plan, plants, scene, pipelines, done \
+                     (plants unless given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
                      opening a world shows at that stage); `error` a sentence, drawn with the \
                      Back button; `title` the game's name (the world's unless given); \
                      `elapsed_s` picks the tip. Nothing of the world is drawn, and the \
@@ -717,8 +747,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         host_spec(
             "view.stats",
             "Frame Stats",
-            "What the window's last frames cost and did, measured and not guessed (AGENTS.md \
-             rule 18): the last 240 frames before this line ran, each a stage at a time. \
+            "What the host's last frames cost and did, measured and not guessed (AGENTS.md \
+             rule 18). In a window: the last 240 frames before this line ran, each a stage at \
+             a time. \
              `frame_ms` is the whole of a frame (last, average, worst) and `fps` the frames a \
              second over those kept (0 before two); `stages_ms` the average and worst of each \
              stage: `tick` (the simulation's steps of the frame), `world` (the game's frame \
@@ -731,25 +762,52 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              {ticks, rebuilds (scene builds), ground_rebuilds, chunks (terrain chunks \
              uploaded), triangles_uploaded, instance_lists (an item's instances given whole: \
              bounds made again and shadow caches dropped), instances, triangles (every pass), \
-             shadow_draws, calls}. `size` is the frame's `[width, height]`, `scene` the \
-             renderer's counters since it was made, `passes` the last frame's draw calls by \
+             shadow_draws, calls, map_quads_built (quads of the map screen worked out: none \
+             while it stands still), map_quads (those in the frame), sheet_bytes (of the map's \
+             sheet uploaded)}. `sheet_images` is how many images of the map's sheet are drawn \
+             (`there`) and are still being read or uploaded (`coming`: the map shows paper of \
+             one colour in their place). `size` is the frame's `[width, height]`, `scene` the \
+             renderer's counters since it was made, `pipelines` the graphics driver's work \
+             ({compiled, listed} of those the world can come to need, and `late` how many a frame \
+             of the game needed before they were compiled, since the window opened, with the \
+             first 16 `late_names`), `passes` the last frame's draw calls by \
              pass group with their draws, and `gpu_ms` the GPU's own time by pass when the \
              device can time it (empty otherwise). With `reset` true the window forgets its \
-             frames after answering, so the next view.stats tells of the frames since. Only a \
-             window has frames (`gamecraft --stdin` or `--control`, and the MCP bridge to it); \
-             the window's F3 says the same in its title bar. The document does not change.",
+             frames after answering, so the next view.stats tells of the frames since. The \
+             window's F3 says the same in its title bar. A host without a window that draws \
+             pictures (`gamecraft-cli serve` and `mcp`) has no frames of its own: there each \
+             picture of the world it drew (view.render) is a frame, the last 240 of them, \
+             under the same names with the same meaning, so a headless host measures what a \
+             scene costs: draw a picture twice and ask (the first builds the scene, the \
+             second is a frame of a scene that stands). `frames_are` is then \"pictures\"; \
+             `frame_ms` is the processor's time of a picture from its first stage to its \
+             last, `stages_ms` has `sync`, `build`, `plants` and `pose` as in a window and \
+             `draw`, which only a picture has: its commands recorded, the GPU's work on them \
+             and the read of its pixels, which a picture waits for; `work`, `work_max`, \
+             `size` (the last picture's), `scene`, `sheet_images` and `passes` are the \
+             window's. What a \
+             picture does not have is left out, never 0, and `left_out` names it: `fps` (no \
+             display paces pictures), the stages `tick`, `world`, `frame`, `encode`, `wait` \
+             and `present`, the `ticks` of the work, and `gpu_ms`. Before the first picture, \
+             and after a reset until the next one, it is an error that says so. A host \
+             with neither a window nor a renderer has the command disabled. The document \
+             does not change.",
             vec![
                 param(
                     "reset",
                     T::Boolean,
                     "Forget the frames kept after answering: the next view.stats averages the \
-                 frames since.",
+                 frames (or the pictures) since.",
                 )
                 .default(json!(false)),
             ],
             "{frames, since_reset, fps, frame_ms: {last, avg, max}, stages_ms: {tick, world, sync, \
-             build, frame, pose, encode, wait, present}, work, work_max, size, scene, passes: \
-             [{pass, calls, draws}], gpu_ms: [{pass, ms}]}",
+             build, frame, pose, encode, wait, present}, work, work_max, size, scene, \
+             sheet_images: {there, coming}, pipelines, passes: \
+             [{pass, calls, draws}], gpu_ms: [{pass, ms}]}; without a window {frames, \
+             since_reset, frame_ms, stages_ms: {sync, build, plants, pose, draw}, work, \
+             work_max, size, scene, sheet_images, passes, frames_are: \"pictures\", \
+             left_out: [names]}",
             json!({}),
         ),
         host_spec(
@@ -776,7 +834,7 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              opens, a session is joined or the scene is built whole again, the window draws \
              its loading screen and keeps pumping its events, and this says `loading` true \
              with the `stage` (connect, snapshot, start, files, models, ground, plan, \
-             plants, scene), `done` of `total` of the stage, `fraction` of the whole (0 to 1, \
+             plants, scene, pipelines), `done` of `total` of the stage, `fraction` of the whole (0 to 1, \
              never moving back), \
              `elapsed_ms`, `error` (a sentence when it failed; the screen then has a Back \
              button), `cause` (open, start, rebuild or join), `shown` (whether the screen is drawn: a \
@@ -1360,10 +1418,11 @@ impl Host {
                  window (gamecraft-cli mcp --bridge) it is the window's"
                     .into(),
             ),
-            "view.stats" if self.frame.is_none() => Err(
-                "this host has no window, so there are no frames to measure; view.render's \
-                 stats count a picture's work, and over the bridge to a window \
-                 (gamecraft-cli mcp --bridge) it is the window's frames"
+            "view.stats" if self.frame.is_none() && !self.pictures_stream() => Err(
+                "this host has no window and no renderer, so there are no frames to measure; \
+                 a host that draws pictures (gamecraft-cli serve or mcp) measures those, and \
+                 over the bridge to a window (gamecraft-cli mcp --bridge) it is the window's \
+                 frames"
                     .into(),
             ),
             "view.streaming" if !self.pictures_stream() && self.frame.is_none() => Err(
@@ -2034,7 +2093,7 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             "asset.reimport" => self.asset_reimport(p),
             #[cfg(not(target_arch = "wasm32"))]
-            "asset.list" => self.asset_list(),
+            "asset.list" => self.asset_list(p),
             #[cfg(not(target_arch = "wasm32"))]
             "model.check" => self.model_check(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -2765,7 +2824,7 @@ impl Host {
                     .iter()
                     .filter_map(|p| {
                         Some(StreakState {
-                            streak: p.streak(0.0, gamecraft_sim::TRACER_STREAK_S)?,
+                            streak: p.streak(0.0)?,
                             held_by: sim.mount_at(p.shooter).is_none().then_some(p.shooter),
                             launch: p.muzzle,
                         })
@@ -3214,13 +3273,20 @@ impl Host {
     }
 
     /// `view.stats`: what the window's last frames cost and did, as the window said right
-    /// before this line ran ([`Frame::stats`]) and after it forgot them for a `reset` true.
+    /// before this line ran ([`Frame::stats`]) and after it forgot them for a `reset` true;
+    /// without a window, what the pictures the host drew of a world cost and did
+    /// ([`Pictures::stats`]), under the same names.
     fn view_stats(&mut self, p: &Fields) -> Result<Value, String> {
         let reset = p.bool("reset")?.unwrap_or(false);
-        self.frame
+        if let Some(frame) = self.frame.as_mut() {
+            return frame.stats(reset);
+        }
+        self.pictures
             .as_mut()
+            .filter(|pictures| pictures.draws_worlds())
             .ok_or_else(|| {
-                "this host has no window, so there are no frames to measure".to_string()
+                "this host has no window and no renderer, so there are no frames to measure"
+                    .to_string()
             })?
             .stats(reset)
     }

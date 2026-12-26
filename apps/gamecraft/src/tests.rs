@@ -303,6 +303,47 @@ fn stance_cycle_reaches_sim_input_through_the_game_loop() {
     assert_eq!(stored_input(&mut game)["stance"], "prone");
 }
 
+/// The stances four presses of C lead to, each held 0.1 s and let go: while it is down and
+/// after, with the pack's stance cycle on C and the player's own `crouch` bound as `crouch` says.
+fn four_presses_of_c(crouch: &str) -> Vec<(String, String)> {
+    let mut game = Game::new(example_world());
+    let pack = r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["KeyC"]}}"#;
+    let controls = game.host_mut().controls_mut();
+    controls.set_pack(Layer::parse(pack).unwrap());
+    game.read_user_controls(Some(format!(
+        r#"{{"gamecraft_controls": 1, "bindings": {{"crouch": [{crouch}]}}}}"#
+    )));
+    game.frame(DT);
+    let stance_after = |game: &mut Game, down: bool| {
+        game.input(Input::KeyC, down);
+        for _ in 0..6 {
+            game.frame(DT);
+        }
+        let stored = stored_input(game)["stance"].clone();
+        stored.as_str().unwrap_or("stand").to_string()
+    };
+    (0..4)
+        .map(|_| {
+            (
+                stance_after(&mut game, true),
+                stance_after(&mut game, false),
+            )
+        })
+        .collect()
+}
+
+/// The case of the play test: the pack cycles the stance with C, the player chose C to crouch.
+/// The key is the crouch's alone: a toggle turns it on and off, a plain key holds it.
+#[test]
+fn the_player_s_crouch_on_the_pack_s_stance_key_is_no_fight() {
+    let both = |down: &str, up: &str| (down.to_string(), up.to_string());
+    let (on, off) = (both("crouch", "crouch"), both("stand", "stand"));
+    let toggled = four_presses_of_c(r#"{"input": "KeyC", "trigger": "toggle"}"#);
+    assert_eq!(toggled, [on.clone(), off.clone(), on, off]);
+    let held = four_presses_of_c(r#""KeyC""#);
+    assert_eq!(held, vec![both("crouch", "stand"); 4]);
+}
+
 #[test]
 fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
     let mut map = ActionMap::defaults();
@@ -310,7 +351,7 @@ fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
         Layer::parse(
             r#"{"gamecraft_controls": 1, "bindings": {
                 "stance_adjust": ["ctrl+WheelUp"],
-                "reload": ["WheelUp"],
+                "reload": [{"input": "WheelUp", "shared": true}],
                 "crouch": [{"input": "KeyC", "trigger": "toggle"}],
                 "release": [{"input": "KeyX", "trigger": "hold"}]}}"#,
         )
@@ -4094,6 +4135,45 @@ fn town(statics: usize) -> World {
             .unwrap();
     }
     world
+}
+
+/// A frame of play asks the session for its step and for nothing else: the messages the
+/// scenario shows are read without a command ([`gamecraft_engine::Session::messages_showing`]).
+/// Until 2026-12-25 every frame ran `sim.state` too, every character, vehicle and body of the
+/// world as JSON, to read its messages. And what the window tells its player is the same:
+/// a message shown is told once, in the frame after.
+#[test]
+fn a_frame_of_play_runs_the_step_and_no_other_command() {
+    let mut game = Game::new(example_world());
+    for _ in 0..5 {
+        game.frame(DT);
+    }
+    let _ = game.take_notices();
+    const FRAMES: u64 = 30;
+    let ran = game.session().commands_run();
+    let mut ticks = 0_u64;
+    for _ in 0..FRAMES {
+        ticks += u64::from(game.frame(DT));
+    }
+    assert_eq!(ticks, FRAMES, "a tick a frame");
+    assert_eq!(
+        game.session().commands_run() - ran,
+        FRAMES,
+        "{FRAMES} frames of play ran more than their steps"
+    );
+    assert!(game.take_notices().is_empty(), "nothing to tell");
+    game.session_mut()
+        .run(
+            "message.show",
+            &json!({"text": "Find the oak", "seconds": 60}),
+        )
+        .unwrap();
+    game.frame(DT);
+    let told = game.take_notices();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Find the oak"), "{told:?}");
+    game.frame(DT);
+    assert!(game.take_notices().is_empty(), "told once");
 }
 
 #[test]
@@ -8588,6 +8668,74 @@ fn the_wheel_scrolls_a_column_that_does_not_fit_down_to_its_last_block_and_back(
     assert_eq!(game.menu_state()["scroll"], json!(0));
 }
 
+/// The keys and the pad bring the button they select into view: Spoilbank's job board at 150 %
+/// with the third job on hand, whose button lies below the foot. Down to it and up again; the
+/// wheel then goes on from what is drawn.
+#[test]
+fn the_keys_scroll_the_button_they_select_into_view() {
+    use gamecraft_project::menu::Menu;
+    use std::sync::Arc;
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/spoilbank");
+    let text = std::fs::read_to_string(format!("{root}/menus/jobs.json")).unwrap();
+    let (mut game, _, _, _) = looting_game();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack("t", &[Arc::new(Menu::parse(&text, "jobs.json").unwrap())]);
+    game.host_mut().session_mut().set_menus(catalog);
+    let vars = [("phase", 1), ("job", 3), ("filled_m3", 0)].into_iter();
+    let done = [("job1_done", 1), ("job2_done", 0), ("job3_done", 0)];
+    for (name, value) in vars.chain(done) {
+        execute(&mut game, "var.set", json!({"name": name, "value": value}));
+    }
+    execute(&mut game, "ui.setting", json!({"ui_scale": 1.5}));
+    game.session_mut().ui_open_menu("jobs", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let view = game.host_mut().menu_view().unwrap();
+    assert!(view.element("quit3").is_some() && placed.element("quit3").is_none());
+    let mut seen = Vec::new();
+    // Down to the foot, up to the first row again, and once round to the last.
+    let down = [Input::ArrowDown; 4].into_iter();
+    for key in down.chain([Input::PadDpadUp; 3]).chain([Input::ArrowUp]) {
+        assert!(game.menu_nav_key(key, true));
+        // As it is drawn, before and after the window's next frame.
+        for frame in [false, true] {
+            if frame {
+                let _ = game.menu_frame(1280, 720);
+            }
+            let on = game.session().menu_selected().unwrap().element.clone();
+            let placed = game.menu_placed().unwrap();
+            assert!(placed.row(&on).is_some(), "{on} is not drawn");
+            assert!(
+                on != "take2" || placed.element("intro").is_some(),
+                "the top"
+            );
+            seen.push(on);
+        }
+    }
+    seen.dedup();
+    assert_eq!(
+        seen,
+        [
+            "take2", "quit3", "shop", "back", "shop", "quit3", "take2", "back"
+        ]
+    );
+    // The wheel after the keys: from where the board is drawn, and the selection holds it not.
+    game.menu_nav_key(Input::ArrowUp, true);
+    game.menu_nav_key(Input::ArrowUp, true);
+    let drawn = game.menu_placed().unwrap();
+    assert!(drawn.element("quit3").is_some() && drawn.scroll > 0);
+    let selected = game.session().menu_selected().cloned();
+    assert_eq!(selected.as_ref().unwrap().element, "quit3");
+    game.wheel(true);
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    assert_eq!(placed.scroll, 0);
+    assert!(placed.element("quit3").is_none() && placed.element("intro").is_some());
+    assert_eq!(game.session().menu_selected().cloned(), selected);
+    game.wheel(false);
+    assert!(game.menu_placed().unwrap().element("quit3").is_some());
+}
+
 /// The window finds the ground under a character's foot as the engine's queries do
 /// ([`crate::game::ground_under`], for [`Game::feet_ground`]): the slope's height and normal
 /// under the ankle, the top of a step the foot is below, nothing inside a solid, the ground
@@ -9840,6 +9988,51 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
         "the usual camera at the seat: {:?}",
         camera.position
     );
+}
+
+/// A seat's own camera that is narrower than the plain aimed view is a sight: the mouse turns
+/// by what it shows, with the player's factor of an optic over it.
+#[test]
+fn a_seat_s_camera_that_magnifies_slows_the_mouse_as_a_sight_does() {
+    let turned = |view: ViewMode, camera: Value, settings: Value| {
+        let start = Start {
+            view: Some(view),
+            menu: false,
+            ..Start::default()
+        };
+        let mut game = Game::open(car_world(Some(camera)), &start).unwrap();
+        game.frame(DT);
+        execute(&mut game, "ui.setting", settings);
+        execute(
+            &mut game,
+            "vehicle.enter",
+            json!({"entity": "Driver", "vehicle": "Car"}),
+        );
+        for _ in 0..3 {
+            game.frame(DT);
+        }
+        let before = game.controls().view_yaw_deg();
+        game.look(100.0, 0.0);
+        (before - game.controls().view_yaw_deg() + 180.0).rem_euclid(360.0) - 180.0
+    };
+    let none = json!({"aim_sensitivity": 1});
+    let half = json!({"optic_sensitivity": 0.5});
+    // tan(10) over tan(30.8), of 12 degrees.
+    let sight = json!({"mode": "first_person", "fov_deg": 20});
+    let first = ViewMode::FirstPerson;
+    let by = turned(first, sight.clone(), none);
+    assert!(close(by, 3.54950, 1e-4), "{by}");
+    assert!(close(
+        turned(first, sight.clone(), half.clone()),
+        by / 2.0,
+        1e-9
+    ));
+    // A wide view, and the same one from behind the vehicle, are no sights.
+    let wide = json!({"mode": "first_person", "fov_deg": 65});
+    for (view, camera) in [(first, wide), (ViewMode::ThirdPerson, sight)] {
+        let by = turned(view, camera.clone(), half.clone());
+        assert!(close(by, 12.0, 1e-9), "{view:?} {camera}: {by}");
+    }
 }
 
 #[test]

@@ -131,6 +131,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "down_pose", 96),
     gpu("gamecraft-render", "echo", 55),
     gpu("gamecraft-render", "emissive", 80),
+    gpu("gamecraft-render", "far_band", 100),
     gpu("gamecraft-render", "far_cache", 482),
     gpu("gamecraft-render", "far_cells", 147),
     gpu("gamecraft-render", "far_cells_bench", 0),
@@ -168,6 +169,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "lod", 878),
     gpu("gamecraft-render", "lod_twins", 75),
     gpu("gamecraft-render", "map", 180),
+    // Some 130 frames of 640x360 of an empty scene with a map over it, and thirteen pictures
+    // (2026-12-25, an estimate).
+    gpu("gamecraft-render", "map_open", 150),
     gpu("gamecraft-render", "map_tiles", 80),
     gpu("gamecraft-render", "map_vector", 80),
     gpu("gamecraft-render", "markings", 105),
@@ -197,6 +201,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "reticle", 106),
     gpu("gamecraft-render", "rig_check", 17),
     gpu("gamecraft-render", "ruts", 55),
+    // Three renderers of live frames through 1800 ticks each without a frame drawn, two
+    // of stills with 14 pictures, eight live frames: 295 s on the build server's software
+    // adapter (2026-12-25), where `runoff` takes 80 against its 60.
+    gpu("gamecraft-render", "rain_cost", 240),
     gpu("gamecraft-render", "runoff", 60),
     // A bowl of 400 x 400 twice, from above: about 20 s on a software adapter (2026-12-20).
     gpu("gamecraft-render", "shoreline", 20),
@@ -234,6 +242,8 @@ const GPU: &[Gpu] = &[
     // 20 and 60 soldiers followed for 35 frames without a picture, and seven pictures of
     // 640x360 of four soldiers.
     gpu("gamecraft-render", "char_move", 400),
+    // A measurement: its one test is ignored.
+    gpu("gamecraft-render", "walkers_bench", 0),
     // Two machines of Spoilbank on flat earth, 25 live frames of 320x180: moving, asleep and
     // woken (2026-12-22).
     gpu("gamecraft-render", "body_rest", 1046),
@@ -290,12 +300,20 @@ const GPU: &[Gpu] = &[
     // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
     // no picture (2026-12-22, an estimate).
     gpu("gamecraft", "loading_window", 90),
+    // A first start whose pipelines are all compiled under the loading screen, and what comes
+    // into the game after one: a renderer and a few pictures of 320x180 each (2026-12-26,
+    // estimates).
+    gpu("gamecraft", "cold_start", 60),
+    gpu("gamecraft", "cold_play", 80),
+    // The demo pack's world loaded and two small frames of it (2026-12-25, an estimate).
+    gpu("gamecraft", "map_window", 60),
     // The start of a game a slice at a time, two pictures of 640x360 of its loading screen
     // (2026-12-24, an estimate).
     gpu("gamecraft", "start_window", 120),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "sbframe_bench", 0),
     gpu("gamecraft", "frameasks_bench", 0),
+    gpu("gamecraft", "gmview_bench", 0),
     // Three pictures of 960x540 of the game master's badges (near, far, and the same frame
     // without them) in one test, each drawn twice with 125 frames of the world between: 48 to
     // 90 s on the build server's software adapter. An estimate at that; its first gate in CI
@@ -337,6 +355,8 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "geodata_picture", 115),
     gpu("gamecraft-cli", "gpu", 810),
     gpu("gamecraft-cli", "guide", 90),
+    // Counted (2026-12-25): a renderer and a handful of pictures.
+    gpu("gamecraft-cli", "head_stats", 55),
     gpu("gamecraft-cli", "mirror_garden_pictures", 60),
     gpu("gamecraft-cli", "lamplighter_pictures", 55),
     // One still of 960x540 of a client's world: an estimate.
@@ -445,6 +465,8 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "late_model"),
     ("gamecraft", "held"),
     ("gamecraft", "held_view"),
+    // A measurement without a GPU, ignored unless it is asked for.
+    ("gamecraft", "idletick_bench"),
     ("gamecraft", "net"),
     ("gamecraft", "obstruct"),
     ("gamecraft", "peer_warning"),
@@ -472,6 +494,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "net_relay"),
     ("gamecraft-cli", "projects"),
     ("gamecraft-cli", "spoilbank"),
+    ("gamecraft-cli", "spoilbank_machines"),
     ("gamecraft-cli", "prototypes"),
     ("gamecraft-cli", "terrain"),
     ("gamecraft-cli", "tumble"),
@@ -652,6 +675,51 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts the built program `from` at `to` without a second copy of it on the disk: a hard link,
+/// or a copy where there can be none (another file system). The programs of the GPU list were
+/// some 47 GB with their debug sections ([`compile`] leaves those out); copied beside the
+/// target directory they filled a hosted runner's disk (the release of showcase.47 failed here,
+/// 2026-12-25). Cargo's linker makes a new file where it builds a program again, so a link
+/// keeps the one it was made of.
+fn link_or_copy(from: &Path, to: &Path) -> Result<(), String> {
+    let parent = to
+        .parent()
+        .ok_or_else(|| format!("Invalid path `{}`.", to.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Cannot create `{}`: {e}", parent.display()))?;
+    // A link is not made over a file, as a copy is: cargo names a program again when the next
+    // package needs it too.
+    if to.exists() {
+        std::fs::remove_file(to).map_err(|e| format!("Cannot replace `{}`: {e}", to.display()))?;
+    }
+    if std::fs::hard_link(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_file(from, to)
+}
+
+/// The cargo run that builds the GPU list of `package`, without running it and without debug
+/// information. Its line tables are nine tenths of a test program (47 GB of the list's, 4.9 GB
+/// without, showcase.46), and here nobody reads them: a panic names its file and line without
+/// them, only a backtrace is shorter. Cargo leaves the debug sections of the standard library
+/// out too where a profile asks for none, so no program is ever on the disk with them. The
+/// setting is a profile of its own to cargo: beside an ordinary build in one target directory
+/// it compiles everything once more.
+fn compile(package: &Package) -> Command {
+    let mut command = Command::new(cargo());
+    command.env("CARGO_PROFILE_DEV_DEBUG", "0").args([
+        "test",
+        "-p",
+        package.name,
+        "--no-run",
+        "--message-format=json",
+    ]);
+    for g in GPU.iter().filter(|g| g.package == package.name) {
+        command.args(["--test", g.file]);
+    }
+    command
+}
+
 /// Compile the GPU list once. Cargo's JSON identifies the exact hashed executables.
 pub fn build(args: impl Iterator<Item = String>) -> Result<(), String> {
     let args: Vec<_> = args.collect();
@@ -674,18 +742,7 @@ pub fn build(args: impl Iterator<Item = String>) -> Result<(), String> {
         &dir.join("xtask"),
     )?;
     for package in &PACKAGES {
-        let mut command = Command::new(cargo());
-        command.args([
-            "test",
-            "-p",
-            package.name,
-            "--no-run",
-            "--message-format=json",
-        ]);
-        for g in GPU.iter().filter(|g| g.package == package.name) {
-            command.args(["--test", g.file]);
-        }
-        let mut child = command
+        let mut child = compile(package)
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Cannot start cargo for {}: {e}", package.name))?;
@@ -720,7 +777,7 @@ pub fn build(args: impl Iterator<Item = String>) -> Result<(), String> {
                     .iter()
                     .find(|g| g.package == package.name && g.file == name)
                 {
-                    copy_file(Path::new(exe), &binary_path(dir, g))?;
+                    link_or_copy(Path::new(exe), &binary_path(dir, g))?;
                 }
             } else if kinds.is_some_and(|k| k.iter().any(|v| v == "bin"))
                 && value
@@ -731,7 +788,7 @@ pub fn build(args: impl Iterator<Item = String>) -> Result<(), String> {
             {
                 let path = Path::new(exe);
                 let relative = path.strip_prefix(&root).map_err(|_| format!("Executable `{exe}` is outside the workspace; use a target directory within it."))?;
-                copy_file(path, &dir.join("support").join(relative))?;
+                link_or_copy(path, &dir.join("support").join(relative))?;
             }
         }
         let status = child
@@ -895,6 +952,54 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    /// A program is linked, not copied, also over the one a package before it left there, and
+    /// it stays what it was when the build puts a new file in its first place.
+    #[test]
+    fn a_built_program_is_linked_and_not_copied() {
+        let dir = std::env::temp_dir().join(format!("gamecraft-xtask-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("built"), dir.join("kept/tests/program"));
+        for text in ["first", "second"] {
+            let _ = std::fs::remove_file(&from);
+            std::fs::write(&from, text).unwrap();
+            link_or_copy(&from, &to).unwrap();
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), text);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&to).unwrap().nlink(), 2, "one file");
+        }
+        std::fs::remove_file(&from).unwrap();
+        std::fs::write(&from, "third").unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "second");
+        assert!(link_or_copy(&dir.join("none"), &to).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The programs of the shards are built without debug information, every one of the list and
+    /// no other: with it they are ten times as large, and a hosted runner's disk is not.
+    #[test]
+    fn the_programs_of_the_shards_are_built_without_debug_information() {
+        let mut files = 0;
+        for package in &PACKAGES {
+            let command = compile(package);
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == "CARGO_PROFILE_DEV_DEBUG"
+                        && value.is_some_and(|value| value == "0")),
+                "{}",
+                package.name
+            );
+            let args: Vec<_> = command.get_args().collect();
+            assert!(args.contains(&"--no-run".as_ref()));
+            files += args.iter().filter(|arg| **arg == "--test").count();
+        }
+        assert_eq!(files, GPU.len());
+    }
 
     #[test]
     fn nextest_gpu_filter_matches_list() {

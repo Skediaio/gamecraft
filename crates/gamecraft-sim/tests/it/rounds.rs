@@ -64,7 +64,7 @@ fn tracer() -> Ammo {
     round(serde_json::json!({
         "id": "tracer", "name": "a tracer round", "calibre": "standard",
         "muzzle_velocity_mps": 760.0, "mass_kg": 0.012, "ballistic_coefficient": 150.0,
-        "tracer": {"color": [1.0, 0.1, 0.05], "ignite_m": 10.0, "burnout_m": 300.0}
+        "tracer": {"color": [1.0, 0.1, 0.05], "ignite_m": 10.0, "burnout_m": 300.0, "length_m": 32.0}
     }))
 }
 
@@ -587,7 +587,6 @@ fn a_round_nobody_handed_a_card_of_is_refused_by_name() {
 /// beyond, and a launcher that names no ammunition keeps the streak of before.
 #[test]
 fn a_tracer_shows_between_its_ignition_and_its_burnout() {
-    use gamecraft_sim::TRACER_STREAK_S;
     let named = Launcher {
         magazine: 4,
         loadout: Some(vec![
@@ -621,13 +620,9 @@ fn a_tracer_shows_between_its_ignition_and_its_burnout() {
         if id <= 2 {
             assert_eq!(p.round.as_deref(), Some("ball"));
             assert_eq!(p.tracer, None);
-            assert_eq!(p.streak(0.0, TRACER_STREAK_S), None, "a ball round");
+            assert_eq!(p.streak(0.0), None, "a ball round");
         } else {
-            assert_eq!(
-                p.streak(0.0, TRACER_STREAK_S),
-                None,
-                "not alight at the muzzle"
-            );
+            assert_eq!(p.streak(0.0), None, "not alight at the muzzle");
         }
     }
     let tracer_of = |sim: &Sim| sim.projectiles().iter().find(|p| p.id == 3).cloned();
@@ -646,7 +641,7 @@ fn a_tracer_shows_between_its_ignition_and_its_burnout() {
     let p = fly_to(&mut sim, 20.0);
     assert_eq!(p.round.as_deref(), Some("tracer"));
     assert_eq!(p.tracer.as_ref().unwrap().ignite_m, 10.0);
-    let s = p.streak(0.0, TRACER_STREAK_S).unwrap();
+    let s = p.streak(0.0).unwrap();
     assert!(
         (downrange(s.from) - 10.0).abs() < 0.4,
         "from the ignition: {:?}",
@@ -659,7 +654,7 @@ fn a_tracer_shows_between_its_ignition_and_its_burnout() {
     assert_eq!(s.color, Some([1.0, 0.1, 0.05]));
     assert_eq!(s.age_s, p.age_s);
     // Half a tick ahead of its last tick, as the picture draws it between two ticks.
-    let ahead = p.streak(0.5 * gamecraft_sim::DT, TRACER_STREAK_S).unwrap();
+    let ahead = p.streak(0.5 * gamecraft_sim::DT).unwrap();
     assert!(downrange(ahead.to) > downrange(s.to) && ahead.age_s > s.age_s);
     assert!(
         (downrange(ahead.from) - 10.0).abs() < 0.4,
@@ -667,10 +662,9 @@ fn a_tracer_shows_between_its_ignition_and_its_burnout() {
     );
     // Further on, the tail is a streak's length behind the head, no longer at the ignition.
     let p = fly_to(&mut sim, 200.0);
-    let s = p.streak(0.0, TRACER_STREAK_S).unwrap();
+    let s = p.streak(0.0).unwrap();
     assert!(
-        downrange(s.from) > 11.0
-            && (s.to[2] - s.from[2] - p.velocity[2] * TRACER_STREAK_S).abs() < 1e-9,
+        downrange(s.from) > 11.0 && (s.from[2] - s.to[2] - 32.0).abs() < 1e-3,
         "a streak's length behind the head: {:?} at {:?}",
         s,
         p.velocity
@@ -678,7 +672,7 @@ fn a_tracer_shows_between_its_ignition_and_its_burnout() {
     // The head is clipped at the burnout while the tail is still alight, and past it
     // nothing shows.
     let p = fly_to(&mut sim, 305.0);
-    let s = p.streak(0.0, TRACER_STREAK_S).unwrap();
+    let s = p.streak(0.0).unwrap();
     assert!(
         (downrange(s.to) - 300.0).abs() < 0.5,
         "clipped at the burnout: {:?}",
@@ -686,11 +680,7 @@ fn a_tracer_shows_between_its_ignition_and_its_burnout() {
     );
     assert!(downrange(s.from) < 300.0);
     let _ = fly_to(&mut sim, 332.0);
-    assert_eq!(
-        tracer_of(&sim).unwrap().streak(0.0, TRACER_STREAK_S),
-        None,
-        "burnt out"
-    );
+    assert_eq!(tracer_of(&sim).unwrap().streak(0.0), None, "burnt out");
 
     // A launcher that names no ammunition: the streak of before, from the muzzle when young.
     let mut w = range(Vec::new());
@@ -701,15 +691,31 @@ fn a_tracer_shows_between_its_ignition_and_its_burnout() {
     let p = sim.projectiles().first().cloned().unwrap();
     assert_eq!(p.round, None);
     assert_eq!(p.muzzle, [0.0, 1.5, 0.0]);
-    // One tick of flight is shorter than a streak: from the muzzle to the head.
-    let s = p.streak(0.0, TRACER_STREAK_S).unwrap();
+    // A streak that says no length is a tick of flight: from the muzzle to the head.
+    let s = p.streak(0.0).unwrap();
     assert_eq!(s.color, None);
+    assert_eq!(
+        (s.width_m, s.brightness_cd),
+        (
+            gamecraft_world::TRACER_WIDTH_DEFAULT_M,
+            gamecraft_world::TRACER_BRIGHTNESS_DEFAULT_CD
+        )
+    );
     assert!(
         (s.from[2] - 0.0).abs() < 1e-9,
         "from the muzzle: {:?}",
         s.from
     );
     assert!((s.to[2] - p.position[2]).abs() < 1e-9, "to the head");
+    // Seen from the side the streaks of two ticks meet: no gap between them.
+    sim.step(1);
+    let next = sim.projectiles().first().unwrap().streak(0.0).unwrap();
+    assert!(
+        (next.from[2] - s.to[2]).abs() < 0.1,
+        "{:?} after {:?}",
+        next.from,
+        s.to
+    );
 }
 
 /// The magazine's visible top round shows the next round (`docs/design/clips.md`, *The top

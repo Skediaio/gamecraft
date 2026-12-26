@@ -19,6 +19,7 @@
 //! result. Its cells are visited in the order of their index, never that of a hash table, and
 //! all of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`, and nothing else.
 
+use crate::LayerOrigin;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -144,7 +145,48 @@ struct Live {
     soak_mps: f64,
     /// The ground's Manning's `n`.
     manning_n: f64,
+    /// What the step found beside the cell where the layer holds no cell ([`Beside`]):
+    /// derived, no part of the state.
+    beside: Beside,
 }
+
+/// What lies over one face of a cell, where the layer holds no cell there.
+#[derive(Clone, Copy, Debug, Default)]
+enum Face {
+    /// Not looked at since the ground, the terrain's square or the waters last changed.
+    #[default]
+    Unknown,
+    /// Ground on the terrain that no water stands over, this high at the middle of the cell
+    /// that would lie there, metres: water that runs over the face makes a cell.
+    Ground(f64),
+    /// Off the terrain, under a water or without ground: what runs over the face is spilt.
+    Drop,
+}
+
+/// What the step found over the four faces of a cell ([`FACES`]) where the layer holds no
+/// cell: read from the ground once and kept with the cell, because the ground, the terrain's
+/// square and the waters change far more seldom than the layer steps. It is let go when any
+/// of them may have changed ([`Runoff::forget_faces`], [`Runoff::forget_faces_near`]) and
+/// read again at the next step, so it is always what reading the ground would give.
+///
+/// Derived, and no part of the state: never hashed, never written to a document or sent,
+/// and equal to every other, so two layers that hold the same water are equal whatever they
+/// have looked at. A copy of a layer (a snapshot) takes it along as it is, which is right.
+#[derive(Clone, Copy, Debug, Default)]
+struct Beside([Face; 4]);
+
+impl PartialEq for Beside {
+    fn eq(&self, _: &Beside) -> bool {
+        true
+    }
+}
+
+/// The four faces of a cell, in the order the step looks at them: west, east, north, south,
+/// as the step to the cell beside.
+const FACES: [(i64, i64); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+
+/// No cell: the place in the step's order of a neighbour the layer does not hold.
+const NO_CELL: u32 = u32::MAX;
 
 /// The water the layer was given and where it went, cubic metres: at any tick
 /// `given = on_grid + in_soil + percolated + evaporated + spilled`, to within the rounding of
@@ -178,6 +220,12 @@ pub struct Work {
     pub fluxes: usize,
     /// The cells the rain's sweep visited.
     pub visits: usize,
+    /// How often the step asked the map of cells for a cell by its index: a lookup costs
+    /// with the size of the layer, a cell reached through the step's own order does not.
+    pub lookups: usize,
+    /// How often the step read the ground at a face to ground the layer holds no cell of:
+    /// its height, whether it is on the terrain and whether a water stands over it.
+    pub probes: usize,
 }
 
 /// A cell of the layer as it stands, for a reader.
@@ -208,12 +256,14 @@ pub struct RunoffViewCell {
 
 /// The layer as a host reads it: every cell with its water surface, its depth and its soak,
 /// shared, as it stood when it last changed ([`Runoff::view`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct RunoffView {
     /// The side of a cell, metres.
     pub cell_m: f64,
+    /// The layer it was read from ([`Runoff::origin`]).
+    pub origin: LayerOrigin,
     /// How many times the layer changed since it was made ([`Runoff::revision`]): two views
-    /// with one revision hold the same water.
+    /// of one layer with one revision hold the same water.
     pub revision: u64,
     /// The cells in the order of their index.
     pub cells: Box<[RunoffViewCell]>,
@@ -273,6 +323,12 @@ pub struct Runoff {
     fluxes: Vec<Flux>,
     demand: Vec<f64>,
     left: Vec<f64>,
+    /// The cells of the step as they stand, in the step's order, and for each the places in
+    /// that order of the four cells beside it ([`FACES`], [`NO_CELL`] where the layer holds
+    /// none): the step works on these and asks the map of cells for nothing. Empty between
+    /// steps, reused from step to step.
+    lives: Vec<Live>,
+    around: Vec<[u32; 4]>,
     /// The water the layer was given and where it went.
     ledger: Ledger,
     /// How many steps it stepped.
@@ -283,6 +339,8 @@ pub struct Runoff {
     rereads: u64,
     /// How many times it changed: what a host compares to know whether to draw again.
     revision: u64,
+    /// Which layer the revision counts for; no part of the state.
+    origin: LayerOrigin,
     /// The work of the last step.
     work: Work,
 }
@@ -326,10 +384,13 @@ impl Runoff {
             fluxes: Vec::new(),
             demand: Vec::new(),
             left: Vec::new(),
+            lives: Vec::new(),
+            around: Vec::new(),
             ledger: Ledger::default(),
             steps: 0,
             rereads: 0,
             revision: 0,
+            origin: LayerOrigin::default(),
             work: Work::default(),
         };
         layer.terrain_cells = layer.cells_of_the_terrain();
@@ -375,6 +436,8 @@ impl Runoff {
         moved: &[MovedRect],
         since: Option<&[EntityId]>,
     ) {
+        // Another world: its ground, its square and its waters may be others.
+        self.forget_faces();
         let settings = world.runoff.clone().unwrap_or_default();
         if settings.cell_size() != self.cell_m {
             self.regrid(settings.cell_size(), heights);
@@ -483,7 +546,13 @@ impl Runoff {
                     *count = count.saturating_add(1);
                 }
                 None => {
-                    landed.insert(to, (Live { ground_m, ..live }, live.wetness, 1));
+                    // On another grid the faces are others.
+                    let live = Live {
+                        ground_m,
+                        beside: Beside::default(),
+                        ..live
+                    };
+                    landed.insert(to, (live, live.wetness, 1));
                 }
             }
         }
@@ -539,6 +608,7 @@ impl Runoff {
         areas: &[WaterArea],
         moved: &[MovedRect],
     ) {
+        self.forget_faces_near(moved);
         let Some(heights) = heights else {
             return;
         };
@@ -638,6 +708,41 @@ impl Runoff {
         }
     }
 
+    /// Lets go of what every cell keeps of the ground beside it ([`Beside`]): the next step
+    /// reads it again.
+    fn forget_faces(&mut self) {
+        for live in self.cells.values_mut() {
+            live.beside = Beside::default();
+        }
+    }
+
+    /// Lets go of what the cells keep of the ground beside them where the ground moved under
+    /// `moved`: a face looks at the ground under the middle of the cell beside, so the cells
+    /// within one cell of a rectangle forget. Where a rectangle cannot be placed on the
+    /// grid, every cell forgets.
+    fn forget_faces_near(&mut self, moved: &[MovedRect]) {
+        let cell_m = self.cell_m;
+        for rect in moved {
+            let (Some(first), Some(last)) = (
+                Kept::cell_of(cell_m, rect.min[0] - cell_m, rect.min[1] - cell_m),
+                Kept::cell_of(cell_m, rect.max[0] + cell_m, rect.max[1] + cell_m),
+            ) else {
+                self.forget_faces();
+                return;
+            };
+            if first > last {
+                self.forget_faces();
+                return;
+            }
+            let columns = [first[0], i64::MIN]..=[last[0], i64::MAX];
+            for (cell, live) in self.cells.range_mut(columns) {
+                if cell[1] >= first[1] && cell[1] <= last[1] {
+                    live.beside = Beside::default();
+                }
+            }
+        }
+    }
+
     /// How many times the ground under a held cell was read again since the layer was made:
     /// every cell on a take-over that reads them all, the moved cells alone when the ground
     /// moved in places. The proof that a dig reads its cells only.
@@ -704,6 +809,7 @@ impl Runoff {
                 ground_m: ground,
                 soak_mps,
                 manning_n,
+                beside: Beside::default(),
             },
         );
         self.revision = self.revision.wrapping_add(1);
@@ -803,6 +909,7 @@ impl Runoff {
                     continue;
                 };
                 let [cx, cz] = Kept::centre_of(cell, cell_m);
+                self.work.lookups += 1;
                 if let Some(live) = self.cells.get_mut(&cell) {
                     live.volume_m3 += per_visit;
                     self.ledger.given_m3 += per_visit;
@@ -838,73 +945,67 @@ impl Runoff {
         let mut fluxes = std::mem::take(&mut self.fluxes);
         let mut demand = std::mem::take(&mut self.demand);
         let mut left = std::mem::take(&mut self.left);
+        let mut lives = std::mem::take(&mut self.lives);
+        let mut around = std::mem::take(&mut self.around);
         fluxes.clear();
         demand.clear();
         left.clear();
+        lives.clear();
+        // The cells as they stand, in the order of their index: the step works on this copy
+        // of them and reaches a neighbour by its place in the order, so that it asks the map
+        // of cells for nothing (at a full layer that was a quarter of a million lookups a
+        // step). The arithmetic and its order are what they were.
         self.order.clear();
-        self.order.extend(self.cells.keys().copied());
+        for (cell, live) in &self.cells {
+            self.order.push(*cell);
+            lives.push(*live);
+        }
         self.work.cells = self.order.len();
         demand.resize(self.order.len(), 0.0);
+        neighbours(&self.order, &mut around);
+        let held = self.cells.len();
         // The cells the step will add, for the cap.
         let mut new_cells = 0usize;
         for (i, cell) in self.order.iter().copied().enumerate() {
-            let Some(a) = self.cells.get(&cell) else {
+            let (Some(a), Some(beside)) = (lives.get(i), around.get(i).copied()) else {
                 continue;
             };
-            let (ground_a, manning_a) = (a.ground_m, a.manning_n);
+            let (ground_a, manning_a, faces_a) = (a.ground_m, a.manning_n, a.beside);
             let depth_a = a.volume_m3 / area;
             let head_a = ground_a + depth_a;
-            for (dx, dz) in [(-1_i64, 0_i64), (1, 0), (0, -1), (0, 1)] {
-                let other = [cell[0].saturating_add(dx), cell[1].saturating_add(dz)];
-                let b = self.cells.get(&other);
+            for (face, ((dx, dz), at)) in FACES.into_iter().zip(beside).enumerate() {
+                // The cell beside, where the layer holds one: its water, its ground and its
+                // roughness.
+                let b = (at != NO_CELL)
+                    .then(|| lives.get(at as usize))
+                    .flatten()
+                    .map(|b| (b.volume_m3, b.ground_m, b.manning_n));
                 // A face between two held cells is the business of the cell with the lower
                 // index: of this cell when the other is east or south of it.
                 if b.is_some() && (dx < 0 || dz < 0) {
                     continue;
                 }
                 self.work.edges += 1;
-                if let Some(b) = b {
-                    let depth_b = b.volume_m3 / area;
-                    let head_b = b.ground_m + depth_b;
+                if let Some((volume_b, ground_b, manning_b)) = b {
+                    let other = at as usize;
+                    let depth_b = volume_b / area;
+                    let head_b = ground_b + depth_b;
                     // The higher surface gives.
-                    let (from, volume, to, held) = if head_a > head_b {
+                    let (from, volume, to) = if head_a > head_b {
                         (
                             i,
                             face_volume(
                                 depth_a, ground_a, manning_a, head_b, depth_b, area, cell_m,
                             ),
                             other,
-                            Live {
-                                volume_m3: 0.0,
-                                ..*b
-                            },
                         )
                     } else if head_b > head_a {
-                        // The other gives: its place in the order is after this cell's, its
-                        // index being the higher.
-                        let Some(at) = self
-                            .order
-                            .get(i + 1..)
-                            .and_then(|rest| rest.binary_search(&other).ok())
-                        else {
-                            continue;
-                        };
                         (
-                            i + 1 + at,
+                            other,
                             face_volume(
-                                depth_b,
-                                b.ground_m,
-                                b.manning_n,
-                                head_a,
-                                depth_a,
-                                area,
-                                cell_m,
+                                depth_b, ground_b, manning_b, head_a, depth_a, area, cell_m,
                             ),
-                            cell,
-                            Live {
-                                volume_m3: 0.0,
-                                ..*a
-                            },
+                            i,
                         )
                     } else {
                         continue;
@@ -913,7 +1014,7 @@ impl Runoff {
                         fluxes.push(Flux {
                             from,
                             volume_m3: volume,
-                            to: FlowTo::Cell(to, held),
+                            to: FlowTo::Held(to),
                         });
                         if let Some(wants) = demand.get_mut(from) {
                             *wants += volume;
@@ -923,13 +1024,29 @@ impl Runoff {
                 }
                 // The ground beside is not held: on the terrain and under no water it takes
                 // a new cell; off the terrain or under a water it is a drop, and what runs
-                // over it is spilt.
+                // over it is spilt. What is there was read when the face was first looked
+                // at and is kept with the cell ([`Beside`]).
+                let other = [cell[0].saturating_add(dx), cell[1].saturating_add(dz)];
                 let [cx, cz] = Kept::centre_of(other, cell_m);
-                let dry = heights
-                    .and_then(|h| h.height_at(cx, cz))
-                    .filter(|_| self.on_square(cx, cz))
-                    .filter(|ground_b| !under_water(areas, cx, cz, *ground_b));
-                let Some(ground_b) = dry else {
+                let known = faces_a.0.get(face).copied().unwrap_or_default();
+                let found = if let Face::Unknown = known {
+                    self.work.probes += 1;
+                    let read = heights
+                        .and_then(|h| h.height_at(cx, cz))
+                        .filter(|_| self.on_square(cx, cz))
+                        .filter(|ground_b| !under_water(areas, cx, cz, *ground_b))
+                        .map_or(Face::Drop, Face::Ground);
+                    if let Some(kept) = lives
+                        .get_mut(i)
+                        .and_then(|live| live.beside.0.get_mut(face))
+                    {
+                        *kept = read;
+                    }
+                    read
+                } else {
+                    known
+                };
+                let Face::Ground(ground_b) = found else {
                     let volume = face_volume(
                         depth_a,
                         ground_a,
@@ -951,7 +1068,7 @@ impl Runoff {
                     }
                     continue;
                 };
-                if self.cells.len().saturating_add(new_cells) >= RUNOFF_CELLS_MAX {
+                if held.saturating_add(new_cells) >= RUNOFF_CELLS_MAX {
                     continue;
                 }
                 let volume = face_volume(depth_a, ground_a, manning_a, ground_b, 0.0, area, cell_m);
@@ -963,7 +1080,7 @@ impl Runoff {
                 fluxes.push(Flux {
                     from: i,
                     volume_m3: volume,
-                    to: FlowTo::Cell(
+                    to: FlowTo::Made(
                         other,
                         Live {
                             volume_m3: 0.0,
@@ -971,6 +1088,7 @@ impl Runoff {
                             ground_m: ground_b,
                             soak_mps,
                             manning_n,
+                            beside: Beside::default(),
                         },
                     ),
                 });
@@ -982,11 +1100,7 @@ impl Runoff {
         // No cell gives more than it holds: where what it would give over its faces is more
         // than that, each face carries its share of what it holds, alike, and the last of
         // them no more than what is left.
-        left.extend(
-            self.order
-                .iter()
-                .map(|cell| self.cells.get(cell).map_or(0.0, |live| live.volume_m3)),
-        );
+        left.extend(lives.iter().map(|live| live.volume_m3));
         for flux in &mut fluxes {
             let (Some(hold), Some(wants)) =
                 (left.get(flux.from).copied(), demand.get(flux.from).copied())
@@ -1009,17 +1123,13 @@ impl Runoff {
                 changed = true;
             }
         }
-        for (i, cell) in self.order.iter().enumerate() {
-            if let Some(live) = self.cells.get_mut(cell)
-                && let Some(still) = left.get(i).copied()
-                && still != live.volume_m3
-            {
-                live.volume_m3 = still;
-            }
+        for (live, still) in lives.iter_mut().zip(&left) {
+            live.volume_m3 = *still;
         }
-        // Then every transfer is made: what was taken is given, or spilt.
+        // Then every transfer is made, in the order it was found: what was taken is given,
+        // or spilt. The cells the step makes are few, and are found by their index.
         let mut spilled = 0.0;
-        let mut made = false;
+        let mut made: BTreeMap<[i64; 2], Live> = BTreeMap::new();
         for flux in &fluxes {
             let volume = flux.volume_m3;
             if volume <= 0.0 {
@@ -1027,64 +1137,65 @@ impl Runoff {
             }
             match flux.to {
                 FlowTo::Spill => spilled += volume,
-                FlowTo::Cell(to, fresh) => match self.cells.get_mut(&to) {
-                    Some(live) => live.volume_m3 += volume,
-                    None => {
-                        self.cells.insert(
-                            to,
-                            Live {
-                                volume_m3: volume,
-                                ..fresh
-                            },
-                        );
-                        made = true;
+                FlowTo::Held(to) => {
+                    if let Some(live) = lives.get_mut(to) {
+                        live.volume_m3 += volume;
                     }
-                },
+                }
+                FlowTo::Made(to, fresh) => {
+                    self.work.lookups += 1;
+                    made.entry(to)
+                        .and_modify(|live| live.volume_m3 += volume)
+                        .or_insert(Live {
+                            volume_m3: volume,
+                            ..fresh
+                        });
+                }
             }
         }
         self.ledger.spilled_m3 += spilled;
-        if made {
+
+        // 4. Soak and dry, in the order of the cells' index, and the cells are written back
+        //    as they now stand. Where the step made no cell, which is nearly always, the
+        //    cells soak and dry in the copy and are written back in one pass over the map;
+        //    where it made some, they are written back, the new ones join them, and all
+        //    soak and dry in the map, the new ones at their places in the order.
+        let weather = Weather {
+            rain,
+            evaporation: self.evaporation_mps * area * dt,
+            drying: env.drying_rate() * dt,
+            dt,
+            area,
+            store: self.store_m * area,
+        };
+        if made.is_empty() {
+            for live in &mut lives {
+                changed |= soak_and_dry(live, &weather, &mut self.ledger);
+            }
+            for (live, now) in self.cells.values_mut().zip(&lives) {
+                *live = *now;
+            }
+        } else {
+            for (live, now) in self.cells.values_mut().zip(&lives) {
+                *live = *now;
+            }
+            self.work.lookups += made.len();
+            self.cells.append(&mut made);
             self.revision = self.revision.wrapping_add(1);
+            for live in self.cells.values_mut() {
+                changed |= soak_and_dry(live, &weather, &mut self.ledger);
+            }
         }
         fluxes.clear();
         demand.clear();
         left.clear();
+        lives.clear();
+        around.clear();
         self.fluxes = fluxes;
         self.demand = demand;
         self.left = left;
-
-        // 4. Soak and dry, in the same order.
-        let drying = env.drying_rate() * dt;
-        let store = self.store_m * area;
-        for live in self.cells.values_mut() {
-            let wetness = live.wetness;
-            if live.volume_m3 > 0.0 && live.soak_mps > 0.0 {
-                let rate = live.soak_mps * (1.0 + SUCTION_GAIN * (1.0 - wetness));
-                let taken = (rate * dt * area).min(live.volume_m3);
-                let stored = taken.min((store * (1.0 - wetness)).max(0.0));
-                live.volume_m3 -= taken;
-                live.wetness = (wetness + stored / store).min(1.0);
-                self.ledger.soaked_m3 += taken;
-                self.ledger.percolated_m3 += taken - stored;
-                changed = true;
-            }
-            if rain == 0.0 && self.evaporation_mps > 0.0 {
-                let dried = (self.evaporation_mps * area * dt).min(live.volume_m3);
-                if dried > 0.0 {
-                    live.volume_m3 -= dried;
-                    self.ledger.evaporated_m3 += dried;
-                    changed = true;
-                }
-            }
-            // The ground dries towards the rain's own wetness, as the whole ground does; it
-            // never wets from the rain here (the rain's own wetting is the environment's).
-            let next = towards(live.wetness, rain, 0.0, drying);
-            if next < live.wetness {
-                self.ledger.evaporated_m3 += (live.wetness - next) * store;
-                live.wetness = next;
-                changed = true;
-            }
-        }
+        self.lives = lives;
+        self.around = around;
 
         // 5. Cells left with neither water nor soak leave the layer.
         let before = self.cells.len();
@@ -1129,6 +1240,29 @@ impl Runoff {
             level_m: live.ground_m + live.volume_m3 / self.area,
             wetness: live.wetness,
         })
+    }
+
+    /// The cells from the index `from` to the index `to`, both included, as they stand, in
+    /// the order of their index (the first index, then the second): a part of [`Self::read`]
+    /// found without passing the cells before it, for a host that follows a large layer a
+    /// part at a time. Nothing where `from` lies after `to`.
+    pub fn read_between(
+        &self,
+        from: [i64; 2],
+        to: [i64; 2],
+    ) -> impl Iterator<Item = RunoffRead> + '_ {
+        // An empty range, not a refused one, where the ends are the wrong way round.
+        let none = from > to;
+        let to = to.max(from);
+        self.cells
+            .range(from..=to)
+            .filter(move |_| !none)
+            .map(|(cell, live)| RunoffRead {
+                cell: *cell,
+                depth_m: live.volume_m3 / self.area,
+                level_m: live.ground_m + live.volume_m3 / self.area,
+                wetness: live.wetness,
+            })
     }
 
     /// The cell that holds the point `x`, `z`, as it stands; `None` where the layer holds
@@ -1208,6 +1342,12 @@ impl Runoff {
         self.revision
     }
 
+    /// Which layer [`Runoff::revision`] counts for: a host that holds a view compares both
+    /// before it asks for another.
+    pub fn origin(&self) -> &LayerOrigin {
+        &self.origin
+    }
+
     /// The work of the last step.
     pub fn work(&self) -> Work {
         self.work
@@ -1250,6 +1390,7 @@ impl Runoff {
         }
         Some(Arc::new(RunoffView {
             cell_m: self.cell_m,
+            origin: self.origin.shared(),
             revision: self.revision,
             cells: self
                 .read()
@@ -1311,9 +1452,125 @@ struct Flux {
 enum FlowTo {
     /// Off the terrain or under a water: spilt, and the ledger counts it.
     Spill,
-    /// The cell, which the layer holds; and when it holds none there yet, the cell as the
-    /// layer will make it, without water.
-    Cell([i64; 2], Live),
+    /// A cell the layer holds, by its place in the step's order of cells.
+    Held(usize),
+    /// Ground the layer holds no cell of yet: the cell as the layer will make it, without
+    /// water.
+    Made([i64; 2], Live),
+}
+
+/// What soaks and dries a cell in one step: the same for every cell of the step.
+struct Weather {
+    /// The rain, 0 to 1.
+    rain: f64,
+    /// What standing water loses to the air in the step, cubic metres a cell.
+    evaporation: f64,
+    /// How far the soak of the ground dries in the step.
+    drying: f64,
+    /// The step's length, seconds, and a cell's area, square metres.
+    dt: f64,
+    area: f64,
+    /// What the soil under a cell stores, cubic metres.
+    store: f64,
+}
+
+/// One cell soaks and dries for a step: its water goes into the ground under it, standing
+/// water dries when it does not rain, and the soak of the ground dries towards the rain's.
+/// The ledger counts where the water went. Whether anything changed.
+fn soak_and_dry(live: &mut Live, weather: &Weather, ledger: &mut Ledger) -> bool {
+    let mut changed = false;
+    let store = weather.store;
+    let wetness = live.wetness;
+    if live.volume_m3 > 0.0 && live.soak_mps > 0.0 {
+        let rate = live.soak_mps * (1.0 + SUCTION_GAIN * (1.0 - wetness));
+        let taken = (rate * weather.dt * weather.area).min(live.volume_m3);
+        let stored = taken.min((store * (1.0 - wetness)).max(0.0));
+        live.volume_m3 -= taken;
+        live.wetness = (wetness + stored / store).min(1.0);
+        ledger.soaked_m3 += taken;
+        ledger.percolated_m3 += taken - stored;
+        changed = true;
+    }
+    if weather.rain == 0.0 && weather.evaporation > 0.0 {
+        let dried = weather.evaporation.min(live.volume_m3);
+        if dried > 0.0 {
+            live.volume_m3 -= dried;
+            ledger.evaporated_m3 += dried;
+            changed = true;
+        }
+    }
+    // The ground dries towards the rain's own wetness, as the whole ground does; it never
+    // wets from the rain here (the rain's own wetting is the environment's).
+    let next = towards(live.wetness, weather.rain, 0.0, weather.drying);
+    if next < live.wetness {
+        ledger.evaporated_m3 += (live.wetness - next) * store;
+        live.wetness = next;
+        changed = true;
+    }
+    changed
+}
+
+/// For each cell of `order` (the cells in the order of their index: by the first index, then
+/// by the second) the places in `order` of the four cells beside it ([`FACES`]), [`NO_CELL`]
+/// where there is none: written into `around`, which is emptied first. One pass over the
+/// order and no search: the cells north and south of a cell are its neighbours in the order,
+/// and those west and east are found by walking two columns that lie side by side together.
+fn neighbours(order: &[[i64; 2]], around: &mut Vec<[u32; 4]>) {
+    around.clear();
+    around.resize(order.len(), [NO_CELL; 4]);
+    // A place in the order as the table keeps it; a layer never holds so many cells that
+    // one would not fit ([`RUNOFF_CELLS_MAX`]), and one that did not would be no neighbour.
+    let place = |i: usize| u32::try_from(i).unwrap_or(NO_CELL);
+    let set = |around: &mut Vec<[u32; 4]>, of: usize, face: usize, to: u32| {
+        if let Some(slot) = around.get_mut(of).and_then(|slots| slots.get_mut(face)) {
+            *slot = to;
+        }
+    };
+    // North and south: the cell before and the cell after in the order, when they are in
+    // the same column and one row away.
+    for (i, pair) in order.windows(2).enumerate() {
+        let (Some(north), Some(south)) = (pair.first(), pair.get(1)) else {
+            continue;
+        };
+        if north[0] == south[0] && north[1].checked_add(1) == Some(south[1]) {
+            set(around, i, 3, place(i + 1));
+            set(around, i + 1, 2, place(i));
+        }
+    }
+    // West and east: a column and the column after it, where that is one further east,
+    // walked together by their rows.
+    let mut west = 0usize;
+    while let Some(first) = order.get(west) {
+        let column = first[0];
+        let mut east = west;
+        while order.get(east).is_some_and(|cell| cell[0] == column) {
+            east += 1;
+        }
+        // `east` is where the next column begins.
+        let next_starts = east;
+        if order
+            .get(east)
+            .is_some_and(|cell| column.checked_add(1) == Some(cell[0]))
+        {
+            let (mut w, mut e) = (west, east);
+            while let (Some(a), Some(b)) = (order.get(w), order.get(e)) {
+                if a[0] != column || column.checked_add(1) != Some(b[0]) {
+                    break;
+                }
+                match a[1].cmp(&b[1]) {
+                    std::cmp::Ordering::Less => w += 1,
+                    std::cmp::Ordering::Greater => e += 1,
+                    std::cmp::Ordering::Equal => {
+                        set(around, w, 1, place(e));
+                        set(around, e, 0, place(w));
+                        w += 1;
+                        e += 1;
+                    }
+                }
+            }
+        }
+        west = next_starts;
+    }
 }
 
 /// What a cell gives over one face in a step ([`RUNOFF_STEP_DT`] seconds; `run-water.md`,
@@ -1420,6 +1677,24 @@ mod tests {
     use gamecraft_math::StateHasher;
     use gamecraft_world::limits::RUNOFF_CELL_INDEX_MAX;
     use gamecraft_world::{Component, EntityDraft, GridHeights, Terrain, TerrainSource, Water};
+
+    #[test]
+    fn a_layer_s_views_are_of_its_origin_and_a_copy_is_another_layer() {
+        let layer = Runoff::empty();
+        let other = Runoff::empty();
+        assert!(layer.origin().is(layer.origin()));
+        assert!(layer.origin().is(&layer.origin().shared()));
+        // Another layer at the same revision is another layer, and so is a copy: it goes its
+        // own way from the number it was copied at.
+        assert_eq!(layer.revision(), other.revision());
+        assert!(!layer.origin().is(other.origin()));
+        let copy = layer.clone();
+        assert_eq!(copy.revision(), layer.revision());
+        assert!(!copy.origin().is(layer.origin()));
+        // The origin is no state: the layers are equal.
+        assert_eq!(layer, other);
+        assert_eq!(layer, copy);
+    }
 
     /// A world whose terrain is a control grid of `sample_m` metres over a square of `size`
     /// metres, with the ground `height` gives, made of `material`.
@@ -1597,6 +1872,70 @@ mod tests {
     }
 
     #[test]
+    fn the_cells_beside_a_cell_are_found_as_a_search_finds_them() {
+        // Scattered cells with runs, gaps, lone ones and columns that are not side by side:
+        // every third index of a mixing sequence over a square, in the order of the index.
+        let mut cells: Vec<[i64; 2]> = (0..4000_i64)
+            .map(|n| [(n * 37) % 61 - 30, (n * 91) % 53 - 26])
+            .filter(|cell| (cell[0] * 7 + cell[1] * 3).rem_euclid(5) != 0)
+            .collect();
+        cells.push([200, 0]);
+        cells.push([202, 0]);
+        cells.sort_unstable();
+        cells.dedup();
+        assert!(cells.len() > 1000);
+        let mut around = vec![[0u32; 4]; 3];
+        neighbours(&cells, &mut around);
+        assert_eq!(around.len(), cells.len());
+        let mut beside = 0;
+        for (i, cell) in cells.iter().enumerate() {
+            for (face, (dx, dz)) in FACES.into_iter().enumerate() {
+                let found = cells
+                    .binary_search(&[cell[0] + dx, cell[1] + dz])
+                    .ok()
+                    .map_or(NO_CELL, |at| at as u32);
+                assert_eq!(around[i][face], found, "cell {cell:?}, face {face}");
+                beside += usize::from(found != NO_CELL);
+            }
+        }
+        assert!(beside > 2000, "the case has neighbours: {beside}");
+        // No cell, and one cell.
+        neighbours(&[], &mut around);
+        assert!(around.is_empty());
+        neighbours(&[[3, 4]], &mut around);
+        assert_eq!(around, vec![[NO_CELL; 4]]);
+    }
+
+    #[test]
+    fn a_part_of_the_layer_is_read_by_its_indices() {
+        let (mut world, _heights) = bowl(Some("asphalt"));
+        let (mut layer, heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [-6.0, -6.0], 16.0);
+        run(&mut layer, &world, &heights, 600);
+        let all: Vec<RunoffRead> = layer.read().collect();
+        assert!(all.len() > 4, "the pit holds cells: {}", all.len());
+        // Every cell from the least index to the greatest is the whole layer, in its order.
+        let whole: Vec<RunoffRead> = layer
+            .read_between([i64::MIN, i64::MIN], [i64::MAX, i64::MAX])
+            .collect();
+        assert_eq!(whole, all);
+        // Both ends are included, and what lies outside is not read.
+        let (first, last) = (all[1].cell, all[all.len() - 2].cell);
+        let part: Vec<RunoffRead> = layer.read_between(first, last).collect();
+        assert_eq!(part.as_slice(), &all[1..all.len() - 1]);
+        // Ends the wrong way round read nothing, and so does a range no cell lies in.
+        assert_eq!(layer.read_between(last, first).count(), 0);
+        assert_eq!(
+            layer.read_between(first, [first[0], first[1] - 1]).count(),
+            0
+        );
+        assert_eq!(
+            layer.read_between([i64::MAX - 1, 0], [i64::MAX, 0]).count(),
+            0
+        );
+    }
+
+    #[test]
     fn a_bowl_fills_to_a_flat_level() {
         let (mut world, _heights) = bowl(Some("asphalt"));
         // No drying, so that only the flow is seen.
@@ -1726,7 +2065,10 @@ mod tests {
                 cells: 0,
                 edges: 0,
                 fluxes: 0,
-                visits: 256
+                visits: 256,
+                // The sweep's visits fall on cells of the grid, and none is held.
+                lookups: 256,
+                probes: 0,
             }
         );
         assert_eq!(

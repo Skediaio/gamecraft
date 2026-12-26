@@ -170,7 +170,9 @@ pub use paths::{
     MAX_ENTITY_KEY_CHARS, MAX_PLAIN_NAME_CHARS, MAX_PREFAB_FILE_CHARS, is_entity_key,
     is_plain_name, is_prefab_file_id,
 };
-pub use player::{HostOffer, HostSettings, PlayerRow, PlayerSetting, PlayerValue};
+pub use player::{
+    HostOffer, HostSettings, PlayerDefaults, PlayerRow, PlayerSetting, PlayerValue, ValueFrom,
+};
 pub use project::{
     DEFAULT_LAYER, EntitySource, InterfaceFiles, Opening, PackInfo, PacksLayered, Project,
     ProjectAsset, Provenance, SavePlan, Saving, manifests, pack_assets, pack_layer,

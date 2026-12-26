@@ -336,7 +336,10 @@ the most and the step are the engine's, in the player's language. What cannot be
 (the browser's own window; a world that decides the view) is left out, or with `"unavailable":
 "disable"` drawn dim with the reason under it (`fixed` in `ui.state`); a press on it says the
 reason. A slider's element has `range` `{least, most, step, now}` and `shown`, its value in
-words (`90°`).
+words (`90°`). An element of a setting has `from`, whose its value is: `player`, `run` (the
+command line's), `pack` (the game's own default, `locale.md`, *A game's own defaults*) or
+`default`. When the game gives the setting a default, a line under the item (`<id>.from`) says it
+in words: "Set by the game", or "Your own; the game's is 25 %" (2026-12-26).
 
 **Which controls, and how a key is called** (2026-12-23):
 
@@ -482,7 +485,14 @@ scroll moves them up to the first block from which all the rest fit, so the last
 reached at every text size. A column of more than two pages moves by one block for each step of
 the scroll and each notch of the wheel (2026-12-24; before, the first notch went to its end and
 the blocks between were on no scroll); the bindings list and the columns share the one counter, and
-`Placed::scroll_max` says how far it goes (the window's wheel stops there). The first block
+`Placed::scroll_max` says how far it goes (the window's wheel stops there). **The row the keys or
+the pad select is always drawn** (2026-12-25; before, `nav` could select a button below the foot):
+the layout scrolls from the menu's scroll to the nearest one that shows it, in the window and in
+`view.render`, and leaves a column that is drawn whole alone. On the first row of a column its top
+is shown and on the last its end, as far as the row stays drawn, for the texts there hold nothing
+to go to. The window keeps that scroll, so the next key and the wheel go on from what is seen. A
+scroll by hand (the wheel, `scroll`) lets go of the selection until the keys move it again; without
+a window the `scroll` of `ui.state` is the one last asked for. The first block
 that does not fit has its items drawn one by one as far as the foot (a text item cut there as
 above), so a column is never left empty and what is below is seen. What a block too tall for
 the column even alone leaves below the foot, no scroll reaches: the picture's `problems` say
@@ -629,7 +639,8 @@ meant, so it is not forbidden, and it is never made unseen. When a press of the 
 act on another action too (`design/controls.md`: a tap beside a hold is no such pair), nothing is
 bound yet: the confirm dialog names the key and the other actions, "C is also the key of:
 Crouch. One press then does both.", under the name of the action the key was chosen for, with
-three answers. **Keep both** binds it.
+three answers. **Keep both** binds it as `shared`: without that a pack's or the engine's binding of
+the key gives way to the player's (2026-12-25, `design/controls.md`).
 **Only** with the action's name binds it and takes the key off the others (`input.unbind` after the
 `input.bind`; their other keys stay). **Another key**, and Escape, binds nothing and waits again.
 `ui.state` has the question as `confirm`, with `only`, the words of the second answer, and `clash:
@@ -639,6 +650,8 @@ it at once: `{op: "rebind", action, key, take}`, `take` true for only, false for
 **The list names every clash there is**, whoever made it: a pack's file, the player's own, or
 `input.bind`. The key's text says so on both rows, `C (also: Crouch)`, in the colour of an error
 (a name over 44 characters is cut at a word there, the question gives it whole), and the row has `clash: true` in `ui.state`; a row of `actions` there has `clashes: [{key, with}]`.
+A key that gave way to the player's choice is named on the row that lost it, `C went to: Crouch`,
+and in `gave_way: [{key, with}]` of its row of `actions`; it is no clash.
 These are the pairs `input.conflicts` lists, without those a mode of the engine makes on purpose
 (in a driver's seat W is the engine and walks nowhere): only a pack's or the player's own key on
 one of a mode's is marked.

@@ -14,6 +14,10 @@ use gamecraft_project::loading::Stage;
 use gamecraft_project::locale::{engine_tables, language_of};
 use std::cell::RefCell;
 
+/// How much of the page's whole loading its files are: the card's bar ends here, and the loading
+/// screen's goes on from it (`GameView::loading_goes_on_from`).
+pub const SHARE: f64 = 0.5;
+
 /// How far the fetching is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FilesBar {

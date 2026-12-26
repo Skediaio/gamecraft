@@ -313,7 +313,9 @@ a graph reads `stress` and `knows`, not the cover), or holds its post whatever i
 ## Commands
 
 Rule 1 and rule 4: a graph is asked for as JSON, checked, and a character's running states are
-read. Nothing of a graph is in the world or the journal; the run of a behaviour on a pack's
+read. Nothing of a graph is in the world. A journal, and so a save, keeps the packs' graphs of its run
+(`journal.md`, *Replay*); a loaded save decides with those, while `graph.list` and `graph.get` give
+what the packs say now. The run of a behaviour on a pack's
 graph is in the state hash (under its own mark), a picture never is.
 
 | Command | Where | What |
