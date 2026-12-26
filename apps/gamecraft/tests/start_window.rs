@@ -258,14 +258,22 @@ fn watch(game: &mut Game, view: &mut GameView) -> u64 {
             let share = said["done"].as_f64().unwrap() / said["total"].as_f64().unwrap();
             assert!((fraction - share).abs() < 1e-9, "{said}");
         }
-        // Keys and the pointer are nobody's while it starts.
+        // Keys and the pointer are nobody's while it starts: a menu that the world's own rules
+        // open or close behind the screen is not Escape's doing.
+        let menu_open = |game: &Game| {
+            let menu = game.session().open_menu();
+            menu.map(|(id, screen)| (id.to_string(), screen.to_string()))
+        };
+        let before = menu_open(game);
         game.input(Input::Escape, true);
         game.input(Input::Escape, false);
+        assert_eq!(
+            menu_open(game),
+            before,
+            "Escape reached the game behind the screen"
+        );
         if let Some(sim) = game.session().live() {
             assert_eq!(sim.tick(), 0, "a tick ran behind the loading screen");
-        }
-        if game.start_progress().is_none() {
-            assert!(!game.menu_open(), "Escape opened a menu behind the screen");
         }
         screens += 1;
         assert!(screens < 10_000, "the start does not end");
@@ -353,7 +361,12 @@ fn play_from_the_command_line_shows_the_screen_before_it_starts() {
 #[test]
 fn a_key_behind_the_loading_screen_of_a_start_does_nothing() {
     let folder = project("keys", SMALL);
-    let mut game = Game::from_project(&folder.dir(), &sliced(false)).unwrap();
+    let mut game = Game::from_project(&folder.dir(), &sliced(true)).unwrap();
+    press_play(&mut game);
+    // The row is drawn busy; the frame after runs it.
+    let _ = game.menu_frame(WIDTH, HEIGHT);
+    game.frame(FRAME_S);
+    assert!(game.start_progress().is_some(), "Play began no start");
     game.hold_ticks(true);
     let mut frames = 0;
     while game.start_progress().is_some() {
@@ -361,7 +374,7 @@ fn a_key_behind_the_loading_screen_of_a_start_does_nothing() {
         frames += 1;
         assert!(frames < 10_000, "the start does not end");
     }
-    assert!(game.session().is_playing());
+    assert!(game.session().is_playing() && !game.menu_open());
     let escape = |game: &mut Game| {
         let _ = game.input(Input::Escape, true);
         let _ = game.input(Input::Escape, false);
