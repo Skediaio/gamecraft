@@ -8,6 +8,47 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-26: The water layer steps over its cells in arrays and keeps what its faces find
+
+With the picture out of the way (*A running world's water is walked*, below), a full layer
+cost the simulation itself: 32,768 cells scattered over a world 8 km wide, as full rain on
+ground that takes none of it leaves them within seconds, took about 100 ms a step of the
+layer, every third tick, for as long as the water lay. Timed stage by stage, it was the map
+of cells and not the ground: the step asked the map for a cell by its index 255,488 times
+(each cell, each of its four neighbours, each cell twice more to share out and write back,
+each transfer) and read the ground at 78,848 faces to ground the layer holds no cell of.
+
+- **The step works on the cells in their order, as arrays.** It copies the cells out in the
+  order of their index, finds the four neighbours of each by one pass over that order (north
+  and south are the cells before and after; west and east by walking two columns side by
+  side together), does the flow on the copy and writes it back in one pass. The map is asked
+  only for the rain's visits and for the cells a step makes.
+- **What a face to unheld ground finds is kept with the cell**: the ground's height there,
+  or that it is off the terrain or under a water. It is let go for every cell when a world
+  is taken over (its ground, its square and its waters may be others) and for the cells
+  within one cell of ground that moved, and read again at the next step. It is derived: not
+  hashed, not written to a document or sent, and it makes no two layers unequal; a snapshot
+  takes it along as it is.
+- **Bit for bit.** The arithmetic and its order are what they were; no pinned hash moved.
+  `tests/it/runoff_pins.rs` folds the state hash of every tick and the ledger over rain,
+  run-off and drying on hills of asphalt and of grass with water leaving over the edges,
+  water areas that come and go in a world taken over, ground dug and filled beside and under
+  the water, and a snapshot put back, into numbers recorded with the step as it was.
+- **Counted** (the gate in the same file, a full layer of 32,768 cells and 104,960 faces):
+  255,488 lookups and 78,848 probes of the ground a step before; 256 lookups (the rain's
+  visits) and 0 probes after.
+- **Timed** on one build machine, same world, a test build: about 108 ms a step before,
+  about 10 ms after (median of 100 steps; a single step reached 42 ms on that shared
+  machine). The ticks between the steps cost nothing either way.
+- **One pass less.** The cells soak and dry in the copy before it is written back; only in
+  a step that made a cell are they written back first, so that the new cells soak and dry
+  at their places in the order, as they did.
+- **Not done here: cells that rest.** Nearly all of a full layer is water too thin to see or
+  to run: after 15 s of that rain 32,593 of the 32,768 cells hold 2 to 5 mm (water is drawn
+  from 5 mm) and they are gone about two minutes after the rain. Letting a cell at rest
+  sleep, or a film that cannot run leave the layer, would change results in worlds where
+  rain runs, and is a card of its own.
+
 ### 2026-12-26: A running world's water is walked a bounded part at a frame, and made again only where it shows
 
 *The water on the ground is drawn tile by tile* (2026-12-25) made the tiles again a part at a

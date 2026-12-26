@@ -481,6 +481,23 @@ ground (a flat sheet over convex ground is hidden in patches) and a low corner o
 would fill although no water joins it. Finding the crossing costs work only where the shore
 runs: a cell wholly under the surface is still one quad.
 
+### The step's cost
+
+A step of the layer works on its cells in the order of their index, copied out as arrays
+(`Runoff::step`): the four neighbours of each are found by one pass over that order
+(`neighbours`), the flow is done on the copy, and it is written back in one pass, so the map
+of cells is asked only for the rain's visits and for the cells a step makes. What a face to
+ground the layer holds no cell of finds there (the ground's height, or that it is off the
+terrain or under a water) is kept with the cell (`Beside`) and let go when a world is taken
+over and, near ground that moved, when the ground moves: derived, never hashed, compared,
+written or sent. `Work::lookups` and `Work::probes` count what is left; at a full layer they
+are the rain's 256 visits and nothing (`tests/it/runoff_pins.rs`, which also pins the step
+bit for bit against the way it was).
+
+That brought a step of a full layer from about 108 ms to about 10 ms in a test build on one
+machine. What is left is arithmetic over every cell and face of the layer, most of them
+films too thin to run or to draw; letting those rest is a change of results and is not made.
+
 ### Tile by tile
 
 Under rain the simulation hands another layer at every step, twenty times a second, and for
