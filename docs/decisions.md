@@ -8,6 +8,34 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-26: Whose sound was heard is in the state hash, for one who turns to an enemy's
+
+The sounds a character heard since it last decided were hashed by who heard each and where it
+started, not by who made it. Since 2026-12-25 a man behind his cover turns to an enemy he hears
+come round it, so two states that differed only in whose sound it was went on differently on
+one and the same hash.
+
+- **Whose sound it was is written, under a mark of its own** (`HASH_MARK_HEARD_FROM`), with the
+  listener and the place again, and only for a listener whose behaviour searches for cover.
+  That is the one condition under which a decision reads the source: `Sim::think` works out
+  `heard_enemy` only for a character with `cover_search_m` above 0, and `expects` is its only
+  reader. Every other character asks of a sound only where it started, so for them nothing is
+  written and they hash as they did.
+- **No pinned hash moved.** A sound is pending only in the tick it is heard, and a shot heard
+  in tick *T* is hashed under the label *T*. Measured in the seven scenarios with men who take
+  cover: in `ai-low-wall`, `ai-relief-bound` and `ai-vegetation` nobody who takes cover hears
+  anything (in the first only the guard fires, and a shooter does not hear his own shot); in
+  `ai-skill`, hashed every ten ticks, what such a man hears has the labels 37, 97, 157, 202,
+  203, 217, 239 and 277; in `ai-teams`, `ai-bound-depth` and `ai-hedge-trunk`, hashed where
+  the bound and the telling are, no such label is a checkpoint. A scenario that hashes a tick
+  in which a man behind his cover has just heard something hashes that tick differently from
+  before this day, with this as the cause.
+- **A copy holds it.** `sounds` is on `Sim`: the ring of a rollback, the turn an undo gives
+  back and the copy a host keeps for a request are `Sim`'s own `Clone`, and a saved run is
+  its document and its journal stepped again. The source goes where the sound goes.
+
+Why: rule 3 (the state hash is the oracle: two states that act apart hash apart).
+
 ### 2026-12-25: The numbers of the pause behind a cover are a behaviour's, and who comes round it is heard
 
 - **Three numbers are data.** `wounded_below` (0.3), `close_fight_m` (20 m) and `cover_tries` (2)

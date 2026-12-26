@@ -701,6 +701,10 @@ const HASH_MARK_STEER: u64 = 0x57EE_7057_EE70_57EE;
 /// The links on routes and ways ([`walk::LinkStart`]) and the crossings in progress: written
 /// only for a world where a route has any, so every other world hashes as it did.
 const HASH_MARK_LINKS: u64 = 0x11A6_11A6_11A6_ED11;
+/// Marks whose sound each was, of the sounds a character heard since it last decided, in the
+/// state hash: written only for a listener that decides by it ([`Sim::listens_for_a_source`]),
+/// so every other world hashes as it did.
+const HASH_MARK_HEARD_FROM: u64 = 0x4EA2_DF20_4EA2_DF20;
 /// Marks the rigid bodies in the state hash.
 const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
 /// Marks the inputs of the vehicles in the state hash, written only where a vehicle was
@@ -1861,7 +1865,8 @@ pub struct Sim {
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
     /// Sounds heard since the listeners last decided: (listener, whose sound, where it
-    /// started), in order.
+    /// started), in order. The state hash holds the listener and the place of each, and whose
+    /// sound it was only for a listener that decides by it ([`Sim::listens_for_a_source`]).
     sounds: Vec<(EntityId, EntityId, [f64; 3])>,
     /// How far each character on the ground has gone since its last step, metres, in a world
     /// with `sound` settings ([`sound`]); empty otherwise.
@@ -5193,6 +5198,17 @@ impl Sim {
         }
     }
 
+    /// Whether `id` decides by *whose* sound it heard: a character whose behaviour searches
+    /// for cover listens for an enemy that comes round it ([`Sim::think`]). Every other
+    /// character asks of a sound only where it started, so the state hash writes whose sound
+    /// it was for these listeners only ([`Sim::hash_combat`]).
+    fn listens_for_a_source(&self, id: EntityId) -> bool {
+        self.world
+            .entity(id)
+            .and_then(Entity::behaviour)
+            .is_some_and(|b| b.cover_search_m > 0.0)
+    }
+
     /// Whether two characters are friends by their sides: of the same side, or of two that
     /// stand to each other as `friend` ([`behaviour::stand_of`]). A character without a side
     /// is nobody's friend.
@@ -5323,7 +5339,7 @@ impl Sim {
                 .find(|(who, _, _)| *who == id)
                 .map(|(_, _, p)| *p);
             // Who hides behind a cover listens for whoever comes round it.
-            let heard_enemy = if behaviour.cover_search_m > 0.0 {
+            let heard_enemy = if self.listens_for_a_source(id) {
                 sounds
                     .iter()
                     .filter(|(who, source, _)| {
@@ -11529,6 +11545,26 @@ impl Sim {
                 hasher.write_f64(*v);
             }
         }
+        // Whose sound it was, under their own mark and only for a listener that decides by it
+        // ([`Sim::listens_for_a_source`]): two such states that heard another source act
+        // apart, so they hash apart. Every other world hashes as it did.
+        let from: Vec<(EntityId, EntityId, [f64; 3])> = self
+            .sounds
+            .iter()
+            .filter(|(who, _, _)| self.listens_for_a_source(*who))
+            .map(|(who, source, p)| (*who, *source, *p))
+            .collect();
+        if !from.is_empty() {
+            hasher.write_u64(HASH_MARK_HEARD_FROM);
+            hasher.write_u64(from.len() as u64);
+            for (who, source, p) in from {
+                hasher.write_u64(who.0);
+                hasher.write_u64(source.0);
+                for v in p {
+                    hasher.write_f64(v);
+                }
+            }
+        }
         // The routes of corners, under their own mark and only when there are any, so every
         // world without them hashes as it did.
         if !self.walks.is_empty() {
@@ -12713,5 +12749,100 @@ mod tests {
         assert_ne!(sim.state_hash(), first);
         sim.water_entries.clear();
         assert_eq!(sim.state_hash(), untouched.state_hash());
+    }
+
+    /// A flat world with `red`, who searches for cover within `cover_search_m`, and behind
+    /// him a `blue` of another side and a `mate` of his own, neither of whom searches.
+    fn with_a_man_who_takes_cover(cover_search_m: f64) -> (Sim, EntityId, EntityId, EntityId) {
+        let mut world = World::new("heard", 7);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let mut man = |name: &str, team: &str, at: [f64; 3], cover: f64| {
+            world
+                .add_entity(EntityDraft {
+                    name: name.into(),
+                    position: at,
+                    components: vec![
+                        Component::Character(gamecraft_world::Character::default()),
+                        Component::Health(gamecraft_world::Health {
+                            max: 100.0,
+                            current: 100.0,
+                            ..gamecraft_world::Health::default()
+                        }),
+                        Component::Behaviour(gamecraft_world::Behaviour {
+                            team: team.into(),
+                            cover_search_m: cover,
+                            ..gamecraft_world::Behaviour::default()
+                        }),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .expect("a valid character")
+        };
+        let red = man("Red", "red", [0.0, 0.0, 0.0], cover_search_m);
+        let blue = man("Blue", "blue", [0.0, 0.0, -20.0], 0.0);
+        let mate = man("Mate", "red", [6.0, 0.0, 4.0], 0.0);
+        let sim = Sim::new(world).expect("a world the simulation takes");
+        (sim, red, blue, mate)
+    }
+
+    /// Whose sound was heard is in the state hash for a listener that turns to an enemy it
+    /// hears come round its cover, and for nobody else: two simulations that differ in nothing
+    /// but who made the sound act apart, so they hash apart; a listener who does not search
+    /// for cover hashes as he did; and a copy, as a rollback keeps one, holds whose sound it
+    /// was.
+    #[test]
+    fn whose_sound_was_heard_is_hashed_for_one_who_turns_to_an_enemy() {
+        let (mut sim, red, blue, mate) = with_a_man_who_takes_cover(15.0);
+        assert!(
+            sim.listens_for_a_source(red),
+            "he turns to an enemy he hears"
+        );
+        assert!(
+            sim.brains.contains_key(&red),
+            "and has a brain to decide with"
+        );
+        let (me, enemy, friend) = (
+            sim.world.entity(red).expect("red"),
+            sim.world.entity(blue).expect("blue"),
+            sim.world.entity(mate).expect("the mate"),
+        );
+        assert_eq!(behaviour::stand_of(&sim.world, me, enemy), Relation::Enemy);
+        assert_ne!(behaviour::stand_of(&sim.world, me, friend), Relation::Enemy);
+        let at = [3.0, 0.0, 6.0];
+        let none = sim.state_hash();
+        sim.sounds.push((red, blue, at));
+        let from_enemy = sim.state_hash();
+        assert_ne!(from_enemy, none, "a sound heard is in the hash");
+        // A copy, as the ring of a rollback keeps one, holds whose sound it was with the sound.
+        let kept = sim.clone();
+        sim.sounds.clear();
+        sim.sounds.push((red, mate, at));
+        let from_mate = sim.state_hash();
+        assert_ne!(
+            from_enemy, from_mate,
+            "he turns to the one and not to the other: the two hash apart"
+        );
+        assert_eq!(
+            kept.state_hash(),
+            from_enemy,
+            "a copy keeps whose sound it was"
+        );
+        // One who does not search for cover asks of a sound only where it started.
+        let (mut plain, red, blue, mate) = with_a_man_who_takes_cover(0.0);
+        assert!(!plain.listens_for_a_source(red));
+        plain.sounds.push((red, blue, at));
+        let enemy = plain.state_hash();
+        plain.sounds.clear();
+        plain.sounds.push((red, mate, at));
+        assert_eq!(
+            plain.state_hash(),
+            enemy,
+            "a listener who does not take cover hashes as he did"
+        );
     }
 }

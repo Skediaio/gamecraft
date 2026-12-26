@@ -983,6 +983,13 @@ whether it is seen, and the cover (point, protection, corners passed, phase and 
 and under a mark of its own, only while a cover did not hide some behaviour, that it fights in
 the open there and how many such covers it left in a row.
 
+The sounds a character heard since it last decided are hashed by who heard each and where it
+started. *Whose* sound it was is written under a mark of its own (`HASH_MARK_HEARD_FROM`), and
+only for a listener that searches for cover (2026-12-26): its decision is the only one that
+asks whose sound it heard (*An enemy who comes round it*), so two states that heard another
+source there act apart and hash apart. Every world where nobody behind a cover hears anything,
+or where no behaviour searches for one, hashes as it did.
+
 The teams have a mark of their own (`teams::HASH_MARK_TEAMS`), written only while a team has
 a member that acts: what each team knows (who told what, and since which tick), its
 overwatch and, only while it is so, the follower its leader waits for and the one it gave up.
