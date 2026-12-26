@@ -19,6 +19,17 @@ developer as a recommendation.
   the menu.
 - **Closing the window, control lines and Back on a failed loading stay the window's and the
   host's.** They never came through the game's input.
+- **What is held is let go when the screen comes, once** (`Game::hold_input`), as when the
+  window loses the keyboard. A release behind the screen is nobody's, so a button or a key held
+  then would stay down until it was pressed again. A key still held after that does not come back
+  by itself: the platform's repeat of it is not a press.
+- **Escape is Back on a join's screen** (`GameView::loading_back`, `loading_has_back`), as on a
+  loading that failed. There is no time limit that would end a join whose other side says
+  nothing: `gamecraft-net`'s socket reader sets no read timeout once the handshake is done
+  (`crates/gamecraft-net/src/socket.rs`, `read_connection`), and nothing clocks the hello or the
+  server's first state (`apps/gamecraft/src/game/net.rs`, `Net::joining`). With every key nobody's
+  behind the screen, the window could never leave such a session. An opening and a start keep no
+  Back.
 
 Why: the repair above that held the keys behind a start's screen covered a start only. A game that
 opened, a world a menu's row loaded behind the same screen, let a click through to the menu under

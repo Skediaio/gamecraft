@@ -2993,12 +2993,14 @@ impl Game {
         (sim.lamps_switched().clone(), look)
     }
 
-    /// The window lost the keyboard: every key is let go.
+    /// The window lost the keyboard, or the loading screen came over a world not seen yet
+    /// ([`Game::hold_input`]): every key, button and drag is let go.
     pub fn release_keys(&mut self) {
         self.controls.release_all();
         self.gm_release_mouse();
         self.map_release();
         self.inventory_release();
+        self.menu_release();
     }
 
     /// The pointer was released: the mouse's buttons are let go, the keys stay.
@@ -3007,6 +3009,7 @@ impl Game {
         self.gm_release_mouse();
         self.map_release();
         self.inventory_release();
+        self.menu_release();
     }
 
     /// A frame of `frame_s` seconds passed: honours the world's view rule as it stands now,

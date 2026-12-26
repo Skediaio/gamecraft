@@ -729,12 +729,21 @@ impl App {
         }
     }
 
-    /// Back on a failed loading ([`crate::loading`]): true when the window left one.
+    /// Back on a loading screen ([`crate::loading`]): a failed loading is left or given up, a
+    /// join is left. True when it did something.
     fn loading_back(&mut self) -> bool {
         let (Some(game), Some(gpu)) = (&mut self.game, self.screen.gpu()) else {
             return false;
         };
         gpu.view.loading_back(game)
+    }
+
+    /// Whether Escape is Back now: a loading that failed, or the screen of a join, which
+    /// nobody may have to sit out (`GameView::loading_has_back`).
+    fn loading_has_back(&mut self) -> bool {
+        self.screen
+            .gpu()
+            .is_some_and(|gpu| gpu.view.loading_has_back())
     }
 
     /// Whether a failed loading shows its Back button now.
@@ -1423,14 +1432,14 @@ impl ApplicationHandler for App {
                     self.show_stats = !self.show_stats;
                     return;
                 }
-                // Escape or Enter is Back on a failed loading.
-                if event.state == ElementState::Pressed
-                    && matches!(
-                        event.physical_key,
-                        PhysicalKey::Code(KeyCode::Escape | KeyCode::Enter)
-                    )
-                    && self.loading_failed()
-                {
+                // Escape is Back on a join's screen and on a failed loading; Enter too on a
+                // failed one, whose button it presses.
+                let back = match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape) => self.loading_has_back(),
+                    PhysicalKey::Code(KeyCode::Enter) => self.loading_failed(),
+                    _ => false,
+                };
+                if event.state == ElementState::Pressed && back {
                     self.loading_back();
                     return;
                 }

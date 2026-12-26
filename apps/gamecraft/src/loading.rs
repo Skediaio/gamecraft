@@ -663,18 +663,24 @@ impl GameView {
         self.given_up == Some(game.session().revision())
     }
 
-    /// Back on a failed loading: a join is left, a build is given up and built at once as
-    /// before. False when nothing failed.
+    /// Back: a join is left and its screen goes, and a build that failed is given up and built
+    /// at once as before. False when there is nothing to go back from ([`Self::loading_has_back`]).
+    ///
+    /// A join that did not fail is left all the same. A server can take a connection and its
+    /// handshake and then say nothing: the link's reader waits for ever and nothing clocks the
+    /// hello, so its screen would stand for ever, with every key nobody's behind it
+    /// ([`Game::behind_the_screen`]). Escape is Back there, through this way.
     pub fn loading_back(&mut self, game: &mut Game) -> bool {
         let Some(loader) = self.loader.as_ref() else {
             return false;
         };
-        if !loader.failed() {
+        let joining = loader.cause() == Cause::Join;
+        if !loader.failed() && !joining {
             return false;
         }
-        if loader.cause() == Cause::Join {
+        if joining {
             if let Err(e) = game.leave() {
-                crate::app::tell(&format!("Leaving the session after a failed join: {e}"));
+                crate::app::tell(&format!("Leaving the session from its loading screen: {e}"));
             }
         } else {
             self.given_up = Some(game.session().revision());
@@ -682,6 +688,14 @@ impl GameView {
         self.renderer_mut().cancel_preparation();
         self.loader = None;
         true
+    }
+
+    /// Whether Back does something now ([`Self::loading_back`]): a loading that failed, or the
+    /// screen of a join, which is left. An opening and a start have no Back.
+    pub fn loading_has_back(&self) -> bool {
+        self.loader
+            .as_ref()
+            .is_some_and(|l| l.failed() || l.cause() == Cause::Join)
     }
 
     /// Whether a failed loading shows its Back button.

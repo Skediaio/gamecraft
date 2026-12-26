@@ -340,6 +340,23 @@ window's and the view's; none of them comes through the game's input, and all wo
 whole rebuild of a world that is shown already is not one of these: its old picture stays and the
 player goes on under it.
 
+**Held when the screen comes** (2026-12-26). A release that arrives behind the screen is nobody's
+with the press, so what was held when the screen came would stay down: the left button went down
+on a row that opened another world, came up behind the screen, and the game still held it (a
+weapon fired at once); a movement key held while the world opened stayed down the same way. So
+when the screen comes all that is held is let go, once, as when the window loses the keyboard
+(`Game::hold_input`, `Game::release_keys`, `Game::release_mouse`): the keys, the buttons, the
+menu's pressed row and dragged slider, the map's drag and the inventory's press. A key still held
+then does not come back by itself: the platform's repeat of it is not a press.
+
+**A join's way out** (2026-12-26). A server can take a connection and its handshake and then say
+nothing: the link's reader waits for ever (the socket sets no read timeout once the handshake is
+done) and nothing clocks the hello or the first state, so the join's screen would stand for ever,
+with every key nobody's behind it. Escape is Back on a join's screen, through the way a failed
+loading already uses (`GameView::loading_back`): the window leaves the session and the screen
+goes. Enter is Back only on a loading that failed, whose button it presses. An opening and a
+start have no Back.
+
 **The pipelines** (2026-12-25; `apps/gamecraft/src/pipelines.rs`). A graphics driver that has not
 seen the scene's shaders compiles them, a minute of one core on a small machine at the first start
 of a game. The window makes none of them before its first picture: the screen itself needs one

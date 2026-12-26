@@ -141,7 +141,18 @@ impl Game {
     /// ([`crate::view::GameView::loading_unseen`]): keys, the pointer and the pads are nobody's
     /// until it is gone ([`Game::behind_the_screen`]). Said by the view once a frame. A click
     /// that comes meanwhile is nobody's: it is not kept for when the screen is gone.
+    ///
+    /// When the screen comes, all that is held is let go, as when the window loses the
+    /// keyboard ([`Game::release_keys`], [`Game::release_mouse`]): a release that arrives behind
+    /// the screen is nobody's, so a button or a key held then would stay down until it was
+    /// pressed again. Said once, at the screen's coming: a key still held after that does not
+    /// come back by itself, for the platform's repeat of it is not a press
+    /// ([`crate::keys::key_event`]).
     pub fn hold_input(&mut self, on: bool) {
+        if on && !self.input_held {
+            self.release_keys();
+            self.release_mouse();
+        }
         self.input_held = on;
     }
 

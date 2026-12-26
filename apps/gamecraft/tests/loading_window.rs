@@ -16,6 +16,7 @@
 
 use gamecraft::game::{Game, Start};
 use gamecraft::input::Key;
+use gamecraft::keys;
 use gamecraft::loading::{Joining, LoadStep, SLICE_MS, START_NEAR_M};
 use gamecraft::view::GameView;
 use gamecraft_engine::controls::Input;
@@ -25,6 +26,7 @@ use gamecraft_world::{Component, EntityDraft, Plant, Terrain, TerrainLayer, Terr
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
+use winit::keyboard::{KeyCode, PhysicalKey};
 
 /// The longest a frame of loading may hold the window's loop: a slice and the generation of
 /// one plant on a software adapter's slow processor, with room to spare. Before 2026-12-22 a
@@ -293,9 +295,15 @@ fn frame(game: &mut Game, view: &mut GameView) -> LoadStep {
 /// A click of the left button at `at`, pixels of the picture, as the window's pointer makes
 /// it: the cursor moves there, the button goes down and up.
 fn click(game: &mut Game, at: [f64; 2]) {
+    press(game, at);
+    let _ = game.input(Input::MouseLeft, false);
+}
+
+/// The left button goes down at `at` and stays down, as a press of the window's pointer does
+/// before its release.
+fn press(game: &mut Game, at: [f64; 2]) {
     game.cursor(at[0], at[1], 320.0, 180.0);
     let _ = game.input(Input::MouseLeft, true);
-    let _ = game.input(Input::MouseLeft, false);
 }
 
 /// Where the row `id` of the open menu is, in pixels of the picture.
@@ -306,6 +314,30 @@ fn where_the_row_is(game: &Game, id: &str) -> [f64; 2] {
         .unwrap_or_else(|| panic!("the menu draws no row `{id}`"));
     let [x, y] = row.area.centre();
     [f64::from(x), f64::from(y)]
+}
+
+/// A window whose world is shown, the pause menu open and a world file beside it that a row
+/// can open: what a player has when a row of the menu loads another world. The folder is the
+/// caller's to remove.
+fn shown_with_the_pause_menu(
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+) -> (Game, GameView, std::path::PathBuf) {
+    let mut game = Game::new(World::new("Empty", 1));
+    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
+    assert_eq!(frame(&mut game, &mut view), LoadStep::Idle);
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(game.menu_open());
+    let dir = std::env::temp_dir().join(format!("gamecraft-open-click-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    game.host_mut().set_access(gamecraft_automation::Access {
+        read_root: Some(dir.clone()),
+        ..Default::default()
+    });
+    std::fs::write(dir.join("forest.gamecraft"), forest().to_json().unwrap()).unwrap();
+    (game, view, dir)
 }
 
 /// Seen in a window: a row of the pause menu opened another world, and while the loading
@@ -319,20 +351,7 @@ fn a_click_behind_the_loading_screen_of_an_open_reaches_no_menu_row() {
     let Some((_guard, device, queue)) = gpu() else {
         return;
     };
-    let mut game = Game::new(World::new("Empty", 1));
-    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
-    assert_eq!(frame(&mut game, &mut view), LoadStep::Idle);
-    // The pause menu, and its row that opens a world file.
-    game.key(Key::Release, true);
-    game.key(Key::Release, false);
-    assert!(game.menu_open());
-    let dir = std::env::temp_dir().join(format!("gamecraft-open-click-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    game.host_mut().set_access(gamecraft_automation::Access {
-        read_root: Some(dir.clone()),
-        ..Default::default()
-    });
-    std::fs::write(dir.join("forest.gamecraft"), forest().to_json().unwrap()).unwrap();
+    let (mut game, mut view, dir) = shown_with_the_pause_menu(device, queue);
     let loaded = open_by_a_row(&mut game, "forest.gamecraft");
     assert_ne!(loaded["ok"], false, "{loaded}");
     // The frame after the press shows the screen, and the menu stays open under it.
@@ -373,6 +392,158 @@ fn a_click_behind_the_loading_screen_of_an_open_reaches_no_menu_row() {
     frame(&mut game, &mut view);
     assert!(game.take_quit(), "Quit does nothing once the menu is seen");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Seen in a window: the left button went down on a row that opened another world and came up
+/// behind the loading screen; after the screen the game still held it, and a weapon would
+/// fire at once. A movement key held while the world opened stayed down the same way. When the
+/// screen comes, all that is held is let go, as when the window loses the keyboard; a key still
+/// held then does not come back by itself, and the first click once the menu is seen is the
+/// menu's.
+#[test]
+fn a_button_let_go_behind_the_loading_screen_does_not_stay_down() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let (mut game, mut view, dir) = shown_with_the_pause_menu(device, queue);
+    // The player presses the pause menu's first row with the pointer; here that row opens a
+    // world file, as a pack's own row may.
+    let resume = where_the_row_is(&game, "resume");
+    press(&mut game, resume);
+    assert!(game.key_held(Input::MouseLeft));
+    let row = Target {
+        element: "resume".into(),
+        row: 0,
+    };
+    let act =
+        json!({"op": "command", "command": "file.open", "params": {"path": "forest.gamecraft"}});
+    assert!(
+        game.session_mut().menu_set_busy(Some((row, act))).is_some(),
+        "the press left no row waiting"
+    );
+    // A movement key is held, and Shift with it.
+    let _ = game.input(Input::KeyW, true);
+    let _ = game.input(Input::ShiftLeft, true);
+    assert!(game.key_held(Input::KeyW) && game.key_held(Input::ShiftLeft));
+    // A frame draws the row busy, the one after runs it, and the screen comes.
+    assert_eq!(frame(&mut game, &mut view), LoadStep::Idle);
+    assert_eq!(frame(&mut game, &mut view), LoadStep::Screen);
+    assert_eq!(view.loading_state(&game)["cause"], "open");
+    // The button and the key come up behind the screen, where their release is nobody's:
+    // they may not stay down.
+    let _ = game.input(Input::MouseLeft, false);
+    let _ = game.input(Input::KeyW, false);
+    assert!(
+        !game.key_held(Input::MouseLeft),
+        "the button let go behind the screen stays down"
+    );
+    assert!(
+        !game.key_held(Input::KeyW),
+        "the key let go behind the screen stays down"
+    );
+    // Shift is still held when the screen comes: it is let go all the same.
+    assert!(
+        !game.key_held(Input::ShiftLeft),
+        "a key held when the screen came stays down"
+    );
+    let mut screens = 1;
+    while frame(&mut game, &mut view) == LoadStep::Screen {
+        screens += 1;
+        assert!(screens < 100_000, "loading does not end");
+    }
+    frame(&mut game, &mut view);
+    frame(&mut game, &mut view);
+    let held = |game: &Game| {
+        [Input::MouseLeft, Input::KeyW, Input::ShiftLeft]
+            .iter()
+            .any(|input| game.key_held(*input))
+    };
+    assert!(
+        !held(&game),
+        "something let go behind the screen is down again"
+    );
+    // The platform repeats a key that is still held: a repeat is not a press.
+    assert!(!keys::key_event(
+        &mut game,
+        &PhysicalKey::Code(KeyCode::ShiftLeft),
+        true,
+        true,
+        None
+    ));
+    assert!(
+        !held(&game),
+        "a key still held when the screen came came back by itself"
+    );
+    // No row is drawn pressed for a button that is up, and the first click is the menu's.
+    assert!(
+        game.menu_frame(320, 180).unwrap().look.pressed.is_none(),
+        "a row is drawn pressed for a button that is up"
+    );
+    let quit = where_the_row_is(&game, "quit");
+    click(&mut game, quit);
+    assert!(
+        !game.menu_state()["confirm"].is_null(),
+        "the first click once the menu is seen does nothing"
+    );
+    let yes = where_the_row_is(&game, "confirm_yes");
+    click(&mut game, yes);
+    frame(&mut game, &mut view);
+    frame(&mut game, &mut view);
+    assert!(game.take_quit(), "yes does nothing once the menu is seen");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A join has a way out whatever the other side does. A server that took the connection and
+/// its handshake, and then said nothing, is never found out: the link's reader waits for ever
+/// and nothing clocks the hello. So the screen of a join would stand for ever, and since keys
+/// do nothing behind it, Escape is Back there, as it is on a loading that failed: the window
+/// leaves the session and the screen goes.
+#[test]
+fn a_join_nobody_answers_has_a_way_out() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    // A host that serves and shows no frame: it takes the connection and its handshake, and
+    // nobody reads the hello.
+    let mut host = Game::new(World::new("Host", 1));
+    let url = host.serve(0).expect("the window serves its world");
+    let mut game = Game::new(World::new("Empty", 1));
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Low,
+        None,
+        (320, 180),
+    );
+    game.join_returning(&url).expect("the window joins");
+    assert_eq!(game.net_role(), Some("client"));
+    assert_eq!(game.joining(), Some(Joining::Connecting));
+    assert_eq!(
+        view.load_step(&game, game.joining(), (0, 0)),
+        LoadStep::Screen
+    );
+    assert!(!view.loading_failed(), "nothing failed: nobody answered");
+    assert!(view.loading_has_back());
+    assert!(
+        view.loading_back(&mut game),
+        "Escape behind a join's screen does nothing: the window cannot leave"
+    );
+    assert!(!view.loading());
+    assert!(!view.loading_has_back());
+    assert_eq!(game.net_role(), None, "the window is still in the session");
+    assert_eq!(
+        view.load_step(&game, game.joining(), (0, 0)),
+        LoadStep::Idle
+    );
+
+    // An opening has no Back, as a start has none: a join is the only one that is left.
+    let mut opening = Game::new(forest());
+    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
+    assert_eq!(view.load_step(&opening, None, (0, 0)), LoadStep::Screen);
+    assert_eq!(view.loading_state(&opening)["cause"], "open");
+    assert!(!view.loading_has_back());
+    assert!(!view.loading_back(&mut opening));
+    assert!(view.loading());
 }
 
 #[test]
