@@ -1128,3 +1128,205 @@ fn a_parked_vehicle_s_parts_are_posed_at_once_whatever_else_moved() {
         "and nothing after, while it stands"
     );
 }
+
+/// The yard's car without its driver, driven into the middle of a ground cell, with both
+/// renderers: what the tests of a play over a posed part start from.
+struct Posed {
+    world: World,
+    yard: Yard,
+    field: std::sync::Arc<HeightField>,
+    r: WorldRenderer,
+    whole: WorldRenderer,
+    camera: Camera,
+}
+
+fn posed_yard(device: &wgpu::Device, queue: &wgpu::Queue) -> Posed {
+    let mut world = moving::earth(512.0, 8.0);
+    let middle = [4.0, -12.0];
+    let yard = moving::yard(&mut world, middle);
+    world.remove_entity(yard.driver).unwrap();
+    let ground = world.build_ground().unwrap().unwrap();
+    let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    let mut whole = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    for renderer in [&mut r, &mut whole] {
+        moving::provide(renderer);
+    }
+    moving::drive_empty(&mut world, &yard, middle, 90.0, 0.0);
+    Posed {
+        world,
+        yard,
+        field: ground.field,
+        r,
+        whole,
+        camera: near(middle),
+    }
+}
+
+/// `n` frames from `eye` with the world as it is: how many instances they wrote.
+fn written_in(r: &mut WorldRenderer, from: usize, n: usize, eye: Camera) -> u64 {
+    let before = r.instance_writes();
+    for i in 0..n {
+        r.advance(eye, (from + i) as f64 / 60.0).unwrap();
+    }
+    r.instance_writes() - before
+}
+
+/// The cradle's nodes out in the world, for the car.
+fn cradle_out(car: gamecraft_world::EntityId) -> BTreeMap<gamecraft_world::EntityId, Vec<String>> {
+    BTreeMap::from([(car, vec!["cradle".to_owned()])])
+}
+
+/// A part at its rest that a play hides is not drawn again by the posing: of a part at its
+/// rest the posing holds nothing, so what another posed over it stays, as before 2026-12-26.
+/// In the first round of that change a part at its rest was written at its rest again as soon
+/// as any other part was held (here the wheels, turned and sprung), by a pass over the list of
+/// what to put back: the cradle, out in the world, was drawn from the second frame on.
+#[test]
+fn a_part_at_its_rest_that_a_play_hides_is_not_drawn_again() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let Posed {
+        world,
+        yard,
+        field,
+        mut r,
+        mut whole,
+        camera,
+    } = posed_yard(&device, &queue);
+    let field = Some(&*field);
+    // The mount at its rest; the wheels turned and sprung, so their parts are held.
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_wheels(moving::wheels(&yard, 150.0, 12.0));
+        renderer.set_out_nodes(cradle_out(yard.car));
+    }
+    let hidden = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "cradle-out");
+    assert_eq!(
+        written_in(&mut r, 1, 30, camera),
+        0,
+        "the cradle at its rest is not written again while the wheels are held"
+    );
+    let still = picture(&mut r, camera);
+    assert_eq!(
+        differing(&hidden, &still),
+        0,
+        "and it is still not drawn after thirty frames"
+    );
+    // The node in: the cradle is drawn, and the picture is another one.
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_out_nodes(BTreeMap::new());
+    }
+    let shown = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "cradle-in");
+    assert!(
+        differing(&hidden, &shown) > 20,
+        "the cradle is drawn when its node is in: {}",
+        differing(&hidden, &shown)
+    );
+}
+
+/// A play that poses a mount's part in the very frame the mount's pose is first written (the
+/// cradle is out as the mount trains), and lets go after: the part keeps the pose the
+/// simulation says. In the first round of 2026-12-26 the next frame's putting back at the rest
+/// wrote over the pose the record still held as written, and the cradle stayed at its rest
+/// until the mount moved.
+#[test]
+fn a_part_a_play_poses_as_its_pose_is_first_held_keeps_it_when_the_play_lets_go() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let Posed {
+        world,
+        yard,
+        field,
+        mut r,
+        mut whole,
+        camera,
+    } = posed_yard(&device, &queue);
+    let field = Some(&*field);
+    // The mount trains, and the cradle is out, before the first sync: the first frame is the
+    // one that writes the mount's pose.
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_mounts(moving::mounts(&yard, 80.0));
+        renderer.set_out_nodes(cradle_out(yard.car));
+    }
+    same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "cradle-out-trained",
+    );
+    // The play lets go: the cradle is where the simulation has the mount.
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_out_nodes(BTreeMap::new());
+    }
+    let let_go = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "cradle-let-go");
+    // The mount really is trained: not the picture of the mount at its rest.
+    whole.set_mounts(BTreeMap::new());
+    whole.release_world();
+    assert_eq!(whole.sync(&world, field), Vec::<String>::new());
+    let at_rest = picture(&mut whole, camera);
+    assert!(
+        differing(&let_go, &at_rest) > 20,
+        "the mount is trained: {}",
+        differing(&let_go, &at_rest)
+    );
+    assert_eq!(
+        written_in(&mut r, 20, 10, camera),
+        0,
+        "and nothing after, while it stands"
+    );
+}
+
+/// A mount taken away of a vehicle in a running world: the vehicle is of the scene's key, so
+/// the scene is built again and the ring and the cradle stand at their rest as a whole build
+/// draws them. The document cannot leave a part posed without a build (its wheels and mounts,
+/// its model and its vehicle component are all of the key, `DrawnEntity`); what the record
+/// holds and no frame places any more it puts back itself (`renderer/part_poses.rs`).
+#[test]
+fn a_mount_taken_away_in_a_running_world_builds_and_stands_at_its_rest() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let Posed {
+        mut world,
+        yard,
+        field,
+        mut r,
+        mut whole,
+        camera,
+    } = posed_yard(&device, &queue);
+    let field = Some(&*field);
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_mounts(moving::mounts(&yard, 80.0));
+    }
+    let trained = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "mount-trained");
+    // The gunner's mount is taken away.
+    for component in &mut world.entity_mut(yard.car).unwrap().components {
+        if let Component::Vehicle(vehicle) = component {
+            for seat in &mut vehicle.seats {
+                seat.mount = None;
+            }
+        }
+    }
+    let builds = r.rebuild_count();
+    let taken = same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "mount-taken-away",
+    );
+    assert_eq!(
+        r.rebuild_count(),
+        builds + 1,
+        "a vehicle changed is a build"
+    );
+    assert!(
+        differing(&trained, &taken) > 20,
+        "the ring and the cradle stand at their rest: {}",
+        differing(&trained, &taken)
+    );
+}
