@@ -50,7 +50,10 @@ fn get_spec() -> CommandSpec {
         &format!(
             "{{id, name, position, rotation_y_deg, pitch_deg, roll_deg, scale, prefab: id | null, \
              overrides: [...] \
-             (its components that differ from its prefab's), parent: id | null, prefab_child: \
+             (its components that differ from its prefab's), removed_components?: [type, ...] \
+             (since 2026-12-26: the component types entity.remove_component took off an \
+             instance, kept in the file so that a later change of the prefab does not bring \
+             them back; only where there is one), parent: id | null, prefab_child: \
              index | null (which child of its parent's prefab it is; such a child is derived \
              data, the file keeps only its changes), children: [ids], layer: name | null (null: the world's default layer), components: [...] (the effective ones), ground_height_m: \
              number | null (null without ground beneath), height_above_ground_m: number | null, \
@@ -225,6 +228,14 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             .and_then(|sim| crate::body_cmds::collider_parts(sim.world(), entity))
             .map_or(Value::Null, |parts| json!(parts)),
     });
+    // What an instance lacks of its prefab (since 2026-12-26): shown where there is some, so
+    // that an entity without reads as it did.
+    let removed = world.removed_components_of(id);
+    if !removed.is_empty()
+        && let Some(object) = answer.as_object_mut()
+    {
+        object.insert("removed_components".to_owned(), json!(removed));
+    }
     // Every character reports what it carries and what that does to it.
     if let Some(load) = world.load_report(id)
         && let Value::Object(fields) = &mut answer
