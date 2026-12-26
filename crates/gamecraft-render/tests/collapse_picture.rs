@@ -73,7 +73,7 @@ fn falling<const N: usize>(at: [([f64; 3], f64); N]) -> (World, gamecraft_world:
     });
     world.environment.time_of_day_h = 14.0;
     world.environment.wind_speed_mps = 0.0;
-    world.environment.cloud_cover = 1.0;
+    world.environment.cloud_cover = 0.35;
     for (at, yaw) in at {
         add_falling(&mut world, at, yaw);
     }
@@ -720,7 +720,7 @@ fn slope_world(at: [f64; 3], yaw_deg: f64, slope: f64, size_m: f64) -> World {
     });
     world.environment.time_of_day_h = 14.0;
     world.environment.wind_speed_mps = 0.0;
-    world.environment.cloud_cover = 1.0;
+    world.environment.cloud_cover = 0.35;
     add_falling(&mut world, at, yaw_deg);
     world
 }
@@ -759,7 +759,7 @@ fn stills_of_a_body_by_a_railing_a_doorway_a_slope_and_stairs() {
         scenes.push((
             world,
             0.0,
-            camera([-3.2, 2.6, 2.6], [0.0, 0.3, -0.2]),
+            camera([-2.0, 1.5, 1.7], [0.0, 0.25, -0.1]),
             "fall-scene-railing.png",
         ));
     }
@@ -771,7 +771,7 @@ fn stills_of_a_body_by_a_railing_a_doorway_a_slope_and_stairs() {
         scenes.push((
             world,
             0.0,
-            camera([2.6, 2.4, 3.4], [0.0, 0.4, -0.4]),
+            camera([1.9, 1.5, 2.3], [0.0, 0.3, -0.4]),
             "fall-scene-doorway.png",
         ));
     }
@@ -781,7 +781,7 @@ fn stills_of_a_body_by_a_railing_a_doorway_a_slope_and_stairs() {
         scenes.push((
             world,
             180.0,
-            camera([-3.4, 2.8, -3.0], [0.0, 0.3, 0.0]),
+            camera([-2.0, 1.6, -1.9], [0.0, 0.3, 0.0]),
             "fall-scene-slope.png",
         ));
     }
@@ -800,7 +800,7 @@ fn stills_of_a_body_by_a_railing_a_doorway_a_slope_and_stairs() {
         scenes.push((
             world,
             0.0,
-            camera([-2.8, 2.4, 2.4], [0.0, 0.3, -0.3]),
+            camera([-1.8, 1.5, 1.7], [0.0, 0.3, -0.4]),
             "fall-scene-stairs.png",
         ));
     }

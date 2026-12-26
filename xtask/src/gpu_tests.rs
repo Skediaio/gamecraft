@@ -121,6 +121,7 @@ const GPU: &[Gpu] = &[
     // engine, headless, two whole builds of a 128 m road and three pictures of 640x480 from
     // above.
     gpu("gamecraft-render", "compacted_track", 150),
+    gpu("gamecraft-render", "collapse_fall", 40),
     gpu("gamecraft-render", "collapse_picture", 70),
     gpu("gamecraft-render", "decals", 195),
     gpu("gamecraft-render", "depth", 155),

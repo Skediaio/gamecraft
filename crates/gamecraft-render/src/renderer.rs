@@ -1977,8 +1977,11 @@ impl CharacterGroup {
             // A character that has fallen is drawn in the box of its fall
             // (`docs/design/death.md`, *The picture*).
             let fall = falls.get(&e.id).copied();
+            // The body drawn by its own rig, and the gear on its skeleton, which stands in the
+            // wearer's frame: both take the box of a fall ([`drawn_in`]). A rigid item on a
+            // socket keeps the entity's pose and is placed on its socket below.
             let own = |e: &Entity| {
-                if self.on_rig {
+                if self.on_rig || self.on_skeleton {
                     drawn_in(e, self.body, fall)
                 } else {
                     character_pose_in(e, self.body, fall)
