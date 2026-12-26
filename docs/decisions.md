@@ -8,6 +8,65 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-26: The lines of the search for cover are counted by question; a plant on its own is met through its box, and a box is asked with the line's reciprocals; no answer changes
+
+The lines of the search for cover (`design/ai.md`, *Cover*) were 6 to 8 ms of a busy tick with
+60 men in a town, and with 120 nearly every tick was over 16 ms. The ideas were guesses; the
+work was counted first and built after, and only what keeps every answer the same.
+
+- **Counted, by question.** `cover::CoverWork` counts the searches, every line by the question
+  it asks (`sight`: the named line to the eyes or the chest of a place; `relief`; `leaf`; `way`;
+  `peek`; `seen`: does it see me), what a line is tested against (`looked`) and goes into
+  (`met`), and the boxes it asks before that (`boxed`: every member of every cell of the grid
+  the line crossed, and everything found everywhere). `Sim::cover_work` and
+  `Sim::tick_cover_work` give them; `TickWork` keeps its two fields, which `ai-low-wall` and
+  `ai-relief-bound` pin. Measured at 24, 60 and 120 men (`cover_load.rs`,
+  `the_lines_of_the_search_by_question`): in a town 59 to 82 % of a search's lines name a
+  cover, on hills a sixth are the relief's, in a wood 64 % go through the leaves. A town line
+  tests 1 to 2 entities and asks 110 to 270 boxes; a line in the open asks none. A leaf line in
+  a wood looked at 43 to 50 plants and went into 1.4 to 1.8. Over a run under 2 % of the lines
+  were asked before in the same tick. Of a search's lines, 46 % (town) to 93 % (wood) were
+  spent on places that could not have been the best by score.
+- **A plant that stands on its own is met through the box around it** (`Reach::Plant`). It was
+  `Reach::Leaves`, any ray through its cells may meet it, so that the slab of leaves between two
+  hedge plants is read from its plants; a line for the leaves then tested every plant of every
+  32 m cell it crossed. Its box is its footprint from the ground to the top of its crown or
+  trunk: everything a ray reads of it lies in there. A plant of a hedge kind is as it was. A
+  leaf line looks at 2.8 to 3.6 plants where it looked at 43 to 50, and reads the same to the
+  bit. Chosen over a finer grid for plants: nothing else changes.
+- **A box is asked with the line's reciprocals** (`index::Line`, `Reach::met_along`), worked out
+  once for the hundreds of boxes a line asks, and written out axis by axis where the test
+  divided twice on each axis for each box. The same boxes but for a line within a rounding of a
+  box's edge: every box keeps a centimetre (`BOX_MARGIN_M`) around anything a ray can hit. On
+  the same 2 000 lines through a district, the members' boxes took 5.6 to 5.8 µs with the
+  divisions and 4.2 to 4.5 with the reciprocals. Chosen over holding each member's box in its
+  cell (tried: no gain outside a shared machine's noise, and a copy of every box per cell) and
+  over finer cells (a line crosses more of them and each crossing is a lookup; and an 8 km world
+  stays a few ten thousand cells at 32 m).
+- **Not built: stopping a search when the best found cannot be beaten, and naming the cover only
+  of the places still in the race.** Both change the list, and the list is an answer: a
+  `query.cover` hands it to an agent whole (`protected_by` of every hidden place included), and
+  `ai::keep_or_switch` takes the first *reachable* place that protects, where a place is known
+  reachable only after its way was looked for. A pruned place can be the only reachable cover,
+  and the man goes without. The 46 to 93 % are the most it could ever save, and they stay spent.
+- **Not built: a memory of lines within a tick.** Under 2 % of the lines were asked before; in
+  the first ticks of a fight, when a platoon searches at once, up to a quarter.
+- **The budget of lines counts questions asked.** No line became fewer (a leaf line asks fewer
+  plants and a box is asked cheaper; the questions are the same), so `COVER_RAYS_PER_TICK`
+  charges what it did, no man searches a tick earlier, and no pinned hash moves. Had lines been
+  skipped, a man would search a tick earlier and a fight would change without an answer
+  changing; that is for the developer to choose, not this change.
+- **The proof.** The search as it was is kept for the tests only (`cover_reference.rs`) and
+  3 200 seeded searches in a release build (2 000 in a debug one) compare every candidate of
+  every answer with it: place, score and order, and every field. The scenes: flat ground, hills,
+  a wood with hedges and fallen trunks, ruins of solids of every kind, men with a shape that
+  move between the searches; one to eight threats; a bound's `towards`, a body that is down, a
+  seat, friends, every weight of the leaves.
+
+No state hash moved (`cargo xtask wasm-hash`, native = wasm). Why: rule 18 (count work and
+record before and after), rule 3 (the same answers to the bit), rule 4 (the list an agent reads
+is an answer), rule 11 (an oracle that is not argued).
+
 ### 2026-12-26: Whose sound was heard is in the state hash, for one who turns to an enemy's
 
 The sounds a character heard since it last decided were hashed by who heard each and where it
