@@ -319,10 +319,11 @@ the triggers' commands at a time, so one command is the longest a frame waits. T
 press shows the screen with the stage `start`, which counts those commands. What starts is what
 `sim.start` makes in one go, to the bit, and any command that comes in between finishes the start
 first. Then the scene is prepared as at an opening, and no tick runs before the player sees the
-world. A restart that takes less than 80 ms shows no screen. Keys and the pointer do nothing
-meanwhile; a start has no Back, as an opening has none. The window that hosts or joins a session
-starts in one go. The screen's own picture and the pack's fonts are read ahead of every other file,
-so its first frame has them.
+world. A restart that takes less than 80 ms shows no screen. Keys, the pointer and the pads do
+nothing until the screen is gone (`Game::behind_the_start`), so none opens a menu behind it; a
+start has no Back, as an opening has none. The window that hosts or joins a session starts in one
+go. The screen's own picture and the pack's fonts are read ahead of every other file, so its first
+frame has them.
 
 **The pipelines** (2026-12-25; `apps/gamecraft/src/pipelines.rs`). A graphics driver that has not
 seen the scene's shaders compiles them, a minute of one core on a small machine at the first start

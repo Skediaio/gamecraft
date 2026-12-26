@@ -264,6 +264,9 @@ fn watch(game: &mut Game, view: &mut GameView) -> u64 {
         if let Some(sim) = game.session().live() {
             assert_eq!(sim.tick(), 0, "a tick ran behind the loading screen");
         }
+        if game.start_progress().is_none() {
+            assert!(!game.menu_open(), "Escape opened a menu behind the screen");
+        }
         screens += 1;
         assert!(screens < 10_000, "the start does not end");
     }
@@ -344,6 +347,32 @@ fn play_from_the_command_line_shows_the_screen_before_it_starts() {
     let mut view = GameView::new(device, queue, Quality::Low, None, (WIDTH, HEIGHT));
     watch(&mut game, &mut view);
     assert_eq!(state(&game), state(&whole));
+}
+
+/// Whatever the machine's speed: the start's commands are over and its scene is being built.
+#[test]
+fn a_key_behind_the_loading_screen_of_a_start_does_nothing() {
+    let folder = project("keys", SMALL);
+    let mut game = Game::from_project(&folder.dir(), &sliced(false)).unwrap();
+    game.hold_ticks(true);
+    let mut frames = 0;
+    while game.start_progress().is_some() {
+        game.frame(FRAME_S);
+        frames += 1;
+        assert!(frames < 10_000, "the start does not end");
+    }
+    assert!(game.session().is_playing());
+    let escape = |game: &mut Game| {
+        let _ = game.input(Input::Escape, true);
+        let _ = game.input(Input::Escape, false);
+        game.frame(FRAME_S);
+    };
+    escape(&mut game);
+    assert!(!game.menu_open(), "Escape opened a menu behind the screen");
+    // The player sees the world: the same key opens the pause menu.
+    game.hold_ticks(false);
+    escape(&mut game);
+    assert!(game.menu_open(), "Escape opens no menu in play");
 }
 
 #[test]

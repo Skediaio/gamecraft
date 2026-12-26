@@ -1673,7 +1673,7 @@ impl Game {
     pub fn input(&mut self, input: Input, pressed: bool) -> Option<Action> {
         // A browser lets its audio sound from the user's first press on.
         self.audio.resume();
-        if self.beginning() {
+        if self.behind_the_start() {
             return None;
         }
         let was_free = self.pointer_is_free();
@@ -1737,7 +1737,7 @@ impl Game {
     /// the pointer while that screen is open, and the open menu's bindings list and the
     /// columns of it that do not fit the window.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
-        if self.beginning() {
+        if self.behind_the_start() {
             return None;
         }
         self.refresh_controls();
@@ -2238,7 +2238,7 @@ impl Game {
     /// same controls as the keys, and the map says what each does (by default start pauses
     /// and select switches the view).
     pub fn pad(&mut self, state: &PadState, dt_s: f64) {
-        if self.beginning() {
+        if self.behind_the_start() {
             return;
         }
         self.sync_look();
@@ -2400,7 +2400,7 @@ impl Game {
     /// up looks up. With the game master's camera looking (its right button held) the camera
     /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
-        if self.beginning() {
+        if self.behind_the_start() {
             return;
         }
         self.sync_look();

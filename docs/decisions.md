@@ -311,6 +311,9 @@ then built: over a second on a page with the loading screen standing still.
 - **A start in a world that is built is its own whole bar**, so bar and count say the same. A
   build that follows all the same goes on from where that bar was and fills the rest: the bar
   never moves back. A start last shown at 95 % leaves the build the last 5 %.
+- **Keys, the pointer and the pads are nobody's until the start's screen is gone**, for the build
+  that follows its commands as for the commands. Before, Escape during that build opened the pause
+  menu behind the screen, and the game began paused.
 - **A build in parts says where its time went**, as a whole build does (`BuildTimings`).
 
 ### 2026-12-25: The first start of a game compiles its shaders under the loading screen
