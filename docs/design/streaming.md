@@ -630,7 +630,9 @@ window did both on the frame that first showed it. Now its frames do neither.
   (`Host::asset_want`). The renderer takes each result **by its content**, as a read ahead
   of a model: only while the bytes the making saw are the bytes the renderer holds then
   (`WorldRenderer::provide_decoded_ahead`); otherwise the build decodes, bakes or reads the
-  thing itself, by the same functions over the same bytes, so the picture is the same. A
+  thing itself, by the same functions over the same bytes, so the picture is the same. The
+  image files among a model's own files (a `.gltf`'s textures) are decoded with the model,
+  not by themselves. A
   hostile file is the same error ahead as on the spot (the decode's size limits hold on the
   thread too; a file whose header cannot be read has no cost to reserve and is left to the
   frame), and a job that panics is done again where it was asked, as ever.
@@ -641,10 +643,20 @@ window did both on the frame that first showed it. Now its frames do neither.
   pixels times four, and the bytes); a surface reserves its peak and keeps only what it
   bakes. No room: the image is not decoded ahead, the frame decodes it as it always did, and
   the job is **asked again as room comes free** (`Game::ask_deferred`, a few at a time) —
-  but never for a file the view uploaded already (`WorldRenderer::uploaded_images`), so no
-  image is decoded twice. The room comes back when the frame takes the result, when the
-  result is dropped, forgotten with its file, or unwound by a job that panicked. Nothing
-  decoded is thrown away for something bigger. Who gets room first: road surfaces and
+  but never for a file the view is done with (`WorldRenderer::uploaded_images`, the failed
+  uploads too), so no image is decoded twice; a cost dearer than the whole budget is dropped
+  at once, since it never has room. A model's images are reserved **together** (the sum
+  once, then each its part): all of them or none, so two threads cannot each lose half way
+  and decode the same images again. The room comes back when the frame takes the result,
+  when the result is dropped, forgotten with its file, or unwound by a job that panicked.
+  Nothing decoded is thrown away for something bigger. **A build that ends with nothing
+  waiting for a file lets go of what still waits** (`WorldRenderer`'s stores are cleared at
+  the end of a live sync and of the loading's uploads): what it did not take it did not
+  need — the same image in a second model shares the GPU's texture, a model no entity shows
+  is not uploaded — and a later build asks for what it needs through the hand-over, as
+  ever. So in a long game what waits goes back to nought and no room is held for good. A
+  surface or a layer made on the spot is refused ahead only until its file changes
+  (`ImagesAhead::forget` forgets that too). Who gets room first: road surfaces and
   layers (the dearest steps of a loading screen), then the images decals and sheets show,
   then the models' in the order the loading uploads them (`AssetJob::priority`); the
   hand-over is given out in the order asked, whatever order the threads work in. The

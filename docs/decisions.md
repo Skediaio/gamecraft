@@ -34,14 +34,21 @@ the models' reads of 2026-12-16:
 - **One budget for all that waits decoded, wherever it waits**: 256 MiB, shared by the
   threads and the renderer. A thread reserves an image's cost from its header before it
   decodes; what has no room is not decoded ahead, the frame decodes it, and it is asked
-  again as the uploads free room, never for a file the view uploaded already (so no image
-  is decoded twice). The room comes back when a frame takes the result, when it is dropped
-  or forgotten, or when a job panics. Room first for the road surfaces and the layers, then
-  for the images decals and sheets show, then for the models'. Not chosen: bounding only
-  what the renderer keeps (the first cut, refused on review: the reader decoded a whole
-  batch, 2.6 GB for the big game's models, and nine tenths of it was dropped and decoded
-  again by the frames); dropping the smallest waiting to make room (nothing decoded is
-  thrown away for something bigger); refusing the new.
+  again as the uploads free room, never for a file the view is done with (so no image is
+  decoded twice); a cost dearer than the whole budget is dropped at once. The room comes
+  back when a frame takes the result, when it is dropped or forgotten, or when a job
+  panics. A model's images are reserved together: all or none. Room first for the road
+  surfaces and the layers, then for the images decals and sheets show, then for the
+  models'. **A build that ends with nothing waiting for a file lets go of what no step
+  took**: the simplest rule that gives every room back in a long game, since a later build
+  asks for what it needs through the hand-over and a late result is dropped by content
+  anyway. Not chosen: bounding only what the renderer keeps (the first cut, refused on
+  review: the reader decoded a whole batch, 2.6 GB for the big game's models, and nine
+  tenths of it was dropped and decoded again by the frames); dropping the smallest waiting
+  to make room (nothing decoded is thrown away for something bigger); refusing the new;
+  deciding by the host's catalog whether a model is still shown (the catalog is the pack's,
+  not the world's: a model whose entity went is decoded once more than needed, and let
+  go of).
 - **Hostile files stay errors**: the decode's size limits hold on the thread, and a broken
   image ahead is the same sentence as on the spot; a job that panics is done again where it
   was asked, as ever.

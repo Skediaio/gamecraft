@@ -61,12 +61,20 @@ fn shrunk(side: u32, max_side: u32) -> u32 {
 /// decides ([`Self::reserve`]); the reservation is a [`Room`] that gives the cost back when
 /// the result is dropped. Counted with saturating atomics: a reservation that does not fit is
 /// refused and counted ([`Self::refused`]), and nothing is dropped to make room.
-#[derive(Debug)]
 pub struct DecodeBudget {
     max: u64,
     waiting: AtomicU64,
     refused: AtomicU64,
+    decoded: AtomicU64,
+    /// Called after an image is decoded under this budget, with its rank (tests: another
+    /// thread that takes room while a model's images are decoded one by one).
+    #[cfg(test)]
+    after_decode: std::sync::Mutex<Option<AfterDecode>>,
 }
+
+/// What runs after each image decoded under a budget, by its rank (tests only).
+#[cfg(test)]
+type AfterDecode = Box<dyn FnMut(usize) + Send>;
 
 /// A budget shared by a host's threads and the renderer.
 pub type SharedBudget = Arc<DecodeBudget>;
@@ -82,7 +90,16 @@ impl DecodeBudget {
             max: max_bytes,
             waiting: AtomicU64::new(0),
             refused: AtomicU64::new(0),
+            decoded: AtomicU64::new(0),
+            #[cfg(test)]
+            after_decode: std::sync::Mutex::new(None),
         }
+    }
+
+    /// What runs after each image decoded under this budget (tests only).
+    #[cfg(test)]
+    pub(crate) fn after_decode(&self, hook: impl FnMut(usize) + Send + 'static) {
+        *self.after_decode.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(hook));
     }
 
     /// The budget of [`Self::MAX_BYTES`], shared.
@@ -108,6 +125,11 @@ impl DecodeBudget {
     /// How many results were not made ahead because they had no room (a count of work).
     pub fn refused(&self) -> u64 {
         self.refused.load(Ordering::Relaxed)
+    }
+
+    /// How many images the threads decoded under this budget (a count of work).
+    pub fn decoded(&self) -> u64 {
+        self.decoded.load(Ordering::Relaxed)
     }
 
     /// Whether `cost` bytes fit beside what waits now: a glance for a host that decides what
@@ -165,18 +187,62 @@ impl DecodeBudget {
     /// when its header could be read but its pixels could not.
     pub fn decode_image(self: &Arc<Self>, path: &str, bytes: Vec<u8>) -> Option<ImageAhead> {
         let cost = Self::image_cost(&bytes)?;
-        let mut room = self.reserve(cost)?;
+        let room = self.reserve(cost)?;
+        Some(self.decode_under(path, bytes, room))
+    }
+
+    /// Decodes `bytes` under `room` (reserved for it already): what every decode ends with.
+    fn decode_under(self: &Arc<Self>, path: &str, bytes: Vec<u8>, mut room: Room) -> ImageAhead {
+        self.decoded.fetch_add(1, Ordering::Relaxed);
         let decoded = decode_image(&bytes);
         if decoded.is_err() {
             // Nothing decoded waits: the sentence does.
             room.shrink_to(len_of(&bytes));
         }
-        Some(ImageAhead {
+        #[cfg(test)]
+        if let Some(hook) = self
+            .after_decode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            hook(usize::try_from(self.decoded.load(Ordering::Relaxed)).unwrap_or(usize::MAX));
+        }
+        ImageAhead {
             path: path.to_string(),
             encoded: bytes,
             decoded,
             room,
-        })
+        }
+    }
+
+    /// Decodes the images `images` (each by the path it is read from) ahead together, as
+    /// [`Self::decode_image`] does one: the sum of their costs is reserved **once** before any
+    /// is decoded, then each image gets its part; so two threads cannot each lose half way and
+    /// decode the same images again later. `None` (and counted once) when the sum does not
+    /// fit, or when an image's header cannot be read: nothing is decoded then.
+    pub fn decode_images(
+        self: &Arc<Self>,
+        images: Vec<(String, Vec<u8>)>,
+    ) -> Option<Vec<ImageAhead>> {
+        let costs: Vec<u64> = images
+            .iter()
+            .map(|(_, bytes)| Self::image_cost(bytes))
+            .collect::<Option<_>>()?;
+        let sum = costs
+            .iter()
+            .fold(0u64, |sum, cost| sum.saturating_add(*cost));
+        let mut room = self.reserve(sum)?;
+        Some(
+            images
+                .into_iter()
+                .zip(costs)
+                .map(|((path, bytes), cost)| {
+                    let part = room.split(cost);
+                    self.decode_under(&path, bytes, part)
+                })
+                .collect(),
+        )
     }
 
     /// Bakes the images of `surface` from `files` ahead when the budget has room for what the
@@ -231,6 +297,17 @@ impl DecodeBudget {
     }
 }
 
+impl std::fmt::Debug for DecodeBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodeBudget")
+            .field("max", &self.max)
+            .field("waiting", &self.waiting())
+            .field("refused", &self.refused())
+            .field("decoded", &self.decoded())
+            .finish()
+    }
+}
+
 impl Default for DecodeBudget {
     fn default() -> Self {
         Self::new(Self::MAX_BYTES)
@@ -250,6 +327,19 @@ impl Room {
     /// The bytes it holds.
     pub fn cost(&self) -> u64 {
         self.cost
+    }
+
+    /// Hands `cost` of this room to a room of its own (an image's part of a model's
+    /// reservation); what is left of this one is given back when it is dropped.
+    fn split(&mut self, cost: u64) -> Room {
+        let cost = cost.min(self.cost);
+        self.budget.waiting.fetch_sub(cost, Ordering::Relaxed);
+        self.cost = self.cost.saturating_sub(cost);
+        self.budget.waiting.fetch_add(cost, Ordering::Relaxed);
+        Room {
+            budget: Arc::clone(&self.budget),
+            cost,
+        }
     }
 
     /// Keeps less: the difference is given back now (a result that held more while it was
@@ -849,6 +939,23 @@ impl ImagesAhead {
         self.read_here.insert(images.clone());
     }
 
+    /// Lets go of what still waits: images, surfaces and layers no build took. Called by a
+    /// build that ended with nothing left to upload and nothing waiting for a file: what it
+    /// did not take it did not need, and nothing later will ask for it by content (a build
+    /// that comes later asks for what it needs through the hand-over, as ever; a result that
+    /// comes after its thing was made on the spot is dropped when it comes). So the room
+    /// goes back to the threads, and in a long game nothing waits for good.
+    pub fn clear(&mut self) {
+        self.images.clear();
+        self.surfaces.clear();
+        self.layers.clear();
+    }
+
+    /// Whether anything waits for a build to take it.
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.surfaces.is_empty() && self.layers.is_empty()
+    }
+
     /// How the builds came by their images so far, how many results had no room, and what
     /// waits.
     pub fn counts(&self) -> ImageDecodes {
@@ -876,6 +983,13 @@ impl ImagesAhead {
     /// saw these bytes stays. Their room is given back.
     pub fn forget(&mut self, path: &str, now: Option<&[u8]>) {
         let stale = |seen: &Seen| seen.get(path).is_some_and(|saw| saw.as_deref() != now);
+        // Made on the spot from the file's last version: a result made again from its new
+        // one is taken.
+        self.baked_here
+            .retain(|surface| !surface.files().any(|file| file == path));
+        self.read_here.retain(|images| {
+            images.0.as_deref() != Some(path) && images.1.as_deref() != Some(path)
+        });
         let stale_surfaces: Vec<RoadSurface> = self
             .surfaces
             .values()
@@ -1215,6 +1329,166 @@ mod tests {
             at.copy_from_slice(&sum.to_be_bytes());
         }
         bytes
+    }
+
+    /// A surface baked on the spot is not refused ahead for good: when its file changes,
+    /// a result made from the file's new bytes is taken. The same for a layer.
+    #[test]
+    fn what_was_made_on_the_spot_is_taken_from_ahead_again_after_its_file_changed() {
+        let budget = DecodeBudget::shared_of(1 << 22);
+        let mut ahead = ImagesAhead::over(Arc::clone(&budget));
+        let s = surface(Some("roads/a.png"), None, None);
+        let m = material("roads/a.png", None);
+        let old: BTreeMap<String, Vec<u8>> =
+            [("roads/a.png".to_string(), png(16))].into_iter().collect();
+        assert!(ahead.take_surface(&s, &old).is_none());
+        ahead.surface_made(&s);
+        assert!(ahead.take_layer(&layer_images(&m), &old).is_none());
+        ahead.layer_made(&layer_images(&m));
+        // The file's new version, and results made ahead from it.
+        let new: BTreeMap<String, Vec<u8>> = [("roads/a.png".to_string(), png_of(16, 9))]
+            .into_iter()
+            .collect();
+        ahead.forget("roads/a.png", Some(&png_of(16, 9)));
+        ahead.keep_surface(budget.bake_surface(&s, &new).unwrap());
+        ahead.keep_layer(budget.read_layer(&m, &new).unwrap());
+        assert!(
+            ahead.take_surface(&s, &new).is_some(),
+            "the surface, taken from ahead"
+        );
+        assert!(
+            ahead.take_layer(&layer_images(&m), &new).is_some(),
+            "the layer, taken from ahead"
+        );
+        assert_eq!(ahead.counts().surfaces, DecodeCount { taken: 1, made: 1 });
+        assert_eq!(budget.waiting(), 0);
+        // An image decoded on the spot from the old bytes does not refuse the new ones.
+        let mut ahead = ImagesAhead::over(Arc::clone(&budget));
+        assert_eq!(ahead.decode(&png(16)).unwrap().width, 16);
+        ahead.forget("roads/a.png", Some(&png_of(16, 9)));
+        ahead.keep_image(budget.decode_image("roads/a.png", png_of(16, 9)).unwrap());
+        assert!(ahead.decode(png_of(16, 9).as_slice()).is_ok());
+        assert_eq!(ahead.counts().images, DecodeCount { taken: 1, made: 1 });
+    }
+
+    /// A model's images are reserved together, the sum once before any is decoded: with room
+    /// for all but one, nothing is decoded; with room for all, each image holds its part.
+    #[test]
+    fn a_model_s_images_are_reserved_together_or_not_at_all() {
+        let images = || {
+            vec![
+                ("models/m.png".to_string(), png(8)),
+                ("models/m_n.png".to_string(), png(16)),
+                ("models/m_orm.png".to_string(), png(32)),
+            ]
+        };
+        let costs: Vec<u64> = images()
+            .iter()
+            .map(|(_, bytes)| DecodeBudget::image_cost(bytes).unwrap())
+            .collect();
+        let sum: u64 = costs.iter().sum();
+        let budget = DecodeBudget::shared_of(sum - 1);
+        assert!(
+            budget.decode_images(images()).is_none(),
+            "one byte short: nothing"
+        );
+        assert_eq!(budget.decoded(), 0, "nothing decoded");
+        assert_eq!(budget.waiting(), 0);
+        assert_eq!(budget.refused(), 1);
+        let budget = DecodeBudget::shared_of(sum);
+        let decoded = budget.decode_images(images()).unwrap();
+        assert_eq!(budget.decoded(), 3);
+        assert_eq!(budget.waiting(), sum);
+        let held: Vec<u64> = decoded.iter().map(ImageAhead::bytes).collect();
+        assert_eq!(held, costs, "each image holds its own part");
+        drop(decoded);
+        assert_eq!(budget.waiting(), 0, "all of it back together");
+    }
+
+    /// Two threads that decode the same model's images at once: one reserves the sum and
+    /// decodes them all, the other gets nothing and decodes nothing. A thread that reserved
+    /// image by image could lose half way and throw away what it decoded, to be decoded
+    /// again later.
+    #[test]
+    fn two_threads_decoding_one_model_s_images_decode_them_once() {
+        let images = || {
+            vec![
+                ("models/m.png".to_string(), png(8)),
+                ("models/m_n.png".to_string(), png(16)),
+                ("models/m_orm.png".to_string(), png(32)),
+            ]
+        };
+        let sum: u64 = images()
+            .iter()
+            .map(|(_, bytes)| DecodeBudget::image_cost(bytes).unwrap())
+            .sum();
+        let budget = DecodeBudget::shared_of(sum);
+        let start = Arc::new(std::sync::Barrier::new(3));
+        let mut threads = Vec::new();
+        for _ in 0..2 {
+            let budget = Arc::clone(&budget);
+            let start = Arc::clone(&start);
+            threads.push(std::thread::spawn(move || {
+                start.wait();
+                budget.decode_images(images())
+            }));
+        }
+        start.wait();
+        // What the threads decoded is kept, as a hand-over keeps it until a build takes it.
+        let kept: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        let got: Vec<bool> = kept.iter().map(|images| images.is_some()).collect();
+        assert_eq!(
+            got.iter().filter(|got| **got).count(),
+            1,
+            "one thread, all of it: {got:?}"
+        );
+        assert_eq!(budget.decoded(), 3, "decoded once in all");
+        assert_eq!(budget.waiting(), sum);
+        drop(kept);
+        assert_eq!(budget.waiting(), 0);
+    }
+
+    /// Another thread takes room while a model's images are decoded: the sum was reserved
+    /// once before the first, so the other gets nothing of it and the model's images are all
+    /// decoded; a thread that reserved image by image would lose half way and throw away
+    /// what it decoded.
+    #[test]
+    fn room_taken_midway_by_another_thread_costs_no_model_its_images() {
+        let images = || {
+            vec![
+                ("models/m.png".to_string(), png(8)),
+                ("models/m_n.png".to_string(), png(16)),
+                ("models/m_orm.png".to_string(), png(32)),
+            ]
+        };
+        let costs: Vec<u64> = images()
+            .iter()
+            .map(|(_, bytes)| DecodeBudget::image_cost(bytes).unwrap())
+            .collect();
+        let sum: u64 = costs.iter().sum();
+        let budget = DecodeBudget::shared_of(sum);
+        // Right after the first image: another thread asks for all the room but one image.
+        let other = Arc::new(std::sync::Mutex::new(None));
+        budget.after_decode({
+            let budget = Arc::clone(&budget);
+            let other = Arc::clone(&other);
+            move |rank| {
+                if rank == 1 {
+                    *other.lock().unwrap_or_else(|e| e.into_inner()) =
+                        budget.reserve_for(sum - costs[0]);
+                }
+            }
+        });
+        let decoded = budget
+            .decode_images(images())
+            .expect("the sum was reserved first");
+        assert_eq!(decoded.len(), 3, "all of the model's images");
+        assert!(
+            other.lock().unwrap_or_else(|e| e.into_inner()).is_none(),
+            "the other thread found no room: the sum was taken"
+        );
+        assert_eq!(budget.decoded(), 3, "no image decoded to be thrown away");
+        assert_eq!(budget.waiting(), sum);
     }
 
     /// A worn road bakes the same bytes ahead and on the spot: the wear is deterministic.

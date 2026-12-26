@@ -363,11 +363,13 @@ fn a_build_decodes_nothing_on_its_frame_with_what_was_made_ahead_and_draws_the_s
         gamecraft_render::DecodeCount { taken: 1, made: 0 },
         "the layer read ahead"
     );
-    // The four images the surface and the layer were made of wait for nothing here: with
-    // them taken ahead, no build decodes those one by one, so the window's reader does not
-    // decode them by itself (it skips the files a make names unless a decal or a sheet
-    // shows them); this test's host made everything, as a reader without that rule would.
-    assert_eq!(counts.waiting, unused, "what was not taken waits");
+    // The four images the surface and the layer were made of were not taken one by one
+    // (the surface and the layer were): the build let go of them when it ended, so their
+    // room is back. A reader skips those files anyway (it does not decode a file a make
+    // names unless a decal or a sheet shows it); this test's host made everything.
+    assert!(unused > 0);
+    assert_eq!(counts.waiting, 0, "what no build took is let go of");
+    assert_eq!(budget.waiting(), 0);
     assert_eq!(counts.refused, 0);
 
     // A result made from other bytes than the renderer holds (an older version of the decal's
@@ -422,6 +424,10 @@ fn a_broken_image_ahead_is_the_error_of_the_spot() {
             r.provide_asset(path, bytes.clone());
         }
         let (problems, picture, _) = build(r);
+        assert!(
+            r.uploaded_images().contains("decals/d.png"),
+            "a file whose image failed is done with: its job is not asked again"
+        );
         (picture, problems)
     }) else {
         return;
@@ -518,4 +524,111 @@ fn a_model_with_parts_is_read_on_the_thread_as_its_build_reads_it() {
     };
     assert_eq!(read_ahead, (2, 0), "both reads taken from the thread's");
     same_picture("read ahead with its parts", &on_the_spot, &made_ahead);
+}
+
+/// What no build takes is let go of when the build has what it needs, so the room goes back
+/// to the threads: the same image in a second model (the two share the GPU's texture, so
+/// the second result is never taken), and a model no entity shows by the time it is there.
+#[test]
+fn what_no_build_takes_is_let_go_of_when_the_build_has_what_it_needs() {
+    let mut files = files();
+    files.insert("models/twin.glb".to_string(), CRATE.to_vec());
+    files.insert("models/ghost.glb".to_string(), CRATE.to_vec());
+    let budget = gamecraft_render::DecodeBudget::shared();
+    let mut decoded = decoded_ahead(&budget, &files);
+    // The twin's and the ghost's own images: the crate's bytes again, decoded ahead twice.
+    for asset in ["models/twin.glb", "models/ghost.glb"] {
+        decoded.images.extend(
+            read_model_ahead(asset, &files)
+                .decode_images_ahead(&budget)
+                .unwrap_or_default(),
+        );
+    }
+    assert_eq!(decoded.images.len(), 9);
+    let cost: u64 = decoded.images.iter().map(|image| image.bytes()).sum();
+    let (mut world, hf) = world();
+    world
+        .add_entity(EntityDraft {
+            name: "Twin".into(),
+            position: [-8.0, 0.0, -3.0],
+            components: vec![Component::Model(Model {
+                scale: 1.5,
+                solid: true,
+                ..Model::of("models/twin.glb")
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let Some((_, counts)) = with_renderer(|r| {
+        r.set_decode_budget(Arc::clone(&budget));
+        r.provide_decoded_ahead(decoded);
+        provide_all(r, &files);
+        assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+        let _ = r.render(&request()).unwrap();
+        let _ = r.render(&request()).unwrap();
+        ((), r.image_decodes())
+    }) else {
+        return;
+    };
+    assert_eq!(
+        counts.waiting, 0,
+        "the twin's and the ghost's results are let go of: the room is back ({counts:?})"
+    );
+    assert!(cost > 0);
+    assert_eq!(budget.waiting(), 0);
+    assert_eq!(
+        counts.images.made, 0,
+        "every image the build needed was ahead"
+    );
+}
+
+/// A result for a thing a build made on the spot already is let go of as well: a surface
+/// whose wear changed alone (its files were handed over before) is baked on the spot, and a
+/// result that comes for it later than the build does not wait for good.
+#[test]
+fn a_result_that_comes_after_the_build_made_its_thing_is_let_go_of() {
+    let files = files();
+    let budget = gamecraft_render::DecodeBudget::shared();
+    let (world, hf) = world();
+    let Some((_, counts)) = with_renderer(|r| {
+        r.set_decode_budget(Arc::clone(&budget));
+        // The files come, and the first build bakes the surface on the spot.
+        provide_all(r, &files);
+        assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+        let after_first = r.image_decodes();
+        assert_eq!(after_first.surfaces.made, 1);
+        assert_eq!(
+            after_first.waiting, 0,
+            "nothing waited before the first build"
+        );
+        // The result of the surface, baked ahead, comes now: after the build made it. The
+        // store knows the surface was baked here (until its file changes), so the late
+        // result is dropped when it comes.
+        let decoded = decoded_ahead(&budget, &files);
+        r.provide_decoded_ahead(decoded);
+        assert_eq!(
+            r.image_decodes().waiting,
+            0,
+            "the late surface result is dropped at the door"
+        );
+        // And the next build needs nothing of what came: the images and the layer too.
+        assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+        let _ = r.render(&request()).unwrap();
+        ((), r.image_decodes())
+    }) else {
+        return;
+    };
+    assert_eq!(counts.waiting, 0, "{counts:?}");
+    assert_eq!(
+        budget.waiting(),
+        0,
+        "what came late is let go of: the room is back"
+    );
+}
+
+/// Every file of `files` is handed to the renderer.
+fn provide_all(r: &mut WorldRenderer, files: &BTreeMap<String, Vec<u8>>) {
+    for (path, bytes) in files {
+        r.provide_asset(path, bytes.clone());
+    }
 }

@@ -58,6 +58,9 @@ impl WorldRenderer {
                 if self.upload_step(&mut uploads, &view) {
                     Some(FarAhead::Uploads { view, uploads })
                 } else {
+                    // The loading's uploads are done: what no step took is let go of, its
+                    // room back to the threads (the first live sync does the same).
+                    self.let_go_of_what_no_build_took();
                     self.plan_far_ahead(view, uploads.progress().1)
                 }
             }

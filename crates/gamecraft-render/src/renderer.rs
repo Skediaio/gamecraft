@@ -4778,8 +4778,53 @@ impl WorldRenderer {
         // A foretelling after this sync compares the next world with this one.
         self.foretold = Some(mounted.clone());
         self.foretold_shape = heights.map(FieldShape::of);
+        // The build had what it needed: what was decoded ahead and not taken is let go of,
+        // its room back to the threads.
+        self.let_go_of_what_no_build_took();
         self.timings.sync_ms = elapsed_ms(sync_clock);
         problems
+    }
+
+    /// Whether an upload failed for lack of a file the host has not handed over yet: the
+    /// build is not done then, and what was decoded ahead waits for the file
+    /// ([`Self::let_go_of_what_no_build_took`]).
+    fn waiting_for_files(&self) -> bool {
+        let missing = |files: &[String]| {
+            files
+                .iter()
+                .any(|file| !self.asset_files.contains_key(file))
+        };
+        self.models
+            .values()
+            .any(|made| made.as_ref().is_err_and(|failed| missing(&failed.files)))
+            || self
+                .surfaces
+                .values()
+                .any(|made| made.as_ref().is_err_and(|failed| missing(&failed.files)))
+            || self
+                .layer_details
+                .values()
+                .any(|made| made.as_ref().is_err_and(|failed| missing(&failed.files)))
+            || [&self.decal_images, &self.sheet_images]
+                .iter()
+                .any(|images| {
+                    images
+                        .iter()
+                        .any(|(path, made)| made.is_err() && !self.asset_files.contains_key(path))
+                })
+    }
+
+    /// Lets go of what was decoded ahead and no build took
+    /// ([`crate::images_ahead::ImagesAhead::clear`]), when the build is done: nothing
+    /// failed for lack of a file. What a build did not take it did not need: the same bytes
+    /// in a second model share the GPU's texture, a model no entity shows is not uploaded,
+    /// a surface taken before is not made again. Later builds ask for what they need through
+    /// the hand-over, as ever. So the room goes back, and in a long game nothing waits for
+    /// good.
+    fn let_go_of_what_no_build_took(&mut self) {
+        if !self.waiting_for_files() {
+            self.images_ahead.clear();
+        }
     }
 
     /// What the next [`Self::sync`] of `world` with `heights` would build, and the entities
@@ -6985,39 +7030,30 @@ impl WorldRenderer {
         self.images_ahead.counts()
     }
 
-    /// The files whose images the builds uploaded already, by their paths inside `assets/`:
-    /// models (their asset), road materials (their files), terrain layers' images, decals'
-    /// and sheets' images. A host that asks its threads to decode ahead again as room comes
-    /// free leaves these out: their images were decoded on the spot, and a result for them
-    /// that came later would be dropped ([`crate::images_ahead::ImagesAhead::keep_image`]).
+    /// The files the builds are done with, by their paths inside `assets/`: models (their
+    /// asset), road materials (their files), terrain layers' images, decals' and sheets'
+    /// images, whether the upload succeeded or failed (a failure stays until the file
+    /// changes, and then the hand-over asks again). A host that asks its threads to decode
+    /// ahead again as room comes free leaves these out: their images were decoded on the
+    /// spot, and a result for them that came later would be dropped
+    /// ([`crate::images_ahead::ImagesAhead::keep_image`]).
     pub fn uploaded_images(&self) -> BTreeSet<String> {
-        let mut paths: BTreeSet<String> = self
-            .models
-            .iter()
-            .filter(|(_, made)| made.is_ok())
-            .map(|(asset, _)| asset.clone())
-            .collect();
-        paths.extend(
-            self.surfaces
-                .iter()
-                .filter(|(_, made)| made.is_ok())
-                .flat_map(|(surface, _)| surface.files().map(str::to_string)),
-        );
-        paths.extend(
-            self.layer_details
-                .iter()
-                .filter(|(_, made)| made.is_ok())
-                .flat_map(|(images, _)| images.0.iter().chain(images.1.iter()).cloned()),
-        );
-        for images in [&self.decal_images, &self.sheet_images] {
-            paths.extend(
-                images
-                    .iter()
-                    .filter(|(_, made)| made.is_ok())
-                    .map(|(path, _)| path.clone()),
-            );
-        }
-        paths
+        self.models
+            .keys()
+            .cloned()
+            .chain(
+                self.surfaces
+                    .keys()
+                    .flat_map(|surface| surface.files().map(str::to_string)),
+            )
+            .chain(
+                self.layer_details
+                    .keys()
+                    .flat_map(|images| images.0.iter().chain(images.1.iter()).cloned()),
+            )
+            .chain(self.decal_images.keys().cloned())
+            .chain(self.sheet_images.keys().cloned())
+            .collect()
     }
 
     /// The budget of all that waits decoded, shared with the threads that decode ahead of
@@ -14090,20 +14126,14 @@ impl ModelAhead {
             return None;
         };
         let mut seen = BTreeSet::new();
-        let images: Vec<&Vec<u8>> = data
+        let images: Vec<(String, Vec<u8>)> = data
             .images
             .iter()
             .filter(|bytes| seen.insert(gamecraft_project::textures::content_hash(bytes)))
+            .map(|bytes| (self.path.clone(), bytes.clone()))
             .collect();
-        let cost = self.images_cost()?;
-        if !budget.room_for(cost) {
-            return None;
-        }
-        let decoded: Vec<_> = images
-            .iter()
-            .filter_map(|bytes| budget.decode_image(&self.path, (*bytes).clone()))
-            .collect();
-        (decoded.len() == images.len()).then_some(decoded)
+        // The sum is reserved once, before any is decoded: all of them or none.
+        budget.decode_images(images)
     }
 
     /// Whether `files` holds every file the read asked for as the read saw it.
