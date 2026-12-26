@@ -31,14 +31,13 @@
 </head>
 <body>
   <canvas id="gamecraft_canvas" tabindex="0"></canvas>
-  <div id="gc-status"><div id="gc-card"><h1>Loading GameCraft…</h1></div></div>
+  <div id="gc-status"><div id="gc-card"><h1>GameCraft</h1><p id="gc-files" hidden></p><progress id="gc-bar" max="1" aria-labelledby="gc-files"></progress></div></div>
   <pre id="gc-hud" hidden></pre>
   <pre id="gc-note" hidden></pre>
-  <div id="gc-keys">Click to look around · W A S D walk · Shift run · Space jump · E interact · F1 view · F5 save · F9 load · F6 restart · P pause · Esc frees the mouse</div>
+  <div id="gc-keys" hidden>Click to look around · W A S D walk · Shift run · Space jump · E interact · F1 view · F5 save · F9 load · F6 restart · P pause · Esc frees the mouse</div>
   <script>
     // All texts together so they can be translated.
     const T = {
-      starting: "Starting GameCraft…",
       noGpuTitle: "GameCraft needs WebGPU, and this browser does not offer it",
       noAdapter: "WebGPU is present but no graphics adapter is available.",
       noApi: "This browser has no WebGPU (navigator.gpu is missing).",
@@ -65,12 +64,15 @@
       console.error(`${title}: ${detail}`);
     };
     window.gcHide = () => { status.hidden = true; document.getElementById('gamecraft_canvas').focus(); };
-    // Called by the wasm (src/web.rs): how many of the files of the game are in, in words, and the bar (0 to 1). Nothing once another card is there.
-    window.gcFiles = (text, fraction) => {
+    // The game's name over a bar without an end until the files are counted: a web export's title is its game's.
+    card.querySelector('h1').textContent = document.title;
+    // Called by the wasm (src/web.rs): the game's name, how many of its files are in, in the player's words, and the bar (0 to 1). Nothing once another card is there.
+    window.gcFiles = (name, text, fraction) => {
       const words = document.getElementById('gc-files'), bar = document.getElementById('gc-bar');
       if (!words || !bar) return;
-      words.textContent = text; bar.value = Number(fraction);
-      words.hidden = bar.hidden = false;
+      card.querySelector('h1').textContent = name;
+      words.textContent = text; words.hidden = false;
+      bar.value = Number(fraction);
     };
     // Called by the wasm (src/web.rs): the game master's panel in the corner of the page, a line each; empty hides it.
     window.gcHud = text => { const hud = document.getElementById('gc-hud'); hud.hidden = !text; hud.textContent = text; };
@@ -108,7 +110,6 @@
         device.lost.then(info => { if (info.reason !== 'destroyed') window.gcFail(T.lostTitle, T.lostHelp + ' ' + (info.message || '')); });
         return device;
       };
-      card.innerHTML = `<h1>${esc(T.starting)}</h1><p id="gc-files" hidden></p><progress id="gc-bar" max="1" value="0" aria-labelledby="gc-files" hidden></progress>`;
       return true;
     })();
     window.__gcReady.catch(() => {});

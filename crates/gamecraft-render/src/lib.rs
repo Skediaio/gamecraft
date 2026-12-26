@@ -96,6 +96,7 @@ pub mod downpose;
 pub mod effects;
 pub mod eye_follow;
 pub mod foot_ik;
+pub mod frame_profile;
 pub mod gait;
 pub mod getup;
 pub mod glow;
@@ -113,6 +114,7 @@ mod light;
 pub mod loading;
 pub mod locomotion;
 pub mod map;
+mod map_images;
 pub mod marks;
 pub mod menu;
 pub mod mesh;
@@ -163,7 +165,9 @@ use std::fmt;
 use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
 pub use camera::{Camera, CameraView, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
-pub use effects::{Effects, Launch, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge};
+pub use effects::{
+    Effects, Fire, Launch, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge,
+};
 pub use held::{
     AIM_EYE_FOLLOW, AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, bob_m, carried,
     eye_follow, fov_deg, root_frame, view_frame,
@@ -178,8 +182,8 @@ pub use hold::Down;
 pub use image::encode_png;
 pub use light::wind_towards;
 pub use map::{
-    COMPASS_SCALE, CompassOnSheet, MapFrame, MapView, Protractor, Screen, Tool, ZOOM_MAX,
-    ZOOM_STEP, fit_sheet_zoom, fit_zoom, max_zoom, panned, quads as map_quads, resolve,
+    COMPASS_SCALE, CompassOnSheet, MapCounts, MapFrame, MapView, Protractor, Screen, Tool,
+    ZOOM_MAX, ZOOM_STEP, fit_sheet_zoom, fit_zoom, max_zoom, panned, quads as map_quads, resolve,
     sheet_scale, zoomed,
 };
 pub use obstruct::{Ahead, Obstruct, Obstruction, lift, solid_cast, target};
@@ -203,10 +207,13 @@ pub const MAX_SPRITES: usize = visioncraft_render::MAX_SPRITES;
 /// the sun shadows').
 pub use gamecraft_project::streaming::{Streamer, StreamingReport, StreamingSettings};
 pub use mounts::MountPose;
+/// The version of the plant generator: what is kept of a plant is of use to this one only.
+pub use plants::GENERATOR_VERSION as PLANT_GENERATOR;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;
-pub use renderer::plant_files::PlantCacheStats;
+pub use renderer::pipelines::PipelineJob;
+pub use renderer::plant_files::{PlantCacheStats, PlantTextureStats};
 pub use renderer::prepare::{PrepareStage, Preparing};
 pub use reticle::{Dot, dot, drawn_radius_px, radius_px};
 pub use shadows::{DEFAULT_PCSS_MAX_RADIUS_M, DEFAULT_RADIUS_M, ShadowFilter, ShadowFilterKind};
@@ -484,11 +491,11 @@ pub struct ModelStats {
     pub levels: Vec<LevelCount>,
     /// Where each level ends, metres from the camera; the last is the draw distance, infinite
     /// for a model that is never culled (a character the camera follows). Where a far level of
-    /// the cell takes over ([`hlod`]), the last end is a cell's diagonal past that, so that no
-    /// cluster leaves a hole: [`ModelStats::own_until_m`] has the model's own.
+    /// the cell takes over ([`hlod`]), the last end is where it does, measured to the box of what
+    /// the cell holds and not to the model: [`ModelStats::own_until_m`] has the model's own.
     pub until_m: Vec<f64>,
     /// Where each level ends by the component, the file and the rule alone, metres: the
-    /// distances without the far level's margin (the same as `until_m` for a character, or
+    /// distances without the far level's take-over (the same as `until_m` for a character, or
     /// where no cell has a merged mesh).
     pub own_until_m: Vec<f64>,
     /// Triangles the instances drawn leave out because a layer worn over the model covers

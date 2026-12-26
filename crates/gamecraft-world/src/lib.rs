@@ -161,6 +161,7 @@ pub mod mixer;
 mod model;
 mod model_measurements;
 pub mod named;
+mod names;
 pub mod nav_link;
 pub mod network;
 mod placement;
@@ -225,7 +226,10 @@ pub mod hierarchy {
 #[cfg(test)]
 mod tests;
 
-pub use ammo::{Ammo, AmmoCase, AmmoMeta, AmmoRun, Fires, Tracer, round_at, validate_ammo_refs};
+pub use ammo::{
+    Ammo, AmmoCase, AmmoMeta, AmmoRun, Fires, TRACER_BRIGHTNESS_CD, TRACER_BRIGHTNESS_DEFAULT_CD,
+    TRACER_LENGTH_M, TRACER_WIDTH_DEFAULT_M, TRACER_WIDTH_M, Tracer, round_at, validate_ammo_refs,
+};
 pub use attachments::{
     Attachment, AttachmentCollider, BOX_ANGLE_NOISE_DEG, ColliderBox, Factors, LocalFrame,
     MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS,
@@ -375,7 +379,8 @@ pub use seat_hands::{HandCarrier, HandParts, HandPoint, SeatHands, SteeringWheel
 pub use sides::{DEFAULT_RELATION, Relation, SIDE_TAG_PREFIX, Sides};
 pub use sky::Date;
 pub use soil::{
-    Amount, Footprint, LooseSoil, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take, loose_share,
+    Amount, EARTH_COLOR, Footprint, LooseSoil, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take,
+    loose_share,
 };
 pub use sound::{Footsteps, Sound};
 pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};

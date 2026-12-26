@@ -24,10 +24,9 @@ pub fn ungiven(report: &Value) -> u64 {
     report["net"]["ungiven_ticks"].as_u64().unwrap()
 }
 
-/// The state hash of a session alone that plays the world file `world` for `ticks` ticks on the
-/// records of `log`, each given before the tick it was stepped on. The world file is opened with
-/// the pack above it, as the peers open it.
-pub fn alone(world: &Path, log: &[TickInputs], ticks: u64) -> String {
+/// The world file `world` in a session alone, started: opened with the pack above it, as the
+/// peers open it.
+pub fn started(world: &Path) -> Host {
     let world = std::fs::canonicalize(world).unwrap();
     let folder = world.parent().unwrap();
     let mut host = Host::new(
@@ -42,12 +41,27 @@ pub fn alone(world: &Path, log: &[TickInputs], ticks: u64) -> String {
     host.execute("file.open", &json!({"path": world.display().to_string()}))
         .unwrap();
     host.execute("sim.start", &json!({})).unwrap();
+    host
+}
+
+/// The state hash of a session alone that plays the world file `world` for `ticks` ticks on the
+/// records of `log`, each given before the tick it was stepped on.
+pub fn alone(world: &Path, log: &[TickInputs], ticks: u64) -> String {
+    let mut host = started(world);
     let mut log = log.iter().peekable();
     for tick in 1..=ticks {
         while let Some(changes) = log.next_if(|changes| changes.tick <= tick) {
             for record in &changes.records {
                 let mut params = params_of(&record.input);
                 params["entity"] = json!(record.entity.0);
+                // A point it faces already is not given again: a character may stand on it by
+                // now, where the command takes no such point, and the record keeps it anyway.
+                let faced = host.session().live().unwrap().input(record.entity);
+                if record.input.face.is_some()
+                    && faced.is_some_and(|stored| stored.face == record.input.face)
+                {
+                    params.as_object_mut().unwrap().remove("face");
+                }
                 host.execute("sim.input", &params).unwrap();
                 // Nothing of the record may be lost on the way: a field `params_of` does not
                 // pass on is a failure here, not another hash.
@@ -85,6 +99,26 @@ fn params_of(input: &Input) -> Value {
         None => params["yaw_deg"] = json!(input.yaw_deg),
     }
     params
+}
+
+/// Whether the round of two reports ended early only because a tick was missed: a peer's own
+/// script gave a record the simulation refuses in the round as it went (its character stands
+/// elsewhere than the script expects), and it left saying so. Such a round decides nothing. A
+/// refusal in a round of which no peer missed a tick is a fault of the script or the engine,
+/// and two hashes of one tick or a record beyond the window are one of the session: never this.
+pub fn refused_after_a_miss(reports: [&Value; 2]) -> bool {
+    let refused = |report: &Value| {
+        report["ended"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("the record for tick ") && why.contains("sim.input"))
+    };
+    reports.iter().any(|report| refused(report))
+        && reports.iter().any(|report| ungiven(report) > 0)
+        && reports.iter().all(|report| {
+            (report["ended"].is_null() || refused(report))
+                && report["net"]["desync"].is_null()
+                && report["net"]["beyond_window"].is_null()
+        })
 }
 
 /// Both peers ended on the hash of a session alone that steps the records they really gave

@@ -95,6 +95,8 @@ pub(super) struct Menu {
     /// The menu and screen shown, and the window's clock when it was first shown: the fade.
     shown: Option<(String, String)>,
     shown_at: f64,
+    /// The loading screen was drawn over it ([`Game::menu_under_screen`]).
+    under_screen: bool,
     /// The number of the notice shown, and the clock when it was first shown.
     notice: (u64, f64),
     /// The clock when the menu files were last looked at ([`Host::poll_menu_files`]).
@@ -783,13 +785,14 @@ impl Game {
             return;
         };
         let max = placed.scroll_max as i64;
-        let scroll = i64::from(self.host.session().menu_scroll_pos());
-        // Past what anything takes the scroll counts for nothing: it starts from there.
-        let now = scroll.min(max);
+        let kept = i64::from(self.host.session().menu_scroll_pos());
+        // From where it is drawn, which may be further to show the selected row. Past what
+        // anything takes the scroll counts for nothing: it starts from there.
+        let now = i64::from(placed.scroll).min(max);
         let step = if placed.blockwise { 1 } else { WHEEL_ROWS };
         let to = if up { now - step } else { now + step }.clamp(0, max);
-        if to != scroll {
-            self.menu_op(&MenuOp::Scroll { by: to - scroll }).ok();
+        if to != kept || to != now {
+            self.menu_op(&MenuOp::Scroll { by: to - kept }).ok();
         }
     }
 
@@ -819,6 +822,12 @@ impl Game {
         ))
     }
 
+    /// The frame shows the loading screen: the menu that comes from under it is whole at once.
+    /// Its fade would show the world without it.
+    pub(crate) fn menu_under_screen(&mut self) {
+        self.menu.under_screen = true;
+    }
+
     /// What the renderer draws of the menu on a picture of `width` x `height` pixels, with the
     /// pointer; `None` while it is closed.
     pub fn menu_frame(&mut self, width: u32, height: u32) -> Option<MenuFrame> {
@@ -827,7 +836,14 @@ impl Game {
         if !self.menu_open() {
             return None;
         }
-        let view = self.host.menu_view()?;
+        let mut view = self.host.menu_view()?;
+        // Scrolled to the row the keys selected, the menu stays there for the next step.
+        if view.follow
+            && let Some(placed) = self.place_view(&view)
+        {
+            self.session_mut().menu_followed(placed.scroll);
+            view.scroll = placed.scroll;
+        }
         // A screen fades in over the style's `fade_s` from when it was first shown, unless
         // motion is reduced; the notice shows for the style's `notice_s` from when it came.
         let now = self.clock_s;
@@ -837,6 +853,9 @@ impl Game {
             self.menu.shown_at = now;
         }
         let fade = view.style.fade();
+        if std::mem::take(&mut self.menu.under_screen) {
+            self.menu.shown_at = self.menu.shown_at.min(now - fade);
+        }
         let opacity = if self.session().settings().reduce_motion || fade <= 0.0 {
             1.0
         } else {

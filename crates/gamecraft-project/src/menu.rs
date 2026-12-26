@@ -46,7 +46,7 @@ use crate::menu_style::{STYLE_KEY, Style, style_json};
 use crate::nearest::closest;
 use crate::palette::Palette;
 use crate::paths::is_plain_name;
-use crate::player::{PlayerRow, PlayerSetting, Takes, Unit};
+use crate::player::{PlayerRow, PlayerSetting, Takes, Unit, ValueFrom};
 use crate::settings::json_number;
 use gamecraft_world::Condition;
 use gamecraft_world::format::Format;
@@ -1355,6 +1355,7 @@ impl Menu {
         let shown = |item: &Item| {
             let mut element = self.element(item, values, actions, &resolve, &variable, texts);
             element.fixed = fixed_of(item, values).map(|key| texts.text(key, &[]));
+            element.from = row_of_setting(item, values).map(|row| row.from);
             element.disabled =
                 element.fixed.is_some() || item.enabled.as_ref().is_some_and(|c| !holds(c));
             element
@@ -1368,9 +1369,10 @@ impl Menu {
             let mut elements: Vec<Element> = Vec::new();
             for item in column.items.iter().filter(offered) {
                 let element = shown(item);
-                // Why it cannot be changed, under it.
-                let reason = element.fixed.clone().map(|text| {
-                    let id = format!("{}.fixed", element.id);
+                // Why it cannot be changed, under it; else whose its value is, when the game
+                // has a word in it.
+                let line = |part: &str, text: String| {
+                    let id = format!("{}.{part}", element.id);
                     Element {
                         id: id.clone(),
                         text: text.clone(),
@@ -1381,7 +1383,11 @@ impl Menu {
                         }],
                         ..Element::blank()
                     }
-                });
+                };
+                let note = match element.fixed.clone() {
+                    Some(why) => Some(line("fixed", why)),
+                    None => whose_of(item, values, texts).map(|words| line("from", words)),
+                };
                 // What came of the last press of the item: a line under it, in the error's or
                 // the success's colour (in the foot, the refusal line says it).
                 let outcome = values
@@ -1389,7 +1395,7 @@ impl Menu {
                     .as_ref()
                     .filter(|r| r.element == element.id && !r.text.is_empty());
                 elements.push(element);
-                elements.extend(reason);
+                elements.extend(note);
                 if let Some(outcome) = outcome {
                     let id = format!("{}.result", outcome.element);
                     elements.push(Element {
@@ -1552,6 +1558,7 @@ impl Menu {
             mixer: values.mixer.clone(),
             focus: values.focus.clone(),
             selected: values.selected.clone(),
+            follow: values.follow,
             hover: values.hover.clone(),
             busy: values.busy.clone(),
             confirm,
@@ -1598,6 +1605,7 @@ impl Menu {
             range: None,
             shown: None,
             fixed: None,
+            from: None,
             confirms: item.confirm.is_some(),
             done: item.done.as_ref().map(resolve),
         };
@@ -1721,13 +1729,7 @@ impl Menu {
                         .unwrap_or(default)
                         .clamp(least, most);
                     element.value = Some((now - least) / (most - least));
-                    element.shown = Some(match unit {
-                        Unit::Degrees => format!("{}\u{b0}", (now * 10.0).round() / 10.0),
-                        Unit::Percent => texts.text(
-                            "menu.percent",
-                            &[("percent", json!(format!("{:.0}", now * 100.0)))],
-                        ),
-                    });
+                    element.shown = Some(number_text(unit, now, texts));
                     element.range = Some(SliderRange {
                         least,
                         most,
@@ -1796,6 +1798,17 @@ impl Menu {
                         MARK_NAME_CHARS,
                     )
                 };
+                // A key that went to another action names it too.
+                let went = |gone: &KeyClash| {
+                    clash_words(
+                        &values.words,
+                        "menu.key_went",
+                        &gone.key,
+                        &gone.with,
+                        known,
+                        MARK_NAME_CHARS,
+                    )
+                };
                 let row_of = |action: &ActionRow| ElementRow {
                     id: action.id.clone(),
                     text: action.label_in(&values.words),
@@ -1807,6 +1820,7 @@ impl Menu {
                             let clash = action.clashes.iter().find(|c| c.key == *key);
                             clash.map_or_else(|| key.clone(), also)
                         })
+                        .chain(action.gave_way.iter().map(went))
                         .collect(),
                     act: Some(if waiting == Some(action.id.as_str()) {
                         json!({"op": "cancel_rebind"})
@@ -1836,6 +1850,8 @@ impl Menu {
                                 row.keys = keys_together(&of);
                                 let shared = of.iter().flat_map(|a| &a.clashes);
                                 row.keys.extend(shared.map(also));
+                                let gone = of.iter().flat_map(|a| &a.gave_way);
+                                row.keys.extend(gone.map(went));
                                 row.clash = of.iter().any(|a| !a.clashes.is_empty());
                                 row.act = None;
                             }
@@ -1927,8 +1943,41 @@ impl Menu {
 
 /// Why the setting of `item` cannot be changed here, as a key of the language files.
 fn fixed_of<'a>(item: &Item, values: &'a Values) -> Option<&'a str> {
+    row_of_setting(item, values)?.fixed.as_deref()
+}
+
+/// The player's setting of `item` as it is now; `None` for an item without one.
+fn row_of_setting<'a>(item: &Item, values: &'a Values) -> Option<&'a PlayerRow> {
+    values.settings.player.get(item.player_setting()?.name())
+}
+
+/// Whose the value of `item`'s setting is, in words, when the open game gives it a default:
+/// the game's, or the player's over it with what the game's is.
+fn whose_of(item: &Item, values: &Values, texts: &dyn Translate) -> Option<String> {
     let setting = item.player_setting()?;
-    values.settings.player.get(setting.name())?.fixed.as_deref()
+    let row = row_of_setting(item, values)?;
+    let game = row.game.as_ref()?;
+    let key = match row.from {
+        ValueFrom::Player => "setting.from.player",
+        ValueFrom::Run => "setting.from.run",
+        ValueFrom::Pack | ValueFrom::Default => return Some(texts.text("setting.from.pack", &[])),
+    };
+    let shown = match (setting.takes(), game.as_f64()) {
+        (Takes::Number { unit, .. }, Some(n)) => number_text(unit, n, texts),
+        _ => player_text(setting, game, texts),
+    };
+    Some(texts.text(key, &[("value", json!(shown))]))
+}
+
+/// The value of a setting that is a number, as a person reads it.
+fn number_text(unit: Unit, n: f64, texts: &dyn Translate) -> String {
+    match unit {
+        Unit::Degrees => format!("{}\u{b0}", (n * 10.0).round() / 10.0),
+        Unit::Percent => texts.text(
+            "menu.percent",
+            &[("percent", json!(format!("{:.0}", n * 100.0)))],
+        ),
+    }
 }
 
 /// The keys of several actions read together: the first keys of two axes as they lie under a
@@ -4100,6 +4149,9 @@ pub struct Values {
     /// The row the keys or the pad have selected (2026-12-22): drawn with a ring, what Enter
     /// or the pad's south button presses.
     pub selected: Option<Target>,
+    /// The keys or the pad moved the selection last, not the scroll: the menu is laid out
+    /// scrolled as far as shows the selected row.
+    pub follow: bool,
     /// The row under the pointer, as the window last said (`ui.act` with `hover`).
     pub hover: Option<Target>,
     /// What is wrong with a menu file read again while the game runs
@@ -4274,6 +4326,10 @@ pub struct ActionRow {
     /// list says beside the key, and what `input.conflicts` lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clashes: Vec<KeyClash>,
+    /// The keys a pack, a mode or the engine gives it that do nothing for it now, because the
+    /// player chose them for the actions of `with` (2026-12-25).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gave_way: Vec<KeyClash>,
 }
 
 /// A key of an action that other actions have too.
@@ -4528,6 +4584,10 @@ pub struct Element {
     /// the line under it (`<id>.fixed`) says so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed: Option<String>,
+    /// Whose the value of its setting is; when the open game gives the setting a default, the
+    /// line under it (`<id>.from`) says it in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<ValueFrom>,
     /// It asks before it acts (a confirm of its file).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub confirms: bool,
@@ -4610,6 +4670,10 @@ pub struct MenuView {
     pub focus: Option<String>,
     /// The row the keys or the pad have selected, drawn with a ring (2026-12-22).
     pub selected: Option<Target>,
+    /// Whether the layout scrolls to the selected row ([`Values::follow`]): from `scroll`, as
+    /// far as shows it.
+    #[serde(skip)]
+    pub follow: bool,
     /// The row under the pointer, as the window last said.
     pub hover: Option<Target>,
     /// The row whose operation waits to run, drawn busy; every press waits meanwhile.
@@ -4655,6 +4719,7 @@ impl Element {
             range: None,
             shown: None,
             fixed: None,
+            from: None,
             confirms: false,
             done: None,
         }
@@ -4886,6 +4951,7 @@ impl MenuView {
             scroll: 0,
             focus: None,
             selected,
+            follow: false,
             busy: None,
             confirm: None,
             result: None,

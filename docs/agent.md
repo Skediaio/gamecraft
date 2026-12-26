@@ -245,6 +245,8 @@ built, saved and changed with commands like everything else.
   works the handbrake, or `vehicle.park {entity: "Car", on: false}` lets it go;
   `vehicle.park {entity: "Car"}` puts it on (`parking_brake` in `vehicle.inspect`; a block
   with `parking_brake: false`, a trailer's, has none).
+  A vehicle that lies over is set on its wheels again, with what joints hang on it, by
+  `vehicle.right {entity: "Car"}`; `tilt` in a rule says how far one leans.
   `entered` and `exited` are events for triggers, and a seated
   character is `seated` in `sim.state`, whose `weapons` says whether the seat lets it use the
   weapon it carries of its own: `weapons: false` on a seat (true unless set) keeps that weapon
@@ -709,6 +711,9 @@ drops the earlier layer of its name).
   the sockets of a character's model are as a picture drawn now would pose them (the right hand
   on the grip of what it holds, aimed or at the low ready; `weapon` is the frame of what it
   holds), each beside its `rest` frame; it needs a renderer, and nothing is drawn or kept.
+- A large project's `asset.list` is asked in parts: `{"kind": "model", "short": true}` for an
+  overview, `path`, `pack` and `unused` for a part, `limit` and `after` (the `next` of the answer)
+  for a page, then the whole row of one model by its full `path`.
 - `asset.list` says of a model its levels of detail: `lods` (`level`, `triangles`, `until_m`,
   one row per level that draws), `draw_distance_m`, `lod_source` and `lod_warnings`. A glTF node
   (or mesh) named `<object>_LOD<n>` is level `n` of its object, and at a level only that level

@@ -552,6 +552,35 @@ impl Streamer {
         self.admit(point, budget, None)
     }
 
+    /// The view at `point` brings in at once every cell within `near_m` of it that is not
+    /// resident, and those only: the others wait for the budgets of the frames that follow, as
+    /// after any [`Streamer::update`]. Says whether the set changed; when none was missing, nothing
+    /// changes. For a host that holds the player until the cells round the start are there. A
+    /// memory budget holds here too.
+    pub fn update_near(&mut self, point: [f64; 3], near_m: f64) -> bool {
+        if point.iter().any(|v| !v.is_finite()) || !near_m.is_finite() {
+            return false;
+        }
+        let StreamingSettings {
+            radius_m,
+            band_m,
+            cell_m,
+            ..
+        } = self.settings;
+        let missing = within(point, near_m.min(radius_m), cell_m, band_m)
+            .iter()
+            .filter(|(cell, _)| !self.resident.contains(cell))
+            .count();
+        if missing == 0 {
+            return false;
+        }
+        // The nearest first: a look would put the cells ahead of it before them.
+        let look = self.look.take();
+        let changed = self.update(point, Some(u32::try_from(missing).unwrap_or(u32::MAX)));
+        self.look = look;
+        changed
+    }
+
     /// [`Streamer::update`] at `point`, and with `frame` a live frame's budget in bytes too
     /// ([`Streamer::update_budgeted`]): what each cell would upload, by the host's count.
     fn admit(
@@ -1534,6 +1563,27 @@ mod tests {
 
     fn settled(s: &mut Streamer, x: f64, z: f64) {
         s.update([x, 0.0, z], None);
+    }
+
+    /// The cells near a start come at once, the rest of the round by the frames' budgets, and
+    /// a look ahead does not put others before them.
+    #[test]
+    fn the_cells_near_a_start_come_at_once_and_only_those() {
+        let mut s = Streamer::new(StreamingSettings {
+            frustum_far_m: Some(900.0),
+            ..settings(600.0, 50.0, 100.0)
+        })
+        .unwrap();
+        settled(&mut s, 0.0, 0.0);
+        assert!(!s.update_near([20.0, 0.0, 0.0], 250.0), "all of them there");
+        assert_eq!(s.point(), Some([0.0, 0.0, 0.0]), "nothing changed");
+        s.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        assert!(s.update_near([5000.0, 0.0, 0.0], 250.0));
+        assert_eq!(*s.resident(), within(250.0, 100.0, 5000.0, 0.0));
+        assert!(!s.pending().is_empty(), "the rest waits");
+        assert!(s.looking().is_some(), "the look is kept");
+        assert!(!s.update_near([f64::NAN, 0.0, 0.0], 250.0));
+        assert!(!s.update_near([0.0, 0.0, 0.0], f64::NAN));
     }
 
     #[test]

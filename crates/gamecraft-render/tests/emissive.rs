@@ -265,7 +265,7 @@ const FAR_CUBE_AT: [f64; 3] = [64.0, 0.0, 64.0];
 
 /// A world at dusk with one entity: the cube of three levels, 60 m (its distances are its
 /// component's, in metres whatever its size), with the override, switched at 50 and 100 m and
-/// drawn to 200 m by its own item (so the merged mesh of its cell takes over at the 300 m
+/// drawn to 300 m by its own item (so the merged mesh of its cell takes over at the 300 m
 /// minimum). The distances are read to the item's cell, by its origin, 30 m and more behind
 /// its south face. The cube is as large as it is so that its face is a measurable piece of a
 /// picture from beyond that take-over: a view's field scales every distance of detail
@@ -281,7 +281,7 @@ fn far_world(glow: serde_json::Value) -> World {
         components: vec![
             serde_json::from_value(json!({
                 "type": "model", "asset": LEVELS, "lod_distances_m": [50.0, 100.0],
-                "draw_distance_m": 200.0, "emissive": glow,
+                "draw_distance_m": 300.0, "emissive": glow,
             }))
             .unwrap(),
         ],

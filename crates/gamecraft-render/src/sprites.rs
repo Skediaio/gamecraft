@@ -19,6 +19,8 @@ use crate::held_view::{Quad, Sampling};
 use crate::model::{self, Rgba};
 use gamecraft_math::Portable;
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
 
 /// A quad to draw: its corners in normalised device coordinates (-1 to 1, y up), where each
 /// samples its image (u right, v down), its opacity, and what the image is multiplied by.
@@ -103,6 +105,8 @@ pub(crate) const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8U
 
 /// Floats in a sprite's vertex: x, y, u, v, alpha, red, green, blue, tint alpha.
 const VERTEX_FLOATS: usize = 9;
+/// Bytes of a vertex.
+const VERTEX_BYTES: usize = VERTEX_FLOATS * core::mem::size_of::<f32>();
 
 /// The sprite shader, its layouts and sampler, and a pipeline per target format met so far.
 pub(crate) struct Sprites {
@@ -190,18 +194,51 @@ impl Sprites {
         &self.mip_sampler
     }
 
-    /// Records `draws` over `target` (a colour target of `format`, the one
+    /// Binds an image's `view` with `sampler`.
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gamecraft sprite"),
+            layout: self.bind_group_layout(),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    /// Binds a whole image's `texture`, with all its mips, for a sprite that shows it.
+    pub(crate) fn bind_whole(
+        &self,
+        device: &wgpu::Device,
+        texture: &wgpu::Texture,
+    ) -> wgpu::BindGroup {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.bind(device, &view, self.sampler())
+    }
+
+    /// Records `batches` over `target` (a colour target of `format`, the one
     /// [`crate::blit::Blit::check_target`] returned), on top of what it holds, in the order
-    /// given. Nothing for no draws.
+    /// given. Nothing for no quads.
     pub(crate) fn record(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         format: wgpu::TextureFormat,
-        draws: &[(wgpu::BindGroup, Sprite)],
+        batches: &[Arc<Batch>],
     ) {
-        if draws.is_empty() {
+        if batches.iter().all(|batch| batch.runs.is_empty()) {
             return;
         }
         let pipeline = match self.pipelines.iter().position(|(f, _)| *f == format) {
@@ -215,39 +252,6 @@ impl Sprites {
                 pipeline
             }
         };
-        // Six vertices a quad: two triangles, the image's top left, top right, bottom right,
-        // bottom left in the order of [`Sprite::corners`].
-        let mut vertices: Vec<[f32; 9]> = Vec::with_capacity(draws.len() * 6);
-        for (_, sprite) in draws {
-            let v = |i: usize| -> Option<[f32; 9]> {
-                let p = sprite.corners.get(i)?;
-                let t = sprite.uv.get(i)?;
-                let [r, g, b, a] = sprite.tint;
-                Some([p[0], p[1], t[0], t[1], sprite.alpha, r, g, b, a])
-            };
-            for i in [0, 1, 2, 0, 2, 3] {
-                if let Some(v) = v(i) {
-                    vertices.push(v);
-                }
-            }
-        }
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("gamecraft sprites"),
-            size: (vertices.len() * VERTEX_FLOATS * core::mem::size_of::<f32>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: true,
-        });
-        let mut bytes =
-            Vec::with_capacity(vertices.len() * VERTEX_FLOATS * core::mem::size_of::<f32>());
-        for vertex in &vertices {
-            for value in vertex {
-                bytes.extend_from_slice(&value.to_ne_bytes());
-            }
-        }
-        if let Ok(mut mapped) = buffer.slice(..).get_mapped_range_mut() {
-            mapped.copy_from_slice(&bytes);
-        }
-        buffer.unmap();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gamecraft sprites"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -265,13 +269,15 @@ impl Sprites {
             multiview_mask: None,
         });
         pass.set_pipeline(&pipeline);
-        pass.set_vertex_buffer(0, buffer.slice(..));
-        // All the quads share one buffer: quad `i` is vertices 6i to 6i + 5, drawn with its
-        // own image.
-        for (i, (bind_group, _)) in draws.iter().enumerate() {
-            pass.set_bind_group(0, bind_group, &[]);
-            let first = i as u32 * 6;
-            pass.draw(first..first + 6, 0..1);
+        for batch in batches {
+            let Some(vertices) = &batch.vertices else {
+                continue;
+            };
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            for (bind_group, range) in &batch.runs {
+                pass.set_bind_group(0, bind_group, &[]);
+                pass.draw(range.clone(), 0..1);
+            }
         }
     }
 
@@ -291,7 +297,7 @@ impl Sprites {
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (VERTEX_FLOATS * core::mem::size_of::<f32>()) as u64,
+                    array_stride: VERTEX_BYTES as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &[
                         wgpu::VertexAttribute {
@@ -339,8 +345,95 @@ impl Sprites {
     }
 }
 
-/// A sprite as [`Sprites`] draws it: its image bound with the sampler, and the quad.
-pub(crate) type Draw = (wgpu::BindGroup, Sprite);
+/// Quads as [`Sprites`] draws them: their vertices on the GPU, and which of them show which
+/// image. A batch can be drawn over any number of frames.
+pub(crate) struct Batch {
+    /// Six vertices a quad; `None` for no quads.
+    vertices: Option<wgpu::Buffer>,
+    /// Neighbours that show the same image the same way are one draw: the quads of a draw
+    /// cover each other in their order, as those of one draw each did.
+    runs: Vec<(wgpu::BindGroup, Range<u32>)>,
+}
+
+impl Batch {
+    /// How many quads it draws.
+    pub(crate) fn quads(&self) -> u64 {
+        self.runs
+            .iter()
+            .map(|(_, range)| u64::from(range.end.saturating_sub(range.start) / QUAD_VERTICES))
+            .sum()
+    }
+}
+
+/// The vertices of a quad: two triangles.
+const QUAD_VERTICES: u32 = 6;
+
+/// A [`Batch`] being laid, quad after quad.
+#[derive(Default)]
+pub(crate) struct Laying {
+    bytes: Vec<u8>,
+    /// Neighbours that show the same image the same way, and their vertices.
+    runs: Vec<(String, Sampling, Range<u32>)>,
+}
+
+impl Laying {
+    /// Lays `sprite`, which shows `image`.
+    pub(crate) fn lay(&mut self, image: &str, sampling: Sampling, sprite: &Sprite) {
+        let first = u32::try_from(self.bytes.len() / VERTEX_BYTES).unwrap_or(u32::MAX);
+        let Some(end) = first.checked_add(QUAD_VERTICES) else {
+            return;
+        };
+        match self.runs.last_mut() {
+            Some((path, how, range)) if path == image && *how == sampling => range.end = end,
+            _ => self.runs.push((image.to_string(), sampling, first..end)),
+        }
+        // The image's top left, top right, bottom right, then top left, bottom right, bottom
+        // left, in the order of [`Sprite::corners`].
+        let [p0, p1, p2, p3] = sprite.corners;
+        let [t0, t1, t2, t3] = sprite.uv;
+        let [r, g, b, a] = sprite.tint;
+        for ([x, y], [u, v]) in [(p0, t0), (p1, t1), (p2, t2), (p0, t0), (p2, t2), (p3, t3)] {
+            let vertex: [f32; VERTEX_FLOATS] = [x, y, u, v, sprite.alpha, r, g, b, a];
+            for value in vertex {
+                self.bytes.extend_from_slice(&value.to_ne_bytes());
+            }
+        }
+    }
+
+    /// The quads laid, on the GPU. `bind` gives an image's bind group; the quads of an image
+    /// it has none for are left out.
+    pub(crate) fn batch(
+        self,
+        device: &wgpu::Device,
+        bind: &mut dyn FnMut(&str, Sampling) -> Option<wgpu::BindGroup>,
+    ) -> Batch {
+        let runs: Vec<_> = self
+            .runs
+            .into_iter()
+            .filter_map(|(image, sampling, range)| Some((bind(&image, sampling)?, range)))
+            .collect();
+        if runs.is_empty() {
+            return Batch {
+                vertices: None,
+                runs,
+            };
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gamecraft sprites"),
+            size: self.bytes.len() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        if let Ok(mut mapped) = buffer.slice(..).get_mapped_range_mut() {
+            mapped.copy_from_slice(&self.bytes);
+        }
+        buffer.unmap();
+        Batch {
+            vertices: Some(buffer),
+            runs,
+        }
+    }
+}
 
 /// The GPU and the files the sprites' images come from: the renderer's device and its queue,
 /// and the handed-over files by their path inside a pack's `assets/` folder.
@@ -353,8 +446,13 @@ pub(crate) struct Gpu<'a> {
 /// A quad of a picture `width` x `height` pixels as a sprite: its corners in normalised device
 /// coordinates. Numbers that are not finite fall to the picture's middle.
 pub(crate) fn sprite_of(quad: &Quad, width: u32, height: u32) -> Sprite {
+    sprite_at(quad, quad.corners, width, height)
+}
+
+/// [`sprite_of`] the quad with its corners at `corners`.
+pub(crate) fn sprite_at(quad: &Quad, corners: [[f64; 2]; 4], width: u32, height: u32) -> Sprite {
     let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
-    let corners = quad.corners.map(|[x, y]| {
+    let corners = corners.map(|[x, y]| {
         let (x, y) = if x.is_finite() && y.is_finite() {
             (x, y)
         } else {
@@ -488,7 +586,7 @@ impl SpriteTextures {
 
     /// The bind group a sprite showing `path` draws with, uploading the image the first time
     /// (it must have been decoded, by [`Self::size_of`]); `None` when there is none to show.
-    fn bind_group(
+    pub(crate) fn bind_group(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -513,22 +611,7 @@ impl SpriteTextures {
         };
         Some(
             group
-                .get_or_insert_with(|| {
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("gamecraft sprite"),
-                        layout: sprites.bind_group_layout(),
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(&uploaded.view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(sampler),
-                            },
-                        ],
-                    })
-                })
+                .get_or_insert_with(|| sprites.bind(device, &uploaded.view, sampler))
                 .clone(),
         )
     }
@@ -565,51 +648,93 @@ fn disc(side: u32) -> Rgba {
     }
 }
 
-fn upload(device: &wgpu::Device, queue: &wgpu::Queue, image: &Rgba) -> wgpu::TextureView {
-    // Halve both axes up to the first level whose shorter axis is one texel. Each level
-    // uses at most a quarter of the preceding level's bytes, including for skinny images.
-    // 1D engine textures (solid and line profile) keep their original sampling.
-    let mip_level_count = image.width.min(image.height).max(1).ilog2() + 1;
-    let size = |width, height| wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+/// The levels of an image's mips: both axes halve up to the first level whose shorter axis is
+/// one texel. Each level uses at most a quarter of the preceding level's bytes, including for
+/// skinny images. 1D engine textures (solid and line profile) keep their original sampling.
+pub(crate) fn mip_levels(width: u32, height: u32) -> u32 {
+    width.min(height).max(1).ilog2() + 1
+}
+
+/// A texture for an image of `width` x `height` pixels and its mips, nothing in it yet.
+pub(crate) fn image_texture(
+    device: &wgpu::Device,
+    (width, height): (u32, u32),
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("gamecraft sprite"),
-        size: size(image.width, image.height),
-        mip_level_count,
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mip_levels(width, height),
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: IMAGE_FORMAT,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-    });
-    let write = |mip_level, image: &Rgba| {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &image.pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(image.width * 4),
-                rows_per_image: Some(image.height),
-            },
-            size(image.width, image.height),
-        );
+    })
+}
+
+/// Writes the rows `rows` of `image` where they lie in level `mip_level` of `texture`; the
+/// bytes written, 0 for rows the image does not have.
+pub(crate) fn write_rows(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    mip_level: u32,
+    image: &Rgba,
+    rows: Range<u32>,
+) -> u64 {
+    let row = image.width as usize * 4;
+    let bytes = image
+        .pixels
+        .get(rows.start as usize * row..rows.end as usize * row);
+    let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
+        return 0;
     };
-    write(0, image);
-    if mip_level_count > 1 {
+    let height = rows.end - rows.start;
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: rows.start,
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(image.width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width: image.width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    bytes.len() as u64
+}
+
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, image: &Rgba) -> wgpu::TextureView {
+    let texture = image_texture(
+        device,
+        (image.width, image.height),
+        wgpu::TextureUsages::empty(),
+    );
+    write_rows(queue, &texture, 0, image, 0..image.height);
+    let levels = mip_levels(image.width, image.height);
+    if levels > 1 {
         let filter = BoxFilter::new();
         let mut mip = filter.downsample(image);
-        write(1, &mip);
-        for level in 2..mip_level_count {
+        write_rows(queue, &texture, 1, &mip, 0..mip.height);
+        for level in 2..levels {
             mip = filter.downsample(&mip);
-            write(level, &mip);
+            write_rows(queue, &texture, level, &mip, 0..mip.height);
         }
     }
     texture.create_view(&wgpu::TextureViewDescriptor::default())
@@ -628,13 +753,13 @@ fn taps(dst: u32, src_len: u32, dst_len: u32) -> impl Iterator<Item = (u32, f64)
 
 /// A separable box footprint with linear-light, alpha-weighted RGB. The lookup tables
 /// keep the colour conversions cheap for the largest tiles, even on a headless adapter.
-struct BoxFilter {
+pub(crate) struct BoxFilter {
     linear: [f64; 256],
     thresholds: [f64; 255],
 }
 
 impl BoxFilter {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let decode = |srgb: f64| {
             if srgb <= 0.04045 {
                 srgb / 12.92
@@ -651,9 +776,21 @@ impl BoxFilter {
     fn downsample(&self, image: &Rgba) -> Rgba {
         let width = image.width / 2;
         let height = image.height / 2;
-        let source = image.pixels.as_chunks::<4>().0;
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-        for y in 0..height {
+        self.downsample_rows(image, 0..height, &mut pixels);
+        Rgba {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// The rows `rows` of `image` at half its size, put behind `pixels`.
+    pub(crate) fn downsample_rows(&self, image: &Rgba, rows: Range<u32>, pixels: &mut Vec<u8>) {
+        let width = image.width / 2;
+        let height = image.height / 2;
+        let source = image.pixels.as_chunks::<4>().0;
+        for y in rows {
             for x in 0..width {
                 let mut rgb = [0.0; 3];
                 let mut alpha = 0.0;
@@ -684,33 +821,27 @@ impl BoxFilter {
                 pixels.push(alpha.round() as u8);
             }
         }
-        Rgba {
-            width,
-            height,
-            pixels,
-        }
     }
 }
 
-/// The draws of `quads` on a picture of `width` x `height` pixels, in their order: an image
-/// that is not there (or cannot be read) is skipped. Its size is asked for, so it is decoded.
-pub(crate) fn draws(
+/// `quads` on a picture of `width` x `height` pixels, in their order: one whose image is not
+/// there (or cannot be read) is skipped. Its size is asked for, so it is decoded.
+pub(crate) fn batch_of(
     quads: &[Quad],
     width: u32,
     height: u32,
     gpu: &Gpu<'_>,
     sprites: &Sprites,
     textures: &mut SpriteTextures,
-) -> Vec<Draw> {
-    quads
-        .iter()
-        .filter_map(|quad| {
-            textures.size_of(&quad.image, gpu.files)?;
-            let group =
-                textures.bind_group(gpu.device, gpu.queue, sprites, &quad.image, quad.sampling)?;
-            Some((group, sprite_of(quad, width, height)))
-        })
-        .collect()
+) -> Batch {
+    let mut laying = Laying::default();
+    for quad in quads {
+        laying.lay(&quad.image, quad.sampling, &sprite_of(quad, width, height));
+    }
+    laying.batch(gpu.device, &mut |image, sampling| {
+        textures.size_of(image, gpu.files)?;
+        textures.bind_group(gpu.device, gpu.queue, sprites, image, sampling)
+    })
 }
 
 /// The rows of a picture of `width` pixels as a copy to a buffer needs them: four bytes a
@@ -728,24 +859,21 @@ fn padded_row(width: u32) -> u32 {
 pub(crate) type OverPass<'a> =
     dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView, wgpu::TextureFormat) + 'a;
 
-/// Composites `quads` onto the pixels of a still: `rgba` (sRGB RGBA8, rows top to bottom, as
+/// Composites `batches` onto the pixels of a still: `rgba` (sRGB RGBA8, rows top to bottom, as
 /// a picture reads back) goes to a texture, the quads are drawn on it through the live
 /// frames' own pipeline, and it is read back into `rgba`. `width` x `height` must be the
 /// picture's. An error says why nothing was composited (the pixels are then left as they
 /// were).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn composite_still(
-    gpu: &Gpu<'_>,
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
     sprites: &mut Sprites,
-    textures: &mut SpriteTextures,
     (width, height): (u32, u32),
     rgba: &mut [u8],
-    quads: &[Quad],
+    batches: &[Arc<Batch>],
     over: Option<&mut OverPass>,
 ) -> Result<(), String> {
-    let (device, queue) = (gpu.device, gpu.queue);
-    let draws = draws(quads, width, height, gpu, sprites, textures);
-    if draws.is_empty() && over.is_none() {
+    if batches.iter().all(|batch| batch.runs.is_empty()) && over.is_none() {
         return Ok(());
     }
     let size = wgpu::Extent3d {
@@ -795,7 +923,7 @@ pub(crate) fn composite_still(
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_texture(base.as_image_copy(), shown.as_image_copy(), size);
     let view = shown.create_view(&wgpu::TextureViewDescriptor::default());
-    sprites.record(device, &mut encoder, &view, IMAGE_FORMAT, &draws);
+    sprites.record(device, &mut encoder, &view, IMAGE_FORMAT, batches);
     if let Some(over) = over {
         let plain = shown.create_view(&wgpu::TextureViewDescriptor {
             format: Some(wgpu::TextureFormat::Rgba8Unorm),

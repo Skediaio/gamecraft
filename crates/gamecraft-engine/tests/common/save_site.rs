@@ -346,6 +346,8 @@ pub fn world_on(ground: &str) -> Result<World, String> {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     world.environment.rain = RAIN;

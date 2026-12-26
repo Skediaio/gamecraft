@@ -15,7 +15,7 @@ sys.path.insert(0, HERE)
 from cli import Cli  # noqa: E402
 
 WATCH = ("move_forward", "run", "jump", "throttle", "steer", "brake", "handbrake", "interact",
-         "bucket", "jobs", "shop", "fire", "gear_up", "pace_adjust")
+         "tool_lift", "arm_reach", "bucket_curl", "swing", "jobs", "shop", "fire", "gear_up", "pace_adjust")
 
 
 def show(cli, what):

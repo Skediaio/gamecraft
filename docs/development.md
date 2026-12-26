@@ -15,13 +15,12 @@ How to build, test and run GameCraft, and how to work with its VisionCraft depen
   with ALSA's development files: `cargo test -p gamecraft --features native-audio`.
 - For Windows (optional): on Windows the stable toolchain is `x86_64-pc-windows-msvc`, and the
   build needs the C++ build tools of Visual Studio (the linker) and the Windows SDK (`rc.exe`,
-  which the build script of a dependency runs). The gate of a release checks the programs for
-  that target (`check-windows`), and a release builds them on a Windows runner (`build-windows`,
-  `docs/releasing.md`). From another system
-  `cargo check --locked --target x86_64-pc-windows-msvc -p gamecraft-cli -p gamecraft -p xtask`
-  needs the target (`rustup target add x86_64-pc-windows-msvc`) and links nothing: the window
-  and xtask check without more, the CLI stops in that build script, which looks for `rc.exe`
-  and finds none.
+  which the build script of a dependency runs). A release builds the programs for that target on a
+  Windows runner (`build-windows`, `docs/releasing.md`), and nothing checks them before. From
+  another system `cargo check --locked --target x86_64-pc-windows-msvc -p gamecraft-cli -p
+  gamecraft -p xtask` needs the target (`rustup target add x86_64-pc-windows-msvc`) and links
+  nothing: the window and xtask check without more, the CLI stops in that build script, which
+  looks for `rc.exe` and finds none.
 
 The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/visioncraft>.
 
@@ -46,8 +45,8 @@ changes). The full gate is T2, `cargo xtask ci`, on the build server before a me
 `check` job, the pictures as `cargo xtask gpu-tests --shard N/M` in sixteen shards
 (`SHARD_COUNT` of `xtask/src/gpu_tests.rs`) with
 `RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner; and what
-`cargo xtask ci` does not do: a `cargo check` of the programs for Windows (`check-windows`), the
-browser smoke test, the tests of the window's sound and `cargo deny`.
+`cargo xtask ci` does not do: the tests of the window's sound and `cargo deny`. Beside the gate a
+release builds the programs for Windows and plays one of its pages in a browser.
 Optionally `cargo xtask ci --nextest` uses [cargo-nextest](https://nexte.st/docs/installation/)
 for tests and runs doc tests separately. Install it with `cargo install cargo-nextest --locked`;
 it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its
@@ -258,6 +257,11 @@ game*). It is Rust in `xtask` too, and needs, over what the AppImage needs:
 The wasm of a web export is built the way `cargo xtask wasm-hash` builds it, in release, and
 bound with `wasm-bindgen --target web`; a browser check of the folder is the page's own smoke
 script (`node apps/gamecraft/browser-smoke/smoke.mjs --dist dist/skirmish-web --software-gpu`).
+It starts a game that opens with a start menu of its own the way a player does, with the keys, and
+then checks it like any other. `apps/gamecraft/browser-smoke/plants-smoke.mjs`, called the same
+way on an export of a game with plants, opens it seven times and checks what the browser keeps
+of them. Both wait until the page says that it drew the world: the loading screen presents frames
+too. A release runs both on a page it ships (the `page` job); a pull request runs neither.
 With `--zip` a web export is one zip of its folder, as a release attaches it, and
 `cargo xtask export --list` checks and prints the games a release exports
 (`examples/exports.json`, `docs/releasing.md`, *The games of a release*).
@@ -276,11 +280,14 @@ export CARGO_TARGET_DIR=<scratch>/gamecraft-agent-<name>/target
 
 `visioncraft-render`, `visioncraft-flora` and `visioncraft-core` are git dependencies pinned to one
 revision of VisionCraft in the root `Cargo.toml`: a release by `tag`, or between releases a commit
-of its `main` by `rev`, and back to a tag with the release that has it. Since 2026-12-25 it is
-`rev = "eec6a5d..."`, of the branch `perf/rebuild-leak` until that is on its `main`: over
+of its `main` by `rev`, and back to a tag with the release that has it. Since 2026-12-26 it is
+`rev = "4365830..."`, of the branch `release/showcase48` until that is on its `main`: over
 `fe256f7` (2026-12-06, the sprites and tile maps of `design/sprites.md`, over the release
 `v0.2.7`) it shares the pipelines of a device between renderers, keeps the pipelines of a still
-for the next one, and walks over the items a scene has, not over those it ever had. Only the crates named in rule 13 of `AGENTS.md` depend on them, `cargo xtask layers`
+for the next one, walks over the items a scene has, not over those it ever had, compiles a
+pipeline when it is first used or when its host asks, turns a particle to the camera wherever that
+looks, lets the rain fall in the world whatever the eye does, ends an item where the host's
+stand-in draws, and moves an item's instances without a change of the scene. Only the crates named in rule 13 of `AGENTS.md` depend on them, `cargo xtask layers`
 checks that, and `cargo xtask release-check` refuses three entries that do not pin the same revision.
 
 ### Updating VisionCraft

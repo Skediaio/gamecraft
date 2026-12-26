@@ -220,6 +220,7 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
     let mut lists = Vec::new();
     let mut walks = Vec::new();
     let mut moves = Vec::new();
+    let as_moves = r.instance_list_moves();
     for i in 1..=300 {
         let (at, yaw) = ring(i);
         moving::drive(&mut world, &yard, at, yaw, 0.0);
@@ -241,11 +242,12 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         );
     }
     println!(
-        "COUNT 300 frames of driving: scene builds {}, instance lists given {} in all, per \
-         frame {:?} to {:?}, instances of models placed again per frame {:?} to {:?}, walks of \
+        "COUNT 300 frames of driving: scene builds {}, instance lists given whole {} in all, \
+         as a move {}, per frame whole {:?} to {:?}, instances of models placed again per frame {:?} to {:?}, walks of \
          the world per sync {:?} to {:?}",
         r.rebuild_count() - before.0,
         lists.iter().sum::<u64>(),
+        r.instance_list_moves() - as_moves,
         lists.iter().min().unwrap(),
         lists.iter().max().unwrap(),
         moves.iter().min().unwrap(),
@@ -263,19 +265,87 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         "a sync in which only bodies moved does not walk the world"
     );
     // What a frame gives the renderer is in proportion to what moved. The car, its rack,
-    // its wheels and its mount are written where they are; a list is given whole only for
-    // one of them that left its ground cell, and for the driver, who moves with the car (a
-    // character's lists are given whole). Before, every frame gave 25 to 27.
-    assert!(
-        lists.iter().all(|&n| n <= 20),
-        "the lists a frame gives are those of what left its cell: {:?}",
-        lists.iter().max()
+    // its wheels, its mount and its driver are written where they are; what left its ground
+    // cell has its list given as a move (since 2026-12-25), and no list is given whole.
+    // Before 2026-12-24 every frame gave 25 to 27 whole.
+    assert_eq!(
+        lists.iter().sum::<u64>(),
+        0,
+        "no list is given whole while the car drives: {lists:?}"
     );
     assert!(
-        lists.iter().sum::<u64>() < 300 * 8,
-        "and few frames give them: {} lists in 300 frames",
-        lists.iter().sum::<u64>()
+        r.instance_list_moves() > as_moves,
+        "what left its cell on the ring had its list given as a move"
     );
+
+    // After the drive: the driver gets out and stands beside the car, and the car is parked.
+    // Nothing is built in the frame he gets out, nor in the 120 frames after: with the world
+    // at rest no list is given, and a car whose body never quite comes to rest (it settles by
+    // a millimetre a frame) has its instances written, no more. (A play test saw a build a
+    // frame for 25 s after a drive, when a body that moved was a build.)
+    let (at, yaw) = ring(300);
+    let parked = (r.rebuild_count(), held(&r));
+    let beside = moving::seat_in_world([at[0] + 2.5, at[1]], yaw);
+    let driver = world.entity_mut(yard.driver).unwrap();
+    driver.position = [beside[0], 0.0, beside[2]];
+    assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
+    r.advance(camera, 301.0 / 60.0).unwrap();
+    assert_eq!(r.rebuild_count(), parked.0, "getting out builds nothing");
+    let given = |r: &WorldRenderer| {
+        (
+            r.rebuild_count(),
+            r.instance_lists(),
+            r.instance_list_moves(),
+            r.instance_writes(),
+        )
+    };
+    let rest = given(&r);
+    for i in 302..=361 {
+        assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
+        r.advance(camera, i as f64 / 60.0).unwrap();
+    }
+    // A known fault, recorded here and not wanted: with everything at rest nothing should be
+    // written either. Since 30f0b1d a part the simulation moves is an item of the car's own
+    // row, which every frame puts back at the file's rest and then writes where it is, moved
+    // or not. These ten stand away from their rest here (the springs are pressed in, the ring
+    // is turned, the cradle raised). When that is repaired the number must become 0.
+    let parts_away_from_rest = [
+        "wheel_0", "wheel_1", "wheel_2", "wheel_3", "hub_0", "hub_1", "hub_2", "hub_3", "ring",
+        "cradle",
+    ];
+    let written_at_rest = parts_away_from_rest.len() as u64 * 60;
+    let parked_60 = given(&r);
+    assert_eq!(
+        parked_60,
+        (rest.0, rest.1, rest.2, rest.3 + written_at_rest),
+        "60 frames at rest: builds, lists whole, lists as a move, instances written"
+    );
+    for i in 362..=421 {
+        let settle = 0.001 * (i % 2) as f64;
+        moving::drive_empty(&mut world, &yard, [at[0] + settle, at[1]], yaw, 0.0);
+        assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
+        r.advance(camera, i as f64 / 60.0).unwrap();
+    }
+    let settling = given(&r);
+    println!(
+        "COUNT parked after the drive, the driver out: 60 frames at rest built nothing, gave no \
+         list and wrote {written_at_rest} instances; 60 frames of a body settling by 1 mm: \
+         builds {}, lists whole {}, as a move {}, instances written {}",
+        settling.0 - parked_60.0,
+        settling.1 - parked_60.1,
+        settling.2 - parked_60.2,
+        settling.3 - parked_60.3,
+    );
+    assert_eq!(
+        (settling.0, settling.1, settling.2),
+        (rest.0, rest.1, rest.2),
+        "a body that settles builds nothing and gives no list"
+    );
+    assert!(
+        settling.3 > parked_60.3 + written_at_rest,
+        "its instances are written where they are, beside what a car at rest writes"
+    );
+    assert_eq!(held(&r), parked.1, "and nothing was built or uploaded");
 
     // A scene that really changes is still built: another model on the crate, and a body
     // that goes.
@@ -370,6 +440,35 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         written[1],
         10 * written[0],
         "ten vehicles cost ten times one, whatever stands round them"
+    );
+
+    // A scene built again costs a frame no more. The same world built 30 times: the renderer
+    // holds the items of one build, and a picture's walks look at as many item slots after
+    // the thirtieth build as after the first. (They looked at every slot there ever was: a
+    // play test's frames took 1.9 ms to encode after 53 builds and 12.5 ms after 724.)
+    let mut world = moving::earth(512.0, 8.0);
+    moving::yard(&mut world, [0.0, 0.0]);
+    town(&mut world, 400);
+    let field = world.terrain.as_ref().unwrap().build().unwrap();
+    let builds = r.rebuild_count();
+    let mut after = Vec::new();
+    for build in 1..=30 {
+        r.release_world();
+        assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
+        if [1, 15, 30].contains(&build) {
+            picture(&mut r, camera);
+            after.push((r.item_count(), r.item_slots_walked()));
+        }
+    }
+    assert_eq!(r.rebuild_count(), builds + 30, "thirty builds");
+    println!(
+        "COUNT the same world built 1, 15 and 30 times: items held and item slots walked a picture {after:?}"
+    );
+    assert!(after[0].1 > 0, "a picture walks its items");
+    assert_eq!(
+        (after[1], after[2]),
+        (after[0], after[0]),
+        "items held and item slots walked after 15 and 30 builds, as after one"
     );
 }
 

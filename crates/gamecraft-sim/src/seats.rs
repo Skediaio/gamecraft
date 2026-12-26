@@ -51,6 +51,25 @@ pub(crate) fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
     (dx * dx + dz * dz).sqrt()
 }
 
+/// The free seat with a door of the vehicle `entity` nearest to `from`, by index, and how far
+/// it is along the ground, metres: the seat an entry that names none takes (the first of the
+/// list on a tie). `occupants` says who sits where ([`Sim::seat_occupants`]). `None` when no
+/// such seat is free.
+fn nearest_free_seat(
+    entity: &Entity,
+    from: [f64; 3],
+    occupants: &[Option<EntityId>],
+) -> Option<(usize, f64)> {
+    entity
+        .vehicle()?
+        .seats
+        .iter()
+        .enumerate()
+        .filter(|(index, seat)| seat.door && occupants.get(*index).copied().flatten().is_none())
+        .map(|(index, seat)| (index, horizontal(from, in_world(entity, seat.position))))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 /// The ids of a list, quoted and comma-separated.
 fn quoted(ids: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     ids.into_iter()
@@ -485,6 +504,18 @@ impl Sim {
         out
     }
 
+    /// Where, in the world, the seat of `vehicle` is that a character standing at `from` gets
+    /// into by its `interact`: the one [`Sim::enter`] takes when no seat is named. `None` when
+    /// no seat with a door is free within the vehicle's `enter_reach_m`.
+    pub(crate) fn seat_to_enter(&self, vehicle: &Entity, from: [f64; 3]) -> Option<[f64; 3]> {
+        let component = vehicle.vehicle()?;
+        // Who sits where is asked only beside a vehicle: every other one is out of reach.
+        nearest_free_seat(vehicle, from, &[]).filter(|(_, d)| *d <= component.enter_reach_m)?;
+        let occupants = self.seat_occupants(vehicle.id);
+        let (index, _) = nearest_free_seat(vehicle, from, &occupants)?;
+        Some(in_world(vehicle, component.seats.get(index)?.position))
+    }
+
     /// Who sits in the seat of index `index` of the `vehicle`: `None` when it is free. The
     /// lowest id when there would be more than one (there never is).
     pub fn occupant_of(&self, vehicle: EntityId, index: usize) -> Option<EntityId> {
@@ -574,16 +605,8 @@ impl Sim {
                 index
             }
             None => {
-                let mut free: Vec<(usize, f64)> = component
-                    .seats
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, seat)| {
-                        seat.door && occupants.get(*index).copied().flatten().is_none()
-                    })
-                    .map(|(index, seat)| (index, distance(seat)))
-                    .collect();
-                if free.is_empty() {
+                let nearest = nearest_free_seat(entity, me.position, &occupants);
+                let Some((index, d)) = nearest else {
                     let taken: Vec<String> = occupants
                         .iter()
                         .flatten()
@@ -613,10 +636,6 @@ impl Sim {
                             quoted(doorless.iter().copied())
                         )
                     }));
-                }
-                free.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-                let Some((index, d)) = free.first().copied() else {
-                    return Err(SimError::NoVehicle(vehicle));
                 };
                 if d > reach {
                     return Err(SimError::BadInput(format!(

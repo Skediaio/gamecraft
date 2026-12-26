@@ -40,7 +40,9 @@ milestone below has a *Done when*. The order:
    (`decisions.md`, 2026-12-23; `crates/gamecraft-render/tests/moving_models_bench.rs`).
    Since 2026-12-24 what moves is written where it is in its item's list, and a frame no
    longer walks the world for its vehicles, and a character that walks within its ground
-   cell is written in place too (`decisions.md`, 2026-12-24, both entries).
+   cell is written in place too (`decisions.md`, 2026-12-24, both entries). Since 2026-12-25
+   what leaves its ground cell is a move to the renderer, not a change of the scene
+   (`decisions.md`, 2026-12-25).
    Its machines never rested, so every frame gave nine instance lists again and drew every
    shadow map again; since 2026-12-22 a vehicle that rests may sleep and an actuator that
    holds wakes nothing. Idle, a tick wrote 11 poses, cast 16 wheels and told 2.8 actuators;
@@ -710,6 +712,11 @@ the project's `ENGINE-WISHLIST.md`):
   pack is the developer's call.
 - Pack bitmap fonts can record `OFL-1.1` for held views and map sheets, with copyright notices
   in `asset.credits`: done 2026-12-03.
+- **A large map sheet opens without a frozen frame**: done 2026-12-25. The sheet is read and
+  halved by a thread (on a page, a slice a frame) from the loading screen on and uploaded at
+  most 8 MiB a frame, the features' quads are kept for a zoom, and what is out of view is not
+  drawn (`design/map.md`, *What a frame costs*). Open: a sheet in several resolutions read by
+  view, and a JPEG sheet on a page, which is still one long frame.
 - ~~**Distance LOD and culling for models**~~: done 2026-11-25. A glTF model's levels
   (`_LOD<n>` names, `MSFT_lod`) are drawn by distance and the model is culled beyond a draw
   distance, both from the file (`asset.extras.gamecraft`, `MSFT_screencoverage`), the
@@ -791,7 +798,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    too, each at its farthest level (a mesh per species' material; no wind in a merged mesh),
    rebuilt only for the cells an edit of a plant touches, and `stats.hlod` counts the plants
    they drew with their triangles (`decisions.md`); a forest of 300 plants beside a house, from
-   3 km: 119 draws and 625 instances before, 68 and 13 after. Open: VisionCraft
+   3 km: 119 draws and 625 instances before, 68 and 13 after. 2026-12-26: a cell's own items end
+   by the switch that shows its merged mesh, so no quality leaves a band in which neither draws
+   (`decisions.md`). Open: VisionCraft
    refreshing the cascades itself when an item's first cascade is set (today every live frame
    draws every cascade again, because the shadow distance is set each frame).
 3. ~~**Terrain from a DEM at full resolution:**~~ Done 2026-11-25: a heightmap in tiles of 128 cells
@@ -1015,7 +1024,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    cars' wheels cost 0.4 ms. Since 2026-12-25 also the
    question before the frame (the foretelling looks at the entities that changed: 3
    walks a frame, now none) and a menu over its scene (the rays under the feet go through
-   the index of the document's queries: 108 360 entities looked at in 30 frames, now 30).
+   the index of the document's queries: 108 360 entities looked at in 30 frames, now 30). And
+   the tick of a world in which nothing happens: the notices read their messages without
+   a `sim.state` each frame (two commands a frame, now one), and the mixer keeps the line
+   of a machine's sound to the ear while what it reads is the same (asked again of an
+   unchanged world: as many lines again, now none). Open: machines on their wheels never
+   come to rest, so each tick rewrites their parts (41 entities in the bench's town). And a
+   look-up by name (`World::find`, every command and script that names an entity) reads
+   the names the store keeps and follows what changed, where it walked over every entity:
+   in the town's 600 ticks the scripts walked 100 times, now never.
 
    **A picture of a document shows a door where it stands** (done 2026-12-22,
    `decisions.md`): since the paragraph above the queries met a door that stands open where
@@ -3407,6 +3424,16 @@ Later examples, each for what the first five do not test (the order follows the 
        served world reaches every client as the strokes that changed, never samples, a late
        joiner too, and the strokes a rule makes inside a tick are one hash across rollbacks. Open: steps 1 to 4 in the game, the
        co-op in the game itself, two to four players.
+       *The machines stand (2026-12-24)*: the excavator is a real one's by its maker's page, all
+       four stand on their wheels from the first second, and a crane sets up one that lies over
+       (`vehicle.right`). *The site is won with them (2026-12-25)*: the recorded play does all
+       three jobs, the dozer's pass over the pad included; a bucket ordered up comes out of
+       ground it cannot cut; the HUD warns while the excavator drives with its arm out to the
+       side. *Soil is seen falling (2026-12-25)*: off a bucket, a body, a wall and a blade's
+       ridge, with dust where it lands, by the engine. Open: the excavator's seat is on
+       its undercarriage, so its driver's eyes do not turn with the house; and a dumper set up
+       against a person who stands there does not come to rest: the wheel on their side loses
+       the ground now and then until they step away.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and

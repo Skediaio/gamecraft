@@ -819,7 +819,7 @@ pub(crate) fn begin(session: &mut Session) -> Result<Begun, CommandError> {
     }
     needs_ground(session.document(), "a simulation can start")?;
     let world = session.document().clone();
-    let graphs = session.graphs.behaviour_graphs();
+    let graphs = crate::graph_cmds::behaviour_graphs(&session.pack_graphs());
     let mut sim = Sim::with_plants(
         world.clone(),
         session.document_ground_shared(),

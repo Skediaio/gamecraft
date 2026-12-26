@@ -192,8 +192,8 @@ For each event the triggers run in document order, then the matching scripts run
 Call `emit(command, params)` to queue world commands, `message.show`, `anim.play`,
 `anim.stop`, `timer.start` or `timer.stop`, and the other commands of play a rule may run, as a
 trigger's `do` may (`control-protocol.md`, `trigger.add`): music, sound, effects,
-`vehicle.enter`, `vehicle.exit`, `ai.drive`, `record.set`, `record.remove` and `body.teleport`
-(the reset of a car that rolled, `examples/ridgeback-run`, with `still: true`). In a world
+`vehicle.enter`, `vehicle.exit`, `vehicle.repair`, `vehicle.park`, `vehicle.right`, `ai.drive`, `record.set`,
+`record.remove` and `body.teleport` (the reset of a car that rolled, `examples/ridgeback-run`, with `still: true`). In a world
 played in turns a script may also call `request_turn()` (2026-12-07, `turns.md`): when the
 script ran whole and its commands were applied, the next tick that has not begun is a move, so
 a build that needs another tick asks for it and no key is pressed; the script's entry under

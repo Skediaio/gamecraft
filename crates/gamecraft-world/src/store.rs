@@ -12,11 +12,19 @@
 //!
 //! The map holds no empty nodes (a removal prunes them), so two maps with the same entries
 //! have the same shape up to their height, which only grows.
+//!
+//! Beside the entities the map keeps who bears which name (`names.rs`), with the root it was
+//! read from: a look-up by name ([`EntityMap::named`]) brings it up to date from what differs
+//! between that root and the map as it is, as [`EntityMap::changes`] lists it, so it costs
+//! what changed since the last look-up and no walk; copies of a map share it. Nothing tells it of a change, so nothing
+//! can forget to: an entity changed through any door is one whose node is no longer shared
+//! with that root.
 
+use crate::names::{self, NameIndex};
 use crate::placement::Placement;
 use crate::{Changes, Entity, EntityId};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Bits of the id per level.
 const BITS: u32 = 5;
@@ -152,9 +160,104 @@ pub(crate) struct EntityMap {
     /// Where the items are, derived from the containers' slots and shared between copies
     /// like the nodes (`placement.rs`). Not part of what two maps compare.
     pub(crate) placement: Arc<Placement>,
+    /// Who bears which name, as of the last look-up by name. Not part of what two maps
+    /// compare.
+    names: NameCache,
+}
+
+/// Who bears which name in the map with the root `root` of `levels` levels.
+#[derive(Clone)]
+struct Named {
+    root: Option<Arc<Node>>,
+    levels: u32,
+    index: NameIndex,
+}
+
+/// The names of a map as of the last look-up by name, behind a lock so that a look-up,
+/// which only reads the map, can bring them up to date. The copies of a map share them: a
+/// world is copied for every command and every tick's scripts, and each copy's look-up
+/// starts from where the last one of any of them ended, at the cost of what differs between
+/// the two.
+#[derive(Clone, Default)]
+struct NameCache(Arc<Mutex<Option<Named>>>);
+
+/// The entity under `key` below `root`, a root of `levels` levels.
+fn get_in(root: Option<&Arc<Node>>, levels: u32, key: u64) -> Option<&Entity> {
+    if key.checked_shr(BITS * (levels + 1)).unwrap_or(0) != 0 {
+        return None;
+    }
+    find_in(root.map(|node| &**node), levels, key)
 }
 
 impl EntityMap {
+    /// The entities whose name is `key` when it is compared as names are ([`names::key`]:
+    /// `key` is such a key, and not blank), in id order. The first look-up of a map walks
+    /// over it once; a later one, of this map or of any copy of it, looks at the entities
+    /// that are not the very ones of the map last looked up (and walks again only when the
+    /// two cannot be compared node by node: the other is the taller). `None` when the names
+    /// cannot be read (a look-up panicked while it held them): the caller walks.
+    #[track_caller]
+    pub(crate) fn named(&self, key: &str) -> Option<Vec<EntityId>> {
+        let mut cache = self.names.0.lock().ok()?;
+        let mut named = cache.take().unwrap_or(Named {
+            root: None,
+            levels: 0,
+            index: NameIndex::default(),
+        });
+        let same_root = match (&named.root, &self.root) {
+            (Some(then), Some(now)) => Arc::ptr_eq(then, now),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_root || named.levels != self.levels {
+            let mut changes = Changes::default();
+            let listed = named.root.is_some()
+                && lift(
+                    self.root.as_ref(),
+                    self.levels,
+                    named.root.as_ref(),
+                    named.levels,
+                    &mut changes,
+                );
+            if listed {
+                let before = |id: EntityId| get_in(named.root.as_ref(), named.levels, id.0);
+                for id in changes.removed {
+                    if let Some(was) = before(id) {
+                        named.index.remove(&was.name, id);
+                    }
+                }
+                for id in changes.changed {
+                    let (was, now) = (before(id), self.get(id));
+                    if was.map(|e| &e.name) == now.map(|e| &e.name) {
+                        continue;
+                    }
+                    if let Some(was) = was {
+                        named.index.remove(&was.name, id);
+                    }
+                    if let Some(now) = now {
+                        named.index.add(&now.name, id);
+                    }
+                }
+            } else {
+                named.index = NameIndex::default();
+                for (id, entity) in self.iter() {
+                    named.index.add(&entity.name, id);
+                }
+            }
+            named.root.clone_from(&self.root);
+            named.levels = self.levels;
+        }
+        // The ids whose name hashes as the key does; the names themselves decide.
+        let found = named
+            .index
+            .candidates(key)
+            .into_iter()
+            .filter(|id| self.get(*id).is_some_and(|e| names::key(&e.name) == key))
+            .collect();
+        *cache = Some(named);
+        Some(found)
+    }
+
     /// How many entities the map holds.
     pub(crate) fn len(&self) -> usize {
         self.len

@@ -18,8 +18,8 @@ use gamecraft_project::locale::{self, Catalog, Fallback, Translate, is_language_
 use gamecraft_project::menu::SettingsView;
 use gamecraft_project::settings::setting_names;
 use gamecraft_project::{
-    HostOffer, HostSettings, PlayerRow, PlayerSetting, PlayerValue, Settings, UI_SCALE_CHOICES,
-    UI_SCALE_RANGE,
+    HostOffer, HostSettings, PlayerDefaults, PlayerRow, PlayerSetting, PlayerValue, Settings,
+    UI_SCALE_CHOICES, UI_SCALE_RANGE, ValueFrom,
 };
 use gamecraft_world::{CameraMode, CameraProjection, ViewMode};
 use serde_json::{Map, Value, json};
@@ -56,6 +56,8 @@ pub(crate) struct Locale {
     /// What the command line or the page's address asked of the player's settings for this
     /// run: over what the player chose, never kept.
     over: BTreeMap<PlayerSetting, PlayerValue>,
+    /// What the packs of the open game say each setting is until the player chooses.
+    packs: PlayerDefaults,
     /// What the host says of the player's settings: what it can change, and what they are.
     host: HostSettings,
     /// The language of the system (the browser), as a host read it.
@@ -71,6 +73,7 @@ impl Default for Locale {
             catalog: Catalog::engine(),
             settings: Settings::default(),
             over: BTreeMap::new(),
+            packs: PlayerDefaults::new(),
             host: HostSettings::new(),
             system: None,
             missing: std::cell::RefCell::new(BTreeSet::new()),
@@ -125,6 +128,12 @@ impl Session {
         self.locale.host = host;
     }
 
+    /// What the packs of the open game say the player's settings are until the player chooses
+    /// (`settings` in `pack.json`; `docs/design/locale.md`, *A game's own defaults*).
+    pub fn set_setting_defaults(&mut self, packs: PlayerDefaults) {
+        self.locale.packs = packs;
+    }
+
     /// Lays `value` over the player's own `setting` for this run (`--fov`); `None` takes it
     /// off. The player's change of the setting takes it off too.
     pub fn set_setting_over(&mut self, setting: PlayerSetting, value: Option<PlayerValue>) {
@@ -142,11 +151,33 @@ impl Session {
             .or_else(|| self.locale.settings.player.get(&setting))
     }
 
-    /// The value of `setting` in force: what was asked, else the host's or the world's own,
-    /// else the table's. `None` only for a size nobody gave.
+    /// What `setting` is by somebody's word: what was asked of it, else what the open game's
+    /// packs say; `None`: nobody's.
+    pub fn setting_given(&self, setting: PlayerSetting) -> Option<&PlayerValue> {
+        self.player_choice(setting)
+            .or_else(|| self.locale.packs.get(&setting))
+    }
+
+    /// Whose the value of `setting` in force is.
+    pub fn setting_from(&self, setting: PlayerSetting) -> ValueFrom {
+        let locale = &self.locale;
+        if locale.over.contains_key(&setting) {
+            ValueFrom::Run
+        } else if locale.settings.player.contains_key(&setting) {
+            ValueFrom::Player
+        } else if locale.packs.contains_key(&setting) {
+            ValueFrom::Pack
+        } else {
+            ValueFrom::Default
+        }
+    }
+
+    /// The value of `setting` in force: what was asked, else what the open game's packs say,
+    /// else the host's or the world's own, else the table's. `None` only for a size nobody
+    /// gave.
     pub fn player_value(&self, setting: PlayerSetting) -> Option<PlayerValue> {
-        if let Some(asked) = self.player_choice(setting) {
-            return Some(asked.clone());
+        if let Some(given) = self.setting_given(setting) {
+            return Some(given.clone());
         }
         let view = &self.current_world().view;
         match setting {
@@ -339,7 +370,11 @@ impl Session {
             fixed: self.player_fixed(setting).map(str::to_string),
             ..self.locale.host.get(&setting).cloned().unwrap_or_default()
         };
-        PlayerRow::of(setting, self.player_value(setting), &offer)
+        PlayerRow {
+            from: self.setting_from(setting),
+            game: self.locale.packs.get(&setting).map(PlayerValue::to_json),
+            ..PlayerRow::of(setting, self.player_value(setting), &offer)
+        }
     }
 
     /// The engine's own screens' words in the language in use, by key, and the layout's
@@ -566,7 +601,8 @@ fn setting_spec() -> CommandSpec {
          takes them up: `fov`, `view`, `mouse_sensitivity` with a factor aimed \
          (`aim_sensitivity`) and one through an optic (`optic_sensitivity`), `invert_look`, \
          `window_mode`, `resolution`, `vsync`, `frame_limit`, `render_scale`, `quality`, \
-         `shadows`, `plants` and `draw_distance`, each null for the default. One this host or \
+         `shadows`, `plants` and `draw_distance`, each null for the default (the \
+         game's own when a pack gives one, else the engine's). One this host or \
          the world does not let change is refused with the reason (ui.state's `settings` of an \
          open menu lists them all). Only the settings given change. They are the \
          player's own, never in the world, the state hash or the journal: a host keeps them \

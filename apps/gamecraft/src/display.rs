@@ -50,8 +50,9 @@ impl Display {
                 .then(|| session.player_value(setting))
                 .flatten()
         };
-        // Only what the player asked lies over the quality: its own share stays the quality's.
-        let asked = |setting| session.player_choice(setting);
+        // Only what the player or the game asked lies over the quality: its own share stays the
+        // quality's.
+        let asked = |setting| session.setting_given(setting);
         let quality_of = |value: Option<&PlayerValue>| {
             value
                 .and_then(PlayerValue::name)
@@ -256,5 +257,36 @@ mod tests {
             row(&session, "resolution").fixed.as_deref(),
             Some("setting.fixed.borderless")
         );
+    }
+
+    #[test]
+    fn a_game_s_own_defaults_are_the_window_s_until_the_player_or_the_run_says_otherwise() {
+        let mut session = Session::new(gamecraft_world::World::new("test", 1));
+        session.set_setting_defaults(
+            [
+                (PlayerSetting::Quality, PlayerValue::Name("high".into())),
+                (PlayerSetting::DrawDistance, PlayerValue::Number(1.5)),
+                (PlayerSetting::Vsync, PlayerValue::Switch(false)),
+            ]
+            .into(),
+        );
+        let display = Display::of(&session);
+        assert_eq!(display.quality, Quality::High);
+        assert_eq!(display.tuning.draw_distance, 1.5);
+        assert!(!display.vsync);
+        session
+            .run(
+                "ui.setting",
+                &serde_json::json!({"draw_distance": 1, "vsync": true}),
+            )
+            .unwrap();
+        session.set_setting_over(
+            PlayerSetting::Quality,
+            Some(PlayerValue::Name("low".into())),
+        );
+        let display = Display::of(&session);
+        assert_eq!(display.quality, Quality::Low);
+        assert_eq!(display.tuning.draw_distance, 1.0);
+        assert!(display.vsync);
     }
 }

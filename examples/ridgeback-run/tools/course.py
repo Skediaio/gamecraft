@@ -82,6 +82,8 @@ FOREST = {"center": [40.0, -200.0], "radius_m": 90.0}
 # The species of the plant library and how many of each: a wood of oak and beech with birches
 # along its edge.
 TREES = [("quercus-robur", 260), ("fagus-sylvatica", 240), ("betula-pendula", 160)]
+# How many different trees a species has: each is generated once at the first open.
+VARIANTS = 16
 
 SAMPLE_M = 3.0           # the track's points are this far apart
 
@@ -270,7 +272,8 @@ def forest_command(track):
         commands.append(("entity.scatter", {
             "count": count, "components": template, "seed": 5 + len(commands), "name": "Tree",
             "center": FOREST["center"], "radius_m": FOREST["radius_m"], "exclude": exclude,
-            "min_distance_m": 5.0, "max_slope_deg": 30.0, "scale_range": [0.8, 1.3]}))
+            "min_distance_m": 5.0, "max_slope_deg": 30.0, "scale_range": [0.8, 1.3],
+            "variants": VARIANTS}))
     return commands
 
 

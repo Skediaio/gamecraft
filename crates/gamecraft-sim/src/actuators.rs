@@ -293,6 +293,20 @@ impl Sim {
             .retain(|id, _| self.actuators.contains_key(id));
     }
 
+    /// The actuator of entity `id`, if it has one, forgets where it was going and what it was
+    /// last given: it holds where its joint was made ([`Sim::right_vehicle`]).
+    pub(crate) fn rest_actuator(&mut self, id: EntityId) {
+        let limits = self
+            .world
+            .entity(id)
+            .and_then(Entity::joint)
+            .and_then(gamecraft_world::Joint::limits);
+        if let Some(kept) = self.actuators.get_mut(&id) {
+            *kept = Kept::fresh(limits);
+        }
+        self.actuator_axes.remove(&id);
+    }
+
     /// The axis an actuator is given this tick: what the body it hangs from was last given
     /// ([`Sim::set_actuator_axes`]) and what each seat that controls it asks through its
     /// occupant's actions, summed and clamped to -1 to 1.

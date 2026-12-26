@@ -439,3 +439,238 @@ fn the_handed_graph_is_the_file_s() {
         ok(&mut h, "graph.get", json!({"id": "limp"}))["machine"]
     );
 }
+
+/// A pack's graph of one state, with nothing to leave it by.
+const POST: &str = r#"{
+    "gamecraft_graph": 1, "id": "post", "name": "Post", "start": "guard",
+    "states": [{"id": "guard", "clip": "guard"}]
+}"#;
+
+/// The graph as the pack has it after an update: it stands idle, which is another state hash.
+const POST_CHANGED: &str = r#"{
+    "gamecraft_graph": 1, "id": "post", "name": "Post", "start": "watch",
+    "states": [{"id": "watch", "clip": "idle"}]
+}"#;
+
+/// A project `game` in `dir` whose pack has the graph `post`, open and edited: a man without a
+/// behaviour.
+fn game_with_post(dir: &TempDir) -> Host {
+    let mut h = host_in(dir);
+    ok(&mut h, "file.new", json!({"name": "Game", "seed": 3}));
+    let man = json!({"name": "Man", "at": [0, 0], "components": [{"type": "character"}]});
+    ok(&mut h, "terrain.set", json!({"kind": "flat"}));
+    ok(&mut h, "entity.add", man);
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game", "world": "village"}),
+    );
+    fs::create_dir_all(dir.join("game/graphs")).unwrap();
+    fs::write(dir.join("game/graphs/post.json"), POST).unwrap();
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    h
+}
+
+/// Gives the man a behaviour that decides with `graph`.
+fn guard(h: &mut Host, graph: &str) {
+    let behaviour = json!({"type": "behaviour", "mode": "guard", "graph": graph});
+    ok(
+        h,
+        "entity.set_component",
+        json!({"id": "Man", "component": behaviour}),
+    );
+}
+
+/// Twenty ticks, the man on the pack's graph as a script puts him there, and ten more.
+fn play_to_the_post(h: &mut Host) {
+    ok(h, "sim.start", json!({}));
+    ok(h, "sim.step", json!({"ticks": 20}));
+    guard(h, "post");
+    ok(h, "sim.step", json!({"ticks": 10}));
+    let state = ok(
+        h,
+        "graph.state",
+        json!({"entity": "Man", "graph": "behaviour"}),
+    );
+    assert_eq!(state["machine"], "post", "{state}");
+}
+
+fn hash_now(h: &mut Host) -> Value {
+    ok(h, "sim.state", json!({}))["hash"].clone()
+}
+
+/// A run in which a character was put on a pack's graph is saved and loaded, plays on as it
+/// would have, is saved and loaded again, and its journal replays from the file alone.
+#[test]
+fn a_save_of_a_man_on_a_pack_s_graph_loads_and_plays_on_the_same() {
+    let dir = TempDir::new("graphs-save");
+    let mut h = game_with_post(&dir);
+    play_to_the_post(&mut h);
+    let saved = ok(&mut h, "sim.save", json!({"path": "one.json"}));
+    // On, with a change of the running world: it puts every behaviour on its graph again.
+    let on = |h: &mut Host| {
+        ok(h, "environment.set", json!({"mist": 0.5}));
+        ok(h, "sim.step", json!({"ticks": 10}));
+        hash_now(h)
+    };
+    let straight = on(&mut h);
+    let loaded = ok(&mut h, "sim.load", json!({"path": "one.json"}));
+    assert_eq!(loaded["hash"], saved["hash"]);
+    assert_eq!(on(&mut h), straight);
+    ok(&mut h, "sim.save", json!({"path": "two.json"}));
+    ok(&mut h, "sim.load", json!({"path": "two.json"}));
+    assert_eq!(hash_now(&mut h), straight);
+
+    ok(&mut h, "journal.save", json!({"path": "run.json"}));
+    let text = fs::read_to_string(dir.join("run.json")).unwrap();
+    let journal = gamecraft_engine::journal::Journal::from_json(&text).unwrap();
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(json!(replay.hash), straight);
+}
+
+/// The pack changed its graph after the save: the run is played on the graph it had, also
+/// where the running world changes after the load, and also when it is saved again.
+#[test]
+fn a_save_keeps_its_graph_when_the_pack_has_another_now() {
+    let dir = TempDir::new("graphs-save-changed");
+    let mut h = game_with_post(&dir);
+    play_to_the_post(&mut h);
+    ok(&mut h, "sim.save", json!({"path": "one.json"}));
+    ok(&mut h, "environment.set", json!({"mist": 0.5}));
+    ok(&mut h, "sim.step", json!({"ticks": 10}));
+    let straight = hash_now(&mut h);
+
+    for changed in [Some(POST_CHANGED), None] {
+        let file = dir.join("game/graphs/post.json");
+        match changed {
+            Some(text) => fs::write(&file, text).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        let mut h = host_in(&dir);
+        ok(&mut h, "project.open", json!({"path": "game"}));
+        ok(&mut h, "sim.start", json!({}));
+        ok(&mut h, "sim.load", json!({"path": "one.json"}));
+        ok(&mut h, "environment.set", json!({"mist": 0.5}));
+        ok(&mut h, "sim.step", json!({"ticks": 10}));
+        assert_eq!(hash_now(&mut h), straight);
+        ok(
+            &mut h,
+            "sim.save",
+            json!({"path": "two.json", "overwrite": true}),
+        );
+        ok(&mut h, "sim.load", json!({"path": "two.json"}));
+        assert_eq!(hash_now(&mut h), straight);
+        // A new run is on what the pack says now.
+        ok(&mut h, "sim.stop", json!({}));
+        ok(&mut h, "sim.start", json!({}));
+        guard(&mut h, "post");
+        ok(&mut h, "sim.step", json!({"ticks": 1}));
+        let state = ok(
+            &mut h,
+            "graph.state",
+            json!({"entity": "Man", "graph": "behaviour"}),
+        );
+        let now = if changed.is_some() { "watch" } else { "guard" };
+        assert_eq!(state["layers"][0]["id"], now, "{state}");
+        assert_eq!(state["machine"] == "post", changed.is_some(), "{state}");
+    }
+}
+
+/// A save written before saves held the packs' graphs loads as it did, and one of a run on a
+/// pack's graph, which no engine could load, loads while the pack still has that graph; when it
+/// has another, the refusal says what is the matter.
+#[test]
+fn a_save_without_graphs_still_loads() {
+    let dir = TempDir::new("graphs-save-old");
+    let mut h = game_with_post(&dir);
+    let file = dir.join("game/saves/village/old.json");
+    let make_old = || {
+        let mut save: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        save["journal"].as_object_mut().unwrap().remove("graphs");
+        fs::write(&file, save.to_string()).unwrap();
+    };
+    // A run on the engine's own graph, of a game whose pack replaces that one since.
+    ok(&mut h, "sim.start", json!({}));
+    guard(&mut h, "");
+    ok(&mut h, "sim.step", json!({"ticks": 5}));
+    ok(&mut h, "sim.save", json!({"path": "old.json"}));
+    make_old();
+    let own = POST.replace("\"post\"", "\"behaviour\"");
+    fs::write(dir.join("game/graphs/behaviour.json"), own).unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.load", json!({"path": "old.json"}));
+    fs::remove_file(dir.join("game/graphs/behaviour.json")).unwrap();
+
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    play_to_the_post(&mut h);
+    let saved = ok(
+        &mut h,
+        "sim.save",
+        json!({"path": "old.json", "overwrite": true}),
+    );
+    make_old();
+    let loaded = ok(&mut h, "sim.load", json!({"path": "old.json"}));
+    assert_eq!(loaded["hash"], saved["hash"]);
+    ok(&mut h, "sim.save", json!({"path": "new.json"}));
+    ok(&mut h, "sim.load", json!({"path": "new.json"}));
+
+    fs::write(dir.join("game/graphs/post.json"), POST_CHANGED).unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    ok(&mut h, "sim.start", json!({}));
+    let e = err(&mut h, "sim.load", json!({"path": "old.json"}));
+    assert!(
+        e.contains("does not hold the packs' graphs") && e.contains("changed since"),
+        "{e}"
+    );
+    assert_eq!(ok(&mut h, "sim.state", json!({}))["tick"], 0, "as it was");
+}
+
+/// A journal's graphs are checked as a pack's file is: a broken one refuses the save.
+#[test]
+fn a_broken_graph_in_a_save_is_refused() {
+    let dir = TempDir::new("graphs-save-broken");
+    let mut h = game_with_post(&dir);
+    play_to_the_post(&mut h);
+    let mut save = ok(&mut h, "sim.save", json!({}));
+    save["journal"]["graphs"][0]["machine"]["start"] = json!("gone");
+    let e = err(&mut h, "sim.load", json!({"save": save}));
+    assert!(e.contains("graphs[0]") && e.contains("gone"), "{e}");
+}
+
+/// The kinds of road marking a pack gives: a run that names one is saved and loaded, and the
+/// world that plays on still knows the kind; its journal replays from the file alone.
+#[test]
+fn a_save_of_a_road_with_a_pack_s_marking_loads_and_keeps_the_kind() {
+    let dir = TempDir::new("markings-save");
+    let mut h = game_with_post(&dir);
+    fs::write(
+        dir.join("game/markings.json"),
+        r#"{"markings": [{"id": "tram", "width_m": 0.3}]}"#,
+    )
+    .unwrap();
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.step", json!({"ticks": 2}));
+    ok(
+        &mut h,
+        "road.add",
+        json!({"points": [[-20, 0], [20, 0]], "width_m": 6, "markings": [{"kind": "tram"}]}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 2}));
+    let saved = ok(&mut h, "sim.save", json!({"path": "road.json"}));
+    let loaded = ok(&mut h, "sim.load", json!({"path": "road.json"}));
+    assert_eq!(loaded["hash"], saved["hash"]);
+    assert!(
+        h.session().current_world().marking_kind("tram").is_some(),
+        "the running world lost the pack's marking"
+    );
+    ok(&mut h, "journal.save", json!({"path": "run.json"}));
+    let text = fs::read_to_string(dir.join("run.json")).unwrap();
+    let journal = gamecraft_engine::journal::Journal::from_json(&text).unwrap();
+    assert_eq!(journal.replay(None).unwrap().divergence, None);
+}

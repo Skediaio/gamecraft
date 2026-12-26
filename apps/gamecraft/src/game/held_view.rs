@@ -17,6 +17,7 @@
 //! walks at its pace, and a script that sends `fire` itself still fires.
 
 use super::Game;
+use gamecraft_render::held;
 use gamecraft_render::held_view::{Needle, Raise, Values};
 use gamecraft_render::{HeldViewFrame, Transform, held_view_fov_deg};
 use gamecraft_world::held_view::HeldView;
@@ -117,6 +118,14 @@ impl Raised {
             Some(view) => held_view_fov_deg(base_deg, view, self.raise.amount()),
             None => base_deg,
         }
+    }
+
+    /// Whether the item's own field of view, over a base of `base_deg`, is narrower than the
+    /// plain aimed view: what a sight that magnifies is measured from too.
+    pub(super) fn magnifies(&self, base_deg: f64) -> bool {
+        self.view.as_ref().is_some_and(|view| {
+            held_view_fov_deg(base_deg, view, 1.0) < held::fov_deg(base_deg, 1.0)
+        })
     }
 
     /// What the renderer draws of the view on a picture of `width` x `height` pixels: `None`

@@ -25,8 +25,10 @@
 //! lists of what stands still, their bounds and their shadow caches stay. The renderer keeps
 //! an item's instances sorted by ground cell and draws them in clusters of a cell; an
 //! instance written in its place stays in its cluster, so one that left its cell has its
-//! item's list given whole instead, as a build gives it. Either way the renderer holds what a
-//! whole build would give it, so the picture is a whole build's to the pixel
+//! item's list given instead, as a move ([`give_list`], since 2026-12-25): the renderer sorts
+//! and clusters that item again and is told of a move, not of a change of the scene, so the
+//! other lists keep their bounds and no shadow cache is dropped. Either way the renderer
+//! holds what a whole build would give it, so the picture is a whole build's to the pixel
 //! (`tests/body_models.rs`).
 //!
 //! A build stays where the scene really changes: another model, scale, mount or override, a
@@ -34,6 +36,7 @@
 //! enters or leaves the resident cells), a file that arrives.
 
 use super::*;
+use std::collections::HashSet;
 
 /// Whether the renderer keeps `now` in the cluster `before` is in: both lie in one ground cell
 /// of its instance sort. Asked of the sort itself ([`vc::Renderer::instance_order`], which is
@@ -54,9 +57,71 @@ pub(super) fn stays(held: &[Mat4], now: &[Mat4]) -> bool {
             .all(|(before, now)| before == now || (now.is_finite() && same_cluster(before, now)))
 }
 
+/// What a sync put at rest again where it is now: instances written in their place, and items
+/// given their whole list. What a play moved of them ([`WorldRenderer`]'s `posed`, put back at
+/// the next frame) has nothing left to put back. Gathered while the lists are given and taken
+/// out of that list in one pass ([`AtRest::leave`]): a walking crowd writes hundreds of
+/// places a sync, and a pass a place cost places times entries.
+#[derive(Default)]
+pub(super) struct AtRest {
+    places: HashSet<(vc::ItemId, u32)>,
+    items: HashSet<vc::ItemId>,
+}
+
+impl AtRest {
+    /// The instance at `index` (the renderer's) of `item` was written in its place.
+    pub(super) fn place(&mut self, item: vc::ItemId, index: u32) {
+        self.places.insert((item, index));
+    }
+
+    /// Every instance of `item` was given again.
+    pub(super) fn item(&mut self, item: vc::ItemId) {
+        self.items.insert(item);
+    }
+
+    /// Takes what is at rest again out of `posed`, in one pass over it, counted in `checks`
+    /// by the entries looked at. Nothing when nothing was put at rest.
+    pub(super) fn leave(&self, posed: &mut Vec<(vc::ItemId, u32, Mat4)>, counts: &ListCounts) {
+        if posed.is_empty() || (self.places.is_empty() && self.items.is_empty()) {
+            return;
+        }
+        counts
+            .checks
+            .fetch_add(posed.len() as u64, Ordering::Relaxed);
+        posed.retain(|(item, at, _)| {
+            !self.items.contains(item) && !self.places.contains(&(*item, *at))
+        });
+    }
+}
+
+/// Whether the list `now` is the list `held` but for where its instances are: as long, and
+/// every instance finite. Such a list is given as a move ([`give_list`]).
+pub(super) fn only_moved(held: &[Mat4], now: &[Mat4]) -> bool {
+    held.len() == now.len() && now.iter().all(Mat4::is_finite)
+}
+
+/// An item's list `now`: as a move when `as_move` ([`vc::Renderer::move_instances`], counted
+/// in `moves`: the item is sorted and clustered again, the scene is told of a move only),
+/// else whole ([`give_instances`], a change of the scene).
+pub(super) fn give_list(
+    counts: &ListCounts,
+    renderer: &mut vc::Renderer,
+    item: vc::ItemId,
+    now: &[Mat4],
+    as_move: bool,
+) {
+    if as_move {
+        renderer.move_instances(item, now);
+        counts.moves.fetch_add(1, Ordering::Relaxed);
+    } else {
+        give_instances(counts, renderer, item, now);
+    }
+}
+
 /// Makes the instances of `item`, which holds the list `held`, the list `now`: each that
 /// differs written where it is when all of them stay in their clusters ([`stays`]; counted
-/// as writes), else the list given whole (counted as a list). Nothing when the lists are the
+/// as writes), else the list given: as a move when it is as long as the one held (one left
+/// its cell), whole when it is another list ([`give_list`]). Nothing when the lists are the
 /// same.
 pub(super) fn place_list(
     counts: &ListCounts,
@@ -69,7 +134,7 @@ pub(super) fn place_list(
         return;
     }
     if !stays(held, now) {
-        give_instances(counts, renderer, item, now);
+        give_list(counts, renderer, item, now, only_moved(held, now));
         *held = now.to_vec();
         return;
     }
@@ -297,6 +362,9 @@ impl WorldRenderer {
             }
         }
         let counts: &ListCounts = instance_lists;
+        // What is at rest again where it is now leaves the list of what to put back in one
+        // pass over it after the rows.
+        let mut at_rest = AtRest::default();
         for (at_row, now) in dirty {
             let Some(row) = models.get_mut(at_row) else {
                 continue;
@@ -317,24 +385,27 @@ impl WorldRenderer {
                         };
                         renderer.set_instance(item.item, index as usize, *now);
                         counts.writes.fetch_add(1, Ordering::Relaxed);
-                        posed.retain(|(moved, i, _)| !(*moved == item.item && *i == index));
+                        at_rest.place(item.item, index);
                     }
                 }
             } else {
-                // One left its ground cell: the list whole, as a build gives it. Where the
+                // One left its ground cell: the list as a move, sorted and clustered again as
+                // a build gives it (whole, a change of the scene, were it not finite). Where the
                 // renderer puts each instance of the new list: what poses one finds it
                 // through this.
                 let order = vc::Renderer::instance_order(&now);
+                let as_move = only_moved(&row.instances, &now);
                 for item in &mut row.items {
-                    give_instances(counts, renderer, item.item, &now);
+                    give_list(counts, renderer, item.item, &now, as_move);
                     item.order.clone_from(&order);
                     // Every instance of the item is at rest again: nothing is left to put
                     // back.
-                    posed.retain(|(moved, _, _)| *moved != item.item);
+                    at_rest.item(item.item);
                 }
             }
             row.instances = now;
         }
+        at_rest.leave(posed, counts);
         if let (Some(now), Some(stand_ins)) = (stood_in, stand_ins.as_mut()) {
             place_list(
                 counts,

@@ -1,9 +1,9 @@
 //! What CI must keep true of the workflow files in `.github/workflows`, read as text (xtask has
 //! no YAML parser, and the files are small and written by hand): GitHub runs only the light jobs
 //! on a pull request and nothing on a push, the matrix of the picture shards is the shard count
-//! of `gpu_tests`, a release publishes only after its gate passed, nothing cancels a run of
-//! the gate the release pipeline calls, and a job that tests the window on its own builds the
-//! command line its relay tests start.
+//! of `gpu_tests`, a release publishes only after its gate and the check of its page passed,
+//! nothing cancels a run of the gate the release pipeline calls, and a job that tests the
+//! window on its own builds the command line its relay tests start.
 
 use crate::gpu_tests::SHARD_COUNT;
 
@@ -44,15 +44,13 @@ fn block_of<'a>(workflow: &'a str, indent: usize, key: &str) -> Option<&'a str> 
 }
 
 /// Every job of ci.yml: the two a pull request runs, then those of the full gate.
-const JOBS: [&str; 10] = [
+const JOBS: [&str; 8] = [
     "quick",
     "quick-tests",
     "check",
-    "check-windows",
     "gpu-build",
     "gpu-tests",
     "wasm-hash",
-    "browser-smoke",
     "native-audio",
     "deny",
 ];
@@ -134,10 +132,13 @@ fn gpu_matrix_is_the_shard_count() {
 }
 
 #[test]
-fn a_release_publishes_only_after_the_gate() {
+fn a_release_publishes_only_after_the_gate_and_the_page_s_check() {
     let mut publish = needs(block(RELEASE, 2, "publish"));
     publish.sort();
-    assert_eq!(publish, ["build", "build-windows", "export-games", "gate"]);
+    assert_eq!(
+        publish,
+        ["build", "build-windows", "export-games", "gate", "page"]
+    );
     // Beside the gate: the binaries need the verified tag only, the Linux ones and the
     // Windows zips both; the games need both, since the sums cover both.
     assert_eq!(needs(block(RELEASE, 2, "build")), ["verify"]);
@@ -146,13 +147,14 @@ fn a_release_publishes_only_after_the_gate() {
     games.sort();
     assert_eq!(games, ["build", "build-windows"]);
     assert_eq!(needs(block(RELEASE, 2, "gate")), ["verify"]);
+    assert_eq!(needs(block(RELEASE, 2, "page")), ["export-games"]);
     // The gate is the ci workflow, on the tag verify checked, without build caches.
     let gate = block(RELEASE, 2, "gate");
     assert!(gate.contains("uses: ./.github/workflows/ci.yml"));
     assert!(gate.contains("ref: ${{ needs.verify.outputs.tag }}"));
     assert!(gate.contains("no_cache: true"));
     // The binaries and the games are made of that same commit.
-    for job in ["build", "build-windows", "export-games"] {
+    for job in ["build", "build-windows", "export-games", "page"] {
         assert!(
             block(RELEASE, 2, job).contains("ref: ${{ env.RELEASE_TAG }}"),
             "{job} does not check out the tag"
@@ -167,14 +169,94 @@ fn a_release_publishes_only_after_the_gate() {
             "publish runs on `{condition}`"
         );
     }
+    // A job skipped by its own `if` would let publish wait for nothing.
+    for job in [
+        "verify",
+        "gate",
+        "build",
+        "build-windows",
+        "export-games",
+        "page",
+    ] {
+        assert_eq!(condition(block(RELEASE, 2, job)), None, "{job}");
+    }
     // Only publish writes to the repository.
-    for job in ["verify", "gate", "build", "build-windows", "export-games"] {
+    for job in [
+        "verify",
+        "gate",
+        "build",
+        "build-windows",
+        "export-games",
+        "page",
+    ] {
         assert!(
             !block(RELEASE, 2, job).contains("contents: write"),
             "{job} may write"
         );
     }
     assert!(publish.contains("contents: write"));
+}
+
+/// The page is checked as it is published: the web zip of a game of the list, handed over by the
+/// job that made it with the sums it wrote, compared with them, unpacked and played. Nothing is
+/// built for the check. Both scripts run and neither may fail unnoticed.
+#[test]
+fn the_page_a_release_ships_is_the_page_that_is_played() {
+    let job = block(RELEASE, 2, "page");
+    let game = job
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("PAGE_GAME: "))
+        .unwrap_or_else(|| panic!("no PAGE_GAME:\n{job}"));
+    let games = include_str!("../../examples/exports.json");
+    assert!(
+        games.contains(&format!("\"id\": \"{game}\"")),
+        "`{game}` is no game of the release"
+    );
+    let handed = "name: gamecraft-${{ env.RELEASE_TAG }}-page";
+    assert!(job.contains(handed), "{job}");
+    let made = block(RELEASE, 2, "export-games");
+    let at = made.find(handed).expect("export-games hands the page over");
+    for file in [
+        format!("dist/{game}-${{{{ env.RELEASE_TAG }}}}-web.zip"),
+        "dist/SHA256SUMS".to_owned(),
+    ] {
+        assert!(made[at..].contains(&file), "`{file}` is not handed over");
+    }
+    assert!(made.find("sha256sum -- *").is_some_and(|sums| sums < at));
+    let steps = [
+        "sha256sum -c --ignore-missing SHA256SUMS",
+        "unzip -q \"dist/${PAGE_GAME}-${RELEASE_TAG}-web.zip\"",
+        "browser-smoke/smoke.mjs",
+        "browser-smoke/plants-smoke.mjs",
+    ];
+    let places: Vec<_> = steps.iter().map(|step| job.find(step)).collect();
+    assert!(places.iter().all(Option::is_some), "{places:?}\n{job}");
+    assert!(places.is_sorted(), "{places:?}\n{job}");
+    for build in ["trunk", "cargo ", "rust-toolchain"] {
+        assert!(!job.contains(build), "the page is built again: `{build}`");
+    }
+    // Only the pictures are kept whatever happened.
+    assert_eq!(job.matches("always()").count(), 1, "{job}");
+}
+
+/// What a run leaves on GitHub goes after a few days: what is published is on the release page.
+#[test]
+fn no_artefact_is_kept_longer_than_a_week() {
+    for (name, workflow) in [("ci.yml", CI), ("release.yml", RELEASE)] {
+        let uploads = workflow.split("uses: actions/upload-artifact@").skip(1);
+        let mut count = 0;
+        for upload in uploads {
+            let step = upload.split("\n      - ").next().unwrap_or(upload);
+            let days: u32 = step
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("retention-days: "))
+                .and_then(|days| days.trim().parse().ok())
+                .unwrap_or_else(|| panic!("{name}: an artefact without a last day:\n{step}"));
+            assert!((1..=7).contains(&days), "{name}: {days} days:\n{step}");
+            count += 1;
+        }
+        assert!(count > 0, "{name}");
+    }
 }
 
 /// The Windows export is made where a linker is (roadmap, M11): a Windows runner, whose
@@ -214,17 +296,12 @@ fn the_windows_export_is_made_on_a_windows_runner_and_nothing_is_cross_built() {
         !RELEASE.contains("continue-on-error"),
         "a step of the release may fail unnoticed"
     );
-    // In the gate of a release ci.yml checks the programs for Windows on the tagged commit
-    // (`check-windows`; on no other event since 2026-12-16): a change that breaks Windows fails
-    // that gate, and nothing is published. Checked, not linked, no tests and no pictures. xtask
-    // too, since `build-windows` runs `cargo xtask export` there.
-    let check = block(CI, 2, "check-windows");
-    assert!(check.contains("runs-on: windows-latest"), "{check}");
-    let check_command = "cargo check --locked --target x86_64-pc-windows-msvc -p gamecraft-cli -p gamecraft -p xtask --features gamecraft/native-audio";
-    assert!(check.contains(check_command), "{check}");
-    assert!(check.contains("ref: ${{ inputs.ref || '' }}"), "{check}");
-    assert!(check.contains("if: inputs.no_cache != true"), "{check}");
-    assert!(!check.contains("contents: write"), "{check}");
+    // Nothing checks the programs for Windows before this job: it is where a change that breaks
+    // them is seen, and publish needs it. It builds xtask there too, by running it. The gate's
+    // check of its own (`check-windows`) compiled the same programs with the same features and
+    // went (2026-12-26).
+    assert!(!CI.contains("runs-on: windows"), "{CI}");
+    assert!(needs(block(RELEASE, 2, "publish")).contains(&"build-windows"));
 }
 
 /// Every action the release uses is pinned to the commit its version resolves to
@@ -259,7 +336,7 @@ fn every_action_of_the_release_is_pinned_to_a_commit() {
 /// GitHub runs as little as possible, and only on pull requests (owner, 2026-12-16): nothing
 /// runs on a push, not to main and not to a `gate/<name>` branch. The full gate is `cargo xtask
 /// ci` on the build server before a merge; on GitHub it runs only where the release pipeline
-/// calls this workflow, on the tagged commit (`a_release_publishes_only_after_the_gate`).
+/// calls this workflow, on the tagged commit (`a_release_publishes_only_after_the_gate_and_the_page_s_check`).
 #[test]
 fn nothing_runs_on_a_push() {
     let on = block(CI, 0, "on");
@@ -304,7 +381,7 @@ fn nothing_runs_on_a_push() {
 /// context is the caller's, so its event cannot say `workflow_call`
 /// (`a_run_that_is_not_a_pull_request_is_a_release`), and "not a pull request" is a release's
 /// call while nothing else can start ci.yml. A pull request never starts the GPU shards, the
-/// browser, the Windows check or any other heavy job on GitHub.
+/// browser, a Windows runner or any other heavy job on GitHub.
 #[test]
 fn only_the_quick_jobs_run_on_a_pull_request() {
     let jobs = block(CI, 0, "jobs");

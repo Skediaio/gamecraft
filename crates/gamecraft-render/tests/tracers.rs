@@ -4,9 +4,8 @@
 //! (`gamecraft_sim::Projectile::streak`: from where the tracer ignited to its head), and the
 //! picture is compared with the same picture without it:
 //!
-//! - along the streak the colour differs from the plain picture at nearly every point looked
-//!   at (the glow in the colour, the core lightened), by day against the bright sky as well as
-//!   at night over the dark land;
+//! - the streak burns at its head and dims towards its tail, in its colour, by day against the
+//!   bright sky as well as at night over the dark land;
 //! - the stretch before the ignition (the first metres from the muzzle) is the plain picture;
 //! - a round without a tracer draws nothing, wherever it is, and one whose tracer burnt out
 //!   draws nothing either;
@@ -30,7 +29,7 @@ use gamecraft_render::{
     Camera, Effects, Picture, PictureRequest, Tracer, TracerLook, WorldRenderer, encode_png,
     headless_gpu,
 };
-use gamecraft_sim::{Projectile, TRACER_STREAK_S};
+use gamecraft_sim::Projectile;
 use gamecraft_world::{
     Component, EntityDraft, HeightField, Shape, ShapeKind, Terrain, TerrainSource, World,
 };
@@ -62,11 +61,14 @@ const HEIGHT: u32 = 540;
 
 /// Where the launcher stands and where its muzzle is.
 const MUZZLE: [f64; 3] = [0.0, 4.0, -0.2];
-/// The tracer of the round: red, alight 5 m from the muzzle, burnt out at 300 m.
+/// The tracer of the round: red, alight 5 m from the muzzle, burnt out at 300 m, 32 m long.
 const RED: gamecraft_world::Tracer = gamecraft_world::Tracer {
     color: [0.9, 0.02, 0.02],
     ignite_m: 5.0,
     burnout_m: 300.0,
+    length_m: Some(32.0),
+    width_m: None,
+    brightness_cd: None,
 };
 
 /// Flat land of 400 m and a stand: a post 4 m tall with a launcher's body on top, the muzzle
@@ -285,7 +287,7 @@ fn look_at(
     let req = request(camera());
     r.set_effects(&Effects::default());
     let plain = r.render(&req).unwrap();
-    let Some(streak) = p.and_then(|p| p.streak(0.0, TRACER_STREAK_S)) else {
+    let Some(streak) = p.and_then(|p| p.streak(0.0)) else {
         return plain;
     };
     r.set_effects(&Effects {
@@ -293,9 +295,7 @@ fn look_at(
             from: streak.from,
             to: streak.to,
             age_s: streak.age_s,
-            look: streak
-                .color
-                .map_or(TracerLook::DEFAULT, TracerLook::of_color),
+            look: TracerLook::of_round(streak.color, streak.width_m, streak.brightness_cd),
         }],
         ..Effects::default()
     });
@@ -304,7 +304,7 @@ fn look_at(
 
 fn numbers(plain: &Picture, with: &Picture, p: &Projectile) -> Numbers {
     let cam = camera();
-    let streak = p.streak(0.0, TRACER_STREAK_S).unwrap();
+    let streak = p.streak(0.0).unwrap();
     let along = (0..=8)
         .map(|k| {
             let t = f64::from(k) / 8.0;
@@ -372,11 +372,12 @@ fn a_round_s_tracer_burns_in_its_color_by_day_and_at_night() {
         nights.push(n.plain_luminance);
 
         // The streak is where the simulation says: from the ignition to the head.
-        let streak = p.streak(0.0, TRACER_STREAK_S).unwrap();
+        let streak = p.streak(0.0).unwrap();
         // A streak's length behind the head (32 m), so from 8 m out: the ignition (5 m) is
         // nearer the muzzle than that.
+        // (Its length is along the path, which falls a hair: micrometres along z.)
         assert!(
-            (streak.from[2] - (MUZZLE[2] - 8.0)).abs() < 1e-9,
+            (streak.from[2] - (MUZZLE[2] - 8.0)).abs() < 1e-4,
             "a streak behind the head"
         );
         assert!(
@@ -387,29 +388,36 @@ fn a_round_s_tracer_burns_in_its_color_by_day_and_at_night() {
         let (tx, ty) = pixel(&cam, streak.to);
         let [x0, y0, x1, y1] = n.changed.0;
         let slack = 8;
+        let (left, right) = (fx.min(tx), fx.max(tx));
         assert!(
-            (x0 - fx.min(tx)).abs() <= slack
-                && (x1 - fx.max(tx)).abs() <= slack
+            x0 >= left - slack
+                && x1 <= right + slack
                 && (y0 - fy.min(ty)).abs() <= slack
                 && (y1 - fy.max(ty)).abs() <= slack,
-            "{name}: the changed pixels {x0}..{x1} and {y0}..{y1} are the streak \
+            "{name}: the changed pixels {x0}..{x1} and {y0}..{y1} are on the streak \
              ({fx},{fy})..({tx},{ty})"
         );
-        // It reads in its colour along its whole length, and nothing shows before it alights.
-        let far = n.along.iter().filter(|d| **d >= 40.0).count();
+        // From the head over most of its length: the tail's end has faded to nothing.
+        let head_gap = if tx > fx { x1 - tx } else { x0 - tx };
         assert!(
-            far >= 8,
-            "{name}: the streak is seen along it: {:?}",
+            head_gap.abs() <= slack,
+            "{name}: up to the head: {x0}..{x1}"
+        );
+        assert!(
+            (x1 - x0) * 10 >= (right - left) * 6,
+            "{name}: over most of its length: {x0}..{x1} of {left}..{right}"
+        );
+        // It burns at its head, in its colour, and dims from there to the tail.
+        let dims = [8, 5, 3, 0].map(|k| n.along[k]);
+        assert!(
+            dims.windows(2).all(|w| w[0] > w[1]) && dims[1] >= 15.0,
+            "{name}: from the head to the tail: {:?}",
             n.along
         );
-        let redder = n
-            .redness
-            .1
-            .iter()
-            .zip(n.redness.0.iter())
-            .filter(|(w, p)| **w >= **p + 25.0)
+        let redder = (4..=8)
+            .filter(|k| n.redness.1[*k] >= n.redness.0[*k] + 15.0)
             .count();
-        assert!(redder >= 7, "{name}: the streak is red: {:?}", n.redness);
+        assert_eq!(redder, 5, "{name}: the streak is red: {:?}", n.redness);
         assert!(n.head.0 >= 40.0, "{name}: the head differs: {:?}", n.head);
         assert!(
             n.before_ignition < 12.0,
@@ -422,7 +430,7 @@ fn a_round_s_tracer_burns_in_its_color_by_day_and_at_night() {
         // shows nothing either. The picture is the plain one, pixel for pixel.
         // (340 m: 320 is less than a streak past the burnout, where the tail is still alight.)
         for silent in [round(40.0, None), round(340.0, Some(RED))] {
-            assert_eq!(silent.streak(0.0, TRACER_STREAK_S), None);
+            assert_eq!(silent.streak(0.0), None);
         }
         let none = look_at(&mut r, &world, &hf, Some(&round(40.0, None)));
         let burnt = look_at(&mut r, &world, &hf, Some(&round(340.0, Some(RED))));
@@ -449,15 +457,15 @@ fn a_launcher_s_own_shot_keeps_its_streak() {
         p
     };
     let p = own(40.0);
-    let streak = p.streak(0.0, TRACER_STREAK_S).unwrap();
+    let streak = p.streak(0.0).unwrap();
     assert_eq!(streak.color, None);
-    // 32 m of flight behind the head, up to the head.
-    assert!((streak.from[2] - (p.position[2] + 800.0 * TRACER_STREAK_S)).abs() < 1e-9);
+    // A tick of flight behind the head, up to the head.
+    assert!((streak.from[2] - (p.position[2] + 800.0 * gamecraft_sim::DT)).abs() < 1e-9);
     assert!((streak.to[2] - p.position[2]).abs() < 1e-9);
-    let ahead = p.streak(0.5 * gamecraft_sim::DT, TRACER_STREAK_S).unwrap();
+    let ahead = p.streak(0.5 * gamecraft_sim::DT).unwrap();
     assert!(ahead.to[2] < streak.to[2] && ahead.age_s > streak.age_s);
     // A young round shows only what has flown: from the muzzle to its head.
-    let young = own(1.0).streak(0.0, TRACER_STREAK_S).unwrap();
+    let young = own(1.0).streak(0.0).unwrap();
     assert!((young.from[2] - MUZZLE[2]).abs() < 1e-9, "from the muzzle");
     assert!(
         (young.to[2] - (MUZZLE[2] - 1.0)).abs() < 1e-9,

@@ -5,8 +5,8 @@
 //! Before the far levels took plants, a plant's own items never ended by distance: the forest
 //! was drawn plant by plant from anywhere (300 instances of a 7000-triangle level), beside a
 //! house that its cell drew merged. It was there from 3 km, and it is there now, as one merged
-//! item beside the house's: by its own items near, by both in the band between (the items end a
-//! cell's diagonal past the cell's take-over), by the level far. What the change is worth is in
+//! item beside the house's: by its own items near and by the level alone from the cell's
+//! take-over on. What the change is worth is in
 //! the counts of the wide view: draws, instances and triangles (`docs/decisions.md`, 2026-12-07).
 //! An edit of one plant rebuilds its cell alone; the pictures are the same cold and warm; a
 //! plant the library does not know takes no part and is said once. An ignored test writes the
@@ -343,8 +343,7 @@ fn a_forest_beside_a_house_is_there_from_three_kilometres_by_one_merged_item() {
         "the plants' triangles are among the level's, beside the house's: {stats:?}"
     );
     // The forest adds its cell's merged mesh and nothing else: the plants' own items ended
-    // a cell's diagonal past the cell's take-over (2.7 km through this field), so no plant's
-    // instance draws. What the view pass submits is the house's view and the plants' triangles.
+    // at the cell's take-over, so no plant's instance draws. What the view pass submits is the house's view and the plants' triangles.
     assert_eq!(
         p.stats.forward_triangles,
         alone.forward_triangles + stats.plant_triangles,
@@ -393,7 +392,7 @@ fn a_forest_beside_a_house_is_there_from_three_kilometres_by_one_merged_item() {
 }
 
 #[test]
-fn the_forest_is_there_near_in_the_band_and_far() {
+fn the_forest_is_there_near_past_the_take_over_and_far() {
     let Some((_guard, mut r)) = renderer() else {
         return;
     };
@@ -411,8 +410,8 @@ fn the_forest_is_there_near_in_the_band_and_far() {
         near_green >= 2000,
         "the forest fills the view: {near_green}"
     );
-    // The band: the cell's merged meshes took over, and the plants' own items draw on to a
-    // cell's diagonal past that. Both are in the picture.
+    // Just past the take-over: the cell's merged meshes alone, whatever each plant's own
+    // distance is.
     let band = picture(&mut r, from_west(400.0));
     let band_green = green(&band);
     println!(
@@ -421,8 +420,8 @@ fn the_forest_is_there_near_in_the_band_and_far() {
     );
     assert_eq!(band.stats.hlod.plants, FOREST, "{:?}", band.stats.hlod);
     assert!(
-        band.stats.instances > FOREST as u64,
-        "the plants' own instances and the far levels': {:?}",
+        band.stats.instances < near.stats.instances && band.stats.instances < FOREST as u64,
+        "the far levels' instances and none of a plant's own: {:?}",
         band.stats
     );
     // Far: only the merged meshes.

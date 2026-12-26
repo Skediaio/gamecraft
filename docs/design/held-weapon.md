@@ -167,6 +167,20 @@ then the body was left out and the weapon floated on its own.
   the stance a clip is made for nothing moves. At the other notches of the ladder the body now
   stands as high as the eye too. Everybody else's view of a body is its clips', as before; the
   own body's shadow goes with the body.
+- **Looking down, the body stands under its own eye** (2026-12-25). At the hip the view looks
+  from the simulation's eye, straight over the character's own place, while the head of a clip
+  may be ahead of it: 0.14 m standing, 0.41 m in the mannequin's crouch. A look down then went
+  into the own chest. As the view looks down (the aim's pitch and the head's together), the
+  viewer's own body is moved level until its own eye, the one its pose has in whatever clip, is
+  over or under the view's (`Skeleton::under_eye`): not at all level or up, wholly from
+  `eye_follow::UNDER_EYE_DEG` (40 degrees) down, smoothly between, at most 1.6 cm a
+  degree (sooner, the support hand of a crouch comes off the weapon). What is then seen of the
+  body is what a person sees: crouched, the ground and the weapon, further down the feet; standing, the chest from 60 degrees or so. Through a lean or a change of stance
+  with the look down the eye stays there, so nothing jumps. The weapon stays where the view drew
+  it and the hands on it; the feet are out of the picture for as long as they move; the own
+  shadow goes with the body; the simulation and everybody else's picture do not change. Not
+  seated, in the water or down. Open: prone, the forearm that supports the weapon crosses the
+  view.
 - **Wherever the character stands** (2026-12-06, the sandbox game's request 85: a
   `view.render` through a character beside a bridge drew the weapon back across the view or
   left of it, the eye inside the receiver). The weapon is handed to the pose in the body's own

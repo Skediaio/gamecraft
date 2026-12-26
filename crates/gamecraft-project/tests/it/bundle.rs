@@ -43,7 +43,8 @@ fn loading(tip: &str) -> String {
 /// A game with one of every catalog, and a mod that adds to each, replaces and removes.
 fn project() -> Project {
     let game = json!({"gamecraft_pack": 1, "id": "game", "worlds": ["w"],
-        "maps": [sheet("plan"), sheet("paper")]});
+        "maps": [sheet("plan"), sheet("paper")],
+        "settings": {"optic_sensitivity": 0.25, "vsync": false}});
     let ammo = json!({"ammo": [round("ball", 800.0), round("tracer", 810.0)],
         "loadouts": {"mixed": {"pattern": [{"ammo": "ball", "n": 4},
             {"ammo": "tracer", "n": 1}]}}});
@@ -59,7 +60,7 @@ fn project() -> Project {
         {"id": "campfire", "preset": "campfire", "duration_s": 4},
         {"id": "burst", "preset": "sparks", "count": 9, "lit": false}]});
     let ours = json!({"gamecraft_pack": 1, "id": "mod", "depends": [{"id": "game"}],
-        "maps": [sheet("paper")], "worlds": []});
+        "maps": [sheet("paper")], "worlds": [], "settings": {"optic_sensitivity": 0.6}});
     let packs = packs(vec![
         (
             "game",
@@ -113,6 +114,9 @@ fn plain(catalogs: &PackCatalogs) -> Value {
         "inventory": catalogs.inventory.is_some(),
         "layers": catalogs.maps.values().map(|m| json!(m.vector_layer())).collect::<Vec<_>>(),
         "maps": catalogs.maps.keys().collect::<Vec<_>>(),
+        "settings": catalogs.settings.iter()
+            .map(|(setting, value)| json!([setting.name(), value.to_json()]))
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -173,4 +177,31 @@ fn a_project_without_catalogs_gives_an_empty_bundle() {
     )]);
     let (project, _) = Project::load("game", &sources, None).unwrap();
     assert!(project.bundle("export", "One").unwrap().is_empty());
+}
+
+#[test]
+fn the_last_pack_s_word_on_a_setting_of_the_player_s_is_the_game_s_default() {
+    let project = project();
+    let expected = json!([["optic_sensitivity", 0.6], ["vsync", false]]);
+    assert_eq!(plain(&project.catalogs())["settings"], expected);
+    let bundle = project.bundle("export", "One").unwrap();
+    assert_eq!(
+        json!(bundle.manifest.settings),
+        json!({"optic_sensitivity": 0.6, "vsync": false})
+    );
+    assert_eq!(plain(&read(&project).catalogs)["settings"], expected);
+    // Nothing but a setting is something the bundle has to carry.
+    let only = r#"{"gamecraft_pack": 1, "id": "g", "worlds": ["w"], "settings": {"vsync": false}}"#;
+    let packs = packs(vec![(
+        "g",
+        pack(
+            "g",
+            &[
+                ("pack.json", only),
+                ("worlds/w/world.json", r#"{"gamecraft_world":1}"#),
+            ],
+        ),
+    )]);
+    let project = Project::load("g", &packs, None).unwrap().0;
+    assert!(!project.bundle("export", "One").unwrap().is_empty());
 }

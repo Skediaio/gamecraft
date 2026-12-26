@@ -206,6 +206,8 @@ pub fn world() -> Result<World, String> {
             layer: Some("sand".into()),
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     // The undercarriage: the scene's box, and a vehicle with a driver's seat on the upper's

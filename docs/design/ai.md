@@ -352,7 +352,7 @@ and the peeks (`cover_work.rs`). Over a run: a guard behind a low wall for 20 s 
 the same run.
 
 **What a query costs is what lies around it** (2026-12-24). Which solids lie near and whether a
-place is free of them it asks the spatial index (`Solids::ringed`, `Solids::around_point`); the
+place is free of them it asks the spatial index (`Solids::ringed`, `Standing::any_in`); the
 solids it looks at are counted too (`CoverWork::solids`, `Sim::cover_solids`). Until then it
 walked over every solid of the world for every place it weighed, which no count showed: in a
 town of 13 300 solids one question looked at 1 755 406 and now at 4 508, the same as in a

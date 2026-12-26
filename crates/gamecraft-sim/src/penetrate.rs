@@ -340,13 +340,15 @@ pub(crate) fn segment<'c>(
     // after a surface it flies at the speed it came out with.
     let (mut here, mut there) = (speed_of(p.velocity), speed_of(end_velocity));
     let mut met = 0usize;
+    // The zones of vehicles it is inside of.
+    let mut inside = vehicle_damage::Inside::new();
     loop {
         // The nearest solid, the chassis of a vehicle with zones left out: a round meets its
         // zones instead.
         let solid = impact(field, cast, pos, dir, remaining, skip, near, tests);
         // The nearest face of a zone of a vehicle with zones: one it enters, or one it leaves
         // a hollow zone through.
-        let face = vehicle_damage::next(field, pos, dir, remaining);
+        let face = vehicle_damage::next(field, pos, dir, remaining, &mut inside, met == 0);
         let face_first = face.as_ref().is_some_and(|face| {
             solid
                 .as_ref()
@@ -372,6 +374,9 @@ pub(crate) fn segment<'c>(
                 break;
             };
             met += 1;
+            if !face.leaving {
+                inside.push((face.vehicle, face.zone));
+            }
             let speed = speed_at(face.at_m);
             // Too many faces in one substep, or in this round's flight: the next one stops it,
             // as a wall would.

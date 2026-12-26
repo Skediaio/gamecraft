@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 // Browser smoke check of the GameCraft window: serves a Trunk build, opens it in headless
 // Chromium on WebGPU, waits for frames, holds W, and fails on console errors, WebGPU validation
-// messages, panics, the page's error card, a canvas that is not the window's size (a uniform
+// messages, panics, the page's error card, a world that is never drawn, a canvas that is not the window's size (a uniform
 // picture), a walk that changes nothing. Node 22 or later (built-in WebSocket and fetch), no
 // packages. Adapted from VisionCraft's apps/visioncraft/browser-smoke/smoke.mjs (MIT).
 //
 //   node apps/gamecraft/browser-smoke/smoke.mjs --dist apps/gamecraft/dist \
 //     [--chrome /usr/bin/chromium-browser] [--out out] [--size 1280x720] [--query "quality=low"] \
 //     [--software-gpu] [--frames 60] [--walk 2000] [--timeout 240] [--title "GameCraft: "]
+//
+// A bundled game that opens with a start menu of its own is started first as a player starts it,
+// with the keys (Tab to the menu's first entry, Enter), and then checked like any other.
 //
 // With `--query "memory=<MiB>"` the page streams its cells within that memory budget
 // (`window.__gcStream`); `memory=0` streams none.
@@ -94,6 +97,10 @@ const finish = async code => {
   fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   process.exit(code);
 };
+// Stopped from outside (a time limit): the browser goes too.
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { log(`stopped (${signal})`); finish(1); });
+// A check that throws ends the run as a failed one: the browser goes too.
+process.on('uncaughtException', e => { log('FAIL', e?.stack ?? e); finish(1); });
 let tabs;
 for (let i = 0; i < 80 && !tabs; i++) {
   try { tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); } catch { await sleep(250); }
@@ -157,10 +164,18 @@ const screenshot = async name => {
   return data;
 };
 const frames = () => evaluate('window.__gcFrames');
+// The page says when it first drew the world itself (app.rs). The loading screen presents frames
+// too, minutes of them where a software adapter compiles the pipelines, and the page streams its
+// cells before that: neither a count of frames nor `window.__gcStream` says the world is there.
+const FIRST_FRAME = 'GameCraft: the first frame ';
+const worldDrawn = () => consoleLines.some(l => l.text.startsWith(FIRST_FRAME));
 
 log('opening', PAGE);
 await cdp('Page.navigate', { url: PAGE });
 let state = { frames: 0, failed: false };
+// The frames presented when the world was first seen to be drawn: those before are the loading
+// screen's.
+let loadingFrames = null;
 // By the clock as well as by count: each answer from the page waits for a frame, 20 s on a software adapter.
 const deadline = Date.now() + LOAD_TIMEOUT_S * 1000;
 for (let i = 0; i < LOAD_TIMEOUT_S * 4 && Date.now() < deadline; i++) {
@@ -168,11 +183,14 @@ for (let i = 0; i < LOAD_TIMEOUT_S * 4 && Date.now() < deadline; i++) {
   try {
     state = await evaluate('({ frames: window.__gcFrames, failed: !!window.__gcFailed })');
   } catch { continue; }
-  if (state.failed || state.frames >= FRAMES) break;
+  if (loadingFrames === null && worldDrawn()) loadingFrames = state.frames;
+  if (state.failed || (loadingFrames !== null && state.frames >= loadingFrames + FRAMES)) break;
 }
 check('the page shows no error card', !state.failed,
   state.failed ? await evaluate("document.getElementById('gc-card').innerText") : '');
-check(`at least ${FRAMES} frames were presented`, state.frames >= FRAMES, `${state.frames} frames`);
+check('the world was drawn', loadingFrames !== null, `${loadingFrames ?? state.frames} frames until then`);
+const worldFrames = loadingFrames === null ? 0 : state.frames - loadingFrames;
+check(`at least ${FRAMES} frames of the world were presented`, worldFrames >= FRAMES, `${worldFrames} frames`);
 const title = await evaluate('document.title');
 check('the title names the game', title.startsWith(TITLE), JSON.stringify(title));
 // The page streams its cells within a memory budget (docs/design/streaming.md, The browser):
@@ -203,17 +221,41 @@ const [canvasW, canvasH] = await evaluate("(() => { const c = document.getElemen
 const canvasOk = canvasW >= W && canvasH >= H;
 check('the canvas has the window\'s size', canvasOk, canvasOk ? `${canvasW}x${canvasH}`
   : `${canvasW}x${canvasH} for a ${W}x${H} window: the window missed a resize (apps/gamecraft/src/app.rs, Gpu::new and Screen)`);
-const first = await screenshot('window-browser.png');
+let first = await screenshot('window-browser.png');
 
 // Walk: hold W for WALK_MS. No click: the keys work without the pointer lock (the page
 // focuses the canvas), and the walk is what is checked here, not the mouse look.
 const key = (type, key, code, virtualKeyCode) => cdp('Input.dispatchKeyEvent', {
   type, key, code, windowsVirtualKeyCode: virtualKeyCode, nativeVirtualKeyCode: virtualKeyCode,
 });
-const pressFunctionKey = async (name, virtualKeyCode) => {
+const pressKey = async (name, virtualKeyCode) => {
   await key('rawKeyDown', name, name, virtualKeyCode);
   await key('keyUp', name, name, virtualKeyCode);
 };
+// A game's own start menu: `?play=1` skips the engine's, but a menu of the bundle that `opens`
+// by a rule of the game holds it paused at its first tick until its start entry is pressed. The
+// keys start on the first row that can be pressed, which is that entry in every game with one.
+// Pressing it must do something: the paused picture under the ring changes.
+const ownStartMenu = () => {
+  const read = file => JSON.parse(fs.readFileSync(path.join(DIST, file), 'utf8'));
+  if (!fs.existsSync(path.join(DIST, 'game.gamecraft.json'))) return false;
+  const { menus = [] } = read('game.gamecraft.json');
+  return menus.includes('start') && 'opens' in read('menus/start.json');
+};
+if (ownStartMenu()) {
+  const later = async n => {
+    const from = await frames();
+    for (let i = 0; i < 240 && (await frames()) < from + n; i++) await sleep(250);
+  };
+  await pressKey('Tab', 9);
+  await later(5);
+  const menu = await screenshot('window-browser-menu.png');
+  await pressKey('Enter', 13);
+  await later(20);
+  first = await screenshot('window-browser-started.png');
+  check('the start menu starts the game', first !== menu);
+}
+
 const before = await frames();
 await key('keyDown', 'w', 'KeyW', 87);
 await sleep(WALK_MS);
@@ -246,7 +288,7 @@ const waitFor = async (probe, seconds = 30) => {
   }
   return found;
 };
-await pressFunctionKey('F5', 116);
+await pressKey('F5', 116);
 const slot = await waitFor(saveSlot);
 const saved = !!slot && /^gamecraft\.saves\.[0-9a-f]{16}\.quick$/.test(slot.key)
   && slot.version === 1 && Number.isSafeInteger(slot.tick) && slot.tick > 0
@@ -258,7 +300,7 @@ if (saved) {
   const advanced = await waitFor(async () => (await frames()) >= atSave + 3);
   check('the game keeps stepping after saving', !!advanced);
   const from = consoleLines.length;
-  await pressFunctionKey('F9', 120);
+  await pressKey('F9', 120);
   const loaded = await waitFor(() => consoleLines.slice(from)
     .some(line => line.text === `Loaded at tick ${slot.tick}`));
   check('F9 loads the saved tick', !!loaded, `tick ${slot.tick}`);

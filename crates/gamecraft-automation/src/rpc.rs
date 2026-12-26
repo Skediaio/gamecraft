@@ -156,10 +156,14 @@ fn handle_line_capped(host: &mut Host, line: &str, max_reply: usize) -> Option<S
         return Some(error_reply(
             id,
             &format!(
-                "{}: the reply is {} bytes, over the limit of {max_reply} bytes; ask for less at \
-                 a time (a filter, a smaller limit, fewer batch steps, a smaller picture, a path)",
+                "{}: the reply is {} bytes, over the limit of {max_reply} bytes; {}",
                 shorten(method),
-                reply.len()
+                reply.len(),
+                crate::commands::ask_for_less(
+                    params
+                        .filter(|_| timed)
+                        .and_then(|p| p.get("command")?.as_str())
+                )
             ),
         ));
     }
@@ -250,6 +254,28 @@ mod tests {
         assert_eq!(reply["id"], 3);
         let error = reply["error"].as_str().unwrap();
         assert!(error.contains("over the limit of 100 bytes"), "{error}");
+    }
+
+    #[test]
+    fn a_listing_over_the_limit_names_what_makes_it_smaller() {
+        let mut host = Host::new(World::new("x", 0), Access::default());
+        // A world file without a pack: a listing without a row.
+        host.path = Some("x.gamecraft".into());
+        let line = r#"{"id": 3, "method": "engine.execute", "params": {"command": "asset.list"}}"#;
+        let reply: Value =
+            serde_json::from_str(&handle_line_capped(&mut host, line, 20).unwrap()).unwrap();
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.contains("over the limit of 20 bytes"), "{error}");
+        for name in ["limit", "after", "short", "pack", "kind", "path", "unused"] {
+            assert!(error.contains(&format!("`{name}`")), "{name}: {error}");
+        }
+        // One without pages has the words for every reply.
+        let line =
+            r#"{"id": 4, "method": "engine.execute", "params": {"command": "asset.credits"}}"#;
+        let reply: Value =
+            serde_json::from_str(&handle_line_capped(&mut host, line, 20).unwrap()).unwrap();
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.contains("ask for less at a time"), "{error}");
     }
 
     #[test]

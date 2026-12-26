@@ -5048,7 +5048,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "visioncraft-core"
 version = "0.2.7"
-source = "git+https://github.com/Skediaio/visioncraft?rev=eec6a5de94c55ac4c670f466dacc9d4b2b1505fb#eec6a5de94c55ac4c670f466dacc9d4b2b1505fb"
+source = "git+https://github.com/Skediaio/visioncraft?rev=4365830137885774b08833f7c8286ddec95e19fa#4365830137885774b08833f7c8286ddec95e19fa"
 dependencies = [
  "craft3d-doc",
  "craft3d-engine",
@@ -5068,12 +5068,12 @@ dependencies = [
 [[package]]
 name = "visioncraft-flora"
 version = "0.2.7"
-source = "git+https://github.com/Skediaio/visioncraft?rev=eec6a5de94c55ac4c670f466dacc9d4b2b1505fb#eec6a5de94c55ac4c670f466dacc9d4b2b1505fb"
+source = "git+https://github.com/Skediaio/visioncraft?rev=4365830137885774b08833f7c8286ddec95e19fa#4365830137885774b08833f7c8286ddec95e19fa"
 
 [[package]]
 name = "visioncraft-render"
 version = "0.2.7"
-source = "git+https://github.com/Skediaio/visioncraft?rev=eec6a5de94c55ac4c670f466dacc9d4b2b1505fb#eec6a5de94c55ac4c670f466dacc9d4b2b1505fb"
+source = "git+https://github.com/Skediaio/visioncraft?rev=4365830137885774b08833f7c8286ddec95e19fa#4365830137885774b08833f7c8286ddec95e19fa"
 dependencies = [
  "glam 0.30.10",
  "wgpu",

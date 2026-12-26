@@ -835,23 +835,48 @@ pub(crate) fn level_at_ear(
     ear: [f64; 3],
     skip: impl Fn(EntityId) -> bool,
 ) -> (f64, usize) {
-    let (dx, dy, dz) = (
-        ear[0] - source.point[0],
-        ear[1] - source.point[1],
-        ear[2] - source.point[2],
-    );
+    level_through(source.point, source.level_db, sound, ear, || {
+        solids_between(field, source.point, ear, skip)
+    })
+}
+
+/// The level at `ear` of a sound of `level_db` at 1 m from `point`, and the solids between,
+/// which `solids` counts when they are asked for: without any solid the level is at its
+/// highest, so a listener that would not hear it then has no line to measure, and 0 solids
+/// are told.
+pub(crate) fn level_through(
+    point: [f64; 3],
+    level_db: f64,
+    sound: &Sound,
+    ear: [f64; 3],
+    solids: impl FnOnce() -> usize,
+) -> (f64, usize) {
+    let (dx, dy, dz) = (ear[0] - point[0], ear[1] - point[1], ear[2] - point[2]);
     let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-    // Without any solid the level is at its highest: a listener that would not hear it then
-    // has no line to measure.
-    let clear = level_db_at(source.level_db, distance, 0, sound);
+    let clear = level_db_at(level_db, distance, 0, sound);
     if clear <= sound.threshold_db {
         return (clear, 0);
     }
-    let solids = solids_between(field, source.point, ear, skip);
-    (
-        level_db_at(source.level_db, distance, solids, sound),
-        solids,
-    )
+    let solids = solids();
+    (level_db_at(level_db, distance, solids, sound), solids)
+}
+
+thread_local! {
+    /// The ways measured for a sound that lasts on this thread ([`ways_measured`]).
+    static WAYS_MEASURED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times a simulation of this thread counted the solids between a sound that lasts
+/// and an ear since the thread started ([`crate::Sim::sound_way`], and through it
+/// [`crate::Sim::sound_level_at`]): a line through the world each. A measure for tests that
+/// assert the sound of a world in which nothing changes asks nothing again (AGENTS.md rule
+/// 18). It never affects a world and is in no state hash.
+pub fn ways_measured() -> u64 {
+    WAYS_MEASURED.with(std::cell::Cell::get)
+}
+
+pub(crate) fn count_way() {
+    WAYS_MEASURED.with(|n| n.set(n.get().saturating_add(1)));
 }
 
 /// The `heard` events of `source`, which starts at the end of tick `start_tick`, in a world

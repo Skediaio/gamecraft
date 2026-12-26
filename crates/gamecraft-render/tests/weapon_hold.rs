@@ -2148,6 +2148,10 @@ impl<'a> FirstPerson<'a> {
         } else {
             0.0
         };
+        if self.follows {
+            rig.skeleton
+                .under_eye(&mut drawn, &motion, motion.head_pitch_deg);
+        }
         let after = self.ankles(&drawn);
         self.lifted = after
             .iter()
@@ -2583,4 +2587,209 @@ fn no_foot_leaves_the_ground_through_a_change_of_stance() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Where the own eye of the body `drawn` is, seen from the viewer's, metres in the model's axes.
+fn own_eye_off(scene: &Scene, drawn: &StancePose, motion: &Motion) -> Vec3 {
+    let sk = &scene.rig().skeleton;
+    let eye = sk.node(sk.roles.eye).unwrap();
+    let own = sk.rig.space(&drawn.pose.locals)[eye].w_axis.truncate();
+    drawn.fit.transform_point3(own) - motion.eye()
+}
+
+/// The share of a 16 to 9 picture through the eyes the own trunk covers (the spine, the
+/// pelvis and the collar bones), a weapon at the hip, and how far each hand is from its place.
+fn trunk_in_view(run: &FirstPerson<'_>, mut drawn: StancePose, motion: &Motion) -> (f32, [f32; 2]) {
+    let scene = run.scene;
+    let sk = &scene.rig().skeleton;
+    let weapon =
+        drawn.fit.inverse() * scene.stance_fit(motion) * scene.first_person_weapon(motion, 0.0);
+    let report = sk
+        .hold_given(
+            &mut drawn,
+            motion,
+            &scene.kit(true),
+            weapon,
+            0.0,
+            Some(Scene::camera(motion)),
+            None,
+            Down::UP,
+        )
+        .unwrap();
+    let tris = run.own_body(&drawn);
+    let eye = motion.eye();
+    let turn = Quat::from_rotation_y(motion.head_yaw_deg.to_radians())
+        * Quat::from_rotation_x(motion.head_pitch_deg.to_radians());
+    let (mut trunk, mut all) = (0, 0);
+    for x in -8..=8 {
+        for y in -5..=5 {
+            let dir = turn * Vec3::new(x as f32 * 0.128, y as f32 * 0.115, -1.0).normalize();
+            let nearest = tris
+                .iter()
+                .filter(|(t, _)| crosses(eye, dir, t))
+                .map(|(t, j)| {
+                    let n = (t[1] - t[0]).cross(t[2] - t[0]);
+                    ((t[0] - eye).dot(n) / dir.dot(n), *j)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            all += 1;
+            trunk += usize::from(nearest.is_some_and(|(_, j)| {
+                let name = &sk.joints[usize::from(j)].name;
+                ["spine", "pelvis", "clavicle"]
+                    .iter()
+                    .any(|part| name.starts_with(part))
+            }));
+        }
+    }
+    (
+        trunk as f32 / all as f32,
+        [report.right_miss_m, report.left_miss_m],
+    )
+}
+
+fn looks(pitch_deg: f64, lean: f64) -> gamecraft_sim::Input {
+    gamecraft_sim::Input {
+        head_pitch_deg: pitch_deg,
+        lean,
+        ..Default::default()
+    }
+}
+
+/// Looking down, the viewer's own body stands under its own eye, in every stance and lean: a
+/// look down sees what a person sees and not into a chest the head of its clip is ahead of.
+/// Crouched and 40 degrees down the trunk was a quarter of the picture. Level, nothing moves.
+#[test]
+fn looking_down_the_own_body_is_under_its_own_eye() {
+    let scene = scene();
+    for stance in ["stand", "crouch", "prone"] {
+        for lean in [0.0, 1.0, -1.0] {
+            for pitch in [30.0, 0.0, -20.0, -30.0, -40.0, -60.0, -80.0] {
+                let input = asks(stance, &looks(pitch, lean));
+                let mut shown = Vec::new();
+                for follows in [false, true] {
+                    let mut run = FirstPerson::new(&scene, follows);
+                    for _ in 0..150 {
+                        run.tick(&input);
+                    }
+                    let (drawn, motion, _, _) = run.tick(&input);
+                    let off = own_eye_off(&scene, &drawn, &motion);
+                    let (trunk, hands) = trunk_in_view(&run, drawn, &motion);
+                    shown.push((Vec3::new(off.x, 0.0, off.z).length(), trunk, hands));
+                }
+                let [was, now] = [shown[0], shown[1]];
+                println!("{stance}, lean {lean}, {pitch}: {was:.3?} before, {now:.3?} now");
+                if pitch >= 0.0 {
+                    assert_eq!(was, now, "{stance}, lean {lean}, {pitch}: nothing moves");
+                    continue;
+                }
+                assert!(
+                    now.0 < if pitch > -40.0 { was.0 } else { 0.001 },
+                    "{stance}, lean {lean}, {pitch}: the own eye is {} m off",
+                    now.0
+                );
+                assert!(
+                    now.2[0] < 0.001 && now.2[1] <= was.2[1] + 0.02,
+                    "{stance}, lean {lean}, {pitch}: the hands {:?}, {:?} before",
+                    now.2,
+                    was.2
+                );
+                if stance == "crouch" && pitch >= -40.0 {
+                    let trunk = now.1;
+                    assert!(
+                        trunk < 0.02,
+                        "lean {lean}, {pitch}: the trunk is {trunk} of it"
+                    );
+                }
+                if stance == "crouch" && pitch == -40.0 && lean == 0.0 {
+                    assert!(was.1 > 0.2, "the fault: {}", was.1);
+                }
+            }
+        }
+    }
+}
+
+/// Whether the point `at` is in a 16 to 9 picture of 70 degrees through the eyes in `motion`.
+fn in_view(motion: &Motion, at: Vec3) -> bool {
+    let turn = Quat::from_rotation_y(motion.head_yaw_deg.to_radians())
+        * Quat::from_rotation_x(motion.head_pitch_deg.to_radians());
+    let seen = turn.inverse() * (at - motion.eye());
+    let half = 35f32.to_radians().tan() * -seen.z;
+    seen.z < 0.0 && seen.y.abs() <= half && seen.x.abs() <= half * 16.0 / 9.0
+}
+
+/// The body goes under its eye smoothly: by a few centimetres a degree as the look goes down,
+/// its hands on the weapon and its feet out of the picture for as long as they move, and back up
+/// the same way; and through a change of stance or a lean with the look down its eye stays where
+/// the view's is, so nothing jumps.
+#[test]
+fn the_own_body_goes_under_its_eye_without_a_jump() {
+    let scene = scene();
+    for (stance, lean) in ["stand", "crouch", "prone"]
+        .into_iter()
+        .flat_map(|stance| [0.0, 1.0, -1.0].map(|lean| (stance, lean)))
+    {
+        let mut run = FirstPerson::new(&scene, true);
+        // The same body left where its clip has it.
+        let mut left = FirstPerson::new(&scene, false);
+        let mut last: Option<Vec3> = None;
+        let (mut most, mut way, mut hand) = (0.0f32, 0.0f32, 0.0f32);
+        for tick in 0..250 {
+            // 50 degrees down and back up, a degree a tick.
+            let down = 50 - (tick - 200i32).abs().min(50);
+            let input = asks(stance, &looks(-f64::from(down), lean));
+            let (drawn, motion, _, _) = run.tick(&input);
+            let (stays, stays_motion, _, _) = left.tick(&input);
+            let at = own_eye_off(&scene, &drawn, &motion);
+            if tick <= 150 {
+                last = Some(at);
+                continue;
+            }
+            if let Some(last) = last.replace(at) {
+                most = most.max((at - last).length());
+            }
+            if down < gamecraft_render::eye_follow::UNDER_EYE_DEG as i32 {
+                let sk = &scene.rig().skeleton;
+                for part in ["foot_l", "foot_r", "ball_l", "ball_r"] {
+                    let foot = drawn.joint_position(sk, sk.joint(part).unwrap()).unwrap();
+                    assert!(
+                        !in_view(&motion, foot),
+                        "{stance}, lean {lean}, {down} degrees down: {part} is seen while it moves"
+                    );
+                }
+            }
+            let shift = (drawn.fit.w_axis - stays.fit.w_axis).truncate();
+            way = way.max(Vec3::new(shift.x, 0.0, shift.z).length());
+            let (_, hands) = trunk_in_view(&run, drawn, &motion);
+            let (_, were) = trunk_in_view(&left, stays, &stays_motion);
+            hand = hand.max(hands[0] - were[0]).max(hands[1] - were[1]);
+        }
+        println!(
+            "{stance}, lean {lean}: at most {most:.3} m a degree, {way:.3} m in all, the \
+             hands {hand:.4} m further off the weapon"
+        );
+        assert!(most < 0.04, "{stance}, lean {lean}: {most} m in a degree");
+        assert!(
+            hand < 0.02,
+            "{stance}, lean {lean}: a hand comes {hand} m off the weapon"
+        );
+    }
+    for (from, to) in CHANGES {
+        for (lean, leans) in [(0.0, 0.0), (0.0, 1.0), (1.0, -1.0)] {
+            let mut run = FirstPerson::new(&scene, true);
+            for _ in 0..150 {
+                run.tick(&asks(from, &looks(-40.0, lean)));
+            }
+            let mut most = 0.0f32;
+            for _ in 0..80 {
+                let (drawn, motion, _, _) = run.tick(&asks(to, &looks(-40.0, leans)));
+                let off = own_eye_off(&scene, &drawn, &motion);
+                most = most.max(Vec3::new(off.x, 0.0, off.z).length());
+            }
+            println!("{from} to {to}, lean {lean} to {leans}: at most {most:.4} m off");
+            assert!(
+                most < 0.001,
+                "{from} to {to}, lean {lean} to {leans}: {most} m"
+            );
+        }
+    }
 }

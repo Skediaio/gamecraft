@@ -2520,11 +2520,24 @@ impl World {
             return Ok(EntityId(n));
         }
         let lower = wanted.to_lowercase();
-        let matches: Vec<&Entity> = self
-            .entities
-            .values()
-            .filter(|e| e.name.trim().to_lowercase() == lower)
-            .collect();
+        // By the names the store keeps; a blank reference, which names every entity without
+        // a name, walks as it did.
+        let named = if lower.is_empty() {
+            None
+        } else {
+            self.entities.named(&lower)
+        };
+        let matches: Vec<&Entity> = match named {
+            Some(ids) => ids
+                .into_iter()
+                .filter_map(|id| self.entities.get(id))
+                .collect(),
+            None => self
+                .entities
+                .values()
+                .filter(|e| e.name.trim().to_lowercase() == lower)
+                .collect(),
+        };
         match matches.as_slice() {
             [one] => Ok(one.id),
             [] => {

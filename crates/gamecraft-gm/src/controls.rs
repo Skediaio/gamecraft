@@ -329,11 +329,11 @@ impl KeyCaps {
             .iter()
             .filter_map(|command| {
                 map.bindings(command.id())
-                    .map(|(bindings, _)| (command.id(), first_cap(bindings)))
+                    .map(|_| (command.id(), first_cap(&map.live_bindings(command.id()))))
             })
             .chain([actions::UP, actions::DOWN].into_iter().filter_map(|id| {
                 map.bindings(id)
-                    .map(|(bindings, _)| (id, first_cap(bindings)))
+                    .map(|_| (id, first_cap(&map.live_bindings(id))))
             }))
             .collect();
         KeyCaps { told }

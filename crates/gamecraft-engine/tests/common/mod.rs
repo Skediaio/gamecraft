@@ -175,6 +175,8 @@ pub fn with_soil(playing: bool) -> Session {
             layer: None,
             soft: Default::default(),
             packed_volume_share: None,
+            falls: None,
+            dust: None,
         },
     );
     let ground = world.build_ground().unwrap().unwrap();

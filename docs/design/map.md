@@ -51,11 +51,11 @@ Only the last column may be narrower and only the last row may be shorter. Their
 heights must agree along the edge. Tile paths are relative to `assets/`. Each tile has at
 most 8192 pixels on either side. A sheet has at most 256 tiles and 134,217,728 nominal
 pixels (tile count × nominal width × nominal height). This caps its uncompressed RGBA8
-base-level payload at 512 MiB on the GPU and 512 MiB in the sprite decode cache. GPU mip
-levels add at most a third to the base-level payload. A 4096 × 4096 tile uses 64 MiB in
-the decode cache and up to 85.33 MiB on the GPU, plus its encoded asset bytes. The first draw can load all tiles
-of the selected sheet. The sprite upload builds box-filtered mip levels on the CPU in linear
-light, with colour weighted by alpha. The chain stops when its shorter axis reaches one
+base-level payload at 512 MiB on the GPU. GPU mip levels add at most a third to it: a
+4096 × 4096 tile uses up to 85.33 MiB there. In memory its pixels are held only until they are
+uploaded, at most four images at a time (*What a frame costs*, below), plus the encoded bytes
+of every asset. The box-filtered mip levels are built on the CPU in linear light, with colour
+weighted by alpha. The chain stops when its shorter axis reaches one
 texel to stay within the memory cap. The renderer interpolates between mip levels to reduce
 aliasing when zoomed out. Linear filtering clamps at tile edges, so at fractional sample
 positions interpolated colours can differ from a single texture near a tile edge.
@@ -248,6 +248,39 @@ picture, never a crash. The stills of `crates/gamecraft-render/tests/map.rs`
 `map.list` and `view.render` with `follow.map` work on an open project and on a world file whose
 pack gives sheets, an exported game's among them (`docs/design/projects.md`, `project.export`).
 The page of a web export draws the sheets the marker's `catalogs` name.
+
+## What a frame costs
+
+**The sheet.** Reading a sheet of 8192 × 8192 pixels, halving it into its mips and uploading
+it takes a second, and it used to be one frame's. Now (`gamecraft-render/src/map_images.rs`):
+
+- The size of an image comes from its header, so the map is laid out at once.
+- A thread reads the image and builds the mips. A page has no threads: its frames do it, 12 ms
+  each, while the loading screen is shown and while the map is open.
+- A frame uploads at most 8 MiB of what is ready: such a sheet in 43 frames.
+- The window asks for the sheet the `map` key opens as soon as it has the project
+  (`WorldRenderer::expect_map`), so the frames of the loading screen take it along. The
+  loading screen does not wait for it and has no stage for it. A map opened before its sheet
+  is there shows paper of one colour with the features, the grid, the notes and the tools, and
+  each tile of the sheet appears when all of it is there.
+- A picture (`view.render`) waits for the whole sheet: it never shows the paper without it.
+- A file that is missing or whose header cannot be read is told in the first frame of the map;
+  one that turns out to be broken further on, when its reading gets there. The sentence is the
+  same.
+
+A JPEG, and a PNG that is interlaced, animated or of 16 bits a channel, is read in one step:
+that is a thread's step, but on a page it is one long frame. An 8-bit PNG has no such frame.
+
+**The features** (`gamecraft-render/src/map/kept.rs`). A feature becomes quads the first time
+it is in view at a zoom, and they are kept until the zoom changes; a pan only moves them. What
+lies outside the picture is not in the frame. A map that stands still builds nothing and
+gives the GPU the buffers it has; a cursor, a note or a tool that changes builds the notes and
+tools again and not the paper under them. Neighbouring quads that show the same image are one
+draw.
+
+`view.stats` counts it: `map_quads_built`, `map_quads` and `sheet_bytes` in `work`, and
+`sheet_images {there, coming}`. The tests are `crates/gamecraft-render/tests/map_open.rs` and
+`apps/gamecraft/tests/map_window.rs`.
 
 ## Open
 

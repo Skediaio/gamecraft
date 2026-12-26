@@ -58,7 +58,7 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 
 | What | Command |
 |---|---|
-| The view | `gm.overview {near?, radius_m?, team?}`, `gm.sight {from}`, `sim.state {for?}`, `scenario.inspect`, `entity.get`, `entity.find` |
+| The view | `gm.overview {near?, radius_m?, team?}`, `gm.characters {ids, sees?}` (the overview's rows of the characters named, and nothing else), `gm.sight {from}`, `sim.state {for?}`, `scenario.inspect`, `entity.get`, `entity.find` |
 | Move people | `gm.order {entity, order, route? \| point?, formation?, spacing_m?, facing_deg?, queue?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad; `formation` `line`, `wedge` or `column` gives each character its own place around the point; with `path: "nav"` they walk the navigation mesh: round walls, through gates |
 | One order after another | `gm.order {..., queue: true}` lets an order wait behind the ones before it; `gm.waypoint {entity, index, by? \| remove?}` shifts or takes off one of them (*A queue of orders*) |
 | Who fights whom | `side.relation {a, b, relation}`: how two sides stand to each other from then on, the same both ways, `friend`, `neutral` or `enemy`; a side is a behaviour's `team` or a `team:<name>` tag. Works while the world plays: from the next tick a character that sees an enemy reacts, and what it knew of a side it no longer fights is gone. `gm.overview`'s `relations` say how every two sides stand (`design/ai.md`, *Sides*) |
@@ -321,7 +321,7 @@ still are, and the engine refuses them (a running world has no history): the jou
 says in your language that a change of a control is not taken back while the world plays. No
 path calls the session's own undo: everything the window does is a command.
 
-A selected character's name, side, tags, health and order come from `gm.overview` (read again
+A selected character's name, side, tags, health and order come from `gm.characters` (read again
 once a second; the order is said as the one who gave it, `move` for a patrol of one point, the
 word the inspector uses) and stand in the panel: the window's title names the mode, the console (the
 browser's console, or stderr) prints the panel when the mode or the selection changes, and the

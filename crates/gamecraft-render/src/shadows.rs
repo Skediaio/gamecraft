@@ -1,7 +1,7 @@
 //! The sun's shadow filter: how the edge of a sun shadow is shaded, in live frames (over the
 //! preset's own filter) and in a picture (over the highest quality's).
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use visioncraft_render as vc;
 
 /// The penumbra's radius of the 16-tap filters when none is given, metres in the world
@@ -150,6 +150,9 @@ pub(crate) struct Cascades {
     splits: [f32; vc::shadow::MAX_CASCADES],
     count: usize,
     lod_scale: f32,
+    /// The view depth of what is a metre from the eye, at the least: in a corner of the view. A
+    /// cell takes over by its distance, and a cascade ends by its depth.
+    corner: f32,
 }
 
 impl Cascades {
@@ -164,14 +167,18 @@ impl Cascades {
                 splits: [f32::INFINITY; vc::shadow::MAX_CASCADES],
                 count: 1,
                 lod_scale,
+                corner: 1.0,
             };
         }
+        let across = [proj.x_axis.x, proj.y_axis.y].map(|v| 1.0 / v.abs().max(1e-6));
+        let corner = Vec3::new(across[0], across[1], 1.0).length().recip();
         let (near, far) = vc::shadow::near_far(proj);
         let far = far.min(distance).max(near * 2.0);
         Cascades {
             splits: vc::shadow::split_distances(near, far, count.max(1) as usize),
             count: count.clamp(1, vc::shadow::MAX_CASCADES as u32) as usize,
             lod_scale,
+            corner,
         }
     }
 
@@ -185,6 +192,13 @@ impl Cascades {
         let shown = self.splits.iter().take(self.count);
         u8::try_from(shown.filter(|&&s| s < from).count()).unwrap_or(u8::MAX)
     }
+
+    /// [`Self::first_for`] the level of a cell. Nothing else casts for its cell from its
+    /// take-over on (its own items end by the same switch), so the distance counts as the
+    /// depth it has in a corner of the view.
+    pub(crate) fn first_for_cell(&self, near_m: f64) -> u8 {
+        self.first_for(near_m * f64::from(self.corner))
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +210,7 @@ mod tests {
             splits,
             count,
             lod_scale,
+            corner: 1.0,
         }
     }
 
@@ -255,9 +270,20 @@ mod tests {
             Cascades {
                 splits: vc::shadow::split_distances(2.0, 3000.0, 4),
                 count: 4,
-                lod_scale: 1.0
+                lod_scale: 1.0,
+                corner: c.corner,
             }
         );
+        // What is 100 m from the eye in a corner of this view is less deep in it.
+        let half = 0.5f32.tan();
+        let depth = 1.0 / (1.0 + half * half * (1.0 + (16.0f32 / 9.0).powi(2))).sqrt();
+        assert!((c.corner - depth).abs() < 1e-4, "{} {depth}", c.corner);
+        // A cell is told from there, a block from its distance.
+        let half = Cascades {
+            corner: 0.5,
+            ..cascades([162.0, 362.0, 836.0, 3000.0], 4, 1.0)
+        };
+        assert_eq!((half.first_for_cell(300.0), half.first_for(300.0)), (0, 1));
         // An orthographic camera has one scene-fitted cascade for all visible levels.
         let ortho = glam::DMat4::orthographic_rh(-1.0, 1.0, -1.0, 1.0, 0.1, 10.0).as_mat4();
         let _ = Cascades::of(ortho, 80.0, 0, 1.0).first_for(300.0);

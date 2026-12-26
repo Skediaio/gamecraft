@@ -93,8 +93,8 @@ fn shadow_draws(passes: &[(&'static str, u32)]) -> u32 {
         .map_or(0, |(_, n)| *n)
 }
 
-/// What one frame took: the instance lists given whole and the instances written in their
-/// place at its sync and its frame, and its shadow draws.
+/// What one frame took: the instance lists given (whole, or as a move) and the instances
+/// written in their place at its sync and its frame, and its shadow draws.
 #[derive(Clone, Copy, Debug)]
 struct Frame {
     lists: u64,
@@ -113,13 +113,16 @@ fn tick_and_draw(
     camera: &Camera,
 ) -> Frame {
     sim.step(1);
-    let (lists, writes) = (r.instance_lists(), r.instance_writes());
+    let (lists, writes) = (
+        r.instance_lists() + r.instance_list_moves(),
+        r.instance_writes(),
+    );
     assert_eq!(r.sync(sim.world(), None), Vec::<String>::new());
     let mut encoder = device.create_command_encoder(&Default::default());
     r.draw(camera, 0.0, view, &mut encoder).unwrap();
     queue.submit([encoder.finish()]);
     Frame {
-        lists: r.instance_lists() - lists,
+        lists: r.instance_lists() + r.instance_list_moves() - lists,
         writes: r.instance_writes() - writes,
         shadow: shadow_draws(&r.frame_pass_draws()),
     }

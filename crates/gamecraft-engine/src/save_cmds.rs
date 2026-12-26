@@ -8,6 +8,7 @@ use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_world::Measure;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(crate) const SPECS: &[Registration] = &[
     Registration {
@@ -96,6 +97,12 @@ fn save(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
             "the host changed the ammunition catalog after play started",
         ));
     }
+    if session.play().graphs != journal.graphs {
+        return Err(failed(
+            "the host changed the packs' graphs after play started, so this run cannot be played \
+             again from its start; a run begun now can be saved",
+        ));
+    }
     if sim.tick() > MAX_RESTORE_TICKS {
         return Err(failed(format!(
             "a checkpoint can cover up to {MAX_RESTORE_TICKS} ticks"
@@ -139,7 +146,7 @@ fn reconstruct(session: &Session, value: &Value) -> Result<(Save, Journal, Sessi
     // The format version first ([`crate::save::SAVE_FILE_FORMAT`]): a save of a newer engine
     // is refused by the framework's sentence, before anything else of it is read.
     let checkpoint = Save::read(value).map_err(invalid)?;
-    let prefix = Journal::from_json(&checkpoint.journal.to_string()).map_err(invalid)?;
+    let mut prefix = Journal::from_json(&checkpoint.journal.to_string()).map_err(invalid)?;
     if checkpoint.tick > MAX_RESTORE_TICKS || prefix.truncated || prefix.started_from.is_some() {
         return Err(invalid(
             "the journal must contain the complete history within the tick limit",
@@ -168,8 +175,10 @@ fn reconstruct(session: &Session, value: &Value) -> Result<(Save, Journal, Sessi
     ] {
         world.share_measured(what, host.measured());
     }
-    world.set_ammo_catalog(prefix.ammo.clone());
-    world.set_effect_presets(prefix.presets.clone());
+    // A save of before markings were kept: the kinds there are now.
+    if prefix.markings.is_empty() {
+        prefix.markings = crate::journal::pack_markings(host);
+    }
     if let Some(tiles) = host.heightmap()
         && world
             .terrain
@@ -179,12 +188,34 @@ fn reconstruct(session: &Session, value: &Value) -> Result<(Save, Journal, Sessi
         world.set_heightmap(tiles.clone()).map_err(invalid)?;
     }
 
-    let keeps_gaits = session.keeps_gaits();
-    let mut session = Session::new(world);
-    session.keep_gaits(keeps_gaits);
-    validate_history(&session, &prefix, checkpoint.tick)?;
-    session.set_journal_hashes(false);
-    let replay = prefix.replay_in(session, None).map_err(invalid)?;
+    let play = |prefix: &Journal| -> Result<Replay, CommandError> {
+        let mut again = prefix.session_of(world.clone());
+        again.keep_gaits(session.keeps_gaits());
+        validate_history(&again, prefix, checkpoint.tick)?;
+        again.set_journal_hashes(false);
+        prefix.replay_in(again, None).map_err(invalid)
+    };
+    // A save without graphs was written before they were kept, or by a run that had none: with
+    // those there are now, so that the run goes on with them, and else without any.
+    let guessed = prefix.graphs.is_empty() && !session.pack_graphs().is_empty();
+    if guessed {
+        prefix.graphs = session.pack_graphs();
+    }
+    let mut played = play(&prefix);
+    if guessed && !matches!(&played, Ok(replay) if replay.divergence.is_none()) {
+        prefix.graphs = Arc::default();
+        played = play(&prefix);
+    }
+    let replay = played?;
+    if let Some(divergence) = &replay.divergence
+        && guessed
+    {
+        return Err(invalid(format!(
+            "it does not hold the packs' graphs (an older engine wrote it) and plays as it did \
+             neither with those there are now, which may have changed since, nor without: {}",
+            divergence.message
+        )));
+    }
     if let Some(divergence) = replay.divergence {
         return Err(invalid(divergence.message));
     }
@@ -281,13 +312,14 @@ impl Journal {
         }
         if self.world.to_json().map_err(invalid)? != prefix.world.to_json().map_err(invalid)?
             || self.ammo != prefix.ammo
+            || (!self.graphs.is_empty() && self.graphs != prefix.graphs)
             || self.entries.get(..mark.entries) != Some(prefix.entries.as_slice())
         {
             // The cards are compared by what each says, not by the text of its `meta`
             // (`AmmoMeta`): a save is a JSON value, which does not keep the text.
             return Err(invalid(format!(
-                "it is no checkpoint of this journal: its world, its ammunition catalog or its \
-                 first {} entries are not those of this journal; replay the journal the save was \
+                "it is no checkpoint of this journal: its world, its ammunition catalog, \
+                 its graphs or its first {} entries are not those of this journal; replay the journal the save was \
                  made from",
                 mark.entries
             )));

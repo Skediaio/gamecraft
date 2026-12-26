@@ -235,8 +235,10 @@ fn state(game: &Game) -> (String, u64, String) {
 }
 
 /// Frames of a start until the scene is built, from a first one that must show the screen: the
-/// loading's fraction only goes forward, and no tick runs before the player sees the world.
+/// loading's fraction only goes forward, and no tick runs before the player sees the world. In
+/// a world that is built the bar is the start's own and says what its count says.
 fn watch(game: &mut Game, view: &mut GameView) -> u64 {
+    let built = view.rebuild_count() > 0;
     let (mut last, mut screens) = (0.0, 0);
     loop {
         let f = frame(game, view);
@@ -252,9 +254,24 @@ fn watch(game: &mut Game, view: &mut GameView) -> u64 {
         if screens == 0 {
             assert_eq!(said["stage"], "start", "{said}");
         }
-        // Keys and the pointer are nobody's while it starts.
+        if built && said["stage"] == "start" && said["total"] != 0 {
+            let share = said["done"].as_f64().unwrap() / said["total"].as_f64().unwrap();
+            assert!((fraction - share).abs() < 1e-9, "{said}");
+        }
+        // Keys and the pointer are nobody's while it starts: a menu that the world's own rules
+        // open or close behind the screen is not Escape's doing.
+        let menu_open = |game: &Game| {
+            let menu = game.session().open_menu();
+            menu.map(|(id, screen)| (id.to_string(), screen.to_string()))
+        };
+        let before = menu_open(game);
         game.input(Input::Escape, true);
         game.input(Input::Escape, false);
+        assert_eq!(
+            menu_open(game),
+            before,
+            "Escape reached the game behind the screen"
+        );
         if let Some(sim) = game.session().live() {
             assert_eq!(sim.tick(), 0, "a tick ran behind the loading screen");
         }
@@ -297,6 +314,28 @@ fn play_shows_the_screen_at_once_and_starts_what_a_start_in_one_go_does() {
     assert!(game.session().live().unwrap().tick() > 0);
 }
 
+/// Seen in a game: for a tenth of a second the world without its menu, between the loading
+/// screen and the menu's fade.
+#[test]
+fn the_first_frame_after_the_loading_screen_has_the_whole_menu() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let folder = project("menu-first", SMALL);
+    let mut game = Game::from_project(&folder.dir(), &sliced(true)).unwrap();
+    let size = (WIDTH, HEIGHT);
+    let mut view = GameView::new(device.clone(), queue.clone(), Quality::Low, None, size);
+    let mut screens = 0;
+    while frame(&mut game, &mut view).step == LoadStep::Screen {
+        draw_screen("menu-first", &device, &queue, &mut game, &mut view);
+        screens += 1;
+        assert!(screens < 10_000, "the loading does not end");
+    }
+    assert!(screens > 0 && game.at_start_menu());
+    let menu = game.menu_frame(WIDTH, HEIGHT).unwrap();
+    assert_eq!(menu.look.opacity, 1.0);
+}
+
 #[test]
 fn play_from_the_command_line_shows_the_screen_before_it_starts() {
     let Some((_guard, device, queue)) = gpu() else {
@@ -316,6 +355,37 @@ fn play_from_the_command_line_shows_the_screen_before_it_starts() {
     let mut view = GameView::new(device, queue, Quality::Low, None, (WIDTH, HEIGHT));
     watch(&mut game, &mut view);
     assert_eq!(state(&game), state(&whole));
+}
+
+/// Whatever the machine's speed: the start's commands are over and its scene is being built.
+#[test]
+fn a_key_behind_the_loading_screen_of_a_start_does_nothing() {
+    let folder = project("keys", SMALL);
+    let mut game = Game::from_project(&folder.dir(), &sliced(true)).unwrap();
+    press_play(&mut game);
+    // The row is drawn busy; the frame after runs it.
+    let _ = game.menu_frame(WIDTH, HEIGHT);
+    game.frame(FRAME_S);
+    assert!(game.start_progress().is_some(), "Play began no start");
+    game.hold_ticks(true);
+    let mut frames = 0;
+    while game.start_progress().is_some() {
+        game.frame(FRAME_S);
+        frames += 1;
+        assert!(frames < 10_000, "the start does not end");
+    }
+    assert!(game.session().is_playing() && !game.menu_open());
+    let escape = |game: &mut Game| {
+        let _ = game.input(Input::Escape, true);
+        let _ = game.input(Input::Escape, false);
+        game.frame(FRAME_S);
+    };
+    escape(&mut game);
+    assert!(!game.menu_open(), "Escape opened a menu behind the screen");
+    // The player sees the world: the same key opens the pause menu.
+    game.hold_ticks(false);
+    escape(&mut game);
+    assert!(game.menu_open(), "Escape opens no menu in play");
 }
 
 #[test]

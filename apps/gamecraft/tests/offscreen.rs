@@ -2040,3 +2040,85 @@ fn a_driver_sees_from_the_seat_with_empty_hands() {
         assert!(differ < 40, "{name}: {differ}");
     }
 }
+
+/// A round on the hull of a vehicle without zones and one on a zone of a vehicle with them (a
+/// round meets the zones of such a one and not its hull) both show as the engine's burst of
+/// dust where they strike, and neither as a glowing ball. Writes
+/// `out/window-vehicle-before.png`, `out/window-vehicle-hull.png` and
+/// `out/window-vehicle-zone.png`.
+#[test]
+fn a_hit_on_a_vehicle_is_a_burst_on_the_hull_and_on_a_zone_and_no_ball() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    // Each shot in a world of its own, so that a picture holds one hit.
+    let hit = |zones: Value, fires: bool, name: &str| {
+        let mut session = gamecraft_engine::Session::new(World::new("range", 9));
+        let mut run = |command: &str, params: Value| session.run(command, &params).unwrap();
+        run(
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+        );
+        run(
+            "entity.add",
+            json!({"name": "Player", "at": [0, 0], "components": [{"type": "character"}]}),
+        );
+        // Its back to the player.
+        let wheel = |x: f64, z: f64| json!({"position": [x, 0.41, z], "radius_m": 0.47, "suspension_m": 0.35});
+        run(
+            "entity.add",
+            json!({"name": "Truck", "at": [0, -6], "offset_m": 0.41, "components": [
+                {"type": "shape", "kind": "box", "size": [2.3, 1.0, 4.8]},
+                {"type": "body", "mass_kg": 5500},
+                {"type": "vehicle", "drag": 8,
+                 "wheels": [wheel(-0.9, -1.65), wheel(0.9, -1.65), wheel(-0.9, 1.65), wheel(0.9, 1.65)],
+                 "zones": zones}]}),
+        );
+        // Behind the player, past its left shoulder.
+        run(
+            "entity.add",
+            json!({"name": "Gun", "at": [-0.6, 40], "components": [
+                {"type": "launcher", "muzzle_velocity_mps": 820, "mass_kg": 0.04,
+                 "damage_per_joule": 0.01, "muzzle_height_m": 1.0, "dispersion_mrad": 0,
+                 "sound_range_m": 0}]}),
+        );
+        let start = gamecraft::game::Start {
+            menu: false,
+            view: Some(ViewMode::FirstPerson),
+            ..Default::default()
+        };
+        let mut game = Game::open(session.current_world().clone(), &start).unwrap();
+        for _ in 0..30 {
+            game.frame(DT);
+        }
+        if fires {
+            let fire = json!({"entity": "Gun", "yaw_deg": 0, "pitch_deg": 0});
+            game.session_mut().run("sim.fire", &fire).unwrap();
+        }
+        let picture = last_of(&mut game, &device, &queue, 10, name);
+        let truck = game
+            .session_mut()
+            .run("vehicle.inspect", &json!({"entity": "Truck"}))
+            .unwrap();
+        let zone = truck["zones"].clone();
+        (picture, zone, game.particle_runs().0.len())
+    };
+    let back = json!([{"name": "engine", "part": "engine", "health": 800.0,
+                       "box": {"at": [-0.6, 0.5, 1.7], "size": [1.1, 0.9, 1.4]}}]);
+    let (calm, whole, _) = hit(back.clone(), false, "window-vehicle-before.png");
+    for (on, zones, name) in [
+        ("the hull", json!([]), "window-vehicle-hull.png"),
+        ("a zone", back, "window-vehicle-zone.png"),
+    ] {
+        let zoned = zones != json!([]);
+        let (picture, zone, bursts) = hit(zones, true, name);
+        let (was, is, differ) = (ball(&calm), ball(&picture), changed(&calm, &picture));
+        println!("{on}: orange {was} then {is}; {differ} pixels differ; {bursts} bursts");
+        if zoned {
+            assert_ne!(zone, whole, "the zone took the round");
+        }
+        assert!(is <= was + 20, "{on}: no ball: {is} orange pixels");
+        assert_eq!(bursts, 1, "{on}: one burst");
+        assert!(differ > 30, "{on}: the hit shows: {differ}");
+    }
+}

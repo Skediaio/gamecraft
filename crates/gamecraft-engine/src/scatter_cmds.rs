@@ -24,6 +24,8 @@ const MAX_SCATTER_COUNT: u64 = 5000;
 const TRIES_PER_COPY: u64 = 30;
 /// Most circles one `entity.scatter` keeps clear.
 const MAX_EXCLUDE: usize = 256;
+/// Most different plants `variants` asks for.
+const MAX_VARIANTS: u64 = 256;
 /// Degrees in a full turn: a copy's turn is taken into [0, this), and `rotation_range` lies
 /// within a full turn either way.
 const FULL_TURN_DEG: f64 = 360.0;
@@ -159,6 +161,17 @@ fn scatter_spec() -> CommandSpec {
                  template's.",
             )
             .default(json!(true)),
+            param(
+                "variants",
+                T::Integer,
+                "How many different plants the copies are, 1 to 256: each copy's `plant` takes \
+                 one of the seeds from the template's `seed` up, so calls with the same template \
+                 share them. Every different plant is generated once, at the first open of the \
+                 world, and holds memory of its own: 16 a species opens a wood many times \
+                 sooner than a seed for every tree. Places, turns and sizes are the same with \
+                 and without it. Left out: every copy a seed of its own. Only with `vary_seed` \
+                 true.",
+            ),
         ],
         "{placed, requested, first_id (null when none placed), last_id}",
         json!({
@@ -172,6 +185,26 @@ fn scatter_spec() -> CommandSpec {
             "scale_range": [0.6, 1.0]
         }),
     )
+}
+
+/// How many different plants the copies are; `None` gives every copy a seed of its own.
+fn variants(p: Params<'_>, vary_seed: bool) -> Result<Option<u64>, CommandError> {
+    let Some(n) = p.u64("variants")? else {
+        return Ok(None);
+    };
+    if !(1..=MAX_VARIANTS).contains(&n) {
+        return Err(bad(format!(
+            "`variants` is {n}; it must be from 1 to {MAX_VARIANTS} different plants (leave it \
+             out to give every copy a seed of its own)"
+        )));
+    }
+    if !vary_seed {
+        return Err(bad(
+            "`variants` is given and `vary_seed` is false, which gives every copy the \
+             template's own seed: leave one of the two out",
+        ));
+    }
+    Ok(Some(n))
 }
 
 /// `[min, max]` of the scale.
@@ -627,6 +660,7 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let align = Align::of(p, &template)?;
     let vary_seed = p.bool("vary_seed")?.unwrap_or(true);
+    let variants = variants(p, vary_seed)?;
     let seed = p.u64("seed")?.unwrap_or(edit.world.seed);
     let Some(terrain) = edit.world.terrain.clone() else {
         return Err(failed(
@@ -684,7 +718,12 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         if vary_seed {
             for c in &mut components {
                 if let Component::Plant(plant) = c {
-                    plant.seed = u64::from(rng.next_u32());
+                    // One draw either way, so the copies after it stand where they stood.
+                    let drawn = u64::from(rng.next_u32());
+                    plant.seed = match variants {
+                        Some(n) => plant.seed.wrapping_add(drawn % n),
+                        None => drawn,
+                    };
                 }
             }
         }

@@ -31,8 +31,8 @@ use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
 use gamecraft_render::WorldRenderer;
 use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
-    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, fov_zoomed_deg,
-    steadied,
+    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_deg, fov_lens_deg,
+    fov_zoomed_deg, lens_magnifies, steadied, turn_share,
 };
 use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
@@ -495,10 +495,6 @@ thread_local! {
 pub fn foot_rays() -> (u64, u64) {
     FOOT_RAYS.with(Cell::get)
 }
-
-/// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m
-/// ([`gamecraft_sim::TRACER_STREAK_S`]).
-pub const TRACER_STREAK_S: f64 = gamecraft_sim::TRACER_STREAK_S;
 
 /// What a launcher did in a tick of the window's steps, for the renderer
 /// ([`gamecraft_render::WorldRenderer::shot`]) and the sound: the engine's note of the step
@@ -1385,7 +1381,7 @@ impl Game {
             return files;
         };
         if let Some((number, wanted)) = late.ask(self.host.session().current_world()) {
-            crate::web::fetch_late(number, wanted, self.arrived.clone());
+            crate::web::fetch_late(number, wanted, late.counter(), self.arrived.clone());
         }
         for (number, fetched) in self.arrived.take() {
             late.arrive(number, fetched);
@@ -1677,7 +1673,7 @@ impl Game {
     pub fn input(&mut self, input: Input, pressed: bool) -> Option<Action> {
         // A browser lets its audio sound from the user's first press on.
         self.audio.resume();
-        if self.beginning() {
+        if self.behind_the_start() {
             return None;
         }
         let was_free = self.pointer_is_free();
@@ -1741,7 +1737,7 @@ impl Game {
     /// the pointer while that screen is open, and the open menu's bindings list and the
     /// columns of it that do not fit the window.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
-        if self.beginning() {
+        if self.behind_the_start() {
             return None;
         }
         self.refresh_controls();
@@ -2075,7 +2071,7 @@ impl Game {
         // The vehicles' engines and tyres, and the tools and the actuators of machines, for
         // the listener: where it is, where it looks, and the vehicle it sits in
         // (`audio.vehicle.state`, `audio.tool.state`, `audio.actuator.state`).
-        let sounds = {
+        let [vehicles, tools, actuators] = {
             let session = self.host.session();
             let seated_in = self
                 .player()
@@ -2087,20 +2083,16 @@ impl Game {
                 facing_deg: listener.map_or(0.0, |l| l.yaw_deg),
                 seated_in,
             };
-            (
-                session.vehicle_sound(listener, None),
-                session.tool_sound(listener, None),
-                session.actuator_sound(listener, None),
-            )
+            session.sounds_to_mix(listener)
         };
         self.audio.set_buses(&buses);
         self.audio
             .music_follow(&music, self.host.session().current_world());
         self.audio.ambience_follow(&ambience);
         self.audio.engines_follow(&[
-            ("vehicles", &sounds.0),
-            ("tools", &sounds.1),
-            ("actuators", &sounds.2),
+            ("vehicles", &vehicles),
+            ("tools", &tools),
+            ("actuators", &actuators),
         ]);
         for (bus, volume) in player {
             self.audio.set_player_volume(&bus, volume);
@@ -2246,7 +2238,7 @@ impl Game {
     /// same controls as the keys, and the map says what each does (by default start pauses
     /// and select switches the view).
     pub fn pad(&mut self, state: &PadState, dt_s: f64) {
-        if self.beginning() {
+        if self.behind_the_start() {
             return;
         }
         self.sync_look();
@@ -2408,7 +2400,7 @@ impl Game {
     /// up looks up. With the game master's camera looking (its right button held) the camera
     /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
-        if self.beginning() {
+        if self.behind_the_start() {
             return;
         }
         self.sync_look();
@@ -3757,22 +3749,10 @@ impl Game {
         // widens the view at once; `docs/design/attachments.md`, *What an attachment changes
         // about its weapon*); a held view raised narrows towards its item's own field (while
         // raised the window sends no `aiming`, so the two never narrow at once).
-        let aim_zoom = session.live().map_or(1.0, |sim| sim.aim_zoom(entity.id));
         let camera = if self.view == ViewMode::FirstPerson {
-            let carried = self.carried();
             Camera {
-                fov_y_deg: self.held_view_fov_deg(fov_zoomed_deg(
-                    fov_lens_deg(
-                        camera.fov_y_deg,
-                        self.aim.amount(),
-                        self.focus.amount(),
-                        self.view_focus.0,
-                        self.view_focus.1,
-                        carried.as_ref().and_then(|carried| carried.lens.as_ref()),
-                    ),
-                    self.aim.amount(),
-                    aim_zoom,
-                )),
+                fov_y_deg: self
+                    .held_view_fov_deg(self.aimed_fov_deg(camera.fov_y_deg, self.focus.amount())),
                 ..camera
             }
         } else {
@@ -4064,10 +4044,32 @@ impl Game {
         }
     }
 
+    /// The first-person field of view of `base_deg` as the aim, the sight, the mounts of the
+    /// weapon and `focus` of the focus (0 to 1) leave it.
+    fn aimed_fov_deg(&self, base_deg: f64, focus: f64) -> f64 {
+        let carried = self.carried();
+        let lens = carried.as_ref().and_then(|carried| carried.lens.as_ref());
+        let (hip, sight) = self.view_focus;
+        let aim = self.aim.amount();
+        let through_the_lens = fov_lens_deg(base_deg, aim, focus, hip, sight, lens);
+        fov_zoomed_deg(through_the_lens, aim, self.mounts_zoom())
+    }
+
+    /// What the mounts of the weapon in the player's hands magnify the aimed view by.
+    fn mounts_zoom(&self) -> f64 {
+        self.player()
+            .zip(self.session().live())
+            .map_or(1.0, |(id, sim)| sim.aim_zoom(id))
+    }
+
     /// The mouse's way as the player's settings count it, before the controls read it: times
     /// the sensitivity, as far as the weapon has moved to the eye times the factor of the aim,
-    /// or of the optic that magnifies; upside down when the look is inverted. The input record
-    /// is made of what comes out, so the simulation knows nothing of a setting.
+    /// or of the optic that magnifies; upside down when the look is inverted. Through an optic
+    /// that magnifies the view turns by what its picture shows first
+    /// ([`Game::optic_turn_share`]; `docs/design/locale.md`, *Through a sight that magnifies*),
+    /// and so it does through a held view that is raised and a seat's own narrow camera.
+    /// The input record is made of what comes out, so the simulation knows nothing of a
+    /// setting.
     fn mouse_way(&self, dx: f64, dy: f64) -> (f64, f64) {
         let session = self.session();
         let number = |setting| {
@@ -4076,16 +4078,21 @@ impl Game {
                 .and_then(|v| v.number())
                 .unwrap_or(1.0)
         };
+        let optic = |amount: f64| 1.0 + (number(PlayerSetting::OpticSensitivity) - 1.0) * amount;
         let aimed = self.aim.amount().clamp(0.0, 1.0);
-        let over = if aimed == 0.0 {
+        let over = if let Some(share) = self.seat_turn_share() {
+            share * optic(1.0)
+        } else if aimed == 0.0 {
             1.0
+        } else if let Some(share) = self.optic_turn_share(aimed) {
+            share * optic(aimed)
         } else {
-            let factor = if self.optic_magnifies() {
-                number(PlayerSetting::OpticSensitivity)
-            } else {
-                number(PlayerSetting::AimSensitivity)
-            };
-            1.0 + (factor - 1.0) * aimed
+            1.0 + (number(PlayerSetting::AimSensitivity) - 1.0) * aimed
+        };
+        // An aim that goes down while the view is raised: each is slowed as far as it is there.
+        let over = match self.raised_turn_share() {
+            Some((share, raised)) => over * share * optic(raised),
+            None => over,
         };
         let by = number(PlayerSetting::MouseSensitivity) * over;
         let down = if self.inverts_look() { -by } else { by };
@@ -4100,18 +4107,67 @@ impl Game {
             .unwrap_or(false)
     }
 
-    /// Whether the weapon in the player's hands is aimed through something that magnifies: its
-    /// own lens, or an attachment's.
-    fn optic_magnifies(&self) -> bool {
-        let zoom = self
-            .player()
-            .zip(self.session().live())
-            .map_or(1.0, |(id, sim)| sim.aim_zoom(id));
-        zoom > 1.0
-            || self.carried().is_some_and(|carried| {
-                gamecraft_render::held::lens_magnification(carried.lens.as_ref(), self.fov_y_deg())
-                    .is_some_and(|m| m > 1.0)
-            })
+    /// The share of the plain aimed view's turn that moves the picture through the player's
+    /// sight equally far across the screen, with the weapon `aimed` of the way to the eye: a
+    /// quarter through 4x. The focus narrows it further. `None`: nothing the player looks
+    /// through magnifies (no lens and no mount does, or the picture is not the first person's).
+    fn optic_turn_share(&self, aimed: f64) -> Option<f64> {
+        if !self.first_person_view() || self.seat_camera_block().is_some() {
+            return None;
+        }
+        let base = self.fov_y_deg();
+        let magnifies = self.mounts_zoom() > 1.0
+            || self
+                .carried()
+                .is_some_and(|carried| lens_magnifies(carried.lens.as_ref(), base));
+        if !magnifies {
+            return None;
+        }
+        let through = self.aimed_fov_deg(base, 0.0);
+        let focused = turn_share(self.aimed_fov_deg(base, self.focus.amount()), through);
+        // The hip's focus slows no mouse, so the sight's comes in as the weapon does.
+        Some(turn_share(through, fov_deg(base, aimed)) * (1.0 + (focused - 1.0) * aimed))
+    }
+
+    /// The same share through the view of what the player carries (binoculars), and how far it
+    /// is raised, 0 to 1. `None`: nothing is raised, or it magnifies nothing (a compass).
+    fn raised_turn_share(&self) -> Option<(f64, f64)> {
+        let raised = self.raised.amount().clamp(0.0, 1.0);
+        let shown = self.first_person_view()
+            && self.gm_camera().is_none()
+            && self.seat_camera_block().is_none();
+        let base = self.fov_y_deg();
+        if raised == 0.0 || !shown || !self.raised.magnifies(base) {
+            return None;
+        }
+        let share = turn_share(self.held_view_fov_deg(base), fov_deg(base, raised));
+        Some((share, raised))
+    }
+
+    /// The same share at a seat whose own camera is the player's eyes and sees less than the
+    /// plain aimed view (a gunner's sight). `None` anywhere else: a camera that looks on from
+    /// behind or stands fixed is no picture the mouse aims in.
+    fn seat_turn_share(&self) -> Option<f64> {
+        if !self.first_person_view() || self.gm_camera().is_some() {
+            return None;
+        }
+        // Either block keeps the player's rig: which of the two is drawn is the window's view.
+        let block = self.seat_camera_block().filter(|block| {
+            matches!(
+                block.mode,
+                CameraMode::FirstPerson | CameraMode::ThirdPerson
+            )
+        })?;
+        let field = block.fov_deg(self.session().current_world().view.fov_y_deg, None);
+        let plain = fov_deg(self.fov_y_deg(), 1.0);
+        (field < plain).then(|| turn_share(field, plain))
+    }
+
+    /// The camera block of the seat the player sits in, which no aim and no raised view
+    /// narrows.
+    fn seat_camera_block(&self) -> Option<&WorldCamera> {
+        let sim = self.session().live()?;
+        sim.seat_of(sim.seated(self.player()?)?)?.1.camera.as_ref()
     }
 
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
@@ -4133,16 +4189,14 @@ impl Game {
         let mut launches = Vec::new();
         let mut own_tracers = Vec::new();
         for p in sim.projectiles() {
-            let Some(streak) = p.streak(ahead, TRACER_STREAK_S) else {
+            let Some(streak) = p.streak(ahead) else {
                 continue;
             };
             let tracer = Tracer {
                 from: streak.from,
                 to: streak.to,
                 age_s: streak.age_s,
-                look: streak
-                    .color
-                    .map_or(TracerLook::DEFAULT, TracerLook::of_color),
+                look: TracerLook::of_round(streak.color, streak.width_m, streak.brightness_cd),
             };
             if own == Some(p.shooter) {
                 own_tracers.push(OwnTracer {
@@ -4386,14 +4440,17 @@ impl Game {
 
     /// The world's files for the view given so far and still being read, counted in the
     /// reader's jobs: the loading screen's `files` stage ([`crate::loading`]). The browser
-    /// is handed its files and reads none: `(0, 0)`.
+    /// is handed the files its world names; these are those it came to name since
+    /// ([`crate::late`]).
     pub fn assets_progress(&self) -> (u64, u64) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.reader.progress()
         }
         #[cfg(target_arch = "wasm32")]
-        (0, 0)
+        self.late
+            .as_ref()
+            .map_or((0, 0), crate::late::LateFiles::progress)
     }
 
     /// Where a join of a session stands, for the loading screen ([`crate::loading`]).
@@ -4949,22 +5006,19 @@ impl Game {
         })
     }
 
-    /// Reads `sim.state` and the objectives for new things to tell: only the messages addressed
-    /// to the player ([`crate::notices::shown_to`]) are told, the others stay in the journal and
-    /// in `gm.overview`.
+    /// Reads the messages showing and the objectives for new things to tell: only the messages
+    /// addressed to the player ([`crate::notices::shown_to`]) are told, the others stay in the
+    /// journal and in `gm.overview`. The messages are those `sim.state` answers
+    /// ([`gamecraft_engine::Session::messages_showing`]); until 2026-12-25 the whole of
+    /// `sim.state` was run for them at every frame, every vehicle and body of it made as JSON
+    /// and thrown away.
     fn read_notices(&mut self) {
         // A joined window is told what the server sent its seat (`game/net.rs`).
         if self.net.joined() {
             self.read_net_notices();
             return;
         }
-        let state = match self.session_mut().run("sim.state", &json!({"hash": false})) {
-            Ok(state) => state,
-            Err(e) => {
-                self.error(e.to_string());
-                Value::Null
-            }
-        };
+        let state = json!({"messages": self.session().messages_showing(None)});
         let objectives = self.session().current_world().objectives.clone();
         let texts = self.host.session().texts();
         let lines = self

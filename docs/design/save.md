@@ -74,7 +74,8 @@ shows what is kept now.
 The top-level object contains `gamecraft_save`, `world`, `tick`, `time_s`, `inputs`,
 `hash` and `journal`. The world is the document as it stands at the saved tick. The
 journal is the versioned command history through that tick, including the initial
-world and ammunition catalog. The simulation derives its random draws from the world
+world and what the packs gave the run: the ammunition catalog, the effect presets, the kinds of
+road marking and the state machines. The simulation derives its random draws from the world
 seed and deterministic counters such as the tick, shot and projectile IDs.
 Object keys have a stable order.
 
@@ -93,7 +94,16 @@ the running session. A schema version this engine does not read, or a value that
 version, is refused by the framework's sentence. A
 truncated journal or one extending beyond the ten-hour tick limit cannot be saved.
 Loading takes time proportional to the history and world work. A host must keep its
-pack data equivalent throughout the run. A changed ammunition catalog prevents saving.
+pack data equivalent throughout the run. A changed ammunition catalog prevents saving, and so do
+changed state machines. A pack may change between a save and its load: the run plays on with the
+rounds, presets, markings and state machines it had, also after a further save, and a new run takes
+the pack's present ones. The models are the exception: they are measured again at the load, so a
+model with another collision shape or other hit zones can make a save diverge.
+
+A save written before 2026-12-26 holds no state machines and no markings. It is
+played with the graphs the packs give now, and when it does not play as recorded with those,
+without any, as before; when neither does, the refusal says that the save does not hold the graphs
+and that a pack may have changed since.
 The catalog of a save is compared with the run's card by card, by what each card says:
 a save is a JSON value, where a round's `meta` is not the text the pack wrote
 (`decisions.md`, 2026-12-07).

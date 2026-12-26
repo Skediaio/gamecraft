@@ -59,7 +59,7 @@ fn flat() -> (World, HeightField) {
 /// The layer: two wheel tracks a car left going east along x, twelve cells each (3 cm and
 /// 9 cm deep), and one cell pressed 20 cm deep beside them.
 fn layer() -> Ruts {
-    let mut ruts = Ruts::EMPTY;
+    let mut ruts = Ruts::empty();
     for i in 0..12 {
         ruts.press([i, -1], 0.03, 120_000.0, 0.0005, 0);
         ruts.press([i, 4], 0.09, 120_000.0, 0.0005, 0);
@@ -199,9 +199,50 @@ fn ruts_are_drawn_on_the_ground_by_depth_band_and_stay_through_a_rebuild() {
 
     // A layer that springs back leaves the same way.
     r.set_ruts(Some((&layer(), 0)));
-    let empty = Ruts::EMPTY;
+    let empty = Ruts::empty();
     r.set_ruts(Some((&empty, 0)));
     let problems = r.sync(&world, Some(&hf));
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(r.rut_items(), 0);
+}
+
+/// The layer a document keeps of one rut, `cells` long from `from` east: every such layer
+/// stands at the same revision.
+fn kept(from: i64, cells: i64) -> Ruts {
+    Ruts::from_document(Some(&gamecraft_world::Deformation {
+        cells: (0..cells)
+            .map(|i| gamecraft_world::RutCell {
+                cell: [from + i, 0],
+                depth_m: 0.09,
+                pressure_pa: 120_000.0,
+                recovery_mps: None,
+            })
+            .collect(),
+    }))
+}
+
+/// A game begun again, another world opened or a save loaded is another simulation, whose
+/// ruts may stand at the very revision the renderer saw last, in other cells: its own are
+/// drawn. A copy of a layer, as a simulation put back holds, is another layer too.
+#[test]
+fn another_layer_at_the_same_revision_has_its_own_ruts_drawn() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = flat();
+    let (first, second) = (kept(-6, 2), kept(2, 5));
+    assert_eq!(first.revision(), second.revision(), "the case: one number");
+    r.set_ruts(Some((&first, 0)));
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    assert_eq!(r.rut_cells_drawn(), 2);
+    // The second with no frame between in which nothing ran.
+    r.set_ruts(Some((&second, 0)));
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    assert_eq!(r.rut_cells_drawn(), 5, "the second layer's own ruts");
+    // A copy is another layer: read again, and what it holds is drawn.
+    let copy = second.clone();
+    assert!(!copy.origin().is(second.origin()));
+    r.set_ruts(Some((&copy, 0)));
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    assert_eq!(r.rut_cells_drawn(), 5);
 }

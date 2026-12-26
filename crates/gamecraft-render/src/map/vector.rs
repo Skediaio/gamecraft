@@ -1,14 +1,15 @@
-//! Draw the sheet's pre-triangulated vector art at screen resolution.
+//! The quads of the sheet's pre-triangulated vector art at screen resolution, a feature at a
+//! time ([`super::kept`] keeps them and puts them on the picture).
 
+use super::kept::Images;
 use super::{Font, Screen};
 use crate::held_view::{self, Quad, Sampling};
 use crate::sprites::{DISC, FEATHER, LINE, TENT, WHITE};
 use gamecraft_math::{Portable, deg_to_rad};
-use gamecraft_project::distance_m;
 use gamecraft_project::map::{
-    MAX_MAP_VECTOR_DASHES, VectorCaps, VectorKind, VectorLayer, VectorOutline,
+    MAX_MAP_VECTOR_DASHES, VectorCaps, VectorFeature, VectorKind, VectorOutline,
 };
-use std::collections::{BTreeMap, btree_map::Entry};
+use gamecraft_project::{MapSheet, distance_m};
 
 const MAX_MAP_SYMBOL_SIDE: u32 = 512;
 /// The width up to which a stroke is the renderer's line profile, twice the width wide.
@@ -24,169 +25,227 @@ pub(crate) fn check_symbol_dimensions(size: (u32, u32)) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn draw(
-    vector: &VectorLayer,
-    screen: &Screen<'_>,
+/// The pixels of the font the labels of `sheet` are written in, `None` when nothing is written
+/// in it, or why it cannot be.
+pub(super) fn font_size(
+    sheet: &MapSheet,
     size_of: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
-    check_symbol: &mut dyn FnMut(&str) -> Result<(), String>,
-    out: &mut Vec<Quad>,
-    problems: &mut Vec<String>,
-) {
-    let uses_font = vector
-        .features
-        .iter()
-        .any(|feature| matches!(feature.kind, VectorKind::Label { .. }));
-    let font = screen
-        .sheet
-        .font
-        .as_ref()
-        .filter(|_| uses_font)
-        .and_then(|font| {
-            let Some(size) = size_of(&font.image) else {
-                problems.push(format!(
-                    "The map font image `{}` is not available.",
-                    font.image
-                ));
-                return None;
-            };
-            let cells = font.chars.chars().count() as u32;
-            if cells == 0 || size.0 == 0 || size.1 == 0 || !size.0.is_multiple_of(cells) {
-                problems.push(format!(
-                    "The map font image `{}` needs one equally wide pixel cell per character.",
-                    font.image
-                ));
-                return None;
-            }
-            Some(Font { font, size })
-        });
-    let mut features: Vec<_> = vector.features.iter().enumerate().collect();
-    features.sort_by_key(|(_, feature)| feature.layer);
-    let mut symbols = BTreeMap::new();
-    for (index, feature) in features {
-        match &feature.kind {
-            VectorKind::Area {
-                outer,
-                holes,
-                fill,
-                outline,
-                triangles,
-            } => {
-                if fill[3] > 0.0 {
-                    for &[a, b, c] in triangles {
-                        let corners = [a, b, c, c].map(|point| screen.world_to_screen(point));
-                        out.push(Quad::new(WHITE, corners, [[0.5; 2]; 4], 1.0).tinted(*fill));
-                    }
+) -> Result<Option<(u32, u32)>, String> {
+    let uses_font = sheet.vector_layer().is_some_and(|layer| {
+        layer
+            .features
+            .iter()
+            .any(|feature| matches!(feature.kind, VectorKind::Label { .. }))
+    });
+    let Some(font) = sheet.font.as_ref().filter(|_| uses_font) else {
+        return Ok(None);
+    };
+    let Some(size) = size_of(&font.image) else {
+        return Err(format!(
+            "The map font image `{}` is not available.",
+            font.image
+        ));
+    };
+    let cells = font.chars.chars().count() as u32;
+    if cells == 0 || size.0 == 0 || size.1 == 0 || !size.0.is_multiple_of(cells) {
+        return Err(format!(
+            "The map font image `{}` needs one equally wide pixel cell per character.",
+            font.image
+        ));
+    }
+    Ok(Some(size))
+}
+
+/// The pixels of a point's symbol, or why it is not drawn.
+pub(super) fn symbol_size(image: &str, images: &mut Images<'_>) -> Result<(u32, u32), String> {
+    (images.check_symbol)(image)?;
+    let size = (images.size_of)(image).ok_or("the image cannot be drawn")?;
+    check_symbol_dimensions(size)?;
+    Ok(size)
+}
+
+/// The box round a feature's points on the sheet's image, pixels: least and greatest. A point
+/// that is not a number makes it all there is.
+pub(super) fn bounds(feature: &VectorFeature, sheet: &MapSheet) -> [[f64; 2]; 2] {
+    let points = match &feature.kind {
+        VectorKind::Area { outer, .. } => outer.as_slice(),
+        VectorKind::Line { points, .. } => points.as_slice(),
+        VectorKind::Label { at, .. } | VectorKind::Point { at, .. } => std::slice::from_ref(at),
+    };
+    let mut bounds = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+    for point in points {
+        let at = sheet.world_to_image(point[0], point[1]);
+        if !(at[0].is_finite() && at[1].is_finite()) {
+            return [[f64::NEG_INFINITY; 2], [f64::INFINITY; 2]];
+        }
+        let [low, high] = &mut bounds;
+        for ((low, high), at) in low.iter_mut().zip(high).zip(at) {
+            *low = low.min(at);
+            *high = high.max(at);
+        }
+    }
+    bounds
+}
+
+/// How far a feature's ink reaches beyond its points at the zoom of `paper`, pixels.
+pub(super) fn reach_px(feature: &VectorFeature, paper: &Screen<'_>, font: Option<Font<'_>>) -> f64 {
+    // A stroke reaches half its width, or a pixel and a half when it is a thin one, and its
+    // soft edge half a pixel more.
+    let of_stroke = |width: f64| width * 0.5 + 2.0;
+    match &feature.kind {
+        VectorKind::Area { outline, .. } => outline
+            .as_ref()
+            .map_or(0.0, |outline| of_stroke(outline.width_px)),
+        VectorKind::Line {
+            width_m, width_px, ..
+        } => of_stroke(line_width(*width_m, *width_px, paper).unwrap_or(0.0)),
+        VectorKind::Label {
+            text,
+            size_px,
+            halo,
+            ..
+        } => font.map_or(0.0, |font| {
+            let [width, height] = label_box(font, text, *size_px);
+            // Turned any way, moved to the pixel grid, and its halo round it.
+            width.phypot(height) * 0.5 + 1.0 + halo.as_ref().map_or(0.0, |halo| halo.width_px)
+        }),
+        VectorKind::Point { size_px, .. } => *size_px * 0.5,
+    }
+}
+
+/// Where on `screen` the point lies that a feature's quads ([`quads`]) are laid about: the
+/// paper's corner, or a label's or a symbol's own place.
+pub(super) fn anchor(
+    feature: &VectorFeature,
+    screen: &Screen<'_>,
+    font: Option<Font<'_>>,
+) -> [f64; 2] {
+    match &feature.kind {
+        VectorKind::Area { .. } | VectorKind::Line { .. } => screen.to_screen([0.0; 2]),
+        VectorKind::Point { at, .. } => screen.world_to_screen(*at),
+        VectorKind::Label {
+            at, text, size_px, ..
+        } => {
+            let centre = screen.world_to_screen(*at);
+            let Some(font) = font else { return centre };
+            // The unrotated top left is snapped to the pixel grid.
+            let [width, height] = label_box(font, text, *size_px);
+            let offset = [width * 0.5, height * 0.5];
+            [
+                (centre[0] - offset[0]).round() + offset[0],
+                (centre[1] - offset[1]).round() + offset[1],
+            ]
+        }
+    }
+}
+
+/// The width of a line at the zoom of `paper`, pixels.
+fn line_width(width_m: Option<f64>, width_px: Option<f64>, paper: &Screen<'_>) -> Option<f64> {
+    width_px.or_else(|| width_m.map(|width| width / paper.metres_per_px()))
+}
+
+/// The quads of a feature on `paper`, about its [`anchor`]. `symbol` is the size of a point's
+/// image.
+pub(super) fn quads(
+    feature: &VectorFeature,
+    paper: &Screen<'_>,
+    font: Option<Font<'_>>,
+    symbol: Option<(u32, u32)>,
+) -> Vec<Quad> {
+    let mut out = Vec::new();
+    match &feature.kind {
+        VectorKind::Area {
+            outer,
+            holes,
+            fill,
+            outline,
+            triangles,
+        } => {
+            if fill[3] > 0.0 {
+                for &[a, b, c] in triangles {
+                    let corners = [a, b, c, c].map(|point| paper.world_to_screen(point));
+                    out.push(Quad::new(WHITE, corners, [[0.5; 2]; 4], 1.0).tinted(*fill));
                 }
-                if let Some(outline) = outline {
-                    for ring in std::iter::once(outer).chain(holes.iter()) {
-                        let points: Vec<_> = ring
-                            .iter()
-                            .map(|&point| screen.world_to_screen(point))
-                            .collect();
-                        stroke(&points, outline.width_px, outline.color, false, true, out);
-                    }
-                }
             }
-            VectorKind::Line {
-                points,
-                color,
-                width_m,
-                width_px,
-                dash_m,
-                caps,
-            } => {
-                let width =
-                    width_px.or_else(|| width_m.map(|width| width / screen.metres_per_px()));
-                if let Some(width) = width
-                    && width.is_finite()
-                    && width > 0.0
-                {
-                    let round_caps = *caps == Some(VectorCaps::Round);
-                    if let Some(dash) = dash_m {
-                        dashed(points, *dash, width, *color, round_caps, screen, out);
-                    } else {
-                        let points: Vec<_> = points
-                            .iter()
-                            .map(|&point| screen.world_to_screen(point))
-                            .collect();
-                        stroke(&points, width, *color, round_caps, false, out);
-                    }
-                }
-            }
-            VectorKind::Label {
-                at,
-                text,
-                size_px,
-                rotation_deg,
-                color,
-                halo,
-                min_zoom,
-                max_zoom,
-            } => {
-                if let Some(font) = font
-                    && min_zoom.is_none_or(|zoom| screen.zoom() >= zoom)
-                    && max_zoom.is_none_or(|zoom| screen.zoom() <= zoom)
-                {
-                    label(
-                        font,
-                        [screen.world_to_screen(*at), [*size_px, *rotation_deg]],
-                        text,
-                        *color,
-                        halo.as_ref(),
-                        out,
+            if let Some(outline) = outline {
+                for ring in std::iter::once(outer).chain(holes.iter()) {
+                    let points: Vec<_> = ring
+                        .iter()
+                        .map(|&point| paper.world_to_screen(point))
+                        .collect();
+                    stroke(
+                        &points,
+                        outline.width_px,
+                        outline.color,
+                        false,
+                        true,
+                        &mut out,
                     );
                 }
             }
-            VectorKind::Point { at, image, size_px } => {
-                let [x, y] = screen.world_to_screen(*at);
-                let half = *size_px * 0.5;
-                let [screen_w, screen_h] = screen.size();
-                if !x.is_finite()
-                    || !y.is_finite()
-                    || x < -half
-                    || y < -half
-                    || x > screen_w + half
-                    || y > screen_h + half
-                {
-                    continue;
+        }
+        VectorKind::Line {
+            points,
+            color,
+            width_m,
+            width_px,
+            dash_m,
+            caps,
+        } => {
+            if let Some(width) = line_width(*width_m, *width_px, paper)
+                && width.is_finite()
+                && width > 0.0
+            {
+                let round_caps = *caps == Some(VectorCaps::Round);
+                if let Some(dash) = dash_m {
+                    dashed(points, *dash, width, *color, round_caps, paper, &mut out);
+                } else {
+                    let points: Vec<_> = points
+                        .iter()
+                        .map(|&point| paper.world_to_screen(point))
+                        .collect();
+                    stroke(&points, width, *color, round_caps, false, &mut out);
                 }
-                let dimensions = match symbols.entry(image.as_str()) {
-                    Entry::Occupied(entry) => *entry.get(),
-                    Entry::Vacant(entry) => {
-                        let size = check_symbol(image).and_then(|()| {
-                            let dimensions = size_of(image).ok_or("the image cannot be drawn")?;
-                            check_symbol_dimensions(dimensions)?;
-                            Ok(dimensions)
-                        });
-                        let size = match size {
-                            Ok(size) => Some(size),
-                            Err(problem) => {
-                                problems.push(format!(
-                                    "vector.features[{index}].image `{image}`: {problem}."
-                                ));
-                                None
-                            }
-                        };
-                        *entry.insert(size)
-                    }
-                };
-                let Some((w, h)) = dimensions else { continue };
+            }
+        }
+        VectorKind::Label {
+            text,
+            size_px,
+            rotation_deg,
+            color,
+            halo,
+            min_zoom,
+            max_zoom,
+            ..
+        } => {
+            if let Some(font) = font
+                && min_zoom.is_none_or(|zoom| paper.zoom() >= zoom)
+                && max_zoom.is_none_or(|zoom| paper.zoom() <= zoom)
+            {
+                label(
+                    font,
+                    [*size_px, *rotation_deg],
+                    text,
+                    *color,
+                    halo.as_ref(),
+                    &mut out,
+                );
+            }
+        }
+        VectorKind::Point { image, size_px, .. } => {
+            if let Some((w, h)) = symbol {
                 let ratio = *size_px / f64::from(w.max(h));
                 let [hx, hy] = [f64::from(w), f64::from(h)].map(|side| side * ratio * 0.5);
                 out.push(Quad::new(
                     image,
-                    [
-                        [x - hx, y - hy],
-                        [x + hx, y - hy],
-                        [x + hx, y + hy],
-                        [x - hx, y + hy],
-                    ],
+                    [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]],
                     [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
                     1.0,
                 ));
             }
         }
     }
+    out
 }
 
 /// A stroke through `points` (pixels), `width` pixels wide, in `tint`: a line of the vector
@@ -356,33 +415,34 @@ fn dashed(
     }
 }
 
+/// How wide and tall a label is, pixels: at least one source texel per screen pixel block.
+fn label_box(font: Font<'_>, text: &str, size_px: f64) -> [f64; 2] {
+    let cell_height = f64::from(font.size.1);
+    let height = (size_px / cell_height).round().max(1.0) * cell_height;
+    [
+        held_view::text_width(font.font, font.size, text, height),
+        height,
+    ]
+}
+
+/// A label about its middle. Nearest sampling keeps atlas cells and tilted edges distinct.
 fn label(
     font: Font<'_>,
-    [centre, [size_px, rotation_deg]]: [[f64; 2]; 2],
+    [size_px, rotation_deg]: [f64; 2],
     text: &str,
     color: [f64; 4],
     halo: Option<&VectorOutline>,
     out: &mut Vec<Quad>,
 ) {
-    // At least one source texel per screen pixel block. The unrotated top-left is snapped
-    // to the pixel grid, and nearest sampling keeps atlas cells and tilted edges distinct.
-    let cell_height = f64::from(font.size.1);
-    let height = (size_px / cell_height).round().max(1.0) * cell_height;
-    let width = held_view::text_width(font.font, font.size, text, height);
-    let offset = [width * 0.5, height * 0.5];
-    let centre = [
-        (centre[0] - offset[0]).round() + offset[0],
-        (centre[1] - offset[1]).round() + offset[1],
-    ];
+    let [_, height] = label_box(font, text, size_px);
     let (sin, cos) = deg_to_rad(rotation_deg).psin_cos();
-    let mut glyphs = held_view::text_quads(font.font, font.size, text, centre, height, 1.0);
+    let mut glyphs = held_view::text_quads(font.font, font.size, text, [0.0; 2], height, 1.0);
     for glyph in &mut glyphs {
         glyph.sampling = Sampling::Nearest;
         glyph.tint = color;
-        glyph.corners = glyph.corners.map(|[x, y]| {
-            let [x, y] = [x - centre[0], y - centre[1]];
-            [centre[0] + x * cos - y * sin, centre[1] + x * sin + y * cos]
-        });
+        glyph.corners = glyph
+            .corners
+            .map(|[x, y]| [x * cos - y * sin, x * sin + y * cos]);
     }
     if let Some(halo) = halo {
         // A small screen-space dilation of the glyph mask.

@@ -26,15 +26,21 @@
 //! [`Journal::replay`], so a shot from a magazine that names catalog rounds replays from the
 //! file (2026-12-04, request 41 of the game built on the engine). The effect presets the packs
 //! give are kept the same way (`presets`, since 2026-12-07), so an `effect.emit` or
-//! `effect.burst` that names one replays too. The measured models and
+//! `effect.burst` that names one replays too; and so are the state machines a behaviour may
+//! decide with (`graphs`) and the kinds of road marking a road may name (`markings`), since
+//! 2026-12-26. A run plays on what the packs said when it began, whatever they say when it is
+//! replayed or its save is loaded. The measured models and
 //! sockets are still the host's to hand again ([`Journal::replay_in`]).
 
 use crate::error::CommandError;
 use crate::session::Session;
+use gamecraft_project::graphs::GraphOf;
 use gamecraft_world::format::{Format, Read};
-use gamecraft_world::{Ammo, World};
+use gamecraft_world::statemachine::Machine;
+use gamecraft_world::{Ammo, MarkingKind, World};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 /// The version of the journal file format this engine reads and writes (`gamecraft_journal`).
 pub const JOURNAL_FORMAT: u32 = 1;
@@ -61,7 +67,7 @@ pub const CHECKPOINT_TICKS: u64 = 600;
 /// The play commands a journal records, besides every world command: those that change the
 /// simulation's state (an input, a shot, a body moved, a seat taken or left, an order to
 /// drive, a step).
-pub const RECORDED_PLAY_COMMANDS: [&str; 32] = [
+pub const RECORDED_PLAY_COMMANDS: [&str; 34] = [
     "sim.input",
     "sim.fire",
     "sim.release",
@@ -92,6 +98,8 @@ pub const RECORDED_PLAY_COMMANDS: [&str; 32] = [
     "vehicle.enter",
     "vehicle.exit",
     "vehicle.repair",
+    "vehicle.park",
+    "vehicle.right",
     "vehicle.aim",
     "ai.drive",
 ];
@@ -144,6 +152,12 @@ pub struct Journal {
     /// `effect.emit` and `effect.burst` of the entries may name. Empty when the host handed
     /// none.
     pub presets: Vec<gamecraft_world::EffectPreset>,
+    /// The kinds of road marking the host handed over ([`World::set_marking_catalog`]): those a
+    /// `road.add` of the entries may name. Empty when the host handed none.
+    pub markings: Vec<MarkingKind>,
+    /// The state machines of the packs the host handed over ([`Session::set_graphs`]): those
+    /// the behaviours of the run decide with. Empty when the host handed none.
+    pub graphs: Arc<Vec<GraphOf>>,
     /// The recorded commands, in order.
     pub entries: Vec<JournalEntry>,
     /// The tick and hash after the last entry (after `sim.start` when there is none).
@@ -180,6 +194,17 @@ pub struct JournalStart {
     pub state: JournalEnd,
 }
 
+/// A state machine of the packs in the file: the id a behaviour names it by, the pack that gave
+/// it, and its document, read as a pack's file is ([`Machine::from_value`]).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphFile {
+    id: String,
+    #[serde(default)]
+    pack: Option<String>,
+    machine: Value,
+}
+
 /// The file layout.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -196,6 +221,12 @@ struct JournalFile {
     /// before it was embedded, and in one of a host that handed no catalog.
     #[serde(default)]
     ammo: Vec<Ammo>,
+    /// The kinds of road marking and the state machines the host handed over; absent in a
+    /// journal written before they were embedded, and in one of a host that handed none.
+    #[serde(default)]
+    markings: Vec<MarkingKind>,
+    #[serde(default)]
+    graphs: Vec<GraphFile>,
     #[serde(default)]
     entries: Vec<JournalEntry>,
     #[serde(default, rename = "final")]
@@ -256,16 +287,19 @@ pub(crate) fn hash_text(hash: u64) -> String {
 }
 
 impl Journal {
-    /// An empty journal of a simulation started from `world`: it keeps the ammunition
-    /// catalog the host handed that world.
+    /// An empty journal of a simulation started from `world`: it keeps the catalogs the host
+    /// handed that world. The packs' graphs are no part of a world: [`Journal::graphs`].
     pub fn new(world: World) -> Journal {
         let ammo = world.ammo_catalog().values().cloned().collect();
         let presets = world.pack_effect_presets();
+        let markings = pack_markings(&world);
         Journal {
             started_from: None,
             world,
             ammo,
             presets,
+            markings,
+            graphs: Arc::default(),
             entries: Vec::new(),
             end: None,
             truncated: false,
@@ -294,6 +328,8 @@ impl Journal {
             world: self.world.clone(),
             ammo: self.ammo.clone(),
             presets: self.presets.clone(),
+            markings: self.markings.clone(),
+            graphs: Arc::clone(&self.graphs),
             entries: Vec::new(),
             end: Some(end.clone()),
             truncated: false,
@@ -315,10 +351,7 @@ impl Journal {
         let first = epochs
             .first()
             .ok_or_else(|| crate::error::bad("give at least one epoch to replay"))?;
-        let mut session = Session::new(first.world.clone());
-        session.set_ammo_catalog(first.ammo.clone());
-        session.set_effect_presets(first.presets.clone());
-        Journal::replay_epochs_in(session, epochs)
+        Journal::replay_epochs_in(first.session_of(first.world.clone()), epochs)
     }
 
     /// [`Journal::replay_epochs`] in `session`, set up as for [`Journal::replay_in`].
@@ -392,8 +425,9 @@ impl Journal {
     }
 
     /// The journal as JSON: `{gamecraft_journal: 1, world: {...}, ammo?: [...], presets?: [...],
-    /// entries: [...], final: {tick, hash}, truncated?}`, with the world, the catalogs and
-    /// every entry on a line of their own; `ammo` and `presets` only when the host handed them.
+    /// markings?: [...], graphs?: [...], entries: [...], final: {tick, hash}, truncated?}`, with
+    /// the world, the catalogs and every entry on a line of their own; a catalog only when the
+    /// host handed one.
     pub fn to_json(&self) -> Result<String, String> {
         self.to_json_with_end(self.end.as_ref())
     }
@@ -422,6 +456,25 @@ impl Journal {
             let presets = serde_json::to_string(&self.presets)
                 .map_err(|e| format!("the journal's effect presets cannot be written: {e}"))?;
             out.push_str(&format!("\"presets\": {presets},\n"));
+        }
+        if !self.markings.is_empty() {
+            let markings = serde_json::to_string(&self.markings)
+                .map_err(|e| format!("the journal's markings cannot be written: {e}"))?;
+            out.push_str(&format!("\"markings\": {markings},\n"));
+        }
+        if !self.graphs.is_empty() {
+            let graphs: Vec<Value> = self
+                .graphs
+                .iter()
+                .map(|g| {
+                    let mut graph = json!({"id": g.id, "machine": g.machine.to_json()});
+                    if let (Some(pack), Some(fields)) = (&g.pack, graph.as_object_mut()) {
+                        fields.insert("pack".into(), json!(pack));
+                    }
+                    graph
+                })
+                .collect();
+            out.push_str(&format!("\"graphs\": {},\n", line(&Value::Array(graphs))?));
         }
         out.push_str("\"entries\": [");
         for (i, entry) in self.entries.iter().enumerate() {
@@ -487,11 +540,22 @@ impl Journal {
         {
             return Err("the journal's started_from is beyond its last entry".into());
         }
+        let mut graphs = Vec::with_capacity(file.graphs.len());
+        for (index, graph) in file.graphs.into_iter().enumerate() {
+            let at = format!("the journal's graphs[{index}]");
+            graphs.push(GraphOf {
+                id: graph.id,
+                pack: graph.pack,
+                machine: Arc::new(Machine::from_value(&graph.machine, &at)?),
+            });
+        }
         Ok(Journal {
             started_from: file.started_from,
             world,
             ammo: file.ammo,
             presets: file.presets,
+            markings: file.markings,
+            graphs: Arc::new(graphs),
             entries: file.entries,
             end: file.end,
             truncated: file.truncated,
@@ -562,14 +626,22 @@ impl Journal {
     /// replay goes on after it, so the session ends where the journal ends. An error only
     /// when the simulation cannot start at all.
     ///
-    /// The bare session gets the journal's ammunition catalog and effect presets handed over
-    /// first ([`Session::set_ammo_catalog`], [`Session::set_effect_presets`]), so the shots fly
-    /// their recorded rounds and an effect names the preset it named.
+    /// The bare session gets what the journal keeps of the packs handed over first
+    /// ([`Journal::session_of`]), so the shots fly their recorded rounds, an effect and a road
+    /// name what they named, and a behaviour decides with the graph it had.
     pub fn replay(&self, to_tick: Option<u64>) -> Result<Replay, CommandError> {
-        let mut session = Session::new(self.world.clone());
+        self.replay_in(self.session_of(self.world.clone()), to_tick)
+    }
+
+    /// A new session on `world`, handed what the journal keeps of the packs: the ammunition
+    /// catalog, the effect presets, the kinds of road marking and the state machines.
+    pub(crate) fn session_of(&self, world: World) -> Session {
+        let mut session = Session::new(world);
         session.set_ammo_catalog(self.ammo.clone());
         session.set_effect_presets(self.presets.clone());
-        self.replay_in(session, to_tick)
+        session.set_marking_catalog(self.markings.clone());
+        session.set_graphs(self.graphs.to_vec());
+        session
     }
 
     /// [`Self::replay`] in `session`: a new one the host set up on the journal's world with
@@ -748,6 +820,13 @@ impl Journal {
         out.insert("started_from".into(), json!(self.started_from));
         Value::Object(out)
     }
+}
+
+/// The kinds of road marking the packs gave `world` ([`World::set_marking_catalog`]).
+pub(crate) fn pack_markings(world: &World) -> Vec<MarkingKind> {
+    let ids = world.pack_marking_ids();
+    let kinds = ids.iter().filter_map(|id| world.marking_kind(id));
+    kinds.cloned().collect()
 }
 
 /// Keeps `d` when no difference was found before.
