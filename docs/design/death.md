@@ -1,7 +1,7 @@
 # Death: a body that falls, and a ragdoll
 
-A design of 2026-12-25 for M6. **Built: the simulation of step 1** (2026-12-25; *As built*, below
-it). Its picture, its network and step 2 are not. A character whose health is used up
+A design of 2026-12-25 for M6. **Built: the simulation of step 1** (2026-12-25; its gate green
+2026-12-26; *As built*, below it). Its picture, its network and step 2 are not. A character whose health is used up
 should fall the way it was hit, stop at what is solid, and come to lie on the ground. Two steps,
 each shippable alone: **deathfall** (a fall clip and a corpse that is one rigid box) and
 **ragdoll** (the same corpse as eleven jointed parts).
@@ -249,13 +249,30 @@ snaps, as it does for any correction.
 
 ### Cost
 
-| | Per body |
-|---|---|
-| choosing | once, at most 200 box tests (8 falls, 5 headings, 5 tilts) and the slump |
-| falling | one box test a tick, for about a second |
-| settling | about 10 µs a tick *(estimate, from 6 to 8 µs for an awake box in the main world)* |
-| resting | a comparison of its supports a tick, about 200 bytes *(estimate)* |
-| drawing | as a standing character; a clip's last key |
+Measured 2026-12-26 (`gamecraft-sim`, `tests/it/collapse_cost.rs`, a release build; the scenes
+`corpse-pile` and `dead-pile` of `gamecraft-wasmcheck` under `cargo xtask wasm-hash --time`, and
+seven times over in Node's engine) on one shared build server of 32 cores that carried other work:
+medians, so a guide and not a promise.
+
+| | Per body | Measured |
+|---|---|---|
+| choosing | once, at most 200 box tests (8 falls, 5 headings, 5 tilts) and the slump | 29 µs with room at the first heading (5 box tests; 64 deaths in a tick: 320 tests, under the cap) |
+| falling | one box test a tick, for about a second | 1.1 µs a tick |
+| settling | about 10 µs a tick | 3.7 µs a tick through the simulation (31 ticks); a box alone in the physics: 10.5 µs among 64, 14.5 among 8, 31 alone |
+| resting | a comparison of its supports a tick, about 200 bytes | nothing a tick that a tick of 64 shows (56 µs against 70 for the same dead without the block, whom the step of a character still takes); a record 432 bytes |
+| drawing | as a standing character; a clip's last key | not measured: the picture is not built |
+| the pile | | 65 bodies over 15 s: 158 ms natively against 144 for the same dead without the block (0.23 µs a body a tick); in wasm 206 ms against 185 ms (0.35 µs): about one and a half times as much |
+
+What a box test costs: 2.8 µs against a box wall it meets and 0.6 µs when it misses; 25 µs against
+the ground it meets; **1,421 µs against a mesh of 65,536 triangles it meets**, 0.3 µs when it
+misses. Such a mesh is built in 172 ms, once, where a body first falls near it in a world whose
+physics holds none (a world that holds it is copied in 13.3 µs); a patch of 16 by 16 cells of
+ground is built in 661 µs.
+
+`FALL_PROBES_A_TICK` bounds the count of box tests, not their time. A death near a great mesh
+meets it at most once a heading (the first tilt that meets ends the heading), so at most 40 such
+tests: 56 ms for one death, 3.6 s if sixty-five die at once beside great meshes. Open: count a
+mesh that is met as its triangles, or ask a mesh by its bounds first.
 
 ### Changes
 
@@ -291,7 +308,8 @@ Oracles in the simulation, on a flat floor unless said:
 7. The support removed under a resting corpse: it settles again and lands.
 8. A round through the drawn body hits its zone; one where it stood upright hits nothing.
 9. The same run twice, a copy stepped beside its original, and a save resumed: equal hashes every
-   tick. A `gamecraft-wasmcheck` scene `corpse-falls` (ledge, slope, door) natively and in wasm.
+   tick. A `gamecraft-wasmcheck` scene `corpse-falls` (ledge, slope, door) natively and in wasm,
+   with `corpse-pile` and `dead-pile` beside it (test 11).
 10. Every pinned hash of a world without the block stays.
 11. Sixty-five deaths in one tick: the counts stay within the caps, and nothing panics.
 12. **Down from the first tick:** a squad that shoots a man picks its next target, and fires at it,
@@ -341,18 +359,20 @@ Proven and repaired, 2026-12-26 (the gate below it):
 
 ### Size and risks
 
-About 30 files, 6 of them new *(estimate)*: `collapse.rs` and `fall_world.rs` in
-`gamecraft-sim`; `gamecraft-world` (the character, its limits, `ModelClip`); the clip facts in
-`gamecraft-project` (`skin.rs`, the retargeting recipes); `gamecraft-engine` (one command module
-and the readings); `gamecraft-render` (`collapse_pose.rs`, the renderer, the rig);
-`gamecraft-net` (the replica and its flag); both hosts; tests and documents. It divides into the
-simulation (first), the picture, and the network.
+The simulation took 57 files, 9 of them new: `collapse.rs` and `fall_world.rs` in
+`gamecraft-sim`; `gamecraft-world` (the character, its limits, `ModelClip`, the measured file of
+format 2); the clip facts in `gamecraft-project` (`clip_falls.rs`, `skin.rs`, the retargeting
+recipes); `gamecraft-engine` (`collapse_cmds.rs`, the readings, the catalogue); two scenes of
+`gamecraft-wasmcheck`; tests and documents. The picture (`collapse_pose.rs`, the renderer, the
+rig) and the network (the replica and its flag) are not begun. It divides into the simulation
+(first), the picture, and the network.
 
 - **A rigid box on stairs or a kerb looks like a plank.** Accepted here; it is what the ragdoll is
   for.
 - During the swing an arm may enter a wall the box does not reach. Only the rest pose is promised.
 - A clip whose feet travel gets a large box. `model.check` says so; packs should author in place.
-- Mesh walls near many deaths: the shared shapes must be measured with a large mesh.
+- Mesh walls near many deaths: measured (*Cost*): 1.4 ms a box test that meets 65,536 triangles,
+  and 172 ms to build the shape once. Rare, and open.
 - The engine ships no captured fall. The default character uses the engine's own until a licensed
   capture is found (open in `decisions.md`).
 
