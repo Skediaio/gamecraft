@@ -8,6 +8,35 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-26: Keys, the pointer and the pads are nobody's behind any screen that hides a world not yet seen
+
+- **One question for a start and for an opening** (`Game::behind_the_screen`,
+  `apps/gamecraft/src/game/starting.rs`): the start's commands, the start's scene while the ticks
+  wait, and what the view says of its screen over a world the player has not seen yet
+  (`GameView::loading_unseen`: an opening, a join, a start; not a rebuild of a world that is shown
+  already, whose old picture stays).
+- **A click behind the screen is not kept.** It is nobody's at once, not a press that waits for
+  the menu.
+- **Closing the window, control lines and Back on a failed loading stay the window's and the
+  host's.** They never came through the game's input.
+- **What is held is let go when the screen comes, once** (`Game::hold_input`), as when the
+  window loses the keyboard. A release behind the screen is nobody's, so a button or a key held
+  then would stay down until it was pressed again. A key still held after that does not come back
+  by itself: the platform's repeat of it is not a press.
+- **Escape is Back on a join's screen** (`GameView::loading_back`, `loading_has_back`), as on a
+  loading that failed. There is no time limit that would end a join whose other side says
+  nothing: `gamecraft-net`'s socket reader sets no read timeout once the handshake is done
+  (`crates/gamecraft-net/src/socket.rs`, `read_connection`), and nothing clocks the hello or the
+  server's first state (`apps/gamecraft/src/game/net.rs`, `Net::joining`). With every key nobody's
+  behind the screen, the window could never leave such a session. An opening and a start keep no
+  Back.
+
+Why: the repair above that held the keys behind a start's screen covered a start only. A game that
+opened, a world a menu's row loaded behind the same screen, let a click through to the menu under
+it: Quit asked its question there and one more click closed the window. P brought a first game up
+paused before its start menu was seen. The view already knows when its screen hides a world nobody
+saw; the game only had to be told, once a frame, as it is told to hold the ticks.
+
 ### 2026-12-26: A part the simulation moves is written only where its place changed
 
 Point (5) of the entry below. The parts a frame poses from what the simulation says of a

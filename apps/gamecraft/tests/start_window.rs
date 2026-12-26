@@ -20,9 +20,12 @@
 mod start_field;
 
 use gamecraft::game::{Game, Start};
+use gamecraft::input::Key;
 use gamecraft::loading::LoadStep;
+use gamecraft::pad::PadState;
 use gamecraft::view::GameView;
 use gamecraft_engine::controls::Input;
+use gamecraft_project::loading::Stage;
 use gamecraft_project::menu::MenuOp;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
 use gamecraft_world::world_copies;
@@ -85,6 +88,7 @@ fn frame(game: &mut Game, view: &mut GameView) -> Frame {
     let load_ms = ms(clock);
     let clock = Instant::now();
     game.hold_ticks(view.starting());
+    game.hold_input(view.loading_unseen());
     if step != LoadStep::Screen {
         for problem in view.advance(game).unwrap() {
             println!("problem: {problem}");
@@ -235,14 +239,22 @@ fn state(game: &Game) -> (String, u64, String) {
 }
 
 /// Frames of a start until the scene is built, from a first one that must show the screen: the
-/// loading's fraction only goes forward, and no tick runs before the player sees the world. In
-/// a world that is built the bar is the start's own and says what its count says.
+/// cause is the start, the loading's fraction only goes forward and its stages never come back
+/// to an earlier one, and no tick runs before the player sees the world. In a world that is
+/// built the bar is the start's own and says what its count says.
+///
+/// Whatever the machine's speed. The frame that begins a start says `start` because nothing of
+/// it ran yet; the frame after may be past the start's commands altogether, and its stages are
+/// then the build's. What holds is the order: `start` before the files, the plan, the plants,
+/// the scene and the pipelines.
 fn watch(game: &mut Game, view: &mut GameView) -> u64 {
     let built = view.rebuild_count() > 0;
     let (mut last, mut screens) = (0.0, 0);
+    let mut stage = Stage::Start;
     loop {
         let f = frame(game, view);
         if f.step == LoadStep::Idle {
+            assert!(screens > 0, "the start's first frame shows no screen");
             break;
         }
         assert_eq!(f.step, LoadStep::Screen);
@@ -251,10 +263,10 @@ fn watch(game: &mut Game, view: &mut GameView) -> u64 {
         let fraction = said["fraction"].as_f64().unwrap();
         assert!(fraction >= last, "{fraction} after {last}: {said}");
         last = fraction;
-        if screens == 0 {
-            assert_eq!(said["stage"], "start", "{said}");
-        }
-        if built && said["stage"] == "start" && said["total"] != 0 {
+        let now = stage_of(&said);
+        assert!(now >= stage, "{} after {}: {said}", now.id(), stage.id());
+        stage = now;
+        if built && now == Stage::Start && said["total"] != 0 {
             let share = said["done"].as_f64().unwrap() / said["total"].as_f64().unwrap();
             assert!((fraction - share).abs() < 1e-9, "{said}");
         }
@@ -279,6 +291,14 @@ fn watch(game: &mut Game, view: &mut GameView) -> u64 {
         assert!(screens < 10_000, "the start does not end");
     }
     screens
+}
+
+/// The stage `view.loading` names.
+fn stage_of(said: &serde_json::Value) -> Stage {
+    said["stage"]
+        .as_str()
+        .and_then(Stage::parse)
+        .unwrap_or_else(|| panic!("no stage in {said}"))
 }
 
 #[test]
@@ -386,6 +406,63 @@ fn a_key_behind_the_loading_screen_of_a_start_does_nothing() {
     game.hold_ticks(false);
     escape(&mut game);
     assert!(game.menu_open(), "Escape opens no menu in play");
+}
+
+/// Whatever the machine's speed: a game that opens is behind its loading screen from its
+/// first frame, and until the player sees the start menu a key and the pad change nothing of
+/// it. Seen in a window: P pressed during the screen brought the game up paused, and so did
+/// the pad's Start. A control line is answered meanwhile, as during a start. Once the menu is
+/// seen the same key is the game's.
+#[test]
+fn a_key_behind_the_loading_screen_of_an_open_does_nothing() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let folder = project("open-key", SMALL);
+    let mut game = Game::from_project(&folder.dir(), &sliced(true)).unwrap();
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Low,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let pause = |game: &mut Game| {
+        let _ = game.key(Key::Pause, true);
+        let _ = game.key(Key::Pause, false);
+    };
+    let start = PadState {
+        start: true,
+        ..PadState::default()
+    };
+    let mut screens = 0;
+    loop {
+        let step = frame(&mut game, &mut view).step;
+        if step == LoadStep::Idle {
+            break;
+        }
+        assert_eq!(step, LoadStep::Screen);
+        assert_eq!(view.loading_state(&game)["cause"], "open");
+        pause(&mut game);
+        assert!(!game.is_paused(), "P paused the game behind the screen");
+        game.pad(&start, FRAME_S);
+        game.pad(&PadState::default(), FRAME_S);
+        assert!(
+            !game.is_paused(),
+            "the pad's Start paused the game behind the screen"
+        );
+        // The automation is not the player's: its lines are answered behind the screen.
+        let answer = game
+            .control(r#"{"id": 1, "method": "engine.execute", "params": {"command": "ui.state", "params": {}}}"#)
+            .unwrap();
+        assert!(answer.contains("\"menu\":\"start\""), "{answer}");
+        screens += 1;
+        assert!(screens < 10_000, "the open does not end");
+    }
+    assert!(screens > 0 && game.at_start_menu());
+    // The player sees the menu: the same key is the game's.
+    pause(&mut game);
+    assert!(game.is_paused(), "P pauses nothing once the menu is seen");
 }
 
 #[test]

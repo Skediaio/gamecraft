@@ -99,7 +99,7 @@ impl Game {
 
     /// Nothing of the mode's: the map screen has the cursor while it is open.
     pub fn cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
-        if self.behind_the_start() {
+        if self.behind_the_screen() {
             return;
         }
         self.inventory_cursor(x, y, width, height);
@@ -110,7 +110,7 @@ impl Game {
     /// Nothing of the mode's: a marker's text typed on the map is the map's, and a text
     /// field of the menu's the menu's.
     pub fn text(&mut self, text: &str) {
-        if self.behind_the_start() {
+        if self.behind_the_screen() {
             return;
         }
         if !self.menu_text(text) {

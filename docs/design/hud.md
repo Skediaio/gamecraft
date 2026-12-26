@@ -320,10 +320,42 @@ press shows the screen with the stage `start`, which counts those commands. What
 `sim.start` makes in one go, to the bit, and any command that comes in between finishes the start
 first. Then the scene is prepared as at an opening, and no tick runs before the player sees the
 world. A restart that takes less than 80 ms shows no screen. Keys, the pointer and the pads do
-nothing until the screen is gone (`Game::behind_the_start`), so none opens a menu behind it; a
-start has no Back, as an opening has none. The window that hosts or joins a session starts in one
-go. The screen's own picture and the pack's fonts are read ahead of every other file, so its first
-frame has them.
+nothing until the screen is gone (`Game::behind_the_screen`, below), so none opens a menu behind
+it; a start has no Back, as an opening has none. The window that hosts or joins a session starts in
+one go. The screen's own picture and the pack's fonts are read ahead of every other file, so its
+first frame has them.
+
+**Whose the keys are** (2026-12-26; `apps/gamecraft/src/game/starting.rs`, `Game::behind_the_screen`).
+While the screen is over a world the player has not seen yet, keys, the pointer and the pads are
+nobody's: one that opens, a session that is joined, a game that starts, from the first frame of the
+screen to the one that shows the menu or the world. Before, only a start's commands and its scene
+were. A click behind an opening's screen reached the menu under it: a row of the pause menu had
+opened another world, Quit asked its question behind the screen, and one more click closed the
+window. P or the pad's Start during a first game's screen brought it up paused, before its start
+menu was seen. One question answers for a start and for an opening now: what the view says of its
+screen (`GameView::loading_unseen`, said once a frame with `Game::hold_input`) and the start's own.
+A click that comes meanwhile is nobody's: it is not kept for when the screen is gone. Closing the
+window is the window's own, a control line is the host's and Back on a failed loading is the
+window's and the view's; none of them comes through the game's input, and all work as before. A
+whole rebuild of a world that is shown already is not one of these: its old picture stays and the
+player goes on under it.
+
+**Held when the screen comes** (2026-12-26). A release that arrives behind the screen is nobody's
+with the press, so what was held when the screen came would stay down: the left button went down
+on a row that opened another world, came up behind the screen, and the game still held it (a
+weapon fired at once); a movement key held while the world opened stayed down the same way. So
+when the screen comes all that is held is let go, once, as when the window loses the keyboard
+(`Game::hold_input`, `Game::release_keys`, `Game::release_mouse`): the keys, the buttons, the
+menu's pressed row and dragged slider, the map's drag and the inventory's press. A key still held
+then does not come back by itself: the platform's repeat of it is not a press.
+
+**A join's way out** (2026-12-26). A server can take a connection and its handshake and then say
+nothing: the link's reader waits for ever (the socket sets no read timeout once the handshake is
+done) and nothing clocks the hello or the first state, so the join's screen would stand for ever,
+with every key nobody's behind it. Escape is Back on a join's screen, through the way a failed
+loading already uses (`GameView::loading_back`): the window leaves the session and the screen
+goes. Enter is Back only on a loading that failed, whose button it presses. An opening and a
+start have no Back.
 
 **The pipelines** (2026-12-25; `apps/gamecraft/src/pipelines.rs`). A graphics driver that has not
 seen the scene's shaders compiles them, a minute of one core on a small machine at the first start

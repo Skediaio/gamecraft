@@ -520,6 +520,14 @@ impl Game {
         Some(pressed)
     }
 
+    /// No row is pressed and no slider is dragged: the button that held them is let go, as it
+    /// is when the window loses the keyboard or the pointer ([`Game::release_keys`],
+    /// [`Game::release_mouse`]), so none is drawn pressed for a button that is up.
+    pub(super) fn menu_release(&mut self) {
+        self.menu.dragging = None;
+        self.menu.pressed = None;
+    }
+
     /// A mouse button while a menu is open: whether the menu took it (a click of the left
     /// button on a row is the row's operation).
     pub(super) fn menu_button(&mut self, input: Input, pressed: bool) -> bool {
@@ -530,9 +538,7 @@ impl Game {
             return true;
         }
         if !pressed {
-            // The slider is let go of, and the row held down.
-            self.menu.dragging = None;
-            self.menu.pressed = None;
+            self.menu_release();
             return true;
         }
         if let Some(at) = self.menu_cursor_px() {
