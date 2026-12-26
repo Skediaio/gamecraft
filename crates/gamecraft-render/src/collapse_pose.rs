@@ -84,6 +84,11 @@ pub struct Fall {
     pub lies: LiesOn,
     /// It lies still ([`FallStage::Resting`]): nothing of the fall moves any more.
     pub resting: bool,
+    /// The body already lay prone when it went down ([`gamecraft_sim::collapse::Fallen::began_prone`]).
+    pub began_prone: bool,
+    /// The box the body began its fall in, across, sole to crown, back to chest, metres
+    /// ([`gamecraft_sim::collapse::Fallen::began_in`]).
+    pub began_in: [f64; 3],
     /// The middle of its box, world metres.
     pub centre: Vec3,
     /// How the box is turned: its +Y from sole to crown, its -Z out of the chest, its +X
@@ -112,6 +117,8 @@ impl Fall {
             },
             lies: fallen.lies,
             resting: fallen.stage == FallStage::Resting,
+            began_prone: fallen.began_prone(),
+            began_in: fallen.began_in(),
             centre: Vec3::from_array(fallen.pose.position.map(|v| v as f32)),
             turn: Quat::from_xyzw(x, y, z, w),
             size: Vec3::from_array(fallen.size.map(|v| v as f32)),
@@ -153,6 +160,13 @@ impl Fall {
             },
             turn,
             size: Vec3::new(side(self.size.x), side(self.size.y), side(self.size.z)),
+            began_in: self.began_in.map(|v| {
+                if v.is_finite() {
+                    v.clamp(FALL_BOX_MIN_M, FALL_BOX_MAX_M)
+                } else {
+                    FALL_BOX_MIN_M
+                }
+            }),
             ..self
         }
     }
@@ -265,6 +279,8 @@ impl Fall {
 pub struct Start {
     /// How tall its collider stood, metres: the upright share of its height.
     pub height_m: f32,
+    /// How thick the box it began in is, metres.
+    pub thick_m: f32,
     /// The radius of its capsule, metres.
     pub radius_m: f32,
     /// It already lay prone.
@@ -272,12 +288,33 @@ pub struct Start {
 }
 
 impl Start {
+    /// From the record of the fall itself: the box the simulation swung the body from, and
+    /// whether it lay prone already. What a host hands over of a body that is down is the
+    /// posture of one that lies, so this, and not the motion, says how the body stood.
+    pub fn of(fall: &Fall) -> Start {
+        let [across, length, thick] = fall.began_in.map(|v| v as f32);
+        let least = FALL_BOX_MIN_M as f32;
+        Start {
+            height_m: length.max(least),
+            radius_m: (0.5 * across).max(0.5 * least),
+            prone: fall.began_prone,
+            thick_m: thick.max(least),
+        }
+    }
+
     /// From the motion the host hands over and the character's radius.
     pub fn new(motion: &crate::pose::Motion, radius_m: f32) -> Start {
         let m = motion.sane();
         let prone =
             crate::locomotion::Band::of_upright(m.upright) == crate::locomotion::Band::Prone;
         Start {
+            thick_m: (CORPSE_THICKNESS_M as f32)
+                .min(if prone {
+                    m.height_m
+                } else {
+                    m.upright * m.height_m
+                })
+                .max(FALL_BOX_MIN_M as f32),
             // A body that lay prone begins in a box as long as it is tall: it lies already.
             height_m: (if prone {
                 m.height_m
@@ -302,7 +339,7 @@ impl Start {
         [
             (2.0 * self.radius_m).max(least),
             self.height_m.max(least),
-            (CORPSE_THICKNESS_M as f32).min(self.height_m).max(least),
+            self.thick_m.max(least),
         ]
     }
 }
@@ -1512,6 +1549,8 @@ mod tests {
 
     fn fall(head_deg: f32, lies: LiesOn) -> Fall {
         Fall {
+            began_prone: false,
+            began_in: [0.6, 1.8, gamecraft_sim::collapse::CORPSE_THICKNESS_M],
             clip: None,
             since_tick: 10,
             down_s: 0.9,
@@ -1526,12 +1565,9 @@ mod tests {
         }
     }
 
+    /// The start of the tests' `fall()`: a body 1.8 m tall that stood, from its own record.
     fn standing() -> Start {
-        Start {
-            height_m: 1.8,
-            radius_m: 0.3,
-            prone: false,
-        }
+        Start::of(&fall(180.0, LiesOn::Supine))
     }
 
     /// Where the canonical joints are for the engine's own fall at `share`, and how far the
@@ -1707,6 +1743,8 @@ mod tests {
     #[test]
     fn a_hostile_record_is_made_safe_and_finite() {
         let bad = Fall {
+            began_prone: false,
+            began_in: [0.6, 1.8, gamecraft_sim::collapse::CORPSE_THICKNESS_M],
             clip: None,
             since_tick: 3,
             down_s: f32::NAN,
@@ -1809,6 +1847,69 @@ mod tests {
                 ),
             );
         }
+    }
+
+    /// How the body stood is the record's to say. A host hands over the posture of a body that
+    /// lies (`upright` 0): taken from that, every fall would begin as one of a body that lay
+    /// prone, and a body that fell on its back would end with a leg a metre from its box.
+    #[test]
+    fn the_stance_a_fall_begins_in_is_the_record_s_and_not_the_posture_of_a_body_that_lies() {
+        let skeleton = mannequin();
+        let stance = stance_of(&skeleton, &skeleton.rig.rest);
+        let lying = crate::pose::Motion {
+            upright: 0.0,
+            ..crate::pose::Motion::default()
+        };
+        let from_standing = skeleton.stance(&stance, &crate::pose::Motion::default());
+        let from_lying = skeleton.stance(&stance, &lying);
+        // What comes of the posture the host has now.
+        let wrong = Start::new(&lying, 0.3);
+        assert!(wrong.prone, "a body that lies reads as one that lay prone");
+        // The record: a body that stood, 1.8 m tall in a box 0.25 m thick.
+        let mut f = fall(180.0, LiesOn::Supine);
+        f.centre = f.swing(0.0, &standing()).frame.transform_point3(Vec3::ZERO);
+        let start = Start::of(&f);
+        assert!(!start.prone, "it stood");
+        near(start.box_()[1], 1.8, "its begin box is as tall as it stood");
+        near(start.box_()[2], 0.25, "and a corpse's thickness");
+        let time = f.since_s();
+        let stood = crate::pose::Motion {
+            upright: if start.prone { 0.2 } else { 1.0 },
+            ..lying
+        };
+        let from = skeleton.stance(&stance, &stood.sane());
+        let placed = of_own(&skeleton, &f, &from, &start, EntityId(9), time).expect("posed");
+        let world = f.instance() * placed.fit;
+        for name in ["head", "hand_l", "foot_r", "pelvis"] {
+            let node = skeleton.node(skeleton.joint(name)).unwrap();
+            let a = world.transform_point3(origin(&skeleton.rig.space(&placed.pose.locals), node));
+            let b = from_standing.fit.transform_point3(origin(
+                &skeleton.rig.space(&from_standing.pose.locals),
+                node,
+            ));
+            near(
+                (a - b).length(),
+                0.0,
+                &format!("the first frame is the standing stance: {name}"),
+            );
+        }
+        // What comes of the posture the host has now: a fall that begins as one of a body that
+        // lay prone, and so is not the picture of the body that stood.
+        let node = skeleton.node(skeleton.joint("foot_r")).unwrap();
+        let foot = world.transform_point3(origin(&skeleton.rig.space(&placed.pose.locals), node));
+        let foot_wrong = f.instance()
+            * (of_own(&skeleton, &f, &from_lying, &wrong, EntityId(9), time)
+                .expect("posed")
+                .fit
+                * origin(&skeleton.rig.space(&from_lying.pose.locals), node).extend(1.0));
+        let foot_wrong = foot_wrong.truncate();
+        assert!(
+            (foot_wrong - foot).length() > 0.3,
+            "from the lying posture the foot would be elsewhere: {} against {foot}",
+            foot_wrong
+        );
+        // At rest, every limb inside the box.
+        inside(&skeleton, &f, &start, EntityId(9), 1.0);
     }
 
     /// A crouched body falls from its crouch, and one that lay prone ends flat inside its box.

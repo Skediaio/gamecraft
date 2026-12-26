@@ -16,7 +16,8 @@ use crate::common;
 use common::{add_shape, flat_world, noise_world, pos, walk};
 use gamecraft_math::{DQuat, DVec3, Rng, yaw_forward};
 use gamecraft_sim::collapse::{FALL_PROBES_A_TICK, FallStage, Fallen, SETTLING_MAX};
-use gamecraft_sim::{BrainState, DT, EventKind, Sim};
+use gamecraft_sim::stance::Stance;
+use gamecraft_sim::{BrainState, DT, EventKind, Input, Sim};
 use gamecraft_world::limits::{COLLAPSE_MASS_MAX_KG, COLLAPSE_MASS_MIN_KG, COLLAPSE_PUSH_MAX};
 use gamecraft_world::{
     Behaviour, BehaviourMode, BodySide, Character, ClipFall, Collapse, Component, Door, DoorWant,
@@ -24,6 +25,99 @@ use gamecraft_world::{
     ModelBounds, ModelClip, ModelCollider, ModelMesh, ModelMeshes, Shape, ShapeKind, Tags, Terrain,
     TerrainSource, TriMesh, World,
 };
+
+/// The record says how the body stood when it went down (`Fallen::began_prone`,
+/// `Fallen::began_in`), for the picture: a host hands over the posture of a body that lies, so
+/// the stance it fell from is the simulation's to say. Read-only: no hash changes.
+#[test]
+fn a_fall_s_record_says_whether_the_body_already_lay_prone_and_the_box_it_began_in() {
+    let mut world = flat_world(0.0);
+    let stood = man(&mut world, [0.0, 0.0, 0.0], 0.0);
+    let lay = man(&mut world, [4.0, 0.0, 0.0], 0.0);
+    // A gun at the height of a body that lies: over it otherwise.
+    let low_gun = EntityDraft {
+        name: "gun".into(),
+        position: [4.0, 0.0, -0.36],
+        components: vec![Component::Launcher(Launcher {
+            muzzle_velocity_mps: 922.0,
+            mass_kg: 0.00402,
+            dispersion_mrad: 0.0,
+            damage_per_joule: 1.0,
+            muzzle_height_m: 0.2,
+            sound_range_m: 0.0,
+            ..Launcher::default()
+        })],
+        ..EntityDraft::default()
+    };
+    let gun_lay = world.add_entity(low_gun).unwrap();
+    let gun_stood = gun(&mut world, [0.0, 0.0, 0.0], 0.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_input(
+        lay,
+        Input {
+            stance: Stance::Prone,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    // Until it lies: its box is no taller than a body that lies.
+    for _ in 0..600 {
+        sim.step(1);
+        if sim.posture(lay).is_some_and(|p| p.upright < 0.25) {
+            break;
+        }
+    }
+    let upright = sim.posture(lay).map_or(1.0, |p| p.upright);
+    assert!(upright < 0.25, "it lies: {upright}");
+    // Both downed from ahead, in one tick.
+    sim.step(1);
+    sim.fire(gun_lay, Some(180.0), Some(0.0)).unwrap();
+    sim.fire(gun_stood, Some(180.0), Some(0.0)).unwrap();
+    sim.step(1);
+    assert!(
+        sim.world().entity(lay).is_some_and(|e| e.is_down()),
+        "the prone body went down"
+    );
+    let lay_record = sim.fallen(lay).expect("it fell");
+    assert!(lay_record.began_prone(), "it lay prone when it went down");
+    near_box(
+        lay_record.began_in(),
+        [0.6, 1.8, 0.25],
+        "a box as long as it is tall",
+    );
+
+    // The one that stood, downed in the same tick.
+    assert!(
+        sim.world().entity(stood).is_some_and(|e| e.is_down()),
+        "the standing body went down"
+    );
+    let stood_record = sim.fallen(stood).expect("it fell");
+    assert!(!stood_record.began_prone(), "it stood when it went down");
+    near_box(
+        stood_record.began_in(),
+        [0.6, 1.8, 0.25],
+        "its collider's height long",
+    );
+    let hash = sim.state_hash();
+    // Reading changes nothing.
+    let _ = (
+        stood_record.began_prone(),
+        stood_record.began_in(),
+        stood_record.down_s(),
+    );
+    sim.step(1);
+    assert_ne!(
+        sim.state_hash(),
+        hash,
+        "the world goes on (the reads did not freeze it)"
+    );
+}
+
+fn near_box(got: [f64; 3], want: [f64; 3], what: &str) {
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() < 1.0e-6, "{what}: {got:?} against {want:?}");
+    }
+}
 
 /// How far a corner may be in what is solid, metres.
 const IN_M: f64 = 0.05;

@@ -8667,11 +8667,15 @@ impl WorldRenderer {
                 // breathes over the last key towards the sky where it lies; dead, it lies
                 // still. The pose is kept as the one it lies in, to get up from.
                 if let Some(fall) = fall {
-                    let radius_m = entity
-                        .and_then(Entity::character)
-                        .map_or(0.0, |c| c.radius_m);
-                    let start = collapse_pose::Start::new(&motion, radius_m as f32);
-                    let stance = rig.skeleton.stance(&rig.stance, &motion);
+                    // How the body stood when it went down is the record's to say: what the
+                    // host hands over now is the posture of a body that lies. The fall begins
+                    // in the stance the simulation swung it from, at the character's height.
+                    let start = collapse_pose::Start::of(&fall);
+                    let stood = crate::pose::Motion {
+                        upright: if start.prone { 0.2 } else { 1.0 },
+                        ..motion
+                    };
+                    let stance = rig.skeleton.stance(&rig.stance, &stood.sane());
                     let scale = stance.fit.transform_vector3(Vec3::X).length();
                     let clip = fall.clip.as_ref().and_then(|name| {
                         m.animation

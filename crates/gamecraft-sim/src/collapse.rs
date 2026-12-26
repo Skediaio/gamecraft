@@ -190,6 +190,25 @@ impl Fallen {
         self.swing.down_s
     }
 
+    /// Whether the body already lay prone when it went down: the simulation's own word for it
+    /// (the first tilt of its swing is the one of a body that lies already). The picture
+    /// begins a fall from the stance the body was in (`gamecraft-render`, `collapse_pose`),
+    /// and a body that is down has the posture of one that lies: this says which it was.
+    /// Nothing in the simulation reads it back.
+    pub fn began_prone(&self) -> bool {
+        self.swing.tilt_deg.first().is_some_and(|&tilt| tilt > 0.0)
+    }
+
+    /// The box the body began its fall in, from its feet to its crown: across, sole to
+    /// crown, back to chest, metres, as the simulation swung it from ([`Swing::size`]). The
+    /// picture swings a fall's clip from the same box (`gamecraft-render`,
+    /// `collapse_pose`); a host that hands a body's fall over has only the posture of one
+    /// that lies, so it cannot say how tall the body stood. Nothing in the simulation reads
+    /// it back.
+    pub fn began_in(&self) -> [f64; 3] {
+        self.swing.size.first().copied().unwrap_or(self.size)
+    }
+
     /// Whether the ordinary step of a character still moves it.
     fn walks(&self) -> bool {
         self.stage == FallStage::Floating
