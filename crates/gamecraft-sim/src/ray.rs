@@ -1572,13 +1572,14 @@ pub(crate) fn is_blocked(
     if walked.is_none() && by.is_none() {
         return whole_question();
     }
+    let asked = crate::index::Line::new(from, dir, reach);
     let by = by.or_else(|| {
         between
             .everywhere
             .iter()
             .filter(|(_, reach_of)| {
                 boxed += 1;
-                reach_of.met_by(from, dir, reach)
+                reach_of.met_along(&asked)
             })
             .map(|(id, _)| *id)
             .find(|id| stops(*id))
