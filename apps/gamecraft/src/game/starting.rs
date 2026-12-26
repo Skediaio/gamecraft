@@ -8,6 +8,10 @@
 //! ([`Game::hold_ticks`]). What starts is what starts in one go
 //! (`gamecraft_engine::Session::start_some`). A game that is not a window starts in one go, and
 //! so does one that starts for a session of peers, whose command follows at once.
+//!
+//! While the screen is over a world the player has not seen yet, keys, the pointer and the pads
+//! are nobody's, for a world that opens and a session that is joined as for a start
+//! ([`Game::behind_the_screen`]).
 
 use super::Game;
 use crate::loading::SLICE_MS;
@@ -105,10 +109,19 @@ impl Game {
         self.beginning.is_some()
     }
 
-    /// Whether the loading screen is over a game that starts, from the first of its commands to
-    /// the last of its scene: keys, the pointer and the pads are nobody's meanwhile.
-    pub(super) fn behind_the_start(&self) -> bool {
-        self.beginning() || self.held
+    /// Whether the loading screen is over a game the player has not seen yet: a start, from
+    /// the first of its commands to the last of its scene, and a world that opens or a session
+    /// that is joined, until its menu is seen. Keys, the pointer and the pads are nobody's
+    /// meanwhile ([`Game::input`], [`Game::wheel`], [`Game::pad`], [`Game::look`],
+    /// [`Game::cursor`], [`Game::text`]); what must work behind the screen does not come
+    /// through them: closing the window is the window's own, a control line is the host's
+    /// ([`Game::control`]), and Back on a failed loading is the window's and the view's.
+    ///
+    /// A start's commands are the game's own knowledge ([`Game::beginning`]); its scene is the
+    /// view's, said with the ticks that wait ([`Game::hold_ticks`]); and what the view says of
+    /// its screen stands for a start as for an opening ([`Game::hold_input`]).
+    pub(super) fn behind_the_screen(&self) -> bool {
+        self.beginning() || self.held || self.input_held
     }
 
     /// How many of the commands that wait for the start are over, of how many; `None` while no
@@ -122,6 +135,14 @@ impl Game {
     /// before the player sees it.
     pub fn hold_ticks(&mut self, on: bool) {
         self.held = on;
+    }
+
+    /// The view's loading screen is over a world the player has not seen yet
+    /// ([`crate::view::GameView::loading_unseen`]): keys, the pointer and the pads are nobody's
+    /// until it is gone ([`Game::behind_the_screen`]). Said by the view once a frame. A click
+    /// that comes meanwhile is nobody's: it is not kept for when the screen is gone.
+    pub fn hold_input(&mut self, on: bool) {
+        self.input_held = on;
     }
 
     /// One frame of a start under way: [`SLICE_MS`] of it.

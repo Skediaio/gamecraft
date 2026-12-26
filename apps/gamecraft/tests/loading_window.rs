@@ -18,6 +18,7 @@ use gamecraft::game::{Game, Start};
 use gamecraft::input::Key;
 use gamecraft::loading::{Joining, LoadStep, SLICE_MS, START_NEAR_M};
 use gamecraft::view::GameView;
+use gamecraft_engine::controls::Input;
 use gamecraft_project::menu::Target;
 use gamecraft_render::{Quality, headless_gpu};
 use gamecraft_world::{Component, EntityDraft, Plant, Terrain, TerrainLayer, TerrainSource, World};
@@ -270,6 +271,108 @@ fn open_by_a_row(game: &mut Game, path: &str) -> serde_json::Value {
     game.session_mut().menu_set_busy(Some((row, act)));
     let _ = game.menu_settle().unwrap();
     game.menu_state()["result"].clone()
+}
+
+/// One frame of the window while it loads, as `App::frame` and `Gpu::draw` do it without the
+/// drawing: the game's frame, a slice of the loading, what the view then tells the game of
+/// it, and the scene brought level with the world when the frame is not the screen. Says what
+/// the frame drew.
+fn frame(game: &mut Game, view: &mut GameView) -> LoadStep {
+    game.frame(1.0 / 60.0);
+    view.provide_assets(game.poll_assets());
+    view.provide_models_ahead(game.take_models_ahead());
+    let step = view.load_step(game, None, game.assets_progress());
+    game.hold_ticks(view.starting());
+    game.hold_input(view.loading_unseen());
+    if step != LoadStep::Screen {
+        view.advance(game).unwrap();
+    }
+    step
+}
+
+/// A click of the left button at `at`, pixels of the picture, as the window's pointer makes
+/// it: the cursor moves there, the button goes down and up.
+fn click(game: &mut Game, at: [f64; 2]) {
+    game.cursor(at[0], at[1], 320.0, 180.0);
+    let _ = game.input(Input::MouseLeft, true);
+    let _ = game.input(Input::MouseLeft, false);
+}
+
+/// Where the row `id` of the open menu is, in pixels of the picture.
+fn where_the_row_is(game: &Game, id: &str) -> [f64; 2] {
+    let placed = game.menu_placed().unwrap();
+    let row = placed
+        .row(id)
+        .unwrap_or_else(|| panic!("the menu draws no row `{id}`"));
+    let [x, y] = row.area.centre();
+    [f64::from(x), f64::from(y)]
+}
+
+/// Seen in a window: a row of the pause menu opened another world, and while the loading
+/// screen stood over the menu a click reached the row under the pointer: Quit asked its
+/// question behind the screen, and one more click closed the window. Keys, the pointer and
+/// the pads are nobody's until the player sees the menu (`Game::behind_the_screen`), and the
+/// click is not kept for when the screen is gone. Once the menu is seen, the same clicks are
+/// the menu's.
+#[test]
+fn a_click_behind_the_loading_screen_of_an_open_reaches_no_menu_row() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut game = Game::new(World::new("Empty", 1));
+    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
+    assert_eq!(frame(&mut game, &mut view), LoadStep::Idle);
+    // The pause menu, and its row that opens a world file.
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(game.menu_open());
+    let dir = std::env::temp_dir().join(format!("gamecraft-open-click-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    game.host_mut().set_access(gamecraft_automation::Access {
+        read_root: Some(dir.clone()),
+        ..Default::default()
+    });
+    std::fs::write(dir.join("forest.gamecraft"), forest().to_json().unwrap()).unwrap();
+    let loaded = open_by_a_row(&mut game, "forest.gamecraft");
+    assert_ne!(loaded["ok"], false, "{loaded}");
+    // The frame after the press shows the screen, and the menu stays open under it.
+    assert_eq!(frame(&mut game, &mut view), LoadStep::Screen);
+    let state = view.loading_state(&game);
+    assert_eq!(state["cause"], "open", "{state}");
+    assert!(game.menu_open(), "the menu is under the screen");
+    let quit = where_the_row_is(&game, "quit");
+    // The player clicks where Quit is, behind the screen.
+    click(&mut game, quit);
+    let mut screens = 1;
+    while frame(&mut game, &mut view) == LoadStep::Screen {
+        screens += 1;
+        assert!(screens < 100_000, "loading does not end");
+    }
+    assert!(
+        screens > 1,
+        "the screen stood over the menu while it was clicked"
+    );
+    // The menu is drawn now, and the frame after it runs a row that waits.
+    frame(&mut game, &mut view);
+    frame(&mut game, &mut view);
+    assert!(
+        !game.take_quit(),
+        "a click behind the screen asked the window to close"
+    );
+    assert!(game.menu_open(), "the menu is where it was");
+    assert!(
+        game.menu_state()["confirm"].is_null(),
+        "Quit's question came up behind the screen"
+    );
+    assert_eq!(game.display_world().name, "Forest");
+    // The player sees the menu: Quit asks its question, and yes closes the window.
+    click(&mut game, quit);
+    let yes = where_the_row_is(&game, "confirm_yes");
+    click(&mut game, yes);
+    frame(&mut game, &mut view);
+    frame(&mut game, &mut view);
+    assert!(game.take_quit(), "Quit does nothing once the menu is seen");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

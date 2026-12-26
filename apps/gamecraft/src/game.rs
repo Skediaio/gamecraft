@@ -642,10 +642,12 @@ pub struct Game {
     /// of work, zero while the reader's threads do the reading.
     frames_reading: u64,
     /// Whether the simulation starts in slices ([`Start::slices`]), the start under way, and
-    /// whether the ticks wait for the scene ([`Game::hold_ticks`]).
+    /// whether the ticks wait for the scene ([`Game::hold_ticks`]), and whether the view's
+    /// loading screen is over a world the player has not seen yet ([`Game::hold_input`]).
     slices: bool,
     beginning: Option<starting::Beginning>,
     held: bool,
+    input_held: bool,
     /// The threads that read the project's files for the view, joined when the game ends.
     #[cfg(not(target_arch = "wasm32"))]
     reader: crate::asset_reader::AssetReader<
@@ -1143,6 +1145,7 @@ impl Game {
             slices: start.slices,
             beginning: None,
             held: false,
+            input_held: false,
             zones: (
                 None,
                 0,
@@ -1673,7 +1676,7 @@ impl Game {
     pub fn input(&mut self, input: Input, pressed: bool) -> Option<Action> {
         // A browser lets its audio sound from the user's first press on.
         self.audio.resume();
-        if self.behind_the_start() {
+        if self.behind_the_screen() {
             return None;
         }
         let was_free = self.pointer_is_free();
@@ -1737,7 +1740,7 @@ impl Game {
     /// the pointer while that screen is open, and the open menu's bindings list and the
     /// columns of it that do not fit the window.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
-        if self.behind_the_start() {
+        if self.behind_the_screen() {
             return None;
         }
         self.refresh_controls();
@@ -2238,7 +2241,7 @@ impl Game {
     /// same controls as the keys, and the map says what each does (by default start pauses
     /// and select switches the view).
     pub fn pad(&mut self, state: &PadState, dt_s: f64) {
-        if self.behind_the_start() {
+        if self.behind_the_screen() {
             return;
         }
         self.sync_look();
@@ -2400,7 +2403,7 @@ impl Game {
     /// up looks up. With the game master's camera looking (its right button held) the camera
     /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
-        if self.behind_the_start() {
+        if self.behind_the_screen() {
             return;
         }
         self.sync_look();

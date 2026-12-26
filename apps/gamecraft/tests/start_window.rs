@@ -20,7 +20,9 @@
 mod start_field;
 
 use gamecraft::game::{Game, Start};
+use gamecraft::input::Key;
 use gamecraft::loading::LoadStep;
+use gamecraft::pad::PadState;
 use gamecraft::view::GameView;
 use gamecraft_engine::controls::Input;
 use gamecraft_project::loading::Stage;
@@ -86,6 +88,7 @@ fn frame(game: &mut Game, view: &mut GameView) -> Frame {
     let load_ms = ms(clock);
     let clock = Instant::now();
     game.hold_ticks(view.starting());
+    game.hold_input(view.loading_unseen());
     if step != LoadStep::Screen {
         for problem in view.advance(game).unwrap() {
             println!("problem: {problem}");
@@ -403,6 +406,63 @@ fn a_key_behind_the_loading_screen_of_a_start_does_nothing() {
     game.hold_ticks(false);
     escape(&mut game);
     assert!(game.menu_open(), "Escape opens no menu in play");
+}
+
+/// Whatever the machine's speed: a game that opens is behind its loading screen from its
+/// first frame, and until the player sees the start menu a key and the pad change nothing of
+/// it. Seen in a window: P pressed during the screen brought the game up paused, and so did
+/// the pad's Start. A control line is answered meanwhile, as during a start. Once the menu is
+/// seen the same key is the game's.
+#[test]
+fn a_key_behind_the_loading_screen_of_an_open_does_nothing() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let folder = project("open-key", SMALL);
+    let mut game = Game::from_project(&folder.dir(), &sliced(true)).unwrap();
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Low,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let pause = |game: &mut Game| {
+        let _ = game.key(Key::Pause, true);
+        let _ = game.key(Key::Pause, false);
+    };
+    let start = PadState {
+        start: true,
+        ..PadState::default()
+    };
+    let mut screens = 0;
+    loop {
+        let step = frame(&mut game, &mut view).step;
+        if step == LoadStep::Idle {
+            break;
+        }
+        assert_eq!(step, LoadStep::Screen);
+        assert_eq!(view.loading_state(&game)["cause"], "open");
+        pause(&mut game);
+        assert!(!game.is_paused(), "P paused the game behind the screen");
+        game.pad(&start, FRAME_S);
+        game.pad(&PadState::default(), FRAME_S);
+        assert!(
+            !game.is_paused(),
+            "the pad's Start paused the game behind the screen"
+        );
+        // The automation is not the player's: its lines are answered behind the screen.
+        let answer = game
+            .control(r#"{"id": 1, "method": "engine.execute", "params": {"command": "ui.state", "params": {}}}"#)
+            .unwrap();
+        assert!(answer.contains("\"menu\":\"start\""), "{answer}");
+        screens += 1;
+        assert!(screens < 10_000, "the open does not end");
+    }
+    assert!(screens > 0 && game.at_start_menu());
+    // The player sees the menu: the same key is the game's.
+    pause(&mut game);
+    assert!(game.is_paused(), "P pauses nothing once the menu is seen");
 }
 
 #[test]

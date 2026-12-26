@@ -696,6 +696,16 @@ impl GameView {
             .is_some_and(|l| l.cause() == Cause::Start)
     }
 
+    /// Whether the loading screen is over a world the player has not seen yet: one that opens,
+    /// a session that is joined, or a game that starts ([`Game::hold_input`]). Not a rebuild
+    /// of a world that is shown already: its old picture stays and the player goes on under
+    /// it, and when its screen comes the world is the one they know.
+    pub fn loading_unseen(&self) -> bool {
+        self.loader
+            .as_ref()
+            .is_some_and(|l| l.cause() != Cause::Rebuild)
+    }
+
     /// Whether the window is loading.
     pub fn loading(&self) -> bool {
         self.loader.is_some()

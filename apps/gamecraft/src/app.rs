@@ -237,6 +237,7 @@ impl Gpu {
         let files = game.assets_progress();
         let step = self.view.load_step(game, joining, files);
         game.hold_ticks(self.view.starting());
+        game.hold_input(self.view.loading_unseen());
         let wait_clock = Instant::now();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
