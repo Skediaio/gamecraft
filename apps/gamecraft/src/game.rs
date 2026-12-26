@@ -1389,13 +1389,13 @@ impl Game {
     /// on the spot and nothing would take the result.
     pub fn note_uploaded(&mut self, paths: BTreeSet<String>) {
         self.uploaded = paths;
+        // Done when every file it needs is done, by its path or by its asset (a model's
+        // side files are known to the view by the model's asset).
         #[cfg(not(target_arch = "wasm32"))]
         self.deferred.retain(|deferred| {
-            !deferred
-                .job
-                .wants
-                .iter()
-                .all(|want| self.uploaded.contains(&want.path))
+            !deferred.job.wants.iter().all(|want| {
+                self.uploaded.contains(&want.path) || self.uploaded.contains(&want.asset)
+            })
         });
     }
 
@@ -1409,24 +1409,23 @@ impl Game {
     }
 
     /// Asks the reader again for what had no room before, now that the frames took results:
-    /// each whose cost fits beside what waits now, whose files the host can name (a file of
-    /// a pack, read again for the making), at most a batch of [`DEFERRED_BATCH`] so one
-    /// frame does not ask for the rest of a large game at once.
+    /// at most a batch of [`DEFERRED_BATCH`] a frame, so one frame does not ask for the rest
+    /// of a large game at once. A job keeps the wants it already has (they say where its
+    /// files lie, side files included; the host is not asked). A cost dearer than the whole
+    /// budget is dropped, since it never has room. Whatever else is asked once room comes
+    /// and then leaves this list for good: a model no entity shows any more is decoded once
+    /// more than needed, and its result is let go of by the build that needed it not
+    /// (`WorldRenderer` lets go of what no build took), so nothing stays here for good.
     #[cfg(not(target_arch = "wasm32"))]
     fn ask_deferred(&mut self) {
         let budget = self.decode_budget();
         let mut asked = Vec::new();
         let mut left = Vec::new();
         for deferred in std::mem::take(&mut self.deferred) {
-            // The host can name where each of its files lies (a file of a pack, read again
-            // for the making): asked; a file the hand-over has not come to yet is left for
-            // the frame, as before.
-            let files_there = deferred
-                .job
-                .wants
-                .iter()
-                .all(|want| self.host.asset_want(&want.path).is_some());
-            if asked.len() < DEFERRED_BATCH && files_there && budget.room_for(deferred.cost) {
+            if deferred.cost > budget.max_bytes() {
+                continue;
+            }
+            if asked.len() < DEFERRED_BATCH && budget.room_for(deferred.cost) {
                 asked.push(deferred.job);
             } else {
                 left.push(deferred);
@@ -1463,6 +1462,16 @@ impl Game {
     /// its content and makes what is not there itself. None in the browser.
     pub fn take_decoded_ahead(&mut self) -> gamecraft_render::DecodedAhead {
         std::mem::take(&mut self.decoded_ahead)
+    }
+
+    /// How many jobs asked only for what they decode ahead ([`crate::asset_reader::AssetReader::ask_ahead`])
+    /// are still on their way: not counted by [`Game::assets_on_their_way`], since a
+    /// loading screen does not wait for them. Never in the browser.
+    pub fn ahead_on_their_way(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.reader.ahead_on_their_way();
+        #[cfg(target_arch = "wasm32")]
+        0
     }
 
     /// The models the reader's threads read ahead of the frames, with the files that

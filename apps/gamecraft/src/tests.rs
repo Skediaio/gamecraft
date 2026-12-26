@@ -3725,6 +3725,184 @@ fn the_reader_decodes_every_image_the_world_names_and_hands_the_files_over_as_be
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A pack with work the reader cannot do at once: the crate; a model of files of its own
+/// beside it (`.gltf`, `.bin`, a texture); the crate again under another name, whose entity
+/// goes while it waits; and a decal whose image is dearer than the whole budget (a PNG that
+/// claims 8192 a side).
+fn pack_with_deferred_work(tag: &str) -> std::path::PathBuf {
+    let tmp = pack_with_every_image(&format!("deferred-{tag}"));
+    let assets = tmp.join("demo/assets");
+    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo");
+    let record = |inside: &str| {
+        std::fs::write(
+            assets.join(format!("{inside}.license.json")),
+            format!(
+                "{{\"license\": \"CC0-1.0\", \"author\": \"The GameCraft project\", \
+                 \"source_url\": \"https://github.com/Skediaio/gamecraft\", \"title\": \"{inside}\"}}"
+            ),
+        )
+        .unwrap();
+    };
+    // A triangle with a texture of its own file, its data in a buffer of its own file.
+    let bin = {
+        let mut bin = Vec::new();
+        for v in [-1.0f32, 0.0, -1.0, 1.0, 0.0, -1.0, 0.0, 2.0, 1.0] {
+            bin.extend(v.to_le_bytes());
+        }
+        bin.extend([0u8, 0, 1, 0, 2, 0]);
+        bin
+    };
+    let gltf = format!(
+        "{{\"asset\": {{\"version\": \"2.0\"}}, \"scene\": 0, \"scenes\": [{{\"nodes\": [0]}}], \
+         \"nodes\": [{{\"mesh\": 0}}], \"meshes\": [{{\"primitives\": [{{\"attributes\": {{\"POSITION\": 0}}, \
+         \"indices\": 1, \"material\": 0}}]}}], \
+         \"materials\": [{{\"pbrMetallicRoughness\": {{\"baseColorTexture\": {{\"index\": 0}}}}}}], \
+         \"textures\": [{{\"source\": 0}}], \"images\": [{{\"uri\": \"twin.png\"}}], \
+         \"buffers\": [{{\"uri\": \"twin.bin\", \"byteLength\": {}}}], \
+         \"bufferViews\": [{{\"buffer\": 0, \"byteOffset\": 0, \"byteLength\": 36}}, \
+         {{\"buffer\": 0, \"byteOffset\": 36, \"byteLength\": 6}}], \
+         \"accessors\": [{{\"bufferView\": 0, \"componentType\": 5126, \"count\": 3, \"type\": \"VEC3\", \
+         \"min\": [-1, 0, -1], \"max\": [1, 2, 1]}}, \
+         {{\"bufferView\": 1, \"componentType\": 5123, \"count\": 3, \"type\": \"SCALAR\"}}]}}",
+        bin.len()
+    );
+    std::fs::write(assets.join("models/twin.gltf"), gltf).unwrap();
+    std::fs::write(assets.join("models/twin.bin"), &bin).unwrap();
+    let mut pixels = Vec::new();
+    for i in 0..8 * 8 {
+        pixels.extend([(i % 7) as u8, 40, 200, 255]);
+    }
+    std::fs::write(
+        assets.join("models/twin.png"),
+        gamecraft_render::encode_png(&pixels, 8, 8).unwrap(),
+    )
+    .unwrap();
+    std::fs::copy(
+        demo.join("assets/models/crate.glb"),
+        assets.join("models/gone.glb"),
+    )
+    .unwrap();
+    // A PNG whose header claims 8192 a side: 256 MiB decoded, more than the budget with its
+    // bytes. The signature and the header chunk only: nothing decodes it here.
+    let mut huge = b"\x89PNG\r\n\x1a\n".to_vec();
+    huge.extend(13u32.to_be_bytes());
+    huge.extend(b"IHDR");
+    huge.extend(8192u32.to_be_bytes());
+    huge.extend(8192u32.to_be_bytes());
+    huge.extend([8, 6, 0, 0, 0]);
+    huge.extend(0u32.to_be_bytes());
+    std::fs::write(assets.join("decals/huge.png"), &huge).unwrap();
+    for inside in ["models/twin.gltf", "models/gone.glb", "decals/huge.png"] {
+        record(inside);
+    }
+    let mut world = World::new("Deferred", 3);
+    for (name, component) in [
+        (
+            "Crate",
+            Component::Model(gamecraft_world::Model::of("models/crate.glb")),
+        ),
+        (
+            "Twin",
+            Component::Model(gamecraft_world::Model::of("models/twin.gltf")),
+        ),
+        (
+            "Gone",
+            Component::Model(gamecraft_world::Model::of("models/gone.glb")),
+        ),
+        (
+            "Huge",
+            Component::Decal(gamecraft_world::Decal::new("decals/huge.png", [1.0, 1.0])),
+        ),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                components: vec![component],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    std::fs::write(tmp.join("demo/loose.gamecraft"), world.to_json().unwrap()).unwrap();
+    tmp
+}
+
+/// Work the reader could not do for lack of room does not stay for good: what is dearer
+/// than the whole budget is never asked, the rest is asked once room comes (a model's side
+/// files included, a model whose entity went included) and leaves the list, and the room
+/// the results took comes back when the view lets go of them.
+#[test]
+fn deferred_work_does_not_stay_for_good() {
+    let tmp = pack_with_deferred_work("work");
+    let file = tmp.join("demo/loose.gamecraft");
+    let mut game = Game::from_world_file(&file, None, &play()).unwrap();
+    let budget = game.decode_budget();
+    let max = budget.max_bytes();
+    // Nearly all the room is taken: the first hand-over can decode nothing ahead.
+    let taken = budget.reserve_for(max - 1).unwrap();
+    let given: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
+    assert!(
+        given.contains(&"models/twin.bin".to_string())
+            && given.contains(&"models/twin.png".to_string()),
+        "the model's side files are handed over: {given:?}"
+    );
+    assert!(
+        game.has_deferred(),
+        "the three models' images wait for room"
+    );
+    assert_eq!(budget.waiting(), max - 1, "nothing decoded ahead");
+    assert!(
+        game.take_decoded_ahead().is_empty(),
+        "the huge image was not decoded ahead, nor the models'"
+    );
+    // The entity of one model goes while it waits; the room comes back.
+    let reply: Value = serde_json::from_str(
+        &game
+            .control(
+                &json!({"id": 1, "method": "engine.execute", "params": {"command": "entity.remove",
+                "params": {"id": "Gone"}}})
+                .to_string(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    drop(taken);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while (game.has_deferred() || game.ahead_on_their_way() > 0)
+        && std::time::Instant::now() < deadline
+    {
+        game.frame(1.0 / 60.0);
+        let _ = game.poll_assets();
+    }
+    assert!(
+        !game.has_deferred(),
+        "the models' images were asked as room came, the huge image dropped"
+    );
+    assert_eq!(game.ahead_on_their_way(), 0, "every result is in");
+    let decoded = game.take_decoded_ahead();
+    let mut sizes: Vec<(u32, u32)> = decoded
+        .images
+        .iter()
+        .map(|image| {
+            let rgba = image.decoded().unwrap();
+            (rgba.width, rgba.height)
+        })
+        .collect();
+    sizes.sort_unstable();
+    assert_eq!(
+        sizes,
+        [(8, 8), (64, 64), (64, 64)],
+        "twin, crate and gone, decoded ahead"
+    );
+    drop(decoded);
+    assert_eq!(
+        budget.waiting(),
+        0,
+        "what the view lets go of gives its room back"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A weapon given while the window plays: its model, which only the slot names, reaches the
 /// view through the window's reader, by a picture on demand and by the live frames alike.
 #[test]

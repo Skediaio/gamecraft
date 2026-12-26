@@ -430,6 +430,10 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
             // A file that is no image: the build makes it and says why, as before.
             continue;
         };
+        if cost > budget.max_bytes() {
+            // Dearer than the whole budget: never room for it; the build makes it.
+            continue;
+        }
         let made = match &make {
             Make::Surface(surface) => {
                 budget
@@ -462,10 +466,21 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
             }),
         }
     }
-    // The images decals and sheets show, and the icons: each decoded once by its bytes.
+    // The images decals and sheets show, and the icons: each decoded once by its bytes. The
+    // image files among a model's own files are the model's textures: decoded with the model
+    // below, all of them or none, and never by themselves.
+    let of_a_model: BTreeSet<String> = job
+        .wants
+        .iter()
+        .filter(|want| is_model(&want.asset))
+        .map(|want| want.path.clone())
+        .collect();
     let mut seen = BTreeSet::new();
     for (path, bytes) in &files {
-        if !gamecraft_world::is_image_path(path) || job.skip.contains(path) {
+        if !gamecraft_world::is_image_path(path)
+            || job.skip.contains(path)
+            || of_a_model.contains(path)
+        {
             continue;
         }
         if !seen.insert(content_hash(bytes)) {
@@ -473,23 +488,32 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
         }
         match budget.decode_image(path, bytes.clone()) {
             Some(image) => decoded.images.push(image),
+            // No room: asked again as room comes free. No readable header: nothing to make
+            // ahead (its cost is unknown), the frame says why. Dearer than the whole budget:
+            // never room for it.
             None if job.ahead_only => {}
-            None => deferred.push(Deferred {
-                cost: gamecraft_render::DecodeBudget::image_cost(bytes).unwrap_or(0),
-                job: AssetJob {
-                    wants: job
-                        .wants
-                        .iter()
-                        .filter(|want| want.path == *path)
-                        .cloned()
-                        .collect(),
-                    graphs: Arc::clone(&job.graphs),
-                    budget: Arc::clone(&budget),
-                    makes: Vec::new(),
-                    skip: BTreeSet::new(),
-                    ahead_only: true,
-                },
-            }),
+            None => match (
+                gamecraft_render::DecodeBudget::image_cost(bytes),
+                budget.max_bytes(),
+            ) {
+                (Some(cost), max) if cost <= max => deferred.push(Deferred {
+                    cost,
+                    job: AssetJob {
+                        wants: job
+                            .wants
+                            .iter()
+                            .filter(|want| want.path == *path)
+                            .cloned()
+                            .collect(),
+                        graphs: Arc::clone(&job.graphs),
+                        budget: Arc::clone(&budget),
+                        makes: Vec::new(),
+                        skip: BTreeSet::new(),
+                        ahead_only: true,
+                    },
+                }),
+                _ => {}
+            },
         }
     }
     // The model, with its own images whole: a build uploads a model whole.
@@ -521,7 +545,10 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
             None if !job.ahead_only => {
                 // Not read, or no room for its images together: asked again as room comes
                 // free, unless the images alone are dearer than the whole budget.
-                if let Some(cost) = model.images_cost() {
+                if let Some(cost) = model
+                    .images_cost()
+                    .filter(|cost| *cost <= budget.max_bytes())
+                {
                     deferred.push(Deferred {
                         cost,
                         job: AssetJob {
