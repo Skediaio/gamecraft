@@ -20,9 +20,9 @@
 //! ([`Fixed::Meshes`]).
 
 use crate::SimError;
-use crate::physics::{Material, Mounted, Pose, Shape};
+use crate::physics::{Material, Mounted, Physics, Pose, Shape};
 use gamecraft_world::{
-    Attachment, ConvexHull, Entity, HeightField, ModelPart, ShapeCollider, TriMesh, World,
+    Attachment, ConvexHull, Entity, EntityId, HeightField, ModelPart, ShapeCollider, TriMesh, World,
 };
 use std::sync::Arc;
 
@@ -345,6 +345,24 @@ pub(crate) fn fixed(world: &World, entity: &Entity, ground: Option<&HeightField>
         return Some(Fixed::Hulls { hulls, mounted });
     }
     (!boxes.is_empty()).then_some(Fixed::Boxes { boxes, own })
+}
+
+/// Puts what [`fixed`] gave for entity `id` into `physics` as its fixed colliders.
+pub(crate) fn insert(
+    physics: &mut Physics,
+    id: EntityId,
+    fixed: Fixed,
+    material: Material,
+) -> Result<(), SimError> {
+    match fixed {
+        Fixed::Shape { pose, shape, at } => physics.add_fixed(id, pose, shape, at, material),
+        Fixed::Boxes { boxes, own } => physics.add_fixed_cuboids_mounted(id, &boxes, own, material),
+        Fixed::Hulls { hulls, mounted } => physics.add_fixed_hulls(id, &hulls, &mounted, material),
+        Fixed::Prism { pose, mesh } => physics.add_fixed_prism(id, pose, &mesh, material),
+        Fixed::Meshes { meshes, mounted } => {
+            physics.add_fixed_meshes(id, &meshes, &mounted, material)
+        }
+    }
 }
 
 /// The convex hulls of an entity's `model` as the shape of its body, when the model's

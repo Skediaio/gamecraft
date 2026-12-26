@@ -44,8 +44,8 @@ use gamecraft_math::DQuat;
 use gamecraft_world::hull::decimate;
 use gamecraft_world::trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 use gamecraft_world::{
-    ConvexHull, MAX_HULL_POINTS, MAX_MODEL_NODES, ModelBounds, ModelBox, ModelClip, ModelCollider,
-    ModelHull, ModelHulls, ModelMesh, ModelMeshes, NodeBounds, NodePart, NodeParts, is_asset_path,
+    ConvexHull, MAX_HULL_POINTS, MAX_MODEL_NODES, ModelBounds, ModelBox, ModelCollider, ModelHull,
+    ModelHulls, ModelMesh, ModelMeshes, NodeBounds, NodePart, NodeParts, is_asset_path,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,6 +127,8 @@ pub struct ModelSummary {
     /// duration and the channels of each, and how many joints it moves. Empty for a file
     /// without.
     pub animations: Vec<crate::skin::AnimationSummary>,
+    /// What is to be said of its clips that are falls ([`crate::clip_falls::mark_falls`]).
+    pub fall_notes: Vec<String>,
     /// The clip the asset names in `asset.extras.gamecraft.autoplay`
     /// (`docs/design/clips.md`, *Looping clips and blends*): the name as the file gives it,
     /// whether or not the file has a clip of it. `None` where the asset names none, names one
@@ -448,11 +450,7 @@ impl ModelSummary {
             out.held.insert(asset(), self.held.clone());
         }
         out.nodes.insert(asset(), self.node_parts.clone());
-        let clips = self.animations.iter().map(|clip| ModelClip {
-            name: clip.name.clone(),
-            duration_s: clip.duration_s,
-            loops: clip.looped,
-        });
+        let clips = self.animations.iter().map(crate::clip_falls::clip_of);
         out.clips.insert(asset(), clips.collect());
     }
 
@@ -998,8 +996,10 @@ fn inspect_inner(
         )
     };
     let mut animations = crate::skin::read_animations(doc, &data);
+    let mut fall_notes = Vec::new();
     if let Ok(root) = &parsed {
         crate::skin::mark_loops(&mut animations, root);
+        fall_notes = crate::clip_falls::mark_falls(&mut animations, root, doc, &buffers);
     }
     let autoplay = parsed.as_ref().ok().and_then(crate::skin::autoplay);
     Ok(ModelSummary {
@@ -1021,6 +1021,7 @@ fn inspect_inner(
         held,
         skeleton: skeleton.map(|s| s.summary(doc)),
         animations,
+        fall_notes,
         autoplay,
         features: match &parsed {
             Ok(root) => crate::features::read(doc, root),

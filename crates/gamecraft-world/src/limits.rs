@@ -1696,6 +1696,21 @@ pub const SWAY_MOVING_MAX: f64 = 10.0;
 /// Largest `character.sway.after_run` and largest `character.sway.fade_s`, seconds.
 pub const SWAY_AFTER_RUN_MAX: f64 = 10.0;
 pub const SWAY_FADE_MAX_S: f64 = 600.0;
+/// The mass of a falling body when its `collapse` block gives none, and the range it may give,
+/// kilograms.
+pub const COLLAPSE_MASS_KG: f64 = 80.0;
+pub const COLLAPSE_MASS_MIN_KG: f64 = 10.0;
+pub const COLLAPSE_MASS_MAX_KG: f64 = 300.0;
+/// What the momentum of the round that downs a character is multiplied by when its `collapse`
+/// block says nothing (nothing changes), and the most it may give.
+pub const COLLAPSE_PUSH: f64 = 1.0;
+pub const COLLAPSE_PUSH_MAX: f64 = 50.0;
+/// The box of a falling body: each side from this to this, metres.
+pub const FALL_BOX_MIN_M: f64 = 0.02;
+pub const FALL_BOX_MAX_M: f64 = 10.0;
+/// How long a fall takes to reach the ground, seconds.
+pub const FALL_DOWN_MIN_S: f64 = 0.2;
+pub const FALL_DOWN_MAX_S: f64 = 3.0;
 /// How high a top a character vaults when its `vault` block gives none (`max_height_m`), and
 /// how far ahead it finds the obstacle (`reach_m`), metres: the engine's own numbers
 /// (`gamecraft_sim::vault`).

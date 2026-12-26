@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The version of the file; one of another version is not read.
-pub const MEASURED_FORMAT: u32 = 1;
+pub const MEASURED_FORMAT: u32 = 2;
 
 /// The name of the file beside an exported world.
 pub const MEASURED_FILE: &str = "measured.bin";
@@ -166,6 +166,7 @@ mod tests {
             name: "wave".into(),
             duration_s: tenth,
             loops: true,
+            fall: None,
         };
         let bounds = ModelBounds {
             min: [-third; 3],

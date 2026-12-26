@@ -412,6 +412,31 @@ const CHARACTER_FIELDS: &[Field] = &[
          engine's numbers, on a press of `vault` alone.",
     ),
     field(
+        "collapse",
+        "{style?, mass_kg?, push?}|null",
+        None,
+        "That its body falls when it goes down, dead or alive (design/death.md): the way the hit \
+         had it, stopped by walls, railings and doors, to lie on the ground or the slope under \
+         it, where rounds and hands then meet it. `style` is `clip`, the fall of its model's \
+         clips or the engine's own; `mass_kg` what it weighs, 10 to 300 (left out: 80); `push` \
+         multiplies the momentum of the round that downed it, 0 to 50 (left out: 1, what a \
+         round really gives: almost nothing). `{}` is all of the defaults. Left out: it lies on \
+         its left side at once, whatever is there. collapse.inspect says how a fall is chosen.",
+    ),
+    field(
+        "lies",
+        "{fall?, on, at, rotation, size}",
+        None,
+        "Where a kept world has the body of a character that is down lie: sim.stop with `keep: \
+         true` writes it and sim.start lays the body there again, at rest. `fall` is the clip \
+         whose last pose it lies in (left out: the engine's own fall), `on` what it lies on \
+         (`prone`, `supine` or `side`), `at` the middle of the box around it, `rotation` that \
+         box as a quaternion [x, y, z, w] (its y from sole to crown, its -z out of the chest) \
+         and `size` across the body, sole to crown and back to chest. Nothing without \
+         `collapse`, or for one that is up. While the world plays it is the simulation's (the \
+         `fallen` of entity.get), not the document's.",
+    ),
+    field(
         "visible",
         "boolean",
         None,
@@ -2484,7 +2509,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}], "seated": {"vehicle": 12, "seat": "driver"}, "sway": {"stand_mrad": 2, "crouch_mrad": 1.2, "prone_mrad": 0.5, "after_run": 2.5, "fade_s": 10, "moving": 2}, "vault": {"max_height_m": 1.2, "reach_m": 0.7, "room_beyond_m": 1.5}, "visible": false}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}], "seated": {"vehicle": 12, "seat": "driver"}, "sway": {"stand_mrad": 2, "crouch_mrad": 1.2, "prone_mrad": 0.5, "after_run": 2.5, "fade_s": 10, "moving": 2}, "vault": {"max_height_m": 1.2, "reach_m": 0.7, "room_beyond_m": 1.5}, "collapse": {"style": "clip", "mass_kg": 85, "push": 2}, "lies": {"fall": "fall_back", "on": "supine", "at": [0, 0.13, 0.9], "rotation": [0.7071067811865476, 0, 0, 0.7071067811865476], "size": [0.6, 1.8, 0.25]}, "visible": false}),
     },
     Kind {
         kind: "zone",

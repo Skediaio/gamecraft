@@ -792,7 +792,7 @@ impl Sim {
         if treater != treat.target
             && let (Some(from), Some(to)) =
                 (self.world.entity(treater), self.world.entity(treat.target))
-            && let Some((distance, reach)) = Self::out_of_reach(from, to)
+            && let Some((distance, reach)) = self.out_of_reach(from, to)
         {
             return Err(bad(format!(
                 "`treat.target` names entity {}, {distance:.2} m from the eye of entity {treater}, \
@@ -1019,8 +1019,17 @@ impl Sim {
 
     /// How far the eye of `from` is from the nearest point of `to`'s body, with how far `from`
     /// reaches: `Some` when that is out of reach (a distance that is not a number too).
-    fn out_of_reach(from: &Entity, to: &Entity) -> Option<(f64, f64)> {
-        let distance = World::reach_distance_m(from, to);
+    fn out_of_reach(&self, from: &Entity, to: &Entity) -> Option<(f64, f64)> {
+        // Of a body that fell the nearest point of where it lies.
+        let laid = from.character().and_then(|character| {
+            let [x, y, z] = from.position;
+            crate::collapse::reach_to(
+                &self.posture_or_default(to.id),
+                to.position,
+                [x, y + character.eye_height_m, z],
+            )
+        });
+        let distance = laid.unwrap_or_else(|| World::reach_distance_m(from, to));
         let reach = World::reach_m_of(from);
         (distance.is_nan() || distance > reach).then_some((distance, reach))
     }
@@ -1563,7 +1572,7 @@ impl Sim {
                 self.world.entity(treater),
                 self.world.entity(treatment.target),
             )
-            && Self::out_of_reach(from, to).is_some()
+            && self.out_of_reach(from, to).is_some()
         {
             return Some(InterruptReason::Reach);
         }

@@ -125,6 +125,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "recoil-and-sway",
             "door-patrol",
             "door-close",
+            "corpse-falls",
             "hurting-fall",
             "swim-across",
             "expressions",
@@ -5752,4 +5753,22 @@ fn the_save_site_scene_hashes_are_pinned() {
     let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(labels(&o), SAVE_SITE_LABELS, "labels: {:#?}", labels(&o));
     assert_eq!(got, SAVE_SITE_PINS, "golden hash changed: {got:#?}");
+}
+
+/// The bodies that fall (`corpse-falls`): four ways to be hit for each of four, the falls every
+/// ten ticks, and all four at rest at the end.
+#[test]
+fn the_corpse_falls_scenario_ends_with_every_body_at_rest() {
+    let o = outcome("corpse-falls");
+    let labels = labels(&o);
+    assert_eq!(labels.len(), 16 + 48 + 4, "{labels:?}");
+    assert_eq!(
+        labels[64..],
+        [
+            "Ledge resting",
+            "Slope resting",
+            "Door man resting",
+            "Open resting"
+        ]
+    );
 }

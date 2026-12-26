@@ -482,6 +482,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Fall { .. }), When::Fall { .. })
             | (Happening::Sim(EventKind::Dived { .. }), When::Dived { .. })
             | (Happening::Sim(EventKind::Surfaced { .. }), When::Surfaced { .. })
+            | (Happening::Sim(EventKind::CameToRest { .. }), When::CameToRest { .. })
             | (Happening::Sim(EventKind::Vault { .. }), When::Vault { .. })
             | (Happening::Sim(EventKind::PickedUp { .. }), When::PickedUp { .. })
             | (Happening::Sim(EventKind::PutDown { .. }), When::PutDown { .. })
@@ -1178,7 +1179,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Action { who, .. }
         | When::Weapon { who, .. }
         | When::ClipEnded { who, .. }
-        | When::Fall { who } => (None, who.as_ref(), "who"),
+        | When::Fall { who }
+        | When::CameToRest { who } => (None, who.as_ref(), "who"),
         // About a character, a vehicle or a felled plant, with nobody acting.
         When::LimbLost { target }
         | When::VehicleTyreFlat { target }

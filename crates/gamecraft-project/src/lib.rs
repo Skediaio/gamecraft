@@ -52,6 +52,7 @@ pub mod bvh;
 pub mod canonical;
 pub mod catalogs;
 pub mod cells;
+pub mod clip_falls;
 pub mod effects;
 mod error;
 pub mod features;

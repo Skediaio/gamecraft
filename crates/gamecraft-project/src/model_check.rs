@@ -904,6 +904,7 @@ fn details(
     for w in &summary.lod.warnings {
         notes.push(format!("{file}: {w}"));
     }
+    notes.extend(summary.fall_notes.iter().map(|w| format!("{file}: {w}")));
 
     if let Ok(root) = serde_json::from_slice(json) {
         let (_, said) = skin::clip_hands_of(&root);

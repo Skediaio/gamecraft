@@ -3773,6 +3773,93 @@ fn event_tick(events: &[String], kind: &str) -> Option<u64> {
         .and_then(|e| e.split(' ').nth(1).and_then(|t| t.parse().ok()))
 }
 
+/// Bodies that fall (`docs/design/death.md`): one over a ledge, one on a slope of the ground, one
+/// before a closed door that then opens onto it, one in the open; every ten ticks, and what
+/// `collapse.inspect` says of each before and after.
+pub fn corpse_falls(hashes: &mut Hashes) -> Result<(), String> {
+    const NAMES: [&str; 4] = ["Ledge", "Slope", "Door man", "Open"];
+    let mut play = Session::new(World::new("corpses", 71));
+    run(
+        &mut play,
+        "terrain.set",
+        &json!({"kind": "noise", "size_m": 128, "cell_m": 2, "relief_m": 9, "feature_m": 24}),
+    )?;
+    for (name, at, size) in [
+        ("Block", [10.0, 3.0], [4.0, 5.0, 4.0]),
+        ("Wall", [-10.0, -1.0], [8.0, 6.0, 0.2]),
+    ] {
+        run(
+            &mut play,
+            "entity.add",
+            &json!({"name": name, "at": at, "components": [
+                {"type": "shape", "kind": "box", "size": size, "solid": true}]}),
+        )?;
+    }
+    run(
+        &mut play,
+        "entity.add",
+        &json!({"name": "Door", "at": [0, -11], "components": [
+            {"type": "shape", "kind": "box", "size": [0.9, 2.0, 0.04]}, {"type": "door"}]}),
+    )?;
+    for (name, at) in NAMES
+        .iter()
+        .zip([[10.0, 1.2], [-10.0, 0.0], [0.4, -11.6], [20.0, 20.0]])
+    {
+        run(
+            &mut play,
+            "entity.add",
+            &json!({"name": name, "at": at, "components": [
+                {"type": "character", "collapse": {"push": 2}},
+                {"type": "health", "max": 100, "current": 100}]}),
+        )?;
+    }
+    run(&mut play, "sim.start", &json!({}))?;
+    run(&mut play, "sim.step", &json!({"ticks": 90, "hash": false}))?;
+    for (n, name) in NAMES.iter().enumerate() {
+        for from_deg in [0, 90, 180, 270] {
+            let plan = run(
+                &mut play,
+                "collapse.inspect",
+                &json!({"entity": name, "from_deg": from_deg}),
+            )?;
+            hashes.push((
+                format!("{name} hit from {from_deg}"),
+                hash_text(&plan.to_string()),
+            ));
+        }
+        run(
+            &mut play,
+            "entity.set_component",
+            &json!({"id": name, "component": {"type": "health", "max": 100, "current": 0}}),
+        )?;
+        run(
+            &mut play,
+            "sim.step",
+            &json!({"ticks": 1 + n, "hash": false}),
+        )?;
+    }
+    for part in 0..48 {
+        if part == 40 {
+            run(&mut play, "door.open", &json!({"entity": "Door"}))?;
+        }
+        run(&mut play, "sim.step", &json!({"ticks": 10, "hash": false}))?;
+        let sim = play
+            .live()
+            .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+        hashes.push((format!("falls tick {}", sim.tick()), hex(sim.state_hash())));
+    }
+    for name in NAMES {
+        let lies = run(&mut play, "collapse.inspect", &json!({"entity": name}))?;
+        let stage = lies
+            .pointer("/fallen/stage")
+            .and_then(Value::as_str)
+            .unwrap_or("up")
+            .to_owned();
+        hashes.push((format!("{name} {stage}"), hash_text(&lies.to_string())));
+    }
+    Ok(())
+}
+
 /// Doors that close (`docs/design/navigation.md`, *Doors*): a door with `close_after_s`
 /// opened by a character closes by itself two seconds after it stood open, hashed every ten
 /// ticks, its events and as `door.inspect` reads it open (the countdown) and closed; the

@@ -368,6 +368,7 @@ impl Asked {
             unit_m: self.unit_m,
             fps: self.fps,
             get_up: gamecraft_project::skin::Moments::default(),
+            fall: None,
             left_hand: Vec::new(),
             options: self.options.clone(),
         }
@@ -690,6 +691,7 @@ impl Host {
                 unit_m: asked.unit_m,
                 fps: asked.fps,
                 get_up: gamecraft_project::skin::Moments::default(),
+                fall: None,
                 left_hand: Vec::new(),
                 options,
             };

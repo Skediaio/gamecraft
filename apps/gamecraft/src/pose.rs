@@ -79,6 +79,8 @@ pub fn interpolate(from: &Pose, to: &Pose, alpha: f64) -> Pose {
             // The head is where the mouse looks: not lagged.
             head_yaw_deg: now.head_yaw_deg,
             head_pitch_deg: now.head_pitch_deg,
+            // Where a fallen body lies is the simulation's: as it is now.
+            laid: now.laid,
         },
     }
 }
@@ -226,6 +228,7 @@ mod tests {
                 lean: -1.0,
                 head_yaw_deg: 0.0,
                 head_pitch_deg: 0.0,
+                laid: None,
             },
         };
         let b = Pose {
@@ -236,6 +239,7 @@ mod tests {
                 lean: 1.0,
                 head_yaw_deg: 40.0,
                 head_pitch_deg: 10.0,
+                laid: None,
             },
         };
         let half = interpolate(&a, &b, 0.5);

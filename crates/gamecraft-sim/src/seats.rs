@@ -816,6 +816,26 @@ impl Sim {
         )
     }
 
+    /// The nearest free ground to where the fallen body of `entity` had its sole, for it to
+    /// stand on when it is up again: beside it, the way its head did not lie first.
+    pub(crate) fn free_place(&self, entity: &Entity) -> Option<[f64; 3]> {
+        let character = entity.character()?;
+        let posture = self.bodies.get(&entity.id)?.posture;
+        let tests = Cell::new(0);
+        let around = Surroundings {
+            heights: self.heights.as_deref(),
+            solids: &self.solids,
+            index: &self.index,
+            tests: &tests,
+            water: &self.water,
+            runoff: &self.runoff,
+        };
+        let f = gamecraft_math::yaw_forward(entity.rotation_y_deg);
+        let ways = [[f.x, f.z], [-f.x, -f.z], [-f.z, f.x], [f.z, -f.x]];
+        ways.into_iter()
+            .find_map(|way| free_ground(&around, entity.position, way, character, &posture))
+    }
+
     /// Takes `who` out of its seat and stands it at `at`: the vehicle's controls go with the
     /// seat, its treatment is dropped, and the event says where it stands.
     fn unseat_at(&mut self, who: EntityId, at: [f64; 3]) {

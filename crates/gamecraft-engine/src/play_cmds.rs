@@ -2708,6 +2708,10 @@ pub(crate) fn downed_fields(sim: &Sim, id: EntityId) -> Option<Vec<(&'static str
     if let Some(tick) = sim.up_since_tick(id) {
         fields.push(("up_since_tick", json!(tick)));
     }
+    // Where its body fell and lies ([`crate::collapse_cmds`]).
+    if let Some(fallen) = crate::collapse_cmds::fallen_of(sim, id) {
+        fields.push(("fallen", fallen));
+    }
     (!fields.is_empty()).then_some(fields)
 }
 
@@ -2766,7 +2770,7 @@ fn state_spec() -> CommandSpec {
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              task_looks, cover_rays, cover_weighs, physics: {{awake_bodies, sleeping_bodies, \
              contact_pairs, touching_pairs, joints, wheel_casts}}, poses_written?, \
-             actuator_commands?}}, ruts: {{cells, cap, \
+             actuator_commands?, fall_probes?}}, ruts: {{cells, cap, \
              evicted}}, compaction?: {{pending, writes, samples, settled_m3}}, clock: {{date, \
              time_of_day_h, time_scale}}, wetness?, turns?, move_pending?}}"
         ),
@@ -2914,6 +2918,7 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
     let (work_runoff_cells, work_runoff_visits) = (work.runoff_cells, work.runoff_visits);
     let work_poses_written = work.poses_written;
     let work_actuator_commands = work.actuator_commands;
+    let work_fall_probes = work.fall_probes;
     let mut work = json!({
         "solid_tests": work.solid_tests,
         "character_tests": work.character_tests,
@@ -2945,6 +2950,10 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
         }
         if work_actuator_commands > 0 {
             map.insert("actuator_commands".into(), json!(work_actuator_commands));
+        }
+        // The boxes the falls that began in the tick were tested with.
+        if work_fall_probes > 0 {
+            map.insert("fall_probes".into(), json!(work_fall_probes));
         }
     }
     work

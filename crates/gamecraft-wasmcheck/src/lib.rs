@@ -493,6 +493,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::door_close,
     },
     Scenario {
+        name: "corpse-falls",
+        run: scenarios::corpse_falls,
+    },
+    Scenario {
         name: "hurting-fall",
         run: scenarios::hurting_fall,
     },

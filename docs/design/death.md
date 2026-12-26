@@ -1,6 +1,7 @@
 # Death: a body that falls, and a ragdoll
 
-A design of 2026-12-25 for M6. **Nothing here is built.** A character whose health is used up
+A design of 2026-12-25 for M6. **Built: the simulation of step 1** (2026-12-25; *As built*, below
+it). Its picture, its network and step 2 are not. A character whose health is used up
 should fall the way it was hit, stop at what is solid, and come to lie on the ground. Two steps,
 each shippable alone: **deathfall** (a fall clip and a corpse that is one rigid box) and
 **ragdoll** (the same corpse as eleven jointed parts).
@@ -142,7 +143,7 @@ same keys in a clip list's recipe, says more:
 `down_s` is when the body has reached the ground: the clip's length when absent, held to 0.2 to
 3 s. `hit_from` defaults to the side opposite the head, `stance` to standing, `moving` to either.
 
-The choice is made once, in the tick after the character went down, by the simulation:
+The choice is made once, at the end of the tick the character went down in, by the simulation:
 
 1. **What happened.** The quarter the hit came from: the horizontal way of the round, turned into
    the body's axes. Its stance, from how upright it is. Moving: over 1 m/s in the tick of the hit.
@@ -251,10 +252,10 @@ snaps, as it does for any correction.
 - **Data:** `character.collapse` and `character.lies`; `extras.gamecraft.fall` and the recipe
   keys; `ModelClip` gains `fall` (what the file says and the box of the last key).
 - **Commands:** none is needed to die. `collapse.inspect {entity, from_deg?}` lists the falls in
-  their order, with the box tests each failed and the one chosen: without it an agent cannot tell
+  their order, with what stood in the way of each heading and the one chosen: without it an agent cannot tell
   why a man fell sideways. `sim.state`, `sim.step`, `entity.get` and `gm.overview` list `fallen`.
-  `asset.list` and `model.check` list the falls, and say when a joint of the last key leaves the
-  box or when a fall is longer than 3 s.
+  `asset.list` and `model.check` list the falls; `model.check` says when the box of a last key
+  could not be measured and when a fall is longer than 3 s.
 - **Reads that change for a fallen body:** the shot capsule and its cells, the zones' frame, the
   marks of rounds, `query.raycast`, `query.overlap`, the door's sweep, the reach of hands, the eye.
 
@@ -283,10 +284,31 @@ Oracles in the simulation, on a flat floor unless said:
    tick. A `gamecraft-wasmcheck` scene `corpse-falls` (ledge, slope, door) natively and in wasm.
 10. Every pinned hash of a world without the block stays.
 11. Sixty-five deaths in one tick: the counts stay within the caps, and nothing panics.
+12. **Down from the first tick:** a squad that shoots a man picks its next target, and fires at it,
+    at the same ticks with `collapse` as without it; nobody aims at him after the tick he went
+    down in, and he goes down once.
 
 In the picture: at rest every joint is inside the box and 0.05 m of it; the engine's own fall ends
 in its box for all stances and headings; a picture from a fresh host equals one from a host that
 watched. Stills to look at: a bridge railing, a doorway, a slope, stairs.
+
+### As built
+
+The simulation, 2026-12-25 (`gamecraft-sim`: `collapse.rs`, `fall_world.rs`; the clip facts:
+`gamecraft-project`, `clip_falls.rs`; the command: `gamecraft-engine`, `collapse_cmds.rs`).
+
+- The picture still draws a body that fell as it did before: on its left side at its position.
+  Until it follows the record, what is met and what is drawn differ for a character with
+  `collapse`.
+- The box of a clip is measured from its last key by the canonical joints, the crown 0.2 m over
+  the head's. A clip built from a recipe is not built yet when the clips are handed over: it
+  lies in the engine's own box, as does one whose joints have other names.
+- Solids are asked with the box less 3 cm (`SKIN_M`), the ground with its corners.
+- A rigid body under 40 kg passes through a fallen one; heavier ones move it.
+- `character.lies` is written by `sim.stop {keep}` and read by a start. While the world plays the
+  record is the simulation's, so an item transfer reaches to the sole as before; a treatment
+  reaches to the nearest point of the body.
+- The weapon stays in the hands. That it leaves them and lies beside the body is not designed.
 
 ### Size and risks
 
@@ -443,9 +465,9 @@ data of the world and never follows the frame rate.
 
 ## Order of work
 
-1. The shot capsule of a character that is down follows how it is drawn, on its side (worth having
-   alone, but it moves the hash of worlds where a round meets a fallen body; behind the block it
-   moves none).
+1. The shot capsule of a character that is down follows how it is drawn, on its side, in every
+   world, with `collapse` or without (done 2026-12-25; it moved the hash of worlds with a
+   character that is down, each cause named with its pin).
 2. Deathfall: simulation, then picture with the engine's own fall, then clips, then network.
 3. The measurement of eight ragdolls in both targets.
 4. Ragdoll: the adapter's joints, simulation, picture, network.

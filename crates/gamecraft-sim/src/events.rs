@@ -1069,6 +1069,14 @@ pub enum EventKind {
         /// The entity with the `water` component it was under (`$target`).
         target: EntityId,
     },
+    /// The body of `who`, that went down and fell, lies still ([`crate::collapse`],
+    /// `docs/design/death.md`): said once for a fall, in the tick it came to rest.
+    CameToRest {
+        /// The character (`$who`).
+        who: EntityId,
+        /// Where it lies: on the ground under its sole, world metres.
+        position: [f64; 3],
+    },
     /// The character `who` took the seat `seat` (its id) of the vehicle `target`
     /// ([`crate::seats`]): by `vehicle.enter`, or by a press of `interact` beside it. A
     /// trigger waits for it with `{"event": "entered", "who"?, "target"?}`.
@@ -1297,6 +1305,7 @@ impl EventKind {
             EventKind::Revived { .. } => "revived",
             EventKind::Dived { .. } => "dived",
             EventKind::Surfaced { .. } => "surfaced",
+            EventKind::CameToRest { .. } => "came_to_rest",
             EventKind::Entered { .. } => "entered",
             EventKind::Exited { .. } => "exited",
             EventKind::NavHeld { .. } => "nav.held",
@@ -1346,6 +1355,7 @@ impl EventKind {
             | EventKind::Reperfused { who, .. }
             | EventKind::Dived { who, .. }
             | EventKind::Surfaced { who, .. }
+            | EventKind::CameToRest { who, .. }
             | EventKind::Entered { who, .. }
             | EventKind::Exited { who, .. }
             | EventKind::ClipEnded { who, .. }
@@ -1443,7 +1453,10 @@ impl EventKind {
             EventKind::Contact { enemy, .. }
             | EventKind::ContactLost { enemy, .. }
             | EventKind::Report { enemy, .. } => Some(*enemy),
-            EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
+            EventKind::Time { .. }
+            | EventKind::Timer { .. }
+            | EventKind::Fall { .. }
+            | EventKind::CameToRest { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }
             | EventKind::ClipEnded { .. }

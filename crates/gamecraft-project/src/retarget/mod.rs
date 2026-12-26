@@ -2040,10 +2040,13 @@ pub struct Recipe {
     /// When the left hand holds which part of a weapon the clip reloads
     /// ([`crate::skin::HandSpan`]; `docs/design/held-weapon.md`, *A reload the body plays*).
     pub left_hand: Vec<crate::skin::HandSpan>,
+    /// What the clip is as a fall ([`crate::clip_falls`]; `docs/design/death.md`), in front of
+    /// its name; `None` where the recipe says nothing.
+    pub fall: Option<crate::clip_falls::FallSaid>,
     pub options: Options,
 }
 
-const RECIPE_KEYS: [&str; 17] = [
+const RECIPE_KEYS: [&str; 18] = [
     "name",
     "source",
     "clip",
@@ -2061,6 +2064,7 @@ const RECIPE_KEYS: [&str; 17] = [
     "interruptible_s",
     "weight_bearing_s",
     "left_hand",
+    "fall",
 ];
 
 /// The most a recipe's moments may be, seconds: as a least time of a graph's state.
@@ -2096,6 +2100,10 @@ impl Recipe {
                 let spans = self.left_hand.iter();
                 spans.map(crate::skin::HandSpan::to_json).collect()
             }),
+        );
+        put(
+            "fall",
+            self.fall.as_ref().map(crate::clip_falls::FallSaid::to_json),
         );
         put("scheme", self.options.scheme.map(|s| Value::from(s.name())));
         put("facing_deg", self.options.facing_deg.map(Value::from));
@@ -2225,6 +2233,10 @@ impl Recipe {
                 weight_bearing_s: number("weight_bearing_s", 0.0, MAX_MOMENT_S)?,
             },
             left_hand,
+            fall: object
+                .get("fall")
+                .map(|value| crate::clip_falls::FallSaid::from_json(value).map_err(&bad))
+                .transpose()?,
             options: Options {
                 scheme,
                 map,

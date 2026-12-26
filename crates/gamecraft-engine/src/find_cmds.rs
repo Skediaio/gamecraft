@@ -264,6 +264,10 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         if let Some(seated) = crate::seat_cmds::seated_json(sim, id) {
             fields.insert("seated".to_owned(), with_eye(seated, sim.eye(id)));
         }
+        // Only while its body fell (`design/death.md`): the fall, where it is and how it lies.
+        if let Some(fallen) = crate::collapse_cmds::fallen_of(sim, id) {
+            fields.insert("fallen".to_owned(), fallen);
+        }
         // Only while something the navigation mesh does not know holds the character back:
         // since when, by what and where (`design/navigation.md`, *Held back by what the mesh
         // does not know*).

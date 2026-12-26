@@ -277,6 +277,7 @@ const MODULES: &[&[Registration]] = &[
     crate::music_cmds::SPECS,
     crate::ambience_cmds::SPECS,
     crate::engine_sound_cmds::SPECS,
+    crate::collapse_cmds::SPECS,
     crate::tool_sound_cmds::SPECS,
     crate::timer_cmds::SPECS,
     crate::anim_cmds::SPECS,

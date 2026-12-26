@@ -4953,6 +4953,57 @@ impl Physics {
         self.bodies.iter()
     }
 
+    /// Puts the colliders `from` holds for entity `id` here as a fixed body where they stand
+    /// there, whatever moves them there: their shapes are shared, not copied, so a mesh costs
+    /// nothing twice. [`Physics::move_fixed`] puts it where it stands later.
+    pub(crate) fn mirror(&mut self, from: &Physics, id: EntityId) -> Result<(), SimError> {
+        self.check_new(id)?;
+        let body = from.body(id)?;
+        let mut copies = Vec::with_capacity(body.colliders().len());
+        for handle in body.colliders() {
+            let Some(collider) = from.world.colliders.get(*handle) else {
+                continue;
+            };
+            let mut copy = ColliderBuilder::new(collider.shared_shape().clone())
+                .friction(collider.friction())
+                .restitution(collider.restitution())
+                .collision_groups(collider.collision_groups())
+                .build();
+            if let Some(at) = collider.position_wrt_parent() {
+                copy.set_position(*at);
+            }
+            copies.push(copy);
+        }
+        if copies.is_empty() {
+            return Err(SimError::NoBody(id));
+        }
+        let own = copies.len();
+        let handle = self.world.insert_body(owned(fixed_body(pose_of(body)), id));
+        for copy in copies {
+            self.world.insert_collider(copy, Some(handle));
+        }
+        self.bodies.insert(id, handle);
+        self.own_colliders.insert(id, own);
+        Ok(())
+    }
+
+    /// Lets the body of entity `id` pass every other body this was said of: they meet
+    /// everything else, each other never.
+    pub(crate) fn pass_others(&mut self, id: EntityId) -> Result<(), SimError> {
+        let handles = self.body(id)?.colliders().to_vec();
+        let passing = InteractionGroups::new(
+            Group::GROUP_1,
+            Group::ALL.difference(Group::GROUP_1),
+            InteractionTestMode::And,
+        );
+        for handle in handles {
+            if let Some(collider) = self.world.colliders.get_mut(handle) {
+                collider.set_solver_groups(passing);
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the world holds a dynamic body: something the step moves.
     pub fn has_dynamic(&self) -> bool {
         !self.dynamic.is_empty()

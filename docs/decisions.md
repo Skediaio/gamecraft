@@ -8,6 +8,30 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A body falls in the simulation, in a world of its own beside the physics
+
+The design is `design/death.md`; this is what was settled while its first step's simulation was
+built.
+
+- **A block a character has, `collapse`.** Without it everything is as it was, to the hash. The
+  engine's example world and a character the catalogue offers have it, so a new world does.
+- **The choice at the end of the tick**, not in the next one: every round of the tick met the man
+  standing, and the fall begins before anything else can happen to him.
+- **What is near is shared, not rebuilt.** A solid the main physics holds is in the small world
+  with the same shape; only in a world whose physics holds none is it built, once while it is near.
+- **What weighs under 40 kg passes through a body.** Contact goes one way, so a stool would push a
+  man as a car does. Whether a light thing rests on a corpse is left for the ragdoll.
+- **A body standing on its end is tipped**, at most three times: a box dropped upright balances,
+  a man does not.
+- **Free of a wall is a question to the box less 3 cm**, so a man who stands against a wall has
+  room to fall along it.
+- **A prone man stays prone**: only a fall to the front that names `prone` is his.
+- **Not chosen: writing where a corpse lies into the running document** at every rest. The hands
+  that loot would then reach along it, but the simulation's state would live in two places. So a
+  treatment reaches the nearest point of the body and an item transfer still its sole.
+
+Why: rule 3, rule 4, rule 18.
+
 ### 2026-12-25: A character that is down is met where it lies
 
 The picture lays a character that is down on its left side; the simulation kept its capsule

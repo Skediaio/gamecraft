@@ -201,6 +201,7 @@ impl Stance {
             lean: 0.0,
             head_yaw_deg: 0.0,
             head_pitch_deg: 0.0,
+            laid: None,
         }
     }
 
@@ -291,6 +292,48 @@ pub struct Posture {
     pub head_yaw_deg: f64,
     /// Where the head looks, degrees up from level, -89 to 89.
     pub head_pitch_deg: f64,
+    /// Where its body lies while it has fallen (`crate::collapse`, `docs/design/death.md`):
+    /// what is met of it then, in place of the body its posture gives. `None` for every
+    /// character that is up, and for one whose `character` has no `collapse`.
+    pub laid: Option<Laid>,
+}
+
+/// Where a fallen body is, from the character's `position`: the box of its fall, and what a
+/// round, a query and an eye read of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Laid {
+    /// The middle of its sole, metres from the character's position.
+    pub sole: [f64; 3],
+    /// From the sole to the crown, a unit vector.
+    pub up: [f64; 3],
+    /// Out of its chest, a unit vector square to `up`.
+    pub front: [f64; 3],
+    /// Across the body, sole to crown, back to chest, metres.
+    pub size: [f64; 3],
+}
+
+impl Laid {
+    /// The point `along` metres from the sole to the crown, of a character at `position`.
+    pub fn at(&self, position: [f64; 3], along: f64) -> [f64; 3] {
+        let ([px, py, pz], [sx, sy, sz], [ux, uy, uz]) = (position, self.sole, self.up);
+        [
+            px + sx + ux * along,
+            py + sy + uy * along,
+            pz + sz + uz * along,
+        ]
+    }
+
+    /// The capsule along the box: the centres of its end spheres and its radius, at most the
+    /// character's own, from the sole to the crown.
+    pub fn capsule(&self, position: [f64; 3], radius_m: f64) -> ([f64; 3], [f64; 3], f64) {
+        let [_, length, _] = self.size;
+        let radius = radius_m.min(0.5 * length);
+        (
+            self.at(position, radius),
+            self.at(position, length - radius),
+            radius,
+        )
+    }
 }
 
 impl Default for Posture {
@@ -302,6 +345,7 @@ impl Default for Posture {
             lean: 0.0,
             head_yaw_deg: 0.0,
             head_pitch_deg: 0.0,
+            laid: None,
         }
     }
 }
@@ -411,6 +455,10 @@ impl Posture {
     /// [`Posture::reach`] when lying, and [`LEAN_SHIFT_M`] to the right (or left) at a full
     /// lean. The muzzle is the same point.
     pub fn eye(&self, position: [f64; 3], yaw_deg: f64, character: &Character) -> [f64; 3] {
+        if let Some(laid) = &self.laid {
+            let share = (character.eye_height_m / character.height_m).clamp(0.0, 1.0);
+            return laid.at(position, laid.size[1] * share);
+        }
         let [x, y, z] = position;
         let up = self.eye_height(character);
         let reach = self.reach(character);
@@ -496,6 +544,9 @@ impl Posture {
         if !down {
             return (a, b, radius);
         }
+        if let Some(laid) = &self.laid {
+            return laid.capsule(position, character.radius_m);
+        }
         let lay = |point| on_its_side(position, yaw_deg, character.radius_m, point);
         (lay(a), lay(b), radius)
     }
@@ -580,6 +631,7 @@ impl Posture {
             lean: lerp(from.lean, to.lean),
             head_yaw_deg: lerp(from.head_yaw_deg, to.head_yaw_deg),
             head_pitch_deg: lerp(from.head_pitch_deg, to.head_pitch_deg),
+            laid: to.laid,
         }
     }
 }

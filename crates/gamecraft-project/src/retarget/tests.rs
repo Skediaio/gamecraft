@@ -638,6 +638,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         fps: None,
         get_up: crate::skin::Moments::default(),
         left_hand: Vec::new(),
+        fall: None,
         options: Options::default(),
     };
     let gltf_recipe = Recipe {
@@ -649,6 +650,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         fps: Some(30.0),
         get_up: crate::skin::Moments::default(),
         left_hand: Vec::new(),
+        fall: None,
         options: Options {
             speed_mps: Some(1.2),
             ..Options::default()
@@ -696,6 +698,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         fps: None,
         get_up: crate::skin::Moments::default(),
         left_hand: Vec::new(),
+        fall: None,
         options: Options::default(),
     };
     let mut read_file = |path: &str| {
