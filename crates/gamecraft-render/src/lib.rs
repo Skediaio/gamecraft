@@ -89,6 +89,7 @@ mod blit;
 pub mod cables;
 mod camera;
 pub mod carry;
+pub mod collapse_pose;
 mod culling;
 mod debug_draw;
 pub mod decals;
