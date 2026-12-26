@@ -92,8 +92,16 @@ fn inspect_says_what_was_in_the_way_and_what_is_chosen() {
 #[test]
 fn inspect_refuses_what_does_not_fall() {
     let mut s = field();
-    let e = err(&mut s, "collapse.inspect", json!({"entity": "Man"}));
-    assert!(e.contains("sim.start"), "{e}");
+    // While nothing plays the plan is the document's, as every query's is: the wall is in
+    // the way of a fall onto it, as it is while playing.
+    let r = ok(
+        &mut s,
+        "collapse.inspect",
+        json!({"entity": "Man", "from_deg": 0}),
+    );
+    assert_eq!(r["down"], false, "{r}");
+    assert_eq!(r["plan"]["falls"][0]["fall"], "fall_back", "{r}");
+    assert_eq!(r["plan"]["falls"][0]["tried"][0]["by"], 3, "{r}");
     ok(&mut s, "sim.start", json!({}));
     let e = err(&mut s, "collapse.inspect", json!({"entity": "Wall"}));
     assert!(e.contains("`entity`") && e.contains("character"), "{e}");

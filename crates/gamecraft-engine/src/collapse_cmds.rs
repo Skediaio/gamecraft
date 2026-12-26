@@ -28,7 +28,8 @@ fn inspect_spec() -> CommandSpec {
          with whether each fits its stance, the side of the hit and whether it moves, and for \
          every heading tried what was in the way of its body. The first with room is the one it \
          takes; without any it slumps where it stands (`slump`). Of one that is down: the fall \
-         it took and where that is now. Changes nothing.",
+         it took and where that is now, while the world plays. While it only edits, the plan is \
+         the document's, as the simulation sees it. Changes nothing.",
         vec![
             param("entity", T::Entity, "The character: its id or name.").required(),
             param(
@@ -48,16 +49,21 @@ fn inspect_spec() -> CommandSpec {
          `to_deg` the way the head goes, `room` whether the body had room that way, else `by` \
          the entity in its way (null: the ground) when the body was `at_deg` from upright; \
          `probes` how many boxes were tested",
-        json!({"entity": 1, "from_deg": 90}),
+        json!({"entity": "Scout", "from_deg": 90}),
     )
     .query()
 }
 
 fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
-    let Some(sim) = session.live() else {
-        return Err(bad(
-            "collapse.inspect reads the running world and nothing plays: run sim.start first",
-        ));
+    // While the world plays its simulation; while it only edits, the document as the
+    // simulation sees it, so a fall can be looked at before anybody dies.
+    let kept;
+    let sim: &Sim = match session.live() {
+        Some(sim) => sim,
+        None => {
+            kept = session.perception_world()?;
+            kept.as_ref()
+        }
     };
     let id = p
         .entity_named("entity", sim.world())?
