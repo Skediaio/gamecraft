@@ -32,7 +32,7 @@ use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer};
 use gamecraft_sim::collapse::{FallStage, Fallen};
 use gamecraft_sim::{DT, Sim};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Health, Launcher, Terrain, World,
+    Character, Component, EntityDraft, EntityId, Health, Launcher, Model, Terrain, World,
 };
 use glam::Vec3;
 
@@ -665,6 +665,177 @@ fn the_eye_rolls_with_the_box_and_is_level_at_rest() {
         assert!(
             (most - 30.0).abs() < 1e-6,
             "on a side, while it moved: held to thirty ({most})"
+        );
+    }
+}
+
+/// A star model in the world: a box or a wedge `asset`, solid, at `at`, turned by `yaw_deg`,
+/// drawn from `bytes`.
+fn solid(world: &mut World, name: &str, asset: &str, at: [f64; 3], yaw_deg: f64) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: at,
+            rotation_y_deg: yaw_deg,
+            components: vec![Component::Model(Model {
+                asset: asset.into(),
+                scale: 1.0,
+                solid: true,
+                collider: gamecraft_world::ModelCollider::Box,
+                visible: true,
+                lod_distances_m: None,
+                draw_distance_m: None,
+                attachments: Vec::new(),
+                wears: Vec::new(),
+                emissive: None,
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// A world whose ground is a slope: level for `x < 0`, rising one in `slope` for `x > 0`, over
+/// `size_m`, with a character that falls at `at`.
+fn slope_world(at: [f64; 3], yaw_deg: f64, slope: f64, size_m: f64) -> World {
+    let mut world = World::new("fall", 1);
+    let n = 5u32;
+    let heights: Vec<f64> = (0..n)
+        .flat_map(|row| {
+            (0..n).map(move |col| {
+                let x = -0.5 * size_m + f64::from(col) * size_m / f64::from(n - 1);
+                let _ = row;
+                x.max(0.0) * slope
+            })
+        })
+        .collect();
+    world.terrain = Some(Terrain {
+        size_m,
+        cell_m: 1.0,
+        source: gamecraft_world::TerrainSource::Grid {
+            cols: n,
+            rows: n,
+            heights: heights.into(),
+        },
+        ..Default::default()
+    });
+    world.environment.time_of_day_h = 14.0;
+    world.environment.wind_speed_mps = 0.0;
+    world.environment.cloud_cover = 1.0;
+    add_falling(&mut world, at, yaw_deg);
+    world
+}
+
+const RAIL: &str = "models/rail.glb";
+const WALL: &str = "models/wall.glb";
+const STEP: &str = "models/step.glb";
+const STONE: [f32; 3] = [0.55, 0.55, 0.52];
+const WOOD: [f32; 3] = [0.5, 0.36, 0.2];
+
+/// The stills the card names (`docs/design/death.md`, *The picture*): a body downed by a bridge
+/// railing, before a doorway, on a slope and on stairs; in each, every joint inside the box the
+/// simulation laid and 0.05 m of it. `fall-scene-*.png`.
+#[test]
+fn stills_of_a_body_by_a_railing_a_doorway_a_slope_and_stairs() {
+    let Some((_guard, mut r)) = gpu() else {
+        return;
+    };
+    let rig = mannequin();
+    let stance_clips = rig.stance.clone();
+    let sk = rig.skeleton;
+    let hf_of_world = |world: &World| {
+        world
+            .terrain
+            .as_ref()
+            .and_then(|t| t.build().ok())
+            .expect("the ground builds")
+    };
+
+    // A scene: its world, where the body is downed from, the camera, and the still's name.
+    let mut scenes: Vec<(World, f64, Camera, &str)> = Vec::new();
+    {
+        // A bridge railing: a body hit from the deck falls onto the deck, not over the rail.
+        let (mut world, _) = falling([([0.0, 0.0, 0.0], 0.0)]);
+        solid(&mut world, "Rail", RAIL, [0.0, 0.0, -0.6], 0.0);
+        scenes.push((
+            world,
+            0.0,
+            camera([-3.2, 2.6, 2.6], [0.0, 0.3, -0.2]),
+            "fall-scene-railing.png",
+        ));
+    }
+    {
+        // A doorway: a wall with an opening a body does not fit through sideways.
+        let (mut world, _) = falling([([0.0, 0.0, 0.0], 0.0)]);
+        solid(&mut world, "Wall", WALL, [-2.3, 0.0, -0.6], 0.0);
+        solid(&mut world, "Wall", WALL, [2.3, 0.0, -0.6], 0.0);
+        scenes.push((
+            world,
+            0.0,
+            camera([2.6, 2.4, 3.4], [0.0, 0.4, -0.4]),
+            "fall-scene-doorway.png",
+        ));
+    }
+    {
+        // A slope: a body on ground that rises one in six towards -x lies along it.
+        let world = slope_world([0.0, 0.0, 0.0], 90.0, -1.0 / 6.0, 32.0);
+        scenes.push((
+            world,
+            180.0,
+            camera([-3.4, 2.8, -3.0], [0.0, 0.3, 0.0]),
+            "fall-scene-slope.png",
+        ));
+    }
+    {
+        // Stairs: three steps, a body downed at the foot of them.
+        let (mut world, _) = falling([([0.0, 0.0, 0.0], 0.0)]);
+        for k in 0..3 {
+            solid(
+                &mut world,
+                "Step",
+                STEP,
+                [0.0, f64::from(k) * 0.18, -0.6 - f64::from(k) * 0.3],
+                0.0,
+            );
+        }
+        scenes.push((
+            world,
+            0.0,
+            camera([-2.8, 2.4, 2.4], [0.0, 0.3, -0.3]),
+            "fall-scene-stairs.png",
+        ));
+    }
+
+    r.provide_asset(BODY, body());
+    r.provide_asset(RAIL, common::skinned::rigid_box([8.0, 1.1, 0.12], WOOD));
+    r.provide_asset(WALL, common::skinned::rigid_box([4.0, 3.0, 0.2], STONE));
+    r.provide_asset(STEP, common::skinned::rigid_box([4.0, 0.18, 0.3], STONE));
+
+    for (world, from, camera, name) in scenes {
+        let who = world
+            .entities()
+            .find(|e| e.character().is_some())
+            .expect("the character")
+            .id;
+        let hf = hf_of_world(&world);
+        let sim = downed(world, &[who], &[from]);
+        r.sync(sim.world(), Some(&hf));
+        r.set_bodies(motions(&sim));
+        still(&mut r, camera, clock(&sim), name);
+        let fall = r.character_fall(who).expect("it has fallen");
+        let (out, worst) = worst_out(&r, who, &sk);
+        let start = gamecraft_render::collapse_pose::Start::of(&fall);
+        let stood = gamecraft_render::pose::Motion {
+            upright: if start.prone { 0.2 } else { 1.0 },
+            reach_m: 1.5,
+            ..gamecraft_render::pose::Motion::default()
+        };
+        let from = sk.stance(&stance_clips, &stood);
+        let placed =
+            gamecraft_render::collapse_pose::of_own(&sk, &fall, &from, &start, who, clock(&sim));
+        assert!(
+            out <= OK_M,
+            "{name}: {worst} is {out} m out of its box (of_own says {:?})",
+            placed.as_ref().map(|p| p.outside_m)
         );
     }
 }
