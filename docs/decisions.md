@@ -8,6 +8,55 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-26: A running world's water is walked a bounded part at a frame, and made again only where it shows
+
+*The water on the ground is drawn tile by tile* (2026-12-25) made the tiles again a part at a
+sync, but still took a copy of the whole layer and cut it into tiles whenever the simulation
+handed another. A game measured the release before it at 7 frames a second once rain water
+stood, with no build of the scene. The case, counted (`tests/rain_cost.rs`, *a full layer
+under rain*): a flat world 8 km to a side whose ground takes no rain, full rain from dry, one
+who walks with the camera behind, a sync at every tick. The layer is at its cap of 32,768
+cells, all over the map, within seconds, and moves every third tick.
+
+Ninety seconds of it, 5,400 syncs, on the software adapter of a shared machine (the counts
+prove, the times illustrate):
+
+| | the release | tile by tile (2026-12-25) | walked (this) |
+|---|---|---|---|
+| cells of the layer looked at in one frame, at most | 32,768 | 32,768 | 379 |
+| tiles made in one frame, at most | the whole layer | 108 | 16 |
+| tiles made in 90 s | - | 150,114 | 15,004 |
+| sync, all 5,400 | 579,836 ms | 38,501 ms | 9,959 ms |
+| sync, median | 3.5 ms | 0.32 ms | 1.1 ms |
+| sync, worst | 1,964 ms | 90 ms | 23 ms |
+| sync at a step of the layer, once the films have run off | about 130 ms | about 13 ms | 1.1 ms |
+
+- **Walked, not handed over.** `WorldRenderer::follow_runoff` looks at the next tiles of the
+  layer each frame, found by lookups in it (`Runoff::read_between`), at most 2,048 cells and
+  64 tiles. No copy, no cut of the whole. The median is higher than before because the walk
+  goes on in every frame while the layer moves, where the copy came every third; no frame
+  carries the layer any more.
+- **A bound in tiles beside the bound in cells.** The films of a shower are tiles of a few
+  cells: 108 of them fitted in the 512 cells of one sync, each an upload and an item.
+- **Nearest the eye first.** The tiles that wait are made in the order of their distance
+  from the eye, the longer out of date first among equals: a film under the viewer's feet
+  that comes seconds late is seen.
+- **Only what shows.** A tile is made again when a depth in it moved by more than a
+  millimetre or a fiftieth of itself, a soak by more than a fiftieth, or a cell began or
+  ended to draw, measured against what the tile was made from. Once the first films had run
+  off, 47 tiles were made again at every step for depths that moved by micrometres; now
+  none is until one shows.
+- **Not built: a draw distance.** Tiles are drawn however far they are. In the case above
+  160 tiles draw once the films have run off, 5 of them within a kilometre of the walker and
+  30 within two; while the first films stand, thousands draw. A draw distance of a kilometre
+  would leave out 155 of the 160 and nearly all of the first thousands, which are what the
+  first fifteen seconds pay for (median 5.4 ms a sync). It changes what a far view over wet
+  ground shows, so it is the developer's to decide.
+- **Not part of this: the simulation's own step.** With the layer full, a tick that steps it
+  took 95 ms in the same run (median of 100; the other ticks 0.2 ms), and it steps for as
+  long as any cell holds water, also after the rain. That is the frame rate once the picture
+  is out of the way, and a card of its own.
+
 ### 2026-12-25: The water on the ground is drawn tile by tile, a bounded part at a sync
 
 A play test of a pack on the release before *The models of bodies follow them* (2026-12-23)
